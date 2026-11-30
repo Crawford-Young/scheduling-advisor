@@ -1,9 +1,10 @@
 export const GOOGLE_CALENDAR_SCOPES: readonly string[] = [
-  'https://www.googleapis.com/auth/calendar.events',
+  'https://www.googleapis.com/auth/calendar.events.owned',
 ]
 
 /** No longer requested; may still sit in stored scope strings of earlier connections. */
 export const LEGACY_CALENDAR_SCOPES: readonly string[] = [
+  'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/calendar.freebusy',
 ]
 

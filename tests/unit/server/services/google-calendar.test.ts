@@ -51,7 +51,9 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 import { encryptToken, decryptToken } from '@/lib/token-crypto'
 import { logger } from '@/lib/logger'
 
-const FULL_SCOPE = 'openid email profile https://www.googleapis.com/auth/calendar.events'
+const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
+const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
+const FULL_SCOPE = `openid email profile ${OWNED}`
 
 describe('googleCalendarService', () => {
   const userId = 'user-123'
@@ -91,6 +93,18 @@ describe('googleCalendarService', () => {
       await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
+    })
+
+    it('throws CalendarNotConnectedError for a grant holding only the old events scope', async () => {
+      mockFindFirst.mockResolvedValueOnce({
+        access_token: 'at',
+        refresh_token: 'rt',
+        scope: `openid email profile ${EVENTS}`,
+      })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+      expect(mockEventsInsert).not.toHaveBeenCalled()
     })
 
     it('uses undefined for null refresh_token and absent expires_at', async () => {
@@ -167,6 +181,21 @@ describe('googleCalendarService', () => {
       expect(setArg.refresh_token).toBeNull()
       expect(setArg.expires_at).toBeNull()
       expect(setArg.scope).toBe('openid email profile')
+    })
+
+    it('invalid_grant on a reconnected grant strips both the old and new events scopes', async () => {
+      const merged = `openid email profile ${EVENTS} ${OWNED}`
+      mockFindFirst.mockResolvedValue({
+        access_token: 'at',
+        refresh_token: 'rt',
+        expires_at: 1753500000,
+        scope: merged,
+      })
+      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+        CalendarNotConnectedError,
+      )
+      expect(mockSet.mock.calls[0]![0].scope).toBe('openid email profile')
     })
 
     it('treats an invalid_grant error message as revocation', async () => {

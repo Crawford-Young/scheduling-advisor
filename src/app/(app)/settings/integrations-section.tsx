@@ -38,7 +38,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
           <div className="space-y-1">
             <p className="font-medium">Google Calendar</p>
             <p className="text-muted-foreground text-sm">
-              Cy uses your Google Calendar to check availability and add accepted events.
+              Cy uses your Google Calendar to add events you accept.
             </p>
             <p className="text-muted-foreground text-sm">
               {connected ? 'Connected' : 'Not connected'}

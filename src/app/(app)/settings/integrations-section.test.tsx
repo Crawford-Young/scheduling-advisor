@@ -22,10 +22,9 @@ describe('IntegrationsSection', () => {
     render(<IntegrationsSection status="not_connected" />)
     expect(screen.getByText('Not connected')).toBeInTheDocument()
     expect(
-      screen.getByText(
-        'Cy uses your Google Calendar to check availability and add accepted events.',
-      ),
+      screen.getByText('Cy uses your Google Calendar to add events you accept.'),
     ).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/availability/i)
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
     expect(mockConnect).toHaveBeenCalledWith('/settings')
   })

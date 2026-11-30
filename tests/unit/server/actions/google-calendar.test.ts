@@ -23,6 +23,10 @@ import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/action
 import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 
+const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
+const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
+const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
+
 describe('google-calendar actions', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -50,6 +54,11 @@ describe('google-calendar actions', () => {
         },
       )
     })
+    it('requests the owned-calendars events scope, not the broader events scope', async () => {
+      await connectGoogleCalendar('/settings')
+      const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
+      expect(requested).toEqual(['openid', 'email', 'profile', OWNED])
+    })
     it('sanitizes non-relative redirectTo to /', async () => {
       await connectGoogleCalendar('https://evil.example')
       expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
@@ -68,8 +77,7 @@ describe('google-calendar actions', () => {
     it('revokes decrypted refresh token via POST body and clears fields', async () => {
       mockFindFirst.mockResolvedValue({
         refresh_token: encryptToken('rt-plain'),
-        scope:
-          'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy',
+        scope: `openid email profile ${EVENTS} ${FREEBUSY} ${OWNED}`,
       })
       await disconnectGoogleCalendar()
       // The repo's MSW server (tests/setup.ts) intercepts the global fetch and,

@@ -54,9 +54,11 @@ export function PublicHome(): React.JSX.Element {
           </p>
           <ul className="list-disc space-y-3 pl-5">
             <li>
-              <strong className="text-foreground">See and edit events</strong> — used to add an
-              event to your primary Google Calendar when you accept a time Cy suggests. Cybond does
-              not copy your Google Calendar events into its own database.
+              <strong className="text-foreground">
+                See, create, change, and delete events on Google calendars you own
+              </strong>{' '}
+              — used to add an event to your primary Google Calendar when you accept a time Cy
+              suggests. Cybond does not copy your Google Calendar events into its own database.
             </li>
           </ul>
           <p>
