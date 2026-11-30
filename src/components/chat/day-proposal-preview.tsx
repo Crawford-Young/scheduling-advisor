@@ -52,6 +52,13 @@ const HOUR_HEIGHT_PX = 28
 const MIN_BLOCK_HEIGHT_PX = 14
 const WEEK_LENGTH_DAYS = 7
 const MIN_WEEK_STRIP_OCCURRENCES = 2
+const HOURS_PER_DAY = 24
+const MINUTES_PER_DAY = MINUTES_PER_HOUR * HOURS_PER_DAY
+// Week-strip mode windows the shared time axis to the proposal's own time ±
+// this many minutes (clamped to the day) instead of the full existing-event
+// spread — an all-day event elsewhere on the calendar would otherwise force
+// a mostly-empty multi-hour column (visual QA finding).
+const WINDOW_PADDING_MINUTES = 120
 
 const MONTH_INDEX_OFFSET = 1
 const PAD_WIDTH = 2
@@ -76,6 +83,15 @@ interface DayColumn {
   readonly date: string
   readonly isAnchor: boolean
   readonly blocks: readonly DatedBlock[]
+  // Existing events on this day fully outside the windowed axis, summarized
+  // as an edge-chip count rather than a block (see `windowExistingBlocks`).
+  readonly earlierCount: number
+  readonly laterCount: number
+}
+
+interface MinutesWindow {
+  readonly start: number
+  readonly end: number
 }
 
 /** Local `Date` (midnight) from a `'YYYY-MM-DD'` string via local constructor parts — never `new Date(str)`, which parses UTC midnight. */
@@ -114,6 +130,27 @@ const VARIANT_CLASS: Record<BlockVariant, string> = {
   ghost: 'border-dashed border-primary bg-primary/5 text-foreground',
   confirmed: 'border-primary bg-primary/10 text-foreground',
   conflict: 'border-dashed border-warning bg-warning/10 text-foreground',
+}
+
+/**
+ * Week-strip-only fill override for `ghost`/`conflict` — a bolder dashed
+ * border plus a stronger tinted fill so a proposed occurrence reads as an
+ * event, not a skeleton outline (visual QA finding). Mirrors the shipped
+ * `GhostEvent` precedent in `@crawfordyoung/ui`'s `WeekCalendarView`
+ * (`node_modules/@crawfordyoung/ui/dist/index.mjs`, `GhostEvent`/
+ * `eventColorVariants`): `border-2 border-dashed` plus a solid tinted fill
+ * rather than a near-invisible low-alpha tint. Single-day mode keeps the
+ * original, fainter `VARIANT_CLASS` fill unchanged (spec §A.1).
+ */
+const WEEK_STRIP_FILL_CLASS: Partial<Record<BlockVariant, string>> = {
+  ghost: 'border-2 border-dashed border-primary bg-primary/20 text-foreground',
+  conflict: 'border-2 border-dashed border-warning bg-warning/20 text-foreground',
+}
+
+/** `VARIANT_CLASS`, with the week-strip-only ghost/conflict fill override applied when `isWeekMode`. */
+function blockClassName(variant: BlockVariant, isWeekMode: boolean): string {
+  const override = isWeekMode ? WEEK_STRIP_FILL_CLASS[variant] : undefined
+  return override ?? VARIANT_CLASS[variant]
 }
 
 /** True when `[startMinutes, endMinutes)` overlaps any block's `[startMinutes, endMinutes)`. Pure — no rendering, no state. */
@@ -184,25 +221,107 @@ function buildOccurrenceBlocks(
   })
 }
 
-/** Sunday–Saturday columns of the local week containing `anchorDate`, each carrying its existing-event blocks and (if any) its occurrence ghost. */
+/**
+ * Week-strip mode's shared time axis: the proposal's own time slot, padded
+ * `WINDOW_PADDING_MINUTES` on each side and clamped to the day — deliberately
+ * ignores existing-event times (unlike single-day mode's global min/max),
+ * so a real event elsewhere in the user's day never forces a mostly-empty
+ * column. Every occurrence shares the same time-of-day, so this is anchored
+ * on `proposal`, not on any specific occurrence.
+ */
+function computeWeekStripWindow(proposal: {
+  readonly start: string
+  readonly end: string
+}): MinutesWindow {
+  const proposalStart = timeToMinutes(proposal.start)
+  const proposalEnd = timeToMinutes(proposal.end)
+  return {
+    start: Math.max(0, proposalStart - WINDOW_PADDING_MINUTES),
+    end: Math.min(MINUTES_PER_DAY, proposalEnd + WINDOW_PADDING_MINUTES),
+  }
+}
+
+/**
+ * Splits a day's existing-event blocks against the windowed axis: blocks
+ * fully outside the window are summarized as an earlier/later count instead
+ * of rendered (the edge chips); blocks partially overlapping it render
+ * CLIPPED to the window's bounds so they never draw outside the visible
+ * time axis.
+ */
+function windowExistingBlocks(
+  blocks: readonly DatedBlock[],
+  window: MinutesWindow,
+): {
+  readonly visible: readonly DatedBlock[]
+  readonly earlierCount: number
+  readonly laterCount: number
+} {
+  let earlierCount = 0
+  let laterCount = 0
+  const visible: DatedBlock[] = []
+  for (const block of blocks) {
+    if (block.endMinutes <= window.start) {
+      earlierCount += 1
+    } else if (block.startMinutes >= window.end) {
+      laterCount += 1
+    } else {
+      visible.push({
+        ...block,
+        startMinutes: Math.max(block.startMinutes, window.start),
+        endMinutes: Math.min(block.endMinutes, window.end),
+      })
+    }
+  }
+  return { visible, earlierCount, laterCount }
+}
+
+/** Sunday–Saturday columns of the local week containing `anchorDate`, each carrying its window-clipped existing-event blocks, its occurrence ghost (if any), and its earlier/later edge-chip counts. */
 function buildWeekColumns(
   anchorDate: string,
   existingBlocksByDay: ReadonlyMap<string, readonly DatedBlock[]>,
   occurrenceBlocks: readonly DatedBlock[],
+  window: MinutesWindow,
 ): readonly DayColumn[] {
   const occurrenceBlocksByDay = groupBlocksByDay(occurrenceBlocks)
   const weekStart = localWeekBounds(parseLocalDate(anchorDate)).start
   return Array.from({ length: WEEK_LENGTH_DAYS }, (_, index) => {
     const columnDate = formatLocalDate(addLocalDays(weekStart, index))
+    const { visible, earlierCount, laterCount } = windowExistingBlocks(
+      existingBlocksByDay.get(columnDate) ?? [],
+      window,
+    )
     return {
       date: columnDate,
       isAnchor: columnDate === anchorDate,
-      blocks: [
-        ...(existingBlocksByDay.get(columnDate) ?? []),
-        ...(occurrenceBlocksByDay.get(columnDate) ?? []),
-      ],
+      blocks: [...visible, ...(occurrenceBlocksByDay.get(columnDate) ?? [])],
+      earlierCount,
+      laterCount,
     }
   })
+}
+
+/**
+ * Faint hourly gridlines across the week-strip content grid — calendar
+ * texture rather than an empty div (visual QA finding). A STATIC Tailwind
+ * arbitrary-value class, not a computed/interpolated one — the JIT scanner
+ * greps source text for literal `bg-[…]` class strings, so a template-built
+ * class would compile to no CSS at all. Mirrors the library's own diagonal-
+ * stripe precedent (`stripeClass` in `@crawfordyoung/ui`'s dist,
+ * `node_modules/@crawfordyoung/ui/dist/index.mjs`) — same
+ * `rgb(var(--token) / alpha)` token pattern `border-border` itself resolves
+ * through (`tailwind.config.ts`), applied as a `repeating-linear-gradient`
+ * instead of a diagonal stripe; no hour-gridline precedent exists elsewhere
+ * to mirror more directly. The `27px`/`28px` literals below are
+ * `HOUR_HEIGHT_PX - GRIDLINE_THICKNESS_PX` / `HOUR_HEIGHT_PX` — keep in sync
+ * if either constant changes.
+ */
+const HOUR_GRIDLINE_CLASS =
+  'bg-[repeating-linear-gradient(to_bottom,transparent,transparent_27px,rgb(var(--border)/0.4)_27px,rgb(var(--border)/0.4)_28px)]'
+
+/** Offsets the static gridline background so its lines land on real clock-hour boundaries regardless of the windowed range's start minute (jsdom cannot parse `rgb(var(--x) / a)` in an inline style, so only this numeric offset — not the gradient itself — is set via `style`). */
+function hourGridlineOffsetStyle(rangeStart: number): React.CSSProperties {
+  const offsetIntoHourPx = ((rangeStart % MINUTES_PER_HOUR) / MINUTES_PER_HOUR) * HOUR_HEIGHT_PX
+  return { backgroundPositionY: `-${offsetIntoHourPx}px` }
 }
 
 /** `S 31` / `M 1` — weekday initial + day-of-month, matching `WEEKDAY_ORDER`'s `Date#getDay()` order. */
@@ -269,7 +388,12 @@ function buildExtentFooter(
 }
 
 /** Occurrence ghosts render NO title text in week-strip mode (colour only — the `title`/`aria-label` attrs carry it for hover/screen readers); existing events keep their truncated title in both modes. */
-function renderBlock(block: Block, rangeStart: number, showTitle: boolean): React.JSX.Element {
+function renderBlock(
+  block: Block,
+  rangeStart: number,
+  showTitle: boolean,
+  isWeekMode: boolean,
+): React.JSX.Element {
   const top = ((block.startMinutes - rangeStart) / MINUTES_PER_HOUR) * HOUR_HEIGHT_PX
   const height = Math.max(
     ((block.endMinutes - block.startMinutes) / MINUTES_PER_HOUR) * HOUR_HEIGHT_PX,
@@ -282,7 +406,7 @@ function renderBlock(block: Block, rangeStart: number, showTitle: boolean): Reac
       data-variant={block.variant}
       title={showTitle ? undefined : block.title}
       aria-label={showTitle ? undefined : block.title}
-      className={`absolute right-1 left-1 overflow-hidden rounded border px-1.5 text-[10px] leading-tight ${VARIANT_CLASS[block.variant]}`}
+      className={`absolute right-1 left-1 overflow-hidden rounded border px-1.5 text-[10px] leading-tight ${blockClassName(block.variant, isWeekMode)}`}
       style={{ top, height }}
     >
       {showTitle && <span className="block truncate">{block.title}</span>}
@@ -352,8 +476,14 @@ export function DayProposalPreview({
 
   if (allBlocks.length === 0) return null
 
-  const rangeStart = Math.min(...allBlocks.map((b) => b.startMinutes))
-  const rangeEnd = Math.max(...allBlocks.map((b) => b.endMinutes))
+  // Week-strip mode windows the shared axis to the proposal's own time
+  // (`computeWeekStripWindow`); single-day mode keeps the original global
+  // min/max across every block, unchanged (spec §A.1).
+  const weekWindow: MinutesWindow | null = isWeekMode ? computeWeekStripWindow(proposal) : null
+  const rangeStart = weekWindow
+    ? weekWindow.start
+    : Math.min(...allBlocks.map((b) => b.startMinutes))
+  const rangeEnd = weekWindow ? weekWindow.end : Math.max(...allBlocks.map((b) => b.endMinutes))
   const rangeMinutes = Math.max(rangeEnd - rangeStart, MINUTES_PER_HOUR)
   const columnHeight = (rangeMinutes / MINUTES_PER_HOUR) * HOUR_HEIGHT_PX
 
@@ -366,7 +496,9 @@ export function DayProposalPreview({
       ? buildExtentFooter(recurrence, recurrenceDays, recurrenceCount, date, occurrences.length)
       : null
 
-  const columns = isWeekMode ? buildWeekColumns(date, existingBlocksByDay, occurrenceBlocks) : []
+  const columns = weekWindow
+    ? buildWeekColumns(date, existingBlocksByDay, occurrenceBlocks, weekWindow)
+    : []
 
   return (
     <div
@@ -375,7 +507,7 @@ export function DayProposalPreview({
       className="border-border bg-background relative w-full rounded-md border"
       style={!isWeekMode ? { height: columnHeight } : undefined}
     >
-      {recurrence && state !== 'removed' && (
+      {!isWeekMode && recurrence && state !== 'removed' && (
         <span
           data-testid="recurrence-badge"
           className="bg-surface-raised text-muted-foreground border-border absolute top-1 right-1 z-10 rounded border px-1 text-[10px] leading-tight"
@@ -385,7 +517,23 @@ export function DayProposalPreview({
       )}
       {isWeekMode ? (
         <>
-          <div className="grid grid-cols-7 gap-px" data-testid="week-strip-header-row">
+          {recurrence && state !== 'removed' && (
+            // Own line above the header row (never absolutely positioned) — a
+            // badge overlaid on the strip occludes the last column headers at
+            // the popup's 380px width (visual QA finding).
+            <div className="mb-1 flex justify-end">
+              <span
+                data-testid="recurrence-badge"
+                className="bg-surface-raised text-muted-foreground border-border rounded border px-1 text-[10px] leading-tight"
+              >
+                repeats {recurrence}
+              </span>
+            </div>
+          )}
+          <div
+            className="divide-border/30 grid grid-cols-7 gap-px divide-x"
+            data-testid="week-strip-header-row"
+          >
             {columns.map((column) => (
               <div
                 key={column.date}
@@ -401,18 +549,38 @@ export function DayProposalPreview({
               </div>
             ))}
           </div>
-          <div className="relative mt-1 grid grid-cols-7 gap-px" style={{ height: columnHeight }}>
+          <div
+            data-testid="week-strip-grid"
+            className={`divide-border/30 relative mt-1 grid grid-cols-7 gap-px divide-x ${HOUR_GRIDLINE_CLASS}`}
+            style={{ height: columnHeight, ...hourGridlineOffsetStyle(rangeStart) }}
+          >
             {columns.map((column) => (
               <div key={column.date} data-testid="week-strip-column" className="relative">
+                {column.earlierCount > 0 && (
+                  <span
+                    data-testid="window-earlier-chip"
+                    className="text-muted-foreground pointer-events-none absolute inset-x-0 top-0 z-10 text-center text-[9px] leading-tight"
+                  >
+                    +{column.earlierCount} earlier
+                  </span>
+                )}
                 {column.blocks.map((block) =>
-                  renderBlock(block, rangeStart, block.variant === 'solid'),
+                  renderBlock(block, rangeStart, block.variant === 'solid', isWeekMode),
+                )}
+                {column.laterCount > 0 && (
+                  <span
+                    data-testid="window-later-chip"
+                    className="text-muted-foreground pointer-events-none absolute inset-x-0 bottom-0 z-10 text-center text-[9px] leading-tight"
+                  >
+                    +{column.laterCount} later
+                  </span>
                 )}
               </div>
             ))}
           </div>
         </>
       ) : (
-        allBlocks.map((block) => renderBlock(block, rangeStart, true))
+        allBlocks.map((block) => renderBlock(block, rangeStart, true, isWeekMode))
       )}
       {conflictFooterText && (
         <p data-testid="conflict-footer" className="text-warning-foreground mt-1 px-1 text-[10px]">

@@ -61,6 +61,16 @@ describe('DayProposalPreview', () => {
     expect(screen.queryByTestId('conflict-footer')).not.toBeInTheDocument()
   })
 
+  it('keeps single-day mode ghost fill unchanged (no week-strip tint bump)', async () => {
+    getEventsForDayMock.mockResolvedValue([])
+    renderPreview('ghost')
+    const ghost = await screen.findByText('Standup')
+    const block = ghost.closest('[data-testid="day-block"]') as HTMLElement
+    expect(block.className).toContain('bg-primary/5')
+    expect(block.className).not.toContain('bg-primary/20')
+    expect(block.className).not.toContain('border-2')
+  })
+
   it('shows a recurrence badge for a recurring proposal', async () => {
     getEventsForDayMock.mockResolvedValue([])
     render(
@@ -205,6 +215,33 @@ describe('DayProposalPreview', () => {
       expect(screen.getByTestId('extent-footer')).toHaveTextContent('repeats indefinitely')
     })
 
+    it('renders the recurrence badge on its own line above the header row, never overlaying it', async () => {
+      getEventsForWeekMock.mockResolvedValue([])
+      render(
+        <DayProposalPreview
+          date="2026-06-01"
+          proposal={proposal}
+          state="ghost"
+          recurrence="weekly"
+          recurrenceDays={['Mon', 'Wed', 'Fri']}
+        />,
+      )
+      const badge = await screen.findByTestId('recurrence-badge')
+      expect(badge).toHaveTextContent('repeats weekly')
+      expect(badge.className).not.toMatch(/\babsolute\b/)
+      // The badge's own-line wrapper must precede the header row in the DOM
+      // (normal flow, not an absolute overlay) so it can never sit on top of
+      // any of the 7 headers at popup width.
+      const headerRow = screen.getByTestId('week-strip-header-row')
+      expect(
+        badge.compareDocumentPosition(headerRow) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+      const headers = screen.getAllByTestId('week-strip-header')
+      expect(headers).toHaveLength(7)
+      expect(headers[5]).toHaveTextContent('F 5')
+      expect(headers[6]).toHaveTextContent('S 6')
+    })
+
     it('buckets multiple existing events on the same day into that day’s column', async () => {
       getEventsForWeekMock.mockResolvedValue([
         {
@@ -234,6 +271,110 @@ describe('DayProposalPreview', () => {
       const wednesdayColumn = columns[3]!
       expect(wednesdayColumn).toHaveTextContent('Standup sync')
       expect(wednesdayColumn).toHaveTextContent('Design review')
+    })
+
+    it('windows the axis to the proposal ±120min: clips a partially-overlapping event and chips fully-outside ones', async () => {
+      getEventsForWeekMock.mockResolvedValue([
+        // Monday: overlaps the [07:00,12:00] window (proposal 09:00-10:00 ±120min) —
+        // clipped to 07:00-07:45, not chipped.
+        {
+          id: 'e-clip',
+          title: 'Early meeting',
+          start: isoAt(2026, 6, 1, 6, 15),
+          end: isoAt(2026, 6, 1, 7, 45),
+        },
+        // Wednesday: fully after the window — becomes a "+1 later" chip, no block.
+        {
+          id: 'e-later',
+          title: 'Late meeting',
+          start: isoAt(2026, 6, 3, 20, 0),
+          end: isoAt(2026, 6, 3, 21, 0),
+        },
+        // Friday: fully before the window — becomes a "+1 earlier" chip, no block.
+        {
+          id: 'e-earlier',
+          title: 'Very early meeting',
+          start: isoAt(2026, 6, 5, 5, 0),
+          end: isoAt(2026, 6, 5, 5, 30),
+        },
+      ])
+      render(
+        <DayProposalPreview
+          date="2026-06-01"
+          proposal={proposal}
+          state="ghost"
+          recurrence="weekly"
+          recurrenceDays={['Mon', 'Wed', 'Fri']}
+        />,
+      )
+      const columns = await screen.findAllByTestId('week-strip-column')
+      const [, mondayColumn, , wednesdayColumn, , fridayColumn] = columns
+
+      const clipped = await screen.findByText('Early meeting')
+      const clippedBlock = clipped.closest('[data-testid="day-block"]') as HTMLElement
+      expect(mondayColumn).toContainElement(clippedBlock)
+      // Clipped to the window's start (07:00) through the event's own end
+      // (07:45) — 45 minutes, not the raw 90-minute duration.
+      expect(clippedBlock.style.top).toBe('0px')
+      expect(clippedBlock.style.height).toBe('21px')
+      expect(mondayColumn!.querySelector('[data-testid$="-chip"]')).toBeNull()
+
+      expect(screen.queryByText('Late meeting')).not.toBeInTheDocument()
+      const laterChip = wednesdayColumn!.querySelector('[data-testid="window-later-chip"]')
+      expect(laterChip).toHaveTextContent('+1 later')
+
+      expect(screen.queryByText('Very early meeting')).not.toBeInTheDocument()
+      const earlierChip = fridayColumn!.querySelector('[data-testid="window-earlier-chip"]')
+      expect(earlierChip).toHaveTextContent('+1 earlier')
+    })
+
+    it('gives week-strip ghost and conflict blocks a stronger tinted fill than single-day mode', async () => {
+      getEventsForWeekMock.mockResolvedValue([
+        {
+          id: 'e1',
+          title: 'Existing on Wed',
+          start: isoAt(2026, 6, 3, 9, 30),
+          end: isoAt(2026, 6, 3, 10, 30),
+        },
+      ])
+      render(
+        <DayProposalPreview
+          date="2026-06-01"
+          proposal={proposal}
+          state="ghost"
+          recurrence="weekly"
+          recurrenceDays={['Mon', 'Wed', 'Fri']}
+        />,
+      )
+      const blocks = await screen.findAllByTestId('day-block')
+      const ghost = blocks.find((block) => block.dataset.variant === 'ghost')!
+      const conflict = blocks.find((block) => block.dataset.variant === 'conflict')!
+      expect(ghost.className).toContain('bg-primary/20')
+      expect(ghost.className).toContain('border-2')
+      expect(conflict.className).toContain('bg-warning/20')
+      expect(conflict.className).toContain('border-2')
+    })
+
+    it('renders faint hourly gridlines across the week-strip content grid', async () => {
+      getEventsForWeekMock.mockResolvedValue([])
+      render(
+        <DayProposalPreview
+          date="2026-06-01"
+          proposal={proposal}
+          state="ghost"
+          recurrence="weekly"
+          recurrenceDays={['Mon', 'Wed', 'Fri']}
+        />,
+      )
+      const grid = await screen.findByTestId('week-strip-grid')
+      // Static Tailwind arbitrary-value class, not an inline style — jsdom's
+      // CSS engine cannot parse `rgb(var(--x) / a)` inside a `style` object
+      // (verified: it silently drops the whole declaration), and a
+      // template-interpolated class would never be picked up by Tailwind's
+      // JIT scanner at build time regardless. Presence in `className` is
+      // what a gate can actually assert here — pixel rendering is a Preview
+      // Gate concern.
+      expect(grid.className).toContain('repeating-linear-gradient')
     })
 
     it('renders a monthly recurrence in single-day mode with a bounded, freq-worded extent footer', async () => {
