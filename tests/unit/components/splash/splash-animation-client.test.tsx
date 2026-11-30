@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 
-const { startBrandHandoffMock } = vi.hoisted(() => ({
+const { startBrandHandoffMock, usePathnameMock } = vi.hoisted(() => ({
   startBrandHandoffMock: vi.fn(async (update: () => void) => update()),
+  usePathnameMock: vi.fn(() => '/calendar'),
 }))
+
+vi.mock('next/navigation', () => ({ usePathname: usePathnameMock }))
 
 vi.mock('@/lib/ui', () => ({
   BrandSplash: ({
@@ -55,6 +58,7 @@ describe('SplashAnimationClient', () => {
   beforeEach(() => {
     sessionStorage.removeItem(SPLASH_KEY)
     startBrandHandoffMock.mockClear()
+    usePathnameMock.mockReturnValue('/calendar')
   })
 
   afterEach(() => {
@@ -75,6 +79,40 @@ describe('SplashAnimationClient', () => {
       renderClient()
     })
     expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+  })
+
+  it.each(['/', '/login', '/privacy', '/terms'])(
+    'leaves the public page %s uncovered and keeps the splash for the app',
+    async (pathname) => {
+      usePathnameMock.mockReturnValue(pathname)
+      await act(async () => {
+        renderClient()
+      })
+      expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+      expect(sessionStorage.getItem(SPLASH_KEY)).toBeNull()
+    },
+  )
+
+  it('plays once the visitor moves from a public page into the app', async () => {
+    usePathnameMock.mockReturnValue('/login')
+    let rerender: (ui: React.ReactElement) => void = () => undefined
+    await act(async () => {
+      ;({ rerender } = render(
+        <SplashProvider>
+          <SplashAnimationClient />
+        </SplashProvider>,
+      ))
+    })
+    expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+    usePathnameMock.mockReturnValue('/calendar')
+    await act(async () => {
+      rerender(
+        <SplashProvider>
+          <SplashAnimationClient />
+        </SplashProvider>,
+      )
+    })
+    expect(screen.getByTestId('splash')).toBeInTheDocument()
   })
 
   it('renders BrandSplash with brand staging props', async () => {
