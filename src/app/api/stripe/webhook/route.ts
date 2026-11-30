@@ -32,6 +32,17 @@ async function getUserByCustomerId(
   return user
 }
 
+// The webhook endpoint's API version decides the payload shape: basil and
+// later carry the subscription under `parent.subscription_details`, older
+// versions at the top level.
+function invoiceSubscriptionId(invoice: Stripe.Invoice): string | undefined {
+  const ref =
+    invoice.parent?.subscription_details?.subscription ??
+    (invoice as { subscription?: string | null }).subscription
+  if (!ref) return undefined
+  return typeof ref === 'string' ? ref : ref.id
+}
+
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const body = await req.text()
   const sig = req.headers.get('stripe-signature')
@@ -97,7 +108,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     if (credits > 0) {
       await creditTokens(user.id, credits, 'monthly_grant')
 
-      const subscriptionId = (invoice as { subscription?: string }).subscription
+      const subscriptionId = invoiceSubscriptionId(invoice)
       if (subscriptionId) {
         const sub = await stripe.subscriptions.retrieve(subscriptionId)
         const periodEnd = sub.items.data[0]?.current_period_end

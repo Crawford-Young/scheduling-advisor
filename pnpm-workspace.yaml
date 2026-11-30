@@ -10,7 +10,6 @@ ignoredBuiltDependencies:
 confirmModulesPurge: false
 overrides:
   '@auth/core': 0.41.3
-  zod: '3'
   fast-uri: 3.1.9
   systeminformation: 5.33.24
   esbuild: 0.28.1
@@ -18,8 +17,8 @@ overrides:
   vite: 8.1.7
   protobufjs: 7.6.5
   '@babel/core': 7.29.6
-  postcss: 8.5.19
-  qs: 6.15.3
+  postcss: 8.5.34
+  qs: 6.16.2
   sharp: 0.35.5
   jsondiffpatch: 0.7.6
   js-yaml: 4.3.2
@@ -50,9 +49,3 @@ minimumReleaseAgeExclude:
   - '@trigger.dev/core@4.8.9'
   - '@trigger.dev/sdk@4.8.9'
   - systeminformation@5.33.24
-auditConfig:
-  ignoreGhsas:
-    # zod 3: GHSA-mrhx-c7xc-m3w5 is fixed only in zod 4.6.6+, with no 3.x
-    # backport. The app and the ai-sdk both run on zod 3 (overrides above), so
-    # the fix is a zod 4 migration, tracked as its own issue.
-    - GHSA-mrhx-c7xc-m3w5
