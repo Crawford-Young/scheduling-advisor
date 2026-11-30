@@ -106,26 +106,43 @@ export default function PrivacyPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Google user data</h2>
           <p>
-            Connecting Google Calendar is optional. If you connect it, Cybond asks Google for one
-            permission: to see and edit events on your calendars.
+            Cybond receives information from your Google account in two cases: when you sign in, and
+            when you choose to connect Google Calendar. Connecting Google Calendar is optional.
           </p>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>
-              <strong className="text-foreground">How it is used.</strong> Cybond uses this access
-              only to provide a feature you can see in the app: adding an event to your primary
-              Google Calendar when you accept a suggested time. It is not used for advertising, and
-              it is not used to develop or train AI models.
+              <strong className="text-foreground">Data accessed.</strong> Signing in gives Cybond
+              your name, email address, and profile image. If you connect Google Calendar, Cybond
+              asks Google for one permission: to see and edit events on your calendars. Cybond does
+              not access your contacts, email, files, or any other Google data.
             </li>
             <li>
-              <strong className="text-foreground">What is stored.</strong> Cybond stores the access
-              and refresh tokens Google issues, encrypted, so the connection keeps working. It does
-              not store copies of your Google Calendar events.
+              <strong className="text-foreground">How it is used.</strong> Your name, email address,
+              and profile image identify your account and are shown to you in the app. Cybond uses
+              calendar access only to provide a feature you can see in the app: adding an event to
+              your primary Google Calendar when you accept a suggested time. It is not used for
+              advertising, and it is not used to develop or train AI models.
             </li>
             <li>
               <strong className="text-foreground">Who it is shared with.</strong> Nobody. Google
               user data is not sold and is not transferred to third parties, except where needed to
               provide the feature you asked for, to comply with the law, or as part of a merger or
               acquisition with notice to you.
+            </li>
+            <li>
+              <strong className="text-foreground">Storage and protection.</strong> Cybond stores
+              your name, email address, and profile image, and the access and refresh tokens Google
+              issues so the calendar connection keeps working. The tokens are encrypted with AES-256
+              before they are stored, and all traffic between your browser, Cybond, and Google
+              travels over HTTPS. Cybond does not store copies of your Google Calendar events.
+            </li>
+            <li>
+              <strong className="text-foreground">Retention and deletion.</strong> Your name, email
+              address, and profile image are kept for as long as your account exists. The calendar
+              tokens are kept only until you disconnect Google Calendar or your account is deleted,
+              whichever comes first. Disconnecting from the app&apos;s settings revokes the grant at
+              Google and deletes the stored tokens immediately. To have your account and everything
+              stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
@@ -135,17 +152,16 @@ export default function PrivacyPage(): React.JSX.Element {
               </ExternalLink>
               , including the Limited Use requirements.
             </li>
-            <li>
-              <strong className="text-foreground">Removing access.</strong> Disconnect Google
-              Calendar from the app&apos;s settings at any time; that revokes the grant at Google
-              and deletes the stored tokens.
-            </li>
           </ul>
         </section>
 
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Advertising</h2>
           <p>This site may display advertising served by Google.</p>
+          <p className="mt-3">
+            Advertising runs on Google&apos;s own cookies, described below. Ads never receive or use
+            information from your Google account or your Google Calendar.
+          </p>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>Google is a third-party vendor and uses cookies to serve ads on this site.</li>
             <li>

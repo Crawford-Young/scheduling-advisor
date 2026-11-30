@@ -72,6 +72,29 @@ describe('PrivacyPage', () => {
     expect(screen.getAllByText(/train AI models/i).length).toBeGreaterThan(0)
   })
 
+  it('names each Google user data disclosure: accessed, used, shared, protected, retained', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText('Data accessed.')).toBeInTheDocument()
+    expect(screen.getByText('How it is used.')).toBeInTheDocument()
+    expect(screen.getByText('Who it is shared with.')).toBeInTheDocument()
+    expect(screen.getByText('Storage and protection.')).toBeInTheDocument()
+    expect(screen.getByText('Retention and deletion.')).toBeInTheDocument()
+  })
+
+  it('states how long Google data is kept and how it is protected', () => {
+    render(<PrivacyPage />)
+    expect(screen.getAllByText(/AES-256/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/until you disconnect Google Calendar/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/for as long as your account exists/i).length).toBeGreaterThan(0)
+  })
+
+  it('keeps Google user data out of advertising', () => {
+    render(<PrivacyPage />)
+    expect(
+      screen.getAllByText(/never receive or use information from your Google account/i).length,
+    ).toBeGreaterThan(0)
+  })
+
   it('links the Google API Services User Data Policy for Limited Use', () => {
     render(<PrivacyPage />)
     expect(screen.getByText(/Limited Use\./)).toBeInTheDocument()
