@@ -15,8 +15,10 @@ vi.mock('@/db', () => ({
 
 import { syncGoogleAccount, encryptAccountTokenFields } from '@/lib/google-account-sync'
 import { decryptToken, isEncrypted } from '@/lib/token-crypto'
+import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import type { Account } from 'next-auth'
 
+const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
 const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
 
@@ -77,12 +79,32 @@ describe('syncGoogleAccount', () => {
         access_token: 'at2',
         refresh_token: 'rt2',
         expires_at: 1753500001,
-        scope: `openid email profile ${EVENTS}`,
+        scope: `openid email profile ${OWNED}`,
       }),
     )
     const setArg = mockSet.mock.calls[0]![0]
     expect(decryptToken(setArg.refresh_token)).toBe('rt2')
-    expect(setArg.scope).toContain(EVENTS)
+    expect(setArg.scope.split(' ')).toContain(OWNED)
+    expect(hasCalendarScopes(setArg.scope)).toBe(true)
+  })
+
+  it('reconnecting over an old events-only grant stores both scopes and reads as connected', async () => {
+    mockFindFirst.mockResolvedValue({
+      scope: `openid email profile ${EVENTS}`,
+      refresh_token: 'v1:old',
+    })
+    // include_granted_scopes: Google may echo the earlier grant alongside the new one.
+    await syncGoogleAccount(
+      makeAccount({
+        access_token: 'at3',
+        refresh_token: 'rt3',
+        scope: `openid email profile ${EVENTS} ${OWNED}`,
+      }),
+    )
+    const setArg = mockSet.mock.calls[0]![0]
+    expect(setArg.scope).toBe(`openid email profile ${EVENTS} ${OWNED}`)
+    expect(hasCalendarScopes(setArg.scope)).toBe(true)
+    expect(stripCalendarScopes(setArg.scope)).toBe('openid email profile')
   })
 
   it('writes a scope-only update when the payload carries no tokens', async () => {

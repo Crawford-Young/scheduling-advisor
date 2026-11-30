@@ -113,8 +113,9 @@ export default function PrivacyPage(): React.JSX.Element {
             <li>
               <strong className="text-foreground">Data accessed.</strong> Signing in gives Cybond
               your name, email address, and profile image. If you connect Google Calendar, Cybond
-              asks Google for one permission: to see and edit events on your calendars. Cybond does
-              not access your contacts, email, files, or any other Google data.
+              asks Google for one permission: to see, create, change, and delete events on Google
+              calendars you own. Cybond does not access your contacts, email, files, or any other
+              Google data.
             </li>
             <li>
               <strong className="text-foreground">How it is used.</strong> Your name, email address,

@@ -36,10 +36,14 @@ describe('PublicHome', () => {
     expect(screen.getAllByText(/separate/i).length).toBeGreaterThan(0)
   })
 
-  it('names the single edit-events permission and never mentions free/busy', () => {
+  it('names the single owned-calendars events permission and never mentions free/busy', () => {
     renderHome()
     expect(screen.getAllByText(/for one permission/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/see and edit events/i).length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/see, create, change, and delete events on google calendars you own/i)
+        .length,
+    ).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(/see and edit events/i)
     expect(
       screen.getAllByText(/does not copy your google calendar events/i).length,
     ).toBeGreaterThan(0)

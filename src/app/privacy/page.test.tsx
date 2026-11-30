@@ -65,6 +65,11 @@ describe('PrivacyPage', () => {
   it('states the Google data commitments', () => {
     render(<PrivacyPage />)
     expect(screen.getAllByText(/one permission/i).length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/see, create, change, and delete events on Google calendars you own/i)
+        .length,
+    ).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(/see and edit events/i)
     expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/does not store copies/i).length).toBeGreaterThan(0)
