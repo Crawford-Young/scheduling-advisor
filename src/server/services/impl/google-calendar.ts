@@ -88,25 +88,6 @@ async function callCalendar<T>(
 }
 
 export const googleCalendarService: CalendarService = {
-  async getEvents(userId, start, end) {
-    return callCalendar(userId, async (calendar) => {
-      const res = await calendar.events.list({
-        calendarId: 'primary',
-        timeMin: start.toISOString(),
-        timeMax: end.toISOString(),
-        singleEvents: true,
-        orderBy: 'startTime',
-      })
-      return (res.data.items ?? []).map((item) => ({
-        id: item.id ?? '',
-        title: item.summary ?? '(No title)',
-        start: new Date(item.start?.dateTime ?? item.start?.date ?? ''),
-        end: new Date(item.end?.dateTime ?? item.end?.date ?? ''),
-        calendarId: 'primary',
-      }))
-    })
-  },
-
   async createEvent(userId, event) {
     return callCalendar(userId, async (calendar) => {
       const res = await calendar.events.insert({
@@ -125,13 +106,6 @@ export const googleCalendarService: CalendarService = {
         end: new Date(res.data.end?.dateTime ?? ''),
         calendarId: 'primary',
       }
-    })
-  },
-
-  async deleteEvent(userId, eventId) {
-    return callCalendar(userId, async (calendar) => {
-      await calendar.events.delete({ calendarId: 'primary', eventId })
-      logger.info({ userId, eventId }, 'Calendar event deleted')
     })
   },
 }

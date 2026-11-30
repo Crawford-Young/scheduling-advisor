@@ -2,9 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('@/server/services/impl/google-calendar', () => ({
   googleCalendarService: {
-    getEvents: vi.fn(),
     createEvent: vi.fn(),
-    deleteEvent: vi.fn(),
   },
 }))
 
@@ -20,7 +18,7 @@ describe('getCalendarService', () => {
   it('returns google-calendar impl by default', async () => {
     const svc = await getCalendarService()
     expect(svc).toBeDefined()
-    expect(typeof svc.getEvents).toBe('function')
+    expect(typeof svc.createEvent).toBe('function')
   })
 
   it('returns cached instance on second call', async () => {

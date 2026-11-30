@@ -3,9 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 
-const mockEventsList = vi.hoisted(() => vi.fn())
 const mockEventsInsert = vi.hoisted(() => vi.fn())
-const mockEventsDelete = vi.hoisted(() => vi.fn())
 
 interface RefreshedTokens {
   access_token?: string | null
@@ -30,9 +28,7 @@ vi.mock('googleapis', () => {
       auth: { OAuth2: MockOAuth2 },
       calendar: vi.fn().mockReturnValue({
         events: {
-          list: mockEventsList,
           insert: mockEventsInsert,
-          delete: mockEventsDelete,
         },
       }),
     },
@@ -59,8 +55,11 @@ const FULL_SCOPE = 'openid email profile https://www.googleapis.com/auth/calenda
 
 describe('googleCalendarService', () => {
   const userId = 'user-123'
-  const start = new Date('2026-05-01T09:00:00Z')
-  const end = new Date('2026-05-01T17:00:00Z')
+  const input = {
+    title: 'Focus',
+    start: new Date('2026-05-01T09:00:00Z'),
+    end: new Date('2026-05-01T17:00:00Z'),
+  }
 
   beforeEach(() => {
     vi.clearAllMocks()
@@ -78,7 +77,7 @@ describe('googleCalendarService', () => {
   describe('getClient', () => {
     it('throws CalendarNotConnectedError when no account row', async () => {
       mockFindFirst.mockResolvedValueOnce(null)
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBeInstanceOf(
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
     })
@@ -89,7 +88,7 @@ describe('googleCalendarService', () => {
         refresh_token: 'rt',
         scope: 'openid email profile',
       })
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBeInstanceOf(
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
     })
@@ -100,9 +99,8 @@ describe('googleCalendarService', () => {
         refresh_token: null,
         scope: FULL_SCOPE,
       })
-      mockEventsList.mockResolvedValue({ data: { items: [] } })
-      const events = await googleCalendarService.getEvents(userId, start, end)
-      expect(events).toEqual([])
+      mockEventsInsert.mockResolvedValue({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
       expect(capturedCredentials).toEqual({
         access_token: 'tok',
         refresh_token: undefined,
@@ -117,8 +115,8 @@ describe('googleCalendarService', () => {
         expires_at: 1753500000,
         scope: FULL_SCOPE,
       })
-      mockEventsList.mockResolvedValueOnce({ data: { items: [] } })
-      await googleCalendarService.getEvents(userId, start, end)
+      mockEventsInsert.mockResolvedValueOnce({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
       expect(capturedCredentials).toEqual({
         access_token: 'plain-at',
         refresh_token: 'plain-rt',
@@ -129,8 +127,8 @@ describe('googleCalendarService', () => {
 
   describe('token refresh persistence', () => {
     it('persists refreshed tokens from the tokens event, encrypted', async () => {
-      mockEventsList.mockResolvedValueOnce({ data: { items: [] } })
-      await googleCalendarService.getEvents(userId, start, end)
+      mockEventsInsert.mockResolvedValueOnce({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
       await capturedTokensListener!({ access_token: 'refreshed-at', expiry_date: 1753600000000 })
       const setArg = mockSet.mock.calls[0]![0]
       expect(decryptToken(setArg.access_token)).toBe('refreshed-at')
@@ -138,15 +136,15 @@ describe('googleCalendarService', () => {
     })
 
     it('ignores a tokens event carrying nothing to persist', async () => {
-      mockEventsList.mockResolvedValueOnce({ data: { items: [] } })
-      await googleCalendarService.getEvents(userId, start, end)
+      mockEventsInsert.mockResolvedValueOnce({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
       await capturedTokensListener!({})
       expect(mockSet).not.toHaveBeenCalled()
     })
 
     it('logs instead of throwing when the refresh persist fails', async () => {
-      mockEventsList.mockResolvedValueOnce({ data: { items: [] } })
-      await googleCalendarService.getEvents(userId, start, end)
+      mockEventsInsert.mockResolvedValueOnce({ data: {} })
+      await googleCalendarService.createEvent(userId, input)
       mockWhere.mockRejectedValueOnce(new Error('db down'))
       capturedTokensListener!({ access_token: 'refreshed-at' })
       await vi.waitFor(() =>
@@ -160,8 +158,8 @@ describe('googleCalendarService', () => {
 
   describe('revocation handling', () => {
     it('invalid_grant clears tokens, strips calendar scopes, throws CalendarNotConnectedError', async () => {
-      mockEventsList.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBeInstanceOf(
+      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
       const setArg = mockSet.mock.calls[0]![0]
@@ -172,8 +170,8 @@ describe('googleCalendarService', () => {
     })
 
     it('treats an invalid_grant error message as revocation', async () => {
-      mockEventsList.mockRejectedValueOnce(new Error('invalid_grant: token has been revoked'))
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBeInstanceOf(
+      mockEventsInsert.mockRejectedValueOnce(new Error('invalid_grant: token has been revoked'))
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
       expect(mockSet).toHaveBeenCalled()
@@ -188,8 +186,8 @@ describe('googleCalendarService', () => {
           scope: FULL_SCOPE,
         })
         .mockResolvedValueOnce(undefined)
-      mockEventsList.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBeInstanceOf(
+      mockEventsInsert.mockRejectedValueOnce({ response: { data: { error: 'invalid_grant' } } })
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
         CalendarNotConnectedError,
       )
       const setArg = mockSet.mock.calls[0]![0]
@@ -197,76 +195,16 @@ describe('googleCalendarService', () => {
     })
 
     it('rethrows non-revocation errors untouched', async () => {
-      mockEventsList.mockRejectedValueOnce(new Error('boom'))
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toThrow('boom')
+      mockEventsInsert.mockRejectedValueOnce(new Error('boom'))
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toThrow('boom')
       expect(mockSet).not.toHaveBeenCalled()
     })
 
     it('rethrows a messageless non-Error rejection untouched', async () => {
       const rejection = { status: 503 }
-      mockEventsList.mockRejectedValueOnce(rejection)
-      await expect(googleCalendarService.getEvents(userId, start, end)).rejects.toBe(rejection)
+      mockEventsInsert.mockRejectedValueOnce(rejection)
+      await expect(googleCalendarService.createEvent(userId, input)).rejects.toBe(rejection)
       expect(mockSet).not.toHaveBeenCalled()
-    })
-  })
-
-  describe('getEvents', () => {
-    it('returns mapped events', async () => {
-      mockEventsList.mockResolvedValue({
-        data: {
-          items: [
-            {
-              id: 'evt-1',
-              summary: 'Team standup',
-              start: { dateTime: '2026-05-01T09:00:00Z' },
-              end: { dateTime: '2026-05-01T09:30:00Z' },
-            },
-          ],
-        },
-      })
-
-      const events = await googleCalendarService.getEvents(userId, start, end)
-      expect(events).toHaveLength(1)
-      expect(events[0]).toMatchObject({
-        id: 'evt-1',
-        title: 'Team standup',
-        calendarId: 'primary',
-      })
-      expect(events[0]!.start).toBeInstanceOf(Date)
-    })
-
-    it('returns empty array when no items', async () => {
-      mockEventsList.mockResolvedValue({ data: { items: null } })
-      const events = await googleCalendarService.getEvents(userId, start, end)
-      expect(events).toEqual([])
-    })
-
-    it('falls back to date when dateTime missing', async () => {
-      mockEventsList.mockResolvedValue({
-        data: {
-          items: [
-            {
-              id: null,
-              summary: null,
-              start: { date: '2026-05-01' },
-              end: { date: '2026-05-02' },
-            },
-          ],
-        },
-      })
-      const events = await googleCalendarService.getEvents(userId, start, end)
-      expect(events[0]!.id).toBe('')
-      expect(events[0]!.title).toBe('(No title)')
-    })
-
-    it('falls back to empty string when all start/end fields missing', async () => {
-      mockEventsList.mockResolvedValue({
-        data: {
-          items: [{ id: 'evt', summary: 'Test', start: {}, end: {} }],
-        },
-      })
-      const events = await googleCalendarService.getEvents(userId, start, end)
-      expect(events[0]!.id).toBe('evt')
     })
   })
 
@@ -304,17 +242,6 @@ describe('googleCalendarService', () => {
 
       expect(event.id).toBe('')
       expect(event.title).toBe('')
-    })
-  })
-
-  describe('deleteEvent', () => {
-    it('calls delete with correct params', async () => {
-      mockEventsDelete.mockResolvedValue({})
-      await googleCalendarService.deleteEvent(userId, 'evt-to-delete')
-      expect(mockEventsDelete).toHaveBeenCalledWith({
-        calendarId: 'primary',
-        eventId: 'evt-to-delete',
-      })
     })
   })
 })
