@@ -1,20 +1,6 @@
 import { http, HttpResponse } from 'msw'
 
-const mockEvents = [
-  {
-    id: 'evt-standup',
-    title: 'Team standup',
-    start: '2026-05-04T09:00:00Z',
-    end: '2026-05-04T09:30:00Z',
-    calendarId: 'primary',
-  },
-]
-
 export const handlers = [
-  http.get('/api/calendar/events', () => {
-    return HttpResponse.json({ events: mockEvents })
-  }),
-
   http.post('/api/calendar/events', async ({ request }) => {
     const body = (await request.json()) as { title: string; start: string; end: string }
     return HttpResponse.json({
