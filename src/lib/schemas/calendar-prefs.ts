@@ -31,7 +31,8 @@ const dayOverrideSchema = z
   })
   .refine((d) => d.sleep > d.wake, { message: 'sleep must be after wake' })
 
-export const dayOverridesSchema = z.record(
+// Overrides are sparse: only the days that differ from the global window.
+export const dayOverridesSchema = z.partialRecord(
   z.enum(['0', '1', '2', '3', '4', '5', '6']),
   dayOverrideSchema,
 )

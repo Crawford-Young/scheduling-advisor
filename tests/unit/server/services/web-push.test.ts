@@ -3,11 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const mockSendNotification = vi.hoisted(() => vi.fn().mockResolvedValue({}))
 const mockSetVapidDetails = vi.hoisted(() => vi.fn())
 
+// web-push 4 is ESM-only with named exports and no default export.
 vi.mock('web-push', () => ({
-  default: {
-    setVapidDetails: mockSetVapidDetails,
-    sendNotification: mockSendNotification,
-  },
+  setVapidDetails: mockSetVapidDetails,
+  sendNotification: mockSendNotification,
 }))
 
 vi.mock('@/env', () => ({

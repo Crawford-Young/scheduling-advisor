@@ -177,6 +177,74 @@ describe('POST /api/stripe/webhook', () => {
     )
   })
 
+  it('handles invoice.paid — resets tokenResetAt from parent.subscription_details (current shape)', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+    })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: {
+        object: {
+          customer: 'cus_abc',
+          parent: {
+            type: 'subscription_details',
+            subscription_details: { subscription: 'sub_456' },
+          },
+        },
+      },
+    })
+    const res = await POST(makeRequest())
+    expect(res.status).toBe(200)
+    expect(mockRetrieveSubscription).toHaveBeenCalledWith('sub_456')
+    expect(mockSetUpdate).toHaveBeenCalledWith({ tokenResetAt: new Date(1800000000 * 1000) })
+  })
+
+  it('handles invoice.paid — reads an expanded subscription object in parent.subscription_details', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+    })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: {
+        object: {
+          customer: 'cus_abc',
+          parent: {
+            type: 'subscription_details',
+            subscription_details: { subscription: { id: 'sub_789' } },
+          },
+        },
+      },
+    })
+    await POST(makeRequest())
+    expect(mockRetrieveSubscription).toHaveBeenCalledWith('sub_789')
+  })
+
+  it('handles invoice.paid — legacy top-level subscription still resets tokenResetAt', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+    })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: { object: { customer: 'cus_abc', subscription: 'sub_123', parent: null } },
+    })
+    await POST(makeRequest())
+    expect(mockRetrieveSubscription).toHaveBeenCalledWith('sub_123')
+  })
+
+  it('handles invoice.paid — no subscription reference credits without retrieving', async () => {
+    mockWhereSelect.mockReturnValueOnce({
+      limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: 'growth' }]),
+    })
+    mockConstructEvent.mockReturnValueOnce({
+      type: 'invoice.paid',
+      data: { object: { customer: 'cus_abc', parent: null } },
+    })
+    const res = await POST(makeRequest())
+    expect(res.status).toBe(200)
+    expect(mockValuesInsert).toHaveBeenCalled()
+    expect(mockRetrieveSubscription).not.toHaveBeenCalled()
+  })
+
   it('handles invoice.paid — skips when user has no plan', async () => {
     mockWhereSelect.mockReturnValueOnce({
       limit: vi.fn().mockResolvedValue([{ id: 'user-123', plan: null }]),

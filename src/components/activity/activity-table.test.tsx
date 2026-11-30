@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import {
@@ -145,6 +145,15 @@ function makeStandaloneSeriesRow(over: Partial<StandaloneSeriesRow> = {}): Stand
     nextOccurrenceIso: '2026-07-06T13:00:00.000Z',
     ...over,
   }
+}
+
+// The sort toggle is a button inside the header cell; clicking the cell itself
+// does not sort. aria-sort proves the column actually sorted.
+async function sortBy(user: ReturnType<typeof userEvent.setup>, name: RegExp): Promise<void> {
+  const header = screen.getByRole('columnheader', { name })
+  await user.click(within(header).getByRole('button'))
+  // Numeric keys sort descending first, strings ascending; either way it sorted.
+  expect(header).not.toHaveAttribute('aria-sort', 'none')
 }
 
 describe('ActivityTable', () => {
@@ -320,9 +329,9 @@ describe('ActivityTable', () => {
         ]}
       />,
     )
-    await user.click(screen.getByRole('columnheader', { name: /Pattern/ }))
-    await user.click(screen.getByRole('columnheader', { name: /This week/ }))
-    await user.click(screen.getByRole('columnheader', { name: /Next event/ }))
+    await sortBy(user, /Pattern/)
+    await sortBy(user, /This week/)
+    await sortBy(user, /Next event/)
     expect(screen.getByText('Running')).toBeInTheDocument()
     expect(screen.getByText('Swimming')).toBeInTheDocument()
   })
@@ -393,7 +402,7 @@ describe('OneOffEventsTable', () => {
         ]}
       />,
     )
-    await user.click(screen.getByRole('columnheader', { name: /When/ }))
+    await sortBy(user, /When/)
     expect(screen.getByText('Dentist')).toBeInTheDocument()
     expect(screen.getByText('Haircut')).toBeInTheDocument()
   })
@@ -493,8 +502,8 @@ describe('SeriesTable', () => {
         ]}
       />,
     )
-    await user.click(screen.getByRole('columnheader', { name: /Pattern/ }))
-    await user.click(screen.getByRole('columnheader', { name: /Next occurrence/ }))
+    await sortBy(user, /Pattern/)
+    await sortBy(user, /Next occurrence/)
     expect(screen.getByText('Stretch')).toBeInTheDocument()
     expect(screen.getByText('Journal')).toBeInTheDocument()
   })

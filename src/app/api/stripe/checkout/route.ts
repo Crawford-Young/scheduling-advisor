@@ -46,7 +46,8 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
   const { data } = parsed
   const baseParams = {
-    payment_method_types: ['card' as const],
+    // `payment_method_types` was removed in API 2026-09-30.endive.
+    allowed_payment_method_types: ['card' as const],
     success_url: `${env.NEXT_PUBLIC_APP_URL}/tokens?success=1`,
     cancel_url: `${env.NEXT_PUBLIC_APP_URL}/tokens?canceled=1`,
     client_reference_id: session.user.id,

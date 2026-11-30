@@ -11,11 +11,9 @@ import { z } from 'zod'
 
 export type RecurrenceFrequency = 'daily' | 'weekly' | 'monthly'
 
-export const recurrenceFrequencySchema: z.ZodEnum<['daily', 'weekly', 'monthly']> = z.enum([
-  'daily',
-  'weekly',
-  'monthly',
-])
+export const recurrenceFrequencySchema: z.ZodEnum<{
+  [K in RecurrenceFrequency]: K
+}> = z.enum(['daily', 'weekly', 'monthly'])
 
 export type DayOfWeek = 'Sun' | 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat'
 
@@ -24,6 +22,12 @@ export type DayOfWeek = 'Sun' | 'Mon' | 'Tue' | 'Wed' | 'Thu' | 'Fri' | 'Sat'
 // in its recurrence summary.
 export const WEEKDAY_ORDER: readonly DayOfWeek[] = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
-export const dayOfWeekSchema: z.ZodEnum<['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']> = z.enum(
-  ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
-)
+export const dayOfWeekSchema: z.ZodEnum<{ [K in DayOfWeek]: K }> = z.enum([
+  'Sun',
+  'Mon',
+  'Tue',
+  'Wed',
+  'Thu',
+  'Fri',
+  'Sat',
+])

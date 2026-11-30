@@ -12,7 +12,7 @@ import { z } from 'zod'
 
 export type ModelTier = 'sonnet' | 'opus'
 
-export const modelTierSchema: z.ZodEnum<['sonnet', 'opus']> = z.enum(['sonnet', 'opus'])
+export const modelTierSchema: z.ZodEnum<{ [K in ModelTier]: K }> = z.enum(['sonnet', 'opus'])
 
 const LEGACY_FALLBACK_TIER: ModelTier = 'sonnet'
 

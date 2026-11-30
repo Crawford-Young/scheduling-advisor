@@ -1,4 +1,4 @@
-import webpush from 'web-push'
+import { sendNotification, setVapidDetails } from 'web-push'
 import { env } from '@/env'
 import { logger } from '@/lib/logger'
 import type {
@@ -7,7 +7,7 @@ import type {
   NotificationPayload,
 } from '../interfaces/notification'
 
-webpush.setVapidDetails(
+setVapidDetails(
   `mailto:${env.VAPID_EMAIL}`,
   env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
   env.VAPID_PRIVATE_KEY,
@@ -16,7 +16,7 @@ webpush.setVapidDetails(
 export const webPushService: NotificationService = {
   async sendPush(subscription: PushSubscriptionData, payload: NotificationPayload) {
     try {
-      await webpush.sendNotification(
+      await sendNotification(
         {
           endpoint: subscription.endpoint,
           keys: { p256dh: subscription.p256dh, auth: subscription.auth },
