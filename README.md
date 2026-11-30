@@ -1,5 +1,7 @@
 # Cybond
 
+Cybond is a calendar for keeping habits and plans together with a small group of friends, alongside the Google Calendar you already use. The goal: every habit carries a plan made for the person, a daily check-in records what was done, friends see who showed up, and Cy, the built-in assistant, proposes fixes to the week that you approve. The rest of this README describes what is built today.
+
 Scheduling app built around activities, events, and event series. An **activity** is a metadata-only template (title, min/max session length, a weekly session target) — it carries no schedule of its own. An **event series** holds a recurrence rule (daily, weekly, monthly, or yearly) plus fill fields (title/description/location/color) and a `generatedThrough` high-water mark; a rolling 8-week sliding-window sweep materializes independent **events** from it — ordinary, fully editable calendar rows with no shared-field sync back to the rule. A **weekly fit** score (completed sessions ÷ weekly target, derived on read) replaces streaks. Cybond's AI assistant helps you find time and reschedule around your real calendar.
 
 ## Features
