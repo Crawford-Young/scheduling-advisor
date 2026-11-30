@@ -8,17 +8,17 @@ describe('site-routes', () => {
   })
 
   it('lists only the public routes', () => {
-    expect(siteRoutes()).toEqual(['/login', '/privacy', '/terms'])
+    expect(siteRoutes()).toEqual(['/', '/login', '/privacy', '/terms'])
   })
 
-  it('omits the authenticated app root and its segments', () => {
-    expect(siteRoutes()).not.toContain('/')
+  it('omits authenticated app segments', () => {
     expect(siteRoutes()).not.toContain('/calendar')
   })
 
-  it('builds absolute urls', () => {
+  it('builds absolute urls including the root', () => {
     const now = new Date('2026-07-28T00:00:00.000Z')
     expect(buildSitemap(now)).toEqual([
+      { url: 'https://cybond.crawfordyoung.dev/', lastModified: now },
       { url: 'https://cybond.crawfordyoung.dev/login', lastModified: now },
       { url: 'https://cybond.crawfordyoung.dev/privacy', lastModified: now },
       { url: 'https://cybond.crawfordyoung.dev/terms', lastModified: now },

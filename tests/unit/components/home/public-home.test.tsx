@@ -1,0 +1,91 @@
+import { render, screen, within } from '@testing-library/react'
+import { axe } from 'jest-axe'
+import { describe, expect, it } from 'vitest'
+
+import { PublicHome } from '@/components/home/public-home'
+
+function renderHome() {
+  return render(<PublicHome />)
+}
+
+function googleSection(): HTMLElement {
+  const heading = screen.getByRole('heading', { level: 2, name: /google calendar/i })
+  return (heading.closest('section') ?? heading.parentElement) as HTMLElement
+}
+
+describe('PublicHome', () => {
+  it('renders a main landmark with the Cybond h1', () => {
+    renderHome()
+    const main = screen.getByRole('main')
+    expect(within(main).getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
+  })
+
+  it('has a Google Calendar h2', () => {
+    renderHome()
+    expect(screen.getByRole('heading', { level: 2, name: /google calendar/i })).toBeInTheDocument()
+  })
+
+  it('says sign-in asks only for name, email address and profile image', () => {
+    renderHome()
+    expect(screen.getAllByText(/name, email address and profile image/i).length).toBeGreaterThan(0)
+  })
+
+  it('says connecting Google Calendar is optional and separate from sign-in', () => {
+    renderHome()
+    expect(screen.getAllByText(/optional/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/separate/i).length).toBeGreaterThan(0)
+  })
+
+  it('names the single edit-events permission and never mentions free/busy', () => {
+    renderHome()
+    expect(screen.getAllByText(/for one permission/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/see and edit events/i).length).toBeGreaterThan(0)
+    expect(
+      screen.getAllByText(/does not copy your google calendar events/i).length,
+    ).toBeGreaterThan(0)
+    expect(document.body.textContent).not.toMatch(/free\s*\/?\s*busy|exactly two/i)
+  })
+
+  it('says tokens are encrypted', () => {
+    renderHome()
+    expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
+  })
+
+  it('says Google Calendar data is not sold and not used for advertising', () => {
+    renderHome()
+    expect(screen.getAllByText(/not sold/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
+  })
+
+  it('explains disconnecting from Settings revokes the grant and deletes tokens', () => {
+    renderHome()
+    expect(screen.getAllByText(/settings/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/revokes/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/deletes/i).length).toBeGreaterThan(0)
+  })
+
+  it('keeps the Google Calendar disclosure inside its own section', () => {
+    renderHome()
+    const section = googleSection()
+    expect(within(section).getAllByText(/encrypted/i).length).toBeGreaterThan(0)
+  })
+
+  it('links to sign in, privacy and terms', () => {
+    renderHome()
+    expect(screen.getByRole('link', { name: /sign in/i })).toHaveAttribute('href', '/login')
+    expect(screen.getByRole('link', { name: /privacy/i })).toHaveAttribute('href', '/privacy')
+    expect(screen.getByRole('link', { name: /terms/i })).toHaveAttribute('href', '/terms')
+  })
+
+  it('contains no pricing, plan, subscription or roadmap copy', () => {
+    const { container } = renderHome()
+    const text = container.textContent ?? ''
+    expect(text).not.toMatch(/\$\s?\d/)
+    expect(text).not.toMatch(/pricing|subscription|roadmap|\bplans?\b|\btiers?\b/i)
+  })
+
+  it('passes axe accessibility check', async () => {
+    const { container } = renderHome()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})

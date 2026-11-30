@@ -17,6 +17,7 @@ const { config } = await import('@/proxy')
  * surface, and AdSense cannot verify an `ads.txt` it can never fetch.
  */
 const PUBLIC_PATHS = [
+  '/',
   '/robots.txt',
   '/sitemap.xml',
   '/ads.txt',
@@ -27,12 +28,13 @@ const PUBLIC_PATHS = [
 ]
 
 const PROTECTED_PATHS = [
-  '/',
   '/activities',
   '/calendar',
   '/calendar/anything',
   '/chat/abc123',
   '/feed',
+  '/friends',
+  '/friends/anything',
   '/reflections',
   '/settings',
   '/tokens',

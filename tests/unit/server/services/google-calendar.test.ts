@@ -4,7 +4,6 @@ vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('ba
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 
 const mockEventsList = vi.hoisted(() => vi.fn())
-const mockFreeBusy = vi.hoisted(() => vi.fn())
 const mockEventsInsert = vi.hoisted(() => vi.fn())
 const mockEventsDelete = vi.hoisted(() => vi.fn())
 
@@ -35,7 +34,6 @@ vi.mock('googleapis', () => {
           insert: mockEventsInsert,
           delete: mockEventsDelete,
         },
-        freebusy: { query: mockFreeBusy },
       }),
     },
   }
@@ -57,8 +55,7 @@ import { CalendarNotConnectedError } from '@/server/services/errors'
 import { encryptToken, decryptToken } from '@/lib/token-crypto'
 import { logger } from '@/lib/logger'
 
-const FULL_SCOPE =
-  'openid email profile https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.freebusy'
+const FULL_SCOPE = 'openid email profile https://www.googleapis.com/auth/calendar.events'
 
 describe('googleCalendarService', () => {
   const userId = 'user-123'
@@ -270,84 +267,6 @@ describe('googleCalendarService', () => {
       })
       const events = await googleCalendarService.getEvents(userId, start, end)
       expect(events[0]!.id).toBe('evt')
-    })
-  })
-
-  describe('getFreeSlots', () => {
-    it('returns free slot between busy blocks', async () => {
-      mockFreeBusy.mockResolvedValue({
-        data: {
-          calendars: {
-            primary: {
-              busy: [
-                { start: '2026-05-01T09:00:00Z', end: '2026-05-01T10:00:00Z' },
-                { start: '2026-05-01T12:00:00Z', end: '2026-05-01T13:00:00Z' },
-              ],
-            },
-          },
-        },
-      })
-
-      const slots = await googleCalendarService.getFreeSlots(userId, start, end, 30)
-      expect(slots.length).toBeGreaterThan(0)
-      const bigSlot = slots.find((s) => s.durationMinutes === 120)
-      expect(bigSlot).toBeDefined()
-    })
-
-    it('filters out slots shorter than minDurationMinutes', async () => {
-      mockFreeBusy.mockResolvedValue({
-        data: {
-          calendars: {
-            primary: {
-              busy: [
-                { start: '2026-05-01T09:00:00Z', end: '2026-05-01T10:50:00Z' },
-                { start: '2026-05-01T11:00:00Z', end: '2026-05-01T17:00:00Z' },
-              ],
-            },
-          },
-        },
-      })
-
-      const slots = await googleCalendarService.getFreeSlots(userId, start, end, 30)
-      expect(slots.every((s) => s.durationMinutes >= 30)).toBe(true)
-    })
-
-    it('returns empty array when no calendars in response', async () => {
-      mockFreeBusy.mockResolvedValue({ data: { calendars: null } })
-      const slots = await googleCalendarService.getFreeSlots(userId, start, end, 30)
-      expect(slots.length).toBeGreaterThan(0)
-    })
-
-    it('skips advancing cursor when blockEnd is before cursor', async () => {
-      mockFreeBusy.mockResolvedValue({
-        data: {
-          calendars: {
-            primary: {
-              busy: [
-                { start: '2026-05-01T09:00:00Z', end: '2026-05-01T12:00:00Z' },
-                { start: null, end: null },
-              ],
-            },
-          },
-        },
-      })
-      const slots = await googleCalendarService.getFreeSlots(userId, start, end, 30)
-      expect(slots).toBeDefined()
-    })
-
-    it('discards trailing slot below minDuration threshold', async () => {
-      const tightEnd = new Date('2026-05-01T09:10:00Z')
-      mockFreeBusy.mockResolvedValue({
-        data: {
-          calendars: {
-            primary: {
-              busy: [{ start: '2026-05-01T09:00:00Z', end: '2026-05-01T09:05:00Z' }],
-            },
-          },
-        },
-      })
-      const slots = await googleCalendarService.getFreeSlots(userId, start, tightEnd, 30)
-      expect(slots.every((s) => s.durationMinutes >= 30)).toBe(true)
     })
   })
 

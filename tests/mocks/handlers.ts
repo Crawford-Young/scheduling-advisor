@@ -10,18 +10,9 @@ const mockEvents = [
   },
 ]
 
-const mockFreeSlots = [
-  { start: '2026-05-04T07:00:00Z', end: '2026-05-04T08:30:00Z', durationMinutes: 90 },
-  { start: '2026-05-05T07:00:00Z', end: '2026-05-05T08:00:00Z', durationMinutes: 60 },
-]
-
 export const handlers = [
   http.get('/api/calendar/events', () => {
     return HttpResponse.json({ events: mockEvents })
-  }),
-
-  http.get('/api/calendar/free-slots', () => {
-    return HttpResponse.json({ slots: mockFreeSlots })
   }),
 
   http.post('/api/calendar/events', async ({ request }) => {

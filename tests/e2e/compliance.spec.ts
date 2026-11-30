@@ -19,21 +19,23 @@ test('robots.txt is served and references the sitemap', async ({ request }) => {
 
 test('robots.txt keeps crawlers out of the authenticated app', async ({ request }) => {
   const body = await (await request.get('/robots.txt')).text()
-  for (const segment of ['/calendar', '/settings', '/api/']) {
+  for (const segment of ['/calendar', '/settings', '/friends', '/api/']) {
     expect(body).toContain(`Disallow: ${segment}`)
   }
 })
 
-test('sitemap.xml is served and lists the privacy page', async ({ request }) => {
+test('sitemap.xml is served and lists the public home and privacy pages', async ({ request }) => {
   const response = await request.get('/sitemap.xml')
   expect(response.status()).toBe(200)
-  expect(await response.text()).toContain('/privacy')
+  const body = await response.text()
+  expect(body).toContain('/privacy')
+  expect(body).toContain(`<loc>${SITE_URL}/</loc>`)
 })
 
 test('sitemap.xml never advertises an authenticated route', async ({ request }) => {
   const body = await (await request.get('/sitemap.xml')).text()
   expect(body).not.toContain('/calendar')
-  expect(body).not.toContain(`<loc>${SITE_URL}/</loc>`)
+  expect(body).not.toContain('/friends')
 })
 
 test('privacy page is reachable', async ({ page }) => {
@@ -47,9 +49,20 @@ test('terms page is reachable', async ({ page }) => {
 })
 
 // The policy pages must be reachable by following links, not only by typing the
-// URL — AdSense review crawls the live site. /login is the only page a
-// signed-out visitor can reach, so it is the only place these links can live
-// until W5 makes / a public landing page.
+// URL — AdSense review crawls the live site. A signed-out visitor can reach
+// both / (the public home) and /login, and each carries these links.
+test('the policy pages are reachable from the public home page', async ({ page }) => {
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/$/)
+  await page.getByRole('link', { name: /privacy/i }).click()
+  await expect(page).toHaveURL('/privacy')
+
+  await page.goto('/')
+  await expect(page).toHaveURL(/\/$/)
+  await page.getByRole('link', { name: /terms/i }).click()
+  await expect(page).toHaveURL('/terms')
+})
+
 test('the policy pages are reachable from the login page', async ({ page }) => {
   await page.goto('/login')
   await page.getByRole('link', { name: 'Privacy', exact: true }).click()

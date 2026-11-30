@@ -54,6 +54,37 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('has a Google user data section after Information collected', () => {
+    render(<PrivacyPage />)
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+    const collected = headings.indexOf('Information collected')
+    expect(collected).toBeGreaterThan(-1)
+    expect(headings[collected + 1]).toBe('Google user data')
+  })
+
+  it('states the Google data commitments', () => {
+    render(<PrivacyPage />)
+    expect(screen.getAllByText(/one permission/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/does not store copies/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/not transferred to third parties/i).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/train AI models/i).length).toBeGreaterThan(0)
+  })
+
+  it('links the Google API Services User Data Policy for Limited Use', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText(/Limited Use\./)).toBeInTheDocument()
+    expect(
+      screen.getByRole('link', { name: 'Google API Services User Data Policy' }),
+    ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
+  })
+
+  it('is effective November 30, 2026', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByText(/Effective November 30, 2026/)).toBeInTheDocument()
+  })
+
   it('passes axe accessibility check', async () => {
     const { container } = render(<PrivacyPage />)
     expect(await axe(container)).toHaveNoViolations()

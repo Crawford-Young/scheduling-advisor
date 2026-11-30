@@ -6,20 +6,8 @@ export interface CalendarEvent {
   calendarId: string
 }
 
-export interface FreeSlot {
-  start: Date
-  end: Date
-  durationMinutes: number
-}
-
 export interface CalendarService {
   getEvents(userId: string, start: Date, end: Date): Promise<CalendarEvent[]>
-  getFreeSlots(
-    userId: string,
-    start: Date,
-    end: Date,
-    minDurationMinutes: number,
-  ): Promise<FreeSlot[]>
   createEvent(
     userId: string,
     event: Omit<CalendarEvent, 'id' | 'calendarId'>,

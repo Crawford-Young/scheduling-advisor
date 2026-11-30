@@ -3,7 +3,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@/server/services/impl/google-calendar', () => ({
   googleCalendarService: {
     getEvents: vi.fn(),
-    getFreeSlots: vi.fn(),
     createEvent: vi.fn(),
     deleteEvent: vi.fn(),
   },

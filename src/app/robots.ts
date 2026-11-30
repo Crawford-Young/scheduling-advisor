@@ -7,19 +7,22 @@ import { SITE_URL } from '@/lib/site-routes'
  * redirect signed-out visitors to `/login`, so a crawler never sees content
  * there — this list keeps them out of the crawl budget and out of search
  * results. Keep it describing the same set as the matcher in `src/proxy.ts`.
+ * The public home page is allowed as `/$` (the root alone) — a bare `/` would
+ * read as allow-everything.
  */
 export default function robots(): MetadataRoute.Robots {
   return {
     rules: [
       {
         userAgent: '*',
-        allow: ['/login', '/privacy', '/terms'],
+        allow: ['/$', '/login', '/privacy', '/terms'],
         disallow: [
           '/api/',
           '/activities',
           '/calendar',
           '/chat',
           '/feed',
+          '/friends',
           '/reflections',
           '/settings',
           '/tokens',
