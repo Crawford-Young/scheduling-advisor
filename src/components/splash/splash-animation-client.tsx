@@ -2,9 +2,11 @@
 import * as React from 'react'
 import { startTransition, useEffect } from 'react'
 import { flushSync } from 'react-dom'
+import { usePathname } from 'next/navigation'
 import { BrandSplash, startBrandHandoff } from '@/lib/ui'
 import type { SplashQuote } from '@/lib/ui'
 import { useSplash } from '@/components/splash/splash-provider'
+import { STATIC_ROUTES } from '@/lib/site-routes'
 
 const QUOTES: readonly SplashQuote[] = [
   { text: 'Either you run the day, or the day runs you.', attribution: 'Jim Rohn' },
@@ -45,17 +47,28 @@ const SPLASH_KEY = 'cybond-splash-v1'
 const WORDMARK = 'Cybond'
 const SPLIT_INDEX = 2
 
+/**
+ * The splash is a full-screen opaque overlay, so it plays on the app's own
+ * routes only. On the public pages (`STATIC_ROUTES`) it would hide the page's
+ * content for its first seconds from every cold visitor, and from any crawler
+ * or review tool that renders the page and reads what is visible at load. The
+ * session key stays unset there, so the splash still plays once, on the first
+ * app route the visitor reaches.
+ */
 export function SplashAnimationClient(): React.JSX.Element | null {
+  const pathname = usePathname()
+  const isPublicPage = STATIC_ROUTES.includes(pathname)
   const { splashActive, showSplash, endSplash } = useSplash()
   const [quote] = React.useState<SplashQuote>(
     () => QUOTES[Math.floor(Math.random() * QUOTES.length)]!,
   )
 
   useEffect(() => {
+    if (isPublicPage) return
     if (sessionStorage.getItem(SPLASH_KEY)) return
     sessionStorage.setItem(SPLASH_KEY, '1')
     startTransition(() => showSplash())
-  }, [showSplash])
+  }, [isPublicPage, showSplash])
 
   if (!splashActive) return null
 
