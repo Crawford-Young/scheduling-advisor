@@ -14,11 +14,13 @@ export const metadata: Metadata = {
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'July 28, 2026'
+const EFFECTIVE_DATE = 'November 30, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://www.google.com/settings/ads'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
 const GOOGLE_AD_POLICIES_URL = 'https://policies.google.com/technologies/ads'
+const GOOGLE_API_USER_DATA_POLICY_URL =
+  'https://developers.google.com/terms/api-services-user-data-policy'
 
 const LINK_CLASS = 'text-foreground underline underline-offset-4'
 
@@ -97,6 +99,46 @@ export default function PrivacyPage(): React.JSX.Element {
               <strong className="text-foreground">Analytics.</strong> Aggregate page-view counts via
               Vercel Analytics and Vercel Speed Insights. These measure traffic and page performance
               in aggregate. They do not use cookies and do not track you across other sites.
+            </li>
+          </ul>
+        </section>
+
+        <section>
+          <h2 className="text-foreground mb-3 text-xl font-semibold">Google user data</h2>
+          <p>
+            Connecting Google Calendar is optional. If you connect it, Cybond asks Google for one
+            permission: to see and edit events on your calendars.
+          </p>
+          <ul className="mt-3 list-disc space-y-3 pl-5">
+            <li>
+              <strong className="text-foreground">How it is used.</strong> Cybond uses this access
+              only to provide a feature you can see in the app: adding an event to your primary
+              Google Calendar when you accept a suggested time. It is not used for advertising, and
+              it is not used to develop or train AI models.
+            </li>
+            <li>
+              <strong className="text-foreground">What is stored.</strong> Cybond stores the access
+              and refresh tokens Google issues, encrypted, so the connection keeps working. It does
+              not store copies of your Google Calendar events.
+            </li>
+            <li>
+              <strong className="text-foreground">Who it is shared with.</strong> Nobody. Google
+              user data is not sold and is not transferred to third parties, except where needed to
+              provide the feature you asked for, to comply with the law, or as part of a merger or
+              acquisition with notice to you.
+            </li>
+            <li>
+              <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
+              transfer of information received from Google APIs to any other app adheres to the{' '}
+              <ExternalLink href={GOOGLE_API_USER_DATA_POLICY_URL}>
+                Google API Services User Data Policy
+              </ExternalLink>
+              , including the Limited Use requirements.
+            </li>
+            <li>
+              <strong className="text-foreground">Removing access.</strong> Disconnect Google
+              Calendar from the app&apos;s settings at any time; that revokes the grant at Google
+              and deletes the stored tokens.
             </li>
           </ul>
         </section>

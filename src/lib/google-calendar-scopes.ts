@@ -1,5 +1,9 @@
 export const GOOGLE_CALENDAR_SCOPES: readonly string[] = [
   'https://www.googleapis.com/auth/calendar.events',
+]
+
+/** No longer requested; may still sit in stored scope strings of earlier connections. */
+export const LEGACY_CALENDAR_SCOPES: readonly string[] = [
   'https://www.googleapis.com/auth/calendar.freebusy',
 ]
 
@@ -17,7 +21,7 @@ export function hasCalendarScopes(scope: string | null | undefined): boolean {
 }
 
 export function stripCalendarScopes(scope: string | null): string {
-  const calendar = new Set(GOOGLE_CALENDAR_SCOPES)
+  const calendar = new Set([...GOOGLE_CALENDAR_SCOPES, ...LEGACY_CALENDAR_SCOPES])
   return tokens(scope)
     .filter((s) => !calendar.has(s))
     .join(' ')

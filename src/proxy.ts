@@ -31,13 +31,14 @@ export default auth((req) => {
  *
  * The segments are the contents of `src/app/(app)/` plus `/upgrade`; keep this
  * list and the `disallow` list in `src/app/robots.ts` describing the same set.
+ * `/` is deliberately absent: it is the public home page, and `src/app/page.tsx`
+ * itself sends a signed-in visitor on to `/calendar`.
  * Written as literals because Next statically analyses this object at build
  * time — it cannot be assembled from a variable.
  */
 export const config = {
   matcher: [
-    '/',
-    '/(activities|calendar|chat|feed|reflections|settings|tokens|u|upgrade)(/.*)?',
+    '/(activities|calendar|chat|feed|friends|reflections|settings|tokens|u|upgrade)(/.*)?',
     '/api/(.*)',
   ],
 }

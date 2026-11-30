@@ -26,22 +26,6 @@ test.describe('Onboarding flow', () => {
         }),
       })
     })
-
-    await page.route('/api/calendar/free-slots*', (route) =>
-      route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          slots: [
-            {
-              start: new Date(Date.now() + 24 * 3600000).toISOString(),
-              end: new Date(Date.now() + 25 * 3600000).toISOString(),
-              durationMinutes: 60,
-            },
-          ],
-        }),
-      }),
-    )
   })
 
   test('login page renders and has Google sign-in button', async ({ page }) => {
@@ -50,8 +34,15 @@ test.describe('Onboarding flow', () => {
     await expect(page.getByRole('button', { name: /Continue with Google/i })).toBeVisible()
   })
 
-  test('unauthenticated user redirected to login from /', async ({ page }) => {
+  test('signed-out visitor sees the public home at / and can sign in', async ({
+    page,
+    request,
+  }) => {
+    expect((await request.get('/', { maxRedirects: 0 })).status()).toBe(200)
     await page.goto('/')
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('heading', { name: 'Cybond', level: 1 })).toBeVisible()
+    await page.getByRole('link', { name: /sign in/i }).click()
     await expect(page).toHaveURL(/\/login/)
   })
 })

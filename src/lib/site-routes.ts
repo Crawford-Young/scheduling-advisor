@@ -10,12 +10,12 @@ import type { MetadataRoute } from 'next'
 export const SITE_URL = 'https://cybond.crawfordyoung.dev'
 
 /**
- * Only the routes a signed-out crawler can actually reach. The app root and
- * every `(app)` segment are behind the auth proxy, so they are deliberately
- * absent — listing them would advertise URLs that only ever redirect. W5 makes
- * `/` a public marketing landing and adds it here.
+ * Only the routes a signed-out crawler can actually reach: the public home page
+ * at `/`, sign-in, and the two policy pages. Every `(app)` segment is behind the
+ * auth proxy, so those are deliberately absent — listing them would advertise
+ * URLs that only ever redirect.
  */
-export const STATIC_ROUTES: readonly string[] = ['/login', '/privacy', '/terms']
+export const STATIC_ROUTES: readonly string[] = ['/', '/login', '/privacy', '/terms']
 
 export function siteRoutes(): readonly string[] {
   return STATIC_ROUTES

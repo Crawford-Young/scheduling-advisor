@@ -5,24 +5,27 @@ import {
   hasCalendarScopes,
   stripCalendarScopes,
   mergeScopes,
+  LEGACY_CALENDAR_SCOPES,
 } from '@/lib/google-calendar-scopes'
 
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
 const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
 
 describe('google-calendar-scopes', () => {
-  it('connect scope contains base + both calendar scopes', () => {
-    for (const s of ['openid', 'email', 'profile', EVENTS, FREEBUSY]) {
+  it('connect scope contains base + the events scope only', () => {
+    for (const s of ['openid', 'email', 'profile', EVENTS]) {
       expect(CALENDAR_CONNECT_SCOPE.split(' ')).toContain(s)
     }
+    expect(CALENDAR_CONNECT_SCOPE).not.toContain('freebusy')
   })
-  it('hasCalendarScopes requires ALL calendar scopes', () => {
+  it('hasCalendarScopes requires the events scope; legacy freebusy is tolerated', () => {
     expect(hasCalendarScopes(`openid ${EVENTS} ${FREEBUSY}`)).toBe(true)
-    expect(hasCalendarScopes(`openid ${EVENTS}`)).toBe(false)
+    expect(hasCalendarScopes(`openid ${EVENTS}`)).toBe(true)
+    expect(hasCalendarScopes(`openid ${FREEBUSY}`)).toBe(false)
     expect(hasCalendarScopes(null)).toBe(false)
     expect(hasCalendarScopes(undefined)).toBe(false)
   })
-  it('stripCalendarScopes removes only calendar scopes, keeps order', () => {
+  it('stripCalendarScopes removes calendar scopes (including legacy freebusy), keeps order', () => {
     expect(stripCalendarScopes(`openid email ${EVENTS} profile ${FREEBUSY}`)).toBe(
       'openid email profile',
     )
@@ -36,7 +39,10 @@ describe('google-calendar-scopes', () => {
     expect(mergeScopes('openid', null)).toBe('openid')
     expect(mergeScopes('openid', undefined)).toBe('openid')
   })
-  it('exports both scopes', () => {
-    expect(GOOGLE_CALENDAR_SCOPES).toEqual([EVENTS, FREEBUSY])
+  it('requests only the events scope', () => {
+    expect(GOOGLE_CALENDAR_SCOPES).toEqual([EVENTS])
+  })
+  it('lists freebusy as a legacy scope', () => {
+    expect(LEGACY_CALENDAR_SCOPES).toEqual([FREEBUSY])
   })
 })

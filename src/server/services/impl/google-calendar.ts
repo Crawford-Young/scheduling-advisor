@@ -6,7 +6,7 @@ import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import { CalendarNotConnectedError } from '../errors'
-import type { CalendarService, FreeSlot } from '../interfaces/calendar'
+import type { CalendarService } from '../interfaces/calendar'
 
 const MS_PER_SECOND = 1000
 
@@ -104,43 +104,6 @@ export const googleCalendarService: CalendarService = {
         end: new Date(item.end?.dateTime ?? item.end?.date ?? ''),
         calendarId: 'primary',
       }))
-    })
-  },
-
-  async getFreeSlots(userId, start, end, minDurationMinutes) {
-    return callCalendar(userId, async (calendar) => {
-      const res = await calendar.freebusy.query({
-        requestBody: {
-          timeMin: start.toISOString(),
-          timeMax: end.toISOString(),
-          items: [{ id: 'primary' }],
-        },
-      })
-
-      const busy = res.data.calendars?.['primary']?.busy ?? []
-      const slots: FreeSlot[] = []
-      let cursor = new Date(start)
-
-      for (const block of busy) {
-        const blockStart = new Date(block.start ?? '')
-        if (cursor < blockStart) {
-          const durationMinutes = Math.floor((blockStart.getTime() - cursor.getTime()) / 60000)
-          if (durationMinutes >= minDurationMinutes) {
-            slots.push({ start: new Date(cursor), end: blockStart, durationMinutes })
-          }
-        }
-        const blockEnd = new Date(block.end ?? '')
-        if (blockEnd > cursor) cursor = blockEnd
-      }
-
-      if (cursor < end) {
-        const durationMinutes = Math.floor((end.getTime() - cursor.getTime()) / 60000)
-        if (durationMinutes >= minDurationMinutes) {
-          slots.push({ start: new Date(cursor), end: new Date(end), durationMinutes })
-        }
-      }
-
-      return slots
     })
   },
 

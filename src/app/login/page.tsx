@@ -55,9 +55,10 @@ export default function LoginPage() {
         </form>
 
         {/*
-          `/login` is the only page a signed-out visitor or a crawler can reach,
-          so it is the sole link path to the policy pages. The sitemap lists
-          them too, but AdSense review follows links from the live site.
+          A signed-out visitor or crawler reaches the policy pages by following
+          links from `/` (the public home) or `/login`, so both carry them. The
+          sitemap lists them too, but AdSense review follows links from the
+          live site.
         */}
         <p className="text-muted-foreground flex items-center gap-4 text-sm">
           <Link href="/privacy" className="underline-offset-4 hover:underline">

@@ -1,8 +1,20 @@
 import { test, expect } from '@playwright/test'
 
 test.describe('Home page', () => {
-  test('unauthenticated user redirected to login from /', async ({ page }) => {
+  test('signed-out visitor gets the public home page at /', async ({ page, request }) => {
+    expect((await request.get('/', { maxRedirects: 0 })).status()).toBe(200)
     await page.goto('/')
+    await expect(page).toHaveURL(/\/$/)
+    await expect(page.getByRole('heading', { name: 'Cybond', level: 1 })).toBeVisible()
+    await expect(page.getByRole('heading', { name: /google calendar/i, level: 2 })).toBeVisible()
+    await expect(page.getByRole('link', { name: /privacy/i })).toHaveAttribute('href', '/privacy')
+    await expect(page.getByRole('link', { name: /terms/i })).toHaveAttribute('href', '/terms')
+    await page.getByRole('link', { name: /sign in/i }).click()
+    await expect(page).toHaveURL(/\/login/)
+  })
+
+  test('unauthenticated user redirected to login from /friends', async ({ page }) => {
+    await page.goto('/friends')
     await expect(page).toHaveURL(/\/login/)
   })
 

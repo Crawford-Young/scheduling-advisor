@@ -77,7 +77,7 @@ describe('syncGoogleAccount', () => {
         access_token: 'at2',
         refresh_token: 'rt2',
         expires_at: 1753500001,
-        scope: `openid email profile ${EVENTS} ${FREEBUSY}`,
+        scope: `openid email profile ${EVENTS}`,
       }),
     )
     const setArg = mockSet.mock.calls[0]![0]
