@@ -5,6 +5,7 @@
 // generate a series' upcoming events. Replaces `event-generation.ts` (the
 // activity-schedule core, retired at A3) with day-iteration over any of the
 // four recurrence frequencies instead of week-anchor iteration over slots.
+import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 const DAYS_PER_WEEK = 7
@@ -46,6 +47,9 @@ export interface GeneratedEventSeed {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+  readonly plan: SessionPlan | null
   readonly startAt: Date
   readonly endAt: Date
 }
@@ -57,6 +61,10 @@ export interface GenerationSeries {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  // Tracking fill fields — stamped onto each occurrence like visibility.
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+  readonly plan: SessionPlan | null
   readonly freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   readonly weekdays: readonly number[] | null
   readonly dayOfMonth: number | null
@@ -278,6 +286,9 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           location: series.location,
           color: series.color,
           visibility: series.visibility,
+          tracked: series.tracked,
+          weeklyTarget: series.weeklyTarget,
+          plan: series.plan,
           startAt: slotStart,
           endAt: new Date(t + series.durationMin * MS_PER_MINUTE),
         })
