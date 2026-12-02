@@ -10,7 +10,12 @@ export default auth((req) => {
   const isLoginPage = req.nextUrl.pathname === '/login'
   const isHealthCheck = req.nextUrl.pathname === '/api/health'
   const isStripeWebhook = req.nextUrl.pathname === '/api/stripe/webhook'
-  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return NextResponse.next()
+  // Browser errors on public pages come from signed-out visitors; the route
+  // rate-limits by IP itself.
+  const isClientErrorReport = req.nextUrl.pathname === '/api/client-errors'
+  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook || isClientErrorReport) {
+    return NextResponse.next()
+  }
 
   if (!isLoggedIn) {
     return NextResponse.redirect(new URL('/login', req.url))
