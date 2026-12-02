@@ -39,6 +39,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 
 import { generateEventsForSeries, generateEvents } from '@/server/generation'
 import { events, eventSeries } from '@/db/schema'
+import type { SessionPlan } from '@/lib/schemas/session-plan'
 
 interface SeriesRow {
   id: string
@@ -49,6 +50,9 @@ interface SeriesRow {
   location: string | null
   color: string | null
   readonly visibility: 'public' | 'busy' | 'private'
+  tracked: boolean
+  weeklyTarget: number | null
+  plan: SessionPlan | null
   freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   weekdays: readonly number[] | null
   dayOfMonth: number | null
@@ -74,6 +78,9 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     location: null,
     color: null,
     visibility: 'private',
+    tracked: false,
+    weeklyTarget: null,
+    plan: null,
     freq: 'weekly',
     weekdays: [1], // Monday
     dayOfMonth: null,
@@ -132,6 +139,40 @@ describe('generateEventsForSeries', () => {
       }
     },
   )
+
+  it('stamps every inserted seed with the series tracked/weeklyTarget/plan fill fields', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const plan: SessionPlan = {
+      routes: [
+        {
+          id: 'r1',
+          name: 'Run',
+          items: [
+            { id: 'i1', name: 'Easy run', dose: { kind: 'duration', minutes: 30 }, cues: [] },
+          ],
+        },
+      ],
+    }
+    const series = makeSeriesRow({ id: 'series-1', tracked: true, weeklyTarget: 2, plan })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows.length).toBeGreaterThan(0)
+    for (const row of insertedRows) {
+      expect(row).toMatchObject({ tracked: true, weeklyTarget: 2, plan })
+    }
+  })
+
+  it('stamps untracked defaults when the series is not tracked', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const series = makeSeriesRow({ id: 'series-1' })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, plan: null })
+  })
 
   it('advances the mark even when zero seeds are due', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')

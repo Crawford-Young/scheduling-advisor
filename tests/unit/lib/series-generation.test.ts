@@ -7,6 +7,7 @@ import {
   type GenerationSeries,
   type GenerationWindow,
 } from '@/lib/series-generation'
+import type { SessionPlan } from '@/lib/schemas/session-plan'
 
 const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000
 const NY = 'America/New_York'
@@ -22,6 +23,9 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     location: null,
     color: null,
     visibility: 'private',
+    tracked: false,
+    weeklyTarget: null,
+    plan: null,
     freq: 'daily',
     weekdays: null,
     dayOfMonth: null,
@@ -101,6 +105,9 @@ describe('generateSeriesSeeds — seed shape', () => {
         location: 'Riverside Park',
         color: '#ff8800',
         visibility: 'public',
+        tracked: false,
+        weeklyTarget: null,
+        plan: null,
         startAt: new Date('2026-01-07T06:00:00.000Z'),
         endAt: new Date('2026-01-07T06:45:00.000Z'),
       },
@@ -119,6 +126,44 @@ describe('generateSeriesSeeds — seed shape', () => {
       expect(seed?.visibility).toBe(visibility)
     },
   )
+})
+
+describe('generateSeriesSeeds — tracking fill fields', () => {
+  const plan: SessionPlan = {
+    routes: [
+      {
+        id: 'r1',
+        name: 'Bodyweight',
+        items: [
+          {
+            id: 'i1',
+            name: 'Push-up',
+            dose: { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 90 },
+            cues: [],
+          },
+        ],
+      },
+    ],
+  }
+  const window: GenerationWindow = {
+    from: new Date('2026-01-07T00:00:00.000Z'),
+    to: new Date('2026-01-10T00:00:00.000Z'),
+  }
+
+  it('stamps tracked, weeklyTarget and plan onto every seed', () => {
+    const series = makeSeries({ freq: 'daily', tracked: true, weeklyTarget: 3, plan })
+    const seeds = generateSeriesSeeds({ series, window })
+    expect(seeds).toHaveLength(3)
+    for (const seed of seeds) {
+      expect(seed).toMatchObject({ tracked: true, weeklyTarget: 3, plan })
+    }
+  })
+
+  it('stamps the untracked defaults when the series is not tracked', () => {
+    const series = makeSeries({ freq: 'daily' })
+    const [seed] = generateSeriesSeeds({ series, window })
+    expect(seed).toMatchObject({ tracked: false, weeklyTarget: null, plan: null })
+  })
 })
 
 describe('generateSeriesSeeds — daily', () => {

@@ -13,6 +13,7 @@ import {
   boolean,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
+import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
 
@@ -166,7 +167,8 @@ export const tokenLedger = pgTable(
 
 // ── Activity model (Wave 3) ──────────────────────────────────────────────────
 // The old `tasks`/`seriesSlotTombstones`/`checkIns` model was dropped in the
-// A8 teardown migration (0019). `activities` is a metadata-only TEMPLATE
+// A8 teardown migration (0019); the `checkIns` table below (0027) is a new,
+// unrelated shape. `activities` is a metadata-only TEMPLATE
 // (min/max session length, weekly session target); `events` are independent
 // originals — no shared-field sync, no grouped deletes. The activity's own
 // `schedule`/`timeZone`/`generatedThrough` columns were dropped in migration
@@ -209,6 +211,11 @@ export const eventSeries = pgTable('event_series', {
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Tracking (habits slice 1) — FILL fields like visibility: stamped onto each
+  // generated occurrence, never retro-edited onto existing rows.
+  tracked: boolean('tracked').notNull().default(false),
+  weeklyTarget: integer('weekly_target'),
+  plan: jsonb('plan').$type<SessionPlan>(),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -253,9 +260,36 @@ export const events = pgTable('events', {
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Tracking (habits slice 1): a tracked event is a habit occurrence.
+  tracked: boolean('tracked').notNull().default(false),
+  weeklyTarget: integer('weekly_target'),
+  plan: jsonb('plan').$type<SessionPlan>(),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
+
+// ── Check-ins (habits slice 1) ───────────────────────────────────────────────
+// One per event occurrence (unique eventId) — a later edit updates the row.
+// `routeId` names the SessionPlan route taken; `results` holds per-item
+// outcomes. The (userId, createdAt) index serves the per-person-per-week measure.
+export const checkIns = pgTable(
+  'check_ins',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    eventId: uuid('event_id')
+      .notNull()
+      .references(() => events.id, { onDelete: 'cascade' })
+      .unique(),
+    routeId: text('route_id'),
+    results: jsonb('results').$type<CheckInResults>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [index('check_ins_user_id_created_at_idx').on(t.userId, t.createdAt)],
+)
 
 // ── Friends (friends-w1) ─────────────────────────────────────────────────────
 // One row per pair: doubles as request queue (pending) and friend edge
