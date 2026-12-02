@@ -288,11 +288,15 @@ export const checkIns = pgTable(
       .unique(),
     seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
     routeId: text('route_id'),
+    // The session's own start time, copied from the event at write time. The
+    // weekly check-in measure groups by this, not created_at, so it survives the
+    // event being deleted and a late check-in counts toward the session's week.
+    occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'date' }).notNull(),
     results: jsonb('results').$type<CheckInResults>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
-  (t) => [index('check_ins_user_id_created_at_idx').on(t.userId, t.createdAt)],
+  (t) => [index('check_ins_user_id_occurred_at_idx').on(t.userId, t.occurredAt)],
 )
 
 // ── Friends (friends-w1) ─────────────────────────────────────────────────────
