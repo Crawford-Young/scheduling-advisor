@@ -1,5 +1,6 @@
 'use server'
 import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { activities, events, calendarPrefs } from '@/db/schema'
@@ -54,7 +55,7 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
   if (!success) return { error: 'Too many requests' }
 
   const parsed = createEventSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const data = parsed.data
   const userId = session.user.id
@@ -100,7 +101,7 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (!success) return { error: 'Too many requests' }
 
   const parsed = updateEventSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, ...fields } = parsed.data
   const userId = session.user.id
@@ -136,7 +137,7 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   }
 
   const revalidated = createEventSchema.safeParse(merged)
-  if (!revalidated.success) return { error: revalidated.error.flatten() }
+  if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // Events are independent originals — every field (including status/locked)
   // is updatable directly on its own row, with NO grouped-edit guard and no
@@ -182,7 +183,7 @@ export async function deleteEvent(input: unknown): Promise<DeleteEventResult> {
   if (!success) return { error: 'Too many requests' }
 
   const parsed = deleteEventSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id } = parsed.data
   const userId = session.user.id

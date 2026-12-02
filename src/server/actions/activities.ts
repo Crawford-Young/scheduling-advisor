@@ -15,7 +15,7 @@ type DeleteActivityResult = { data: { success: boolean } } | { error: unknown }
 
 // Not exported — 'use server' files may only export async functions; this
 // stays module-private.
-const deleteActivitySchema = z.object({ id: z.string().uuid() })
+const deleteActivitySchema = z.object({ id: z.uuid() })
 
 export async function createActivity(input: unknown): Promise<ActivityActionResult> {
   const session = await auth()
@@ -25,7 +25,7 @@ export async function createActivity(input: unknown): Promise<ActivityActionResu
   if (!success) return { error: 'Too many requests' }
 
   const parsed = createActivitySchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const data = parsed.data
   const userId = session.user.id
@@ -64,7 +64,7 @@ export async function updateActivity(input: unknown): Promise<ActivityActionResu
   if (!success) return { error: 'Too many requests' }
 
   const parsed = updateActivitySchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, ...fields } = parsed.data
   const userId = session.user.id
@@ -101,7 +101,7 @@ export async function updateActivity(input: unknown): Promise<ActivityActionResu
   }
 
   const revalidated = createActivitySchema.safeParse(merged)
-  if (!revalidated.success) return { error: revalidated.error.flatten() }
+  if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   const now = new Date()
   const [updated] = await db
@@ -135,7 +135,7 @@ export async function deleteActivity(input: unknown): Promise<DeleteActivityResu
   if (!success) return { error: 'Too many requests' }
 
   const parsed = deleteActivitySchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id } = parsed.data
   const userId = session.user.id

@@ -1,5 +1,6 @@
 'use server'
 import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { friendships } from '@/db/schema'
@@ -26,7 +27,7 @@ export async function sendFriendRequest(input: unknown): Promise<FriendActionRes
   if (!success) return { error: 'Rate limited' }
 
   const parsed = sendFriendRequestSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const userId = session.user.id
   const { addresseeId } = parsed.data
 
@@ -55,7 +56,7 @@ export async function acceptFriendRequest(input: unknown): Promise<FriendActionR
   if (!success) return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [row] = await db
     .update(friendships)
@@ -80,7 +81,7 @@ export async function declineFriendRequest(input: unknown): Promise<FriendDelete
   if (!success) return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [row] = await db
     .delete(friendships)
@@ -104,7 +105,7 @@ export async function cancelFriendRequest(input: unknown): Promise<FriendDeleteR
   if (!success) return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [row] = await db
     .delete(friendships)
@@ -128,7 +129,7 @@ export async function removeFriend(input: unknown): Promise<FriendDeleteResult> 
   if (!success) return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [row] = await db
     .delete(friendships)

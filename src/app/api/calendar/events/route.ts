@@ -8,8 +8,8 @@ import { z } from 'zod'
 
 const createEventBody = z.object({
   title: z.string().min(1).max(200),
-  start: z.string().datetime(),
-  end: z.string().datetime(),
+  start: z.iso.datetime(),
+  end: z.iso.datetime(),
 })
 
 export async function POST(req: NextRequest) {
@@ -22,7 +22,7 @@ export async function POST(req: NextRequest) {
   const body: unknown = await req.json()
   const parsed = createEventBody.safeParse(body)
   if (!parsed.success) {
-    return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
+    return NextResponse.json({ error: z.flattenError(parsed.error) }, { status: 400 })
   }
 
   try {

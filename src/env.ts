@@ -3,15 +3,15 @@ import { z } from 'zod'
 
 export const env = createEnv({
   server: {
-    DATABASE_URL: z.string().url(),
+    DATABASE_URL: z.url(),
     AUTH_SECRET: z.string().min(32),
     AUTH_GOOGLE_ID: z.string().min(1),
     AUTH_GOOGLE_SECRET: z.string().min(1),
     TOKEN_ENC_KEY: z.string().min(1),
-    UPSTASH_REDIS_REST_URL: z.string().url(),
+    UPSTASH_REDIS_REST_URL: z.url(),
     UPSTASH_REDIS_REST_TOKEN: z.string().min(1),
     VAPID_PRIVATE_KEY: z.string().min(1),
-    VAPID_EMAIL: z.string().email(),
+    VAPID_EMAIL: z.email(),
     TRIGGER_API_KEY: z.string().min(1),
     CALENDAR_SERVICE_IMPL: z.enum(['google-calendar']).default('google-calendar'),
     NOTIFICATION_SERVICE_IMPL: z.enum(['web-push']).default('web-push'),
@@ -28,7 +28,7 @@ export const env = createEnv({
   },
   client: {
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1),
-    NEXT_PUBLIC_APP_URL: z.string().url(),
+    NEXT_PUBLIC_APP_URL: z.url(),
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().min(1),
   },
   runtimeEnv: {
