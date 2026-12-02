@@ -774,3 +774,15 @@ describe('spec examples', () => {
     expect(doseSchema.parse(dose)).toEqual({ kind: 'duration', minutes: 1.5 })
   })
 })
+
+describe('sets actual — per-side values', () => {
+  const MAX_SETS = 20
+
+  it('accepts twice the set cap (left then right, alternating)', () => {
+    expect(actualOk({ kind: 'sets', reps: repeat(MAX_SETS * 2, () => 8) })).toBe(true)
+  })
+
+  it('rejects more than twice the set cap', () => {
+    expect(actualOk({ kind: 'sets', reps: repeat(MAX_SETS * 2 + 1, () => 8) })).toBe(false)
+  })
+})
