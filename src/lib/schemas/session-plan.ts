@@ -20,6 +20,8 @@ const MAX_REST_SEC = SECONDS_PER_HOUR
 const MAX_HOLD_SEC = SECONDS_PER_HOUR
 // Per-side holds record one value per side, so the actual array holds twice as many.
 const MAX_HOLD_ACTUALS = MAX_HOLDS * 2
+// Same for per-side sets: one reps value per side, left then right, alternating.
+const MAX_SET_ACTUALS = MAX_SETS * 2
 const MAX_INTERVAL_SEC = SECONDS_PER_HOUR
 const MAX_MINUTES = MINUTES_PER_DAY
 // Minutes are fractional (90 s = 1.5); the shortest planned duration is one second.
@@ -195,7 +197,7 @@ export type CheckInStatus = z.infer<typeof checkInStatusSchema>
 
 const setsActualSchema = z.strictObject({
   kind: z.literal('sets'),
-  reps: z.array(nonNegativeInt(MAX_REPS)).max(MAX_SETS),
+  reps: z.array(nonNegativeInt(MAX_REPS)).max(MAX_SET_ACTUALS),
   weight: weightSchema.optional(),
 })
 
