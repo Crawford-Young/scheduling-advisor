@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { CLIENT_ERROR_BODY_MAX_BYTES } from '@/lib/schemas/client-error'
 
@@ -79,8 +79,35 @@ describe('POST /api/client-errors', () => {
     expect(loggedStack()).not.toMatch(/[\u0000\u001b\r]/)
   })
 
+  it('strips Unicode line separators, NEL and bidi controls', async () => {
+    const tricky = {
+      kind: 'error',
+      message: 'a\u2028b\u2029c\u0085d\u202ee\u2066f',
+      page: '/p',
+    }
+    await POST(request(JSON.stringify(tricky)))
+    expect(loggedStack()).toBe('BrowserError [error] on /p: a b c d e f')
+  })
+
+  it('accepts a JSON content type in any letter case or with a charset', async () => {
+    const res = await POST(
+      request(JSON.stringify(report), { 'Content-Type': 'Application/JSON; charset=utf-8' }),
+    )
+    expect(res.status).toBe(204)
+  })
+
+  it('rejects a content type that only starts with application/json', async () => {
+    const res = await POST(request(JSON.stringify(report), { 'Content-Type': 'application/jsonx' }))
+    expect(res.status).toBe(415)
+  })
+
   describe('rate-limit key', () => {
-    it('prefers the Vercel-set client address', async () => {
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('prefers the Vercel-set client address on Vercel', async () => {
+      vi.stubEnv('VERCEL', '1')
       await POST(
         request(JSON.stringify(report), {
           'x-vercel-forwarded-for': '198.51.100.7',
@@ -88,6 +115,17 @@ describe('POST /api/client-errors', () => {
         }),
       )
       expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:198.51.100.7')
+    })
+
+    it('ignores a client-sent x-vercel-forwarded-for off Vercel', async () => {
+      vi.stubEnv('VERCEL', '')
+      await POST(
+        request(JSON.stringify(report), {
+          'x-vercel-forwarded-for': 'attacker-chosen',
+          'x-forwarded-for': '6.6.6.6, 203.0.113.9',
+        }),
+      )
+      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:203.0.113.9')
     })
 
     it('uses the platform-appended (rightmost) forwarded entry, never the client-supplied one', async () => {
