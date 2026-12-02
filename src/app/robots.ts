@@ -24,6 +24,7 @@ export default function robots(): MetadataRoute.Robots {
           '/feed',
           '/friends',
           '/reflections',
+          '/sessions',
           '/settings',
           '/tokens',
           '/u/',

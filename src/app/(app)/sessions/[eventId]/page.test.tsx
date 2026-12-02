@@ -1,0 +1,229 @@
+import { render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SessionPlan } from '@/lib/schemas/session-plan'
+import SessionPage from './page'
+
+const authMock = vi.fn()
+const getSessionForEventMock = vi.fn()
+const getCalendarPrefsMock = vi.fn()
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    ViewTransition: ({
+      children,
+      enter,
+      exit,
+      default: defaultTransition,
+    }: {
+      readonly children: React.ReactNode
+      readonly enter?: string
+      readonly exit?: string
+      readonly default?: string
+    }) => (
+      <div
+        data-testid="view-transition"
+        data-enter={enter}
+        data-exit={exit}
+        data-default={defaultTransition}
+      >
+        {children}
+      </div>
+    ),
+  }
+})
+
+vi.mock('@/auth', () => ({ auth: () => authMock() }))
+
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+  notFound: vi.fn(() => {
+    throw new Error('NOT_FOUND')
+  }),
+}))
+
+vi.mock('@/server/queries/sessions', () => ({
+  getSessionForEvent: (...args: unknown[]) => getSessionForEventMock(...args),
+}))
+
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefs: () => getCalendarPrefsMock(),
+}))
+
+vi.mock('@/lib/ui', () => ({
+  StaggerReveal: ({
+    children,
+    className,
+  }: {
+    readonly children: React.ReactNode
+    readonly className?: string
+  }) => (
+    <div data-testid="stagger-reveal" className={className}>
+      {children}
+    </div>
+  ),
+}))
+
+vi.mock('@/components/sessions/session-breadcrumb', () => ({
+  SessionBreadcrumb: ({ startAt, title }: { startAt: string | null; title: string }) => (
+    <div data-testid="breadcrumb" data-start-at={startAt ?? ''} data-title={title} />
+  ),
+}))
+
+vi.mock('@/components/sessions/session-when', () => ({
+  SessionWhen: ({
+    startAt,
+    endAt,
+    allDay,
+    use24h,
+  }: {
+    startAt: string | null
+    endAt: string | null
+    allDay: boolean
+    use24h: boolean
+  }) => (
+    <div
+      data-testid="when"
+      data-start-at={startAt ?? ''}
+      data-end-at={endAt ?? ''}
+      data-all-day={String(allDay)}
+      data-use24h={String(use24h)}
+    />
+  ),
+}))
+
+vi.mock('@/components/sessions/session-plan-view', () => ({
+  SessionPlanView: ({
+    plan,
+    durationMin,
+  }: {
+    plan: SessionPlan | null
+    durationMin: number | null
+  }) => (
+    <div
+      data-testid="plan-view"
+      data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
+      data-duration={durationMin === null ? 'none' : String(durationMin)}
+    />
+  ),
+}))
+
+const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+
+const PLAN: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [{ id: 'a', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }],
+    },
+  ],
+}
+
+function makeView(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: EVENT_ID,
+    title: 'Strength',
+    description: 'Full body, easy day',
+    startAt: new Date('2026-11-30T17:15:00.000Z'),
+    endAt: new Date('2026-11-30T18:08:00.000Z'),
+    allDay: false,
+    status: 'pending',
+    plan: PLAN,
+    ...overrides,
+  }
+}
+
+function renderPage(): Promise<React.JSX.Element> {
+  return SessionPage({ params: Promise.resolve({ eventId: EVENT_ID }) })
+}
+
+describe('SessionPage', () => {
+  beforeEach(() => {
+    authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
+    getSessionForEventMock.mockReset().mockResolvedValue(makeView())
+    getCalendarPrefsMock.mockReset().mockResolvedValue({ use24h: true })
+  })
+
+  it('redirects to /login when unauthenticated', async () => {
+    authMock.mockResolvedValueOnce(null)
+    await expect(renderPage()).rejects.toThrow('REDIRECT')
+    expect(getSessionForEventMock).not.toHaveBeenCalled()
+  })
+
+  it('is not found when the session query returns null', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(null)
+    await expect(renderPage()).rejects.toThrow('NOT_FOUND')
+  })
+
+  it('reads the session for the route param', async () => {
+    await renderPage()
+    expect(getSessionForEventMock).toHaveBeenCalledWith(EVENT_ID)
+  })
+
+  it('renders the title as the h1 and the description', async () => {
+    render(await renderPage())
+    expect(screen.getByRole('heading', { level: 1, name: 'Strength' })).toBeInTheDocument()
+    expect(screen.getByText('Full body, easy day')).toBeInTheDocument()
+  })
+
+  it('omits the description paragraph when there is none', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView({ description: null }))
+    render(await renderPage())
+    expect(screen.queryByText('Full body, easy day')).not.toBeInTheDocument()
+  })
+
+  it('threads ISO times and the 24h preference to the breadcrumb and eyebrow', async () => {
+    render(await renderPage())
+    expect(screen.getByTestId('breadcrumb')).toHaveAttribute(
+      'data-start-at',
+      '2026-11-30T17:15:00.000Z',
+    )
+    expect(screen.getByTestId('breadcrumb')).toHaveAttribute('data-title', 'Strength')
+    const when = screen.getByTestId('when')
+    expect(when).toHaveAttribute('data-start-at', '2026-11-30T17:15:00.000Z')
+    expect(when).toHaveAttribute('data-end-at', '2026-11-30T18:08:00.000Z')
+    expect(when).toHaveAttribute('data-all-day', 'false')
+    expect(when).toHaveAttribute('data-use24h', 'true')
+  })
+
+  it('defaults to 12-hour times when the user has no prefs row', async () => {
+    getCalendarPrefsMock.mockResolvedValueOnce(null)
+    render(await renderPage())
+    expect(screen.getByTestId('when')).toHaveAttribute('data-use24h', 'false')
+  })
+
+  it('passes null times through for an unscheduled event', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView({ startAt: null, endAt: null }))
+    render(await renderPage())
+    expect(screen.getByTestId('when')).toHaveAttribute('data-start-at', '')
+    expect(screen.getByTestId('when')).toHaveAttribute('data-end-at', '')
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-duration', 'none')
+  })
+
+  it('passes the plan and duration to the plan view', async () => {
+    render(await renderPage())
+    const view = screen.getByTestId('plan-view')
+    expect(view).toHaveAttribute('data-route-ids', 'main')
+    expect(view).toHaveAttribute('data-duration', '53')
+  })
+
+  it('passes a null plan through for the empty state', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView({ plan: null }))
+    render(await renderPage())
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-route-ids', 'none')
+  })
+
+  it('wraps the page in a reveal ViewTransition with a staggered single-section container', async () => {
+    render(await renderPage())
+    const viewTransition = screen.getByTestId('view-transition')
+    expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
+    expect(viewTransition).toHaveAttribute('data-default', 'none')
+    const stagger = within(viewTransition).getByTestId('stagger-reveal')
+    expect(stagger).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    expect(within(stagger).getByTestId('plan-view')).toBeInTheDocument()
+  })
+})

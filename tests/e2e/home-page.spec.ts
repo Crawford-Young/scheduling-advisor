@@ -23,6 +23,11 @@ test.describe('Home page', () => {
     await expect(page).toHaveURL(/\/login/)
   })
 
+  test('unauthenticated user redirected to login from a session page', async ({ page }) => {
+    await page.goto('/sessions/00000000-0000-0000-0000-000000000000')
+    await expect(page).toHaveURL(/\/login/)
+  })
+
   test('unauthenticated user redirected to login from /activities', async ({ page }) => {
     await page.goto('/activities')
     await expect(page).toHaveURL(/\/login/)

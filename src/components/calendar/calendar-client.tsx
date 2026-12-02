@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
+import Link from 'next/link'
 import {
   WeekCalendarView,
   SleepToggle,
@@ -242,6 +243,38 @@ interface CalendarClientProps {
   readonly use24h: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
   readonly defaultVisibility: Visibility
+  /**
+   * Event id → one-line session-plan summary, for events whose own or series
+   * plan resolves (built server-side). Feeds the chip popover's session block.
+   */
+  readonly sessionSummaries?: Readonly<Record<string, string>>
+}
+
+const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
+
+// resyncToken interaction: none needed. The popover reads summaries from the
+// `sessionSummaries` PROP keyed by event id, not from the library's internal
+// `localEvents`, so every router.refresh() delivers fresh plans without a
+// token bump. An optimistically created event has no summary until the
+// refresh lands.
+function SessionPopoverBlock({
+  eventId,
+  summary,
+}: {
+  readonly eventId: string
+  readonly summary: string
+}): React.JSX.Element {
+  return (
+    <div className="border-border space-y-1 border-t px-3 py-2">
+      <p className="text-muted-foreground text-xs">{summary}</p>
+      <Link
+        href={`/sessions/${eventId}`}
+        className="text-foreground text-xs font-medium underline underline-offset-4"
+      >
+        Open session
+      </Link>
+    </div>
+  )
 }
 
 export function CalendarClient({
@@ -253,6 +286,7 @@ export function CalendarClient({
   dayWindows,
   use24h,
   defaultVisibility,
+  sessionSummaries = NO_SESSION_SUMMARIES,
 }: CalendarClientProps): React.JSX.Element {
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
@@ -621,6 +655,12 @@ export function CalendarClient({
           sleepEnd={sleepEnd}
           dayWindows={dayWindows}
           use24h={use24h}
+          renderEventPopover={(e) => {
+            const summary = sessionSummaries[e.id]
+            return summary === undefined ? null : (
+              <SessionPopoverBlock eventId={e.id} summary={summary} />
+            )
+          }}
         />
       </div>
 
