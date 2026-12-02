@@ -3,10 +3,13 @@ import { z } from 'zod'
 // Session-content model for tracked events/series (habits slice 1). A
 // SessionPlan is stored in the `plan` jsonb column of `events`/`event_series`;
 // CheckInResults is stored in `check_ins.results`. Pure module — no db or auth
-// imports — so it is safe to import from client components.
+// imports — so it is safe to import from client components. Every object is
+// strict: an unknown key is rejected, never silently stripped, so a plan an LLM
+// wrote can't lose fields on the way into the database.
 
 // ── Caps ──────────────────────────────────────────────────────────────────────
 // Generous bounds that reject garbage without constraining any real session.
+const SECONDS_PER_MINUTE = 60
 const SECONDS_PER_HOUR = 3600
 const MINUTES_PER_DAY = 24 * 60
 
@@ -15,8 +18,12 @@ const MAX_REPS = 500
 const MAX_HOLDS = 20
 const MAX_REST_SEC = SECONDS_PER_HOUR
 const MAX_HOLD_SEC = SECONDS_PER_HOUR
+// Per-side holds record one value per side, so the actual array holds twice as many.
+const MAX_HOLD_ACTUALS = MAX_HOLDS * 2
 const MAX_INTERVAL_SEC = SECONDS_PER_HOUR
 const MAX_MINUTES = MINUTES_PER_DAY
+// Minutes are fractional (90 s = 1.5); the shortest planned duration is one second.
+const MIN_DOSE_MINUTES = 1 / SECONDS_PER_MINUTE
 const MAX_ROUNDS = 100
 const MAX_CIRCUIT_PARTS = 20
 const MAX_CUES = 10
@@ -47,24 +54,36 @@ function boundedText(max: number): z.ZodString {
   return z.string().min(1).max(max)
 }
 
+// Rest may be zero (supersets, back-to-back rounds).
+const restSecSchema = nonNegativeInt(MAX_REST_SEC)
+
 const idSchema = boundedText(MAX_ID_LENGTH)
 const nameSchema = boundedText(MAX_NAME_LENGTH)
 const effortSchema = boundedText(MAX_EFFORT_LENGTH)
+const cuesSchema = z.array(boundedText(MAX_CUE_LENGTH)).max(MAX_CUES)
+// Free text, never a number: "25 lb", "red band", "2 × 12 kg".
+const weightSchema = boundedText(MAX_WEIGHT_LENGTH)
 const perSideSchema = z.boolean().optional()
 
+function isUnique(keys: readonly string[]): boolean {
+  return new Set(keys).size === keys.length
+}
+
 function hasUniqueIds(entries: readonly { readonly id: string }[]): boolean {
-  return new Set(entries.map((e) => e.id)).size === entries.length
+  return isUnique(entries.map((e) => e.id))
 }
 
 // ── Doses ─────────────────────────────────────────────────────────────────────
 
 const setsDoseSchema = z
-  .object({
+  .strictObject({
     kind: z.literal('sets'),
     sets: positiveInt(MAX_SETS),
     repsMin: positiveInt(MAX_REPS),
     repsMax: positiveInt(MAX_REPS),
-    restSec: positiveInt(MAX_REST_SEC),
+    restSec: restSecSchema,
+    // Planned load; progression writes the next weight here.
+    weight: weightSchema.optional(),
     perSide: perSideSchema,
   })
   .refine((d) => d.repsMax >= d.repsMin, {
@@ -72,27 +91,27 @@ const setsDoseSchema = z
     path: ['repsMax'],
   })
 
-const holdDoseSchema = z.object({
+const holdDoseSchema = z.strictObject({
   kind: z.literal('hold'),
   holds: positiveInt(MAX_HOLDS),
   holdSec: positiveInt(MAX_HOLD_SEC),
-  restSec: positiveInt(MAX_REST_SEC).optional(),
+  restSec: restSecSchema.optional(),
   perSide: perSideSchema,
 })
 
-const durationDoseSchema = z.object({
+const durationDoseSchema = z.strictObject({
   kind: z.literal('duration'),
-  minutes: positiveInt(MAX_MINUTES),
+  minutes: z.number().min(MIN_DOSE_MINUTES).max(MAX_MINUTES),
   // Free-text intensity, e.g. "conversational pace".
   effort: effortSchema.optional(),
   perSide: perSideSchema,
 })
 
-const intervalsDoseSchema = z.object({
+const intervalsDoseSchema = z.strictObject({
   kind: z.literal('intervals'),
   rounds: positiveInt(MAX_ROUNDS),
   workSec: positiveInt(MAX_INTERVAL_SEC),
-  restSec: positiveInt(MAX_INTERVAL_SEC),
+  restSec: nonNegativeInt(MAX_INTERVAL_SEC),
   workEffort: effortSchema.optional(),
   restEffort: effortSchema.optional(),
   perSide: perSideSchema,
@@ -106,13 +125,24 @@ const circuitPartDoseSchema = z.discriminatedUnion('kind', [
   intervalsDoseSchema,
 ])
 
-const circuitDoseSchema = z.object({
+const circuitPartSchema = z.strictObject({
+  // Unique within the circuit; a circuit actual's per-part results key on it.
+  id: idSchema,
+  name: nameSchema,
+  dose: circuitPartDoseSchema,
+  cues: cuesSchema.optional(),
+})
+
+const circuitDoseSchema = z.strictObject({
   kind: z.literal('circuit'),
   rounds: positiveInt(MAX_ROUNDS),
   parts: z
-    .array(z.object({ name: nameSchema, dose: circuitPartDoseSchema }))
+    .array(circuitPartSchema)
     .nonempty()
-    .max(MAX_CIRCUIT_PARTS),
+    .max(MAX_CIRCUIT_PARTS)
+    .refine(hasUniqueIds, 'Part ids must be unique within a circuit'),
+  // Rest between rounds.
+  restSec: restSecSchema.optional(),
   perSide: perSideSchema,
 })
 
@@ -127,17 +157,17 @@ export type Dose = z.infer<typeof doseSchema>
 
 // ── Items, routes, plan ───────────────────────────────────────────────────────
 
-export const sessionItemSchema = z.object({
+export const sessionItemSchema = z.strictObject({
   id: idSchema,
   name: nameSchema,
   dose: doseSchema,
-  cues: z.array(boundedText(MAX_CUE_LENGTH)).max(MAX_CUES),
+  cues: cuesSchema,
   // Names the bodyweight progression step, e.g. "Incline push-up".
   variant: boundedText(MAX_VARIANT_LENGTH).optional(),
 })
 export type SessionItem = z.infer<typeof sessionItemSchema>
 
-export const sessionRouteSchema = z.object({
+export const sessionRouteSchema = z.strictObject({
   id: idSchema,
   name: nameSchema,
   items: z
@@ -149,7 +179,7 @@ export const sessionRouteSchema = z.object({
 export type SessionRoute = z.infer<typeof sessionRouteSchema>
 
 // One route = no choice; several = alternatives (e.g. "Bodyweight" or "Weights").
-export const sessionPlanSchema = z.object({
+export const sessionPlanSchema = z.strictObject({
   routes: z
     .array(sessionRouteSchema)
     .nonempty()
@@ -163,24 +193,59 @@ export type SessionPlan = z.infer<typeof sessionPlanSchema>
 export const checkInStatusSchema = z.enum(['done', 'partial', 'skipped'])
 export type CheckInStatus = z.infer<typeof checkInStatusSchema>
 
+const setsActualSchema = z.strictObject({
+  kind: z.literal('sets'),
+  reps: z.array(nonNegativeInt(MAX_REPS)).max(MAX_SETS),
+  weight: weightSchema.optional(),
+})
+
+const holdActualSchema = z.strictObject({
+  kind: z.literal('hold'),
+  // Seconds per hold. A perSide hold records left then right, alternating:
+  // [L1, R1, L2, R2, …] — hence twice the planned-hold cap.
+  holdSec: z.array(nonNegativeInt(MAX_HOLD_SEC)).max(MAX_HOLD_ACTUALS),
+  weight: weightSchema.optional(),
+})
+
+const durationActualSchema = z.strictObject({
+  kind: z.literal('duration'),
+  minutes: z.number().nonnegative().max(MAX_MINUTES),
+})
+
+const intervalsActualSchema = z.strictObject({
+  kind: z.literal('intervals'),
+  rounds: nonNegativeInt(MAX_ROUNDS),
+})
+
+// Mirrors circuitPartDoseSchema: a part's actual is any kind except circuit.
+const circuitPartActualSchema = z.discriminatedUnion('kind', [
+  setsActualSchema,
+  holdActualSchema,
+  durationActualSchema,
+  intervalsActualSchema,
+])
+
+const circuitActualSchema = z.strictObject({
+  kind: z.literal('circuit'),
+  rounds: nonNegativeInt(MAX_ROUNDS),
+  // Optional per-part detail, keyed by the circuit part's id.
+  parts: z
+    .array(z.strictObject({ partId: idSchema, actual: circuitPartActualSchema }))
+    .max(MAX_CIRCUIT_PARTS)
+    .refine((parts) => isUnique(parts.map((p) => p.partId)), 'Each part may appear at most once')
+    .optional(),
+})
+
 export const checkInActualSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('sets'),
-    reps: z.array(nonNegativeInt(MAX_REPS)).max(MAX_SETS),
-    // Free text, never a number: "25 lb", "red band", "2 × 12 kg".
-    weight: boundedText(MAX_WEIGHT_LENGTH).optional(),
-  }),
-  z.object({
-    kind: z.literal('hold'),
-    holdSec: z.array(nonNegativeInt(MAX_HOLD_SEC)).max(MAX_HOLDS),
-  }),
-  z.object({ kind: z.literal('duration'), minutes: nonNegativeInt(MAX_MINUTES) }),
-  z.object({ kind: z.literal('intervals'), rounds: nonNegativeInt(MAX_ROUNDS) }),
-  z.object({ kind: z.literal('circuit'), rounds: nonNegativeInt(MAX_ROUNDS) }),
+  setsActualSchema,
+  holdActualSchema,
+  durationActualSchema,
+  intervalsActualSchema,
+  circuitActualSchema,
 ])
 export type CheckInActual = z.infer<typeof checkInActualSchema>
 
-export const checkInResultSchema = z.object({
+export const checkInResultSchema = z.strictObject({
   itemId: idSchema,
   status: checkInStatusSchema,
   actual: checkInActualSchema.optional(),
@@ -191,8 +256,5 @@ export type CheckInResult = z.infer<typeof checkInResultSchema>
 export const checkInResultsSchema = z
   .array(checkInResultSchema)
   .max(MAX_RESULTS)
-  .refine(
-    (results) => new Set(results.map((r) => r.itemId)).size === results.length,
-    'Each item may appear at most once',
-  )
+  .refine((results) => isUnique(results.map((r) => r.itemId)), 'Each item may appear at most once')
 export type CheckInResults = z.infer<typeof checkInResultsSchema>

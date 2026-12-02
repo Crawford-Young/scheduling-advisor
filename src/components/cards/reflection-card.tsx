@@ -10,9 +10,11 @@ export const reflectionCardPropsSchema = z.object({
 export type ReflectionCardProps = z.infer<typeof reflectionCardPropsSchema>
 
 /**
- * Display-only (A8, activity-model wave): the `check_ins` table and its
- * `completeCheckIn` action were dropped with the old model, so this card can
- * no longer accept a rating/reflection submission. It is kept, non-interactive,
+ * Display-only (A8, activity-model wave): the OLD `check_ins` table and its
+ * `completeCheckIn` action were dropped with the old model in 0019, so this card
+ * can no longer accept a rating/reflection submission. The `check_ins` table
+ * that exists since 0027 (habits slice 1) is new and unrelated; this card never
+ * touches it. It is kept, non-interactive,
  * purely to render OLD persisted chat messages via `tool-result-renderer.tsx`'s
  * legacy `showReflectionCard` map — see AGENTS.md.
  */

@@ -1,5 +1,5 @@
 {
-  "id": "66544a73-3667-4da1-a2d3-3fc66043f4ee",
+  "id": "25622fea-81cf-4a86-be74-c50d02894675",
   "prevId": "ba680bdf-63cf-4808-829a-91dcb1e501fe",
   "version": "7",
   "dialect": "postgresql",
@@ -307,7 +307,13 @@
           "name": "event_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
+        },
+        "series_id": {
+          "name": "series_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
         },
         "route_id": {
           "name": "route_id",
@@ -375,7 +381,16 @@
           "tableTo": "events",
           "columnsFrom": ["event_id"],
           "columnsTo": ["id"],
-          "onDelete": "cascade",
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "check_ins_series_id_event_series_id_fk": {
+          "name": "check_ins_series_id_event_series_id_fk",
+          "tableFrom": "check_ins",
+          "tableTo": "event_series",
+          "columnsFrom": ["series_id"],
+          "columnsTo": ["id"],
+          "onDelete": "set null",
           "onUpdate": "no action"
         }
       },
