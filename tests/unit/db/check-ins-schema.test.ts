@@ -45,6 +45,25 @@ describe('check_ins table', () => {
     expect(getTableConfig(fk.reference().foreignTable).name).toBe(getTableConfig(eventSeries).name)
   })
 
+  it('records the occurrence time, so the weekly measure survives an event delete', () => {
+    const occurredAt = column('occurred_at')
+    expect(occurredAt.notNull).toBe(true)
+    expect(occurredAt.getSQLType()).toBe('timestamp with time zone')
+  })
+
+  it('indexes the weekly measure by user and occurrence time', () => {
+    const index = config.indexes.find((i) => i.config.name === 'check_ins_user_id_occurred_at_idx')
+    expect(index?.config.columns.map((c) => ('name' in c ? c.name : ''))).toEqual([
+      'user_id',
+      'occurred_at',
+    ])
+  })
+
+  it('stores created_at and updated_at as timestamptz', () => {
+    expect(column('created_at').getSQLType()).toBe('timestamp with time zone')
+    expect(column('updated_at').getSQLType()).toBe('timestamp with time zone')
+  })
+
   it('still cascades on user delete', () => {
     expect(foreignKeyOn('user_id').onDelete).toBe('cascade')
   })

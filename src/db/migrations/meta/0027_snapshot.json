@@ -1,5 +1,5 @@
 {
-  "id": "25622fea-81cf-4a86-be74-c50d02894675",
+  "id": "00a997e7-af28-4812-8267-6166495e86dc",
   "prevId": "ba680bdf-63cf-4808-829a-91dcb1e501fe",
   "version": "7",
   "dialect": "postgresql",
@@ -321,6 +321,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "occurred_at": {
+          "name": "occurred_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
         "results": {
           "name": "results",
           "type": "jsonb",
@@ -343,8 +349,8 @@
         }
       },
       "indexes": {
-        "check_ins_user_id_created_at_idx": {
-          "name": "check_ins_user_id_created_at_idx",
+        "check_ins_user_id_occurred_at_idx": {
+          "name": "check_ins_user_id_occurred_at_idx",
           "columns": [
             {
               "expression": "user_id",
@@ -353,7 +359,7 @@
               "nulls": "last"
             },
             {
-              "expression": "created_at",
+              "expression": "occurred_at",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
