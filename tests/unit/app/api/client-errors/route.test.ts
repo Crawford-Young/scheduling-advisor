@@ -82,11 +82,11 @@ describe('POST /api/client-errors', () => {
   it('strips Unicode line separators, NEL and bidi controls', async () => {
     const tricky = {
       kind: 'error',
-      message: 'a\u2028b\u2029c\u0085d\u202ee\u2066f',
+      message: 'a\u2028b\u2029c\u0085d\u202ae\u202ef\u2066g\u2069h\u0080i\u009fj',
       page: '/p',
     }
     await POST(request(JSON.stringify(tricky)))
-    expect(loggedStack()).toBe('BrowserError [error] on /p: a b c d e f')
+    expect(loggedStack()).toBe('BrowserError [error] on /p: a b c d e f g h i j')
   })
 
   it('accepts a JSON content type in any letter case or with a charset', async () => {
@@ -155,6 +155,15 @@ describe('POST /api/client-errors', () => {
     const res = await POST(stub)
     expect(res.status).toBe(403)
     expect(mockRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it.each(['same-site', 'none'])('returns 403 for sec-fetch-site %s', async (site) => {
+    const stub = {
+      headers: new Headers({ 'content-type': 'application/json', 'sec-fetch-site': site }),
+      text: vi.fn(),
+    } as unknown as NextRequest
+    const res = await POST(stub)
+    expect(res.status).toBe(403)
   })
 
   it('accepts a same-origin request', async () => {
