@@ -16,7 +16,23 @@ function truncate(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value
 }
 
-function describeReason(reason: unknown): { message: string; stack?: string } {
+interface DescribedError {
+  readonly message: string
+  readonly stack?: string
+}
+
+/**
+ * Benign browser noise that is not an app bug: the ResizeObserver loop notice
+ * (the fab position hook observes the sidebar) and opaque cross-origin script
+ * errors, which carry no message, file or stack to act on.
+ */
+const IGNORED_MESSAGES: readonly RegExp[] = [/^ResizeObserver loop/, /^Script error\.?$/]
+
+export function isIgnoredClientError(message: string): boolean {
+  return IGNORED_MESSAGES.some((pattern) => pattern.test(message))
+}
+
+function describeReason(reason: unknown): DescribedError {
   if (reason instanceof Error) return { message: reason.message, stack: reason.stack }
   try {
     return { message: String(reason) }
@@ -76,6 +92,7 @@ export function createClientErrorHandler(
   return (event) => {
     if (seen.size >= MAX_REPORTS_PER_PAGE) return
     const report = toClientErrorReport(event, getPage())
+    if (isIgnoredClientError(report.message)) return
     const key = `${report.kind}:${report.message}`
     if (seen.has(key)) return
     seen.add(key)
