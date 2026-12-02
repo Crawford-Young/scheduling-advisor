@@ -270,8 +270,12 @@ export const events = pgTable('events', {
 
 // ── Check-ins (habits slice 1) ───────────────────────────────────────────────
 // One per event occurrence (unique eventId) — a later edit updates the row.
-// `routeId` names the SessionPlan route taken; `results` holds per-item
-// outcomes. The (userId, createdAt) index serves the per-person-per-week measure.
+// A check-in OUTLIVES its event: TTL and manual deletes null `eventId` (and a
+// series delete nulls `seriesId`, recorded at write time) instead of
+// cascading, so the weekly check-in measure survives. Unique still holds —
+// Postgres treats NULLs as distinct. `routeId` names the SessionPlan route
+// taken; `results` holds per-item outcomes. The (userId, createdAt) index
+// serves the per-person-per-week measure.
 export const checkIns = pgTable(
   'check_ins',
   {
@@ -280,9 +284,9 @@ export const checkIns = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
     eventId: uuid('event_id')
-      .notNull()
-      .references(() => events.id, { onDelete: 'cascade' })
+      .references(() => events.id, { onDelete: 'set null' })
       .unique(),
+    seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),
     routeId: text('route_id'),
     results: jsonb('results').$type<CheckInResults>().notNull(),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
