@@ -10,12 +10,7 @@ export default auth((req) => {
   const isLoginPage = req.nextUrl.pathname === '/login'
   const isHealthCheck = req.nextUrl.pathname === '/api/health'
   const isStripeWebhook = req.nextUrl.pathname === '/api/stripe/webhook'
-  // Browser errors on public pages come from signed-out visitors; the route
-  // rate-limits by IP itself.
-  const isClientErrorReport = req.nextUrl.pathname === '/api/client-errors'
-  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook || isClientErrorReport) {
-    return NextResponse.next()
-  }
+  if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return NextResponse.next()
 
   if (!isLoggedIn) {
     return NextResponse.redirect(new URL('/login', req.url))
@@ -44,6 +39,9 @@ export default auth((req) => {
 export const config = {
   matcher: [
     '/(activities|calendar|chat|feed|friends|reflections|settings|tokens|u|upgrade)(/.*)?',
-    '/api/(.*)',
+    // Every API route except the public browser-error sink, which signed-out
+    // visitors post to. Excluded here rather than exempted in the handler, so
+    // Auth.js never does a session lookup for it.
+    '/api/((?!client-errors$).*)',
   ],
 }

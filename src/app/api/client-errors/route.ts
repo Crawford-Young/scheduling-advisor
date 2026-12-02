@@ -17,24 +17,36 @@ const HTTP_TOO_MANY_REQUESTS = 429
 
 const STACK_LINE_PREFIX = '    | '
 
+const JSON_CONTENT_TYPE = /^application\/json\s*(;|$)/i
+
 /**
  * The rate-limit key. Never the LEFTMOST `x-forwarded-for` entry: behind
  * Google's front end the client's own value is kept and the real address is
- * appended, so the leftmost entry is attacker-chosen. Vercel sets
- * `x-vercel-forwarded-for` itself. Elsewhere the RIGHTMOST entry was added by
- * the platform; at worst it is a shared proxy address, which coarsens the
- * bucket (fails closed) rather than letting a caller mint fresh ones.
+ * appended, so the leftmost entry is attacker-chosen. `x-vercel-forwarded-for`
+ * is trusted ONLY on Vercel (`VERCEL=1`), whose edge sets it; anywhere else it
+ * is an ordinary client-sent header. Off Vercel the RIGHTMOST entry is the one
+ * the platform appended. If a load balancer appends its own address after the
+ * client's, that entry is shared by every visitor, so the per-IP bucket becomes
+ * one site-wide bucket: confirm the App Hosting header layout at cutover.
  */
 function clientIp(req: NextRequest): string {
-  const vercel = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
-  if (vercel) return vercel
+  if (process.env.VERCEL === '1') {
+    const vercel = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
+    if (vercel) return vercel
+  }
   const forwarded = req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
   return forwarded || 'unknown'
 }
 
-/** Strip CR/LF and other control characters so a field can never forge a log line. */
+/**
+ * Strip control characters (C0, DEL, C1 including NEL), the Unicode line and
+ * paragraph separators, and bidi overrides/isolates, so a field can never forge
+ * a log line or reorder how it renders.
+ */
+const UNSAFE_LOG_CHARS = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g
+
 function oneLine(value: string): string {
-  return value.replace(/[\u0000-\u001f\u007f]+/g, ' ')
+  return value.replace(UNSAFE_LOG_CHARS, ' ')
 }
 
 function toError(report: ClientErrorReport): Error {
@@ -70,7 +82,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Forbidden' }, { status: HTTP_FORBIDDEN })
   }
   // application/json is not a CORS-simple type, so requiring it forces a preflight cross-site.
-  if (!req.headers.get('content-type')?.startsWith('application/json')) {
+  if (!JSON_CONTENT_TYPE.test(req.headers.get('content-type') ?? '')) {
     return NextResponse.json(
       { error: 'Unsupported media type' },
       { status: HTTP_UNSUPPORTED_MEDIA_TYPE },

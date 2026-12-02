@@ -7,8 +7,7 @@ import { describe, it, expect, vi } from 'vitest'
 // against those — it imported nothing from the app and could not fail.
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
 
-const proxyModule = await import('@/proxy')
-const { config } = proxyModule
+const { config } = await import('@/proxy')
 
 /**
  * Public paths must never reach the auth proxy. Before the AdSense compliance
@@ -26,6 +25,8 @@ const PUBLIC_PATHS = [
   '/terms',
   '/login',
   '/definitely-not-a-real-page',
+  // Public browser-error sink: signed-out visitors post to it.
+  '/api/client-errors',
 ]
 
 const PROTECTED_PATHS = [
@@ -42,6 +43,8 @@ const PROTECTED_PATHS = [
   '/u/someone',
   '/upgrade',
   '/api/calendar/events',
+  '/api/client-errors/extra',
+  '/api/client-errors-not',
 ]
 
 function matches(pathname: string): boolean {
@@ -61,25 +64,5 @@ describe('proxy matcher', () => {
     expect(matches('/_next/static/chunk.js')).toBe(false)
     expect(matches('/favicon.ico')).toBe(false)
     expect(matches('/og.png')).toBe(false)
-  })
-})
-
-describe('proxy handler exemptions', () => {
-  // `@/auth` is stubbed to a pass-through, so the default export IS the handler.
-  type Handler = (req: unknown) => Response
-  const handler = proxyModule.default as unknown as Handler
-
-  function signedOut(pathname: string): unknown {
-    return { auth: null, nextUrl: { pathname }, url: `http://localhost${pathname}` }
-  }
-
-  it('lets a signed-out browser error report through to its route', () => {
-    const res = handler(signedOut('/api/client-errors'))
-    expect(res.headers.get('location')).toBeNull()
-  })
-
-  it('still redirects a signed-out caller on other API routes', () => {
-    const res = handler(signedOut('/api/calendar/events'))
-    expect(res.headers.get('location')).toBe('http://localhost/login')
   })
 })
