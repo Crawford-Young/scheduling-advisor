@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
@@ -116,6 +116,7 @@ interface WeekCalendarViewProps {
   readonly sleepEnd?: number
   readonly dayWindows?: readonly MockDayWindow[]
   readonly use24h?: boolean
+  readonly renderEventPopover?: (e: MockLibEvent) => React.ReactNode
 }
 
 interface MockEventFormRecurrence {
@@ -275,6 +276,12 @@ vi.mock('@/lib/ui', () => ({
       // this prop being provided — the app no longer passes it.
       data-has-create-activity-request={String('onCreateActivityRequest' in props)}
     >
+      {/* Each event's popover extension, rendered the way the chip popover does. */}
+      {(props.events ?? []).map((e) => (
+        <div key={e.id} data-testid={`popover-extra-${e.id}`}>
+          {props.renderEventPopover?.(e)}
+        </div>
+      ))}
       <button
         type="button"
         onClick={() =>
@@ -1456,5 +1463,43 @@ describe('CalendarClient — sleep toggle', () => {
     expect(view.dataset.sleepEnabled).toBe('true')
     expect(view.dataset.hourStart).toBe('0')
     expect(view.dataset.hourCount).toBe('24')
+  })
+})
+
+describe('CalendarClient — session summary in the event popover', () => {
+  beforeEach(resetMocks)
+
+  function renderWithSummaries(sessionSummaries?: Readonly<Record<string, string>>): void {
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={EVENTS}
+        activities={ACTIVITIES}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        sessionSummaries={sessionSummaries}
+      />,
+    )
+  }
+
+  it('shows the summary and an Open session link for an event with a plan', () => {
+    renderWithSummaries({ 'evt-1': '4 items · Squat, Push-up, Row …' })
+    const extra = screen.getByTestId('popover-extra-evt-1')
+    expect(extra).toHaveTextContent('4 items · Squat, Push-up, Row …')
+    const link = within(extra).getByRole('link', { name: 'Open session' })
+    expect(link).toHaveAttribute('href', '/sessions/evt-1')
+  })
+
+  it('adds nothing to the popover of an event without a plan', () => {
+    renderWithSummaries({ 'evt-1': '1 item · Squat' })
+    expect(screen.getByTestId('popover-extra-evt-done')).toBeEmptyDOMElement()
+  })
+
+  it('adds nothing when no summaries are passed', () => {
+    renderWithSummaries()
+    expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
   })
 })

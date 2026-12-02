@@ -1,0 +1,60 @@
+import * as React from 'react'
+import { ViewTransition } from 'react'
+import { auth } from '@/auth'
+import { notFound, redirect } from 'next/navigation'
+import { getSessionForEvent } from '@/server/queries/sessions'
+import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { SessionBreadcrumb } from '@/components/sessions/session-breadcrumb'
+import { SessionWhen } from '@/components/sessions/session-when'
+import { SessionPlanView } from '@/components/sessions/session-plan-view'
+import { StaggerReveal } from '@/lib/ui'
+import { sessionDurationMinutes } from '@/lib/session-plan-format'
+
+interface SessionPageProps {
+  readonly params: Promise<{ eventId: string }>
+}
+
+/**
+ * A habit occurrence's session page (habits slice 3): what the session holds,
+ * before it starts. Owner-only — `getSessionForEvent` scopes the read to the
+ * session user, so someone else's event id is a 404. Times are formatted in the
+ * browser (`SessionWhen`), never here, because the server cannot know the
+ * viewer's zone.
+ */
+export default async function SessionPage({
+  params,
+}: SessionPageProps): Promise<React.JSX.Element> {
+  const session = await auth()
+  if (!session?.user?.id) redirect('/login')
+
+  const { eventId } = await params
+  const [view, prefs] = await Promise.all([getSessionForEvent(eventId), getCalendarPrefs()])
+  if (view === null) notFound()
+
+  const startAt = view.startAt?.toISOString() ?? null
+  const endAt = view.endAt?.toISOString() ?? null
+
+  return (
+    <ViewTransition enter="reveal-enter" default="none">
+      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+        <SessionBreadcrumb startAt={startAt} title={view.title} />
+        <div className="space-y-2">
+          <SessionWhen
+            startAt={startAt}
+            endAt={endAt}
+            allDay={view.allDay}
+            use24h={prefs?.use24h ?? false}
+          />
+          <h1 className="text-2xl font-semibold tracking-tight break-words">{view.title}</h1>
+          {view.description !== null && (
+            <p className="text-muted-foreground break-words">{view.description}</p>
+          )}
+        </div>
+        <SessionPlanView
+          plan={view.plan}
+          durationMin={sessionDurationMinutes(view.startAt, view.endAt, view.allDay)}
+        />
+      </StaggerReveal>
+    </ViewTransition>
+  )
+}

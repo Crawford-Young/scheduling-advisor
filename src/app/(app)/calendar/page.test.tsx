@@ -8,6 +8,7 @@ const getUserActivitiesMock = vi.fn()
 const safeDeleteExpiredEventsMock = vi.fn()
 const safeGenerateEventsMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
+const getSeriesForUserMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -64,6 +65,12 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
   getCalendarPrefs: () => getCalendarPrefsMock(),
 }))
 
+vi.mock('@/server/queries/series', () => ({
+  getSeriesForUser: (...args: unknown[]) => getSeriesForUserMock(...args),
+}))
+
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+
 interface MockClientEvent {
   readonly id: string
   readonly activityId: string | null
@@ -81,13 +88,16 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     weekStart,
     events,
     activities,
+    sessionSummaries,
   }: {
     weekStart: string
     events: readonly MockClientEvent[]
     activities: readonly MockActivityOption[]
+    sessionSummaries?: Readonly<Record<string, string>>
   }) => (
     <div
       data-testid="calendar-client"
+      data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
       data-week-start={weekStart}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
@@ -160,6 +170,7 @@ describe('CalendarPage', () => {
     safeDeleteExpiredEventsMock.mockReset().mockResolvedValue(undefined)
     safeGenerateEventsMock.mockReset().mockResolvedValue(undefined)
     getCalendarPrefsMock.mockReset().mockResolvedValue(null)
+    getSeriesForUserMock.mockReset().mockResolvedValue([])
   })
 
   it('sweeps TTL then generation before reading events', async () => {
@@ -228,6 +239,39 @@ describe('CalendarPage', () => {
     getUserActivitiesMock.mockResolvedValueOnce([makeActivity({ id: 'act-1', minDurationMin: 25 })])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     expect(getByTestId('calendar-client')).toHaveAttribute('data-activity-options', 'act-1:25')
+  })
+
+  it('builds session summaries from event plans, falling back to the series plan', async () => {
+    const plan = (names: readonly string[]) => ({
+      routes: [
+        {
+          id: 'r',
+          name: 'R',
+          items: names.map((name, i) => ({
+            id: `i${i}`,
+            name,
+            dose: { kind: 'duration', minutes: 5 },
+            cues: [],
+          })),
+        },
+      ],
+    })
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ id: 'own', seriesId: null, plan: plan(['Squat', 'Row']) }),
+      makeEvent({ id: 'from-series', seriesId: 'ser-1', plan: null }),
+      makeEvent({ id: 'none', seriesId: null, plan: null }),
+    ])
+    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', plan: plan(['Pigeon']) }])
+
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+
+    expect(getSeriesForUserMock).toHaveBeenCalledWith('user-1')
+    expect(
+      JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
+    ).toEqual({
+      own: '2 items · Squat, Row',
+      'from-series': '1 item · Pigeon',
+    })
   })
 
   it('wraps the page in a reveal ViewTransition (no StaggerReveal)', async () => {
