@@ -52,9 +52,11 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  const dbEvents = await getUserEvents()
-  const activities = await getUserActivities()
-  const series = await getSeriesForUser(session.user.id)
+  const [dbEvents, activities, series] = await Promise.all([
+    getUserEvents(),
+    getUserActivities(),
+    getSeriesForUser(session.user.id),
+  ])
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   const timedEvents = dbEvents.filter((e) => e.startAt !== null && e.endAt !== null)

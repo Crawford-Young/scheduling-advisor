@@ -133,8 +133,8 @@ export interface SummarySeriesInput {
 
 /**
  * Event id → popover summary, for every event with a resolvable plan. Each
- * series plan is validated once, so a corrupt series reports once rather than
- * once per occurrence.
+ * series plan is validated once and reused for every occurrence, so a corrupt
+ * series reports once rather than once per occurrence.
  */
 export function buildSessionSummaries(
   events: readonly SummaryEventInput[],
@@ -144,7 +144,7 @@ export function buildSessionSummaries(
   const summaries: Record<string, string> = {}
   for (const event of events) {
     const seriesPlan = event.seriesId !== null ? (seriesPlans.get(event.seriesId) ?? null) : null
-    const plan = resolveSessionPlan(event.plan, seriesPlan)
+    const plan = resolveSessionPlan(event.plan, null) ?? seriesPlan
     if (plan !== null) summaries[event.id] = summarizeSessionPlan(plan)
   }
   return summaries
