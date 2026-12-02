@@ -185,6 +185,35 @@ describe('SessionPlanView — two routes', () => {
   })
 })
 
+describe('SessionPlanView — free-text plan ids', () => {
+  const PLAN: SessionPlan = {
+    routes: [
+      {
+        id: 'main route',
+        name: 'Main',
+        items: [
+          {
+            id: 'goblet squat',
+            name: 'Goblet squat',
+            dose: { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 60 },
+            cues: ['Breathe', 'Chest tall', 'Breathe'],
+          },
+        ],
+      },
+    ],
+  }
+
+  it('names each item by its heading even when its id holds a space', () => {
+    render(<SessionPlanView plan={PLAN} durationMin={30} />)
+    expect(screen.getByRole('listitem', { name: 'Goblet squat' })).toBeInTheDocument()
+  })
+
+  it('renders repeated cues once each', () => {
+    render(<SessionPlanView plan={PLAN} durationMin={30} />)
+    expect(screen.getAllByText('Breathe')).toHaveLength(2)
+  })
+})
+
 describe('SessionPlanView — refreshed plan', () => {
   it('falls back to the first route when the chosen route no longer exists', async () => {
     const user = userEvent.setup()

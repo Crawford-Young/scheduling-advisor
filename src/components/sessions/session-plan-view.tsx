@@ -21,8 +21,9 @@ function CueList({ cues }: { readonly cues: readonly string[] }): React.JSX.Elem
   if (cues.length === 0) return null
   return (
     <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-      {cues.map((cue) => (
-        <li key={cue}>{cue}</li>
+      {cues.map((cue, index) => (
+        // Cues need not be unique, so the position keeps keys distinct.
+        <li key={`${index}-${cue}`}>{cue}</li>
       ))}
     </ul>
   )
@@ -160,7 +161,8 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
                 key={item.id}
                 item={item}
                 index={index}
-                headingId={`${baseId}-${route.id}-${item.id}`}
+                // Plan ids are free text (may hold spaces), so the DOM id uses the position.
+                headingId={`${baseId}-item-${index}`}
               />
             ))}
           </ol>

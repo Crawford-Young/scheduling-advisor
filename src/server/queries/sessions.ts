@@ -19,7 +19,6 @@ export interface SessionView {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
-  readonly status: 'pending' | 'completed'
   readonly plan: SessionPlan | null
 }
 
@@ -46,7 +45,6 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
-      status: events.status,
       eventPlan: events.plan,
       seriesPlan: eventSeries.plan,
     })
@@ -63,7 +61,6 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
     startAt: row.startAt,
     endAt: row.endAt,
     allDay: row.allDay,
-    status: row.status,
     plan: resolveSessionPlan(row.eventPlan, row.seriesPlan),
   }
 }

@@ -131,7 +131,6 @@ function makeView(overrides: Record<string, unknown> = {}): Record<string, unkno
     startAt: new Date('2026-11-30T17:15:00.000Z'),
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
-    status: 'pending',
     plan: PLAN,
     ...overrides,
   }
