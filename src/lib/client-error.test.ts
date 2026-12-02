@@ -3,6 +3,7 @@ import {
   CLIENT_ERROR_ENDPOINT,
   MAX_REPORTS_PER_PAGE,
   createClientErrorHandler,
+  isIgnoredClientError,
   sendClientError,
   toClientErrorReport,
 } from '@/lib/client-error'
@@ -132,10 +133,36 @@ describe('createClientErrorHandler', () => {
     expect(send).toHaveBeenNthCalledWith(1, { kind: 'error', message: 'a', page: '/calendar' })
   })
 
+  it('drops benign browser noise without spending the cap', () => {
+    const send = vi.fn()
+    const handle = createClientErrorHandler(send, () => '/')
+    handle(errorEvent({ message: 'ResizeObserver loop completed with undelivered notifications.' }))
+    handle(errorEvent({ message: 'Script error.' }))
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('stops after MAX_REPORTS_PER_PAGE distinct errors', () => {
     const send = vi.fn()
     const handle = createClientErrorHandler(send, () => '/')
     for (let i = 0; i < MAX_REPORTS_PER_PAGE + 5; i += 1) handle(errorEvent({ message: `e${i}` }))
     expect(send).toHaveBeenCalledTimes(MAX_REPORTS_PER_PAGE)
   })
+})
+
+describe('isIgnoredClientError', () => {
+  it.each([
+    'ResizeObserver loop limit exceeded',
+    'ResizeObserver loop completed with undelivered notifications.',
+    'Script error.',
+    'Script error',
+  ])('ignores %s', (message) => {
+    expect(isIgnoredClientError(message)).toBe(true)
+  })
+
+  it.each(['TypeError: x is undefined', 'Script error in my code', 'Uncaught ResizeObserver loop'])(
+    'keeps %s',
+    (message) => {
+      expect(isIgnoredClientError(message)).toBe(false)
+    },
+  )
 })

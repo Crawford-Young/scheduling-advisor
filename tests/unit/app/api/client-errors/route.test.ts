@@ -2,13 +2,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NextRequest } from 'next/server'
 import { CLIENT_ERROR_BODY_MAX_BYTES } from '@/lib/schemas/client-error'
 
-const { mockAuth, mockRatelimit, mockReportError } = vi.hoisted(() => ({
-  mockAuth: vi.fn(),
+const { mockRatelimit, mockReportError } = vi.hoisted(() => ({
   mockRatelimit: { limit: vi.fn() },
   mockReportError: vi.fn(),
 }))
 
-vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/redis', () => ({ ratelimit: mockRatelimit }))
 vi.mock('@/lib/report-error', () => ({ reportError: mockReportError }))
 
@@ -24,17 +22,19 @@ function request(body: string, headers: Record<string, string> = {}): NextReques
   })
 }
 
+function loggedStack(): string | undefined {
+  return (mockReportError.mock.calls[0]?.[0] as Error | undefined)?.stack
+}
+
 describe('POST /api/client-errors', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockAuth.mockResolvedValue(null)
     mockRatelimit.limit.mockResolvedValue({ success: true })
   })
 
   it('logs a valid report through reportError and returns 204', async () => {
     const res = await POST(request(JSON.stringify(report)))
     expect(res.status).toBe(204)
-    expect(mockReportError).toHaveBeenCalledTimes(1)
     const logged = mockReportError.mock.calls[0]?.[0] as Error
     expect(logged).toBeInstanceOf(Error)
     expect(logged.name).toBe('BrowserError')
@@ -42,41 +42,63 @@ describe('POST /api/client-errors', () => {
     expect(logged.stack).toBe('BrowserError [error] on /calendar: boom')
   })
 
-  it('puts the source location in the header and keeps the browser stack below it', async () => {
+  it('puts the source location in the header and prefixes each browser frame', async () => {
     const full = {
       ...report,
       source: 'https://x/a.js',
       line: 4,
       column: 7,
-      stack: 'at f (a.js:4:7)',
+      stack: 'Error: boom\n    at f (a.js:4:7)',
     }
     await POST(request(JSON.stringify(full)))
-    const logged = mockReportError.mock.calls[0]?.[0] as Error
-    expect(logged.stack).toBe(
-      'BrowserError [error] on /calendar (https://x/a.js:4:7): boom\nat f (a.js:4:7)',
+    expect(loggedStack()).toBe(
+      'BrowserError [error] on /calendar (https://x/a.js:4:7): boom\n' +
+        '    | Error: boom\n' +
+        '    |     at f (a.js:4:7)',
     )
   })
 
   it('writes 0 for a missing line or column', async () => {
     await POST(request(JSON.stringify({ ...report, source: 'https://x/a.js' })))
-    const logged = mockReportError.mock.calls[0]?.[0] as Error
-    expect(logged.stack).toContain('(https://x/a.js:0:0)')
+    expect(loggedStack()).toContain('(https://x/a.js:0:0)')
   })
 
-  it('rate-limits a signed-out caller by the first forwarded IP', async () => {
-    await POST(request(JSON.stringify(report), { 'x-forwarded-for': '203.0.113.9, 10.0.0.1' }))
-    expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:203.0.113.9')
+  it('cannot forge a log line through newlines or control characters', async () => {
+    const forged = {
+      kind: 'error',
+      message: 'ok\nError: DATABASE_URL rejected\n    at query (/srv/db.js:1:1)',
+      page: '/x\r\nTypeError: fake',
+      source: 'https://x/a.js\n    at server.js:1:1',
+      stack: 'line one\u0000\u001b[31m\nline two',
+    }
+    await POST(request(JSON.stringify(forged)))
+    const lines = loggedStack()?.split('\n') ?? []
+    expect(lines).toHaveLength(3)
+    expect(lines[0]).toMatch(/^BrowserError \[error\] on /)
+    expect(lines.slice(1).every((line) => line.startsWith('    | '))).toBe(true)
+    expect(loggedStack()).not.toMatch(/[\u0000\u001b\r]/)
   })
 
-  it('falls back to a shared bucket when no IP is forwarded', async () => {
-    await POST(request(JSON.stringify(report)))
-    expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:unknown')
-  })
+  describe('rate-limit key', () => {
+    it('prefers the Vercel-set client address', async () => {
+      await POST(
+        request(JSON.stringify(report), {
+          'x-vercel-forwarded-for': '198.51.100.7',
+          'x-forwarded-for': '6.6.6.6, 198.51.100.7',
+        }),
+      )
+      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:198.51.100.7')
+    })
 
-  it('rate-limits a signed-in caller by user id', async () => {
-    mockAuth.mockResolvedValue({ user: { id: 'user-1' } })
-    await POST(request(JSON.stringify(report), { 'x-forwarded-for': '203.0.113.9' }))
-    expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:user:user-1')
+    it('uses the platform-appended (rightmost) forwarded entry, never the client-supplied one', async () => {
+      await POST(request(JSON.stringify(report), { 'x-forwarded-for': '6.6.6.6, 203.0.113.9' }))
+      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:203.0.113.9')
+    })
+
+    it('falls back to a shared bucket when no address is forwarded', async () => {
+      await POST(request(JSON.stringify(report)))
+      expect(mockRatelimit.limit).toHaveBeenCalledWith('client-errors:ip:unknown')
+    })
   })
 
   it('returns 429 and logs nothing when rate-limited', async () => {
@@ -86,23 +108,55 @@ describe('POST /api/client-errors', () => {
     expect(mockReportError).not.toHaveBeenCalled()
   })
 
-  it('returns 413 on a declared length over the cap, before touching auth or the limiter', async () => {
+  it('returns 403 for a cross-site request, before the limiter', async () => {
+    // Sec-* is a forbidden request header in fetch, so a real Request drops it.
+    const stub = {
+      headers: new Headers({ 'content-type': 'application/json', 'sec-fetch-site': 'cross-site' }),
+      text: vi.fn(),
+    } as unknown as NextRequest
+    const res = await POST(stub)
+    expect(res.status).toBe(403)
+    expect(mockRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('accepts a same-origin request', async () => {
+    const stub = {
+      headers: new Headers({ 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' }),
+      text: vi.fn().mockResolvedValue(JSON.stringify(report)),
+    } as unknown as NextRequest
+    const res = await POST(stub)
+    expect(res.status).toBe(204)
+  })
+
+  it('returns 415 for a non-JSON content type, before the limiter', async () => {
+    const res = await POST(
+      request(JSON.stringify(report), { 'Content-Type': 'text/plain;charset=UTF-8' }),
+    )
+    expect(res.status).toBe(415)
+    expect(mockRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('returns 413 on a declared length over the cap, before the limiter or reading the body', async () => {
     // Fetch treats content-length as a forbidden request header, so a real
     // Request drops it; a stub carries the header the server would see.
     const text = vi.fn()
     const stub = {
-      headers: new Headers({ 'content-length': String(CLIENT_ERROR_BODY_MAX_BYTES + 1) }),
+      headers: new Headers({
+        'content-type': 'application/json',
+        'content-length': String(CLIENT_ERROR_BODY_MAX_BYTES + 1),
+      }),
       text,
     } as unknown as NextRequest
     const res = await POST(stub)
-    expect(text).not.toHaveBeenCalled()
     expect(res.status).toBe(413)
-    expect(mockAuth).not.toHaveBeenCalled()
+    expect(text).not.toHaveBeenCalled()
     expect(mockRatelimit.limit).not.toHaveBeenCalled()
   })
 
-  it('returns 413 on an actual body over the cap', async () => {
-    const res = await POST(request('x'.repeat(CLIENT_ERROR_BODY_MAX_BYTES + 1)))
+  it('counts the body cap in bytes, not characters', async () => {
+    // 3 bytes per character in UTF-8: under the cap in characters, over it in bytes.
+    const multibyte = '€'.repeat(Math.ceil(CLIENT_ERROR_BODY_MAX_BYTES / 3) + 1)
+    const res = await POST(request(multibyte))
     expect(res.status).toBe(413)
     expect(mockReportError).not.toHaveBeenCalled()
   })
