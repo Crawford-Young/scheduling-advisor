@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { describe, expect, it } from 'vitest'
 import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
 import { usernameSchema } from '@/lib/schemas/username'
@@ -22,7 +23,8 @@ describe('mapUsernameError', () => {
   })
 
   it('maps a real flattened zod error to the format copy', () => {
-    const flattened = usernameSchema.safeParse('ab').error?.flatten()
+    const error = usernameSchema.safeParse('ab').error
+    const flattened = error && z.flattenError(error)
     expect(mapUsernameError(flattened)).toBe(
       '3–20 characters: lowercase letters, numbers, underscores only.',
     )

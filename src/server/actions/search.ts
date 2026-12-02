@@ -1,4 +1,5 @@
 'use server'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { activities, conversations, events } from '@/db/schema'
@@ -18,7 +19,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
   const { success } = await ratelimit.limit(session.user.id)
   if (!success) return { error: 'Too many requests' }
   const parsed = globalSearchSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const userId = session.user.id
   const pattern = `%${escapeLikePattern(parsed.data.query)}%`
@@ -94,7 +95,7 @@ export async function searchUsersGlobal(input: unknown): Promise<UserSearchActio
   const { success } = await ratelimit.limit(session.user.id)
   if (!success) return { error: 'Too many requests' }
   const parsed = globalSearchSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
   return {
     data: await searchUsers(session.user.id, parsed.data.query, {
       excludeSelf: parsed.data.excludeSelf === true,

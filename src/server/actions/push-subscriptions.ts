@@ -1,4 +1,5 @@
 'use server'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { pushSubscriptions } from '@/db/schema'
@@ -11,7 +12,7 @@ export async function subscribeToPush(input: unknown) {
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
   const parsed = pushSubscriptionSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [sub] = await db
     .insert(pushSubscriptions)

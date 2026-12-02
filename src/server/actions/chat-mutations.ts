@@ -37,7 +37,7 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
   if (!success) return { error: 'Too many requests' }
 
   const parsed = createEventsSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const userId = session.user.id
 

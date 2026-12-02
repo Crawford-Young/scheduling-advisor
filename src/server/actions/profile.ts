@@ -1,5 +1,6 @@
 'use server'
 
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
@@ -25,7 +26,7 @@ export async function setUsername(raw: string): Promise<SetUsernameResult> {
   if (!success) return { error: 'Too many requests' }
 
   const parsed = usernameSchema.safeParse(raw)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const username = parsed.data
   const userId = session.user.id

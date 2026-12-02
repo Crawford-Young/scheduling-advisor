@@ -1,4 +1,5 @@
 'use server'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs } from '@/db/schema'
@@ -9,7 +10,7 @@ export async function upsertCalendarPrefs(input: unknown) {
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
   const parsed = updateCalendarPrefsSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [prefs] = await db
     .insert(calendarPrefs)
@@ -28,7 +29,7 @@ export async function setCalendarWindow(input: unknown) {
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
   const parsed = updateWakeSleepSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const [prefs] = await db
     .insert(calendarPrefs)

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { Card, CardHeader, CardContent } from '@/lib/ui'
 
 export const reflectionCardPropsSchema = z.object({
-  checkInId: z.string().uuid(),
+  checkInId: z.uuid(),
   promptText: z.string(),
   taskTitle: z.string().nullable().optional(),
 })

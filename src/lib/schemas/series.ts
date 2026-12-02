@@ -52,7 +52,7 @@ export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
 const seriesBaseShape = z.object({
-  activityId: z.string().uuid().nullable().optional(),
+  activityId: z.uuid().nullable().optional(),
   title: z.string().min(1, 'Title required'),
   description: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
@@ -85,7 +85,7 @@ type SeriesBase = z.infer<typeof seriesBaseShape>
 function refineFreqFields(data: SeriesBase, ctx: z.RefinementCtx): void {
   const { freq, weekdays, dayOfMonth, nthOrdinal, nthWeekday, month } = data
   const reject = (path: keyof SeriesBase, message: string): void => {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, message, path: [path] })
+    ctx.addIssue({ code: 'custom', message, path: [path] })
   }
 
   switch (freq) {
@@ -138,11 +138,11 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 
 // Partial base + id — the action merges onto the fetched row and revalidates
 // against the full createSeriesSchema, so the per-freq rules apply post-merge.
-export const updateSeriesSchema = seriesBaseShape.partial().extend({ id: z.string().uuid() })
+export const updateSeriesSchema = seriesBaseShape.partial().extend({ id: z.uuid() })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
 export const deleteSeriesSchema = z.object({
-  id: z.string().uuid(),
+  id: z.uuid(),
   mode: z.enum(['keep', 'deleteFuture']),
 })
 export type DeleteSeries = z.infer<typeof deleteSeriesSchema>

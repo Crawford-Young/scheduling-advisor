@@ -24,7 +24,7 @@ import {
 import type { SeriesActionsRow } from '@/components/activity/use-activity-actions'
 import { computeWeeklyFit } from '@/lib/weekly-fit'
 
-const editParamSchema = z.string().uuid()
+const editParamSchema = z.uuid()
 
 /** Earliest future event start (ISO) linked to `activityId`, or null when none. */
 function nextEventIsoFor(

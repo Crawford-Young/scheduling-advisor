@@ -1,5 +1,6 @@
 'use server'
 import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { activities, events, eventSeries, calendarPrefs } from '@/db/schema'
@@ -81,7 +82,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   if (!success) return { error: 'Too many requests' }
 
   const parsed = createSeriesSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const data = parsed.data
   const userId = session.user.id
@@ -141,7 +142,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   if (!success) return { error: 'Too many requests' }
 
   const parsed = updateSeriesSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, ...fields } = parsed.data
   const userId = session.user.id
@@ -217,7 +218,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   }
 
   const revalidated = createSeriesSchema.safeParse(merged)
-  if (!revalidated.success) return { error: revalidated.error.flatten() }
+  if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
@@ -295,7 +296,7 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   if (!success) return { error: 'Too many requests' }
 
   const parsed = deleteSeriesSchema.safeParse(input)
-  if (!parsed.success) return { error: parsed.error.flatten() }
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, mode } = parsed.data
   const userId = session.user.id

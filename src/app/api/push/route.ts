@@ -6,14 +6,14 @@ import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subs
 
 const subscribeBody = z.object({
   action: z.literal('subscribe'),
-  endpoint: z.string().url(),
+  endpoint: z.url(),
   p256dh: z.string().min(1),
   auth: z.string().min(1),
 })
 
 const unsubscribeBody = z.object({
   action: z.literal('unsubscribe'),
-  endpoint: z.string().url(),
+  endpoint: z.url(),
 })
 
 const bodySchema = z.discriminatedUnion('action', [subscribeBody, unsubscribeBody])
@@ -27,7 +27,8 @@ export async function POST(req: NextRequest) {
 
   const body: unknown = await req.json()
   const parsed = bodySchema.safeParse(body)
-  if (!parsed.success) return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 })
+  if (!parsed.success)
+    return NextResponse.json({ error: z.flattenError(parsed.error) }, { status: 400 })
 
   if (parsed.data.action === 'subscribe') {
     const result = await subscribeToPush({

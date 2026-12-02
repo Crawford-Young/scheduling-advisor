@@ -6,7 +6,7 @@ import { Card, CardHeader, CardContent, Button } from '@/lib/ui'
 import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 
 export const scheduleSuggestionPropsSchema = z.object({
-  taskId: z.string().uuid(),
+  taskId: z.uuid(),
   taskTitle: z.string(),
   slots: z.array(
     z.object({

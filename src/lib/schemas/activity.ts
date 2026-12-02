@@ -28,7 +28,7 @@ export type CreateActivity = z.infer<typeof createActivitySchema>
 
 export const updateActivitySchema = activityBaseShape
   .partial()
-  .extend({ id: z.string().uuid() })
+  .extend({ id: z.uuid() })
   .refine(
     (d) =>
       d.minDurationMin === undefined ||
