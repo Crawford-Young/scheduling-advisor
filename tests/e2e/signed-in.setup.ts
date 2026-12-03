@@ -1,0 +1,31 @@
+import { test as setup, expect } from '@playwright/test'
+import { createSession, deleteSession, resetDatabase, seedBaseline } from './support/database'
+import { SESSION_COOKIE, SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from './support/e2e-config'
+
+// Signed-in routes the specs visit. Requesting each once here compiles it in
+// the dev server, so no spec spends its own timeout on a cold compile.
+const WARM_ROUTES = ['/calendar', '/habits']
+const SETUP_TIMEOUT_MS = 240000
+const HTTP_OK = 200
+
+// Runs once before the signed-in project (a project dependency): an empty
+// database, every migration, the baseline user and events, then a signed-in
+// request per route, which also proves the session cookie is honoured.
+setup('reset, migrate, seed and warm the signed-in routes', async ({ request }) => {
+  setup.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+  setup.setTimeout(SETUP_TIMEOUT_MS)
+  await resetDatabase()
+  await seedBaseline()
+  const token = await createSession()
+  try {
+    for (const route of WARM_ROUTES) {
+      const response = await request.get(route, {
+        headers: { cookie: `${SESSION_COOKIE}=${token}` },
+        maxRedirects: 0,
+      })
+      expect(response.status(), `${route} should render for a signed-in session`).toBe(HTTP_OK)
+    }
+  } finally {
+    await deleteSession(token)
+  }
+})

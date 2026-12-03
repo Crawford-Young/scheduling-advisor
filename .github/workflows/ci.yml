@@ -36,6 +36,23 @@ jobs:
     # lockfile refresh cannot move it past the image.
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
+    # Database for the signed-in Playwright project. The job runs in a
+    # container, so the service is reached by its name on the job network
+    # (`postgres:5432`), not via localhost; nothing is published to the host.
+    # The Neon shim, fake Upstash and dev server all run inside the job
+    # container and talk over its own loopback.
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e
+          POSTGRES_DB: e2e
+        options: >-
+          --health-cmd "pg_isready -U e2e -d e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - uses: actions/checkout@v7
       # pnpm version comes from package.json's packageManager field
@@ -44,7 +61,9 @@ jobs:
         with: { node-version: 24, cache: pnpm }
       - uses: extractions/setup-just@v4
       - run: pnpm install --frozen-lockfile
+      # E2E_PG_URL enables the signed-in project; playwright.config.ts then
+      # points the app's DATABASE_URL at the local Neon shim itself.
       - run: just e2e
         env:
-          DATABASE_URL: ${{ secrets.DATABASE_URL || 'postgresql://test:test@localhost:5432/test' }}
+          E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
           AUTH_SECRET: ${{ secrets.AUTH_SECRET || 'playwright-test-secret-at-least-32-chars-long' }}

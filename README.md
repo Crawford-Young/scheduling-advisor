@@ -62,4 +62,4 @@ Copy `.env.example` to `.env.local` and fill in all values — `t3-env` validate
 ## Testing
 
 - Vitest unit/integration suite lives in TWO trees, both picked up (vitest has no `include` glob): co-located `src/**/*.test.tsx` and `tests/unit/**`. Deleting or renaming a component must clean both. Coverage gates: 100% statements, functions, lines; ≥97% branches.
-- Playwright e2e under `tests/e2e/` — currently unauthenticated flows only (login, redirects); authenticated e2e (seeded DB + session cookie) is planned as its own wave.
+- Playwright e2e under `tests/e2e/`. Signed-out specs run against placeholder env. Signed-in specs (`tests/e2e/signed-in/`) run when `E2E_PG_URL` names an empty Postgres 16 database, which is wiped, migrated and seeded on every run: `E2E_PG_URL=postgresql://postgres@127.0.0.1:5432/e2e_ci just e2e`. Without it they skip. CI provides one through a `postgres:16` service. Details in AGENTS.md ("Signed-in e2e").

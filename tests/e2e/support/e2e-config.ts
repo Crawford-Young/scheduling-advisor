@@ -1,0 +1,65 @@
+/**
+ * Settings shared by playwright.config.ts, the signed-in setup and the
+ * signed-in fixture. Nothing here reaches the app bundle.
+ *
+ * The signed-in project needs a real, EMPTY Postgres 16 database named by
+ * `E2E_PG_URL` (it is wiped and re-migrated on every run). With the variable
+ * unset, the signed-in specs skip and the unauthenticated suite runs against
+ * the placeholder env as before.
+ */
+
+export const E2E_PG_URL = process.env.E2E_PG_URL
+
+// Never against E2E_BASE_URL: the signed-in project seeds and signs in to the
+// local dev server it starts, not a deployment.
+export const SIGNED_IN_ENABLED = Boolean(E2E_PG_URL) && !process.env.E2E_BASE_URL
+
+export const SIGNED_IN_SKIP_REASON =
+  'Signed-in e2e skipped: set E2E_PG_URL to an empty Postgres 16 database ' +
+  '(it is wiped on every run) and leave E2E_BASE_URL unset. See "Signed-in e2e" in AGENTS.md.'
+
+const DEFAULT_NEON_SHIM_PORT = 4600
+const DEFAULT_FAKE_UPSTASH_PORT = 4601
+
+export const NEON_SHIM_PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? DEFAULT_NEON_SHIM_PORT)
+export const FAKE_UPSTASH_PORT = Number(
+  process.env.E2E_FAKE_UPSTASH_PORT ?? DEFAULT_FAKE_UPSTASH_PORT,
+)
+
+/** Where the local Neon `/sql` shim listens (plain HTTP, loopback only). */
+export const NEON_SHIM_SQL_URL = `http://127.0.0.1:${NEON_SHIM_PORT}/sql`
+export const FAKE_UPSTASH_URL = `http://127.0.0.1:${FAKE_UPSTASH_PORT}`
+
+/**
+ * The app's DATABASE_URL in signed-in mode. The Neon HTTP driver turns host
+ * `db.neon-e2e.invalid` into `https://api.neon-e2e.invalid/sql`; the
+ * `--import`ed fetch preload (support/neon-fetch-redirect.mjs) rewrites
+ * exactly that URL to the shim. `.invalid` is a reserved TLD that never
+ * resolves, so without the preload every query fails fast instead of
+ * reaching anything real.
+ */
+export const E2E_DATABASE_URL = 'postgresql://e2e:e2e@db.neon-e2e.invalid/e2e'
+export const NEON_E2E_ENDPOINT = 'https://api.neon-e2e.invalid/sql'
+
+/** The browser and the dev server both run in this zone (CI is UTC). */
+export const E2E_TIMEZONE = 'UTC'
+
+/** Auth.js cookie name over plain http (no `__Secure-` prefix). */
+export const SESSION_COOKIE = 'authjs.session-token'
+
+export interface SeededUser {
+  readonly id: string
+  readonly email: string
+  readonly name: string
+  readonly username: string
+}
+
+export const SEEDED_USER: SeededUser = {
+  id: 'e2e-user-0001',
+  email: 'e2e-user@example.test',
+  name: 'E2E Person',
+  username: 'e2e_person',
+}
+
+/** Title of the seeded event that starts today at noon UTC. */
+export const SEEDED_TODAY_EVENT_TITLE = 'E2E seeded standup'
