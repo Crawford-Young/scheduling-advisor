@@ -336,6 +336,34 @@ describe('GlobalSearch', () => {
     expect(await axe(document.body)).toHaveNoViolations()
   })
 
+  it('clears the highlighted item on close, so no aria-activedescendant dangles', async () => {
+    vi.useRealTimers()
+    render(
+      <header>
+        <GlobalSearch username="crawford" />
+      </header>,
+    )
+    fireEvent.focus(getInput())
+    await screen.findByText('Calendar')
+    fireEvent.keyDown(getInput(), { key: 'ArrowDown' })
+    fireEvent.keyDown(getInput(), { key: 'Escape' })
+    await act(async () => {})
+    for (const el of document.querySelectorAll('[aria-activedescendant]')) {
+      const ref = el.getAttribute('aria-activedescendant')
+      if (ref) expect(document.getElementById(ref)).not.toBeNull()
+    }
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('hides the panel while closed and shows it while open', async () => {
+    render(<GlobalSearch username="crawford" />)
+    const list = document.getElementById(getInput().getAttribute('aria-controls') as string)
+    const panel = list?.closest('[hidden]')
+    expect(panel).not.toBeNull()
+    await openViaFocus()
+    expect(list?.closest('[hidden]')).toBeNull()
+  })
+
   it('overrides the library presence-selector so enabled items are neither faded nor unclickable', () => {
     render(<GlobalSearch username="crawford" />)
     const command = getInput().closest('[cmdk-root]')

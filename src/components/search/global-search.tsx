@@ -35,6 +35,11 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
+  // Bumped on every close to give cmdk a fresh store: it keeps the last selected item
+  // id after the items unmount, leaving aria-activedescendant on the always-mounted
+  // input and list pointing at a node that no longer exists (and the app cannot
+  // override that attribute). Every close path already blurs the input.
+  const [closeCount, setCloseCount] = React.useState(0)
   const [eventResults, setEventResults] = React.useState<readonly EventSearchResult[] | null>(null)
   const [activityResults, setActivityResults] = React.useState<
     readonly ActivitySearchResult[] | null
@@ -112,6 +117,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
       // regardless of which path closed it.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setQuery('')
+      setCloseCount((n) => n + 1)
       clearResults()
     }
   }, [open, clearResults])
@@ -175,6 +181,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   return (
     <div ref={containerRef} className="relative w-full max-w-md min-w-0">
       <Command
+        key={closeCount}
         shouldFilter={false}
         label="Global search"
         // The [cmdk-item]:pointer-events-auto override works around a library bug:
