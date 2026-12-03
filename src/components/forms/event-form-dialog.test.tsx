@@ -1671,6 +1671,87 @@ describe('fixed switch', () => {
     })
   })
 
+  // Owner ruling: changing a series' Fixed also changes its upcoming events, so
+  // the series edit says so under the switch while the change is pending.
+  describe('series Fixed change reaches upcoming events', () => {
+    const FIX_HINT = 'Upcoming events in this series will be fixed too.'
+    const UNFIX_HINT = 'Upcoming events in this series will be movable again.'
+
+    function seriesProps(fixed: boolean): EventFormDialogProps {
+      return editProps({
+        initialValues: {
+          title: 'Work',
+          startAt: START_AT,
+          endAt: END_AT,
+          fixed,
+          recurrence: { freq: 'weekly', weekdays: [1, 3] },
+        },
+      })
+    }
+
+    it('turning Fixed on says upcoming events will be fixed too, and clears when turned back', async () => {
+      const user = userEvent.setup()
+      render(<EventFormDialog {...seriesProps(false)} />)
+      const region = screen.getByTestId('fixed-series-hint')
+      expect(region).toHaveAttribute('role', 'status')
+      expect(region).toHaveTextContent('')
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+
+      await user.click(fixedSwitch)
+      expect(screen.getByTestId('fixed-series-hint')).toBe(region)
+      expect(region).toHaveTextContent(FIX_HINT)
+      expect(fixedSwitch.getAttribute('aria-describedby')!.split(' ')).toContain(region.id)
+
+      await user.click(fixedSwitch)
+      expect(region).toHaveTextContent('')
+      expect(fixedSwitch.getAttribute('aria-describedby') ?? '').not.toContain(region.id)
+    })
+
+    it('turning Fixed off says upcoming events will be movable again, and clears when turned back', async () => {
+      const user = userEvent.setup()
+      render(<EventFormDialog {...seriesProps(true)} />)
+      const region = screen.getByTestId('fixed-series-hint')
+      expect(region).toHaveTextContent('')
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+
+      await user.click(fixedSwitch)
+      expect(region).toHaveTextContent(UNFIX_HINT)
+      expect(fixedSwitch.getAttribute('aria-describedby')).toBe(region.id)
+
+      await user.click(fixedSwitch)
+      expect(region).toHaveTextContent('')
+    })
+
+    it('shows nothing new on a one-off event edit', async () => {
+      const user = userEvent.setup()
+      render(<EventFormDialog {...editProps()} />)
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expect(screen.queryByTestId('fixed-series-hint')).not.toBeInTheDocument()
+      expect(screen.queryByText(/upcoming events/i)).not.toBeInTheDocument()
+    })
+
+    it('shows nothing when creating a repeating event (no occurrences exist yet)', async () => {
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              recurrence: { freq: 'weekly', weekdays: [1, 3] },
+            },
+          })}
+        />,
+      )
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expect(screen.queryByTestId('fixed-series-hint')).not.toBeInTheDocument()
+      expect(screen.queryByText(/upcoming events/i)).not.toBeInTheDocument()
+    })
+  })
+
   // Director decision (fixed-events review): on a STORED-fixed event or series,
   // switching Fixed back on restores the seeded time (and Repeat rule), so the
   // read-only fields always show what will be saved; the callers then send no

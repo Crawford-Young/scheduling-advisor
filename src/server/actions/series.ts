@@ -5,8 +5,10 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gt } from 'drizzle-orm'
+import type { SQL } from 'drizzle-orm'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
+import { reportError } from '@/lib/report-error'
 import { createSeriesSchema, updateSeriesSchema, deleteSeriesSchema } from '@/lib/schemas/series'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -20,6 +22,18 @@ type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 // sweep's strict `startAt > generatedThrough` check makes the anchor
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
+
+const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
+
+/** This series' occurrences that have not happened yet and are not completed. */
+function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL | undefined {
+  return and(
+    eq(events.seriesId, seriesId),
+    eq(events.userId, userId),
+    eq(events.status, 'pending'),
+    gt(events.startAt, now),
+  )
+}
 
 function numOrNull(value: number | null | undefined): number | null {
   return value ?? null
@@ -206,7 +220,9 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
   // edit (title/description/location/color/visibility/locationVisible/
-  // descriptionVisible/tracked/weeklyTarget/fixed/details) never retro-edits existing rows — fill fields apply at generation time only.
+  // descriptionVisible/tracked/weeklyTarget/details) never retro-edits existing
+  // rows — fill fields apply at generation time only. `fixed` is the one
+  // exception: a change also reaches future pending occurrences (below).
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -225,6 +241,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   if (ruleChanged && current.fixed && fields.fixed !== false) {
     return { error: 'This series is fixed' }
   }
+  const fixedChanged = merged.fixed !== current.fixed
 
   const now = new Date()
   const updateValues: Partial<SeriesInsert> = {
@@ -263,23 +280,41 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
 
   if (ruleChanged) {
     // Only this series' FUTURE PENDING occurrences are invalidated — past and
-    // completed rows, and any other series' rows, are untouched.
-    await db
-      .delete(events)
-      .where(
-        and(
-          eq(events.seriesId, id),
-          eq(events.userId, userId),
-          eq(events.status, 'pending'),
-          gt(events.startAt, now),
-        ),
-      )
+    // completed rows, and any other series' rows, are untouched. The rebuilt
+    // rows carry the series' new fill fields, `fixed` included.
+    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
     await generateEventsForSeries(updated, now)
+  } else if (fixedChanged) {
+    // Owner ruling: marking a repeating series Fixed fixes the occurrences
+    // already on the calendar too (and un-fixing frees them). The one
+    // exception to the fill-field rule; past and completed rows are untouched.
+    // No transactions on neon-http, so the series row is written first; if
+    // this second write fails, the series flag is put back so a re-save sees
+    // the change again and retries it.
+    try {
+      await db
+        .update(events)
+        .set({ fixed: updated.fixed, updatedAt: now })
+        .where(futurePendingOccurrences(id, userId, now))
+    } catch (err) {
+      reportError(err)
+      try {
+        await db
+          .update(eventSeries)
+          .set({ fixed: current.fixed })
+          .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+      } catch (revertErr) {
+        reportError(revertErr)
+      }
+      revalidatePath('/calendar')
+      revalidatePath('/habits')
+      return { error: FIXED_OCCURRENCES_ERROR }
+    }
   }
 
   revalidatePath('/calendar')
   revalidatePath('/habits')
-  logger.info({ userId, seriesId: id, ruleChanged }, 'Series updated')
+  logger.info({ userId, seriesId: id, ruleChanged, fixedChanged }, 'Series updated')
   return { data: updated }
 }
 
@@ -304,16 +339,7 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   // them from the deleted series. Past/completed rows are untouched either
   // way.
   if (mode === 'deleteFuture') {
-    await db
-      .delete(events)
-      .where(
-        and(
-          eq(events.seriesId, id),
-          eq(events.userId, userId),
-          eq(events.status, 'pending'),
-          gt(events.startAt, now),
-        ),
-      )
+    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
   }
 
   const deleted = await db

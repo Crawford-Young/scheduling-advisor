@@ -247,6 +247,9 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
 
 const FIXED_HINT = 'Turn off Fixed to change the time'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
+// Owner ruling: a series' Fixed change also reaches its upcoming events.
+const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
+const SERIES_UNFIXED_HINT = 'Upcoming events in this series will be movable again.'
 
 /**
  * The time and Repeat rule the dialog was seeded with. On a STORED-fixed event
@@ -538,6 +541,7 @@ export function EventFormDialog({
   const trackedId = React.useId()
   const fixedId = React.useId()
   const fixedHintId = React.useId()
+  const seriesFixedHintId = React.useId()
   const targetId = React.useId()
   const sharingHintId = React.useId()
   // While Busy or Private nothing is shown to anyone, so the toggles are
@@ -549,6 +553,14 @@ export function EventFormDialog({
   // read-only fields then show exactly what is saved. A row stored NOT fixed
   // keeps the edited time — its save sends the time with fixed:true.
   const storedFixed = isEdit && initialValues?.fixed === true
+  // Only an existing series has occurrences a Fixed change reaches (updateSeries
+  // sets the flag on its future pending ones); only its edit seeds a recurrence.
+  const isSeriesEdit = isEdit && initialValues?.recurrence != null
+  const seriesFixedChanged = isSeriesEdit && fixed !== (initialValues?.fixed ?? false)
+  const fixedSwitchDescribedBy =
+    [fixed ? fixedHintId : null, seriesFixedChanged ? seriesFixedHintId : null]
+      .filter((id) => id !== null)
+      .join(' ') || undefined
 
   function handleFixedChange(next: boolean): void {
     setFixed(next)
@@ -724,7 +736,7 @@ export function EventFormDialog({
             checked={fixed}
             onCheckedChange={handleFixedChange}
             aria-labelledby={`${fixedId}-label`}
-            aria-describedby={fixed ? fixedHintId : undefined}
+            aria-describedby={fixedSwitchDescribedBy}
           />
           <Label id={`${fixedId}-label`} htmlFor={fixedId}>
             Fixed (can&apos;t be moved)
@@ -741,6 +753,18 @@ export function EventFormDialog({
         >
           {fixed && <span>{timeRestored ? FIXED_RESTORED_HINT : FIXED_HINT}</span>}
         </p>
+        {/* Series edit only, always mounted like the hint above: says what the
+            pending Fixed change does to the events already on the calendar. */}
+        {isSeriesEdit && (
+          <p
+            id={seriesFixedHintId}
+            role="status"
+            data-testid="fixed-series-hint"
+            className={cn('text-muted-foreground text-xs', seriesFixedChanged && 'mt-1.5')}
+          >
+            {seriesFixedChanged && <span>{fixed ? SERIES_FIXED_HINT : SERIES_UNFIXED_HINT}</span>}
+          </p>
+        )}
       </div>
 
       {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
