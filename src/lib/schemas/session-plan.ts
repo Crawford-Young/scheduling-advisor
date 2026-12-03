@@ -38,8 +38,8 @@ const MAX_NAME_LENGTH = 100
 const MAX_EFFORT_LENGTH = 100
 const MAX_CUE_LENGTH = 200
 const MAX_VARIANT_LENGTH = 100
-const MAX_WEIGHT_LENGTH = 50
-const MAX_NOTE_LENGTH = 500
+export const MAX_WEIGHT_LENGTH = 50
+export const MAX_NOTE_LENGTH = 500
 
 // ── Primitives ────────────────────────────────────────────────────────────────
 

@@ -7,7 +7,12 @@ import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
+import { saveCheckIn } from '@/server/actions/check-ins'
 import { SessionPlanView } from './session-plan-view'
+
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+
+const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
 vi.mock('@/lib/timer-audio', () => ({
   unlockTimerAudio: vi.fn(),
@@ -90,7 +95,7 @@ const MEDICAL_LINE = 'This plan is not medical advice.'
 
 describe('SessionPlanView — one route', () => {
   it('shows the duration and item count with no route badge', () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={53} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={53} />)
     const stats = screen.getByTestId('session-stats')
     expect(stats).toHaveTextContent('53 min')
     expect(stats).toHaveTextContent('3 items')
@@ -98,13 +103,14 @@ describe('SessionPlanView — one route', () => {
   })
 
   it('offers no route choice', () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={53} />)
-    expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={53} />)
+    // The check-in's per-item result groups are radiogroups too; only Route is a choice of route.
+    expect(screen.queryByRole('radiogroup', { name: 'Route' })).not.toBeInTheDocument()
     expect(screen.queryByText('Chosen when you start.')).not.toBeInTheDocument()
   })
 
   it('lists items in order with a padded index, name, variant, dose and cues', () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={53} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={53} />)
     const list = screen.getByRole('list', { name: 'Plan items' })
     const items = within(list).getAllByRole('listitem', { name: /./ })
     expect(items).toHaveLength(3)
@@ -122,7 +128,7 @@ describe('SessionPlanView — one route', () => {
   })
 
   it("lists a circuit's parts with their own doses and cues", () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={53} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={53} />)
     const circuit = screen.getByRole('listitem', { name: 'Finisher' })
     expect(circuit).toHaveTextContent('03')
     expect(circuit).toHaveTextContent('3 rounds, rest 60 s')
@@ -135,19 +141,21 @@ describe('SessionPlanView — one route', () => {
   })
 
   it('shows the medical line under a plan', () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={53} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={53} />)
     expect(screen.getByText(MEDICAL_LINE)).toBeInTheDocument()
   })
 
   it('leaves out the duration when the session has none', () => {
-    render(<SessionPlanView plan={ONE_ROUTE} durationMin={null} />)
+    render(
+      <SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={null} />,
+    )
     expect(screen.getByTestId('session-stats')).not.toHaveTextContent('min')
   })
 })
 
 describe('SessionPlanView — two routes', () => {
   it('offers a labelled route radio group, first route chosen, with helper text', () => {
-    render(<SessionPlanView plan={TWO_ROUTES} durationMin={40} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={40} />)
     const group = screen.getByRole('radiogroup', { name: 'Route' })
     expect(group).toHaveAccessibleDescription('Chosen when you start.')
     expect(within(group).getByRole('radio', { name: 'Bodyweight' })).toHaveAttribute(
@@ -161,7 +169,7 @@ describe('SessionPlanView — two routes', () => {
   })
 
   it('shows the chosen route as a badge with its own item count and list', () => {
-    render(<SessionPlanView plan={TWO_ROUTES} durationMin={40} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={40} />)
     const stats = screen.getByTestId('session-stats')
     expect(stats).toHaveTextContent('1 item')
     expect(within(stats).getByText('Bodyweight')).toBeInTheDocument()
@@ -170,7 +178,7 @@ describe('SessionPlanView — two routes', () => {
 
   it('swaps the list, count and badge when another route is chosen', async () => {
     const user = userEvent.setup()
-    render(<SessionPlanView plan={TWO_ROUTES} durationMin={40} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={40} />)
 
     await user.click(screen.getByRole('radio', { name: 'Weights' }))
 
@@ -185,7 +193,7 @@ describe('SessionPlanView — two routes', () => {
 
   it('keeps a route chosen when the chosen one is clicked again', async () => {
     const user = userEvent.setup()
-    render(<SessionPlanView plan={TWO_ROUTES} durationMin={40} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={40} />)
 
     await user.click(screen.getByRole('radio', { name: 'Bodyweight' }))
 
@@ -216,12 +224,12 @@ describe('SessionPlanView — free-text plan ids', () => {
   }
 
   it('names each item by its heading even when its id holds a space', () => {
-    render(<SessionPlanView plan={PLAN} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={PLAN} durationMin={30} />)
     expect(screen.getByRole('listitem', { name: 'Goblet squat' })).toBeInTheDocument()
   })
 
   it('renders repeated cues once each', () => {
-    render(<SessionPlanView plan={PLAN} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={PLAN} durationMin={30} />)
     expect(screen.getAllByText('Breathe')).toHaveLength(2)
   })
 })
@@ -229,10 +237,14 @@ describe('SessionPlanView — free-text plan ids', () => {
 describe('SessionPlanView — refreshed plan', () => {
   it('falls back to the first route when the chosen route no longer exists', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<SessionPlanView plan={TWO_ROUTES} durationMin={40} />)
+    const { rerender } = render(
+      <SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={40} />,
+    )
     await user.click(screen.getByRole('radio', { name: 'Weights' }))
 
-    rerender(<SessionPlanView plan={ONE_ROUTE} durationMin={40} />)
+    rerender(
+      <SessionPlanView eventId={EVENT_ID} checkIn={null} plan={ONE_ROUTE} durationMin={40} />,
+    )
 
     expect(screen.getByRole('heading', { name: 'Push-up' })).toBeInTheDocument()
     expect(screen.getByTestId('session-stats')).toHaveTextContent('3 items')
@@ -241,7 +253,7 @@ describe('SessionPlanView — refreshed plan', () => {
 
 describe('SessionPlanView — no plan', () => {
   it('shows an empty state and no medical line', () => {
-    render(<SessionPlanView plan={null} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />)
     expect(screen.getByText('No session plan yet')).toBeInTheDocument()
     expect(screen.getByText(/Cy or you can add one later/)).toBeInTheDocument()
     expect(screen.queryByText(MEDICAL_LINE)).not.toBeInTheDocument()
@@ -249,12 +261,12 @@ describe('SessionPlanView — no plan', () => {
   })
 
   it('still shows the duration', () => {
-    render(<SessionPlanView plan={null} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />)
     expect(screen.getByTestId('session-stats')).toHaveTextContent('30 min')
   })
 
   it('renders no stats line when there is neither a plan nor a duration', () => {
-    render(<SessionPlanView plan={null} durationMin={null} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={null} durationMin={null} />)
     expect(screen.queryByTestId('session-stats')).not.toBeInTheDocument()
   })
 })
@@ -340,7 +352,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('gives each item with a time a Start control showing its total, and none to an item without', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
 
     // 30 + 20 rest + 30.
     expect(within(item('Wall sit')).getByText('1:20')).toBeInTheDocument()
@@ -355,7 +367,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('opens and starts the timer from its Start control, unlocking audio inside the click', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
 
@@ -367,7 +379,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('announces each segment change once, plays its cue, and stays quiet between changes', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
 
     advance(5000)
@@ -387,7 +399,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('announces the switch-sides cue', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Side plank' }))
 
     advance(35_000)
@@ -396,7 +408,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('announces and sounds the end', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
 
     advance(85_000)
@@ -406,7 +418,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('runs one timer at a time: starting another resets the first', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
     advance(6000)
 
@@ -419,7 +431,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('mutes the cues but keeps the announcements, and remembers the choice', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     const mute = screen.getByRole('button', { name: 'Mute timer sounds' })
     expect(mute).toHaveAttribute('aria-pressed', 'false')
 
@@ -437,7 +449,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('walks the session: Start session opens the first timer, Next item the next timed item', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
 
     fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
     expect(screen.getByRole('group', { name: 'Timer, Wall sit' })).toBeInTheDocument()
@@ -454,7 +466,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('restarts the first timer when Start session is pressed again', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
     advance(10_000)
 
@@ -464,7 +476,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('closes the open timer when the route changes', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
 
     fireEvent.click(screen.getByRole('radio', { name: 'Alternative' }))
@@ -474,7 +486,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('plays the start tone when a timer opens, unless muted', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
     expect(playStartCue).toHaveBeenCalledTimes(1)
 
@@ -484,7 +496,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('announces Get ready and sounds the start again when a finished timer restarts', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
     advance(65_000)
     expect(announcer()).toHaveTextContent('Done')
@@ -497,7 +509,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('re-announces the same text as a fresh node, after Reset then Start', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
     const first = announcer().firstElementChild
     expect(first).toHaveTextContent('Get ready, Walk')
@@ -511,7 +523,7 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('unlocks audio without a new run when resuming', () => {
-    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
     fireEvent.click(screen.getByRole('button', { name: 'Pause timer, Walk' }))
 
@@ -522,13 +534,13 @@ describe('SessionPlanView — timers', () => {
   })
 
   it('offers no session start or mute when nothing in the plan is timed', () => {
-    render(<SessionPlanView plan={UNTIMED} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={UNTIMED} durationMin={30} />)
     expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mute timer sounds' })).not.toBeInTheDocument()
   })
 
   it('offers no session start without a plan', () => {
-    render(<SessionPlanView plan={null} durationMin={30} />)
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />)
     expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
   })
 })
@@ -540,7 +552,7 @@ describe('SessionPlanView — hydration', () => {
   })
 
   it('hydrates without a mismatch when a mute choice is stored, then shows it', async () => {
-    const view = <SessionPlanView plan={TIMED} durationMin={30} />
+    const view = <SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />
     // A real server cannot see the browser's storage, so render the HTML first.
     const container = document.createElement('div')
     container.innerHTML = renderToString(view)
@@ -556,5 +568,211 @@ describe('SessionPlanView — hydration', () => {
       'true',
     )
     act(() => root.unmount())
+  })
+})
+
+describe('SessionPlanView — check-in', () => {
+  const SAVED_AT = '2026-12-01T09:00:00.000Z'
+
+  beforeEach(() => {
+    vi.mocked(saveCheckIn).mockReset()
+    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+  })
+
+  function checkIn(): HTMLElement {
+    return screen.getByRole('region', { name: 'Check in' })
+  }
+
+  function checkInItem(name: string): HTMLElement {
+    return within(checkIn()).getByRole('group', { name })
+  }
+
+  function stats(): HTMLElement {
+    return screen.getByTestId('session-stats')
+  }
+
+  it('follows the plan list, for the chosen route, and has no badge before a check-in', () => {
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={30} />)
+    const plan = screen.getByRole('region', { name: 'Plan' })
+    expect(plan.compareDocumentPosition(checkIn())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(checkInItem('Air squat')).toBeInTheDocument()
+    expect(within(stats()).queryByText('Checked in')).not.toBeInTheDocument()
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+  })
+
+  it('switches with the route chooser and saves the chosen route, then shows the badge', async () => {
+    const user = userEvent.setup()
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TWO_ROUTES} durationMin={30} />)
+    await user.click(screen.getByRole('radio', { name: 'Weights' }))
+    expect(within(checkIn()).queryByRole('group', { name: 'Air squat' })).not.toBeInTheDocument()
+    expect(within(checkInItem('Goblet squat')).getByLabelText('Weight')).toHaveValue('25 lb')
+
+    await user.click(within(checkInItem('Goblet squat')).getByRole('radio', { name: 'Done' }))
+    await user.click(
+      within(checkInItem('Romanian deadlift')).getByRole('radio', { name: 'Skipped' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+
+    expect(saveCheckIn).toHaveBeenCalledWith({
+      eventId: EVENT_ID,
+      routeId: 'wt',
+      results: [
+        {
+          itemId: 'goblet',
+          status: 'done',
+          actual: { kind: 'sets', reps: [8, 8, 8], weight: '25 lb' },
+        },
+        { itemId: 'rdl', status: 'skipped' },
+      ],
+    })
+    expect(await within(checkIn()).findByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
+  })
+
+  it('opens on the saved route, prefilled from the saved check-in, with the badge', () => {
+    render(
+      <SessionPlanView
+        eventId={EVENT_ID}
+        checkIn={{
+          routeId: 'wt',
+          results: [
+            {
+              itemId: 'goblet',
+              status: 'partial',
+              actual: { kind: 'sets', reps: [8, 6, 4], weight: '30 lb' },
+              note: 'Grip',
+            },
+          ],
+        }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    expect(screen.getByRole('radio', { name: 'Weights' })).toHaveAttribute('aria-checked', 'true')
+    const goblet = checkInItem('Goblet squat')
+    expect(within(goblet).getByRole('radio', { name: 'Partly' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(within(goblet).getByLabelText('Set 3')).toHaveValue(4)
+    expect(within(goblet).getByLabelText('Weight')).toHaveValue('30 lb')
+    expect(within(goblet).getByLabelText('Note (optional)')).toHaveValue('Grip')
+    // An item the saved check-in lacks starts from the plan, unchosen.
+    expect(
+      within(checkInItem('Romanian deadlift')).getByRole('radio', { name: 'Done' }),
+    ).toHaveAttribute('aria-checked', 'false')
+    expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
+    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+  })
+
+  it('reads a saved check-in with no route as the first route', () => {
+    render(
+      <SessionPlanView
+        eventId={EVENT_ID}
+        checkIn={{ routeId: null, results: [{ itemId: 'squat', status: 'skipped' }] }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    expect(
+      within(checkInItem('Air squat')).getByRole('radio', { name: 'Skipped' }),
+    ).toHaveAttribute('aria-checked', 'true')
+    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+  })
+
+  it('opens on the first route when the saved route is gone from the plan', () => {
+    render(
+      <SessionPlanView
+        eventId={EVENT_ID}
+        checkIn={{ routeId: 'gone', results: [] }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    expect(screen.getByRole('radio', { name: 'Bodyweight' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+  })
+
+  it('is unsaved after an edit or on another route, and keeps each route draft', async () => {
+    const user = userEvent.setup()
+    render(
+      <SessionPlanView
+        eventId={EVENT_ID}
+        checkIn={{ routeId: 'bw', results: [{ itemId: 'squat', status: 'done' }] }}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    await user.click(screen.getByRole('radio', { name: 'Weights' }))
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+    await user.click(within(checkInItem('Goblet squat')).getByRole('radio', { name: 'Partly' }))
+
+    await user.click(screen.getByRole('radio', { name: 'Bodyweight' }))
+    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+    await user.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Partly' }))
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('radio', { name: 'Weights' }))
+    expect(
+      within(checkInItem('Goblet squat')).getByRole('radio', { name: 'Partly' }),
+    ).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('offers no check-in without a plan', () => {
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />)
+    expect(screen.queryByRole('region', { name: 'Check in' })).not.toBeInTheDocument()
+  })
+})
+
+describe('SessionPlanView — a finished timer marks its item done', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function result(itemName: string, label: string): HTMLElement {
+    const section = screen.getByRole('region', { name: 'Check in' })
+    return within(within(section).getByRole('group', { name: itemName })).getByRole('radio', {
+      name: label,
+    })
+  }
+
+  it('marks an unchosen item Done when its timer finishes, and the page unsaved', () => {
+    render(
+      <SessionPlanView
+        eventId={EVENT_ID}
+        checkIn={{ routeId: 'main', results: [] }}
+        plan={TIMED}
+        durationMin={30}
+      />,
+    )
+    expect(screen.getByText('Saved. No AI call.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+    advance(84_000)
+    expect(result('Wall sit', 'Done')).toHaveAttribute('aria-checked', 'false')
+
+    advance(1000)
+
+    expect(result('Wall sit', 'Done')).toHaveAttribute('aria-checked', 'true')
+    expect(result('Side plank', 'Done')).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+  })
+
+  it("never overrides the user's own choice", () => {
+    render(<SessionPlanView eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />)
+    fireEvent.click(result('Wall sit', 'Partly'))
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+
+    advance(85_000)
+
+    expect(result('Wall sit', 'Partly')).toHaveAttribute('aria-checked', 'true')
+    expect(result('Wall sit', 'Done')).toHaveAttribute('aria-checked', 'false')
   })
 })

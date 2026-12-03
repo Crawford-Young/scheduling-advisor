@@ -1,11 +1,14 @@
 import * as React from 'react'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { SavedCheckIn } from '@/lib/check-in-draft'
 import { SessionBreadcrumb } from './session-breadcrumb'
 import { SessionPlanView } from './session-plan-view'
 import { SessionWhen } from './session-when'
+
+vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
 
 const THEMES = ['dark', 'light'] as const
 
@@ -44,16 +47,23 @@ const PLAN: SessionPlan = {
 
 const START = new Date(2026, 10, 30, 17, 15).toISOString()
 const END = new Date(2026, 10, 30, 18, 8).toISOString()
+const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
 // Mirrors the page body inside AppShell's <main> (a bare fragment trips axe's
 // `region` rule on the harness, not on the surface).
-function SessionSurface({ plan }: { readonly plan: SessionPlan | null }): React.JSX.Element {
+function SessionSurface({
+  plan,
+  checkIn = null,
+}: {
+  readonly plan: SessionPlan | null
+  readonly checkIn?: SavedCheckIn | null
+}): React.JSX.Element {
   return (
     <main>
       <SessionBreadcrumb startAt={START} title="Strength" />
       <SessionWhen startAt={START} endAt={END} allDay={false} use24h />
       <h1>Strength</h1>
-      <SessionPlanView plan={plan} durationMin={53} />
+      <SessionPlanView eventId={EVENT_ID} checkIn={checkIn} plan={plan} durationMin={53} />
     </main>
   )
 }
@@ -80,6 +90,26 @@ describe('session surface accessibility', () => {
     render(<SessionSurface plan={PLAN} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Push-up' }))
     expect(screen.getByRole('timer')).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('a saved check-in with a skipped item and an inline error has no violations in either theme', async () => {
+    render(
+      <SessionSurface
+        plan={PLAN}
+        checkIn={{
+          routeId: 'bw',
+          results: [
+            { itemId: 'pushup', status: 'partial', actual: { kind: 'sets', reps: [5, 5, 3] } },
+            { itemId: 'circuit', status: 'skipped', note: 'Out of time' },
+          ],
+        }}
+      />,
+    )
+    expect(screen.getByText('Checked in')).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('Set 1'), { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(screen.getByRole('alert')).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })
 
