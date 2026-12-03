@@ -4,7 +4,6 @@ import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import {
-  WeekCalendarView,
   SleepToggle,
   Button,
   toast,
@@ -22,6 +21,7 @@ import {
   type EventCreateSubmitPayload,
 } from '@/lib/ui'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
+import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import {
   newHabitDefaults,
   nextFullHourRange,
@@ -100,7 +100,8 @@ function toEventFormValues(e: LibraryCalendarEvent, visibility?: Visibility): Ev
 // ─── CalendarClient ───────────────────────────────────────────────────────────
 
 interface CalendarClientProps {
-  readonly weekStart: string
+  /** The validated `?week=`; absent means the browser picks the current week. */
+  readonly weekStart?: string
   readonly events: readonly AppCalendarEvent[]
   readonly wakeHour: number
   readonly sleepHour: number
@@ -411,8 +412,10 @@ export function CalendarClient({
             (onEventEditActivity) and the chip activityId mapping changes only
             props and the shape of each library event — no new path writes to
             the server without going through refreshAndResync(), so no token
-            bump is added or removed. */}
-        <WeekCalendarView
+            bump is added or removed. ClientWeekCalendar (issue #98) mounts
+            the library once, on the client, and never remounts it, so this
+            token remains the only re-seed path. */}
+        <ClientWeekCalendar
           defaultWeekStart={weekStart}
           resyncToken={resyncToken}
           events={events.map(toLibraryEvent)}

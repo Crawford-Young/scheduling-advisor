@@ -13,7 +13,7 @@ import {
   DEFAULT_SLEEP_MINUTES,
   resolveDayWindows,
 } from '@/lib/calendar-windows'
-import { resolveWeekStart } from '@/lib/calendar-week-param'
+import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 
 const MINUTES_PER_HOUR = 60
@@ -29,7 +29,10 @@ export default async function CalendarPage({
   if (!session?.user?.id) redirect('/login')
 
   const { week } = await searchParams
-  const weekStart = resolveWeekStart(week)
+  // Only an explicit ?week= is decided here. "This week" depends on the
+  // viewer's zone, which the server cannot know (issue #98), so without one
+  // the browser picks it (ClientWeekCalendar). Every event is fetched anyway.
+  const weekStart = parseWeekParam(week)
 
   const prefs = await getCalendarPrefs()
   // Prefs are minutes-since-midnight; CalendarClient still consumes whole hours.

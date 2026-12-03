@@ -1,7 +1,8 @@
 'use client'
 import * as React from 'react'
 import { CalendarDays } from 'lucide-react'
-import { WeekCalendarView, type CalendarEvent } from '@/lib/ui'
+import { type CalendarEvent } from '@/lib/ui'
+import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 
 export interface ScheduleState {
   readonly visible: boolean
@@ -38,7 +39,8 @@ export function SchedulePanel({ state, resyncToken }: SchedulePanelProps): React
   return (
     <div className="border-border flex h-full w-full flex-col overflow-hidden border-l">
       <div className="min-h-0 w-full flex-1 overflow-auto">
-        <WeekCalendarView
+        {/* Never remounted by the wrapper; resyncToken re-seeds as before. */}
+        <ClientWeekCalendar
           defaultWeekStart={state.weekStart}
           events={state.events}
           resyncToken={resyncToken}

@@ -11,11 +11,8 @@ import {
 } from '@/components/chat/event-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
-import {
-  ActivityCard,
-  WeekCalendarView,
-  type CalendarEvent as LibraryCalendarEvent,
-} from '@/lib/ui'
+import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
+import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 
 type ActivityType = 'task' | 'goal' | 'habit'
 type ActivityStatus = 'pending' | 'in_progress' | 'completed'
@@ -99,7 +96,7 @@ interface WeekCalendarProps {
 }
 
 function WeekCalendarRenderer({ weekStart, events = [] }: WeekCalendarProps): React.JSX.Element {
-  return <WeekCalendarView defaultWeekStart={weekStart} events={events.map(toLibraryEvent)} />
+  return <ClientWeekCalendar defaultWeekStart={weekStart} events={events.map(toLibraryEvent)} />
 }
 
 const componentMap = {
