@@ -91,7 +91,12 @@ test('protected routes still redirect to login', async ({ page }) => {
 // Expected values are built from SITE_URL, never from baseURL: the same spec
 // runs against local dev and against production. Next renders the home page's
 // URL as the bare origin, with no trailing slash.
-const PUBLIC_PAGES: readonly { readonly path: string; readonly url: string }[] = [
+interface PublicPage {
+  readonly path: string
+  readonly url: string
+}
+
+const PUBLIC_PAGES: readonly PublicPage[] = [
   { path: '/', url: SITE_URL },
   { path: '/login', url: `${SITE_URL}/login` },
   { path: '/privacy', url: `${SITE_URL}/privacy` },
@@ -112,9 +117,10 @@ for (const { path, url } of PUBLIC_PAGES) {
   // verifier fetching the page reads.
   test(`${path} serves the site-verification tag in its raw HTML`, async ({ request }) => {
     const html = await (await request.get(path)).text()
-    expect(html).toContain(
-      `<meta name="google-adsense-account" content="ca-${ADSENSE_PUBLISHER_ID}"/>`,
-    )
+    const tag = `<meta name="google-adsense-account" content="ca-${ADSENSE_PUBLISHER_ID}"/>`
+    expect(html).toContain(tag)
+    // A verifier reads the head only; streamed metadata can land in the body.
+    expect(html.indexOf(tag)).toBeLessThan(html.indexOf('</head>'))
   })
 }
 
@@ -127,12 +133,18 @@ test('the four public pages have pairwise distinct titles', async ({ page }) => 
   expect(new Set(titles).size).toBe(PUBLIC_PAGES.length)
 })
 
-test('an unknown path answers 404 with a link home and exactly one title', async ({ page }) => {
+test('an unknown path answers 404 with a link home', async ({ page }) => {
   const response = await page.goto('/no-such-page-anywhere')
   expect(response?.status()).toBe(404)
   await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Back to Cybond' })).toHaveAttribute('href', '/')
-  await expect(page.locator('title')).toHaveCount(1)
+})
+
+// The raw HTML, as a crawler reads it: the default 404 served two titles.
+test('an unknown path serves exactly one title', async ({ request }) => {
+  const response = await request.get('/no-such-page-anywhere')
+  expect(response.status()).toBe(404)
+  expect((await response.text()).match(/<title>/g)).toHaveLength(1)
 })
 
 // Without JavaScript nothing animates in, so a block served in a hidden initial
@@ -146,7 +158,6 @@ test('the login page is fully visible with JavaScript disabled', async ({ browse
   await expect(page.getByRole('link', { name: 'Privacy', exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Terms', exact: true })).toBeVisible()
   // toBeVisible counts an opacity-0 element as visible, so check opacity itself.
-  await expect(page.locator('[style*="opacity:0"], [style*="opacity: 0"]')).toHaveCount(0)
   const transparent = await page
     .locator('main *')
     .evaluateAll(
