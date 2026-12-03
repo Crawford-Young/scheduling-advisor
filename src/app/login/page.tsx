@@ -1,21 +1,35 @@
-import { signIn } from '@/auth'
+import type { Metadata } from 'next'
 import { CalendarDays } from 'lucide-react'
 import Link from 'next/link'
-import { SplitText, StaggerReveal, MagneticButton } from '@/lib/ui'
-import { LoginAmbient } from '@/components/login/login-ambient'
 
-export default function LoginPage() {
+import { signIn } from '@/auth'
+import { LoginAmbient } from '@/components/login/login-ambient'
+import { publicPageMetadata } from '@/lib/public-page-metadata'
+import { MagneticButton } from '@/lib/ui'
+
+export const metadata: Metadata = publicPageMetadata({
+  path: '/login',
+  title: 'Sign in | Cybond',
+  description:
+    'Sign in to Cybond with your Google account. Signing in shares only your name, email address and profile image, never your calendar.',
+})
+
+/**
+ * Plain markup, like `PublicHome`: no `StaggerReveal`/`SplitText`. Their
+ * initial state is `opacity:0` in the served HTML, so without JavaScript (or
+ * for a crawler reading the raw page) the heading, the sign-in button and the
+ * policy links were invisible. No block here may start hidden.
+ */
+export default function LoginPage(): React.JSX.Element {
   return (
     <main className="bg-background relative flex min-h-screen flex-col items-center justify-center px-4">
       <LoginAmbient />
-      <StaggerReveal className="relative flex w-full max-w-sm flex-col items-center gap-8">
+      <div className="relative flex w-full max-w-sm flex-col items-center gap-8">
         <div className="flex flex-col items-center gap-3">
           <div className="bg-accent-subtle flex h-12 w-12 items-center justify-center rounded-full">
             <CalendarDays className="text-accent h-6 w-6" aria-hidden="true" />
           </div>
-          <h1 className="text-foreground text-2xl font-semibold tracking-tight">
-            <SplitText text="Cybond" />
-          </h1>
+          <h1 className="text-foreground text-2xl font-semibold tracking-tight">Cybond</h1>
           <p className="text-muted-foreground text-center text-sm">Bond to what matters.</p>
         </div>
 
@@ -24,7 +38,6 @@ export default function LoginPage() {
             'use server'
             await signIn('google', { redirectTo: '/' })
           }}
-          className="w-full"
         >
           <MagneticButton
             type="submit"
@@ -68,7 +81,7 @@ export default function LoginPage() {
             Terms
           </Link>
         </p>
-      </StaggerReveal>
+      </div>
     </main>
   )
 }

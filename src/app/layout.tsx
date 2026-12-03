@@ -8,6 +8,7 @@ import { SpeedInsights } from '@vercel/speed-insights/next'
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { SITE_URL } from '@/lib/site-routes'
+import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
 
 const geistSans = Geist({
   variable: '--font-geist-sans',
@@ -27,6 +28,9 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: 'Cybond',
   description: 'Bond to what matters.',
+  // Site-verification tag only, no ad code. Pages never set `other` (metadata
+  // merges shallowly), so every page keeps it.
+  other: { ...ADSENSE_ACCOUNT_META },
 }
 
 export default async function RootLayout({

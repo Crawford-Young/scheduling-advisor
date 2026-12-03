@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test'
 
+import { ADSENSE_PUBLISHER_ID } from '@/lib/adsense'
 import { SITE_URL } from '@/lib/site-routes'
 
 const PUBLISHER_LINE = 'google.com, pub-4628379278051632, DIRECT, f08c47fec0942fa0'
@@ -85,4 +86,72 @@ test('unknown paths return a real 404 status', async ({ request }) => {
 test('protected routes still redirect to login', async ({ page }) => {
   await page.goto('/calendar')
   await expect(page).toHaveURL(/\/login/)
+})
+
+// Expected values are built from SITE_URL, never from baseURL: the same spec
+// runs against local dev and against production. Next renders the home page's
+// URL as the bare origin, with no trailing slash.
+const PUBLIC_PAGES: readonly { readonly path: string; readonly url: string }[] = [
+  { path: '/', url: SITE_URL },
+  { path: '/login', url: `${SITE_URL}/login` },
+  { path: '/privacy', url: `${SITE_URL}/privacy` },
+  { path: '/terms', url: `${SITE_URL}/terms` },
+]
+
+for (const { path, url } of PUBLIC_PAGES) {
+  test(`${path} declares its canonical URL and og:url on the canonical origin`, async ({
+    page,
+  }) => {
+    await page.goto(path)
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', url)
+    await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', url)
+    await expect(page.locator('meta[property="og:site_name"]')).toHaveAttribute('content', 'Cybond')
+  })
+
+  // Raw HTML from the request fixture: no JavaScript runs, so this is what a
+  // verifier fetching the page reads.
+  test(`${path} serves the site-verification tag in its raw HTML`, async ({ request }) => {
+    const html = await (await request.get(path)).text()
+    expect(html).toContain(
+      `<meta name="google-adsense-account" content="ca-${ADSENSE_PUBLISHER_ID}"/>`,
+    )
+  })
+}
+
+test('the four public pages have pairwise distinct titles', async ({ page }) => {
+  const titles: string[] = []
+  for (const { path } of PUBLIC_PAGES) {
+    await page.goto(path)
+    titles.push(await page.title())
+  }
+  expect(new Set(titles).size).toBe(PUBLIC_PAGES.length)
+})
+
+test('an unknown path answers 404 with a link home and exactly one title', async ({ page }) => {
+  const response = await page.goto('/no-such-page-anywhere')
+  expect(response?.status()).toBe(404)
+  await expect(page.getByRole('heading', { level: 1, name: 'Page not found' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Back to Cybond' })).toHaveAttribute('href', '/')
+  await expect(page.locator('title')).toHaveCount(1)
+})
+
+// Without JavaScript nothing animates in, so a block served in a hidden initial
+// state (opacity 0) would stay invisible: everything must be visible as served.
+test('the login page is fully visible with JavaScript disabled', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false })
+  const page = await context.newPage()
+  await page.goto('/login')
+  await expect(page.getByRole('heading', { level: 1, name: 'Cybond' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Continue with Google' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Privacy', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Terms', exact: true })).toBeVisible()
+  // toBeVisible counts an opacity-0 element as visible, so check opacity itself.
+  await expect(page.locator('[style*="opacity:0"], [style*="opacity: 0"]')).toHaveCount(0)
+  const transparent = await page
+    .locator('main *')
+    .evaluateAll(
+      (elements) => elements.filter((element) => getComputedStyle(element).opacity === '0').length,
+    )
+  expect(transparent).toBe(0)
+  await context.close()
 })

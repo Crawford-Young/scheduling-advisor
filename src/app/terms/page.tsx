@@ -1,10 +1,13 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 
-export const metadata: Metadata = {
+import { publicPageMetadata } from '@/lib/public-page-metadata'
+
+export const metadata: Metadata = publicPageMetadata({
+  path: '/terms',
   title: 'Terms of Service | Cybond',
   description: 'The terms you agree to when you use cybond.crawfordyoung.dev.',
-}
+})
 
 const EFFECTIVE_DATE = 'July 28, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
