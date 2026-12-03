@@ -12,7 +12,7 @@ const LINK_CLASS = 'underline-offset-4 hover:underline'
  * `src/server/actions/google-calendar.ts`, and the token encryption in
  * `src/lib/token-crypto.ts`. Change the copy when that code changes.
  *
- * No `StaggerReveal`/`SplitText` here, unlike `/login`: their mount animations
+ * No `StaggerReveal`/`SplitText` here (nor on `/login`): their mount animations
  * reject with an unhandled `AbortError` when happy-dom cancels them on unmount,
  * which fails the unmocked render in the unit suite.
  */
