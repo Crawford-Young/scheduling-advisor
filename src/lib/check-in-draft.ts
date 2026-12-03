@@ -1,0 +1,209 @@
+// The session page's check-in draft (habits slice 5): which fields each dose
+// asks for, how they prefill (from the plan, or from a saved check-in), and how
+// a draft becomes `CheckInResults`. Pure and client-safe — no db, auth or AI.
+
+import {
+  checkInResultsSchema,
+  type CheckInActual,
+  type CheckInResult,
+  type CheckInResults,
+  type CheckInStatus,
+  type Dose,
+  type SessionItem,
+} from '@/lib/schemas/session-plan'
+
+export type CheckInInputMode = 'numeric' | 'decimal'
+
+export interface CheckInField {
+  readonly label: string
+  readonly inputMode: CheckInInputMode
+}
+
+/** The number fields one item's check-in asks for, under one legend. */
+export interface CheckInFieldGroup {
+  readonly legend: string
+  readonly fields: readonly CheckInField[]
+  /** Sets also record the weight used, as free text. */
+  readonly hasWeight: boolean
+}
+
+/** One item's editable check-in. Numbers stay strings so a field can be cleared. */
+export interface ItemDraft {
+  /** null until the user (or a finished timer) chooses. */
+  readonly status: CheckInStatus | null
+  /** Index-aligned with `checkInFieldGroup(dose).fields`. */
+  readonly values: readonly string[]
+  readonly weight: string
+  readonly note: string
+}
+
+/** A saved check-in as the session page receives it. */
+export interface SavedCheckIn {
+  readonly routeId: string | null
+  readonly results: CheckInResults
+}
+
+export type BuildCheckInResult = { readonly results: CheckInResults } | { readonly error: string }
+
+const WHOLE_NUMBER = /^\d+$/
+const DECIMAL_NUMBER = /^\d+(\.\d+)?$/
+const OUT_OF_RANGE_ERROR = 'Some numbers are too large to save.'
+
+function sideLabels(prefix: string, count: number, perSide: boolean | undefined): CheckInField[] {
+  const fields: CheckInField[] = []
+  for (let i = 1; i <= count; i++) {
+    if (perSide === true) {
+      fields.push({ label: `${prefix} ${i} left`, inputMode: 'numeric' })
+      fields.push({ label: `${prefix} ${i} right`, inputMode: 'numeric' })
+    } else {
+      fields.push({ label: `${prefix} ${i}`, inputMode: 'numeric' })
+    }
+  }
+  return fields
+}
+
+/** Each dose kind's own measure: reps per set, seconds per hold, minutes, or rounds. */
+export function checkInFieldGroup(dose: Dose): CheckInFieldGroup {
+  switch (dose.kind) {
+    case 'sets':
+      return {
+        legend: 'Reps per set',
+        fields: sideLabels('Set', dose.sets, dose.perSide),
+        hasWeight: true,
+      }
+    case 'hold':
+      return {
+        legend: 'Seconds held',
+        fields: sideLabels('Hold', dose.holds, dose.perSide),
+        hasWeight: false,
+      }
+    case 'duration':
+      return {
+        legend: 'Duration',
+        fields: [{ label: 'Minutes', inputMode: 'decimal' }],
+        hasWeight: false,
+      }
+    case 'intervals':
+    case 'circuit':
+      return {
+        legend: 'Rounds completed',
+        fields: [{ label: `Out of ${dose.rounds}`, inputMode: 'numeric' }],
+        hasWeight: false,
+      }
+  }
+}
+
+/** The planned numbers, one per field: the low end of the rep range, the hold, etc. */
+function plannedValues(dose: Dose): number[] {
+  const count = checkInFieldGroup(dose).fields.length
+  switch (dose.kind) {
+    case 'sets':
+      return Array<number>(count).fill(dose.repsMin)
+    case 'hold':
+      return Array<number>(count).fill(dose.holdSec)
+    case 'duration':
+      return [dose.minutes]
+    case 'intervals':
+    case 'circuit':
+      return [dose.rounds]
+  }
+}
+
+function actualValues(actual: CheckInActual): readonly number[] {
+  switch (actual.kind) {
+    case 'sets':
+      return actual.reps
+    case 'hold':
+      return actual.holdSec
+    case 'duration':
+      return [actual.minutes]
+    case 'intervals':
+    case 'circuit':
+      return [actual.rounds]
+  }
+}
+
+/**
+ * The draft an item starts from: the saved result when there is one (its numbers
+ * where the saved actual is the item's own kind), else the plan with no result
+ * chosen. Fields the saved actual lacks fall back to the plan; extras are dropped.
+ */
+export function initialItemDraft(item: SessionItem, saved: CheckInResult | undefined): ItemDraft {
+  const planned = plannedValues(item.dose)
+  const actual = saved?.actual?.kind === item.dose.kind ? saved.actual : undefined
+  const savedValues = actual === undefined ? [] : actualValues(actual)
+  const plannedWeight = item.dose.kind === 'sets' ? (item.dose.weight ?? '') : ''
+  const savedWeight = actual?.kind === 'sets' ? (actual.weight ?? '') : undefined
+  return {
+    status: saved?.status ?? null,
+    values: planned.map((value, i) => String(savedValues[i] ?? value)),
+    weight: savedWeight ?? plannedWeight,
+    note: saved?.note ?? '',
+  }
+}
+
+/** A finished timer marks its item Done — never over the user's own choice. */
+export function markDoneIfUnset(draft: ItemDraft): ItemDraft {
+  return draft.status === null ? { ...draft, status: 'done' } : draft
+}
+
+function parseValues(dose: Dose, values: readonly string[]): number[] | null {
+  const fields = checkInFieldGroup(dose).fields
+  const numbers: number[] = []
+  for (const [i, field] of fields.entries()) {
+    const text = (values[i] ?? '').trim()
+    const pattern = field.inputMode === 'decimal' ? DECIMAL_NUMBER : WHOLE_NUMBER
+    if (!pattern.test(text)) return null
+    numbers.push(Number(text))
+  }
+  return numbers
+}
+
+function toActual(dose: Dose, numbers: readonly number[], weight: string): CheckInActual {
+  switch (dose.kind) {
+    case 'sets':
+      return weight === ''
+        ? { kind: 'sets', reps: [...numbers] }
+        : { kind: 'sets', reps: [...numbers], weight }
+    case 'hold':
+      return { kind: 'hold', holdSec: [...numbers] }
+    case 'duration':
+      return { kind: 'duration', minutes: numbers[0]! }
+    case 'intervals':
+      return { kind: 'intervals', rounds: numbers[0]! }
+    case 'circuit':
+      return { kind: 'circuit', rounds: numbers[0]! }
+  }
+}
+
+/**
+ * Turns the route's drafts (index-aligned with `items`) into `CheckInResults`,
+ * or the first problem as a sentence for the form. Every item needs a result;
+ * a skipped item records no numbers.
+ */
+export function buildCheckInResults(
+  items: readonly SessionItem[],
+  drafts: readonly ItemDraft[],
+): BuildCheckInResult {
+  const results: CheckInResult[] = []
+  for (const [i, item] of items.entries()) {
+    const draft = drafts[i]!
+    if (draft.status === null) {
+      return { error: `Choose Done, Partly or Skipped for ${item.name}.` }
+    }
+    const note = draft.note.trim()
+    const noteField = note === '' ? {} : { note }
+    if (draft.status === 'skipped') {
+      results.push({ itemId: item.id, status: draft.status, ...noteField })
+      continue
+    }
+    const numbers = parseValues(item.dose, draft.values)
+    if (numbers === null) {
+      return { error: `Enter a number of 0 or more in each field for ${item.name}.` }
+    }
+    const actual = toActual(item.dose, numbers, draft.weight.trim())
+    results.push({ itemId: item.id, status: draft.status, actual, ...noteField })
+  }
+  const parsed = checkInResultsSchema.safeParse(results)
+  return parsed.success ? { results: parsed.data } : { error: OUT_OF_RANGE_ERROR }
+}

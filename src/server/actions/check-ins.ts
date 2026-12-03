@@ -1,0 +1,145 @@
+'use server'
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { and, eq } from 'drizzle-orm'
+import { auth } from '@/auth'
+import { db } from '@/db'
+import { checkIns, events, eventSeries } from '@/db/schema'
+import { ratelimit } from '@/lib/redis'
+import { logger } from '@/lib/logger'
+import { resolveSessionPlan } from '@/lib/session-plan-format'
+import {
+  checkInResultsSchema,
+  sessionRouteSchema,
+  type CheckInActual,
+  type CheckInResults,
+  type Dose,
+  type SessionPlan,
+  type SessionRoute,
+} from '@/lib/schemas/session-plan'
+
+// THREAT MODEL: every export here is a client-callable POST endpoint. Identity
+// comes ONLY from auth() inside the function; the client supplies the event id,
+// the route and the results, and the event read re-binds the session user, so
+// a caller can never check in on someone else's event. No AI call on this path.
+
+const saveCheckInSchema = z.strictObject({
+  eventId: z.guid(),
+  routeId: sessionRouteSchema.shape.id.optional(),
+  results: checkInResultsSchema,
+})
+
+const SAVE_FAILED = 'Failed to save check-in'
+
+type SaveCheckInResult = { data: { savedAt: string } } | { error: unknown }
+
+function resolveRoute(plan: SessionPlan, routeId: string | undefined): SessionRoute | string {
+  if (routeId === undefined) {
+    return plan.routes.length > 1 ? 'Choose a route' : plan.routes[0]!
+  }
+  return plan.routes.find((r) => r.id === routeId) ?? 'Unknown route'
+}
+
+function actualMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
+  if (actual.kind !== dose.kind) return `${name} is measured as ${dose.kind}`
+  if (actual.kind !== 'circuit' || dose.kind !== 'circuit') return null
+  for (const { partId, actual: partActual } of actual.parts ?? []) {
+    const part = dose.parts.find((p) => p.id === partId)
+    if (part === undefined) return `Unknown part: ${partId}`
+    if (partActual.kind !== part.dose.kind) return `${part.name} is measured as ${part.dose.kind}`
+  }
+  return null
+}
+
+/** Every result must name an item on the route, in that item's own measure. */
+function resultsMismatch(route: SessionRoute, results: CheckInResults): string | null {
+  if (results.length === 0) return 'Nothing to check in'
+  for (const result of results) {
+    const item = route.items.find((i) => i.id === result.itemId)
+    if (item === undefined) return `Unknown item: ${result.itemId}`
+    if (result.actual !== undefined) {
+      const mismatch = actualMismatch(item.name, item.dose, result.actual)
+      if (mismatch !== null) return mismatch
+    }
+  }
+  return null
+}
+
+/**
+ * Saves the caller's check-in for one of their own sessions: one row per event,
+ * a later save updates it (createdAt kept). The event's series and start time
+ * are copied onto the row so the weekly measure survives the event's deletion.
+ * The event becomes `completed` when any item was done or partly done, and
+ * `pending` when every item was skipped.
+ */
+export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
+
+  const { success } = await ratelimit.limit(userId)
+  if (!success) return { error: 'Too many requests' }
+
+  const parsed = saveCheckInSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { eventId, results } = parsed.data
+
+  const [event] = await db
+    .select({
+      id: events.id,
+      seriesId: events.seriesId,
+      startAt: events.startAt,
+      eventPlan: events.plan,
+      seriesPlan: eventSeries.plan,
+    })
+    .from(events)
+    .leftJoin(eventSeries, and(eq(events.seriesId, eventSeries.id), eq(eventSeries.userId, userId)))
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (event === undefined) return { error: 'Event not found' }
+  // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
+  if (event.startAt === null) return { error: 'This session has no time' }
+
+  const plan = resolveSessionPlan(event.eventPlan, event.seriesPlan)
+  if (plan === null) return { error: 'This session has no plan' }
+  const route = resolveRoute(plan, parsed.data.routeId)
+  if (typeof route === 'string') return { error: route }
+  const mismatch = resultsMismatch(route, results)
+  if (mismatch !== null) return { error: mismatch }
+
+  const now = new Date()
+  const status = results.some((r) => r.status !== 'skipped') ? 'completed' : 'pending'
+  const fields = {
+    seriesId: event.seriesId,
+    routeId: route.id,
+    occurredAt: event.startAt,
+    results,
+  }
+
+  try {
+    const written = await db
+      .insert(checkIns)
+      .values({ userId, eventId, ...fields, createdAt: now, updatedAt: now })
+      .onConflictDoUpdate({
+        target: checkIns.eventId,
+        set: { ...fields, updatedAt: now },
+        // Belt and braces: the event read already proved ownership.
+        setWhere: eq(checkIns.userId, userId),
+      })
+      .returning({ id: checkIns.id })
+    if (written.length === 0) return { error: SAVE_FAILED }
+
+    await db
+      .update(events)
+      .set({ status, updatedAt: now })
+      .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+  } catch (error) {
+    logger.error({ error }, 'saveCheckIn failed')
+    return { error: SAVE_FAILED }
+  }
+
+  revalidatePath(`/sessions/${eventId}`)
+  revalidatePath('/habits')
+  revalidatePath('/calendar')
+  return { data: { savedAt: now.toISOString() } }
+}

@@ -13,7 +13,14 @@ import {
 } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { useTimerMute } from '@/hooks/use-timer-mute'
-import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
+import {
+  initialItemDraft,
+  markDoneIfUnset,
+  type ItemDraft,
+  type SavedCheckIn,
+} from '@/lib/check-in-draft'
+import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
+import { CheckInSection } from './check-in-section'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
 
 const INDEX_PAD_WIDTH = 2
@@ -22,7 +29,10 @@ const DONE_ANNOUNCEMENT = 'Done'
 const ICON_CLASS = 'size-4'
 
 interface SessionPlanViewProps {
+  readonly eventId: string
   readonly plan: SessionPlan | null
+  /** The session's saved check-in, or null before the first one. */
+  readonly checkIn: SavedCheckIn | null
   /** Planned length in whole minutes, or null when the event has no timed range. */
   readonly durationMin: number | null
 }
@@ -128,6 +138,15 @@ interface OpenTimer {
   readonly run: number
 }
 
+/** Edited item drafts, by route id then item id; untouched items derive their draft. */
+type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
+
+/** The route a saved check-in belongs to: its own, else (stored without one) the first. */
+function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): string | null {
+  if (plan === null || checkIn === null) return null
+  return checkIn.routeId ?? plan.routes[0]!.id
+}
+
 /**
  * The session's stats line, route chooser and ordered item list, with a
  * built-in timer on every item whose dose holds a time. The route choice is
@@ -135,10 +154,19 @@ interface OpenTimer {
  * route taken; nothing is persisted here. One timer runs at a time: opening
  * another unmounts (and so resets) the open one.
  */
-export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): React.JSX.Element {
+export function SessionPlanView({
+  eventId,
+  plan,
+  checkIn,
+  durationMin,
+}: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
-  // sessionPlanSchema guarantees at least one route, so routes[0] always exists.
-  const [routeId, setRouteId] = useState(plan === null ? '' : plan.routes[0]!.id)
+  const savedRoute = savedRouteOf(plan, checkIn)
+  // Open on the saved check-in's route; else the first (sessionPlanSchema
+  // guarantees at least one route, so routes[0] always exists).
+  const [routeId, setRouteId] = useState(() =>
+    plan === null ? '' : (plan.routes.find((r) => r.id === savedRoute) ?? plan.routes[0]!).id,
+  )
   const route =
     plan === null ? null : (plan.routes.find((r) => r.id === routeId) ?? plan.routes[0]!)
   const hasChoice = plan !== null && plan.routes.length > 1
@@ -153,6 +181,30 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
     [route],
   )
   const timedItems = (route?.items ?? []).filter((_, index) => itemSegments[index] !== null)
+
+  // Check-in drafts live here, not in the section, so a finished timer can mark
+  // its item done. `cleanRoute` is the route whose drafts match the saved
+  // check-in (none until one exists); any edit on it makes it unsaved.
+  const [edits, setEdits] = useState<DraftEdits>({})
+  const [cleanRoute, setCleanRoute] = useState(savedRoute)
+  const [savedHere, setSavedHere] = useState(false)
+  const checkedIn = checkIn !== null || savedHere
+
+  function draftFor(r: SessionRoute, item: SessionItem): ItemDraft {
+    const saved = savedRoute === r.id ? checkIn?.results : undefined
+    return (
+      edits[r.id]?.[item.id] ??
+      initialItemDraft(
+        item,
+        saved?.find((result) => result.itemId === item.id),
+      )
+    )
+  }
+
+  function changeItem(r: SessionRoute, itemId: string, draft: ItemDraft): void {
+    setEdits((current) => ({ ...current, [r.id]: { ...current[r.id], [itemId]: draft } }))
+    setCleanRoute((current) => (current === r.id ? null : current))
+  }
 
   function announce(text: string): void {
     setAnnouncement((current) => ({ text, id: current.id + 1 }))
@@ -176,12 +228,17 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
     announce(describeSegment(next))
   }
 
-  function handleDone(): void {
+  function handleDone(r: SessionRoute, item: SessionItem): void {
     if (!muted) playDoneCue()
     announce(DONE_ANNOUNCEMENT)
+    // Hand-off: a finished timer marks its item Done, unless already chosen.
+    const current = draftFor(r, item)
+    const next = markDoneIfUnset(current)
+    if (next !== current) changeItem(r, item.id, next)
   }
 
   function renderTimer(
+    r: SessionRoute,
     item: SessionItem,
     segments: readonly TimerSegment[] | null,
   ): ItemTimerSlots {
@@ -209,7 +266,7 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
           onStart={() => startRun(item)}
           onResume={unlockTimerAudio}
           onSegmentChange={handleSegmentChange}
-          onDone={handleDone}
+          onDone={() => handleDone(r, item)}
           nextItem={
             nextItem === null
               ? null
@@ -233,6 +290,11 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
           {hasChoice && route !== null && (
             <Badge asChild variant="secondary">
               <span>{route.name}</span>
+            </Badge>
+          )}
+          {checkedIn && (
+            <Badge asChild variant="outline">
+              <span>Checked in</span>
             </Badge>
           )}
         </p>
@@ -306,7 +368,7 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
           </div>
           <ol aria-label="Plan items" className="space-y-3">
             {route.items.map((item, index) => {
-              const { launcher, panel } = renderTimer(item, itemSegments[index]!)
+              const { launcher, panel } = renderTimer(route, item, itemSegments[index]!)
               return (
                 <PlanItem
                   key={item.id}
@@ -325,6 +387,22 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
           </p>
           <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
         </section>
+      )}
+
+      {route !== null && (
+        <CheckInSection
+          // Per route, so a save error never carries onto another route.
+          key={route.id}
+          eventId={eventId}
+          route={route}
+          drafts={route.items.map((item) => draftFor(route, item))}
+          saved={cleanRoute === route.id}
+          onItemChange={(itemId, draft) => changeItem(route, itemId, draft)}
+          onSaved={() => {
+            setCleanRoute(route.id)
+            setSavedHere(true)
+          }}
+        />
       )}
     </div>
   )

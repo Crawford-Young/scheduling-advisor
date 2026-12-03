@@ -6,6 +6,7 @@ import SessionPage from './page'
 const authMock = vi.fn()
 const getSessionForEventMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
+const getCheckInForEventMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -47,6 +48,10 @@ vi.mock('next/navigation', () => ({
 
 vi.mock('@/server/queries/sessions', () => ({
   getSessionForEvent: (...args: unknown[]) => getSessionForEventMock(...args),
+}))
+
+vi.mock('@/server/queries/check-ins', () => ({
+  getCheckInForEvent: (...args: unknown[]) => getCheckInForEventMock(...args),
 }))
 
 vi.mock('@/server/queries/calendar-prefs', () => ({
@@ -97,15 +102,25 @@ vi.mock('@/components/sessions/session-when', () => ({
 
 vi.mock('@/components/sessions/session-plan-view', () => ({
   SessionPlanView: ({
+    eventId,
     plan,
+    checkIn,
     durationMin,
   }: {
+    eventId: string
     plan: SessionPlan | null
+    checkIn: { routeId: string | null; results: { itemId: string }[] } | null
     durationMin: number | null
   }) => (
     <div
       data-testid="plan-view"
+      data-event-id={eventId}
       data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
+      data-check-in={
+        checkIn === null
+          ? 'none'
+          : `${checkIn.routeId ?? ''}:${checkIn.results.map((r) => r.itemId).join('|')}`
+      }
       data-duration={durationMin === null ? 'none' : String(durationMin)}
     />
   ),
@@ -145,6 +160,7 @@ describe('SessionPage', () => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
     getSessionForEventMock.mockReset().mockResolvedValue(makeView())
     getCalendarPrefsMock.mockReset().mockResolvedValue({ use24h: true })
+    getCheckInForEventMock.mockReset().mockResolvedValue(null)
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -208,6 +224,23 @@ describe('SessionPage', () => {
     const view = screen.getByTestId('plan-view')
     expect(view).toHaveAttribute('data-route-ids', 'main')
     expect(view).toHaveAttribute('data-duration', '53')
+  })
+
+  it('passes the event id and no check-in before the first one', async () => {
+    render(await renderPage())
+    const view = screen.getByTestId('plan-view')
+    expect(getCheckInForEventMock).toHaveBeenCalledWith(EVENT_ID)
+    expect(view).toHaveAttribute('data-event-id', EVENT_ID)
+    expect(view).toHaveAttribute('data-check-in', 'none')
+  })
+
+  it('passes the saved check-in to the plan view', async () => {
+    getCheckInForEventMock.mockResolvedValueOnce({
+      routeId: 'main',
+      results: [{ itemId: 'a', status: 'done' }],
+    })
+    render(await renderPage())
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-check-in', 'main:a')
   })
 
   it('passes a null plan through for the empty state', async () => {

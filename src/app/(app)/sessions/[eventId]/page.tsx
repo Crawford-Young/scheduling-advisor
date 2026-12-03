@@ -4,6 +4,7 @@ import { auth } from '@/auth'
 import { notFound, redirect } from 'next/navigation'
 import { getSessionForEvent } from '@/server/queries/sessions'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { getCheckInForEvent } from '@/server/queries/check-ins'
 import { SessionBreadcrumb } from '@/components/sessions/session-breadcrumb'
 import { SessionWhen } from '@/components/sessions/session-when'
 import { SessionPlanView } from '@/components/sessions/session-plan-view'
@@ -28,7 +29,11 @@ export default async function SessionPage({
   if (!session?.user?.id) redirect('/login')
 
   const { eventId } = await params
-  const [view, prefs] = await Promise.all([getSessionForEvent(eventId), getCalendarPrefs()])
+  const [view, prefs, checkIn] = await Promise.all([
+    getSessionForEvent(eventId),
+    getCalendarPrefs(),
+    getCheckInForEvent(eventId),
+  ])
   if (view === null) notFound()
 
   const startAt = view.startAt?.toISOString() ?? null
@@ -51,7 +56,9 @@ export default async function SessionPage({
           )}
         </div>
         <SessionPlanView
+          eventId={view.id}
           plan={view.plan}
+          checkIn={checkIn}
           durationMin={sessionDurationMinutes(view.startAt, view.endAt, view.allDay)}
         />
       </StaggerReveal>
