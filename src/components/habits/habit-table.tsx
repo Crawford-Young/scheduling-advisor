@@ -184,7 +184,7 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
         <HabitRowActions
           row={row.original}
           use24h={use24h}
-          // The ?edit= deep link names a SERIES id; a standalone habit never auto-opens.
+          // The ?edit= deep link names the habit's series id.
           autoOpenEdit={row.original.series.id === initialEditId}
         />
       ),
