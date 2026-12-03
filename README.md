@@ -44,6 +44,16 @@ just check        # full CI suite: lint, typecheck, test, e2e
 
 Copy `.env.example` to `.env.local` and fill in all values — `t3-env` validates at startup. `TOKEN_ENC_KEY` is the OAuth-token encryption key: 32 random bytes, base64-encoded (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). Rotating it invalidates every stored calendar connection (users just re-connect).
 
+## Applying migrations
+
+Migrations are applied by the **Run migrations** GitHub Actions workflow (`.github/workflows/migrate.yml`), which runs `scripts/db/migrate.mjs` through Drizzle's neon-http migrator, so it works from the GitHub mobile app.
+
+1. Once: add the repository secret `MIGRATE_DATABASE_URL` (Settings → Secrets and variables → Actions) holding the database's connection string.
+2. Actions → Run migrations → Run workflow, pick the branch whose `src/db/migrations` to apply, and leave **apply** off. This dry run lists the pending migrations in the run summary and changes nothing.
+3. If the list is what you expect, run it again with **apply** on. The run fails unless every listed migration is recorded as applied afterwards.
+
+A dry run that lists `0000_…` against an existing database means drizzle's tracking table is missing there: do not apply. Locally the same script runs with `DATABASE_URL=… node scripts/db/migrate.mjs` (add `APPLY=true` to apply).
+
 ## Architecture notes
 
 - Mutations are Server Actions with Zod validation at every boundary; API routes exist only for externally-consumed endpoints (chat, webhooks, health).
