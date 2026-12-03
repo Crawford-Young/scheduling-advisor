@@ -163,6 +163,11 @@ describe('exerciseDiagramSchema — shapes', () => {
     expect(ok(diagramOf(...repeat(MAX_DIAGRAM_SHAPES + 1, () => line)))).toBe(false)
   })
 
+  it('rejects a whitespace-only alt or label, which would name nothing', () => {
+    expect(ok({ alt: '   ', shapes: [line] })).toBe(false)
+    expect(ok(diagramOf({ ...label, text: ' \t ' }))).toBe(false)
+  })
+
   it('bounds alt between 1 character and the cap', () => {
     expect(ok({ alt: '', shapes: [line] })).toBe(false)
     expect(ok({ alt: 'x'.repeat(MAX_DIAGRAM_ALT_LENGTH), shapes: [line] })).toBe(true)

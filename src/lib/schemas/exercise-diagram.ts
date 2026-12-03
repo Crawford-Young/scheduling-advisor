@@ -15,6 +15,9 @@ export const MIN_POLYLINE_POINTS = 2
 export const MAX_POLYLINE_POINTS = 20
 export const MAX_DIAGRAM_ALT_LENGTH = 120
 
+// A whitespace-only alt or label would name nothing.
+const NOT_BLANK = /\S/
+
 // ── Primitives ────────────────────────────────────────────────────────────────
 
 // Bounded on both sides, so Infinity and NaN are rejected too.
@@ -82,7 +85,7 @@ const labelShapeSchema = z.strictObject({
   kind: z.literal('label'),
   x: coordinateSchema,
   y: coordinateSchema,
-  text: z.string().min(1).max(MAX_LABEL_LENGTH),
+  text: z.string().min(1).max(MAX_LABEL_LENGTH).regex(NOT_BLANK),
   emphasis: emphasisSchema,
 })
 
@@ -99,7 +102,7 @@ export type DiagramShape = z.infer<typeof diagramShapeSchema>
 
 export const exerciseDiagramSchema = z.strictObject({
   // What a screen reader reads; the renderer falls back to "<item> diagram".
-  alt: z.string().min(1).max(MAX_DIAGRAM_ALT_LENGTH).optional(),
+  alt: z.string().min(1).max(MAX_DIAGRAM_ALT_LENGTH).regex(NOT_BLANK).optional(),
   shapes: z
     .array(diagramShapeSchema)
     .min(MIN_DIAGRAM_SHAPES)

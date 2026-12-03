@@ -58,6 +58,39 @@ describe('ExerciseDiagramView — the svg', () => {
   })
 })
 
+describe('ExerciseDiagramView — small sizes and decorative copies', () => {
+  const labelled: readonly DiagramShape[] = [
+    { kind: 'line', x1: 0, y1: 0, x2: 10, y2: 10 },
+    { kind: 'label', x: 4, y: 97, text: 'Chest to bar' },
+  ]
+
+  it.each(['part', 'thumbnail'] as const)('leaves labels out of a %s diagram', (size) => {
+    const svg = renderDiagram(labelled, { size })
+    expect(svg.querySelector('text')).toBeNull()
+    expect(svg.querySelector('line')).not.toBeNull()
+  })
+
+  it('keeps labels on a large diagram', () => {
+    expect(renderDiagram(labelled, { size: 'large' }).querySelector('text')).not.toBeNull()
+  })
+
+  it('hides a decorative copy from assistive tech', () => {
+    const { container } = render(
+      <ExerciseDiagramView
+        diagram={{ alt: 'A pull-up', shapes: [labelled[0]!] } as ExerciseDiagram}
+        itemName="Pull-up"
+        size="large"
+        decorative
+      />,
+    )
+    const svg = only(container, 'svg')
+    expect(svg).toHaveAttribute('aria-hidden', 'true')
+    expect(svg).not.toHaveAttribute('role')
+    expect(svg).not.toHaveAttribute('aria-label')
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+})
+
 describe('ExerciseDiagramView — each shape kind', () => {
   it('draws a line', () => {
     const svg = renderDiagram([{ kind: 'line', x1: 1, y1: 2, x2: 3, y2: 4 }])

@@ -38,6 +38,8 @@ interface ExerciseDiagramViewProps {
   /** Names the picture when the diagram has no alt. */
   readonly itemName: string
   readonly size: DiagramSize
+  /** A second copy of a picture already named nearby: hidden from assistive tech. */
+  readonly decorative?: boolean
   readonly className?: string
 }
 
@@ -163,6 +165,7 @@ export function ExerciseDiagramView({
   diagram,
   itemName,
   size,
+  decorative = false,
   className,
 }: ExerciseDiagramViewProps): React.JSX.Element {
   // useId's colons (or guillemets) are not valid in a url(#…) reference.
@@ -175,8 +178,9 @@ export function ExerciseDiagramView({
   return (
     <svg
       viewBox={VIEW_BOX}
-      role="img"
-      aria-label={diagram.alt ?? `${itemName} diagram`}
+      {...(decorative
+        ? { 'aria-hidden': true }
+        : { role: 'img', 'aria-label': diagram.alt ?? `${itemName} diagram` })}
       focusable="false"
       className={cn('text-muted-foreground shrink-0', SIZE_CLASS[size], className)}
     >
@@ -186,7 +190,10 @@ export function ExerciseDiagramView({
           {hasEmphasisArrow && <ArrowMarker id={markers.emphasis} className={EMPHASIS_CLASS} />}
         </defs>
       )}
-      {diagram.shapes.map((shape, index) => renderShape(shape, index, markers))}
+      {diagram.shapes
+        // Text is unreadable below the large size, so small copies draw lines only.
+        .filter((shape) => size === 'large' || shape.kind !== 'label')
+        .map((shape, index) => renderShape(shape, index, markers))}
     </svg>
   )
 }

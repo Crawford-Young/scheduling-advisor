@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET_READY_SEGMENT, type TimerSegment } from '@/lib/session-timer'
 import type { ExerciseDiagram } from '@/lib/schemas/exercise-diagram'
@@ -67,8 +67,10 @@ describe('ItemTimerPanel', () => {
   it('shows the larger diagram inside the panel when the item has one', () => {
     renderPanel({ diagram: SIDE_PLANK_DIAGRAM })
     const panel = screen.getByRole('group', { name: 'Timer, Side plank' })
-    const picture = within(panel).getByRole('img', { name: SIDE_PLANK_DIAGRAM.alt })
+    // Decorative: the plan item's thumbnail already names the picture.
+    const picture = panel.querySelector('svg[viewBox="0 0 100 100"]')
     expect(picture).toHaveClass('max-w-40')
+    expect(picture).toHaveAttribute('aria-hidden', 'true')
   })
 
   it('shows no diagram when the item has none', () => {
