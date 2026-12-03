@@ -16,6 +16,7 @@ import { useTimerMute } from '@/hooks/use-timer-mute'
 import {
   initialItemDraft,
   markDoneIfUnset,
+  matchesSavedResults,
   type ItemDraft,
   type SavedCheckIn,
 } from '@/lib/check-in-draft'
@@ -66,11 +67,14 @@ type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
 
 const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 
-/** True when the saved check-in has a result for every item of the route. */
+/**
+ * True when the saved check-in has a result for every item of the route, each
+ * still in the item's current kind and value count (see `matchesSavedResults`).
+ */
 function coversRoute(plan: SessionPlan, routeId: string, checkIn: SavedCheckIn): boolean {
   const route = plan.routes.find((r) => r.id === routeId)
   if (route === undefined) return false
-  return route.items.every((item) => checkIn.results.some((r) => r.itemId === item.id))
+  return matchesSavedResults(route.items, checkIn.results)
 }
 
 /** The route a saved check-in belongs to: its own, else (stored without one) the first. */
@@ -117,9 +121,9 @@ export function SessionPlanView({
 
   // Check-in drafts live here, not in the section, so a finished timer can mark
   // its item done. `cleanRoute` is the route whose drafts match the saved
-  // check-in — only when that check-in covers every item, since a partial one
-  // can't be what a save of this form would send; any edit on it makes it
-  // unsaved. `editCount` versions the drafts: a save lands as clean only when
+  // check-in — only when that check-in covers every item in the plan's current
+  // kinds and value counts, since anything else can't be what a save of this
+  // form would send; any edit on it makes it unsaved. `editCount` versions the drafts: a save lands as clean only when
   // no edit happened while it was in flight (the ref is read after the await).
   const [edits, setEdits] = useState<DraftEdits>({})
   const [cleanRoute, setCleanRoute] = useState(() =>

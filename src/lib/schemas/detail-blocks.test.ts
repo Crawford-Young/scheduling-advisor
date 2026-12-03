@@ -11,7 +11,7 @@ import {
   parseModelDetailBlocks,
   parseStoredDetails,
 } from './detail-blocks'
-import { MAX_DIAGRAM_SHAPES } from './exercise-diagram'
+import { MAX_DIAGRAM_LABELS, MAX_DIAGRAM_SHAPES, exerciseDiagramSchema } from './exercise-diagram'
 import { PUSH_UP_DIAGRAM } from './exercise-diagram.fixtures'
 import { MAX_ROUTES, sessionPlanSchema } from './session-plan'
 
@@ -41,6 +41,22 @@ const LINK = {
   shared: false,
 }
 const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN, shared: true }
+
+const BAD_DIAGRAM = { shapes: [{ kind: 'blob' }] }
+
+function planWithDiagram(diagram: unknown): unknown {
+  return {
+    routes: [
+      {
+        id: 'main',
+        name: 'Main',
+        items: [
+          { id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [], diagram },
+        ],
+      },
+    ],
+  }
+}
 
 function ok(value: unknown): boolean {
   return detailBlocksSchema.safeParse(value).success
@@ -257,6 +273,53 @@ describe('parseStoredDetails', () => {
     expect(parseStoredDetails([{ id: 'x', kind: 'video' }], 'series')).toEqual([])
     expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
   })
+
+  it('keeps a stored plan whose only flaw is a diagram, dropping just that diagram', () => {
+    vi.mocked(reportMessage).mockClear()
+    const stored = [
+      NOTE,
+      { id: 'x1', kind: 'exercise', plan: planWithDiagram(BAD_DIAGRAM), shared: true },
+    ]
+    const blocks = parseStoredDetails(stored, 'event')
+    const exercise = findExerciseBlock(blocks)
+    expect(exercise?.plan.routes[0]!.items[0]!.name).toBe('Squat')
+    expect(exercise?.plan.routes[0]!.items[0]).not.toHaveProperty('diagram')
+    expect(blocks[0]).toEqual(NOTE)
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith(
+      'Dropped an invalid diagram from stored details on event at [1].plan.routes[0].items[0].diagram',
+    )
+  })
+
+  it('keeps a stored plan when a diagram cap is tightened later (a diagram over today’s caps)', () => {
+    vi.mocked(reportMessage).mockClear()
+    const line = { kind: 'line', x1: 0, y1: 0, x2: 10, y2: 10 }
+    const tooManyShapes = { shapes: Array.from({ length: MAX_DIAGRAM_SHAPES + 1 }, () => line) }
+    const label = { kind: 'label', x: 10, y: 10, text: 'Hip' }
+    const tooManyLabels = { shapes: Array.from({ length: MAX_DIAGRAM_LABELS + 1 }, () => label) }
+    // Each shape is fine on its own: only the cap rejects these diagrams.
+    expect(exerciseDiagramSchema.safeParse({ shapes: [line, label] }).success).toBe(true)
+    for (const diagram of [tooManyShapes, tooManyLabels]) {
+      const blocks = parseStoredDetails(
+        [{ id: 'x1', kind: 'exercise', plan: planWithDiagram(diagram), shared: false }],
+        'series',
+      )
+      expect(findExerciseBlock(blocks)?.plan.routes[0]!.items[0]!.id).toBe('sq')
+    }
+    expect(reportMessage).toHaveBeenCalledTimes(2)
+    expect(reportMessage).not.toHaveBeenCalledWith('Invalid details on series; ignoring them')
+  })
+
+  it('reports only the invalid list, not its diagrams, when something else is wrong too', () => {
+    vi.mocked(reportMessage).mockClear()
+    const stored = [
+      { id: 'x1', kind: 'exercise', plan: planWithDiagram(BAD_DIAGRAM), shared: false },
+      { id: 'n9', kind: 'video' },
+    ]
+    expect(parseStoredDetails(stored, 'event')).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
+  })
 })
 
 describe('findExerciseBlock', () => {
@@ -268,22 +331,6 @@ describe('findExerciseBlock', () => {
 })
 
 describe('parseModelDetailBlocks', () => {
-  const BAD_DIAGRAM = { shapes: [{ kind: 'blob' }] }
-
-  function planWithDiagram(diagram: unknown): unknown {
-    return {
-      routes: [
-        {
-          id: 'main',
-          name: 'Main',
-          items: [
-            { id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [], diagram },
-          ],
-        },
-      ],
-    }
-  }
-
   it('drops an invalid diagram, reports its path, and keeps the otherwise valid list', () => {
     const onDrop = vi.fn()
     const raw = [NOTE, { id: 'x1', kind: 'exercise', plan: planWithDiagram(BAD_DIAGRAM) }]

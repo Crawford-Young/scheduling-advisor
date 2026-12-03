@@ -129,6 +129,17 @@ describe('toSharedBlock (via getProfileWeekEvents, raw blocks)', () => {
     expect(out).toEqual([{ id: 'x1', kind: 'exercise', plan: PLAN }])
   })
 
+  it('repairs a plan whose only flaw is a diagram, as every stored read does', async () => {
+    const { reportMessage } = await import('@/lib/report-error')
+    const item = { ...PLAN.routes[0]!.items[0]!, diagram: { shapes: [{ kind: 'blob' }] } }
+    const plan = { routes: [{ ...PLAN.routes[0]!, items: [item] }] }
+    const out = await details([{ id: 'x1', kind: 'exercise', plan, shared: true }])
+    expect(out).toEqual([{ id: 'x1', kind: 'exercise', plan: PLAN }])
+    expect(reportMessage).toHaveBeenCalledWith(
+      'Dropped an invalid diagram from a shared plan at routes[0].items[0].diagram',
+    )
+  })
+
   it('an extra key stored inside the plan is NOT forwarded (the strict re-parse drops the block)', async () => {
     const out = await details([
       { id: 'x1', kind: 'exercise', plan: { ...PLAN, leak: 'PLAN-LEAK' }, shared: true },

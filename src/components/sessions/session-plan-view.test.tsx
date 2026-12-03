@@ -3,7 +3,8 @@ import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { Dose, SessionPlan } from '@/lib/schemas/session-plan'
+import type { SavedCheckIn } from '@/lib/check-in-draft'
 import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
@@ -955,7 +956,10 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
-        checkIn={{ routeId: 'bw', results: [{ itemId: 'squat', status: 'done' }] }}
+        checkIn={{
+          routeId: 'bw',
+          results: [{ itemId: 'squat', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
+        }}
         plan={TWO_ROUTES}
         durationMin={30}
       />,
@@ -1004,23 +1008,76 @@ describe('SessionPlanView — check-in', () => {
     expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
   })
 
+  const SAVED_WEIGHTS: SavedCheckIn = {
+    routeId: 'wt',
+    results: [
+      {
+        itemId: 'goblet',
+        status: 'done',
+        actual: { kind: 'sets', reps: [8, 8, 7], weight: '25 lb' },
+      },
+      { itemId: 'rdl', status: 'skipped' },
+    ],
+  }
+
   it('shows Saved for a saved check-in that covers every item of the route', () => {
     render(
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
-        checkIn={{
-          routeId: 'wt',
-          results: [
-            { itemId: 'goblet', status: 'done' },
-            { itemId: 'rdl', status: 'skipped' },
-          ],
-        }}
+        checkIn={SAVED_WEIGHTS}
         plan={TWO_ROUTES}
         durationMin={30}
       />,
     )
     expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+  })
+
+  it('opens unsaved when the plan changed since the save (more sets, or another kind)', () => {
+    const weights = TWO_ROUTES.routes[1]!
+    const goblet = weights.items[0]!
+    const grown: SessionPlan = {
+      routes: [
+        TWO_ROUTES.routes[0]!,
+        {
+          ...weights,
+          items: [{ ...goblet, dose: { ...goblet.dose, sets: 4 } as Dose }, weights.items[1]!],
+        },
+      ],
+    }
+    const { unmount } = render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        checkIn={SAVED_WEIGHTS}
+        plan={grown}
+        durationMin={30}
+      />,
+    )
+    // Set 4 prefills from the plan, so the draft is not what was saved.
+    expect(within(checkInItem('Goblet squat')).getByLabelText('Set 4')).toHaveValue(8)
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
+    unmount()
+
+    const held: SessionPlan = {
+      routes: [
+        TWO_ROUTES.routes[0]!,
+        {
+          ...weights,
+          items: [{ ...goblet, dose: { kind: 'hold', holds: 3, holdSec: 30 } }, weights.items[1]!],
+        },
+      ],
+    }
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        checkIn={SAVED_WEIGHTS}
+        plan={held}
+        durationMin={30}
+      />,
+    )
+    expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
   })
 
   it('explains, instead of a form, that a session with no time cannot be checked in', () => {

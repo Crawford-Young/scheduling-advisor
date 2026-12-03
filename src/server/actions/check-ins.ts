@@ -48,15 +48,25 @@ function expectedValueCount(count: number, perSide: boolean | undefined): number
   return perSide === true ? count * PER_SIDE_FACTOR : count
 }
 
-/** A sets or hold actual must record exactly one value per planned set or hold (per side). */
-function countMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
+/**
+ * A sets or hold actual must record exactly one value per planned set or hold,
+ * two when per side. `perSide` is the dose's own flag, or — for a circuit
+ * part — the part's flag OR its circuit's, since a per-side circuit runs every
+ * part on each side.
+ */
+function countMismatch(
+  name: string,
+  dose: Dose,
+  actual: CheckInActual,
+  perSide: boolean | undefined = dose.perSide,
+): string | null {
   let expected: number
   let actualCount: number
   if (dose.kind === 'sets' && actual.kind === 'sets') {
-    expected = expectedValueCount(dose.sets, dose.perSide)
+    expected = expectedValueCount(dose.sets, perSide)
     actualCount = actual.reps.length
   } else if (dose.kind === 'hold' && actual.kind === 'hold') {
-    expected = expectedValueCount(dose.holds, dose.perSide)
+    expected = expectedValueCount(dose.holds, perSide)
     actualCount = actual.holdSec.length
   } else {
     return null
@@ -73,7 +83,8 @@ function actualMismatch(name: string, dose: Dose, actual: CheckInActual): string
     const part = dose.parts.find((p) => p.id === partId)
     if (part === undefined) return `Unknown part: ${partId}`
     if (partActual.kind !== part.dose.kind) return `${part.name} is measured as ${part.dose.kind}`
-    const count = countMismatch(part.name, part.dose, partActual)
+    const partPerSide = part.dose.perSide === true || dose.perSide === true
+    const count = countMismatch(part.name, part.dose, partActual, partPerSide)
     if (count !== null) return count
   }
   return null

@@ -431,6 +431,109 @@ describe('saveCheckIn — matching the plan', () => {
   })
 })
 
+describe('saveCheckIn — per-side circuit parts', () => {
+  // The rule: a part records two values per set or hold when EITHER the part
+  // OR its circuit is per side (a per-side circuit runs every part on each side).
+  const COMBOS = [
+    { circuitPerSide: false, partPerSide: false, expected: 2, other: 4 },
+    { circuitPerSide: false, partPerSide: true, expected: 4, other: 2 },
+    { circuitPerSide: true, partPerSide: false, expected: 4, other: 2 },
+    { circuitPerSide: true, partPerSide: true, expected: 4, other: 2 },
+  ] as const
+
+  function circuitPlan(circuitPerSide: boolean, partPerSide: boolean): SessionPlan {
+    return {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [
+            {
+              id: 'circ',
+              name: 'Circuit',
+              dose: {
+                kind: 'circuit',
+                rounds: 2,
+                perSide: circuitPerSide,
+                parts: [
+                  {
+                    id: 'row',
+                    name: 'Row',
+                    dose: {
+                      kind: 'sets',
+                      sets: 2,
+                      repsMin: 8,
+                      repsMax: 8,
+                      restSec: 0,
+                      perSide: partPerSide,
+                    },
+                  },
+                  {
+                    id: 'hang',
+                    name: 'Hang',
+                    dose: { kind: 'hold', holds: 2, holdSec: 20, perSide: partPerSide },
+                  },
+                ],
+              },
+              cues: [],
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  function partsInput(count: number, which: 'row' | 'hang'): Record<string, unknown> {
+    const values = Array<number>(count).fill(5)
+    const actual =
+      which === 'row' ? { kind: 'sets', reps: values } : { kind: 'hold', holdSec: values }
+    return {
+      eventId: EVENT_ID,
+      results: [
+        {
+          itemId: 'circ',
+          status: 'done',
+          actual: { kind: 'circuit', rounds: 2, parts: [{ partId: which, actual }] },
+        },
+      ],
+    }
+  }
+
+  it.each(COMBOS)(
+    'circuit perSide $circuitPerSide, part perSide $partPerSide: needs $expected values',
+    async ({ circuitPerSide, partPerSide, expected, other }) => {
+      for (const which of ['row', 'hang'] as const) {
+        const details = [exerciseBlock(circuitPlan(circuitPerSide, partPerSide))]
+        mockLimit.mockResolvedValueOnce([eventRow({ details })])
+        expect(await saveCheckIn(partsInput(expected, which))).toEqual({
+          data: { savedAt: NOW.toISOString() },
+        })
+        mockLimit.mockResolvedValueOnce([eventRow({ details })])
+        const name = which === 'row' ? 'Row' : 'Hang'
+        expect(await saveCheckIn(partsInput(other, which))).toEqual({
+          error: `${name} needs ${expected} values`,
+        })
+      }
+    },
+  )
+})
+
+describe('saveCheckIn — a stored plan with a bad diagram', () => {
+  it('still resolves the plan (minus the diagram) and saves the check-in', async () => {
+    const plan = structuredClone(ONE_ROUTE) as unknown as {
+      routes: { items: Record<string, unknown>[] }[]
+    }
+    plan.routes[0]!.items[0]!.diagram = { shapes: [{ kind: 'blob' }] }
+    mockLimit.mockResolvedValueOnce([
+      eventRow({ details: [{ ...exerciseBlock(ONE_ROUTE), plan }] }),
+    ])
+    expect(await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })).toEqual({
+      data: { savedAt: NOW.toISOString() },
+    })
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('saveCheckIn — the write', () => {
   it('upserts one row per event, copying the series and start time, keeping createdAt', async () => {
     const result = await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
