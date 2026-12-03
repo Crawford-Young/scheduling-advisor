@@ -40,13 +40,41 @@ function resolveRoute(plan: SessionPlan, routeId: string | undefined): SessionRo
   return plan.routes.find((r) => r.id === routeId) ?? 'Unknown route'
 }
 
+// Per-side doses record left then right, so each set or hold has two values.
+const PER_SIDE_FACTOR = 2
+
+/** Values a sets or hold actual must hold: one per set or hold, two when per side. */
+function expectedValueCount(count: number, perSide: boolean | undefined): number {
+  return perSide === true ? count * PER_SIDE_FACTOR : count
+}
+
+/** A sets or hold actual must record exactly one value per planned set or hold (per side). */
+function countMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
+  let expected: number
+  let actualCount: number
+  if (dose.kind === 'sets' && actual.kind === 'sets') {
+    expected = expectedValueCount(dose.sets, dose.perSide)
+    actualCount = actual.reps.length
+  } else if (dose.kind === 'hold' && actual.kind === 'hold') {
+    expected = expectedValueCount(dose.holds, dose.perSide)
+    actualCount = actual.holdSec.length
+  } else {
+    return null
+  }
+  return actualCount === expected ? null : `${name} needs ${expected} values`
+}
+
 function actualMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
   if (actual.kind !== dose.kind) return `${name} is measured as ${dose.kind}`
-  if (actual.kind !== 'circuit' || dose.kind !== 'circuit') return null
+  if (actual.kind !== 'circuit' || dose.kind !== 'circuit') {
+    return countMismatch(name, dose, actual)
+  }
   for (const { partId, actual: partActual } of actual.parts ?? []) {
     const part = dose.parts.find((p) => p.id === partId)
     if (part === undefined) return `Unknown part: ${partId}`
     if (partActual.kind !== part.dose.kind) return `${part.name} is measured as ${part.dose.kind}`
+    const count = countMismatch(part.name, part.dose, partActual)
+    if (count !== null) return count
   }
   return null
 }

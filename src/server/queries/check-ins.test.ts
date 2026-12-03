@@ -144,6 +144,13 @@ describe('getWeeklyCheckInCounts — UTC ISO weeks (Monday 00:00 UTC)', () => {
     expect(await getWeeklyCheckInCounts(USER_ID, 2.7, NOW)).toHaveLength(2)
   })
 
+  it('treats a weeks value that is not a number as one week', async () => {
+    mockGroupBy.mockResolvedValue([])
+    expect(await getWeeklyCheckInCounts(USER_ID, Number.NaN, NOW)).toEqual([
+      { weekStart: '2026-11-30', count: 0 },
+    ])
+  })
+
   it('defaults to the current time', async () => {
     mockGroupBy.mockResolvedValueOnce([])
     const counts = await getWeeklyCheckInCounts(USER_ID, 1)

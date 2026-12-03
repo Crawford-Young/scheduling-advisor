@@ -59,6 +59,7 @@ export default async function SessionPage({
           eventId={view.id}
           plan={view.plan}
           checkIn={checkIn}
+          canCheckIn={view.startAt !== null}
           durationMin={sessionDurationMinutes(view.startAt, view.endAt, view.allDay)}
         />
       </StaggerReveal>

@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useId, useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import { Play, Volume2, VolumeX } from 'lucide-react'
 import { Badge, Button, Card, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { formatDose, formatItemCount } from '@/lib/session-plan-format'
@@ -33,6 +33,8 @@ interface SessionPlanViewProps {
   readonly plan: SessionPlan | null
   /** The session's saved check-in, or null before the first one. */
   readonly checkIn: SavedCheckIn | null
+  /** False when the event has no start time: a check-in needs one, so no form is shown. */
+  readonly canCheckIn: boolean
   /** Planned length in whole minutes, or null when the event has no timed range. */
   readonly durationMin: number | null
 }
@@ -141,6 +143,15 @@ interface OpenTimer {
 /** Edited item drafts, by route id then item id; untouched items derive their draft. */
 type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
 
+const NO_TIME_LINE = "This session has no time, so it can't be checked in."
+
+/** True when the saved check-in has a result for every item of the route. */
+function coversRoute(plan: SessionPlan, routeId: string, checkIn: SavedCheckIn): boolean {
+  const route = plan.routes.find((r) => r.id === routeId)
+  if (route === undefined) return false
+  return route.items.every((item) => checkIn.results.some((r) => r.itemId === item.id))
+}
+
 /** The route a saved check-in belongs to: its own, else (stored without one) the first. */
 function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): string | null {
   if (plan === null || checkIn === null) return null
@@ -158,6 +169,7 @@ export function SessionPlanView({
   eventId,
   plan,
   checkIn,
+  canCheckIn,
   durationMin,
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
@@ -184,9 +196,21 @@ export function SessionPlanView({
 
   // Check-in drafts live here, not in the section, so a finished timer can mark
   // its item done. `cleanRoute` is the route whose drafts match the saved
-  // check-in (none until one exists); any edit on it makes it unsaved.
+  // check-in — only when that check-in covers every item, since a partial one
+  // can't be what a save of this form would send; any edit on it makes it
+  // unsaved. `editCount` versions the drafts: a save lands as clean only when
+  // no edit happened while it was in flight (the ref is read after the await).
   const [edits, setEdits] = useState<DraftEdits>({})
-  const [cleanRoute, setCleanRoute] = useState(savedRoute)
+  const [cleanRoute, setCleanRoute] = useState(() =>
+    plan !== null &&
+    checkIn !== null &&
+    savedRoute !== null &&
+    coversRoute(plan, savedRoute, checkIn)
+      ? savedRoute
+      : null,
+  )
+  const [editCount, setEditCount] = useState(0)
+  const editCountRef = useRef(0)
   const [savedHere, setSavedHere] = useState(false)
   const checkedIn = checkIn !== null || savedHere
 
@@ -204,6 +228,8 @@ export function SessionPlanView({
   function changeItem(r: SessionRoute, itemId: string, draft: ItemDraft): void {
     setEdits((current) => ({ ...current, [r.id]: { ...current[r.id], [itemId]: draft } }))
     setCleanRoute((current) => (current === r.id ? null : current))
+    editCountRef.current += 1
+    setEditCount(editCountRef.current)
   }
 
   function announce(text: string): void {
@@ -389,7 +415,16 @@ export function SessionPlanView({
         </section>
       )}
 
-      {route !== null && (
+      {route !== null && !canCheckIn && (
+        <section aria-labelledby={`${baseId}-check-in`} className="space-y-1">
+          <h2 id={`${baseId}-check-in`} className="text-lg font-semibold">
+            Check in
+          </h2>
+          <p className="text-muted-foreground text-sm">{NO_TIME_LINE}</p>
+        </section>
+      )}
+
+      {route !== null && canCheckIn && (
         <CheckInSection
           // Per route, so a save error never carries onto another route.
           key={route.id}
@@ -397,10 +432,11 @@ export function SessionPlanView({
           route={route}
           drafts={route.items.map((item) => draftFor(route, item))}
           saved={cleanRoute === route.id}
+          editCount={editCount}
           onItemChange={(itemId, draft) => changeItem(route, itemId, draft)}
-          onSaved={() => {
-            setCleanRoute(route.id)
+          onSaved={(atEdit) => {
             setSavedHere(true)
+            if (atEdit === editCountRef.current) setCleanRoute(route.id)
           }}
         />
       )}

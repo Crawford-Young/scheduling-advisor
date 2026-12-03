@@ -31,20 +31,35 @@ interface CheckInSectionProps {
   readonly drafts: readonly ItemDraft[]
   /** True while the drafts match the saved check-in. */
   readonly saved: boolean
+  /** Bumped on every draft edit; a save or an error belongs to the count it was made at. */
+  readonly editCount: number
   readonly onItemChange: (itemId: string, draft: ItemDraft) => void
-  readonly onSaved: () => void
+  /** Called with the edit count the save was submitted at, so later edits stay unsaved. */
+  readonly onSaved: (atEdit: number) => void
+}
+
+/** The form's error, the edit it belongs to, and a counter so repeats re-announce. */
+interface CheckInError {
+  readonly text: string
+  /** The item at fault, when the problem is one item's. */
+  readonly itemId: string | null
+  readonly atEdit: number
+  readonly id: number
 }
 
 function CheckInItem({
   item,
   draft,
   fieldId,
+  errorId,
   onChange,
 }: {
   readonly item: SessionItem
   readonly draft: ItemDraft
   /** A DOM-safe id prefix for this item's fields. */
   readonly fieldId: string
+  /** The form error's id, when that error is about this item. */
+  readonly errorId: string | undefined
   readonly onChange: (draft: ItemDraft) => void
 }): React.JSX.Element {
   const group = checkInFieldGroup(item.dose)
@@ -65,6 +80,7 @@ function CheckInItem({
             type="single"
             role="radiogroup"
             aria-label={`Result, ${item.name}`}
+            aria-describedby={errorId}
             variant="outline"
             size="sm"
             value={draft.status ?? ''}
@@ -167,33 +183,42 @@ export function CheckInSection({
   route,
   drafts,
   saved,
+  editCount,
   onItemChange,
   onSaved,
 }: CheckInSectionProps): React.JSX.Element {
   const baseId = useId()
   const [pending, startTransition] = useTransition()
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<CheckInError | null>(null)
   const headingId = `${baseId}-heading`
+  const errorId = `${baseId}-error`
+  // Any draft edit after the error was raised makes it stale, so it is hidden.
+  const shownError = error !== null && error.atEdit === editCount ? error : null
+
+  function showError(text: string, itemId: string | null, atEdit: number): void {
+    setError((current) => ({ text, itemId, atEdit, id: (current?.id ?? 0) + 1 }))
+  }
 
   function handleSave(): void {
     // aria-disabled, not disabled: a natively disabled button drops focus.
     if (pending) return
+    const atEdit = editCount
     const built = buildCheckInResults(route.items, drafts)
     if ('error' in built) {
-      setError(built.error)
+      showError(built.error, built.itemId ?? null, atEdit)
       return
     }
     startTransition(async () => {
       try {
         const result = await saveCheckIn({ eventId, routeId: route.id, results: built.results })
         if ('error' in result) {
-          setError(typeof result.error === 'string' ? result.error : GENERIC_ERROR)
+          showError(typeof result.error === 'string' ? result.error : GENERIC_ERROR, null, atEdit)
           return
         }
         setError(null)
-        onSaved()
+        onSaved(atEdit)
       } catch {
-        setError(GENERIC_ERROR)
+        showError(GENERIC_ERROR, null, atEdit)
       }
     })
   }
@@ -216,6 +241,7 @@ export function CheckInSection({
             draft={drafts[index]!}
             // Plan ids are free text, so the DOM id uses the position.
             fieldId={`${baseId}-item-${index}`}
+            errorId={shownError?.itemId === item.id ? errorId : undefined}
             onChange={(draft) => onItemChange(item.id, draft)}
           />
         ))}
@@ -229,11 +255,11 @@ export function CheckInSection({
           <SaveStatus pending={pending} saved={saved} />
         </p>
       </div>
-      {error !== null && (
-        <p role="alert" className="text-destructive text-sm">
-          {error}
-        </p>
-      )}
+      {/* Always mounted so it is a live region before text arrives; the text sits in a
+          span keyed by a counter, so the same message twice is a new node, announced again. */}
+      <p id={errorId} role="alert" className="text-destructive text-sm empty:hidden">
+        {shownError !== null && <span key={shownError.id}>{shownError.text}</span>}
+      </p>
     </section>
   )
 }

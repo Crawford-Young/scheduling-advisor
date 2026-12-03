@@ -77,7 +77,8 @@ describe('checkInFieldGroup', () => {
         { label: 'Hold 1', inputMode: 'numeric' },
         { label: 'Hold 2', inputMode: 'numeric' },
       ],
-      hasWeight: false,
+      // A hold actual records a weight too (a loaded carry, a weighted plank).
+      hasWeight: true,
     })
     expect(checkInFieldGroup(HOLD_PER_SIDE.dose).fields.map((f) => f.label)).toEqual([
       'Hold 1 left',
@@ -206,6 +207,36 @@ describe('initialItemDraft — from a saved check-in', () => {
   })
 })
 
+describe('weight on holds', () => {
+  it('restores a saved hold weight, and starts empty from the plan', () => {
+    expect(initialItemDraft(HOLD, undefined).weight).toBe('')
+    expect(
+      initialItemDraft(HOLD, {
+        itemId: 'plank',
+        status: 'done',
+        actual: { kind: 'hold', holdSec: [30, 30], weight: '10 lb plate' },
+      }).weight,
+    ).toBe('10 lb plate')
+  })
+
+  it('records a hold weight when one is typed, and none when blank', () => {
+    expect(
+      buildCheckInResults([HOLD], [draft({ values: ['30', '25'], weight: ' 10 lb ' })]),
+    ).toEqual({
+      results: [
+        {
+          itemId: 'plank',
+          status: 'done',
+          actual: { kind: 'hold', holdSec: [30, 25], weight: '10 lb' },
+        },
+      ],
+    })
+    expect(buildCheckInResults([HOLD], [draft({ values: ['30', '25'], weight: '  ' })])).toEqual({
+      results: [{ itemId: 'plank', status: 'done', actual: { kind: 'hold', holdSec: [30, 25] } }],
+    })
+  })
+})
+
 describe('markDoneIfUnset', () => {
   it('marks an unchosen item done', () => {
     expect(markDoneIfUnset(draft({ status: null })).status).toBe('done')
@@ -278,11 +309,14 @@ describe('buildCheckInResults', () => {
         [SETS, HOLD],
         [draft({ values: ['8', '8', '8'] }), draft({ status: null })],
       ),
-    ).toEqual({ error: 'Choose Done, Partly or Skipped for Plank.' })
+    ).toEqual({ error: 'Choose Done, Partly or Skipped for Plank.', itemId: 'plank' })
   })
 
   it('rejects a blank, negative, fractional-where-whole or non-numeric field', () => {
-    const error = { error: 'Enter a number of 0 or more in each field for Goblet squat.' }
+    const error = {
+      error: 'Enter a number of 0 or more in each field for Goblet squat.',
+      itemId: 'goblet',
+    }
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '-1', '8'] })])).toEqual(error)
     expect(buildCheckInResults([SETS], [draft({ values: ['8', '7.5', '8'] })])).toEqual(error)
@@ -296,6 +330,7 @@ describe('buildCheckInResults', () => {
     })
     expect(buildCheckInResults([DURATION], [draft({ values: ['2.'] })])).toEqual({
       error: 'Enter a number of 0 or more in each field for Walk.',
+      itemId: 'walk',
     })
   })
 

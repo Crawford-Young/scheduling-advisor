@@ -23,7 +23,7 @@ export interface CheckInField {
 export interface CheckInFieldGroup {
   readonly legend: string
   readonly fields: readonly CheckInField[]
-  /** Sets also record the weight used, as free text. */
+  /** Sets and holds also record the weight used, as free text. */
   readonly hasWeight: boolean
 }
 
@@ -43,7 +43,10 @@ export interface SavedCheckIn {
   readonly results: CheckInResults
 }
 
-export type BuildCheckInResult = { readonly results: CheckInResults } | { readonly error: string }
+export type BuildCheckInResult =
+  | { readonly results: CheckInResults }
+  /** `itemId` names the item at fault, when the problem is one item's. */
+  | { readonly error: string; readonly itemId?: string }
 
 const WHOLE_NUMBER = /^\d+$/
 const DECIMAL_NUMBER = /^\d+(\.\d+)?$/
@@ -75,7 +78,7 @@ export function checkInFieldGroup(dose: Dose): CheckInFieldGroup {
       return {
         legend: 'Seconds held',
         fields: sideLabels('Hold', dose.holds, dose.perSide),
-        hasWeight: false,
+        hasWeight: true,
       }
     case 'duration':
       return {
@@ -133,7 +136,8 @@ export function initialItemDraft(item: SessionItem, saved: CheckInResult | undef
   const actual = saved?.actual?.kind === item.dose.kind ? saved.actual : undefined
   const savedValues = actual === undefined ? [] : actualValues(actual)
   const plannedWeight = item.dose.kind === 'sets' ? (item.dose.weight ?? '') : ''
-  const savedWeight = actual?.kind === 'sets' ? (actual.weight ?? '') : undefined
+  const savedWeight =
+    actual?.kind === 'sets' || actual?.kind === 'hold' ? (actual.weight ?? '') : undefined
   return {
     status: saved?.status ?? null,
     values: planned.map((value, i) => String(savedValues[i] ?? value)),
@@ -166,7 +170,9 @@ function toActual(dose: Dose, numbers: readonly number[], weight: string): Check
         ? { kind: 'sets', reps: [...numbers] }
         : { kind: 'sets', reps: [...numbers], weight }
     case 'hold':
-      return { kind: 'hold', holdSec: [...numbers] }
+      return weight === ''
+        ? { kind: 'hold', holdSec: [...numbers] }
+        : { kind: 'hold', holdSec: [...numbers], weight }
     case 'duration':
       return { kind: 'duration', minutes: numbers[0]! }
     case 'intervals':
@@ -189,7 +195,7 @@ export function buildCheckInResults(
   for (const [i, item] of items.entries()) {
     const draft = drafts[i]!
     if (draft.status === null) {
-      return { error: `Choose Done, Partly or Skipped for ${item.name}.` }
+      return { error: `Choose Done, Partly or Skipped for ${item.name}.`, itemId: item.id }
     }
     const note = draft.note.trim()
     const noteField = note === '' ? {} : { note }
@@ -199,7 +205,10 @@ export function buildCheckInResults(
     }
     const numbers = parseValues(item.dose, draft.values)
     if (numbers === null) {
-      return { error: `Enter a number of 0 or more in each field for ${item.name}.` }
+      return {
+        error: `Enter a number of 0 or more in each field for ${item.name}.`,
+        itemId: item.id,
+      }
     }
     const actual = toActual(item.dose, numbers, draft.weight.trim())
     results.push({ itemId: item.id, status: draft.status, actual, ...noteField })

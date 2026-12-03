@@ -65,7 +65,7 @@ function isoWeekStartUtc(date: Date): Date {
 
 /**
  * The week-4 measure, check-ins per person per week: one count per week for the
- * last `weeks` weeks (clamped to 1–52), oldest first, zero-filled, ending with
+ * last `weeks` weeks (clamped to 1–52; NaN counts as 1), oldest first, zero-filled, ending with
  * the current week. Weeks are UTC ISO weeks (Monday 00:00 UTC), bucketed by the
  * session's own time (`occurred_at`), never by when the check-in was written.
  * Grouped in SQL. No UI reads it yet; it exists so the measure is recorded from
@@ -76,7 +76,9 @@ export async function getWeeklyCheckInCounts(
   weeks: number,
   now: Date = new Date(),
 ): Promise<readonly WeeklyCheckInCount[]> {
-  const span = Math.min(MAX_WEEKS, Math.max(MIN_WEEKS, Math.trunc(weeks)))
+  // NaN would survive min/max and yield an empty, unbounded window: one week instead.
+  const whole = Number.isNaN(weeks) ? MIN_WEEKS : Math.trunc(weeks)
+  const span = Math.min(MAX_WEEKS, Math.max(MIN_WEEKS, whole))
   const thisWeek = isoWeekStartUtc(now).getTime()
   const from = new Date(thisWeek - (span - 1) * MS_PER_WEEK)
   const to = new Date(thisWeek + MS_PER_WEEK)
