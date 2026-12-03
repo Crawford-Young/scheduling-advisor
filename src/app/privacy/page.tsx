@@ -1,10 +1,13 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
 
-export const metadata: Metadata = {
+import { publicPageMetadata } from '@/lib/public-page-metadata'
+
+export const metadata: Metadata = publicPageMetadata({
+  path: '/privacy',
   title: 'Privacy Policy | Cybond',
   description: 'What cybond.crawfordyoung.dev collects, why, and what you can do about it.',
-}
+})
 
 /**
  * Legal boilerplate — deliberately NOT product-voice gated. The source of truth

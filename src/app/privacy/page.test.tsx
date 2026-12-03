@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { describe, expect, it } from 'vitest'
 
-import PrivacyPage from './page'
+import PrivacyPage, { metadata } from './page'
 
 describe('PrivacyPage', () => {
   it('renders the policy heading', () => {
@@ -116,5 +116,19 @@ describe('PrivacyPage', () => {
   it('passes axe accessibility check', async () => {
     const { container } = render(<PrivacyPage />)
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('privacy metadata', () => {
+  it('keeps its title and description', () => {
+    expect(metadata.title).toBe('Privacy Policy | Cybond')
+    expect(metadata.description).toBe(
+      'What cybond.crawfordyoung.dev collects, why, and what you can do about it.',
+    )
+  })
+
+  it('points canonical and og:url at /privacy on the canonical origin', () => {
+    expect(metadata.alternates?.canonical).toBe('https://cybond.crawfordyoung.dev/privacy')
+    expect(metadata.openGraph?.url).toBe('https://cybond.crawfordyoung.dev/privacy')
   })
 })

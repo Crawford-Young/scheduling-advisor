@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { describe, expect, it } from 'vitest'
 
-import TermsPage from './page'
+import TermsPage, { metadata } from './page'
 
 describe('TermsPage', () => {
   it('renders the terms heading', () => {
@@ -36,5 +36,19 @@ describe('TermsPage', () => {
   it('passes axe accessibility check', async () => {
     const { container } = render(<TermsPage />)
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('terms metadata', () => {
+  it('keeps its title and description', () => {
+    expect(metadata.title).toBe('Terms of Service | Cybond')
+    expect(metadata.description).toBe(
+      'The terms you agree to when you use cybond.crawfordyoung.dev.',
+    )
+  })
+
+  it('points canonical and og:url at /terms on the canonical origin', () => {
+    expect(metadata.alternates?.canonical).toBe('https://cybond.crawfordyoung.dev/terms')
+    expect(metadata.openGraph?.url).toBe('https://cybond.crawfordyoung.dev/terms')
   })
 })
