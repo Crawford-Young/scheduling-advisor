@@ -7,7 +7,7 @@ import { localWeekBounds } from '@/lib/weekly-fit'
 import { listHabits, type Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
-import { getUserEvents, type EventRowDb } from '@/server/queries/events'
+import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 
@@ -31,9 +31,8 @@ export type ChatToolSet = Record<ChatToolName, Tool>
 // The model reads habit patterns in compact 24-hour form.
 const HABIT_LABEL_USE_24H = true
 
-/** One habit as the getHabits tool reports it — plain JSON for the model. */
+/** One habit (a tracked series) as the getHabits tool reports it — plain JSON for the model. */
 export interface HabitToolSummary {
-  readonly kind: 'series' | 'event'
   readonly id: string
   readonly title: string
   readonly pattern: string
@@ -42,18 +41,11 @@ export interface HabitToolSummary {
   readonly nextEventAt: string | null
 }
 
-function toHabitToolSummary(habit: Habit<SeriesRowDb, EventRowDb>): HabitToolSummary {
-  const pattern =
-    habit.kind === 'series'
-      ? formatSeriesLabel(habit.series, HABIT_LABEL_USE_24H)
-      : habit.event.startAt === null
-        ? 'one-off, unscheduled'
-        : `one-off ${habit.event.startAt.toISOString()}`
+function toHabitToolSummary(habit: Habit<SeriesRowDb>): HabitToolSummary {
   return {
-    kind: habit.kind,
     id: habit.id,
     title: habit.title,
-    pattern,
+    pattern: formatSeriesLabel(habit.series, HABIT_LABEL_USE_24H),
     weeklyTarget: habit.fit.target,
     completedThisWeek: habit.fit.completed,
     nextEventAt: habit.nextStartAt?.toISOString() ?? null,
@@ -100,7 +92,7 @@ export function buildChatTools(userId: string): ChatToolSet {
     }),
     getHabits: tool({
       description:
-        "Get this user's habits: every tracked repeating series and tracked one-off event, with its pattern, weekly target, sessions completed this week and next session. There is no tool to create a habit; propose the sessions with proposeEvent.",
+        "Get this user's habits — each is a tracked repeating series — with its pattern, weekly target, sessions completed this week and next session. There is no tool to create a habit; propose the sessions with proposeEvent.",
       inputSchema: z.object({}),
       execute: async () => {
         const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])

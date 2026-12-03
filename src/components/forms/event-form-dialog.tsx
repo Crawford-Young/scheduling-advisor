@@ -278,6 +278,10 @@ export function EventFormDialog({
     initialValues?.weeklyTarget !== undefined && initialValues.weeklyTarget !== null,
   )
   const weeklyTarget = targetTyped ? typedTarget : sessionsPerWeek(freq, weekdays)
+  // A habit is a tracked SERIES (habits slice 2): tracking exists only while the
+  // event repeats, so a one-off is never submitted tracked — even if seeded so.
+  const trackable = showTracking && freq !== 'none'
+  const isTracked = trackable && tracked
 
   function handleTargetChange(value: number | undefined): void {
     setTargetTyped(true)
@@ -306,7 +310,9 @@ export function EventFormDialog({
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
     setFreq(nextFreq)
-    if (nextFreq === 'weekly') {
+    if (nextFreq === 'none') {
+      setTracked(false)
+    } else if (nextFreq === 'weekly') {
       setWeekdays([anchor.getDay()])
     } else if (nextFreq === 'monthly') {
       setMonthlyMode('day')
@@ -371,7 +377,7 @@ export function EventFormDialog({
 
     const recurrence = showRecurrence ? buildRecurrence() : undefined
     const tracking = showTracking
-      ? { tracked, weeklyTarget: tracked ? (weeklyTarget ?? null) : null }
+      ? { tracked: isTracked, weeklyTarget: isTracked ? (weeklyTarget ?? null) : null }
       : {}
 
     onSubmit({
@@ -400,7 +406,7 @@ export function EventFormDialog({
         title.trim() === '' ||
         !taskDate ||
         (freq === 'weekly' && weekdays.length === 0) ||
-        (showTracking && tracked && !isValidWeeklyTarget(weeklyTarget))
+        (isTracked && !isValidWeeklyTarget(weeklyTarget))
       }
     >
       {/* Title */}
@@ -545,8 +551,8 @@ export function EventFormDialog({
         </div>
       )}
 
-      {/* Habit tracking — a tracked event or series is a habit. */}
-      {showTracking && (
+      {/* Habit tracking — a tracked series is a habit; offered only while repeating. */}
+      {trackable && (
         <div className="border-border flex flex-col gap-3 border-t pt-3">
           <div className="flex items-center gap-2">
             <Switch id={trackedId} checked={tracked} onCheckedChange={setTracked} />

@@ -80,7 +80,13 @@ const EVENT_SUBMIT: MockEventValues = {
 const EVENT_SUBMIT_MIN: MockEventValues = { title: 'Minimal event' }
 
 // Tracking switched off with no target key at all → the target clears to null.
-const EVENT_SUBMIT_UNTRACKED: MockEventValues = { title: 'Untracked', tracked: false }
+const SERIES_SUBMIT_UNTRACKED: MockEventValues = {
+  title: 'Untracked',
+  startAt: '2026-07-06T13:00:00.000Z',
+  endAt: '2026-07-06T13:30:00.000Z',
+  recurrence: { freq: 'daily' },
+  tracked: false,
+}
 
 // 2026-07-06T13:00:00Z is 9:00 AM America/New_York (EDT, UTC-4 in July).
 const SERIES_SUBMIT_WEEKLY: MockEventValues = {
@@ -197,8 +203,8 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_MIN)}>
           event-save-min
         </button>
-        <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_UNTRACKED)}>
-          event-save-untracked
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_UNTRACKED)}>
+          series-save-untracked
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_WEEKLY)}>
           series-save-weekly
@@ -232,8 +238,6 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
-    tracked: false,
-    weeklyTarget: null,
     ...over,
   }
 }
@@ -305,13 +309,13 @@ describe('useEventActions (one-off events)', () => {
     eventMountCount = 0
   })
 
-  it('opens the event dialog with tracking shown, seeded from a tracked event', async () => {
+  // A habit is a tracked SERIES: a one-off's edit dialog offers no tracking.
+  it('opens the event dialog without tracking — a one-off is never a habit', async () => {
     const user = userEvent.setup()
-    render(<EventHarness event={makeEvent({ tracked: true, weeklyTarget: 2 })} />)
+    render(<EventHarness event={makeEvent()} />)
     await user.click(screen.getByRole('button', { name: 'edit-event' }))
-    expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('true')
-    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('true')
-    expect(screen.getByTestId('evt-weekly-target')).toHaveTextContent('2')
+    expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('default')
+    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('')
   })
 
   it('opens the event dialog seeded from the current event row in edit mode', async () => {
@@ -377,8 +381,6 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
-        tracked: true,
-        weeklyTarget: 2,
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -401,18 +403,6 @@ describe('useEventActions (one-off events)', () => {
         location: null,
         description: null,
       }),
-    )
-  })
-
-  it('switching tracking off clears the weekly target', async () => {
-    const user = userEvent.setup()
-    render(<EventHarness event={makeEvent({ tracked: true, weeklyTarget: 2 })} />)
-    await user.click(screen.getByRole('button', { name: 'edit-event' }))
-    await user.click(screen.getByRole('button', { name: 'event-save-untracked' }))
-    await waitFor(() =>
-      expect(updateEventMock).toHaveBeenCalledWith(
-        expect.objectContaining({ tracked: false, weeklyTarget: null }),
-      ),
     )
   })
 
@@ -736,6 +726,18 @@ describe('useSeriesActions', () => {
     const second = updateSeriesMock.mock.calls[1]![0] as Record<string, unknown>
     expect(second).not.toHaveProperty('tracked')
     expect(second).not.toHaveProperty('weeklyTarget')
+  })
+
+  it('switching a habit series to untracked clears its weekly target', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-untracked' }))
+    await waitFor(() =>
+      expect(updateSeriesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ tracked: false, weeklyTarget: null }),
+      ),
+    )
   })
 
   it('opens the two-mode delete confirm dialog with the series copy', async () => {

@@ -117,7 +117,7 @@ describe('buildChatTools (habits model)', () => {
     expect(result).toEqual({ weekStart: expect.any(String), events: [{ id: 'e1', title: 'Gym' }] })
   })
 
-  it('getHabits lists tracked series and standalone events with pattern and this-week fit', async () => {
+  it('getHabits lists tracked series only, with pattern and this-week fit', async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 5, 3, 12)) // Wednesday, local
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
@@ -169,18 +169,9 @@ describe('buildChatTools (habits model)', () => {
     const result = await execute(buildChatTools('u1'), 'getHabits', {})
 
     expect(getSeriesForUser).toHaveBeenCalledWith('u1')
+    // The tracked standalone 'Hike' event is not a habit (a habit is a tracked series).
     expect(result).toEqual([
       {
-        kind: 'event',
-        id: 'e1',
-        title: 'Hike',
-        pattern: `one-off ${new Date(2026, 5, 6, 9).toISOString()}`,
-        weeklyTarget: 1,
-        completedThisWeek: 0,
-        nextEventAt: new Date(2026, 5, 6, 9).toISOString(),
-      },
-      {
-        kind: 'series',
         id: 's1',
         title: 'Run',
         pattern: 'Mon/Wed/Fri · 7:00 · 30m',
@@ -192,26 +183,31 @@ describe('buildChatTools (habits model)', () => {
     vi.useRealTimers()
   })
 
-  it('getHabits labels an unscheduled standalone habit and reports no next event', async () => {
-    vi.mocked(getSeriesForUser).mockResolvedValueOnce([])
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
+  it('getHabits reports no next event for a habit with nothing scheduled ahead', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
       {
-        id: 'e1',
+        id: 's1',
         title: 'Read',
-        seriesId: null,
         tracked: true,
         weeklyTarget: null,
-        status: 'pending',
-        startAt: null,
+        freq: 'daily',
+        weekdays: null,
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: 1290,
+        durationMin: 30,
+        until: null,
       },
     ] as never)
+    vi.mocked(getUserEvents).mockResolvedValueOnce([])
 
     await expect(execute(buildChatTools('u1'), 'getHabits', {})).resolves.toEqual([
       {
-        kind: 'event',
-        id: 'e1',
+        id: 's1',
         title: 'Read',
-        pattern: 'one-off, unscheduled',
+        pattern: 'Daily · 21:30',
         weeklyTarget: null,
         completedThisWeek: 0,
         nextEventAt: null,

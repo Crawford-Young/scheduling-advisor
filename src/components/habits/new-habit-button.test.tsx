@@ -42,7 +42,14 @@ const SERIES_SUBMIT: MockValues = {
   weeklyTarget: 2,
   recurrence: { freq: 'weekly', weekdays: [1, 3] },
 }
-const ONE_OFF_SUBMIT: MockValues = { title: 'Hike', startAt: START, endAt: END, tracked: true }
+// With Repeat turned off the dialog clears tracking (a habit is a tracked series).
+const ONE_OFF_SUBMIT: MockValues = {
+  title: 'Hike',
+  startAt: START,
+  endAt: END,
+  tracked: false,
+  weeklyTarget: null,
+}
 
 let mountCount = 0
 
@@ -125,7 +132,7 @@ describe('NewHabitButton', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
-  it('creates a non-repeating habit through createEvent', async () => {
+  it('creates a plain, untracked event when Repeat was turned off', async () => {
     const user = userEvent.setup()
     render(<NewHabitButton />)
     await user.click(screen.getByRole('button', { name: 'New habit' }))
@@ -133,7 +140,7 @@ describe('NewHabitButton', () => {
 
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Hike', tracked: true, weeklyTarget: null }),
+        expect.objectContaining({ title: 'Hike', tracked: false, weeklyTarget: null }),
       ),
     )
     expect(createSeriesMock).not.toHaveBeenCalled()

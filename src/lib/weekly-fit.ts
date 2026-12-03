@@ -12,12 +12,8 @@ export interface WeeklyFit {
   readonly target: number | null
 }
 
-/**
- * A habit: a tracked series (its occurrences count) or a tracked standalone
- * event (it counts against itself).
- */
+/** A habit: a tracked series, whose occurrences count toward its weekly target. */
 export interface WeeklyFitHabit {
-  readonly kind: 'series' | 'event'
   readonly id: string
   readonly weeklyTarget: number | null
 }
@@ -36,15 +32,11 @@ export function localWeekBounds(now: Date): { readonly start: Date; readonly end
   return { start, end }
 }
 
-function belongsTo(habit: WeeklyFitHabit, event: WeeklyFitEvent): boolean {
-  return habit.kind === 'series' ? event.seriesId === habit.id : event.id === habit.id
-}
-
 /**
- * Completed-this-week count for one habit against its weekly target. Counts
- * events that (a) belong to the habit — a series' occurrences by `seriesId`, or
- * the standalone event itself — (b) are `completed`, and (c) start inside the
- * local week computed from `now`. A series' occurrences count whatever their
+ * Completed-this-week count for one habit (a tracked series) against its
+ * weekly target. Counts events that (a) are the series' occurrences
+ * (`seriesId`), (b) are `completed`, and (c) start inside the local week
+ * computed from `now`. A series' occurrences count whatever their
  * own `tracked` flag says: tracking is a fill field, so occurrences generated
  * before tracking was switched on still belong to the habit.
  */
@@ -56,7 +48,7 @@ export function computeWeeklyFit(
   const { start, end } = localWeekBounds(now)
   const completed = events.filter(
     (event) =>
-      belongsTo(habit, event) &&
+      event.seriesId === habit.id &&
       event.status === 'completed' &&
       event.startAt !== null &&
       event.startAt.getTime() >= start.getTime() &&
