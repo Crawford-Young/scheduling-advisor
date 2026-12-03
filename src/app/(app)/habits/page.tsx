@@ -130,7 +130,7 @@ export default async function HabitsPage({
       <StaggerReveal className="mx-auto max-w-5xl space-y-10">
         <section className="space-y-4">
           <div className="flex flex-wrap items-center gap-3">
-            <h2 className="flex-1 text-lg font-semibold">Habits</h2>
+            <h1 className="flex-1 text-lg font-semibold">Habits</h1>
             <NewHabitButton
               use24h={use24h}
               defaultVisibility={prefs?.defaultVisibility ?? 'private'}

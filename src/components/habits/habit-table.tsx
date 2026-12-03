@@ -105,11 +105,13 @@ function ColorDot({ color }: ColorDotProps): React.JSX.Element | null {
 // ── Habits table ─────────────────────────────────────────────────────────────
 
 interface WeeklyFitCellProps {
+  /** Names the progress bar, so each row's bar is distinguishable to a screen reader. */
+  readonly title: string
   readonly completed: number
   readonly target: number | null
 }
 
-function WeeklyFitCell({ completed, target }: WeeklyFitCellProps): React.JSX.Element {
+function WeeklyFitCell({ title, completed, target }: WeeklyFitCellProps): React.JSX.Element {
   if (target === null) {
     return <span className="whitespace-nowrap">{`${completed} done`}</span>
   }
@@ -118,7 +120,10 @@ function WeeklyFitCell({ completed, target }: WeeklyFitCellProps): React.JSX.Ele
       <span className="whitespace-nowrap">
         {completed} of {target}
       </span>
-      <Progress value={fitPercent(completed, target)} />
+      <Progress
+        value={fitPercent(completed, target)}
+        aria-label={`${title}: ${completed} of ${target} sessions this week`}
+      />
     </div>
   )
 }
@@ -171,6 +176,7 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
       header: 'This week',
       cell: ({ row }) => (
         <WeeklyFitCell
+          title={habitTitle(row.original)}
           completed={row.original.completedThisWeek}
           target={row.original.weeklyTarget}
         />
