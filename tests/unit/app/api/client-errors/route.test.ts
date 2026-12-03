@@ -63,9 +63,16 @@ describe('POST /api/client-errors', () => {
     expect(loggedStack()).toBe('BrowserError [boundary] on /calendar [digest 1234567890]: boom')
   })
 
-  it('cannot forge a log line through the digest', async () => {
-    await POST(request(JSON.stringify({ ...report, digest: 'd1\nINFO forged x' })))
-    expect(loggedStack()).toBe('BrowserError [error] on /calendar [digest d1 INFO forged x]: boom')
+  it.each([
+    ['a newline', '\n'],
+    ['a carriage return', '\r'],
+    ['U+2028 LINE SEPARATOR', String.fromCharCode(0x2028)],
+    ['U+2029 PARAGRAPH SEPARATOR', String.fromCharCode(0x2029)],
+    ['U+202E RIGHT-TO-LEFT OVERRIDE', String.fromCharCode(0x202e)],
+    ['U+2066 LEFT-TO-RIGHT ISOLATE', String.fromCharCode(0x2066)],
+  ])('cannot forge a log line through the digest with %s', async (_label, unsafe) => {
+    await POST(request(JSON.stringify({ ...report, digest: `d1${unsafe}INFO forged` })))
+    expect(loggedStack()).toBe('BrowserError [error] on /calendar [digest d1 INFO forged]: boom')
   })
 
   it('writes 0 for a missing line or column', async () => {

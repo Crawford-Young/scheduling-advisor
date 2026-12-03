@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
 import ReflectionsError from './error'
 
@@ -9,6 +9,10 @@ vi.mock('@/hooks/use-report-boundary-error', () => ({ useReportBoundaryError: vi
 function makeError(): Error & { digest?: string } {
   return Object.assign(new Error('boom'), { digest: 'abc123' })
 }
+
+afterEach(() => {
+  vi.mocked(useReportBoundaryError).mockClear()
+})
 
 describe('ReflectionsError', () => {
   it('renders fallback', () => {
@@ -20,7 +24,7 @@ describe('ReflectionsError', () => {
   it('reports the caught error', () => {
     const error = makeError()
     render(<ReflectionsError error={error} reset={() => {}} />)
-    expect(useReportBoundaryError).toHaveBeenCalledWith(error)
+    expect(vi.mocked(useReportBoundaryError).mock.lastCall?.[0]).toBe(error)
   })
 
   it('invokes reset on retry click', async () => {

@@ -96,7 +96,8 @@ function forwardOnce(report: ClientErrorReport, cause: unknown, send: ClientErro
   if (isIgnoredClientError(report.message)) return
   const isObject = typeof cause === 'object' && cause !== null
   if (isObject && sentErrors.has(cause)) return
-  const key = `${report.kind}:${report.message}`
+  // Production gives every Server Component render error the same message; the digest tells them apart.
+  const key = `${report.kind}:${report.digest ?? ''}:${report.message}`
   if (sentKeys.has(key)) return
   sentKeys.add(key)
   if (isObject) sentErrors.add(cause)
