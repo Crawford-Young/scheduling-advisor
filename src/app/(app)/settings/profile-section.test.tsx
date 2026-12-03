@@ -387,6 +387,23 @@ describe('ProfileSection', () => {
       expect(link).toHaveAttribute('href', '/u/crawford_young')
     })
 
+    // happy-dom computes no colours, so axe can't measure this contrast. The
+    // brand accent (`text-primary`) measured 2.43:1 on the light card (#104);
+    // the link takes the repo's text-link treatment instead — foreground text,
+    // told apart from the copy around it by its underline.
+    it('styles the link with the accessible text-link treatment, not the brand accent', () => {
+      render(
+        <ProfileSection
+          initialName="Crawford Young"
+          initialBio="Hello"
+          initialUsername="crawford_young"
+        />,
+      )
+      const link = screen.getByRole('link', { name: 'View public profile' })
+      expect(link).toHaveClass('text-foreground', 'underline')
+      expect(link.className).not.toMatch(/\btext-(primary|accent)\b/)
+    })
+
     it('shows "Set a username to get your profile page." and no link when initialUsername is empty', () => {
       render(<ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="" />)
       expect(screen.getByText('Set a username to get your profile page.')).toBeInTheDocument()

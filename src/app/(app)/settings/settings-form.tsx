@@ -8,7 +8,6 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
   Label,
   NumberInput,
   Select,
@@ -23,6 +22,7 @@ import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
+import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 
 const DAY_LABELS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const
 
@@ -149,7 +149,7 @@ export function SettingsForm({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Calendar</CardTitle>
+        <h2 className={CARD_TITLE_CLASS}>Calendar</h2>
         <CardDescription>
           When your day starts and ends, and how events are cleaned up.
         </CardDescription>

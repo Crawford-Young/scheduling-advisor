@@ -36,15 +36,20 @@ export default async function ReflectionsPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex-1">
-            <ConversationFilters />
+      {/* The hidden h1 sits outside StaggerReveal, which would wrap it in an
+          in-flow box and open a space-y gap for it. */}
+      <div>
+        <h1 className="sr-only">Reflections</h1>
+        <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex-1">
+              <ConversationFilters />
+            </div>
+            <NewConversationButton />
           </div>
-          <NewConversationButton />
-        </div>
-        <ConversationTable conversations={conversations} />
-      </StaggerReveal>
+          <ConversationTable conversations={conversations} />
+        </StaggerReveal>
+      </div>
     </ViewTransition>
   )
 }

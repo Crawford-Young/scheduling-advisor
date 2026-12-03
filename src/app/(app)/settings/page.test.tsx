@@ -1,0 +1,111 @@
+import { render, screen, within } from '@testing-library/react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
+import SettingsPage from './page'
+
+const authMock = vi.hoisted(() => vi.fn())
+const findUserMock = vi.hoisted(() => vi.fn())
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    ViewTransition: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
+  }
+})
+
+// StaggerReveal's motion animations reject with AbortError when happy-dom
+// cancels them after a test; the reveal is presentation only.
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  StaggerReveal: ({
+    children,
+    className,
+  }: {
+    readonly children: React.ReactNode
+    readonly className?: string
+  }) => <div className={className}>{children}</div>,
+}))
+
+vi.mock('@/auth', () => ({ auth: () => authMock() }))
+vi.mock('@/db', () => ({ db: { query: { users: { findFirst: () => findUserMock() } } } }))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+  useRouter: () => ({ refresh: vi.fn() }),
+}))
+vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: async () => null }))
+vi.mock('@/server/queries/google-calendar-connection', () => ({
+  getCalendarConnection: async () => 'not_connected',
+}))
+vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
+vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: vi.fn() }))
+vi.mock('@/server/actions/google-calendar', () => ({
+  connectGoogleCalendar: vi.fn(),
+  disconnectGoogleCalendar: vi.fn(),
+}))
+
+beforeAll(() => {
+  Element.prototype.scrollIntoView = vi.fn()
+})
+
+afterEach(() => {
+  document.documentElement.className = ''
+})
+
+async function renderPage(): Promise<void> {
+  authMock.mockResolvedValue({ user: { id: 'user-1' } })
+  findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada' })
+  // AppShell's <main> is the scroll container the page renders into.
+  render(<main>{await SettingsPage()}</main>)
+}
+
+function headingLevels(): number[] {
+  return screen.getAllByRole('heading').map((heading) => Number(heading.tagName.slice(1)))
+}
+
+describe('SettingsPage', () => {
+  it('has one page heading, "Settings"', async () => {
+    await renderPage()
+    expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
+    expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
+  })
+
+  // The sticky section nav must not be inside the heading's block, and the
+  // heading comes first so the strip sits under the page title.
+  it('places the heading before the sticky section nav', async () => {
+    await renderPage()
+    const heading = screen.getByRole('heading', { level: 1 })
+    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
+    expect(heading.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(nav).queryByRole('heading')).toBeNull()
+  })
+
+  it('titles each section one level under the page heading', async () => {
+    await renderPage()
+    for (const name of ['Profile', 'Calendar', 'Integrations']) {
+      expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
+    }
+  })
+
+  it('never skips a heading level', async () => {
+    await renderPage()
+    const levels = headingLevels()
+    expect(levels[0]).toBe(1)
+    levels.slice(1).forEach((level, index) => {
+      expect(level - (levels[index] ?? level)).toBeLessThanOrEqual(1)
+    })
+  })
+
+  // axe(documentElement) runs heading-order across the whole page here, but
+  // reports page-has-heading-one inapplicable under jest-axe — the role
+  // queries above are what pin the h1; browser axe is the page-level proof.
+  it('has no axe violations in dark and light themes', async () => {
+    await renderPage()
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.documentElement)).toHaveNoViolations()
+    }
+  })
+})

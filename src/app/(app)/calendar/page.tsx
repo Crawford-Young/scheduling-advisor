@@ -75,6 +75,7 @@ export default async function CalendarPage({
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-5xl space-y-6">
+        <h1 className="sr-only">Calendar</h1>
         <CalendarClient
           weekStart={weekStart}
           events={events}

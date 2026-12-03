@@ -1,4 +1,4 @@
-import { render, within } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import CalendarPage from './page'
 
@@ -139,6 +139,16 @@ describe('CalendarPage', () => {
     const eventsOrder = getUserEventsMock.mock.invocationCallOrder[0]!
     expect(deleteOrder).toBeLessThan(generateOrder)
     expect(generateOrder).toBeLessThan(eventsOrder)
+  })
+
+  // axe page-has-heading-one (#104). The calendar toolbar carries the visible
+  // context, so the page heading is for assistive tech only.
+  it('names the page with one visually hidden h1', async () => {
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    // getByRole throws unless exactly one h1 matches.
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading).toHaveTextContent('Calendar')
+    expect(heading).toHaveClass('sr-only')
   })
 
   it('redirects to /login when unauthenticated', async () => {

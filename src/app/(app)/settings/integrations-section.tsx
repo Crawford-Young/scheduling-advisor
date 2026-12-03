@@ -2,7 +2,8 @@
 import * as React from 'react'
 import { useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Card, CardHeader, CardTitle, CardContent, Button } from '@/lib/ui'
+import { Card, CardHeader, CardContent, Button } from '@/lib/ui'
+import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 
@@ -31,7 +32,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Integrations</CardTitle>
+        <h2 className={CARD_TITLE_CLASS}>Integrations</h2>
       </CardHeader>
       <CardContent className="space-y-4">
         <div className="flex items-center justify-between gap-4">

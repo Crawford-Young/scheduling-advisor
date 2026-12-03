@@ -23,21 +23,26 @@ export default async function FeedPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-        <PeopleSearchInput />
+      {/* The hidden h1 sits outside StaggerReveal, which would wrap it in an
+          in-flow box and open a space-y gap for it. */}
+      <div>
+        <h1 className="sr-only">Feed</h1>
+        <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+          <PeopleSearchInput />
 
-        {trimmedQuery === '' ? (
-          <EmptyState message="Search for people by name or username." />
-        ) : results.length === 0 ? (
-          <EmptyState message="No people found." />
-        ) : (
-          <div className="space-y-2">
-            {results.map((result) => (
-              <PersonCard key={result.username} result={result} />
-            ))}
-          </div>
-        )}
-      </StaggerReveal>
+          {trimmedQuery === '' ? (
+            <EmptyState message="Search for people by name or username." />
+          ) : results.length === 0 ? (
+            <EmptyState message="No people found." />
+          ) : (
+            <div className="space-y-2">
+              {results.map((result) => (
+                <PersonCard key={result.username} result={result} />
+              ))}
+            </div>
+          )}
+        </StaggerReveal>
+      </div>
     </ViewTransition>
   )
 }

@@ -28,8 +28,14 @@ export function TokenChipLive({ initialBalance }: TokenChipLiveProps): React.JSX
     return () => window.removeEventListener('token-balance-changed', handleChanged)
   }, [])
 
+  // The chip shows only the number, so the name carries it too: a label that
+  // leaves out the visible text fails WCAG 2.5.3 (label in name, #104).
   return (
-    <Link href="/tokens" aria-label="Manage tokens" className="transition-opacity hover:opacity-80">
+    <Link
+      href="/tokens"
+      aria-label={`Manage tokens, ${balance} left`}
+      className="transition-opacity hover:opacity-80"
+    >
       <TokenChip balance={balance} />
     </Link>
   )

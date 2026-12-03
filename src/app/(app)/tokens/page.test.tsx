@@ -76,7 +76,8 @@ vi.mock('@/lib/ui', () => ({
     </div>
   ),
   CardHeader: ({ children }: React.HTMLAttributes<HTMLDivElement>) => <div>{children}</div>,
-  CardTitle: ({ children }: React.HTMLAttributes<HTMLHeadingElement>) => <h2>{children}</h2>,
+  // The library's CardTitle renders an h3 — mirrored so heading levels are real.
+  CardTitle: ({ children }: React.HTMLAttributes<HTMLHeadingElement>) => <h3>{children}</h3>,
   CardContent: ({ children }: React.HTMLAttributes<HTMLDivElement>) => <div>{children}</div>,
   TokenChip: ({ balance }: { balance: number }) => (
     <span data-testid="token-chip">{balance} tokens</span>
@@ -161,6 +162,23 @@ beforeEach(() => {
 })
 
 describe('TokensPage', () => {
+  // axe page-has-heading-one and heading-order (#104): one hidden h1 outside
+  // the stagger (which would open a space-y gap for it), then no skipped level.
+  it('names the page with one visually hidden h1 and skips no heading level', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    // getByRole throws unless exactly one h1 matches.
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading).toHaveTextContent('Tokens')
+    expect(heading).toHaveClass('sr-only')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
+    expect(screen.getByRole('heading', { level: 2, name: 'Your balance' })).toBeInTheDocument()
+    const levels = screen.getAllByRole('heading').map((h) => Number(h.tagName.slice(1)))
+    levels.slice(1).forEach((level, index) => {
+      expect(level - (levels[index] ?? level)).toBeLessThanOrEqual(1)
+    })
+  })
+
   it('renders the token balance via TokenChip', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
