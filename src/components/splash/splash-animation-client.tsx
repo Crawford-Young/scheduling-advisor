@@ -58,17 +58,21 @@ const SPLIT_INDEX = 2
 export function SplashAnimationClient(): React.JSX.Element | null {
   const pathname = usePathname()
   const isPublicPage = STATIC_ROUTES.includes(pathname)
-  const { splashActive, showSplash, endSplash } = useSplash()
+  const { splashActive, showSplash, endSplash, skipSplash } = useSplash()
   const [quote] = React.useState<SplashQuote>(
     () => QUOTES[Math.floor(Math.random() * QUOTES.length)]!,
   )
 
   useEffect(() => {
     if (isPublicPage) return
-    if (sessionStorage.getItem(SPLASH_KEY)) return
+    if (sessionStorage.getItem(SPLASH_KEY)) {
+      // Already played this session: nothing will cover the page.
+      skipSplash()
+      return
+    }
     sessionStorage.setItem(SPLASH_KEY, '1')
     startTransition(() => showSplash())
-  }, [isPublicPage, showSplash])
+  }, [isPublicPage, showSplash, skipSplash])
 
   if (!splashActive) return null
 

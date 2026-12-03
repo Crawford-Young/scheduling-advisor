@@ -115,22 +115,33 @@ function WeeklyFitCell({ title, completed, target }: WeeklyFitCellProps): React.
 interface HabitRowActionsProps {
   readonly row: HabitRow
   readonly use24h?: boolean
+  readonly shareDetailsByDefault?: boolean
   readonly autoOpenEdit: boolean
 }
 
-function HabitRowActions({ row, use24h, autoOpenEdit }: HabitRowActionsProps): React.JSX.Element {
+function HabitRowActions({
+  row,
+  use24h,
+  shareDetailsByDefault,
+  autoOpenEdit,
+}: HabitRowActionsProps): React.JSX.Element {
   const { title } = row.series
   return (
     <SeriesRowActions
       series={row.series}
       use24h={use24h}
+      shareDetailsByDefault={shareDetailsByDefault}
       autoOpenEdit={autoOpenEdit}
       labels={{ edit: `Edit habit: ${title}`, delete: `Delete habit: ${title}` }}
     />
   )
 }
 
-function buildHabitColumns(use24h: boolean, initialEditId: string | null): ColumnDef<HabitRow>[] {
+function buildHabitColumns(
+  use24h: boolean,
+  initialEditId: string | null,
+  shareDetailsByDefault: boolean,
+): ColumnDef<HabitRow>[] {
   return [
     {
       id: 'title',
@@ -184,6 +195,7 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
         <HabitRowActions
           row={row.original}
           use24h={use24h}
+          shareDetailsByDefault={shareDetailsByDefault}
           // The ?edit= deep link names the habit's series id.
           autoOpenEdit={row.original.series.id === initialEditId}
         />
@@ -198,12 +210,19 @@ interface HabitTableProps {
   readonly use24h?: boolean
   /** Series id from the `?edit=` deep link — auto-opens that habit's edit dialog. */
   readonly initialEditId?: string | null
+  /** Account default (`calendarPrefs.shareDetailsByDefault`) for blocks added in an edit. */
+  readonly shareDetailsByDefault?: boolean
 }
 
-export function HabitTable({ items, use24h, initialEditId }: HabitTableProps): React.JSX.Element {
+export function HabitTable({
+  items,
+  use24h,
+  initialEditId,
+  shareDetailsByDefault,
+}: HabitTableProps): React.JSX.Element {
   const columns = React.useMemo(
-    () => buildHabitColumns(use24h ?? false, initialEditId ?? null),
-    [use24h, initialEditId],
+    () => buildHabitColumns(use24h ?? false, initialEditId ?? null, shareDetailsByDefault ?? false),
+    [use24h, initialEditId, shareDetailsByDefault],
   )
   return <DataTable columns={columns} data={[...items]} />
 }
@@ -225,11 +244,16 @@ const SERIES_LABELS: ActionLabels = { edit: 'Edit series', delete: 'Delete serie
 interface EventRowActionsProps {
   readonly row: OneOffEventRow
   readonly use24h?: boolean
+  readonly shareDetailsByDefault?: boolean
 }
 
-function EventRowActions({ row, use24h }: EventRowActionsProps): React.JSX.Element {
+function EventRowActions({
+  row,
+  use24h,
+  shareDetailsByDefault,
+}: EventRowActionsProps): React.JSX.Element {
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
-    useEventActions({ event: row, use24h })
+    useEventActions({ event: row, use24h, shareDetailsByDefault })
   return (
     <div className="flex items-center gap-1 whitespace-nowrap">
       <Button
@@ -252,7 +276,10 @@ function EventRowActions({ row, use24h }: EventRowActionsProps): React.JSX.Eleme
   )
 }
 
-function buildEventColumns(use24h: boolean): ColumnDef<OneOffEventRow>[] {
+function buildEventColumns(
+  use24h: boolean,
+  shareDetailsByDefault: boolean,
+): ColumnDef<OneOffEventRow>[] {
   return [
     {
       accessorKey: 'title',
@@ -290,7 +317,13 @@ function buildEventColumns(use24h: boolean): ColumnDef<OneOffEventRow>[] {
       id: 'actions',
       header: 'Actions',
       enableSorting: false,
-      cell: ({ row }) => <EventRowActions row={row.original} use24h={use24h} />,
+      cell: ({ row }) => (
+        <EventRowActions
+          row={row.original}
+          use24h={use24h}
+          shareDetailsByDefault={shareDetailsByDefault}
+        />
+      ),
     },
   ]
 }
@@ -299,10 +332,19 @@ interface OneOffEventsTableProps {
   readonly items: readonly OneOffEventRow[]
   /** Display times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
+  /** Account default (`calendarPrefs.shareDetailsByDefault`) for blocks added in an edit. */
+  readonly shareDetailsByDefault?: boolean
 }
 
-export function OneOffEventsTable({ items, use24h }: OneOffEventsTableProps): React.JSX.Element {
-  const columns = React.useMemo(() => buildEventColumns(use24h ?? false), [use24h])
+export function OneOffEventsTable({
+  items,
+  use24h,
+  shareDetailsByDefault,
+}: OneOffEventsTableProps): React.JSX.Element {
+  const columns = React.useMemo(
+    () => buildEventColumns(use24h ?? false, shareDetailsByDefault ?? false),
+    [use24h, shareDetailsByDefault],
+  )
   return <DataTable columns={columns} data={[...items]} />
 }
 
@@ -311,6 +353,7 @@ export function OneOffEventsTable({ items, use24h }: OneOffEventsTableProps): Re
 interface SeriesRowActionsProps {
   readonly series: SeriesActionsRow
   readonly use24h?: boolean
+  readonly shareDetailsByDefault?: boolean
   readonly autoOpenEdit?: boolean
   readonly labels?: ActionLabels
 }
@@ -318,12 +361,14 @@ interface SeriesRowActionsProps {
 function SeriesRowActions({
   series,
   use24h,
+  shareDetailsByDefault,
   autoOpenEdit,
   labels = SERIES_LABELS,
 }: SeriesRowActionsProps): React.JSX.Element {
   const { openEdit, openDelete, dialogs } = useSeriesActions({
     series,
     use24h,
+    shareDetailsByDefault,
     initialEditOpen: autoOpenEdit,
   })
   return (
@@ -339,7 +384,10 @@ function SeriesRowActions({
   )
 }
 
-function buildSeriesColumns(use24h: boolean): ColumnDef<StandaloneSeriesRow>[] {
+function buildSeriesColumns(
+  use24h: boolean,
+  shareDetailsByDefault: boolean,
+): ColumnDef<StandaloneSeriesRow>[] {
   return [
     {
       accessorKey: 'title',
@@ -378,7 +426,13 @@ function buildSeriesColumns(use24h: boolean): ColumnDef<StandaloneSeriesRow>[] {
       id: 'actions',
       header: 'Actions',
       enableSorting: false,
-      cell: ({ row }) => <SeriesRowActions series={row.original} use24h={use24h} />,
+      cell: ({ row }) => (
+        <SeriesRowActions
+          series={row.original}
+          use24h={use24h}
+          shareDetailsByDefault={shareDetailsByDefault}
+        />
+      ),
     },
   ]
 }
@@ -387,9 +441,18 @@ interface SeriesTableProps {
   readonly items: readonly StandaloneSeriesRow[]
   /** Display times as 24-hour instead of 12-hour with AM/PM. */
   readonly use24h?: boolean
+  /** Account default (`calendarPrefs.shareDetailsByDefault`) for blocks added in an edit. */
+  readonly shareDetailsByDefault?: boolean
 }
 
-export function SeriesTable({ items, use24h }: SeriesTableProps): React.JSX.Element {
-  const columns = React.useMemo(() => buildSeriesColumns(use24h ?? false), [use24h])
+export function SeriesTable({
+  items,
+  use24h,
+  shareDetailsByDefault,
+}: SeriesTableProps): React.JSX.Element {
+  const columns = React.useMemo(
+    () => buildSeriesColumns(use24h ?? false, shareDetailsByDefault ?? false),
+    [use24h, shareDetailsByDefault],
+  )
   return <DataTable columns={columns} data={[...items]} />
 }

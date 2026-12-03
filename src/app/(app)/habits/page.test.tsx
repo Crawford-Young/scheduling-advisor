@@ -70,14 +70,17 @@ vi.mock('@/components/habits/new-habit-button', () => ({
   NewHabitButton: ({
     use24h,
     defaultVisibility,
+    shareDetailsByDefault,
   }: {
     use24h?: boolean
     defaultVisibility?: string
+    shareDetailsByDefault?: boolean
   }) => (
     <div
       data-testid="new-habit-button"
       data-use24h={String(use24h)}
       data-default-visibility={defaultVisibility ?? ''}
+      data-share-details-by-default={String(shareDetailsByDefault)}
     />
   ),
 }))
@@ -88,6 +91,8 @@ interface MockHabitRow {
     title: string
     tracked: boolean
     weeklyTarget: number | null
+    locationVisible: boolean
+    descriptionVisible: boolean
     details: readonly unknown[]
   }
   readonly completedThisWeek: number
@@ -100,15 +105,18 @@ vi.mock('@/components/habits/habit-table', () => ({
     items,
     use24h,
     initialEditId,
+    shareDetailsByDefault,
   }: {
     items: MockHabitRow[]
     use24h?: boolean
     initialEditId?: string | null
+    shareDetailsByDefault?: boolean
   }) => (
     <div
       data-testid="habit-table"
       data-use24h={String(use24h)}
       data-initial-edit-id={initialEditId ?? ''}
+      data-share-details-by-default={String(shareDetailsByDefault)}
     >
       {items.map((row) => {
         const source = row.series
@@ -122,6 +130,8 @@ vi.mock('@/components/habits/habit-table', () => ({
             data-completed={String(row.completedThisWeek)}
             data-next-event={row.nextEventIso ?? ''}
             data-details={JSON.stringify(source.details)}
+            data-location-visible={String(source.locationVisible)}
+            data-description-visible={String(source.descriptionVisible)}
           >
             <span>{source.title}</span>
           </div>
@@ -132,11 +142,24 @@ vi.mock('@/components/habits/habit-table', () => ({
   OneOffEventsTable: ({
     items,
     use24h,
+    shareDetailsByDefault,
   }: {
-    items: { id: string; title: string; status: string; details: readonly unknown[] }[]
+    items: {
+      id: string
+      title: string
+      status: string
+      locationVisible: boolean
+      descriptionVisible: boolean
+      details: readonly unknown[]
+    }[]
     use24h?: boolean
+    shareDetailsByDefault?: boolean
   }) => (
-    <div data-testid="one-off-table" data-use24h={String(use24h)}>
+    <div
+      data-testid="one-off-table"
+      data-use24h={String(use24h)}
+      data-share-details-by-default={String(shareDetailsByDefault)}
+    >
       {items.map((row) => (
         <div
           key={row.id}
@@ -144,6 +167,8 @@ vi.mock('@/components/habits/habit-table', () => ({
           data-event-id={row.id}
           data-status={row.status}
           data-details={JSON.stringify(row.details)}
+          data-location-visible={String(row.locationVisible)}
+          data-description-visible={String(row.descriptionVisible)}
         >
           <span>{row.title}</span>
         </div>
@@ -153,16 +178,24 @@ vi.mock('@/components/habits/habit-table', () => ({
   SeriesTable: ({
     items,
     use24h,
+    shareDetailsByDefault,
   }: {
     items: {
       id: string
       title: string
       nextOccurrenceIso: string | null
+      locationVisible: boolean
+      descriptionVisible: boolean
       details: readonly unknown[]
     }[]
     use24h?: boolean
+    shareDetailsByDefault?: boolean
   }) => (
-    <div data-testid="series-table" data-use24h={String(use24h)}>
+    <div
+      data-testid="series-table"
+      data-use24h={String(use24h)}
+      data-share-details-by-default={String(shareDetailsByDefault)}
+    >
       {items.map((row) => (
         <div
           key={row.id}
@@ -170,6 +203,8 @@ vi.mock('@/components/habits/habit-table', () => ({
           data-series-id={row.id}
           data-next-occurrence={row.nextOccurrenceIso ?? ''}
           data-details={JSON.stringify(row.details)}
+          data-location-visible={String(row.locationVisible)}
+          data-description-visible={String(row.descriptionVisible)}
         >
           <span>{row.title}</span>
         </div>
@@ -217,6 +252,8 @@ function makeEventBase() {
     locked: false,
     color: null,
     visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: false,
     tracked: false,
     weeklyTarget: null as number | null,
     details: [],
@@ -240,6 +277,8 @@ function makeSeriesBase() {
     location: null,
     color: null,
     visibility: 'private' as const,
+    locationVisible: false,
+    descriptionVisible: false,
     tracked: true,
     weeklyTarget: 3 as number | null,
     details: [],
@@ -361,6 +400,54 @@ describe('HabitsPage', () => {
     const button = screen.getByTestId('new-habit-button')
     expect(button).toHaveAttribute('data-use24h', 'true')
     expect(button).toHaveAttribute('data-default-visibility', 'friends')
+  })
+
+  // cybond-specs#8: the account's shareDetailsByDefault seeds every dialog on
+  // the page, and each row carries its own location/description Shared flags.
+  it('threads shareDetailsByDefault to the New habit button and every table', async () => {
+    getCalendarPrefsMock.mockResolvedValue({ use24h: false, shareDetailsByDefault: true })
+    getSeriesForUserMock.mockResolvedValue([
+      makeSeries(),
+      makeSeries({ id: 'series-2', tracked: false }),
+    ])
+    getStandaloneEventsMock.mockResolvedValue([makeEvent()])
+    await renderPage()
+    for (const id of ['new-habit-button', 'habit-table', 'one-off-table', 'series-table']) {
+      expect(screen.getByTestId(id)).toHaveAttribute('data-share-details-by-default', 'true')
+    }
+  })
+
+  it('defaults shareDetailsByDefault to false with no prefs row', async () => {
+    await renderPage()
+    expect(screen.getByTestId('new-habit-button')).toHaveAttribute(
+      'data-share-details-by-default',
+      'false',
+    )
+  })
+
+  it('carries each row’s location and description Shared flags', async () => {
+    getSeriesForUserMock.mockResolvedValue([
+      makeSeries({ locationVisible: true, descriptionVisible: false }),
+      makeSeries({
+        id: 'series-2',
+        tracked: false,
+        locationVisible: false,
+        descriptionVisible: true,
+      }),
+    ])
+    getStandaloneEventsMock.mockResolvedValue([
+      makeEvent({ locationVisible: true, descriptionVisible: true }),
+    ])
+    await renderPage()
+    const habit = screen.getByTestId('habit-row')
+    expect(habit).toHaveAttribute('data-location-visible', 'true')
+    expect(habit).toHaveAttribute('data-description-visible', 'false')
+    const series = screen.getByTestId('series-row')
+    expect(series).toHaveAttribute('data-location-visible', 'false')
+    expect(series).toHaveAttribute('data-description-visible', 'true')
+    const oneOff = screen.getByTestId('one-off-row')
+    expect(oneOff).toHaveAttribute('data-location-visible', 'true')
+    expect(oneOff).toHaveAttribute('data-description-visible', 'true')
   })
 
   it('defaults use24h to false and visibility to private with no prefs row', async () => {

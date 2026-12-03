@@ -78,6 +78,8 @@ export default async function CalendarPage({
     status: e.status,
     locked: e.locked,
     visibility: e.visibility,
+    locationVisible: e.locationVisible,
+    descriptionVisible: e.descriptionVisible,
     details: e.details,
   }))
 
@@ -92,6 +94,7 @@ export default async function CalendarPage({
           dayWindows={dayWindows}
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
+          shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
         />

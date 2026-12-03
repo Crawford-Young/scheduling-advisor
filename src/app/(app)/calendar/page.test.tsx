@@ -71,6 +71,8 @@ interface MockClientEvent {
   readonly id: string
   readonly status: string
   readonly locked?: boolean
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
 }
 
@@ -80,9 +82,11 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     events,
     sessionSummaries,
     detailViews,
+    shareDetailsByDefault,
     ...rest
   }: {
     weekStart?: string
+    shareDetailsByDefault?: boolean
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
     detailViews?: Readonly<Record<string, readonly unknown[]>>
@@ -99,6 +103,9 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-has-activities-prop={String('activities' in rest)}
       data-evt0-status={events[0]?.status ?? ''}
       data-evt0-locked={String(events[0]?.locked ?? '')}
+      data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
+      data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
+      data-share-details-by-default={String(shareDetailsByDefault ?? '')}
     />
   ),
 }))
@@ -182,6 +189,25 @@ describe('CalendarPage', () => {
     expect(client).toHaveAttribute('data-evt0-has-activity-id', 'false')
     expect(client).toHaveAttribute('data-evt0-status', 'completed')
     expect(client).toHaveAttribute('data-evt0-locked', 'true')
+  })
+
+  // cybond-specs#8: the row's Shared flags seed the edit dialog, and the
+  // account's shareDetailsByDefault seeds the create dialogs.
+  it('threads each event’s Shared flags and the shareDetailsByDefault pref', async () => {
+    getCalendarPrefsMock.mockResolvedValueOnce({ shareDetailsByDefault: true })
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ locationVisible: true, descriptionVisible: false }),
+    ])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+    expect(client).toHaveAttribute('data-evt0-location-visible', 'true')
+    expect(client).toHaveAttribute('data-evt0-description-visible', 'false')
+    expect(client).toHaveAttribute('data-share-details-by-default', 'true')
+  })
+
+  it('defaults shareDetailsByDefault to false with no prefs row', async () => {
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-share-details-by-default', 'false')
   })
 
   it('filters out events without a start/end time (unschedulable)', async () => {

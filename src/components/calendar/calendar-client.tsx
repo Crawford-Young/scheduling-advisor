@@ -54,6 +54,9 @@ interface AppCalendarEvent {
   readonly locked?: boolean
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Per-detail sharing (cybond-specs#8); seeds the edit dialog's Shared toggles. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
   readonly details?: readonly DetailBlock[]
 }
@@ -86,11 +89,13 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
 }
 
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
-// action delivered (start/end are already real UTC instants). `visibility` and
-// `details` are NOT part of the library's CalendarEvent contract, so the caller
-// looks the row up in the app's own persisted `events` state and passes it in.
-// An event not in that state yet (optimistic create) seeds `[]`; the dialog
-// sends `details` only when the list changed, so an untouched save writes none.
+// action delivered (start/end are already real UTC instants). `visibility`, the
+// Shared flags and `details` are NOT part of the library's CalendarEvent
+// contract, so the caller looks the row up in the app's own persisted `events`
+// state and passes it in. An event not in that state yet (optimistic create)
+// seeds `[]` and no flags (the dialog falls back to shareDetailsByDefault, as
+// the server did on create); the dialog sends `details` only when the list
+// changed, so an untouched save writes none.
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
@@ -104,6 +109,8 @@ function toEventFormValues(
     location: e.location ?? null,
     description: e.description ?? null,
     visibility: persisted?.visibility,
+    locationVisible: persisted?.locationVisible,
+    descriptionVisible: persisted?.descriptionVisible,
     details: persisted?.details ?? [],
   }
 }
@@ -122,6 +129,12 @@ interface CalendarClientProps {
   readonly use24h: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
   readonly defaultVisibility: Visibility
+  /**
+   * Account default (`calendarPrefs.shareDetailsByDefault`) — seeds the "New
+   * event" dialog's Shared toggles and the Shared flag of blocks added in any
+   * dialog here.
+   */
+  readonly shareDetailsByDefault?: boolean
   /**
    * Event id → one-line session-plan summary, for events whose own or series
    * plan resolves (built server-side). Feeds the chip popover's session block.
@@ -170,6 +183,7 @@ export function CalendarClient({
   dayWindows,
   use24h,
   defaultVisibility,
+  shareDetailsByDefault = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
 }: CalendarClientProps): React.JSX.Element {
@@ -249,6 +263,12 @@ export function CalendarClient({
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        ...(values.locationVisible !== undefined
+          ? { locationVisible: values.locationVisible }
+          : {}),
+        ...(values.descriptionVisible !== undefined
+          ? { descriptionVisible: values.descriptionVisible }
+          : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
       })
@@ -492,6 +512,7 @@ export function CalendarClient({
           use24h={use24h}
           showRecurrence={false}
           defaultVisibility={defaultVisibility}
+          shareDetailsByDefault={shareDetailsByDefault}
         />
       )}
 
@@ -505,6 +526,7 @@ export function CalendarClient({
           isPending={isPending}
           use24h={use24h}
           defaultVisibility={defaultVisibility}
+          shareDetailsByDefault={shareDetailsByDefault}
         />
       )}
 

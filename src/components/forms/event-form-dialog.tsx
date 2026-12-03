@@ -26,6 +26,7 @@ import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
+import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -66,6 +67,13 @@ export interface EventFormValues {
   readonly description?: string | null
   /** Who can see this event/series when it surfaces on someone else's profile. */
   readonly visibility?: Visibility
+  /**
+   * Whether a viewer who sees the event in full also sees its location /
+   * description (cybond-specs#8). Always emitted; seeded from the row in edit
+   * mode, else from `shareDetailsByDefault`.
+   */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   /** Absent/null = one-off event. Present = the event is (or becomes) a series. */
   readonly recurrence?: EventFormRecurrence | null
   /**
@@ -101,6 +109,13 @@ export interface EventFormDialogProps {
    */
   readonly defaultVisibility?: Visibility
   /**
+   * The account's `calendarPrefs.shareDetailsByDefault`: seeds the Shared
+   * toggles of the location and description wherever `initialValues` carries
+   * no flag (create mode), and of every block added here, in either mode.
+   * Default false — details start hidden.
+   */
+  readonly shareDetailsByDefault?: boolean
+  /**
    * Dialog intent for the heading. When omitted, falls back to inferring from
    * `initialValues` (present → "Edit event"), preserved for back-compat.
    */
@@ -128,6 +143,8 @@ const ALL_DAY_START_TIME = '00:00'
 const ALL_DAY_END_TIME = '23:59'
 const DEFAULT_COLOR: CalendarEventColor = 'default'
 const DEFAULT_VISIBILITY: Visibility = 'private'
+// Per-detail sharing applies only where a viewer can see the event in full.
+const SHARING_VISIBILITIES: ReadonlySet<Visibility> = new Set(['public', 'friends'])
 const MAX_TITLE_LENGTH = 200
 
 const DAY_ABBR = ['S', 'M', 'T', 'W', 'T', 'F', 'S'] as const
@@ -230,6 +247,7 @@ export function EventFormDialog({
   showRecurrence = true,
   showTracking = mode === 'create',
   defaultVisibility,
+  shareDetailsByDefault = false,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -257,6 +275,12 @@ export function EventFormDialog({
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
   const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false)
+  const [locationVisible, setLocationVisible] = React.useState(
+    initialValues?.locationVisible ?? shareDetailsByDefault,
+  )
+  const [descriptionVisible, setDescriptionVisible] = React.useState(
+    initialValues?.descriptionVisible ?? shareDetailsByDefault,
+  )
 
   // ── Repeat (recurrence) ─────────────────────────────────────────────────
   const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(
@@ -331,6 +355,10 @@ export function EventFormDialog({
   const untilId = React.useId()
   const trackedId = React.useId()
   const targetId = React.useId()
+  const sharingHintId = React.useId()
+  // While Busy or Private nothing is shown to anyone, so the toggles are
+  // aria-disabled with one hint; their values are kept and still submitted.
+  const sharingDisabledHintId = SHARING_VISIBILITIES.has(visibility) ? null : sharingHintId
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -423,6 +451,8 @@ export function EventFormDialog({
       visibility,
       location: location.trim() || null,
       description: description.trim() || null,
+      locationVisible,
+      descriptionVisible,
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...tracking,
       ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
@@ -638,11 +668,24 @@ export function EventFormDialog({
             <SelectItem value="private">Private</SelectItem>
           </SelectContent>
         </Select>
+        {sharingDisabledHintId !== null && (
+          <p id={sharingDisabledHintId} className="text-muted-foreground text-xs">
+            {SHARING_DISABLED_HINT}
+          </p>
+        )}
       </div>
 
       {/* Location */}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${formId}-location`}>Location</Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={`${formId}-location`}>Location</Label>
+          <SharedToggle
+            subject="location"
+            shared={locationVisible}
+            onSharedChange={setLocationVisible}
+            disabledHintId={sharingDisabledHintId}
+          />
+        </div>
         <Input
           id={`${formId}-location`}
           value={location}
@@ -653,7 +696,15 @@ export function EventFormDialog({
 
       {/* Description */}
       <div className="flex flex-col gap-1.5">
-        <Label htmlFor={`${formId}-description`}>Description</Label>
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={`${formId}-description`}>Description</Label>
+          <SharedToggle
+            subject="description"
+            shared={descriptionVisible}
+            onSharedChange={setDescriptionVisible}
+            disabledHintId={sharingDisabledHintId}
+          />
+        </div>
         <Textarea
           id={`${formId}-description`}
           value={description}
@@ -663,7 +714,13 @@ export function EventFormDialog({
         />
       </div>
 
-      <DetailsEditor blocks={details} onChange={handleDetailsChange} error={detailsError} />
+      <DetailsEditor
+        blocks={details}
+        onChange={handleDetailsChange}
+        error={detailsError}
+        sharedSeed={shareDetailsByDefault}
+        sharingHintId={sharingDisabledHintId}
+      />
     </FormDialog>
   )
 }

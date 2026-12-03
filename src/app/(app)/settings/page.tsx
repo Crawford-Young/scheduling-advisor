@@ -54,6 +54,7 @@ export default async function SettingsPage() {
               initialDayOverrides={prefs?.dayOverrides ?? {}}
               initialTtlDays={prefs?.ttlDays ?? null}
               initialDefaultVisibility={prefs?.defaultVisibility ?? 'private'}
+              initialShareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
             />
           </section>
           <section id="integrations" className="scroll-mt-[var(--settings-nav-h)] pb-32">

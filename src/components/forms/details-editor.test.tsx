@@ -341,7 +341,7 @@ describe('DetailsEditor — reorder and remove', () => {
 })
 
 describe('DetailsEditor — exercise block', () => {
-  it('shows the plan read-only as its one-line summary, with only a Remove action', async () => {
+  it('shows the plan read-only as its one-line summary, with only Share and Remove actions', async () => {
     const onChange = vi.fn()
     const user = userEvent.setup()
     render(<Harness initial={[NOTE, EXERCISE]} onChange={onChange} />)
@@ -352,7 +352,7 @@ describe('DetailsEditor — exercise block', () => {
       within(group)
         .getAllByRole('button')
         .map((b) => b.getAttribute('aria-label')),
-    ).toEqual(['Remove Exercise plan'])
+    ).toEqual(['Share Exercise plan', 'Remove Exercise plan'])
     await user.click(within(group).getByRole('button', { name: 'Remove Exercise plan' }))
     expect(lastBlocks(onChange)).toEqual([NOTE])
   })

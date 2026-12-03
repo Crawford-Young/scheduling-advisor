@@ -123,6 +123,8 @@ interface MockEventFormValues {
   readonly recurrence?: MockEventFormRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
 }
 
@@ -134,6 +136,7 @@ interface MockEventFormDialogProps {
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
+  readonly shareDetailsByDefault?: boolean
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -158,6 +161,8 @@ const STUB_EDIT_VALUES: MockEventFormValues = {
   location: 'Office',
   description: 'notes',
   visibility: 'public',
+  locationVisible: false,
+  descriptionVisible: true,
   details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
 }
 
@@ -425,6 +430,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-initial-description={props.initialValues?.description ?? ''}
         data-initial-visibility={props.initialValues?.visibility ?? ''}
         data-default-visibility={props.defaultVisibility ?? ''}
+        data-share-details-by-default={String(props.shareDetailsByDefault ?? '')}
+        data-initial-location-visible={String(props.initialValues?.locationVisible ?? '')}
+        data-initial-description-visible={String(props.initialValues?.descriptionVisible ?? '')}
         data-use24h={String(props.use24h ?? '')}
         data-mode={props.mode ?? ''}
         data-initial-tracked={String(props.initialValues?.tracked ?? '')}
@@ -475,6 +483,8 @@ const EVENTS = [
     description: 'leg day',
     status: 'pending' as const,
     visibility: 'public' as const,
+    locationVisible: true,
+    descriptionVisible: false,
     details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }],
   },
   {
@@ -507,6 +517,7 @@ function renderClient(): void {
       dayWindows={DAY_WINDOWS}
       use24h={false}
       defaultVisibility="busy"
+      shareDetailsByDefault
     />,
   )
 }
@@ -653,6 +664,11 @@ describe('CalendarClient — edit persistence', () => {
     expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
       { id: 'n1', kind: 'note', text: 'Bring chalk', shared: false },
     ])
+    // Shared flags are not on the library event either — seeded from the
+    // persisted row; the pref seeds blocks added in the dialog (cybond-specs#8).
+    expect(dialog.dataset.initialLocationVisible).toBe('true')
+    expect(dialog.dataset.initialDescriptionVisible).toBe('false')
+    expect(dialog.dataset.shareDetailsByDefault).toBe('true')
 
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
@@ -667,6 +683,8 @@ describe('CalendarClient — edit persistence', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        locationVisible: false,
+        descriptionVisible: true,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
@@ -713,6 +731,8 @@ describe('CalendarClient — edit persistence', () => {
     // The dialog sends no details when they were not changed; neither may the
     // save, or an untouched edit would overwrite the stored list.
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('locationVisible')
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('descriptionVisible')
   })
 
   it('closing the edit dialog clears it without persisting', async () => {
@@ -918,6 +938,9 @@ describe('CalendarClient — header New event button', () => {
     expect(dialog.dataset.mode).toBe('create')
     // No seeded visibility on a fresh create — falls to the account default.
     expect(dialog.dataset.defaultVisibility).toBe('busy')
+    // No seeded Shared flags either — the account's shareDetailsByDefault seeds them.
+    expect(dialog.dataset.shareDetailsByDefault).toBe('true')
+    expect(dialog.dataset.initialLocationVisible).toBe('')
   })
 
   it('creates an untracked standalone event via createEvent and resyncs on submit', async () => {
@@ -937,6 +960,8 @@ describe('CalendarClient — header New event button', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        locationVisible: false,
+        descriptionVisible: true,
         tracked: false,
         weeklyTarget: null,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],

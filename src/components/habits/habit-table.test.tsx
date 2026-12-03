@@ -52,10 +52,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     open,
     initialValues,
     showRecurrence,
+    shareDetailsByDefault,
   }: {
     open: boolean
     initialValues?: { title?: string }
     showRecurrence?: boolean
+    shareDetailsByDefault?: boolean
   }) =>
     open ? (
       <div
@@ -63,6 +65,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         aria-label="event-form"
         data-initial-title={initialValues?.title}
         data-show-recurrence={String(showRecurrence ?? 'default')}
+        data-share-details-by-default={String(shareDetailsByDefault ?? 'default')}
       />
     ) : null,
 }))
@@ -75,6 +78,8 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
     location: 'Home',
     color: '#22c55e',
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
     tracked: true,
     weeklyTarget: 3,
     freq: 'weekly',
@@ -116,6 +121,8 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
     details: [],
     ...over,
   }
@@ -441,5 +448,43 @@ describe('SeriesTable', () => {
     await sortBy(user, /Next occurrence/)
     expect(screen.getByText('Stretch')).toBeInTheDocument()
     expect(screen.getByText('Journal')).toBeInTheDocument()
+  })
+})
+
+// cybond-specs#8: the account's shareDetailsByDefault reaches every edit
+// dialog on the Habits page, seeding the Shared flag of blocks added there.
+describe('shareDetailsByDefault threading', () => {
+  it('reaches the habit edit dialog', async () => {
+    const user = userEvent.setup()
+    render(<HabitTable items={[makeSeriesHabit()]} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'Edit habit: Stretch' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-share-details-by-default',
+      'true',
+    )
+  })
+
+  it('reaches the one-off event edit dialog', async () => {
+    const user = userEvent.setup()
+    render(<OneOffEventsTable items={[makeEventRow()]} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'Edit event' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-share-details-by-default',
+      'true',
+    )
+  })
+
+  it('reaches the repeating series edit dialog', async () => {
+    const user = userEvent.setup()
+    const row: StandaloneSeriesRow = {
+      ...makeSeriesActionsRow({ tracked: false }),
+      nextOccurrenceIso: null,
+    }
+    render(<SeriesTable items={[row]} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-share-details-by-default',
+      'true',
+    )
   })
 })

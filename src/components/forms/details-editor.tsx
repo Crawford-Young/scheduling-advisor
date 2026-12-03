@@ -34,6 +34,7 @@ import {
   newNoteBlock,
 } from '@/lib/detail-blocks-draft'
 import { summarizeSessionPlan } from '@/lib/session-plan-format'
+import { SharedToggle } from './shared-toggle'
 
 const ICON_CLASS = 'size-4'
 const MIN_CHECKLIST_ITEMS_SHOWN_REMOVABLE = 2
@@ -61,6 +62,13 @@ export interface DetailsEditorProps {
   readonly blocks: readonly DetailBlock[]
   readonly onChange: (blocks: DetailBlock[]) => void
   readonly error: DetailsEditorError | null
+  /**
+   * The Shared flag a new block or template block starts with: the user's
+   * `shareDetailsByDefault` (cybond-specs#8). Default false (hidden).
+   */
+  readonly sharedSeed?: boolean
+  /** Id of the dialog's one "sharing does not apply" hint, or null while it applies. */
+  readonly sharingHintId?: string | null
 }
 
 type MoveDirection = 'up' | 'down'
@@ -304,7 +312,13 @@ function BlockFields({
  * reorder and remove note, checklist and link blocks; an exercise block shows
  * read-only with only Remove. Every edit emits the full list.
  */
-export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): React.JSX.Element {
+export function DetailsEditor({
+  blocks,
+  onChange,
+  error,
+  sharedSeed = false,
+  sharingHintId = null,
+}: DetailsEditorProps): React.JSX.Element {
   const baseId = React.useId()
   const headingId = `${baseId}-heading`
   const errorId = `${baseId}-error`
@@ -406,15 +420,23 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
                     <p id={nameId} className="text-muted-foreground text-xs font-medium">
                       {name}
                     </p>
-                    <BlockActions
-                      name={name}
-                      isFirst={index === 0}
-                      isLast={index === blocks.length - 1}
-                      canMove={block.kind !== 'exercise'}
-                      onMove={(step) => move(index, step)}
-                      onRemove={() => remove(index)}
-                      moveButtonRef={moveButtonRef(block.id)}
-                    />
+                    <div className="flex shrink-0 items-center gap-1">
+                      <SharedToggle
+                        subject={name}
+                        shared={block.shared}
+                        onSharedChange={(shared) => replace(index, { ...block, shared })}
+                        disabledHintId={sharingHintId}
+                      />
+                      <BlockActions
+                        name={name}
+                        isFirst={index === 0}
+                        isLast={index === blocks.length - 1}
+                        canMove={block.kind !== 'exercise'}
+                        onMove={(step) => move(index, step)}
+                        onRemove={() => remove(index)}
+                        moveButtonRef={moveButtonRef(block.id)}
+                      />
+                    </div>
                   </div>
                   <BlockFields
                     name={name}
@@ -441,14 +463,19 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
                 <DropdownMenuItem
                   key={template.key}
                   disabled={TEMPLATE_SIZES.get(template.key)! > room}
-                  onSelect={() => append(template.build())}
+                  onSelect={() => append(template.build(sharedSeed))}
                 >
                   {template.label}
                 </DropdownMenuItem>
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
-          <Button type="button" variant="ghost" size="sm" onClick={() => append([newNoteBlock()])}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => append([newNoteBlock(sharedSeed)])}
+          >
             <Plus aria-hidden="true" className={ICON_CLASS} />
             Add note
           </Button>
@@ -456,12 +483,17 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
             type="button"
             variant="ghost"
             size="sm"
-            onClick={() => append([newChecklistBlock()])}
+            onClick={() => append([newChecklistBlock(sharedSeed)])}
           >
             <Plus aria-hidden="true" className={ICON_CLASS} />
             Add checklist
           </Button>
-          <Button type="button" variant="ghost" size="sm" onClick={() => append([newLinkBlock()])}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => append([newLinkBlock(sharedSeed)])}
+          >
             <Plus aria-hidden="true" className={ICON_CLASS} />
             Add link
           </Button>

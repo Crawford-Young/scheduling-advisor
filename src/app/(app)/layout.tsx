@@ -9,6 +9,9 @@ import { TokenChipLive } from '@/components/layout/token-chip-live'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { SharingSetupDialog } from '@/components/sharing/sharing-setup-dialog'
+import { needsSharingSetup } from '@/lib/sharing-setup'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
@@ -52,6 +55,10 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     columns: { username: true },
     where: eq(users.id, session.user.id),
   })
+  // The one-time sharing setup step (cybond-specs#8): server truth, so an
+  // answered step never shows again on any device. Public pages never reach
+  // this layout.
+  const showSharingSetup = needsSharingSetup(await getCalendarPrefs())
 
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
@@ -154,6 +161,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         </AppShell>
       </NavProgressProvider>
       <ChatPopup />
+      {showSharingSetup && <SharingSetupDialog />}
       <Toaster />
     </>
   )

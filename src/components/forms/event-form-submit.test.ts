@@ -96,6 +96,24 @@ describe('toEventCreateInput', () => {
       details: DETAILS,
     })
   })
+
+  // cybond-specs#8: the dialog's Shared toggles ride through as-is; absent
+  // stays absent so the server resolves the user's shareDetailsByDefault.
+  it('carries the location and description Shared flags', () => {
+    const input = toEventCreateInput({
+      title: 'Lunch',
+      locationVisible: true,
+      descriptionVisible: false,
+    })
+    expect(input.locationVisible).toBe(true)
+    expect(input.descriptionVisible).toBe(false)
+  })
+
+  it('leaves the Shared flags absent when the submit carries none', () => {
+    const input = toEventCreateInput({ title: 'Lunch' })
+    expect(input.locationVisible).toBeUndefined()
+    expect(input.descriptionVisible).toBeUndefined()
+  })
 })
 
 describe('toSeriesSubmitInput', () => {
@@ -163,5 +181,18 @@ describe('toSeriesSubmitInput', () => {
       dayOfMonth: 7,
       until: null,
     })
+  })
+
+  it('carries the location and description Shared flags (fill fields)', () => {
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      locationVisible: false,
+      descriptionVisible: true,
+      recurrence: { freq: 'daily' },
+    })
+    expect(input.locationVisible).toBe(false)
+    expect(input.descriptionVisible).toBe(true)
   })
 })
