@@ -3,13 +3,26 @@
 // reads the ONE newest row of drizzle.__drizzle_migrations (`order by created_at desc
 // limit 1`) and runs every journal entry, in journal order, whose `when` is newer.
 
+import { createHash } from 'node:crypto'
+
 export const MIGRATIONS_SCHEMA = 'drizzle'
 export const MIGRATIONS_TABLE = '__drizzle_migrations'
 
 /**
  * @typedef {{ readonly idx?: number, readonly when: number, readonly tag: string }} JournalEntry
- * @typedef {{ readonly created_at: string | number | null }} AppliedRow
+ * @typedef {{ readonly hash?: string, readonly created_at: string | number | null }} AppliedRow
+ * @typedef {JournalEntry & { readonly hash: string }} HashedEntry
  */
+
+/**
+ * The hash drizzle records for a migration: sha256 hex of the .sql file read as a UTF-8 string
+ * (`readFileSync(file).toString()` in drizzle-orm/migrator.js), so pass exactly that string.
+ * @param {string} text
+ * @returns {string}
+ */
+export function migrationHash(text) {
+  return createHash('sha256').update(text).digest('hex')
+}
 
 /**
  * Parses meta/_journal.json and returns its entries in file order.
@@ -51,6 +64,20 @@ export function pendingMigrations(entries, rows) {
 }
 
 /**
+ * Entries the migrator treats as done (`when` at or before the newest row) whose hash is not in
+ * the table: never applied, or the file changed after it was. The migrator skips them for good.
+ * @param {readonly HashedEntry[]} entries
+ * @param {readonly AppliedRow[]} rows
+ * @returns {HashedEntry[]}
+ */
+export function unrecordedMigrations(entries, rows) {
+  const latest = latestApplied(rows)
+  if (latest === null) return []
+  const recorded = new Set(rows.map((row) => row.hash))
+  return entries.filter((entry) => entry.when <= latest && !recorded.has(entry.hash))
+}
+
+/**
  * @param {string} label
  * @param {readonly string[]} tags
  */
@@ -63,15 +90,31 @@ function tagList(label, tags) {
  * Markdown for $GITHUB_STEP_SUMMARY.
  * @param {{ apply: boolean, journalCount: number, appliedCount: number,
  *   pending: readonly string[], appliedNow?: readonly string[],
- *   stillPending?: readonly string[] }} report
+ *   stillPending?: readonly string[], unrecorded?: readonly HashedEntry[],
+ *   missing?: readonly string[] }} report
  * @returns {string}
  */
 export function summaryMarkdown(report) {
-  const parts = [
-    `## Migrations: ${report.apply ? 'apply' : 'dry run'}`,
+  const unrecorded = report.unrecorded ?? []
+  const missing = report.missing ?? []
+  const unrecordedLabel = 'Not recorded as applied (the migrator will skip these)'
+  const parts = [`## Migrations: ${report.apply ? 'apply' : 'dry run'}`]
+  if (missing.length > 0) {
+    parts.push(
+      `**Missing .sql files (${missing.length}):**\n\n${missing.map((tag) => `- \`${tag}.sql\``).join('\n')}`,
+    )
+  }
+  parts.push(
+    unrecorded.length === 0
+      ? `${unrecordedLabel} (0): none`
+      : `**${unrecordedLabel} (${unrecorded.length}):**\n\n${unrecorded
+          .map((e) => `- \`${e.tag}\` (when ${e.when}, hash \`${e.hash}\`)`)
+          .join('\n')}`,
+  )
+  parts.push(
     `Journal entries: ${report.journalCount} · rows in ${MIGRATIONS_SCHEMA}.${MIGRATIONS_TABLE}: ${report.appliedCount}`,
     tagList('Pending', report.pending),
-  ]
+  )
   if (report.apply) {
     parts.push(tagList('Applied now', report.appliedNow ?? []))
     parts.push(tagList('Still pending', report.stillPending ?? []))

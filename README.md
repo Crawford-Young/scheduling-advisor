@@ -49,10 +49,12 @@ Copy `.env.example` to `.env.local` and fill in all values — `t3-env` validate
 Migrations are applied by the **Run migrations** GitHub Actions workflow (`.github/workflows/migrate.yml`), which runs `scripts/db/migrate.mjs` through Drizzle's neon-http migrator, so it works from the GitHub mobile app.
 
 1. Once: add the repository secret `MIGRATE_DATABASE_URL` (Settings → Secrets and variables → Actions) holding the database's connection string.
-2. Actions → Run migrations → Run workflow, pick the branch whose `src/db/migrations` to apply, and leave **apply** off. This dry run lists the pending migrations in the run summary and changes nothing.
+2. Actions → Run migrations → Run workflow. Two pickers: leave **Use workflow from** on `main` (the run refuses any other branch, so the script always comes from `main`), and type the branch whose `src/db/migrations` to apply into **ref**. Leave **apply** off. This dry run changes nothing; its run summary lists the pending migrations, any journal entry whose `.sql` file is missing (the run fails), and any entry "not recorded as applied".
 3. If the list is what you expect, run it again with **apply** on. The run fails unless every listed migration is recorded as applied afterwards.
 
-A dry run that lists `0000_…` against an existing database means drizzle's tracking table is missing there: do not apply. Locally the same script runs with `DATABASE_URL=… node scripts/db/migrate.mjs` (add `APPLY=true` to apply).
+**Not recorded as applied** means an entry at or before the newest applied one whose file hash is not in `drizzle.__drizzle_migrations`. The migrator will never run it, so apply refuses to start while any are listed. Either it was never applied (two branches generated migrations at different times), or its file was edited after it was applied. Check the database for the change it makes (`information_schema.columns`, `\d table`). If the change is there, record it with the hash and `when` the summary prints: `INSERT INTO drizzle.__drizzle_migrations (hash, created_at) VALUES ('<hash>', <when>)`. If it is not, run its SQL by hand first, then record it. `0001_add_stripe_plan` is backdated in this repo's journal (its `when` is older than `0000`'s). If a database ever skipped it, the first dry run lists it. That listing is real, not a false alarm, so handle it as above.
+
+A dry run that lists `0000_…` as pending against an existing database means drizzle's tracking table is missing there: do not apply. Locally: `DATABASE_URL=… just migrate` (dry run) or `just migrate-apply`.
 
 ## Architecture notes
 
