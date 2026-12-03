@@ -4,9 +4,17 @@
 // limit 1`) and runs every journal entry, in journal order, whose `when` is newer.
 
 import { createHash } from 'node:crypto'
+import path from 'node:path'
 
 export const MIGRATIONS_SCHEMA = 'drizzle'
 export const MIGRATIONS_TABLE = '__drizzle_migrations'
+/** drizzle-kit's tag shape. Anything else from a ref never reaches a path, stdout or the summary. */
+export const TAG_PATTERN = /^\d{4}_[a-z0-9_]+$/
+const STATEMENT_BREAKPOINT = '--> statement-breakpoint'
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}$/
+const MAX_ERROR_CHARS = 500
+// Bidi overrides/isolates and marks, plus every control character left after whitespace folds.
+const UNSAFE_CHARS = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069]/g
 
 /**
  * @typedef {{ readonly idx?: number, readonly when: number, readonly tag: string }} JournalEntry
@@ -30,11 +38,20 @@ export function migrationHash(text) {
  * @returns {JournalEntry[]}
  */
 export function parseJournal(text) {
-  const journal = JSON.parse(text)
+  let journal
+  try {
+    journal = JSON.parse(text)
+  } catch {
+    // V8's message quotes the input, which comes from the ref: never echo it.
+    throw new Error('meta/_journal.json is not valid JSON')
+  }
   if (!Array.isArray(journal?.entries)) throw new Error('meta/_journal.json has no entries')
   return journal.entries.map((entry, i) => {
     if (typeof entry?.tag !== 'string' || typeof entry?.when !== 'number') {
       throw new Error(`journal entry ${i} needs a string tag and a numeric when`)
+    }
+    if (!TAG_PATTERN.test(entry.tag)) {
+      throw new Error(`journal entry ${i} has an invalid tag (expected NNNN_lowercase_words)`)
     }
     return { idx: entry.idx, when: entry.when, tag: entry.tag }
   })
@@ -78,6 +95,102 @@ export function unrecordedMigrations(entries, rows) {
 }
 
 /**
+ * Rows whose hash matches no journal entry, e.g. a feature branch's migration when `ref` is main.
+ * @param {readonly HashedEntry[]} entries
+ * @param {readonly AppliedRow[]} rows
+ * @returns {AppliedRow[]}
+ */
+export function orphanRows(entries, rows) {
+  const known = new Set(entries.map((entry) => entry.hash))
+  return rows.filter((row) => !known.has(row.hash))
+}
+
+/**
+ * Whether `file` resolves strictly inside `dir`.
+ * @param {string} dir
+ * @param {string} file
+ */
+export function isInside(dir, file) {
+  const relative = path.relative(path.resolve(dir), path.resolve(file))
+  return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
+}
+
+/** @param {string | undefined} value */
+export function isCommitSha(value) {
+  return typeof value === 'string' && COMMIT_SHA_PATTERN.test(value)
+}
+
+/**
+ * The migration and 1-based statement whose text is the query that failed, split the way
+ * drizzle's migrator splits a file.
+ * @param {readonly { tag: string, text: string }[]} migrations
+ * @param {string | undefined} query
+ * @returns {{ tag: string, statement: number, total: number } | null}
+ */
+export function locateFailedStatement(migrations, query) {
+  if (typeof query !== 'string') return null
+  const wanted = query.trim()
+  for (const { tag, text } of migrations) {
+    const statements = text.split(STATEMENT_BREAKPOINT)
+    const index = statements.findIndex((statement) => statement.trim() === wanted)
+    if (index !== -1) return { tag, statement: index + 1, total: statements.length }
+  }
+  return null
+}
+
+/**
+ * After a failed apply: the first pending entry with no row, and the pending entries from it
+ * through the failing one (to the end when unknown) whose statements may have landed.
+ * @param {readonly string[]} pending
+ * @param {readonly string[]} stillPending
+ * @param {string | null} failedTag
+ */
+export function partialApplyRange(pending, stillPending, failedTag) {
+  const firstUnrecorded = stillPending[0] ?? null
+  if (firstUnrecorded === null) return { firstUnrecorded, mayHaveLanded: [] }
+  const start = pending.indexOf(firstUnrecorded)
+  const failed = failedTag === null ? -1 : pending.indexOf(failedTag)
+  const end = failed >= start ? failed + 1 : pending.length
+  return { firstUnrecorded, mayHaveLanded: pending.slice(start, end) }
+}
+
+/**
+ * One safe line: the connection string scrubbed, whitespace folded, control and bidi characters
+ * removed (no workflow command can start a line), backticks neutralised, length capped.
+ * @param {string} text
+ * @param {string} secret
+ */
+export function cleanErrorText(text, secret) {
+  const scrubbed = secret ? text.split(secret).join('[DATABASE_URL]') : text
+  const line = scrubbed.replace(/\s+/g, ' ').replace(UNSAFE_CHARS, '').replace(/`/g, "'").trim()
+  return line.length > MAX_ERROR_CHARS ? `${line.slice(0, MAX_ERROR_CHARS)}…` : line
+}
+
+/**
+ * What went wrong, safe to print. A failed query (DrizzleQueryError, which has `query`) is
+ * reported by its Postgres cause only: its own message embeds the SQL text from the ref.
+ * @param {unknown} error
+ * @param {string} secret
+ */
+export function errorCause(error, secret) {
+  if (error instanceof Error && 'query' in error) {
+    const cause = error.cause
+    if (!(cause instanceof Error)) return 'the database returned no error detail'
+    const code = 'code' in cause && cause.code ? ` (SQLSTATE ${cause.code})` : ''
+    return cleanErrorText(`${cause.message}${code}`, secret)
+  }
+  return cleanErrorText(error instanceof Error ? error.message : String(error), secret)
+}
+
+/**
+ * Summary for a run that stopped before reading the database. Pass text built by this script.
+ * @param {string} message
+ */
+export function errorSummary(message) {
+  return `## Migrations: FAILED before anything ran\n\n${message}\n`
+}
+
+/**
  * @param {string} label
  * @param {readonly string[]} tags
  */
@@ -87,18 +200,54 @@ function tagList(label, tags) {
 }
 
 /**
- * Markdown for $GITHUB_STEP_SUMMARY.
+ * @typedef {{ failedAt: { tag: string, statement: number, total: number } | null,
+ *   firstUnrecorded: string | null, mayHaveLanded: readonly HashedEntry[], cause: string }} Failure
+ */
+
+/** @param {Failure} failure */
+function failureBlock(failure) {
+  const where = failure.failedAt
+    ? `in \`${failure.failedAt.tag}\`, statement ${failure.failedAt.statement} of ${failure.failedAt.total}.`
+    : '(failing statement not identified).'
+  const lines = [
+    `**Apply FAILED** ${where}`,
+    `First pending migration with no row: ${failure.firstUnrecorded ? `\`${failure.firstUnrecorded}\`` : 'none'}.`,
+  ]
+  if (failure.mayHaveLanded.length > 0) {
+    lines.push(
+      `Statements of these may already have landed with no row recorded (neon-http has no transactions). Each row to insert once its migration is complete:\n\n${failure.mayHaveLanded
+        .map((e) => `- \`${e.tag}\` (when ${e.when}, hash \`${e.hash}\`)`)
+        .join('\n')}`,
+      'A re-run stops at the first statement that already landed. See README, "If an apply fails part-way".',
+    )
+  }
+  lines.push(`Cause:\n\n\`\`\`text\n${failure.cause}\n\`\`\``)
+  return lines.join('\n\n')
+}
+
+/**
+ * Markdown for $GITHUB_STEP_SUMMARY. Every string in it is a validated tag, a hash, a number,
+ * a commit SHA or text that went through cleanErrorText.
  * @param {{ apply: boolean, journalCount: number, appliedCount: number,
  *   pending: readonly string[], appliedNow?: readonly string[],
  *   stillPending?: readonly string[], unrecorded?: readonly HashedEntry[],
- *   missing?: readonly string[] }} report
+ *   missing?: readonly string[], orphans?: readonly AppliedRow[], targetSha?: string,
+ *   refused?: boolean, failure?: Failure }} report
  * @returns {string}
  */
 export function summaryMarkdown(report) {
   const unrecorded = report.unrecorded ?? []
   const missing = report.missing ?? []
+  const orphans = report.orphans ?? []
   const unrecordedLabel = 'Not recorded as applied (the migrator will skip these)'
   const parts = [`## Migrations: ${report.apply ? 'apply' : 'dry run'}`]
+  if (report.targetSha) parts.push(`Target commit: \`${report.targetSha}\``)
+  if (report.refused) {
+    parts.push(
+      '**Apply refused: nothing ran.** The entries listed as not recorded need a manual decision first (see README, "Applying migrations").',
+    )
+  }
+  if (report.failure) parts.push(failureBlock(report.failure))
   if (missing.length > 0) {
     parts.push(
       `**Missing .sql files (${missing.length}):**\n\n${missing.map((tag) => `- \`${tag}.sql\``).join('\n')}`,
@@ -112,10 +261,17 @@ export function summaryMarkdown(report) {
           .join('\n')}`,
   )
   parts.push(
+    orphans.length === 0
+      ? 'Recorded but not in this journal (0): none'
+      : `Recorded but not in this journal (${orphans.length}):\n\n${orphans
+          .map((row) => `- hash \`${row.hash}\` (created_at ${row.created_at})`)
+          .join('\n')}`,
+  )
+  parts.push(
     `Journal entries: ${report.journalCount} · rows in ${MIGRATIONS_SCHEMA}.${MIGRATIONS_TABLE}: ${report.appliedCount}`,
     tagList('Pending', report.pending),
   )
-  if (report.apply) {
+  if (report.apply && !report.refused) {
     parts.push(tagList('Applied now', report.appliedNow ?? []))
     parts.push(tagList('Still pending', report.stillPending ?? []))
   }
