@@ -23,8 +23,8 @@ export interface NewHabitButtonProps {
 
 /**
  * "New habit" on the Habits page: EventFormDialog in create mode, seeded with
- * tracking on and a weekly rule. A repeating submit creates a tracked series, a
- * non-repeating one a tracked standalone event.
+ * tracking on and a weekly rule. A repeating submit creates a tracked series (a
+ * habit); switching Repeat off creates a plain, untracked one-off event.
  */
 export function NewHabitButton({
   use24h,

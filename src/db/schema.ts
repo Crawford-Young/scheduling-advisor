@@ -170,7 +170,7 @@ export const tokenLedger = pgTable(
 // The sliding-window sweep materialises independent `events` rows from it — no
 // field sync, no tombstones; a deleted occurrence never resurrects. See
 // docs/scheduling-advisor/specs/2026-07-21-event-series-recurrence-design.md.
-// A habit is a series (or a standalone event) with `tracked = true`; the old
+// A habit is a series with `tracked = true` (never a standalone event); the old
 // `activities` template table was dropped in migration 0028 (habits slice 2).
 
 export const eventSeries = pgTable('event_series', {

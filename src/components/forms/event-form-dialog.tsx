@@ -102,7 +102,7 @@ export interface EventFormDialogProps {
   readonly showRecurrence?: boolean
   /**
    * Shows the "Track as a habit" switch and "Weekly target" field. Defaults to
-   * create mode only; the Habits page's edit sites opt in. When hidden, the
+   * create mode only; the Habits page's series edit site opts in. When hidden, the
    * payload omits `tracked` and `weeklyTarget` entirely.
    */
   readonly showTracking?: boolean
@@ -310,9 +310,9 @@ export function EventFormDialog({
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
     setFreq(nextFreq)
-    if (nextFreq === 'none') {
-      setTracked(false)
-    } else if (nextFreq === 'weekly') {
+    // Turning Repeat off only hides tracking (the payload gates it on a set Repeat); the switch
+    // keeps its state, so a Repeat round trip never silently untracks a habit being edited.
+    if (nextFreq === 'weekly') {
       setWeekdays([anchor.getDay()])
     } else if (nextFreq === 'monthly') {
       setMonthlyMode('day')
@@ -400,7 +400,11 @@ export function EventFormDialog({
       onOpenChange={onOpenChange}
       onSubmit={handleSubmit}
       title={dialogTitle}
-      description="Create or edit an event."
+      description={
+        dialogTitle === 'New habit'
+          ? 'A repeating event with a weekly target.'
+          : 'Create or edit an event.'
+      }
       isPending={isPending}
       submitDisabled={
         title.trim() === '' ||

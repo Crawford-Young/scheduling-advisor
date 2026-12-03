@@ -412,7 +412,7 @@ describe('HabitsPage', () => {
     ])
   })
 
-  it('omits the one-off section when there are no untracked one-off events', async () => {
+  it('omits the one-off section when there are no one-off events', async () => {
     await renderPage()
     expect(screen.queryByTestId('one-off-table')).not.toBeInTheDocument()
   })

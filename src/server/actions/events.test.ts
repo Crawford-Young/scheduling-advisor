@@ -172,7 +172,7 @@ describe('createEvent', () => {
     )
   })
 
-  it('inserts a tracked standalone event with its weekly target (a habit)', async () => {
+  it('passes tracked and weeklyTarget through on a standalone event insert', async () => {
     await createEvent({ title: 'Long run', tracked: true, weeklyTarget: 1 })
 
     expect(mockInsertValues).toHaveBeenCalledWith(

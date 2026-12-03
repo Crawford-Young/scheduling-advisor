@@ -858,10 +858,10 @@ describe('habit tracking', () => {
     })
   }
 
-  async function save(onSubmit: ReturnType<typeof vi.fn>): Promise<EventFormValues> {
+  async function save(onSubmit: ReturnType<typeof vi.fn>, call = 0): Promise<EventFormValues> {
     await userEvent.setup().click(screen.getByRole('button', { name: /save/i }))
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
-    return onSubmit.mock.calls[0]![0] as EventFormValues
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(call + 1))
+    return onSubmit.mock.calls[call]![0] as EventFormValues
   }
 
   // A habit is a tracked SERIES: tracking is offered only once Repeat is on.
@@ -879,7 +879,7 @@ describe('habit tracking', () => {
     expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
   })
 
-  it('turning Repeat off clears tracking, so a one-off is never submitted tracked', async () => {
+  it('turning Repeat off hides tracking, so a one-off is never submitted tracked', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(<EventFormDialog {...createProps({ onSubmit })} />)
@@ -892,9 +892,21 @@ describe('habit tracking', () => {
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
     expect('recurrence' in payload).toBe(false)
 
-    // Repeat back on: tracking starts off again.
+    // Repeat back on: the switch keeps its state, so a Repeat round trip in the /habits edit
+    // dialog never silently untracks a habit.
     await selectComboboxOption(user, 'Repeat', 'Weekly')
-    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    const again = await save(onSubmit, 1)
+    expect(again).toMatchObject({ tracked: true })
+  })
+
+  it('describes a new habit as a repeating event with a weekly target', () => {
+    render(
+      <EventFormDialog
+        {...createProps({ initialValues: { startAt: START_AT, endAt: END_AT, tracked: true } })}
+      />,
+    )
+    expect(screen.getByText('A repeating event with a weekly target.')).toBeInTheDocument()
   })
 
   it('never submits tracked for a one-off even when seeded tracked', async () => {
