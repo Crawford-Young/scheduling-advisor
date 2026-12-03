@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { SavedCheckIn } from '@/lib/check-in-draft'
+import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { SessionBreadcrumb } from './session-breadcrumb'
 import { SessionPlanView } from './session-plan-view'
 import { SessionWhen } from './session-when'
@@ -41,6 +42,41 @@ const PLAN: SessionPlan = {
       id: 'wt',
       name: 'Weights',
       items: [{ id: 'g', name: 'Goblet squat', dose: { kind: 'duration', minutes: 2 }, cues: [] }],
+    },
+  ],
+}
+
+const PLAN_WITH_DIAGRAMS: SessionPlan = {
+  routes: [
+    {
+      id: 'bw',
+      name: 'Bodyweight',
+      items: [
+        {
+          id: 'pushup',
+          name: 'Push-up',
+          dose: { kind: 'sets', sets: 3, repsMin: 5, repsMax: 8, restSec: 90 },
+          cues: [],
+          diagram: PUSH_UP_DIAGRAM,
+        },
+        {
+          id: 'circuit',
+          name: 'Finisher',
+          dose: {
+            kind: 'circuit',
+            rounds: 2,
+            parts: [
+              {
+                id: 's',
+                name: 'Squat',
+                dose: { kind: 'duration', minutes: 1 },
+                diagram: SQUAT_DIAGRAM,
+              },
+            ],
+          },
+          cues: [],
+        },
+      ],
     },
   ],
 }
@@ -124,6 +160,14 @@ describe('session surface accessibility', () => {
   it('a session with no time, which cannot be checked in, has no violations', async () => {
     render(<SessionSurface plan={PLAN} canCheckIn={false} />)
     expect(screen.getByText(/can't be checked in/)).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('diagrams on an item, a circuit part and an open timer have no violations', async () => {
+    render(<SessionSurface plan={PLAN_WITH_DIAGRAMS} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Push-up' }))
+    expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(2)
+    expect(screen.getByRole('img', { name: SQUAT_DIAGRAM.alt })).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })
 

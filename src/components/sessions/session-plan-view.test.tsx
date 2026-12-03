@@ -8,6 +8,7 @@ import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
 import { saveCheckIn } from '@/server/actions/check-ins'
+import { PULL_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { SessionPlanView } from './session-plan-view'
 
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
@@ -1101,5 +1102,114 @@ describe('SessionPlanView — a finished timer marks its item done', () => {
 
     expect(result('Wall sit', 'Partly')).toHaveAttribute('aria-checked', 'true')
     expect(result('Wall sit', 'Done')).toHaveAttribute('aria-checked', 'false')
+  })
+})
+
+const DIAGRAMS: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [
+        {
+          id: 'pullup',
+          name: 'Pull-up',
+          dose: { kind: 'hold', holds: 1, holdSec: 20 },
+          cues: [],
+          diagram: PULL_UP_DIAGRAM,
+        },
+        {
+          id: 'walk',
+          name: 'Walk',
+          dose: { kind: 'duration', minutes: 1 },
+          cues: [],
+        },
+        {
+          id: 'finisher',
+          name: 'Finisher',
+          dose: {
+            kind: 'circuit',
+            rounds: 1,
+            parts: [
+              {
+                id: 'squat',
+                name: 'Squat',
+                dose: { kind: 'duration', minutes: 1 },
+                diagram: SQUAT_DIAGRAM,
+              },
+              { id: 'jog', name: 'Jog in place', dose: { kind: 'duration', minutes: 1 } },
+            ],
+          },
+          cues: [],
+        },
+      ],
+    },
+  ],
+}
+
+function renderDiagrams(): void {
+  render(
+    <SessionPlanView
+      canCheckIn
+      eventId={EVENT_ID}
+      checkIn={null}
+      plan={DIAGRAMS}
+      durationMin={30}
+    />,
+  )
+}
+
+describe('SessionPlanView — diagrams', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('shows a 64 px thumbnail on an item with a diagram', () => {
+    renderDiagrams()
+    const picture = within(item('Pull-up')).getByRole('img', { name: PULL_UP_DIAGRAM.alt })
+    expect(picture).toHaveClass('size-16')
+  })
+
+  it('shows no picture on an item without a diagram', () => {
+    renderDiagrams()
+    expect(within(item('Walk')).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(item('Finisher')).getAllByRole('img')).toHaveLength(1)
+  })
+
+  it('shows a 40 px thumbnail beside each circuit part with a diagram', () => {
+    renderDiagrams()
+    const parts = within(item('Finisher')).getByRole('list', { name: 'Finisher parts' })
+    const [squat, jog] = within(parts).getAllByRole('listitem')
+    expect(within(squat!).getByRole('img', { name: SQUAT_DIAGRAM.alt })).toHaveClass('size-10')
+    expect(within(jog!).queryByRole('img')).not.toBeInTheDocument()
+  })
+
+  it("shows the larger diagram in the item's open timer, and none for an item without", () => {
+    renderDiagrams()
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Pull-up' }))
+    const panel = screen.getByRole('group', { name: 'Timer, Pull-up' })
+    expect(within(panel).getByRole('img', { name: PULL_UP_DIAGRAM.alt })).toHaveClass('max-w-40')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    expect(
+      within(screen.getByRole('group', { name: 'Timer, Walk' })).queryByRole('img'),
+    ).not.toBeInTheDocument()
+  })
+
+  it('renders items without diagrams exactly as before', () => {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        checkIn={null}
+        plan={ONE_ROUTE}
+        durationMin={53}
+      />,
+    )
+    expect(screen.queryAllByRole('img')).toHaveLength(0)
   })
 })
