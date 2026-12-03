@@ -4,6 +4,7 @@
 // LOCAL Date getters, per the local-wall-clock invariant.
 import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const ONE_HOUR_MS = 60 * 60 * 1000
 const MINUTES_PER_HOUR = 60
@@ -55,6 +56,8 @@ export interface EventCreateInput {
   readonly description: string | null
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** The dialog's full block list; absent leaves the action's default (none). */
+  readonly details?: readonly DetailBlock[]
 }
 
 /** A one-off (no recurrence) create submit → createEvent's input. */
@@ -70,6 +73,7 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     description: values.description ?? null,
     tracked: values.tracked ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
+    details: values.details,
   }
 }
 
@@ -81,6 +85,8 @@ export interface SeriesSubmitInput {
   readonly visibility?: Visibility
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** A fill field: stamped onto each occurrence at generation. */
+  readonly details?: readonly DetailBlock[]
   readonly freq: EventFormRecurrence['freq']
   readonly weekdays?: readonly number[]
   readonly dayOfMonth?: number
@@ -133,6 +139,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     visibility: values.visibility,
     tracked: values.tracked ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
+    details: values.details,
     freq: recurrence.freq,
     weekdays: recurrence.weekdays,
     dayOfMonth: recurrence.dayOfMonth,

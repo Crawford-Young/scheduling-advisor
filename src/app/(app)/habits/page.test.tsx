@@ -83,7 +83,13 @@ vi.mock('@/components/habits/new-habit-button', () => ({
 }))
 
 interface MockHabitRow {
-  readonly series: { id: string; title: string; tracked: boolean; weeklyTarget: number | null }
+  readonly series: {
+    id: string
+    title: string
+    tracked: boolean
+    weeklyTarget: number | null
+    details: readonly unknown[]
+  }
   readonly completedThisWeek: number
   readonly weeklyTarget: number | null
   readonly nextEventIso: string | null
@@ -115,6 +121,7 @@ vi.mock('@/components/habits/habit-table', () => ({
             data-weekly-target={String(row.weeklyTarget)}
             data-completed={String(row.completedThisWeek)}
             data-next-event={row.nextEventIso ?? ''}
+            data-details={JSON.stringify(source.details)}
           >
             <span>{source.title}</span>
           </div>
@@ -126,12 +133,18 @@ vi.mock('@/components/habits/habit-table', () => ({
     items,
     use24h,
   }: {
-    items: { id: string; title: string; status: string }[]
+    items: { id: string; title: string; status: string; details: readonly unknown[] }[]
     use24h?: boolean
   }) => (
     <div data-testid="one-off-table" data-use24h={String(use24h)}>
       {items.map((row) => (
-        <div key={row.id} data-testid="one-off-row" data-event-id={row.id} data-status={row.status}>
+        <div
+          key={row.id}
+          data-testid="one-off-row"
+          data-event-id={row.id}
+          data-status={row.status}
+          data-details={JSON.stringify(row.details)}
+        >
           <span>{row.title}</span>
         </div>
       ))}
@@ -141,7 +154,12 @@ vi.mock('@/components/habits/habit-table', () => ({
     items,
     use24h,
   }: {
-    items: { id: string; title: string; nextOccurrenceIso: string | null }[]
+    items: {
+      id: string
+      title: string
+      nextOccurrenceIso: string | null
+      details: readonly unknown[]
+    }[]
     use24h?: boolean
   }) => (
     <div data-testid="series-table" data-use24h={String(use24h)}>
@@ -151,6 +169,7 @@ vi.mock('@/components/habits/habit-table', () => ({
           data-testid="series-row"
           data-series-id={row.id}
           data-next-occurrence={row.nextOccurrenceIso ?? ''}
+          data-details={JSON.stringify(row.details)}
         >
           <span>{row.title}</span>
         </div>
@@ -158,6 +177,9 @@ vi.mock('@/components/habits/habit-table', () => ({
     </div>
   ),
 }))
+
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+import { reportMessage } from '@/lib/report-error'
 
 vi.mock('@/components/chat/open-chat-button', () => ({
   OpenChatButton: ({ label }: { label: string }) => <button>{label}</button>,
@@ -410,6 +432,24 @@ describe('HabitsPage', () => {
       'past',
       'done',
     ])
+  })
+
+  it('threads validated details to every row; an invalid list is reported and reads as empty', async () => {
+    vi.mocked(reportMessage).mockClear()
+    const note = { id: 'n1', kind: 'note', text: 'Bring ID' }
+    const link = { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }
+    getSeriesForUserMock.mockResolvedValue([
+      makeSeries({ id: 's-habit', details: [link] as never }),
+      makeSeries({ id: 's-plain', tracked: false, details: [{ kind: 'bogus' }] as never }),
+    ])
+    getStandaloneEventsMock.mockResolvedValue([makeEvent({ id: 'one', details: [note] as never })])
+
+    await renderPage()
+
+    expect(JSON.parse(screen.getByTestId('habit-row').dataset.details!)).toEqual([link])
+    expect(JSON.parse(screen.getByTestId('series-row').dataset.details!)).toEqual([])
+    expect(JSON.parse(screen.getByTestId('one-off-row').dataset.details!)).toEqual([note])
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
   })
 
   it('omits the one-off section when there are no one-off events', async () => {

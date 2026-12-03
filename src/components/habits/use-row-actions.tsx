@@ -20,6 +20,7 @@ import {
 } from '@/components/forms/event-form-dialog'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
@@ -90,6 +91,8 @@ export interface EventActionsRow {
   readonly status: EventStatus
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
+  readonly details: readonly DetailBlock[]
 }
 
 export interface UseEventActionsArgs {
@@ -142,6 +145,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        details: values.details,
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -183,6 +187,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
             visibility: event.visibility,
             location: event.location ?? undefined,
             description: event.description ?? undefined,
+            details: event.details,
           }}
         />
       )}
@@ -252,6 +257,8 @@ export interface SeriesActionsRow {
   readonly durationMin: number
   /** ISO instant, or null for no end date. */
   readonly until: string | null
+  /** A fill field: an edit applies to occurrences generated afterwards only. */
+  readonly details: readonly DetailBlock[]
 }
 
 export interface UseSeriesActionsArgs {
@@ -420,6 +427,7 @@ export function useSeriesActions({
         startMinutes,
         durationMin,
         until: untilStringToDate(recurrence.until),
+        details: values.details,
         ...trackingFields(values),
       })
       if ('error' in result) {
@@ -464,6 +472,7 @@ export function useSeriesActions({
             location: series.location ?? undefined,
             description: series.description ?? undefined,
             recurrence: buildSeriesRecurrence(series),
+            details: series.details,
           }}
         />
       )}

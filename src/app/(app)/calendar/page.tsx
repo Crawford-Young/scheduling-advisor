@@ -15,6 +15,7 @@ import {
 } from '@/lib/calendar-windows'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
+import { buildDetailViews, parseStoredDetails } from '@/lib/detail-views'
 
 const MINUTES_PER_HOUR = 60
 
@@ -54,10 +55,17 @@ export default async function CalendarPage({
   const [dbEvents, series] = await Promise.all([getUserEvents(), getSeriesForUser(session.user.id)])
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
-  const timedEvents = dbEvents.filter((e) => e.startAt !== null && e.endAt !== null)
+  // Each event's details are validated once here (an invalid list is reported
+  // and reads as empty), then feed the summaries, the popover views and the
+  // edit dialog's seed.
+  const timedEvents = dbEvents
+    .filter((e) => e.startAt !== null && e.endAt !== null)
+    .map((e) => ({ ...e, details: parseStoredDetails(e.details, 'event') }))
   // Event id → one-line plan summary for the chip popover's session block
   // (the event's exercise block wins, else its series' block).
   const sessionSummaries = buildSessionSummaries(timedEvents, series)
+  // Event id → read-only note/checklist/link views for the chip popover.
+  const detailViews = buildDetailViews(timedEvents)
   const events = timedEvents.map((e) => ({
     id: e.id,
     title: e.title,
@@ -70,6 +78,7 @@ export default async function CalendarPage({
     status: e.status,
     locked: e.locked,
     visibility: e.visibility,
+    details: e.details,
   }))
 
   return (
@@ -84,6 +93,7 @@ export default async function CalendarPage({
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           sessionSummaries={sessionSummaries}
+          detailViews={detailViews}
         />
       </div>
     </ViewTransition>

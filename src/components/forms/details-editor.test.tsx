@@ -1,0 +1,285 @@
+import * as React from 'react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import {
+  MAX_CHECKLIST_ITEMS,
+  MAX_DETAIL_BLOCKS,
+  type DetailBlock,
+} from '@/lib/schemas/detail-blocks'
+import { DetailsEditor, type DetailsEditorError } from './details-editor'
+
+// Radix menus rely on pointer-capture + scrollIntoView DOM APIs happy-dom lacks.
+beforeAll(() => {
+  Element.prototype.hasPointerCapture = vi.fn(() => false)
+  Element.prototype.setPointerCapture = vi.fn()
+  Element.prototype.releasePointerCapture = vi.fn()
+  Element.prototype.scrollIntoView = vi.fn()
+})
+
+const PLAN = {
+  routes: [
+    {
+      id: 'r',
+      name: 'Main',
+      items: [
+        { id: 'a', name: 'Squat', dose: { kind: 'duration', minutes: 1 }, cues: [] },
+        { id: 'b', name: 'Row', dose: { kind: 'duration', minutes: 1 }, cues: [] },
+      ],
+    },
+  ],
+}
+
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Hello' }
+const LINK: DetailBlock = { id: 'l1', kind: 'link', label: 'Docs', url: 'https://a.example' }
+const CHECKLIST: DetailBlock = {
+  id: 'c1',
+  kind: 'checklist',
+  label: 'Bring',
+  items: [
+    { id: 'i1', text: 'Towel', done: false },
+    { id: 'i2', text: 'Water', done: true },
+  ],
+}
+const EXERCISE = { id: 'e1', kind: 'exercise', plan: PLAN } as unknown as DetailBlock
+
+function Harness({
+  initial = [],
+  onChange = vi.fn(),
+  error = null,
+}: {
+  readonly initial?: readonly DetailBlock[]
+  readonly onChange?: (blocks: DetailBlock[]) => void
+  readonly error?: DetailsEditorError | null
+}): React.JSX.Element {
+  const [blocks, setBlocks] = React.useState<readonly DetailBlock[]>(initial)
+  return (
+    <DetailsEditor
+      blocks={blocks}
+      error={error}
+      onChange={(next) => {
+        setBlocks(next)
+        onChange(next)
+      }}
+    />
+  )
+}
+
+function lastBlocks(onChange: ReturnType<typeof vi.fn>): DetailBlock[] {
+  return onChange.mock.calls.at(-1)![0] as DetailBlock[]
+}
+
+describe('DetailsEditor — adding blocks', () => {
+  it('shows a Details heading and an empty list to start', () => {
+    render(<Harness />)
+    expect(screen.getByRole('heading', { name: 'Details' })).toBeInTheDocument()
+    expect(screen.queryAllByRole('group')).toHaveLength(0)
+  })
+
+  it('adds an empty note, checklist and link, each named by kind and position', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness onChange={onChange} />)
+    await user.click(screen.getByRole('button', { name: 'Add note' }))
+    await user.click(screen.getByRole('button', { name: 'Add checklist' }))
+    await user.click(screen.getByRole('button', { name: 'Add link' }))
+    await user.click(screen.getByRole('button', { name: 'Add link' }))
+    expect(screen.getByRole('group', { name: 'Note 1' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Checklist 1' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Link 2' })).toBeInTheDocument()
+    const blocks = lastBlocks(onChange)
+    expect(blocks.map((b) => b.kind)).toEqual(['note', 'checklist', 'link', 'link'])
+    expect(blocks[0]).toEqual({ id: expect.any(String), kind: 'note', text: '' })
+    expect(new Set(blocks.map((b) => b.id)).size).toBe(4)
+  })
+
+  it('appends a template’s blocks from the "Add from template" menu', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE]} onChange={onChange} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Meeting' }))
+    const blocks = lastBlocks(onChange)
+    expect(blocks.map((b) => b.kind)).toEqual(['note', 'checklist', 'link'])
+    expect(blocks[1]).toMatchObject({ kind: 'checklist', label: 'Agenda' })
+    expect(blocks[2]).toMatchObject({ kind: 'link', label: 'Meeting link', url: '' })
+    expect(screen.getByRole('textbox', { name: 'Checklist 1 label' })).toHaveValue('Agenda')
+  })
+
+  it('offers all four templates', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    const items = await screen.findAllByRole('menuitem')
+    expect(items.map((i) => i.textContent)).toEqual(['Meeting', 'Class', 'Appointment', 'Errand'])
+  })
+
+  it('disables a template that would push the list past the cap', async () => {
+    const user = userEvent.setup()
+    const almostFull = Array.from({ length: MAX_DETAIL_BLOCKS - 1 }, (_, i) => ({
+      ...NOTE,
+      id: `n${i}`,
+    }))
+    render(<Harness initial={almostFull} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    expect(await screen.findByRole('menuitem', { name: 'Meeting' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+    expect(screen.getByRole('menuitem', { name: 'Errand' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('hides every add control once the list holds the most blocks allowed', () => {
+    const full = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, i) => ({ ...NOTE, id: `n${i}` }))
+    render(<Harness initial={full} />)
+    expect(screen.queryByRole('button', { name: 'Add note' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add checklist' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add link' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add from template' })).not.toBeInTheDocument()
+  })
+})
+
+describe('DetailsEditor — editing blocks', () => {
+  it('edits a note’s text', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE]} onChange={onChange} />)
+    const text = screen.getByRole('textbox', { name: 'Note 1 text' })
+    await user.clear(text)
+    await user.type(text, 'Bring ID')
+    expect(lastBlocks(onChange)).toEqual([{ id: 'n1', kind: 'note', text: 'Bring ID' }])
+  })
+
+  it('edits a link’s label and address', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK]} onChange={onChange} />)
+    await user.clear(screen.getByRole('textbox', { name: 'Link 1 label' }))
+    await user.type(screen.getByRole('textbox', { name: 'Link 1 label' }), 'Agenda')
+    await user.clear(screen.getByRole('textbox', { name: 'Link 1 address' }))
+    await user.type(screen.getByRole('textbox', { name: 'Link 1 address' }), 'https://b.example')
+    expect(lastBlocks(onChange)).toEqual([
+      NOTE,
+      { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://b.example' },
+    ])
+  })
+
+  it('edits a checklist’s label and items, toggles done, adds and removes items', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[CHECKLIST]} onChange={onChange} />)
+    await user.clear(screen.getByRole('textbox', { name: 'Checklist 1 label' }))
+    await user.type(screen.getByRole('textbox', { name: 'Checklist 1 label' }), 'Pack')
+    await user.clear(screen.getByRole('textbox', { name: 'Checklist 1 item 1' }))
+    await user.type(screen.getByRole('textbox', { name: 'Checklist 1 item 1' }), 'Shoes')
+    await user.click(screen.getByRole('checkbox', { name: 'Checklist 1 item 1 done' }))
+    await user.click(screen.getByRole('checkbox', { name: 'Checklist 1 item 2 done' }))
+    await user.click(screen.getByRole('button', { name: 'Add item to Checklist 1' }))
+    await user.type(screen.getByRole('textbox', { name: 'Checklist 1 item 3' }), 'Snack')
+    await user.click(screen.getByRole('button', { name: 'Remove item 2 from Checklist 1' }))
+    const [list] = lastBlocks(onChange)
+    expect(list).toEqual({
+      id: 'c1',
+      kind: 'checklist',
+      label: 'Pack',
+      items: [
+        { id: 'i1', text: 'Shoes', done: true },
+        { id: expect.any(String), text: 'Snack', done: false },
+      ],
+    })
+  })
+
+  it('keeps at least one item: a lone item has no remove button', () => {
+    render(
+      <Harness initial={[{ ...CHECKLIST, items: [{ id: 'i1', text: 'Only', done: false }] }]} />,
+    )
+    expect(screen.queryByRole('button', { name: /Remove item 1/ })).not.toBeInTheDocument()
+  })
+
+  it('hides "Add item" once a checklist holds the most items allowed', () => {
+    const items = Array.from({ length: MAX_CHECKLIST_ITEMS }, (_, i) => ({
+      id: `i${i}`,
+      text: `Item ${i}`,
+      done: false,
+    }))
+    render(<Harness initial={[{ ...CHECKLIST, items }]} />)
+    expect(
+      screen.queryByRole('button', { name: 'Add item to Checklist 1' }),
+    ).not.toBeInTheDocument()
+  })
+})
+
+describe('DetailsEditor — reorder and remove', () => {
+  it('moves a block up and down, naming the block in each button', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK, CHECKLIST]} onChange={onChange} />)
+    await user.click(screen.getByRole('button', { name: 'Move Link 1 up' }))
+    expect(lastBlocks(onChange).map((b) => b.id)).toEqual(['l1', 'n1', 'c1'])
+    await user.click(screen.getByRole('button', { name: 'Move Note 1 down' }))
+    expect(lastBlocks(onChange).map((b) => b.id)).toEqual(['l1', 'c1', 'n1'])
+  })
+
+  it('the first block cannot move up nor the last move down (aria-disabled, focus kept)', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK]} onChange={onChange} />)
+    const up = screen.getByRole('button', { name: 'Move Note 1 up' })
+    const down = screen.getByRole('button', { name: 'Move Link 1 down' })
+    expect(up).toHaveAttribute('aria-disabled', 'true')
+    expect(down).toHaveAttribute('aria-disabled', 'true')
+    expect(up).not.toBeDisabled()
+    await user.click(up)
+    await user.click(down)
+    expect(onChange).not.toHaveBeenCalled()
+  })
+
+  it('removes a block and moves focus to the Details heading', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK]} onChange={onChange} />)
+    await user.click(screen.getByRole('button', { name: 'Remove Note 1' }))
+    expect(lastBlocks(onChange)).toEqual([LINK])
+    expect(screen.getByRole('heading', { name: 'Details' })).toHaveFocus()
+  })
+})
+
+describe('DetailsEditor — exercise block', () => {
+  it('shows the plan read-only as its one-line summary, with only a Remove action', async () => {
+    const onChange = vi.fn()
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, EXERCISE]} onChange={onChange} />)
+    const group = screen.getByRole('group', { name: 'Exercise plan' })
+    expect(group).toHaveTextContent('2 items · Squat, Row')
+    expect(within(group).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(
+      within(group)
+        .getAllByRole('button')
+        .map((b) => b.getAttribute('aria-label')),
+    ).toEqual(['Remove Exercise plan'])
+    await user.click(within(group).getByRole('button', { name: 'Remove Exercise plan' }))
+    expect(lastBlocks(onChange)).toEqual([NOTE])
+  })
+})
+
+describe('DetailsEditor — error', () => {
+  it('keeps an empty alert region mounted with no error', () => {
+    render(<Harness initial={[LINK]} />)
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+  })
+
+  it('shows the error and links it from the block at fault', () => {
+    render(
+      <Harness
+        initial={[NOTE, LINK]}
+        error={{ text: 'Link 1: enter an https:// address', blockId: 'l1', id: 1 }}
+      />,
+    )
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Link 1: enter an https:// address')
+    expect(screen.getByRole('group', { name: 'Link 1' })).toHaveAccessibleDescription(
+      'Link 1: enter an https:// address',
+    )
+    expect(screen.getByRole('group', { name: 'Note 1' })).not.toHaveAttribute('aria-describedby')
+  })
+})

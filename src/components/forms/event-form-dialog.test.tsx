@@ -1213,3 +1213,100 @@ describe('displayName', () => {
     expect(EventFormDialog.displayName).toBe('EventFormDialog')
   })
 })
+
+// ─── Details ────────────────────────────────────────────────────────────────
+
+describe('details', () => {
+  const TIMED = {
+    title: 'Standup',
+    startAt: '2025-06-15T09:00:00.000Z',
+    endAt: '2025-06-15T10:00:00.000Z',
+  }
+  const SEEDED: EventFormValues['details'] = [
+    { id: 'n1', kind: 'note', text: 'Room 4' },
+    { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' },
+  ]
+
+  it('emits an empty details list when none were added', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    expect(screen.getByRole('heading', { name: 'Details' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual([])
+  })
+
+  it('seeds from initialValues.details in edit mode and emits the full edited list', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'edit', initialValues: { ...TIMED, details: SEEDED } })}
+      />,
+    )
+    expect(screen.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue('Room 4')
+    await user.click(screen.getByRole('button', { name: 'Move Link 1 up' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual([SEEDED[1], SEEDED[0]])
+  })
+
+  it('refuses to submit an invalid block, naming it in the alert, and submits once fixed', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await user.click(screen.getByRole('button', { name: 'Add link' }))
+    await user.type(screen.getByRole('textbox', { name: 'Link 1 label' }), 'Call')
+    await user.type(screen.getByRole('textbox', { name: 'Link 1 address' }), 'http://x.example')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Link 1: enter an https:// address')
+    expect(screen.getByRole('group', { name: 'Link 1' })).toHaveAccessibleDescription(
+      'Link 1: enter an https:// address',
+    )
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    const address = screen.getByRole('textbox', { name: 'Link 1 address' })
+    await user.clear(address)
+    await user.type(address, 'https://x.example')
+    // Any edit hides the stale error.
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual([
+      { id: expect.any(String), kind: 'link', label: 'Call', url: 'https://x.example' },
+    ])
+  })
+
+  it('re-announces the same error on a second failed save (new keyed node)', async () => {
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ mode: 'create', initialValues: TIMED })} />)
+    await user.click(screen.getByRole('button', { name: 'Add note' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    const first = within(screen.getByRole('alert')).getByText('Note 1: write some text')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    const second = within(screen.getByRole('alert')).getByText('Note 1: write some text')
+    expect(second).not.toBe(first)
+  })
+
+  it('a series edit keeps its details too', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'edit',
+          showTracking: true,
+          initialValues: { ...TIMED, recurrence: { freq: 'daily' }, details: SEEDED },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect(payload.recurrence).toEqual({ freq: 'daily' })
+    expect(payload.details).toEqual(SEEDED)
+  })
+})

@@ -31,6 +31,9 @@ import {
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DetailView } from '@/lib/detail-views'
+import { EventDetailsView } from '@/components/calendar/event-details-view'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -51,6 +54,8 @@ interface AppCalendarEvent {
   readonly locked?: boolean
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
+  readonly details?: readonly DetailBlock[]
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -81,10 +86,13 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
 }
 
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
-// action delivered (start/end are already real UTC instants). `visibility` is
-// NOT part of the library's CalendarEvent contract, so the caller looks it up
-// from the app's own persisted `events` state and passes it in here.
-function toEventFormValues(e: LibraryCalendarEvent, visibility?: Visibility): EventFormValues {
+// action delivered (start/end are already real UTC instants). `visibility` and
+// `details` are NOT part of the library's CalendarEvent contract, so the caller
+// looks the row up in the app's own persisted `events` state and passes it in.
+function toEventFormValues(
+  e: LibraryCalendarEvent,
+  persisted: AppCalendarEvent | undefined,
+): EventFormValues {
   return {
     title: e.title,
     startAt: e.start,
@@ -93,7 +101,8 @@ function toEventFormValues(e: LibraryCalendarEvent, visibility?: Visibility): Ev
     color: e.color ?? null,
     location: e.location ?? null,
     description: e.description ?? null,
-    visibility,
+    visibility: persisted?.visibility,
+    details: persisted?.details ?? [],
   }
 }
 
@@ -116,15 +125,21 @@ interface CalendarClientProps {
    * plan resolves (built server-side). Feeds the chip popover's session block.
    */
   readonly sessionSummaries?: Readonly<Record<string, string>>
+  /**
+   * Event id → read-only views of the event's note, checklist and link blocks
+   * (built server-side, field by field). Feeds the chip popover's details.
+   */
+  readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
 }
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
+const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
 
-// resyncToken interaction: none needed. The popover reads summaries from the
-// `sessionSummaries` PROP keyed by event id, not from the library's internal
-// `localEvents`, so every router.refresh() delivers fresh plans without a
-// token bump. An optimistically created event has no summary until the
-// refresh lands.
+// resyncToken interaction: none needed. The popover reads summaries and detail
+// views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
+// not from the library's internal `localEvents`, so every router.refresh()
+// delivers fresh plans and blocks without a token bump. An optimistically
+// created event has neither until the refresh lands.
 function SessionPopoverBlock({
   eventId,
   summary,
@@ -154,6 +169,7 @@ export function CalendarClient({
   use24h,
   defaultVisibility,
   sessionSummaries = NO_SESSION_SUMMARIES,
+  detailViews = NO_DETAIL_VIEWS,
 }: CalendarClientProps): React.JSX.Element {
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
@@ -231,6 +247,7 @@ export function CalendarClient({
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        details: values.details,
       })
       if ('error' in result) {
         toast.error('Could not save event — calendar restored')
@@ -446,8 +463,13 @@ export function CalendarClient({
           use24h={use24h}
           renderEventPopover={(e) => {
             const summary = sessionSummaries[e.id]
-            return summary === undefined ? null : (
-              <SessionPopoverBlock eventId={e.id} summary={summary} />
+            const views = detailViews[e.id]
+            if (summary === undefined && views === undefined) return null
+            return (
+              <>
+                {summary !== undefined && <SessionPopoverBlock eventId={e.id} summary={summary} />}
+                {views !== undefined && <EventDetailsView views={views} />}
+              </>
             )
           }}
         />
@@ -460,7 +482,7 @@ export function CalendarClient({
           onOpenChange={handleEditOpenChange}
           initialValues={toEventFormValues(
             editTarget,
-            events.find((e) => e.id === editTarget.id)?.visibility,
+            events.find((e) => e.id === editTarget.id),
           )}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}

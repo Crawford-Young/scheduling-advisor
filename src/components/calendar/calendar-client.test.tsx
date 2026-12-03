@@ -123,6 +123,7 @@ interface MockEventFormValues {
   readonly recurrence?: MockEventFormRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly details?: readonly unknown[]
 }
 
 interface MockEventFormDialogProps {
@@ -157,6 +158,7 @@ const STUB_EDIT_VALUES: MockEventFormValues = {
   location: 'Office',
   description: 'notes',
   visibility: 'public',
+  details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
 }
 
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
@@ -177,6 +179,7 @@ const STUB_RECURRING_VALUES: MockEventFormValues = {
   description: 'daily sync',
   visibility: 'busy',
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-09-30' },
+  details: [{ id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' }],
 }
 
 // A "New habit" submit with Repeat turned off: the dialog clears tracking
@@ -425,6 +428,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-initial-tracked={String(props.initialValues?.tracked ?? '')}
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
+        data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
       >
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES)}>
           event-form-save
@@ -469,6 +473,7 @@ const EVENTS = [
     description: 'leg day',
     status: 'pending' as const,
     visibility: 'public' as const,
+    details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk' }],
   },
   {
     id: 'evt-done',
@@ -642,6 +647,10 @@ describe('CalendarClient — edit persistence', () => {
     expect(dialog.dataset.initialVisibility).toBe('public')
     expect(dialog.dataset.defaultVisibility).toBe('busy')
     expect(dialog.dataset.mode).toBe('edit')
+    // details are not on the library event either — seeded from the persisted row.
+    expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
+      { id: 'n1', kind: 'note', text: 'Bring chalk' },
+    ])
 
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
@@ -656,6 +665,7 @@ describe('CalendarClient — edit persistence', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -924,6 +934,7 @@ describe('CalendarClient — header New event button', () => {
         description: 'notes',
         tracked: false,
         weeklyTarget: null,
+        details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
       }),
     )
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -1006,6 +1017,7 @@ describe('CalendarClient — New event recurrence routing', () => {
       visibility: 'busy',
       tracked: false,
       weeklyTarget: null,
+      details: [{ id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' }],
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 570,
@@ -1267,5 +1279,62 @@ describe('CalendarClient — session summary in the event popover', () => {
   it('adds nothing when no summaries are passed', () => {
     renderWithSummaries()
     expect(screen.getByTestId('popover-extra-evt-1')).toBeEmptyDOMElement()
+  })
+})
+
+describe('CalendarClient — detail blocks in the event popover', () => {
+  beforeEach(resetMocks)
+
+  it('renders the event’s note, checklist and link read-only after the session block', () => {
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        sessionSummaries={{ 'evt-1': '1 item · Squat' }}
+        detailViews={{
+          'evt-1': [
+            { id: 'n1', kind: 'note', text: 'Bring chalk' },
+            {
+              id: 'c1',
+              kind: 'checklist',
+              label: 'Pack',
+              items: [{ id: 'i1', text: 'Shoes', done: true }],
+            },
+            { id: 'l1', kind: 'link', label: 'Route map', url: 'https://maps.example.com' },
+          ],
+        }}
+      />,
+    )
+    const extra = screen.getByTestId('popover-extra-evt-1')
+    expect(extra.textContent).toMatch(/1 item · Squat.*Open session.*Bring chalk.*Pack.*Shoes/)
+    expect(within(extra).getByRole('list', { name: 'Pack' })).toHaveTextContent('Done: Shoes')
+    expect(within(extra).getByRole('link', { name: /Route map/ })).toHaveAttribute(
+      'href',
+      'https://maps.example.com',
+    )
+    expect(screen.getByTestId('popover-extra-evt-done')).toBeEmptyDOMElement()
+  })
+
+  it('shows details alone for an event with no session plan', () => {
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        detailViews={{ 'evt-1': [{ id: 'n1', kind: 'note', text: 'Bring chalk' }] }}
+      />,
+    )
+    const extra = screen.getByTestId('popover-extra-evt-1')
+    expect(extra).toHaveTextContent('Bring chalk')
+    expect(within(extra).queryByRole('link', { name: 'Open session' })).not.toBeInTheDocument()
   })
 })

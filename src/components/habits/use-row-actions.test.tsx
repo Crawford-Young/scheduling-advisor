@@ -8,6 +8,7 @@ import {
   type EventActionsRow,
   type SeriesActionsRow,
 } from './use-row-actions'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -61,7 +62,13 @@ interface MockEventValues {
   readonly recurrence?: MockRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly details?: readonly unknown[]
 }
+
+const EVENT_DETAILS: readonly DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Bring ID' }]
+const SERIES_DETAILS: readonly DetailBlock[] = [
+  { id: 'c1', kind: 'checklist', label: 'Pack', items: [{ id: 'i1', text: 'Mat', done: false }] },
+]
 
 const EVENT_SUBMIT: MockEventValues = {
   title: 'Edited event',
@@ -74,6 +81,7 @@ const EVENT_SUBMIT: MockEventValues = {
   visibility: 'public',
   tracked: true,
   weeklyTarget: 2,
+  details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
@@ -101,6 +109,7 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-12-31' },
   tracked: true,
   weeklyTarget: 3,
+  details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -197,6 +206,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-recur-nth-weekday">{String(recurrence?.nthWeekday ?? '')}</span>
         <span data-testid="evt-recur-month">{String(recurrence?.month ?? '')}</span>
         <span data-testid="evt-recur-until">{recurrence?.until ?? ''}</span>
+        <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
         </button>
@@ -238,6 +248,7 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    details: EVENT_DETAILS,
     ...over,
   }
 }
@@ -296,6 +307,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     startMinutes: 540,
     durationMin: 30,
     until: null,
+    details: SERIES_DETAILS,
     ...over,
   }
 }
@@ -329,6 +341,7 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-visibility')).toHaveTextContent('private')
     expect(screen.getByTestId('evt-use24h')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-mode')).toHaveTextContent('edit')
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(EVENT_DETAILS)
     // One-off event edit site: submit path (updateEvent) discards recurrence.
     expect(screen.getByTestId('evt-show-recurrence')).toHaveTextContent('false')
   })
@@ -381,6 +394,7 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -634,6 +648,7 @@ describe('useSeriesActions', () => {
       weekdays: [1, 3, 5],
       startMinutes: 540, // 9:00 AM local
       durationMin: 30,
+      details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
     })
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()
@@ -707,6 +722,7 @@ describe('useSeriesActions', () => {
     expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-tracked')).toHaveTextContent('false')
     expect(screen.getByTestId('evt-weekly-target')).toHaveTextContent('')
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(SERIES_DETAILS)
   })
 
   it('passes tracking through to updateSeries, and omits it when the submit has none', async () => {

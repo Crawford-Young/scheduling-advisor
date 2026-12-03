@@ -36,7 +36,7 @@ function hasUniqueIds(entries: readonly { readonly id: string }[]): boolean {
 }
 
 /** True only for an absolute URL whose protocol is exactly `https:`. */
-function isHttpsUrl(value: string): boolean {
+export function isHttpsUrl(value: string): boolean {
   try {
     return new URL(value).protocol === HTTPS_PROTOCOL
   } catch {

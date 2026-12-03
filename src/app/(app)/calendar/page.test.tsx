@@ -65,11 +65,13 @@ vi.mock('@/server/queries/series', () => ({
 }))
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+import { reportMessage } from '@/lib/report-error'
 
 interface MockClientEvent {
   readonly id: string
   readonly status: string
   readonly locked?: boolean
+  readonly details?: readonly unknown[]
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -77,15 +79,19 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     weekStart,
     events,
     sessionSummaries,
+    detailViews,
     ...rest
   }: {
     weekStart?: string
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
+    detailViews?: Readonly<Record<string, readonly unknown[]>>
   }) => (
     <div
       data-testid="calendar-client"
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
+      data-detail-views={JSON.stringify(detailViews ?? null)}
+      data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
       data-week-start={weekStart ?? 'client-decides'}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
@@ -229,6 +235,25 @@ describe('CalendarPage', () => {
       own: '2 items · Squat, Row',
       'from-series': '1 item · Pigeon',
     })
+  })
+
+  it('threads each event’s validated details and builds the popover detail views', async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring chalk' }
+    vi.mocked(reportMessage).mockClear()
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ id: 'noted', details: [note] }),
+      makeEvent({ id: 'corrupt', details: [{ id: 'x', kind: 'video' }] }),
+      makeEvent({ id: 'unmigrated' }),
+    ])
+
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+
+    expect(JSON.parse(client.getAttribute('data-event-details')!)).toEqual([[note], [], []])
+    expect(JSON.parse(client.getAttribute('data-detail-views')!)).toEqual({ noted: [note] })
+    // A corrupt list is reported once, not again by the session-summary pass.
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
 
   it('wraps the page in a reveal ViewTransition (no StaggerReveal)', async () => {
