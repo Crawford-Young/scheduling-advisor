@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useRef, useState } from 'react'
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionRoute } from '@/lib/schemas/session-plan'
@@ -236,19 +236,25 @@ describe('CheckInSection — saving', () => {
 
     vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: 'This session has no time' })
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('This session has no time')
-    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    // The alert is always mounted, so wait for its text, then for the save to settle.
+    const alert = await screen.findByRole('alert')
+    await waitFor(() => expect(alert).toHaveTextContent('This session has no time'))
+    expect(await screen.findByText('Not saved yet.')).toBeInTheDocument()
 
     vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: { fieldErrors: {} } })
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not save the check-in. Try again.',
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Could not save the check-in. Try again.',
+      ),
     )
 
     vi.mocked(saveCheckIn).mockRejectedValueOnce(new Error('offline'))
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Could not save the check-in. Try again.',
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        'Could not save the check-in. Try again.',
+      ),
     )
 
     // A good save clears the message.
