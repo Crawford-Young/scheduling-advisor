@@ -1,6 +1,7 @@
 'use client'
 
 import '@/app/globals.css'
+import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
 import { RouteErrorFallback } from '@/lib/ui'
 
 export default function GlobalError({
@@ -10,6 +11,7 @@ export default function GlobalError({
   error: Error & { digest?: string }
   reset: () => void
 }) {
+  useReportBoundaryError(error)
   return (
     <html lang="en" className="dark">
       <body className="flex min-h-screen items-center justify-center">

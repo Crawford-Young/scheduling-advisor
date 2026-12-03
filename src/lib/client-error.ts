@@ -1,4 +1,5 @@
 import {
+  CLIENT_ERROR_DIGEST_MAX,
   CLIENT_ERROR_MESSAGE_MAX,
   CLIENT_ERROR_STACK_MAX,
   CLIENT_ERROR_URL_MAX,
@@ -81,21 +82,70 @@ export const sendClientError: ClientErrorSender = (report) => {
 }
 
 /**
+ * Per-page-load report state, shared by every reporting path (window events
+ * and route boundaries), so the cap is one budget and an error reported on
+ * one path is never reported again on another. Errors are also remembered by
+ * identity, because a window event and a boundary describe the same Error with
+ * different kinds and messages ("Uncaught Error: x" vs "x").
+ */
+const sentKeys = new Set<string>()
+const sentErrors = new WeakSet<object>()
+
+function forwardOnce(report: ClientErrorReport, cause: unknown, send: ClientErrorSender): void {
+  if (sentKeys.size >= MAX_REPORTS_PER_PAGE) return
+  if (isIgnoredClientError(report.message)) return
+  const isObject = typeof cause === 'object' && cause !== null
+  if (isObject && sentErrors.has(cause)) return
+  const key = `${report.kind}:${report.message}`
+  if (sentKeys.has(key)) return
+  sentKeys.add(key)
+  if (isObject) sentErrors.add(cause)
+  send(report)
+}
+
+/**
  * Returns a handler that forwards each distinct error once, up to
- * MAX_REPORTS_PER_PAGE, then goes quiet for the rest of the page load.
+ * MAX_REPORTS_PER_PAGE across every reporting path, then goes quiet for the
+ * rest of the page load.
  */
 export function createClientErrorHandler(
   send: ClientErrorSender,
   getPage: () => string,
 ): (event: ErrorEvent | PromiseRejectionEvent) => void {
-  const seen = new Set<string>()
   return (event) => {
-    if (seen.size >= MAX_REPORTS_PER_PAGE) return
-    const report = toClientErrorReport(event, getPage())
-    if (isIgnoredClientError(report.message)) return
-    const key = `${report.kind}:${report.message}`
-    if (seen.has(key)) return
-    seen.add(key)
-    send(report)
+    const cause = 'reason' in event ? event.reason : event.error
+    forwardOnce(toClientErrorReport(event, getPage()), cause, send)
+  }
+}
+
+function digestOf(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('digest' in error)) return undefined
+  return typeof error.digest === 'string' ? error.digest : undefined
+}
+
+/** Maps a render error caught by a route `error.tsx` or `global-error.tsx` onto a report. */
+export function toBoundaryReport(error: unknown, page: string): ClientErrorReport {
+  const described = describeReason(error)
+  const report: ClientErrorReport = {
+    kind: 'boundary',
+    message: truncate(described.message || FALLBACK_MESSAGE, CLIENT_ERROR_MESSAGE_MAX),
+    page: truncate(page, CLIENT_ERROR_URL_MAX),
+  }
+  if (described.stack) report.stack = truncate(described.stack, CLIENT_ERROR_STACK_MAX)
+  const digest = digestOf(error)
+  if (digest) report.digest = truncate(digest, CLIENT_ERROR_DIGEST_MAX)
+  return report
+}
+
+/**
+ * Forwards a boundary-caught error under the same dedupe and cap as window
+ * errors. Never throws: a boundary's effect that throws would escalate to the
+ * next boundary up, which would report and throw again.
+ */
+export function reportBoundaryError(error: unknown, page: string, send: ClientErrorSender): void {
+  try {
+    forwardOnce(toBoundaryReport(error, page), error, send)
+  } catch {
+    // Reporting is best-effort; a failed report is dropped, never rethrown.
   }
 }

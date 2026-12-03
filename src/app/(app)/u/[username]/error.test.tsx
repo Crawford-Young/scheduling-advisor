@@ -1,7 +1,10 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
+import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
 import ProfileError from './error'
+
+vi.mock('@/hooks/use-report-boundary-error', () => ({ useReportBoundaryError: vi.fn() }))
 
 function makeError(): Error & { digest?: string } {
   return Object.assign(new Error('boom'), { digest: 'abc123' })
@@ -12,6 +15,12 @@ describe('ProfileError', () => {
     const error = makeError()
     render(<ProfileError error={error} reset={() => {}} />)
     expect(screen.getByText('Failed to load profile')).toBeInTheDocument()
+  })
+
+  it('reports the caught error', () => {
+    const error = makeError()
+    render(<ProfileError error={error} reset={() => {}} />)
+    expect(useReportBoundaryError).toHaveBeenCalledWith(error)
   })
 
   it('invokes reset on retry click', async () => {
