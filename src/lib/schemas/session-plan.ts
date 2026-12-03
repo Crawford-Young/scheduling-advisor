@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { exerciseDiagramSchema } from './exercise-diagram'
 
 // Session-content model for tracked events/series (habits slice 1). A
 // SessionPlan is stored in the `plan` jsonb column of `events`/`event_series`;
@@ -133,6 +134,7 @@ const circuitPartSchema = z.strictObject({
   name: nameSchema,
   dose: circuitPartDoseSchema,
   cues: cuesSchema.optional(),
+  diagram: exerciseDiagramSchema.optional(),
 })
 
 const circuitDoseSchema = z.strictObject({
@@ -166,6 +168,8 @@ export const sessionItemSchema = z.strictObject({
   cues: cuesSchema,
   // Names the bodyweight progression step, e.g. "Incline push-up".
   variant: boundedText(MAX_VARIANT_LENGTH).optional(),
+  // How the exercise looks: a strict shape list, never markup.
+  diagram: exerciseDiagramSchema.optional(),
 })
 export type SessionItem = z.infer<typeof sessionItemSchema>
 

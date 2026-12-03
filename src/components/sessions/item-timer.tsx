@@ -7,6 +7,8 @@ import { Button, Progress } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { useSegmentTimer, type SegmentTimerStatus } from '@/hooks/use-segment-timer'
 import { formatClock, totalSeconds, type TimerSegment } from '@/lib/session-timer'
+import type { ExerciseDiagram } from '@/lib/schemas/exercise-diagram'
+import { ExerciseDiagramView } from './exercise-diagram'
 
 const ICON_CLASS = 'size-4'
 
@@ -44,6 +46,8 @@ export function TimerLauncher({
 
 interface ItemTimerPanelProps {
   readonly itemName: string
+  /** The item's diagram, shown larger while its timer is open. */
+  readonly diagram?: ExerciseDiagram
   /** Must be stable (memoized) for the life of the panel. */
   readonly segments: readonly TimerSegment[]
   /** Called inside the click that starts a fresh run (Start after Reset, Restart). */
@@ -75,6 +79,7 @@ function segmentLabel(status: SegmentTimerStatus, label: string): string {
  */
 export function ItemTimerPanel({
   itemName,
+  diagram,
   segments,
   onStart,
   onResume,
@@ -117,6 +122,14 @@ export function ItemTimerPanel({
         highlighted ? 'bg-accent-subtle text-accent-subtle-foreground' : 'bg-surface',
       )}
     >
+      {diagram !== undefined && (
+        <ExerciseDiagramView
+          diagram={diagram}
+          itemName={itemName}
+          size="large"
+          className="mx-auto"
+        />
+      )}
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="min-w-0 font-medium break-words">
           {segmentLabel(status, timer.segment.label)}

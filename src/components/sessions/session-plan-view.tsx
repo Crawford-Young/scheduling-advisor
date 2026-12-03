@@ -21,6 +21,7 @@ import {
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import { CheckInSection } from './check-in-section'
+import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
 
 const INDEX_PAD_WIDTH = 2
@@ -63,10 +64,15 @@ function CircuitParts({
   return (
     <ul aria-label={`${itemName} parts`} className="border-border space-y-3 border-l-2 pl-4">
       {parts.map((part) => (
-        <li key={part.id} className="space-y-1">
-          <p className="font-medium break-words">{part.name}</p>
-          <p className="text-sm">{formatDose(part.dose)}</p>
-          <CueList cues={part.cues ?? []} />
+        <li key={part.id} className="flex gap-3">
+          {part.diagram !== undefined && (
+            <ExerciseDiagramView diagram={part.diagram} itemName={part.name} size="part" />
+          )}
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="font-medium break-words">{part.name}</p>
+            <p className="text-sm">{formatDose(part.dose)}</p>
+            <CueList cues={part.cues ?? []} />
+          </div>
         </li>
       ))}
     </ul>
@@ -94,6 +100,9 @@ function PlanItem({
         <span aria-hidden="true" className="text-muted-foreground font-mono text-sm tabular-nums">
           {String(index + 1).padStart(INDEX_PAD_WIDTH, '0')}
         </span>
+        {item.diagram !== undefined && (
+          <ExerciseDiagramView diagram={item.diagram} itemName={item.name} size="thumbnail" />
+        )}
         <div className="min-w-0 flex-1 space-y-2">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
@@ -288,6 +297,7 @@ export function SessionPlanView({
         <ItemTimerPanel
           key={openTimer.run}
           itemName={item.name}
+          diagram={item.diagram}
           segments={segments}
           onStart={() => startRun(item)}
           onResume={unlockTimerAudio}

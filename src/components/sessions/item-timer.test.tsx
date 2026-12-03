@@ -1,6 +1,8 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET_READY_SEGMENT, type TimerSegment } from '@/lib/session-timer'
+import type { ExerciseDiagram } from '@/lib/schemas/exercise-diagram'
+import { SIDE_PLANK_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { ItemTimerPanel, TimerLauncher, type NextTimedItem } from './item-timer'
 
 const LEFT: TimerSegment = { label: 'Left side', seconds: 30, kind: 'work' }
@@ -10,6 +12,7 @@ const SEGMENTS: readonly TimerSegment[] = [LEFT, SWITCH, RIGHT]
 
 interface PanelOverrides {
   readonly nextItem?: NextTimedItem | null
+  readonly diagram?: ExerciseDiagram
 }
 
 function renderPanel(overrides: PanelOverrides = {}) {
@@ -24,6 +27,7 @@ function renderPanel(overrides: PanelOverrides = {}) {
       itemName="Side plank"
       segments={SEGMENTS}
       nextItem={overrides.nextItem ?? null}
+      diagram={overrides.diagram}
       {...props}
     />,
   )
@@ -60,6 +64,18 @@ describe('TimerLauncher', () => {
 })
 
 describe('ItemTimerPanel', () => {
+  it('shows the larger diagram inside the panel when the item has one', () => {
+    renderPanel({ diagram: SIDE_PLANK_DIAGRAM })
+    const panel = screen.getByRole('group', { name: 'Timer, Side plank' })
+    const picture = within(panel).getByRole('img', { name: SIDE_PLANK_DIAGRAM.alt })
+    expect(picture).toHaveClass('max-w-40')
+  })
+
+  it('shows no diagram when the item has none', () => {
+    renderPanel()
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+  })
+
   it('starts counting in as soon as it opens, with focus on Pause', () => {
     renderPanel()
     expect(screen.getByRole('group', { name: 'Timer, Side plank' })).toBeInTheDocument()
