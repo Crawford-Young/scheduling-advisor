@@ -1,7 +1,8 @@
 import { auth, signOut } from '@/auth'
 import { redirect } from 'next/navigation'
-import { AppShell, Avatar, AvatarFallback, AvatarImage, Sidebar, Toaster } from '@/lib/ui'
+import { AppShell, Avatar, AvatarFallback, AvatarImage, Toaster } from '@/lib/ui'
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
+import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
 import { BrandMark } from '@/components/layout/brand-mark'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
@@ -108,7 +109,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <NavProgressProvider>
         <AppShell
           sidebar={
-            <Sidebar
+            <ResponsiveSidebar
               header={sidebarHeader}
               collapsedHeader={sidebarCollapsedHeader}
               footer={sidebarFooter}
@@ -137,7 +138,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
                   href={item.href}
                 />
               ))}
-            </Sidebar>
+            </ResponsiveSidebar>
           }
           topbar={
             <header className="border-border grid h-12 grid-cols-[1fr_minmax(0,28rem)_1fr] items-center gap-4 border-b px-4">
