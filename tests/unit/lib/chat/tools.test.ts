@@ -27,7 +27,9 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn(),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
+import { reportMessage } from '@/lib/report-error'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
@@ -107,14 +109,129 @@ describe('buildChatTools (habits model)', () => {
     expect(schema.safeParse({ action: 'x', entityType: 'event' }).success).toBe(true)
   })
 
-  it('getWeekSchedule returns the week-scoped events', async () => {
-    mockOrderBy.mockResolvedValueOnce([{ id: 'e1', title: 'Gym' }])
-    const all = buildChatTools('u1')
-    const result = (await execute(all, 'getWeekSchedule', { weekStart: '2026-06-03' })) as {
-      events: unknown
+  describe('getWeekSchedule', () => {
+    const START = new Date('2026-06-04T09:00:00.000Z')
+    const END = new Date('2026-06-04T10:00:00.000Z')
+    const DETAILS = [
+      { id: 'n1', kind: 'note', text: 'Ask about the crown\nand the invoice' },
+      {
+        id: 'c1',
+        kind: 'checklist',
+        label: 'Bring',
+        items: [{ id: 'i1', text: 'Insurance card', done: true }],
+      },
+      { id: 'l1', kind: 'link', label: 'Forms', url: 'https://clinic.example.com/secret-token' },
+      { id: 'n2', kind: 'note', text: 'Parking at the back' },
+    ]
+
+    function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+      return {
+        id: 'e1',
+        userId: 'u1',
+        seriesId: 's1',
+        title: 'Dentist',
+        description: 'Checkup',
+        location: 'Main St',
+        startAt: START,
+        endAt: END,
+        allDay: false,
+        status: 'pending',
+        color: 'blue',
+        visibility: 'private',
+        tracked: false,
+        weeklyTarget: null,
+        locked: true,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        details: DETAILS,
+        // Pre-migration jsonb column and a column added later: neither may leak.
+        plan: { routes: [{ id: 'leak-plan' }] },
+        futureSecretColumn: 'leak-column',
+        ...overrides,
+      }
     }
-    expect(mockSelect).toHaveBeenCalled()
-    expect(result).toEqual({ weekStart: expect.any(String), events: [{ id: 'e1', title: 'Gym' }] })
+
+    it('reads the week scoped to the session user', async () => {
+      mockOrderBy.mockResolvedValueOnce([])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+      expect(mockSelect).toHaveBeenCalled()
+      expect(mockWhere).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining([{ op: 'eq', col: 'events.userId', val: 'u1' }]),
+        }),
+      )
+      expect(result).toEqual({ weekStart: expect.any(String), events: [] })
+    })
+
+    it('returns a shape built field by field, with capped one-line block summaries', async () => {
+      mockOrderBy.mockResolvedValueOnce([row()])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+
+      expect(result).toEqual({
+        weekStart: expect.any(String),
+        events: [
+          {
+            id: 'e1',
+            title: 'Dentist',
+            startAt: '2026-06-04T09:00:00.000Z',
+            endAt: '2026-06-04T10:00:00.000Z',
+            allDay: false,
+            status: 'pending',
+            location: 'Main St',
+            description: 'Checkup',
+            color: 'blue',
+            visibility: 'private',
+            tracked: false,
+            seriesId: 's1',
+            locked: true,
+            details: [
+              'Ask about the crown …',
+              'Bring: 1 of 1 done',
+              'Forms (clinic.example.com)',
+              '+1 more',
+            ],
+          },
+        ],
+      })
+    })
+
+    it('never forwards an unknown row field, the raw details jsonb, or a plan', async () => {
+      mockOrderBy.mockResolvedValueOnce([row()])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+      const json = JSON.stringify(result)
+
+      for (const leak of [
+        'leak-plan',
+        'leak-column',
+        'futureSecretColumn',
+        'secret-token',
+        'userId',
+        'weeklyTarget',
+        'createdAt',
+        '"kind"',
+        '"plan"',
+      ]) {
+        expect(json).not.toContain(leak)
+      }
+    })
+
+    it('reports untimed rows as null instants and invalid stored details as none', async () => {
+      mockOrderBy.mockResolvedValueOnce([
+        row({ startAt: null, endAt: null, details: [{ id: 'x', kind: 'mystery' }] }),
+      ])
+      const result = (await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })) as { events: Array<Record<string, unknown>> }
+
+      expect(result.events[0]).toMatchObject({ startAt: null, endAt: null, details: [] })
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('getHabits lists tracked series only, with pattern and this-week fit', async () => {
@@ -239,6 +356,114 @@ describe('buildChatTools (habits model)', () => {
     const params = { id: 'e1', title: 'Renamed' }
     await expect(execute(all, 'updateEvent', params)).resolves.toEqual({ data: { id: 'e1' } })
     expect(updateEvent).toHaveBeenCalledWith(params)
+  })
+
+  describe('details on the write tools', () => {
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+    const BAD_KIND = { id: 'z1', kind: 'poll' }
+    const EXERCISE_BAD_DIAGRAM = {
+      id: 'x1',
+      kind: 'exercise',
+      plan: {
+        routes: [
+          {
+            id: 'main',
+            name: 'Main',
+            items: [
+              {
+                id: 'sq',
+                name: 'Squat',
+                dose: { kind: 'duration', minutes: 5 },
+                cues: [],
+                diagram: { shapes: [{ kind: 'blob' }] },
+              },
+            ],
+          },
+        ],
+      },
+    }
+
+    it.each(['createEvent', 'createEvents', 'updateEvent'] as const)(
+      "%s's input schema accepts an optional details list and says it is validated",
+      (name) => {
+        const all = buildChatTools('u1')
+        const schema = all[name].inputSchema as z.ZodTypeAny
+        const base =
+          name === 'createEvents'
+            ? { events: [{ title: 'A', details: [NOTE] }] }
+            : name === 'updateEvent'
+              ? { id: 'e1', details: [NOTE] }
+              : { title: 'A', details: [NOTE] }
+        expect(schema.safeParse(base).success).toBe(true)
+        expect(all[name].description).toMatch(/details/i)
+        expect(all[name].description).toMatch(/nothing is written/i)
+      },
+    )
+
+    it('createEvent passes validated details to the action', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', { title: 'Swim', details: [NOTE] })
+      expect(createEvent).toHaveBeenCalledWith({ title: 'Swim', details: [NOTE] })
+    })
+
+    it('createEvent drops a malformed diagram, reports it, and still writes the plan', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', {
+        title: 'Legs',
+        details: [EXERCISE_BAD_DIAGRAM],
+      })
+      const sent = vi.mocked(createEvent).mock.calls[0]![0] as { details: unknown[] }
+      expect(sent.details).toHaveLength(1)
+      expect(JSON.stringify(sent.details)).not.toContain('diagram')
+      expect(vi.mocked(reportMessage).mock.calls[0]![0]).toContain(
+        '[0].plan.routes[0].items[0].diagram',
+      )
+    })
+
+    it('createEvent returns a tool error and writes nothing for an invalid list', async () => {
+      const result = await execute(buildChatTools('u1'), 'createEvent', {
+        title: 'Swim',
+        details: [NOTE, BAD_KIND],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+      expect(createEvent).not.toHaveBeenCalled()
+    })
+
+    it('createEvents passes each validated list through, leaving others absent', async () => {
+      vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
+      await execute(buildChatTools('u1'), 'createEvents', {
+        events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
+      })
+      expect(createEvents).toHaveBeenCalledWith({
+        events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
+      })
+    })
+
+    it('createEvents fails the whole batch when any one list is invalid', async () => {
+      const result = await execute(buildChatTools('u1'), 'createEvents', {
+        events: [
+          { title: 'A', details: [NOTE] },
+          { title: 'B', details: [BAD_KIND] },
+        ],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Event 2: Invalid details/) })
+      expect(createEvents).not.toHaveBeenCalled()
+    })
+
+    it('updateEvent passes validated details to the action', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'updateEvent', { id: 'e1', details: [NOTE] })
+      expect(updateEvent).toHaveBeenCalledWith({ id: 'e1', details: [NOTE] })
+    })
+
+    it('updateEvent returns a tool error and writes nothing for an invalid list', async () => {
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: 'e1',
+        details: [{ ...NOTE, extra: true }],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
   })
 
   it('deleteEvent delegates to the events action', async () => {

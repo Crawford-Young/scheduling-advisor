@@ -51,6 +51,8 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
     color: event.color ?? null,
     tracked: event.tracked ?? false,
     weeklyTarget: event.weeklyTarget ?? null,
+    // Strictly validated per row above; one invalid list rejects the batch.
+    details: event.details ?? [],
   }))
 
   const inserted = await db.insert(events).values(rows).returning()

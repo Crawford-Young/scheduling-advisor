@@ -5,6 +5,12 @@ import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
 import { localWeekBounds } from '@/lib/weekly-fit'
 import { listHabits, type Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
+import {
+  MAX_DETAIL_LINES,
+  MAX_DETAIL_LINES_PER_EVENT,
+  parseStoredDetails,
+  summarizeDetailBlocks,
+} from '@/lib/chat/detail-summary'
 
 // `formatSeriesLabel`'s time rendering — the context block is a fixed
 // convention (not user-preference-threaded), 24h keeps it compact/unambiguous
@@ -85,6 +91,10 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     )
     .join('\n')
 
+  // Block summaries share one budget across the week; once it is spent, an
+  // event shows only its "+N more" marker (markers are not counted — the
+  // week's event count already bounds them).
+  let detailBudget = MAX_DETAIL_LINES
   const eventLines = events
     .filter(
       (event) =>
@@ -93,11 +103,17 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
         event.startAt.getTime() < weekEnd.getTime(),
     )
     .sort((a, b) => a.startAt!.getTime() - b.startAt!.getTime())
-    .map((event) => {
+    .flatMap((event) => {
       const dateStr = dateFormatter.format(event.startAt!)
       const timeStr = event.allDay ? 'all day' : timeFormatter.format(event.startAt!)
       const status = event.status === 'completed' ? 'done' : 'pending'
-      return `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}`
+      const blocks = parseStoredDetails(event.details)
+      const shown = Math.min(MAX_DETAIL_LINES_PER_EVENT, detailBudget)
+      detailBudget -= Math.min(blocks.length, shown)
+      return [
+        `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}`,
+        ...summarizeDetailBlocks(blocks, shown).map((line) => `    · ${line}`),
+      ]
     })
     .join('\n')
 
