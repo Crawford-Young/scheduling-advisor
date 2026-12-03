@@ -242,7 +242,7 @@ export const events = pgTable('events', {
     .default('pending'),
   // Fixed (cybond-specs#9): can't be moved or resized; updateEvent refuses a
   // time change unless the same call sets fixed:false. Replaces the UI-only
-  // `locked` column, whose DROP waits for the cleanup migration (with `plan`).
+  // `locked` column, dropped (with `plan`) by migration 0032.
   fixed: boolean('fixed').notNull().default(false),
   color: text('color'),
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
