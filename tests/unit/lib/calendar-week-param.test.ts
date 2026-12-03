@@ -1,31 +1,60 @@
-import { describe, expect, it } from 'vitest'
-import { resolveWeekStart, weekParamFromDate } from '@/lib/calendar-week-param'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseWeekParam, resolveWeekStart, weekParamFromDate } from '@/lib/calendar-week-param'
 
-/** Mirrors the module's own Monday-of-current-week fallback, in local time. */
-function expectedFallbackWeekStart(): string {
-  const now = new Date()
-  const day = now.getDay()
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - ((day + 6) % 7))
-  monday.setHours(0, 0, 0, 0)
-  return monday.toISOString().slice(0, 10)
-}
+// Wednesday 3 June 2026, 14:00 local: the Sunday-first week starts 31 May.
+const MIDWEEK = new Date(2026, 5, 3, 14, 0)
+const MIDWEEK_SUNDAY = '2026-05-31'
+
+describe('parseWeekParam', () => {
+  it('passes a valid YYYY-MM-DD value through unchanged', () => {
+    expect(parseWeekParam('2026-06-01')).toBe('2026-06-01')
+  })
+
+  it('is undefined when the param is absent, malformed or not a real date', () => {
+    expect(parseWeekParam(undefined)).toBeUndefined()
+    expect(parseWeekParam('garbage')).toBeUndefined()
+    expect(parseWeekParam('2026-13-99')).toBeUndefined()
+  })
+})
 
 describe('resolveWeekStart', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function atMidweek(): void {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(MIDWEEK)
+  }
+
+  it('falls back to the LOCAL Sunday that starts the week, as the calendar displays it', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    // A Sunday late evening stays in its own week (the old Monday-first
+    // fallback showed the previous one).
+    vi.setSystemTime(new Date(2026, 4, 31, 23, 30))
+    expect(resolveWeekStart(undefined)).toBe(MIDWEEK_SUNDAY)
+    // Saturday just before midnight still belongs to the week of 31 May.
+    vi.setSystemTime(new Date(2026, 5, 6, 23, 59))
+    expect(resolveWeekStart(undefined)).toBe(MIDWEEK_SUNDAY)
+  })
+
   it('passes a valid YYYY-MM-DD value through unchanged', () => {
     expect(resolveWeekStart('2026-06-01')).toBe('2026-06-01')
   })
 
   it('falls back to the current week start when the param is absent', () => {
-    expect(resolveWeekStart(undefined)).toBe(expectedFallbackWeekStart())
+    atMidweek()
+    expect(resolveWeekStart(undefined)).toBe(MIDWEEK_SUNDAY)
   })
 
   it('falls back to the current week start for a malformed value', () => {
-    expect(resolveWeekStart('garbage')).toBe(expectedFallbackWeekStart())
+    atMidweek()
+    expect(resolveWeekStart('garbage')).toBe(MIDWEEK_SUNDAY)
   })
 
   it('falls back to the current week start for a non-existent calendar date', () => {
-    expect(resolveWeekStart('2026-13-99')).toBe(expectedFallbackWeekStart())
+    atMidweek()
+    expect(resolveWeekStart('2026-13-99')).toBe(MIDWEEK_SUNDAY)
   })
 })
 

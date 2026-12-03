@@ -79,14 +79,14 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     sessionSummaries,
     ...rest
   }: {
-    weekStart: string
+    weekStart?: string
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
   }) => (
     <div
       data-testid="calendar-client"
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
-      data-week-start={weekStart}
+      data-week-start={weekStart ?? 'client-decides'}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
       data-evt0-has-activity-id={String('activityId' in (events[0] ?? {}))}
@@ -99,15 +99,6 @@ vi.mock('@/components/calendar/calendar-client', () => ({
 
 function makeSession() {
   return { user: { id: 'user-1' } }
-}
-
-function expectedFallbackWeekStart(): string {
-  const now = new Date()
-  const day = now.getDay()
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - ((day + 6) % 7))
-  monday.setHours(0, 0, 0, 0)
-  return monday.toISOString().slice(0, 10)
 }
 
 function makeEvent(overrides: Record<string, unknown> = {}) {
@@ -162,22 +153,18 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', '2026-06-01')
   })
 
-  it('falls back to the current week for a malformed ?week= value', async () => {
+  // The server's zone is not the viewer's (issue #98): with no usable
+  // ?week=, the page passes no week and the browser picks the current one.
+  it('leaves the week to the browser for a malformed ?week= value', async () => {
     const { getByTestId } = render(
       await CalendarPage({ searchParams: Promise.resolve({ week: 'garbage' }) }),
     )
-    expect(getByTestId('calendar-client')).toHaveAttribute(
-      'data-week-start',
-      expectedFallbackWeekStart(),
-    )
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
   })
 
-  it('falls back to the current week when ?week= is absent', async () => {
+  it('leaves the week to the browser when ?week= is absent', async () => {
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-    expect(getByTestId('calendar-client')).toHaveAttribute(
-      'data-week-start',
-      expectedFallbackWeekStart(),
-    )
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
   })
 
   it('maps events to client props, threading status/locked and no activityId', async () => {

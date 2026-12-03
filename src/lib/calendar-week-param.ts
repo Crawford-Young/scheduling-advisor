@@ -1,21 +1,24 @@
 const WEEK_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/
 
+/**
+ * The Sunday that starts the current week — Sunday-first like the calendar
+ * library's own week, read with local getters. Local means the zone of
+ * whatever runs it: on the server that is the SERVER's zone, so a page that
+ * can leave the default week to the browser should (see `parseWeekParam`).
+ */
 function getCurrentWeekStart(): string {
-  const now = new Date()
-  const day = now.getDay()
-  const monday = new Date(now)
-  monday.setDate(now.getDate() - ((day + 6) % 7))
-  monday.setHours(0, 0, 0, 0)
-  return monday.toISOString().slice(0, 10)
+  const sunday = new Date()
+  sunday.setDate(sunday.getDate() - sunday.getDay())
+  return weekParamFromDate(sunday)
 }
 
 /**
- * Validates the `?week=` URL param, shared by the calendar and profile week
- * views. The library snaps any date to its containing week's Sunday
- * internally, so a valid date string is passed through unchanged; anything
- * missing or malformed falls back to today's week.
+ * Validates the `?week=` URL param: a valid `YYYY-MM-DD` date passes through
+ * unchanged (the library snaps any date to its week's Sunday), anything
+ * missing or malformed is `undefined`, so the caller can let the browser pick
+ * the current week in the viewer's own zone.
  */
-export function resolveWeekStart(week: string | undefined): string {
+export function parseWeekParam(week: string | undefined): string | undefined {
   if (
     week !== undefined &&
     WEEK_PARAM_RE.test(week) &&
@@ -23,7 +26,15 @@ export function resolveWeekStart(week: string | undefined): string {
   ) {
     return week
   }
-  return getCurrentWeekStart()
+  return undefined
+}
+
+/**
+ * `parseWeekParam`, falling back to the current week computed HERE — for a
+ * server that must know the week to fetch it (the profile week view).
+ */
+export function resolveWeekStart(week: string | undefined): string {
+  return parseWeekParam(week) ?? getCurrentWeekStart()
 }
 
 const DATE_PAD_WIDTH = 2

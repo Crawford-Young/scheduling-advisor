@@ -1,7 +1,8 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { WeekCalendarView, type CalendarEvent } from '@/lib/ui'
+import { type CalendarEvent } from '@/lib/ui'
+import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent } from '@/server/queries/profile'
 
 const BUSY_TITLE = 'Busy'
@@ -52,7 +53,10 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
 
   return (
     <div data-testid="profile-week-calendar">
-      <WeekCalendarView
+      {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
+          calendar mounted once on the client — never remounted, so the
+          resyncToken below stays the only re-seed path. */}
+      <ClientWeekCalendar
         defaultWeekStart={weekStart}
         events={events.map(toLibraryEvent)}
         // The library never re-derives from props on its own — it seeds
