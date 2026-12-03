@@ -5,11 +5,10 @@ import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 
 export interface ActionConfirmCardProps {
   readonly action: string
-  // 'habit' | 'goal' are legacy — proposeAction stopped emitting them at the
-  // A7 chat/tools rewrite, but old persisted messages still render this
-  // card with those values, so they stay in the union. 'activity' is the
-  // A7-era addition (A9 hardening — was reachable only via `as any` at
-  // tool-result-renderer.tsx, so tsc never caught the missing union member).
+  // 'habit' | 'goal' | 'activity' are legacy — proposeAction emits only
+  // 'event' since habits slice 2 retired activities ('habit'/'goal' went at
+  // the A7 rewrite), but old persisted messages still render this card with
+  // those values, so they stay in the union.
   readonly entityType: 'habit' | 'goal' | 'event' | 'activity'
   readonly date?: string
   readonly time?: string

@@ -4,15 +4,16 @@ import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { localWeekBounds } from '@/lib/weekly-fit'
-import { getUserActivities } from '@/server/queries/activities'
-import { createActivity } from '@/server/actions/activities'
+import { listHabits, type Habit } from '@/lib/habits'
+import { formatSeriesLabel } from '@/lib/pattern-label'
+import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
+import { getUserEvents, type EventRowDb } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 
 export const CHAT_TOOL_NAMES = [
   'getWeekSchedule',
-  'getActivities',
-  'createActivity',
+  'getHabits',
   'createEvent',
   'createEvents',
   'updateEvent',
@@ -27,9 +28,40 @@ export const CHAT_TOOL_NAMES = [
 export type ChatToolName = (typeof CHAT_TOOL_NAMES)[number]
 export type ChatToolSet = Record<ChatToolName, Tool>
 
+// The model reads habit patterns in compact 24-hour form.
+const HABIT_LABEL_USE_24H = true
+
+/** One habit as the getHabits tool reports it — plain JSON for the model. */
+export interface HabitToolSummary {
+  readonly kind: 'series' | 'event'
+  readonly id: string
+  readonly title: string
+  readonly pattern: string
+  readonly weeklyTarget: number | null
+  readonly completedThisWeek: number
+  readonly nextEventAt: string | null
+}
+
+function toHabitToolSummary(habit: Habit<SeriesRowDb, EventRowDb>): HabitToolSummary {
+  const pattern =
+    habit.kind === 'series'
+      ? formatSeriesLabel(habit.series, HABIT_LABEL_USE_24H)
+      : habit.event.startAt === null
+        ? 'one-off, unscheduled'
+        : `one-off ${habit.event.startAt.toISOString()}`
+  return {
+    kind: habit.kind,
+    id: habit.id,
+    title: habit.title,
+    pattern,
+    weeklyTarget: habit.fit.target,
+    completedThisWeek: habit.fit.completed,
+    nextEventAt: habit.nextStartAt?.toISOString() ?? null,
+  }
+}
+
 const eventInputSchema = z.object({
   title: z.string(),
-  activityId: z.string().optional().describe('link this event to an activity template'),
   startAt: z.string().optional().describe('ISO 8601 start instant'),
   endAt: z.string().optional().describe('ISO 8601 end instant'),
   allDay: z.boolean().optional(),
@@ -40,7 +72,8 @@ const eventInputSchema = z.object({
 
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
- * (never client-supplied) and is used ONLY to scope the getWeekSchedule read;
+ * (never client-supplied) and is used ONLY to scope the getWeekSchedule and
+ * getHabits reads;
  * every mutation tool delegates to a 'use server' action that re-derives
  * identity from auth() itself.
  */
@@ -49,29 +82,30 @@ export function buildChatTools(userId: string): ChatToolSet {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
       description:
-        "Get this user's events and activity templates for the week containing the given date. Prefer the context block for the current week; call this only for other weeks.",
+        "Get this user's events for the week containing the given date. Prefer the context block for the current week; call this only for other weeks.",
       inputSchema: z.object({
         weekStart: z.string().describe('ISO date of any day inside the desired week'),
       }),
       execute: async ({ weekStart }) => {
         const { start, end } = localWeekBounds(new Date(weekStart))
-        const [weekEvents, activities] = await Promise.all([
-          db
-            .select()
-            .from(events)
-            .where(
-              and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),
-            )
-            .orderBy(asc(events.startAt)),
-          getUserActivities(),
-        ])
-        return { weekStart: start.toISOString(), activities, events: weekEvents }
+        const weekEvents = await db
+          .select()
+          .from(events)
+          .where(
+            and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),
+          )
+          .orderBy(asc(events.startAt))
+        return { weekStart: start.toISOString(), events: weekEvents }
       },
     }),
-    getActivities: tool({
-      description: 'Get all of this user’s activity templates (recurring session definitions).',
+    getHabits: tool({
+      description:
+        "Get this user's habits: every tracked repeating series and tracked one-off event, with its pattern, weekly target, sessions completed this week and next session. There is no tool to create a habit; propose the sessions with proposeEvent.",
       inputSchema: z.object({}),
-      execute: async () => getUserActivities(),
+      execute: async () => {
+        const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
+        return listHabits(series, allEvents, new Date()).map(toHabitToolSummary)
+      },
     }),
     // ── Display tools ───────────────────────────────────────────────────────
     showWeekCalendar: tool({
@@ -89,7 +123,7 @@ export function buildChatTools(userId: string): ChatToolSet {
                 title: { type: 'string' },
                 start: { type: 'string' },
                 end: { type: 'string' },
-                type: { type: 'string', enum: ['calendar', 'event', 'activity'] },
+                type: { type: 'string', enum: ['calendar', 'event', 'habit'] },
               },
               required: ['id', 'title', 'start', 'end', 'type'],
             },
@@ -125,7 +159,7 @@ export function buildChatTools(userId: string): ChatToolSet {
     }),
     showLifeBalance: tool({
       description:
-        'Display a life balance pie chart. Populate categories from the minutes spent across this week’s events and activities.',
+        'Display a life balance pie chart. Populate categories from the minutes spent across this week’s events and habits.',
       inputSchema: jsonSchema({
         type: 'object',
         properties: {
@@ -152,7 +186,7 @@ export function buildChatTools(userId: string): ChatToolSet {
         'Propose an action for user confirmation before executing. ALWAYS call this before any mutation. Renders an ActionConfirmCard in the UI.',
       inputSchema: z.object({
         action: z.string(),
-        entityType: z.enum(['activity', 'event']),
+        entityType: z.enum(['event']),
         entityId: z.string().optional(),
         date: z.string().optional(),
         time: z.string().optional(),
@@ -180,20 +214,6 @@ export function buildChatTools(userId: string): ChatToolSet {
       execute: async (props) => props,
     }),
     // ── Mutation tools (only after [CONFIRM]) ───────────────────────────────
-    createActivity: tool({
-      description:
-        'Create an activity template (a category/goal an event can link to, with a weekly session target). It carries no schedule of its own — use createEvent/createEvents or proposeEvent to put sessions on the calendar, optionally linked via activityId.',
-      inputSchema: z.object({
-        title: z.string(),
-        color: z.string().optional(),
-        description: z.string().optional(),
-        defaultLocation: z.string().optional(),
-        minDurationMin: z.number().int().positive(),
-        maxDurationMin: z.number().int().positive(),
-        weeklyTargetSessions: z.number().int().positive(),
-      }),
-      execute: async (props) => createActivity(props),
-    }),
     createEvent: tool({
       description: 'Create a single standalone event on the calendar.',
       inputSchema: eventInputSchema,

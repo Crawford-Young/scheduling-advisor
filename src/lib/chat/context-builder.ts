@@ -1,38 +1,38 @@
 import { auth } from '@/auth'
-import { getUserActivities } from '@/server/queries/activities'
-import { getUserEvents } from '@/server/queries/events'
+import { getUserEvents, type EventRowDb } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
-import { computeWeeklyFit, localWeekBounds } from '@/lib/weekly-fit'
+import { localWeekBounds } from '@/lib/weekly-fit'
+import { listHabits, type Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 
 // `formatSeriesLabel`'s time rendering — the context block is a fixed
 // convention (not user-preference-threaded), 24h keeps it compact/unambiguous
 // for the model.
 const SERIES_LABEL_USE_24H = true
-// The standalone-series block (event_series rows with no linked activity) has
-// no natural time-window bound the way `eventLines` bounds itself to the
+// The repeating-series block (untracked event_series rows) has no natural time-window bound the way `eventLines` bounds itself to the
 // current week — cap the line count directly so an unbounded rule count can
 // never blow up the context block.
 const MAX_STANDALONE_SERIES_LINES = 20
 
-/** Comma-joined series-rule labels for one activity's linked series, or a "no fixed slots" fallback. */
-function activitySeriesSummary(activityId: string, seriesList: readonly SeriesRowDb[]): string {
-  const linked = seriesList.filter((series) => series.activityId === activityId)
-  if (linked.length === 0) return 'no fixed slots'
-  return linked.map((series) => formatSeriesLabel(series, SERIES_LABEL_USE_24H)).join(', ')
-}
-
-/** `[id] Title — <series label>` lines for standalone (activityId: null) series, capped for token budget. */
-function standaloneSeriesLines(seriesList: readonly SeriesRowDb[]): string {
-  const standalone = seriesList.filter((series) => series.activityId === null)
-  return standalone
+/** `[id] Title — <series label>` lines for untracked series, capped for token budget. */
+function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
+  return seriesList
+    .filter((series) => !series.tracked)
     .slice(0, MAX_STANDALONE_SERIES_LINES)
     .map(
       (series) =>
         `  [${series.id}] ${series.title} — ${formatSeriesLabel(series, SERIES_LABEL_USE_24H)}`,
     )
     .join('\n')
+}
+
+/** "target N/wk · this week c/N", or a bare count when the habit has no target. */
+function fitLabel(habit: Habit<SeriesRowDb, EventRowDb>): string {
+  const { completed, target } = habit.fit
+  return target === null
+    ? `no weekly target · this week ${completed}`
+    : `target ${target}/wk · this week ${completed}/${target}`
 }
 
 /**
@@ -44,8 +44,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
   const session = await auth()
   const userId = session?.user?.id ?? ''
 
-  const [activities, events, balance, seriesList] = await Promise.all([
-    getUserActivities(),
+  const [events, balance, seriesList] = await Promise.all([
     getUserEvents(),
     getTokenBalance(userId),
     getSeriesForUser(userId),
@@ -71,14 +70,19 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
   })
 
   // this-week fit + event window both derive from the same local-wall-clock
-  // bounds the /activities page uses (computeWeeklyFit), so the numbers Cy sees
-  // match what the user sees on screen.
+  // bounds the /habits page uses (listHabits → computeWeeklyFit), so the
+  // numbers Cy sees match what the user sees on screen.
   const { start: weekStart, end: weekEnd } = localWeekBounds(now)
 
-  const activityLines = activities
-    .map((activity) => {
-      const fit = computeWeeklyFit(activity, events, now)
-      return `  [${activity.id}] ${activity.title} — ${activity.minDurationMin}-${activity.maxDurationMin}m · target ${activity.weeklyTargetSessions}/wk · this week ${fit.completed}/${fit.target} · ${activitySeriesSummary(activity.id, seriesList)}`
+  const habitLines = listHabits(seriesList, events, now)
+    .map((habit) => {
+      const pattern =
+        habit.kind === 'series'
+          ? formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H)
+          : habit.event.startAt === null
+            ? 'one-off, unscheduled'
+            : `one-off ${dateFormatter.format(habit.event.startAt)} ${timeFormatter.format(habit.event.startAt)}`
+      return `  [${habit.id}] ${habit.title} — ${pattern} · ${fitLabel(habit)}`
     })
     .join('\n')
 
@@ -98,7 +102,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     })
     .join('\n')
 
-  const seriesLines = standaloneSeriesLines(seriesList)
+  const seriesLines = repeatingSeriesLines(seriesList)
 
   return `--- Current Context ---
 Date: ${todayStr}
@@ -106,13 +110,13 @@ Week: ${weekRange}
 Timezone: ${timezone}
 Credits remaining: ${balance}
 
-Activities (weekly templates):
-${activityLines || '  (none)'}
+Habits (tracked series and one-off events, with this week's progress):
+${habitLines || '  (none)'}
 
 This week's events:
 ${eventLines || '  (none)'}
 
-Repeating series (standalone, not linked to an activity):
+Repeating series (not tracked as habits):
 ${seriesLines || '  (none)'}
 --- End Context ---`
 }

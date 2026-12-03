@@ -2,12 +2,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn().mockResolvedValue({ user: { id: 'user-1' } }) }))
 
-vi.mock('@/server/queries/activities', () => ({ getUserActivities: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn().mockResolvedValue(847) }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 
-import { getUserActivities } from '@/server/queries/activities'
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -19,21 +17,12 @@ const NOW = new Date(2026, 5, 3, 12, 0) // Wed 2026-06-03 12:00 local
 const IN_WEEK = new Date(2026, 5, 4, 9, 0) // Thu 2026-06-04 09:00 local
 const OUT_OF_WEEK = new Date(2026, 5, 24, 9, 0) // three weeks later
 
-function activity(overrides: Record<string, unknown> = {}): Record<string, unknown> {
-  return {
-    id: 'act-1',
-    title: 'Morning Run',
-    minDurationMin: 30,
-    maxDurationMin: 45,
-    weeklyTargetSessions: 3,
-    ...overrides,
-  }
-}
-
 function event(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'evt-1',
-    activityId: null,
+    seriesId: null,
+    tracked: false,
+    weeklyTarget: null,
     title: 'Dentist',
     startAt: IN_WEEK,
     endAt: new Date(IN_WEEK.getTime() + 60 * 60 * 1000),
@@ -46,7 +35,8 @@ function event(overrides: Record<string, unknown> = {}): Record<string, unknown>
 function series(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: 'series-1',
-    activityId: null,
+    tracked: false,
+    weeklyTarget: null,
     title: 'Morning Run',
     freq: 'weekly',
     weekdays: [1],
@@ -61,10 +51,9 @@ function series(overrides: Record<string, unknown> = {}): Record<string, unknown
   }
 }
 
-describe('buildContextBlock (event-series model)', () => {
+describe('buildContextBlock (habits model)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    vi.mocked(getUserActivities).mockResolvedValue([] as never)
     vi.mocked(getUserEvents).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
@@ -77,77 +66,55 @@ describe('buildContextBlock (event-series model)', () => {
     expect(ctx).toMatch(/Date: \d{4}-\d{2}-\d{2}/)
   })
 
-  it('lists each activity with duration bounds, weekly target and this-week fit', async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([activity()] as never)
+  it('lists a tracked series habit with its pattern, weekly target and this-week fit', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      series({ id: 'run', tracked: true, weeklyTarget: 3 }),
+    ] as never)
     vi.mocked(getUserEvents).mockResolvedValueOnce([
-      event({ id: 'done-1', activityId: 'act-1', status: 'completed', startAt: IN_WEEK }),
+      event({ id: 'done-1', seriesId: 'run', status: 'completed', startAt: IN_WEEK }),
     ] as never)
     const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('Morning Run')
-    expect(ctx).toContain('30-45m')
-    expect(ctx).toContain('target 3/wk')
-    expect(ctx).toContain('this week 1/3')
+    expect(ctx).toContain('[run] Morning Run — Mon · 7:00 · 30m · target 3/wk · this week 1/3')
   })
 
-  it("renders an activity's linked series as a formatSeriesLabel summary", async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([activity()] as never)
-    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
-      series({
-        activityId: 'act-1',
-        freq: 'weekly',
-        weekdays: [1],
-        startMinutes: 420,
-        durationMin: 30,
+  it('lists a tracked standalone event as a one-off habit in the user timezone', async () => {
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      event({
+        id: 'hike',
+        title: 'Hike',
+        tracked: true,
+        weeklyTarget: 1,
+        startAt: new Date('2026-06-06T14:00:00.000Z'),
       }),
     ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    // formatSeriesLabel(weekly, [Mon], 7:00, 30m, 24h) => "Mon · 7:00 · 30m"
-    expect(ctx).toContain('Mon · 7:00 · 30m')
+    const ctx = await buildContextBlock('America/New_York', NOW)
+    expect(ctx).toContain('[hike] Hike — one-off 2026-06-06 10:00 · target 1/wk · this week 0/1')
   })
 
-  it('summarises an activity with no linked series as "no fixed slots"', async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([activity()] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('no fixed slots')
-  })
-
-  it("joins an activity's multiple linked series with a comma", async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([activity()] as never)
-    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
-      series({ id: 's1', activityId: 'act-1', freq: 'daily', startMinutes: 420, durationMin: 30 }),
-      series({ id: 's2', activityId: 'act-1', freq: 'daily', startMinutes: 1080, durationMin: 30 }),
+  it('renders an unscheduled standalone habit and a habit with no target', async () => {
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      event({ id: 'read', title: 'Read', tracked: true, startAt: null }),
     ] as never)
     const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('Daily · 7:00, Daily · 18:00')
+    expect(ctx).toContain('[read] Read — one-off, unscheduled · no weekly target · this week 0')
   })
 
-  it('lists standalone series (no linked activity) in their own block', async () => {
+  it('lists untracked series in the repeating block, never in the habits block', async () => {
     vi.mocked(getSeriesForUser).mockResolvedValueOnce([
-      series({
-        id: 'standalone-1',
-        activityId: null,
-        title: 'Book club',
-        freq: 'weekly',
-        weekdays: [2],
-      }),
+      series({ id: 'club', title: 'Book club', weekdays: [2] }),
+      series({ id: 'run', tracked: true, weeklyTarget: 2 }),
     ] as never)
     const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('Repeating series (standalone')
-    expect(ctx).toContain('[standalone-1] Book club')
-  })
-
-  it('excludes an activity-linked series from the standalone series block', async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([activity()] as never)
-    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
-      series({ id: 'linked-1', activityId: 'act-1', title: 'Morning Run' }),
-    ] as never)
-    const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).not.toContain('[linked-1]')
+    const [habits, repeating] = ctx.split('Repeating series')
+    expect(habits).toContain('[run]')
+    expect(habits).not.toContain('[club]')
+    expect(repeating).toContain('[club] Book club — Tue · 7:00 · 30m')
+    expect(repeating).not.toContain('[run]')
   })
 
   it('caps the standalone series block at 20 lines', async () => {
     const many = Array.from({ length: 25 }, (_, i) =>
-      series({ id: `s-${i}`, activityId: null, title: `Series ${i}` }),
+      series({ id: `s-${i}`, title: `Series ${i}` }),
     )
     vi.mocked(getSeriesForUser).mockResolvedValueOnce(many as never)
     const ctx = await buildContextBlock('UTC', NOW)
@@ -186,7 +153,8 @@ describe('buildContextBlock (event-series model)', () => {
 
   it('shows (none) for all three blocks when there is no data', async () => {
     const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('Activities')
+    expect(ctx).toContain('Habits')
+    expect(ctx).not.toContain('Activities')
     expect(ctx).toContain("This week's events")
     expect(ctx).toContain('Repeating series')
     expect((ctx.match(/\(none\)/g) ?? []).length).toBe(3)
