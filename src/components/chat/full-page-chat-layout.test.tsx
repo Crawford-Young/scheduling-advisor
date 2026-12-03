@@ -465,6 +465,25 @@ describe('FullPageChatLayout', () => {
     expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-event-count', '1')
   })
 
+  it("onItemConfirmed with no date uses today in the viewer's zone, not the UTC date", () => {
+    const originalTz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      // 21:30 on 3 December in New York is already 4 December in UTC.
+      vi.setSystemTime(new Date('2026-12-04T02:30:00Z'))
+      renderLayout()
+      act(() => {
+        capturedOnItemConfirmed?.('Team standup', 'event')
+      })
+      // The ghost's start is a local wall-clock string: midnight on the LOCAL date.
+      expect(capturedScheduleState?.events[0]?.start).toBe('2026-12-03T00:00:00')
+    } finally {
+      vi.useRealTimers()
+      process.env.TZ = originalTz
+    }
+  })
+
   describe('event proposal ghost flow', () => {
     it('shows a violet ghost on the proposal week and bumps the resync token', () => {
       renderLayout()

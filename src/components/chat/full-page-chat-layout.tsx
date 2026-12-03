@@ -10,6 +10,7 @@ import type { ConversationRow } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { setConversationModel } from '@/server/actions/conversations'
 import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
+import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import type { CalendarEvent } from '@/lib/ui'
 
@@ -42,7 +43,8 @@ const DEFAULT_PANEL_LAYOUT: Record<string, number> = {
 }
 
 function buildIsoDateTime(date?: string, time?: string): string {
-  const d = date ?? new Date().toISOString().slice(0, 10)
+  // Today in the viewer's own zone: a UTC date string is tomorrow in the evening west of UTC.
+  const d = date ?? weekParamFromDate(new Date())
   const t = time ?? '00:00'
   return `${d}T${t}:00`
 }
