@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
-import { localWeekBounds } from '@/lib/weekly-fit'
+import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/weekly-fit'
 import { listHabits, type Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
@@ -163,6 +163,27 @@ const NOT_FOUND: ToolError = { error: 'Not found' }
 const FIXED_REFUSAL: ToolError = { error: 'That event is fixed; you can change it yourself.' }
 const eventIdSchema = z.guid()
 
+const BAD_WEEK_START: ToolError = { error: 'weekStart must be a date, e.g. 2026-06-07' }
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/
+
+/**
+ * The viewer-zone week holding `weekStart`: a bare `YYYY-MM-DD` is a day on
+ * the viewer's own calendar, anything else an instant. Null when it is neither.
+ */
+function weekOf(weekStart: string, timeZone: string): WeekBounds | null {
+  const date = DATE_ONLY.exec(weekStart)
+  if (date !== null) {
+    const [, year, month, day] = date
+    return zonedWeekBoundsForDay(timeZone, {
+      year: Number(year),
+      month: Number(month) - 1,
+      day: Number(day),
+    })
+  }
+  const instant = new Date(weekStart)
+  return Number.isNaN(instant.getTime()) ? null : zonedWeekBounds(instant, timeZone)
+}
+
 /**
  * Refuses a fixed event before Cy's updateEvent/deleteEvent reach the action
  * (cybond-specs#9): reads `fixed` by id AND the session user, so another
@@ -220,12 +241,13 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
  * getHabits, updateEvent's and deleteEvent's fixed-event check, updateEvent's
  * read of the stored details it appends to, and the user's sharing default for
- * model-written blocks.
+ * model-written blocks. `timeZone` is the viewer's validated zone (the route's
+ * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it.
  * Every write goes through a 'use server' action that re-derives identity
  * from auth() itself. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows.
  */
-export function buildChatTools(userId: string): ChatToolSet {
+export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
@@ -235,7 +257,9 @@ export function buildChatTools(userId: string): ChatToolSet {
         weekStart: z.string().describe('ISO date of any day inside the desired week'),
       }),
       execute: async ({ weekStart }) => {
-        const { start, end } = localWeekBounds(new Date(weekStart))
+        const week = weekOf(weekStart, timeZone)
+        if (week === null) return BAD_WEEK_START
+        const { start, end } = week
         const weekEvents = await db
           .select()
           .from(events)
@@ -252,7 +276,7 @@ export function buildChatTools(userId: string): ChatToolSet {
       inputSchema: z.object({}),
       execute: async () => {
         const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
-        return listHabits(series, allEvents, new Date()).map(toHabitToolSummary)
+        return listHabits(series, allEvents, new Date(), timeZone).map(toHabitToolSummary)
       },
     }),
     // ── Display tools ───────────────────────────────────────────────────────

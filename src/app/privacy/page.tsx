@@ -201,6 +201,12 @@ export default function PrivacyPage(): React.JSX.Element {
             </li>
             <li>Advertising cookies are set by Google as described above.</li>
             <li>
+              <strong className="text-foreground">Time zone cookie.</strong> Once you are signed in,
+              a cookie named tz holds your device&apos;s time zone (for example America/New_York) so
+              dates and your weekly habit counts follow your own clock. It holds nothing else and is
+              not a tracking cookie.
+            </li>
+            <li>
               <strong className="text-foreground">Preference storage.</strong> Your light/dark theme
               choice is stored locally in your browser. It never leaves your device and is not a
               tracking cookie.

@@ -280,4 +280,42 @@ describe('buildContextBlock (habits model)', () => {
     expect(getTokenBalance).toHaveBeenCalledWith('')
     expect(getSeriesForUser).toHaveBeenCalledWith('')
   })
+
+  // #85: the chat route passes the viewer's zone (tz cookie). Habit fit, the
+  // event window and the week header all follow it, never the server's UTC.
+  describe("the viewer's zone", () => {
+    const LA = 'America/Los_Angeles'
+    // Saturday 2026-01-03 12:00 in LA (20:00Z, a Saturday in UTC too).
+    const SAT_NOON_LA = new Date('2026-01-03T20:00:00.000Z')
+    // Saturday 2026-01-03 17:00 in LA; already Sunday 01:00 in UTC.
+    const SAT_EVENING_LA = new Date('2026-01-04T01:00:00.000Z')
+
+    beforeEach(() => {
+      vi.mocked(getSeriesForUser).mockResolvedValue([
+        series({ id: 'run', tracked: true, weeklyTarget: 3 }),
+      ] as never)
+      vi.mocked(getUserEvents).mockResolvedValue([
+        event({ id: 'done-1', seriesId: 'run', status: 'completed', startAt: SAT_EVENING_LA }),
+      ] as never)
+    })
+
+    it("counts the habit and lists the event in the viewer's week", async () => {
+      const ctx = await buildContextBlock(LA, SAT_NOON_LA)
+      expect(ctx).toContain('this week 1/3')
+      expect(ctx).toContain('[done-1] Dentist · 2026-01-03 17:00 — done')
+    })
+
+    it("leaves the same session out of a UTC viewer's week", async () => {
+      const ctx = await buildContextBlock('UTC', SAT_NOON_LA)
+      expect(ctx).toContain('this week 0/3')
+      expect(ctx).not.toContain('[done-1]')
+    })
+
+    it("heads the block with the viewer's date and Sunday–Saturday week", async () => {
+      // Saturday 2026-01-03 22:30 in LA; Sunday 2026-01-04 in UTC.
+      const ctx = await buildContextBlock(LA, new Date('2026-01-04T06:30:00.000Z'))
+      expect(ctx).toContain('Date: 2026-01-03')
+      expect(ctx).toContain('Week: 2025-12-28 – 2026-01-03')
+    })
+  })
 })

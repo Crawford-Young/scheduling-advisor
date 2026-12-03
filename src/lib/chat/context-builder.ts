@@ -2,7 +2,7 @@ import { auth } from '@/auth'
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
-import { localWeekBounds } from '@/lib/weekly-fit'
+import { zonedWeekBounds } from '@/lib/weekly-fit'
 import { listHabits, type Habit } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import {
@@ -62,15 +62,6 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
   const dateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone })
   const todayStr = dateFormatter.format(now)
 
-  // Week header in the user's timezone (display only).
-  const nowInTz = new Date(now.toLocaleString('en-US', { timeZone: timezone }))
-  const day = nowInTz.getDay()
-  const mondayInTz = new Date(nowInTz)
-  mondayInTz.setDate(nowInTz.getDate() - ((day + 6) % 7))
-  const sundayInTz = new Date(mondayInTz)
-  sundayInTz.setDate(mondayInTz.getDate() + 6)
-  const weekRange = `${dateFormatter.format(mondayInTz)} – ${dateFormatter.format(sundayInTz)}`
-
   const timeFormatter = new Intl.DateTimeFormat('en-GB', {
     timeZone: timezone,
     hour: '2-digit',
@@ -78,12 +69,15 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     hour12: false,
   })
 
-  // this-week fit + event window both derive from the same local-wall-clock
-  // bounds the /habits page uses (listHabits → computeWeeklyFit), so the
-  // numbers Cy sees match what the user sees on screen.
-  const { start: weekStart, end: weekEnd } = localWeekBounds(now)
+  // The week header, this-week fit and event window all use the viewer's
+  // Sunday–Saturday week in `timezone` (the route passes the tz cookie's
+  // zone, #85), the same bounds the /habits page uses (listHabits →
+  // computeWeeklyFit), so the numbers Cy sees match what the user sees.
+  const { start: weekStart, end: weekEnd } = zonedWeekBounds(now, timezone)
+  const lastDayOfWeek = new Date(weekEnd.getTime() - 1)
+  const weekRange = `${dateFormatter.format(weekStart)} – ${dateFormatter.format(lastDayOfWeek)}`
 
-  const habitLines = listHabits(seriesList, events, now)
+  const habitLines = listHabits(seriesList, events, now, timezone)
     .slice(0, MAX_HABIT_LINES)
     .map(
       (habit) =>

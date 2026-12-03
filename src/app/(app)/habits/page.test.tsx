@@ -9,6 +9,7 @@ const getSeriesForUserMock = vi.fn()
 const safeDeleteExpiredEventsMock = vi.fn()
 const safeGenerateEventsMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
+const getViewerTimeZoneMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -64,6 +65,10 @@ vi.mock('@/server/actions/event-generation', () => ({
 
 vi.mock('@/server/queries/calendar-prefs', () => ({
   getCalendarPrefs: () => getCalendarPrefsMock(),
+}))
+
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: () => getViewerTimeZoneMock(),
 }))
 
 vi.mock('@/components/habits/new-habit-button', () => ({
@@ -321,6 +326,7 @@ describe('HabitsPage', () => {
     safeGenerateEventsMock.mockReset().mockResolvedValue(undefined)
     getCalendarPrefsMock.mockReset().mockResolvedValue(null)
     getSeriesForUserMock.mockReset().mockResolvedValue([])
+    getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
   })
 
   afterEach(() => {
@@ -384,6 +390,32 @@ describe('HabitsPage', () => {
     expect(row).toHaveAttribute('data-completed', '1')
     expect(row).toHaveAttribute('data-weekly-target', '3')
     expect(row).toHaveAttribute('data-next-event', '2026-06-26T13:00:00.000Z')
+  })
+
+  // #85: "This week" is the viewer's week (tz cookie), not the server's UTC one.
+  it("counts this week in the viewer's zone, not the server's", async () => {
+    vi.useFakeTimers()
+    // Sunday 2026-06-28 01:00 in Tokyo; still Saturday 2026-06-27 in UTC.
+    vi.setSystemTime(new Date('2026-06-27T16:00:00.000Z'))
+    getSeriesForUserMock.mockResolvedValue([makeSeries({ id: 's-run', weeklyTarget: 3 })])
+    getUserEventsMock.mockResolvedValue([
+      // Saturday 2026-06-27 23:30 in Tokyo: last Tokyo week, this UTC week.
+      makeEvent({
+        id: 'o1',
+        seriesId: 's-run',
+        status: 'completed',
+        startAt: new Date('2026-06-27T14:30:00.000Z'),
+      }),
+    ])
+
+    getViewerTimeZoneMock.mockResolvedValue('Asia/Tokyo')
+    const tokyo = await renderPage()
+    expect(screen.getByTestId('habit-row')).toHaveAttribute('data-completed', '0')
+    tokyo.unmount()
+
+    getViewerTimeZoneMock.mockResolvedValue('UTC')
+    await renderPage()
+    expect(screen.getByTestId('habit-row')).toHaveAttribute('data-completed', '1')
   })
 
   it('shows the empty state with a chat entry point when there are no habits', async () => {

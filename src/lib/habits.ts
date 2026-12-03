@@ -40,12 +40,14 @@ export function nextSeriesStart(
  * Every habit the rows describe, sorted by title: one per tracked series. A
  * habit is a tracked SERIES (director decision, habits slice 2) — a tracked
  * event with no series, such as an occurrence kept after its series was
- * deleted, is never a habit of its own.
+ * deleted, is never a habit of its own. `timeZone` is the viewer's IANA zone
+ * (`getViewerTimeZone`): "this week" is their Sunday–Saturday, not the host's.
  */
 export function listHabits<S extends HabitSeriesInput>(
   series: readonly S[],
   events: readonly WeeklyFitEvent[],
   now: Date,
+  timeZone: string,
 ): Habit<S>[] {
   return series
     .filter((row) => row.tracked)
@@ -53,7 +55,7 @@ export function listHabits<S extends HabitSeriesInput>(
       id: row.id,
       title: row.title,
       series: row,
-      fit: computeWeeklyFit(row, events, now),
+      fit: computeWeeklyFit(row, events, now, timeZone),
       nextStartAt: nextSeriesStart(row.id, events, now),
     }))
     .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }))
