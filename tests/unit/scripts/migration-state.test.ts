@@ -4,9 +4,17 @@ import path from 'node:path'
 import { readMigrationFiles } from 'drizzle-orm/migrator'
 import { describe, expect, it } from 'vitest'
 import {
+  cleanErrorText,
+  errorCause,
+  errorSummary,
+  isCommitSha,
+  isInside,
   latestApplied,
+  locateFailedStatement,
   migrationHash,
+  orphanRows,
   parseJournal,
+  partialApplyRange,
   pendingMigrations,
   summaryMarkdown,
   unrecordedMigrations,
@@ -24,6 +32,12 @@ describe('parseJournal', () => {
     expect(parseJournal(text)).toEqual(journal)
   })
 
+  it('rejects invalid JSON without echoing any of it', () => {
+    expect(() => parseJournal('{"entries": [::warning::leak')).toThrow(
+      /^meta\/_journal\.json is not valid JSON$/,
+    )
+  })
+
   it('rejects a journal with no entries array', () => {
     expect(() => parseJournal('{"version":"7"}')).toThrow('meta/_journal.json has no entries')
   })
@@ -39,6 +53,53 @@ describe('parseJournal', () => {
     expect(() => parseJournal(notObject)).toThrow(
       'journal entry 0 needs a string tag and a numeric when',
     )
+  })
+
+  it('rejects a tag outside NNNN_lowercase_words by index, never echoing it', () => {
+    for (const tag of [
+      '../../etc/passwd',
+      '0001_Upper',
+      '001_short',
+      '0001_x\n::warning::hi',
+      '0001-',
+    ]) {
+      const text = JSON.stringify({ entries: [journal[0], { idx: 1, when: 200, tag }] })
+      let message = ''
+      try {
+        parseJournal(text)
+      } catch (error) {
+        message = (error as Error).message
+      }
+      expect(message).toBe('journal entry 1 has an invalid tag (expected NNNN_lowercase_words)')
+    }
+  })
+
+  it("accepts every tag in this repo's journal", () => {
+    const text = fs.readFileSync('src/db/migrations/meta/_journal.json', 'utf8')
+    expect(parseJournal(text).length).toBeGreaterThan(0)
+  })
+})
+
+describe('isInside', () => {
+  it('accepts a file directly or deeply inside the directory', () => {
+    expect(isInside('/m', '/m/0000_a.sql')).toBe(true)
+    expect(isInside('/m', '/m/meta/_journal.json')).toBe(true)
+  })
+
+  it('rejects the directory itself, a sibling with the same prefix, and an escape', () => {
+    expect(isInside('/m', '/m')).toBe(false)
+    expect(isInside('/m', '/m2/0000_a.sql')).toBe(false)
+    expect(isInside('/m', '/m/../etc/passwd')).toBe(false)
+  })
+})
+
+describe('isCommitSha', () => {
+  it('accepts 40 lowercase hex only', () => {
+    expect(isCommitSha('3d3c42e5aac5ba805825da76410c181273ba90b1')).toBe(true)
+    expect(isCommitSha('3D3C42E5AAC5BA805825DA76410C181273BA90B1')).toBe(false)
+    expect(isCommitSha('3d3c42e')).toBe(false)
+    expect(isCommitSha('')).toBe(false)
+    expect(isCommitSha(undefined)).toBe(false)
   })
 })
 
@@ -174,12 +235,220 @@ describe('unrecordedMigrations', () => {
     ])
   })
 
+  it('lists the newest recorded entry when its file was edited (the <= boundary)', () => {
+    const rows = [row('0000_first', 100), row('0001_second', 200)]
+    const edited = hashed
+      .slice(0, 2)
+      .map((e) => (e.tag === '0001_second' ? { ...e, hash: 'h-edited' } : e))
+    expect(unrecordedMigrations(edited, rows).map((e) => e.tag)).toEqual(['0001_second'])
+  })
+
   it('lists nothing when a null created_at makes the migrator re-run everything', () => {
     expect(unrecordedMigrations(hashed, [{ hash: 'x', created_at: null }])).toEqual([])
   })
 })
 
+describe('orphanRows', () => {
+  const hashed = journal.map((entry) => ({ ...entry, hash: `h-${entry.tag}` }))
+
+  it('lists rows whose hash matches no journal entry, in table order', () => {
+    const rows = [
+      { hash: 'h-0000_first', created_at: '100' },
+      { hash: 'h-other-branch', created_at: '250' },
+      { hash: 'h-0001_second', created_at: '200' },
+    ]
+    expect(orphanRows(hashed, rows)).toEqual([{ hash: 'h-other-branch', created_at: '250' }])
+  })
+
+  it('lists nothing when every row is in the journal, or there are no rows', () => {
+    expect(orphanRows(hashed, [{ hash: 'h-0002_third', created_at: '300' }])).toEqual([])
+    expect(orphanRows(hashed, [])).toEqual([])
+  })
+})
+
+describe('locateFailedStatement', () => {
+  const migrations = [
+    {
+      tag: '0001_a',
+      text: 'CREATE TABLE a (x int);\n--> statement-breakpoint\nALTER TABLE a ADD y int;',
+    },
+    { tag: '0002_b', text: 'ALTER TABLE a ADD z int;' },
+  ]
+
+  it('names the migration and 1-based statement whose text failed', () => {
+    expect(locateFailedStatement(migrations, 'ALTER TABLE a ADD y int;')).toEqual({
+      tag: '0001_a',
+      statement: 2,
+      total: 2,
+    })
+    expect(locateFailedStatement(migrations, '\nALTER TABLE a ADD z int;\n')).toEqual({
+      tag: '0002_b',
+      statement: 1,
+      total: 1,
+    })
+  })
+
+  it('is null when the query is not a migration statement or is missing', () => {
+    expect(locateFailedStatement(migrations, 'insert into drizzle.__drizzle_migrations')).toBeNull()
+    expect(locateFailedStatement(migrations, undefined)).toBeNull()
+  })
+})
+
+describe('partialApplyRange', () => {
+  const pending = ['0001_a', '0002_b', '0003_c']
+
+  it('runs from the first pending entry with no row through the one that failed', () => {
+    expect(partialApplyRange(pending, pending, '0002_b')).toEqual({
+      firstUnrecorded: '0001_a',
+      mayHaveLanded: ['0001_a', '0002_b'],
+    })
+  })
+
+  it('runs to the end when the failing migration is unknown', () => {
+    expect(partialApplyRange(pending, ['0002_b', '0003_c'], null)).toEqual({
+      firstUnrecorded: '0002_b',
+      mayHaveLanded: ['0002_b', '0003_c'],
+    })
+  })
+
+  it('is empty when every pending entry has a row', () => {
+    expect(partialApplyRange(pending, [], null)).toEqual({
+      firstUnrecorded: null,
+      mayHaveLanded: [],
+    })
+  })
+})
+
+describe('cleanErrorText', () => {
+  const url = 'postgresql://u:s3cret@db.example/app'
+
+  it('scrubs the connection string and makes the text one safe line', () => {
+    const raw = `connect to ${url} failed\n::error::injected \`code\`\u202e\u0007  done`
+    expect(cleanErrorText(raw, url)).toBe(
+      "connect to [DATABASE_URL] failed ::error::injected 'code' done",
+    )
+  })
+
+  it('caps the length', () => {
+    const out = cleanErrorText('x'.repeat(2000), '')
+    expect(out).toHaveLength(501)
+    expect(out.endsWith('…')).toBe(true)
+  })
+})
+
+describe('errorCause', () => {
+  const url = 'postgresql://u:s3cret@db.example/app'
+
+  it("reports a failed query's Postgres error and code, never the query text", () => {
+    const failure = Object.assign(new Error('Failed query: ALTER TABLE secret_sql\nparams: '), {
+      query: 'ALTER TABLE secret_sql',
+      cause: Object.assign(new Error('column "fixed" of relation "events" already exists'), {
+        code: '42701',
+      }),
+    })
+    expect(errorCause(failure, url)).toBe(
+      'column "fixed" of relation "events" already exists (SQLSTATE 42701)',
+    )
+  })
+
+  it('says so when a failed query carries no cause', () => {
+    const failure = Object.assign(new Error('Failed query: SELECT 1'), { query: 'SELECT 1' })
+    expect(errorCause(failure, url)).toBe('the database returned no error detail')
+  })
+
+  it('reports a cause without a code, and any other error by its scrubbed message', () => {
+    const failure = Object.assign(new Error('Failed query: x'), {
+      query: 'x',
+      cause: new Error(`fetch failed for ${url}`),
+    })
+    expect(errorCause(failure, url)).toBe('fetch failed for [DATABASE_URL]')
+    expect(errorCause(new Error('network down'), url)).toBe('network down')
+    expect(errorCause('plain string', url)).toBe('plain string')
+  })
+})
+
+describe('errorSummary', () => {
+  it('reports a run that stopped before the database was read', () => {
+    expect(errorSummary('journal entry 3 has an invalid tag (expected NNNN_lowercase_words)')).toBe(
+      '## Migrations: FAILED before anything ran\n\njournal entry 3 has an invalid tag (expected NNNN_lowercase_words)\n',
+    )
+  })
+})
+
 describe('summaryMarkdown', () => {
+  const base = { journalCount: 3, appliedCount: 3, pending: [] as string[] }
+
+  it('shows the target commit when one is given', () => {
+    const sha = '3d3c42e5aac5ba805825da76410c181273ba90b1'
+    expect(summaryMarkdown({ ...base, apply: false, targetSha: sha })).toContain(
+      `Target commit: \`${sha}\``,
+    )
+    expect(summaryMarkdown({ ...base, apply: false })).not.toContain('Target commit')
+  })
+
+  it('lists rows not in this journal as information', () => {
+    const md = summaryMarkdown({
+      ...base,
+      apply: false,
+      orphans: [{ hash: 'abc', created_at: '250' }],
+    })
+    expect(md).toContain('Recorded but not in this journal (1):\n\n- hash `abc` (created_at 250)')
+    expect(summaryMarkdown({ ...base, apply: false })).toContain(
+      'Recorded but not in this journal (0): none',
+    )
+  })
+
+  it('says a refused apply ran nothing', () => {
+    const md = summaryMarkdown({
+      ...base,
+      apply: true,
+      refused: true,
+      unrecorded: [{ tag: '0001_second', when: 200, hash: 'abc' }],
+    })
+    expect(md).toContain('**Apply refused: nothing ran.**')
+    expect(md.indexOf('Apply refused')).toBeLessThan(md.indexOf('Not recorded as applied'))
+    expect(md).not.toContain('Applied now')
+  })
+
+  it('reports a failed apply: where, what may have landed, and the cause', () => {
+    const md = summaryMarkdown({
+      ...base,
+      apply: true,
+      pending: ['0001_a', '0002_b'],
+      appliedNow: [],
+      stillPending: ['0001_a', '0002_b'],
+      failure: {
+        failedAt: { tag: '0002_b', statement: 2, total: 3 },
+        firstUnrecorded: '0001_a',
+        mayHaveLanded: [
+          { tag: '0001_a', when: 100, hash: 'h1' },
+          { tag: '0002_b', when: 200, hash: 'h2' },
+        ],
+        cause: 'column "x" already exists (SQLSTATE 42701)',
+      },
+    })
+    expect(md).toContain('**Apply FAILED** in `0002_b`, statement 2 of 3.')
+    expect(md).toContain('First pending migration with no row: `0001_a`.')
+    expect(md).toContain(
+      'Statements of these may already have landed with no row recorded (neon-http has no transactions). Each row to insert once its migration is complete:\n\n- `0001_a` (when 100, hash `h1`)\n- `0002_b` (when 200, hash `h2`)',
+    )
+    expect(md).toContain('Cause:\n\n```text\ncolumn "x" already exists (SQLSTATE 42701)\n```')
+    expect(md.indexOf('Apply FAILED')).toBeLessThan(md.indexOf('Pending ('))
+  })
+
+  it('reports a failed apply whose failing statement is unknown', () => {
+    const md = summaryMarkdown({
+      ...base,
+      apply: true,
+      appliedNow: [],
+      stillPending: [],
+      failure: { failedAt: null, firstUnrecorded: null, mayHaveLanded: [], cause: 'network down' },
+    })
+    expect(md).toContain('**Apply FAILED** (failing statement not identified).')
+    expect(md).toContain('First pending migration with no row: none.')
+    expect(md).not.toContain('may already have landed')
+  })
+
   it('puts unrecorded entries and missing files first, with what to record', () => {
     const md = summaryMarkdown({
       apply: false,

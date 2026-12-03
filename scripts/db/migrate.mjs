@@ -1,7 +1,8 @@
 /* eslint-disable no-console -- CLI run by .github/workflows/migrate.yml; stdout is its output. */
 // Applies Drizzle migrations through the neon-http migrator (the only path that works here).
 // Env: DATABASE_URL (required, never printed), MIGRATIONS_DIR (default ./src/db/migrations),
-// APPLY ("true" applies; anything else is a dry run that only reads).
+// APPLY ("true" applies; anything else is a dry run that only reads), TARGET_SHA (optional
+// commit of the migrations folder, shown in the summary).
 // Run: node scripts/db/migrate.mjs
 import fs from 'node:fs'
 import path from 'node:path'
@@ -11,8 +12,16 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import {
   MIGRATIONS_SCHEMA,
   MIGRATIONS_TABLE,
+  cleanErrorText,
+  errorCause,
+  errorSummary,
+  isCommitSha,
+  isInside,
+  locateFailedStatement,
   migrationHash,
+  orphanRows,
   parseJournal,
+  partialApplyRange,
   pendingMigrations,
   summaryMarkdown,
   unrecordedMigrations,
@@ -21,12 +30,8 @@ import {
 const url = process.env.DATABASE_URL ?? ''
 const migrationsFolder = path.resolve(process.env.MIGRATIONS_DIR || './src/db/migrations')
 const apply = process.env.APPLY === 'true'
-
-/** Error text with the connection string scrubbed, in case a driver error echoes it. */
-function describe(error) {
-  const message = error instanceof Error ? error.message : String(error)
-  return url ? message.split(url).join('[DATABASE_URL]') : message
-}
+const targetSha = isCommitSha(process.env.TARGET_SHA) ? process.env.TARGET_SHA : undefined
+const UNRECORDED_LABEL = 'Not recorded as applied (the migrator will skip these)'
 
 /** Every row of drizzle's table, or [] when the table does not exist yet (nothing applied). */
 async function readApplied(sql) {
@@ -39,39 +44,75 @@ async function readApplied(sql) {
   )
 }
 
-function printList(label, tags) {
-  console.log(`${label} (${tags.length}):${tags.length === 0 ? ' none' : ''}`)
-  for (const tag of tags) console.log(`  ${tag}`)
+function printList(label, items) {
+  console.log(`${label} (${items.length}):${items.length === 0 ? ' none' : ''}`)
+  for (const item of items) console.log(`  ${item}`)
 }
 
-function writeSummary(report) {
+const describeUnrecorded = (entries) =>
+  entries.map((e) => `${e.tag} (when ${e.when}, hash ${e.hash})`)
+
+function writeSummary(markdown) {
   const file = process.env.GITHUB_STEP_SUMMARY
-  if (file) fs.appendFileSync(file, summaryMarkdown(report))
+  if (file) fs.appendFileSync(file, markdown)
 }
 
-/** Each journal entry with drizzle's hash of its .sql file, plus the tags whose file is missing. */
+/** A regular file (not a symlink, not a directory) strictly inside the migrations folder. */
+function requireRegularFile(file, what) {
+  if (!isInside(migrationsFolder, file)) throw new Error(`${what} resolves outside the folder`)
+  if (!fs.lstatSync(file).isFile()) throw new Error(`${what} is not a regular file`)
+}
+
+/**
+ * Each journal entry with its .sql text and drizzle's hash of it, plus the tags whose file is
+ * missing. parseJournal validates every tag before any of them reaches a path or the output.
+ */
 function readEntries() {
-  const journalPath = path.join(migrationsFolder, 'meta', '_journal.json')
+  const metaDir = path.join(migrationsFolder, 'meta')
+  if (fs.lstatSync(metaDir).isSymbolicLink()) throw new Error('meta is a symlink')
+  const journalPath = path.join(metaDir, '_journal.json')
+  requireRegularFile(journalPath, 'meta/_journal.json')
   const entries = parseJournal(fs.readFileSync(journalPath, 'utf8'))
   const hashed = []
   const missing = []
-  for (const entry of entries) {
+  entries.forEach((entry, i) => {
     const file = path.join(migrationsFolder, `${entry.tag}.sql`)
-    if (!fs.existsSync(file)) {
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })) {
       missing.push(entry.tag)
-      continue
+      return
     }
+    requireRegularFile(file, `journal entry ${i} (${entry.tag}.sql)`)
     // Same read as drizzle-orm/migrator.js: Buffer -> UTF-8 string -> sha256.
-    hashed.push({ ...entry, hash: migrationHash(fs.readFileSync(file).toString()) })
-  }
+    const text = fs.readFileSync(file).toString()
+    hashed.push({ ...entry, text, hash: migrationHash(text) })
+  })
   return { entries, hashed, missing }
 }
 
-function printUnrecorded(unrecorded) {
-  printList(
-    'Not recorded as applied (the migrator will skip these)',
-    unrecorded.map((e) => `${e.tag} (when ${e.when}, hash ${e.hash})`),
-  )
+/** Where an apply failed, what may have landed unrecorded, and the cause; also logged. */
+function describeFailure(failed, hashed, pending, stillPending) {
+  const pendingFiles = hashed.filter((entry) => pending.includes(entry.tag))
+  const failedAt = locateFailedStatement(pendingFiles, failed?.query)
+  const range = partialApplyRange(pending, stillPending, failedAt?.tag ?? null)
+  const failure = {
+    failedAt,
+    firstUnrecorded: range.firstUnrecorded,
+    mayHaveLanded: hashed.filter((entry) => range.mayHaveLanded.includes(entry.tag)),
+    cause: errorCause(failed, url),
+  }
+  const where = failedAt
+    ? `in ${failedAt.tag}, statement ${failedAt.statement} of ${failedAt.total}`
+    : '(failing statement not identified)'
+  console.error(`Apply FAILED ${where}.`)
+  console.error(`Cause: ${failure.cause}`)
+  console.error(`First pending migration with no row: ${failure.firstUnrecorded ?? 'none'}`)
+  if (failure.mayHaveLanded.length > 0) {
+    printList(
+      'May have landed with no row recorded (row to insert once its migration is complete)',
+      describeUnrecorded(failure.mayHaveLanded),
+    )
+  }
+  return failure
 }
 
 async function main() {
@@ -82,46 +123,53 @@ async function main() {
   const before = await readApplied(sql)
   const pending = pendingMigrations(entries, before).map((entry) => entry.tag)
   const unrecorded = unrecordedMigrations(hashed, before)
+  const orphans = orphanRows(hashed, before)
   console.log(`Mode: ${apply ? 'APPLY' : 'dry run'}`)
-  console.log(`Migrations folder: ${path.relative(process.cwd(), migrationsFolder) || '.'}`)
+  if (targetSha) console.log(`Target commit: ${targetSha}`)
   console.log(`Journal entries: ${entries.length}; applied rows: ${before.length}`)
   if (missing.length > 0) printList('Missing .sql files', missing)
-  printUnrecorded(unrecorded)
+  printList(UNRECORDED_LABEL, describeUnrecorded(unrecorded))
+  printList(
+    'Recorded but not in this journal',
+    orphans.map((row) => `hash ${row.hash} (created_at ${row.created_at})`),
+  )
   printList('Pending', pending)
   const report = {
     apply,
+    targetSha,
     journalCount: entries.length,
     appliedCount: before.length,
     pending,
     unrecorded,
     missing,
+    orphans,
   }
 
   if (missing.length > 0) {
-    writeSummary(report)
+    writeSummary(summaryMarkdown({ ...report, refused: apply }))
     console.error('The journal names .sql files that do not exist: the migrator would fail.')
     return 1
   }
   if (!apply) {
-    writeSummary(report)
+    writeSummary(summaryMarkdown(report))
     console.log('Dry run: nothing applied. Re-run with apply to run the pending migrations.')
     return 0
   }
   if (unrecorded.length > 0) {
-    writeSummary({ ...report, appliedNow: [], stillPending: pending })
+    writeSummary(summaryMarkdown({ ...report, refused: true }))
     console.error(
-      'Not applying: the entries above need a manual decision first. Each was either never ' +
-        'applied, or its file was edited after it was. See README, "Applying migrations".',
+      'Apply refused, nothing ran: the entries above need a manual decision first. Each was ' +
+        'either never applied, or its file was edited after it was. See README.',
     )
     return 1
   }
 
-  let failure = null
+  let failed = null
   if (pending.length > 0) {
     try {
       await migrate(drizzle(sql), { migrationsFolder })
     } catch (error) {
-      failure = error
+      failed = error
     }
   }
 
@@ -130,24 +178,23 @@ async function main() {
   const stillPending = pendingMigrations(entries, after).map((entry) => entry.tag)
   const unrecordedAfter = unrecordedMigrations(hashed, after)
   const appliedNow = pending.filter((tag) => !stillPending.includes(tag))
+  const failure = failed ? describeFailure(failed, hashed, pending, stillPending) : undefined
   printList('Applied now', appliedNow)
   printList('Still pending', stillPending)
-  if (unrecordedAfter.length > 0) printUnrecorded(unrecordedAfter)
-  writeSummary({
-    ...report,
-    appliedCount: after.length,
-    unrecorded: unrecordedAfter,
-    appliedNow,
-    stillPending,
-  })
+  if (unrecordedAfter.length > 0) printList(UNRECORDED_LABEL, describeUnrecorded(unrecordedAfter))
+  writeSummary(
+    summaryMarkdown({
+      ...report,
+      appliedCount: after.length,
+      unrecorded: unrecordedAfter,
+      orphans: orphanRows(hashed, after),
+      appliedNow,
+      stillPending,
+      failure,
+    }),
+  )
 
-  if (failure) {
-    // neon-http has no transactions and the migrator records rows only after every
-    // migration ran, so statements before the failure may have landed unrecorded.
-    console.error(`Migration failed: ${describe(failure)}`)
-    console.error('Statements before the failure may have run without being recorded.')
-    return 1
-  }
+  if (failed) return 1
   if (stillPending.length > 0 || unrecordedAfter.length > 0) {
     console.error('Migrator finished but entries are still pending or unrecorded.')
     return 1
@@ -160,7 +207,9 @@ main().then(
     process.exitCode = code
   },
   (error) => {
-    console.error(`Error: ${describe(error)}`)
+    const message = cleanErrorText(error instanceof Error ? error.message : String(error), url)
+    console.error(`Error: ${message}`)
+    writeSummary(errorSummary(message))
     process.exitCode = 1
   },
 )

@@ -29,13 +29,13 @@ check: lint typecheck test e2e
 migrate-gen:
     pnpm exec drizzle-kit generate
 
-# List pending DB migrations (dry run; DATABASE_URL from the environment)
+# List pending DB migrations (dry run). Dev/scratch DBs only; DATABASE_URL from .env.local
 migrate:
-    node scripts/db/migrate.mjs
+    node --env-file-if-exists=.env.local scripts/db/migrate.mjs
 
-# Apply pending DB migrations (DATABASE_URL from the environment)
+# Apply pending DB migrations. Dev/scratch DBs only; production goes through the workflow
 migrate-apply:
-    APPLY=true node scripts/db/migrate.mjs
+    APPLY=true node --env-file-if-exists=.env.local scripts/db/migrate.mjs
 
 # Drizzle Studio
 db-studio:
