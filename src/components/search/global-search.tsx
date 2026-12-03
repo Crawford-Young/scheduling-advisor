@@ -181,11 +181,13 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
         // the lib CommandItem's data-[disabled]:pointer-events-none is a PRESENCE
         // selector, and cmdk@1.1.1 renders data-disabled="false" on enabled items,
         // so every item computes pointer-events:none and real clicks fall through
-        // to the list (keyboard selection still works — no hit-testing). Fix
+        // to the list (keyboard selection still works — no hit-testing). Its
+        // data-[disabled]:opacity-50 has the same presence-selector bug and faded every
+        // item to ~3.6:1 contrast, so [&_[cmdk-item]]:opacity-100! undoes that too. Fix
         // belongs in @crawfordyoung/ui (data-[disabled=true]:...); remove this
         // override when the library ships it. Truly disabled items would need
         // re-gating then — this palette renders none.
-        className="[&_[cmdk-group-heading]]:text-muted-foreground h-auto w-full flex-col overflow-visible bg-transparent [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]]:border-b-0 [&_[cmdk-input]]:h-9 [&_[cmdk-item]]:pointer-events-auto! [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-2 [&_[cmdk-item]_svg]:h-4 [&_[cmdk-item]_svg]:w-4"
+        className="[&_[cmdk-group-heading]]:text-muted-foreground h-auto w-full flex-col overflow-visible bg-transparent [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:font-medium [&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0 [&_[cmdk-input-wrapper]]:border-b-0 [&_[cmdk-input]]:h-9 [&_[cmdk-item]]:pointer-events-auto! [&_[cmdk-item]]:px-2 [&_[cmdk-item]]:py-2 [&_[cmdk-item]]:opacity-100! [&_[cmdk-item]_svg]:h-4 [&_[cmdk-item]_svg]:w-4"
       >
         {/* Styled to match the library Input (rounded border border-input bg-background)
             so the field reads as a real input in the bar; the lib CommandInput wrapper's
@@ -201,102 +203,111 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
             aria-label="Global search"
             className="pr-12"
           />
-          <Kbd className="text-muted-foreground pointer-events-none absolute top-1/2 right-3 -translate-y-1/2">
+          <Kbd className="text-foreground pointer-events-none absolute top-1/2 right-3 -translate-y-1/2">
             ⌘K
           </Kbd>
         </div>
-        {open ? (
-          <div className="border-border bg-surface absolute top-full right-0 left-0 z-50 mt-2 overflow-hidden rounded-md border shadow-lg">
-            <CommandList>
-              <CommandEmpty>{pendingCount > 0 ? 'Searching…' : 'No results found.'}</CommandEmpty>
-              {pages.length > 0 ? (
-                <CommandGroup heading="Pages">
-                  {pages.map((page) => (
-                    <CommandItem
-                      key={page.route}
-                      value={`page:${page.route}`}
-                      onSelect={() => navigate(page.route)}
-                    >
-                      {page.label}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ) : null}
-              {eventResults !== null && eventResults.length > 0 ? (
-                <CommandGroup heading="Events">
-                  {eventResults.map((event) => (
-                    <CommandItem
-                      key={event.id}
-                      value={`event:${event.id}`}
-                      onSelect={() =>
-                        navigate(
-                          event.startAt
-                            ? `/calendar?week=${weekParamFromDate(event.startAt)}`
-                            : '/calendar',
-                        )
-                      }
-                    >
-                      <span>{event.title}</span>
-                      <span className="text-muted-foreground ml-auto text-xs">
-                        {event.startAt
-                          ? event.startAt.toLocaleDateString(undefined, {
-                              month: 'short',
-                              day: 'numeric',
-                            })
-                          : null}
-                        {event.location ? ` · ${event.location}` : null}
-                      </span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ) : null}
-              {activityResults !== null && activityResults.length > 0 ? (
-                <CommandGroup heading="Activities">
-                  {activityResults.map((activity) => (
-                    <CommandItem
-                      key={activity.id}
-                      value={`activity:${activity.id}`}
-                      onSelect={() =>
-                        navigate(`/activities?q=${encodeURIComponent(activity.title)}`)
-                      }
-                    >
-                      {activity.title}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ) : null}
-              {reflectionResults !== null && reflectionResults.length > 0 ? (
-                <CommandGroup heading="Reflections">
-                  {reflectionResults.map((reflection) => (
-                    <CommandItem
-                      key={reflection.id}
-                      value={`reflection:${reflection.id}`}
-                      onSelect={() => navigate(`/chat/${reflection.id}`)}
-                    >
-                      {reflection.title}
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ) : null}
-              {userResults !== null && userResults.length > 0 ? (
-                <CommandGroup heading="People">
-                  {userResults.map((user) => (
-                    <CommandItem
-                      key={user.username}
-                      value={`user:${user.username}`}
-                      onSelect={() => navigate(`/u/${user.username}`)}
-                    >
-                      <span>{user.name ?? user.username}</span>
-                      <span className="text-muted-foreground ml-auto text-xs">
-                        @{user.username}
-                      </span>
-                    </CommandItem>
-                  ))}
-                </CommandGroup>
-              ) : null}
-            </CommandList>
-          </div>
-        ) : null}
+        {/* The panel and its CommandList stay mounted (hidden) while closed: cmdk always
+            points the input's aria-controls at the list id, so an unmounted list leaves
+            a dangling reference that browser axe flags on every page. Content renders
+            only while open. */}
+        <div
+          hidden={!open}
+          className="border-border bg-surface absolute top-full right-0 left-0 z-50 mt-2 overflow-hidden rounded-md border shadow-lg"
+        >
+          <CommandList>
+            {open ? (
+              <>
+                <CommandEmpty>{pendingCount > 0 ? 'Searching…' : 'No results found.'}</CommandEmpty>
+                {pages.length > 0 ? (
+                  <CommandGroup heading="Pages">
+                    {pages.map((page) => (
+                      <CommandItem
+                        key={page.route}
+                        value={`page:${page.route}`}
+                        onSelect={() => navigate(page.route)}
+                      >
+                        {page.label}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                ) : null}
+                {eventResults !== null && eventResults.length > 0 ? (
+                  <CommandGroup heading="Events">
+                    {eventResults.map((event) => (
+                      <CommandItem
+                        key={event.id}
+                        value={`event:${event.id}`}
+                        onSelect={() =>
+                          navigate(
+                            event.startAt
+                              ? `/calendar?week=${weekParamFromDate(event.startAt)}`
+                              : '/calendar',
+                          )
+                        }
+                      >
+                        <span>{event.title}</span>
+                        <span className="text-muted-foreground ml-auto text-xs">
+                          {event.startAt
+                            ? event.startAt.toLocaleDateString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                              })
+                            : null}
+                          {event.location ? ` · ${event.location}` : null}
+                        </span>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                ) : null}
+                {activityResults !== null && activityResults.length > 0 ? (
+                  <CommandGroup heading="Activities">
+                    {activityResults.map((activity) => (
+                      <CommandItem
+                        key={activity.id}
+                        value={`activity:${activity.id}`}
+                        onSelect={() =>
+                          navigate(`/activities?q=${encodeURIComponent(activity.title)}`)
+                        }
+                      >
+                        {activity.title}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                ) : null}
+                {reflectionResults !== null && reflectionResults.length > 0 ? (
+                  <CommandGroup heading="Reflections">
+                    {reflectionResults.map((reflection) => (
+                      <CommandItem
+                        key={reflection.id}
+                        value={`reflection:${reflection.id}`}
+                        onSelect={() => navigate(`/chat/${reflection.id}`)}
+                      >
+                        {reflection.title}
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                ) : null}
+                {userResults !== null && userResults.length > 0 ? (
+                  <CommandGroup heading="People">
+                    {userResults.map((user) => (
+                      <CommandItem
+                        key={user.username}
+                        value={`user:${user.username}`}
+                        onSelect={() => navigate(`/u/${user.username}`)}
+                      >
+                        <span>{user.name ?? user.username}</span>
+                        <span className="text-muted-foreground ml-auto text-xs">
+                          @{user.username}
+                        </span>
+                      </CommandItem>
+                    ))}
+                  </CommandGroup>
+                ) : null}
+              </>
+            ) : null}
+          </CommandList>
+        </div>
       </Command>
     </div>
   )
