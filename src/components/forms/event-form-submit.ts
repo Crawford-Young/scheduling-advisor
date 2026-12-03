@@ -57,8 +57,11 @@ export interface EditTimeFields {
  * STAYS fixed its time fields are read-only, so there is nothing to send — and
  * sending them would be refused: the dialog re-builds the time from minute
  * fields (seconds dropped; all-day as local 00:00–23:59), which need not equal
- * the stored instants. Turning Fixed off (or an event that was never fixed)
- * sends the time, so a move and `fixed: false` go out in ONE call.
+ * the stored instants. Sending nothing is safe because `EventFormDialog`
+ * restores the seeded time when Fixed is switched back on, so a time edited
+ * while Fixed was off can never be shown read-only and then dropped. Turning
+ * Fixed off (or an event stored not fixed) sends the time, so a move and the
+ * `fixed` change go out in ONE call.
  */
 export function editTimeFields(values: EventFormValues, storedFixed: boolean): EditTimeFields {
   if (storedFixed && values.fixed === true) return {}

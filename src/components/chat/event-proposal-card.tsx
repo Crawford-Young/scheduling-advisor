@@ -10,6 +10,7 @@ import type { DayRange } from '@/lib/chat/day-range'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
+import { cn } from '@/lib/utils'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -211,6 +212,7 @@ export interface EventProposalCardProps {
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 
 const NO_OVERLAPS: readonly DayEvent[] = []
+const CHECKING_DAY_TEXT = 'Checking your day…'
 
 /** `This overlaps a fixed event: Work.` — names every overlapped fixed event. */
 function fixedWarning(overlaps: readonly DayEvent[]): string {
@@ -241,8 +243,6 @@ export function EventProposalCard({
   const [submitting, setSubmitting] = React.useState(false)
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
-  const actionsRef = React.useRef<HTMLDivElement>(null)
-  const addAnywayRef = React.useRef<HTMLButtonElement>(null)
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
   // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
@@ -328,15 +328,20 @@ export function EventProposalCard({
   const showActions = state === 'pending' || state === 'denying'
   const warnFixed = showActions && fixedOverlaps.length > 0 && !overlapDismissed
   const checkingDay = dayLookup.status === 'loading'
+  // The first render reads false, so the status region mounts EMPTY and the
+  // "Checking your day…" text is a later insertion into it: a live region
+  // mounted with its text already in it is not announced.
+  const checkingAnnounced = React.useDeferredValue(checkingDay, false)
   const warning = warnFixed ? fixedWarning(fixedOverlaps) : null
+  const statusText =
+    warning ?? (showActions && checkingDay && checkingAnnounced ? CHECKING_DAY_TEXT : null)
 
-  // The warning replaces ✓ under the user's hands: when it appears while focus
-  // is on the card's actions, move focus to "Add anyway" so it is not lost.
-  React.useEffect(() => {
-    if (warnFixed && actionsRef.current?.contains(document.activeElement)) {
-      addAnywayRef.current?.focus()
-    }
-  }, [warnFixed])
+  // Focus is deliberately NOT moved when the warning arrives. ✓ is never on
+  // screen before it (loading shows no ✓, the lookup runs once, a failed lookup
+  // never warns), so the only action that can hold focus is ✗ Deny, which stays
+  // mounted: nothing is lost, and moving focus would turn an Enter meant for
+  // Deny into "Add anyway". The status region announces the warning, and "Add
+  // anyway" is the next Tab stop after Deny.
 
   // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
   React.useEffect(() => {
@@ -357,25 +362,19 @@ export function EventProposalCard({
           </div>
 
           {showActions ? (
-            <div ref={actionsRef} className="flex shrink-0 items-center gap-1">
-              {checkingDay ? (
-                <span role="status" className="text-muted-foreground px-1 text-xs">
-                  Checking your day…
-                </span>
-              ) : (
-                !warnFixed && (
-                  <Button
-                    ref={confirmRef}
-                    variant="ghost"
-                    size="icon"
-                    aria-label="Confirm"
-                    onClick={handleConfirm}
-                    disabled={submitting}
-                    className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
-                  >
-                    <Check className="h-4 w-4" />
-                  </Button>
-                )
+            <div className="flex shrink-0 items-center gap-1">
+              {!checkingDay && !warnFixed && (
+                <Button
+                  ref={confirmRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Confirm"
+                  onClick={handleConfirm}
+                  disabled={submitting}
+                  className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
               )}
               <Button
                 variant="ghost"
@@ -416,10 +415,11 @@ export function EventProposalCard({
           )}
         </div>
 
-        {/* Always mounted (and never display:none) so it is a live region before the
-            warning arrives; the text sits in a keyed span, so a new warning is a new
-            node and is announced. Empty, it has no height. */}
-        <div className={`flex flex-wrap items-center gap-2${warning !== null ? 'mt-3' : ''}`}>
+        {/* The card's ONE status region ("Checking your day…", then the warning).
+            Always mounted (and never display:none) so it is a live region before
+            any text arrives; the text sits in a span keyed by it, so each new
+            message is a new node and is announced. Empty, it has no height. */}
+        <div className={cn('flex flex-wrap items-center gap-2', statusText !== null && 'mt-3')}>
           {warning !== null && (
             <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
           )}
@@ -428,15 +428,17 @@ export function EventProposalCard({
             data-testid="fixed-warning"
             className="text-foreground min-w-0 flex-1 text-xs"
           >
-            {warning !== null && <span key={warning}>{warning}</span>}
+            {statusText !== null && (
+              <span
+                key={statusText}
+                className={warning === null ? 'text-muted-foreground' : undefined}
+              >
+                {statusText}
+              </span>
+            )}
           </p>
           {warning !== null && (
-            <Button
-              ref={addAnywayRef}
-              variant="outline"
-              size="sm"
-              onClick={() => setOverlapDismissed(true)}
-            >
+            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
               Add anyway
             </Button>
           )}

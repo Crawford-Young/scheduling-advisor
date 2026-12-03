@@ -414,9 +414,65 @@ describe('EventProposalCard', () => {
       render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />)
       expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
       const checking = screen.getByText('Checking your day…')
-      expect(checking.closest('[role="status"]')).not.toBeNull()
+      // The card's one always-mounted status region, not a region of its own.
+      expect(checking.closest('[role="status"]')).toBe(screen.getByTestId('fixed-warning'))
+      expect(screen.getAllByRole('status')).toHaveLength(1)
       expect(checking.closest('button')).toBeNull()
       expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+    })
+
+    it('mounts the status region empty and only then inserts "Checking your day…", so it is announced', () => {
+      // A live region mounted with its text already in it is not announced: the
+      // text must arrive as a later insertion INTO the mounted region.
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const records: MutationRecord[] = []
+      const observer = new MutationObserver((list) => records.push(...list))
+      observer.observe(host, { childList: true, subtree: true })
+      render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />, {
+        container: host,
+      })
+      records.push(...observer.takeRecords())
+      observer.disconnect()
+      const region = screen.getByTestId('fixed-warning')
+      expect(region).toHaveTextContent('Checking your day…')
+      const insertedIntoRegion = records.some(
+        (r) =>
+          r.target === region &&
+          [...r.addedNodes].some((n) => n.textContent === 'Checking your day…'),
+      )
+      expect(insertedIntoRegion).toBe(true)
+      host.remove()
+    })
+
+    it('replaces "Checking your day…" with the warning in the same region', () => {
+      const { rerender } = render(
+        <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
+      )
+      const region = screen.getByTestId('fixed-warning')
+      rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      expect(screen.getByTestId('fixed-warning')).toBe(region)
+      expect(region).toHaveTextContent('This overlaps a fixed event: Work shift.')
+      expect(region).not.toHaveTextContent('Checking your day…')
+    })
+
+    it('clears "Checking your day…" once the day is ready with no overlap', () => {
+      const { rerender } = render(
+        <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
+      )
+      rerender(<EventProposalCard {...baseProps()} dayLookup={ready([])} />)
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+    })
+
+    it('spaces the status row as separate gap-2 and mt-3 classes only while it has text', () => {
+      const { rerender } = render(<EventProposalCard {...baseProps()} />)
+      const row = screen.getByTestId('fixed-warning').parentElement!
+      expect([...row.classList]).toContain('gap-2')
+      expect([...row.classList]).not.toContain('mt-3')
+      rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      expect([...row.classList]).toEqual(expect.arrayContaining(['gap-2', 'mt-3']))
+      expect(row.className).not.toMatch(/gap-2mt-3/)
     })
 
     it('shows the confirm button and no warning when the day lookup fails', () => {
@@ -454,7 +510,7 @@ describe('EventProposalCard', () => {
       )
       const region = screen.getByTestId('fixed-warning')
       expect(region).toHaveAttribute('role', 'status')
-      expect(region).toHaveTextContent('')
+      expect(region).not.toHaveTextContent('Work shift')
       rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
       expect(screen.getByTestId('fixed-warning')).toBe(region)
       expect(region).toHaveTextContent('Work shift')
@@ -471,13 +527,25 @@ describe('EventProposalCard', () => {
       expect(screen.getByTestId('fixed-warning')).toHaveTextContent('Night shift')
     })
 
-    it('moves focus to "Add anyway" when the warning appears while focus is on the actions', () => {
+    // Intended: focus is never moved when the warning arrives. While loading, ✗
+    // Deny is the only control a keyboard user can be on, and it stays mounted,
+    // so no focus is lost; yanking it to "Add anyway" would turn an Enter meant
+    // for Deny into adding the event. The warning is announced by the status
+    // region, and "Add anyway" is the next Tab stop after Deny.
+    it('keeps focus on ✗ Deny when the warning arrives while Deny was focused during loading', () => {
       const { rerender } = render(
         <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
       )
-      screen.getByRole('button', { name: 'Deny' }).focus()
+      const deny = screen.getByRole('button', { name: 'Deny' })
+      deny.focus()
       rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
-      expect(screen.getByRole('button', { name: /add anyway/i })).toHaveFocus()
+      expect(deny).toHaveFocus()
+      expect(screen.getByRole('button', { name: /add anyway/i })).not.toHaveFocus()
+      // "Add anyway" follows Deny in document (Tab) order.
+      const addAnyway = screen.getByRole('button', { name: /add anyway/i })
+      expect(
+        deny.compareDocumentPosition(addAnyway) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
     })
 
     it('leaves focus alone when it is elsewhere as the warning appears', () => {

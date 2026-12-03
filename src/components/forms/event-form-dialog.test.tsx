@@ -5,6 +5,7 @@ import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
+import { editTimeFields } from './event-form-submit'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Repeat select can be driven in tests.
@@ -1667,6 +1668,235 @@ describe('fixed switch', () => {
       render(<EventFormDialog {...seriesProps(true)} onSubmit={onSubmit} />)
       fireEvent.click(screen.getByRole('button', { name: 'Friday' }))
       expect((await save(onSubmit)).recurrence?.weekdays).toEqual([1, 3])
+    })
+  })
+
+  // Director decision (fixed-events review): on a STORED-fixed event or series,
+  // switching Fixed back on restores the seeded time (and Repeat rule), so the
+  // read-only fields always show what will be saved; the callers then send no
+  // time for it (editTimeFields / useSeriesActions), which is now the truth.
+  describe('switching Fixed back on restores the stored time', () => {
+    const RESTORED_HINT = 'Time restored — turn off Fixed to change it'
+
+    async function setStartHour(user: ReturnType<typeof userEvent.setup>, hour: string) {
+      const field = screen.getByRole('spinbutton', { name: 'Start time hour' })
+      await user.clear(field)
+      await user.type(field, hour)
+    }
+
+    function hourValue(name: string): string | null {
+      return (screen.getByRole('spinbutton', { name }) as HTMLInputElement).value
+    }
+
+    it('event: off → move to 10:00 → on shows the stored time and saves it', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(<EventFormDialog {...editProps({ onSubmit, use24h: true })} />)
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await setStartHour(user, '10')
+      expect(hourValue('Start time hour')).toBe('10')
+      await user.click(fixedSwitch)
+
+      expect(hourValue('Start time hour')).toBe('14')
+      expect(hourValue('End time hour')).toBe('15')
+      expect(screen.getByRole('button', { name: 'Date June 18, 2025' })).toBeInTheDocument()
+      expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+      expect(screen.getByText(RESTORED_HINT)).toBeInTheDocument()
+
+      const payload = await save(onSubmit)
+      expect(payload).toMatchObject({
+        fixed: true,
+        startAt: START_AT,
+        endAt: END_AT,
+        allDay: false,
+      })
+      // The caller sends no time for a stored-fixed event that stays fixed —
+      // which is exactly what the read-only fields show.
+      expect(editTimeFields(payload, true)).toEqual({})
+    })
+
+    it('event: restores All day too', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(<EventFormDialog {...editProps({ onSubmit, use24h: true })} />)
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await user.click(screen.getByRole('switch', { name: 'All day' }))
+      await user.click(fixedSwitch)
+      expect(screen.getByRole('switch', { name: 'All day' })).not.toBeChecked()
+      expect(hourValue('Start time hour')).toBe('14')
+      expect(await save(onSubmit)).toMatchObject({ allDay: false, startAt: START_AT })
+    })
+
+    it('series: off → move and change the rule → on shows the stored rule and saves it', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({
+            onSubmit,
+            use24h: true,
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              fixed: true,
+              recurrence: { freq: 'weekly', weekdays: [1, 3], until: '2025-12-31' },
+            },
+          })}
+        />,
+      )
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await setStartHour(user, '10')
+      await user.click(screen.getByRole('button', { name: 'Friday' }))
+      await user.click(fixedSwitch)
+
+      expect(hourValue('Start time hour')).toBe('14')
+      expect(screen.getByRole('button', { name: 'Friday' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+      expect(screen.getByRole('button', { name: 'Monday' })).toHaveAttribute('aria-pressed', 'true')
+      expect(screen.getByText(RESTORED_HINT)).toBeInTheDocument()
+
+      const payload = await save(onSubmit)
+      expect(payload).toMatchObject({ fixed: true, startAt: START_AT, endAt: END_AT })
+      expect(payload.recurrence).toEqual({ freq: 'weekly', weekdays: [1, 3], until: '2025-12-31' })
+    })
+
+    it('series: restores a weekday-only rule change (time untouched)', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({
+            onSubmit,
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              fixed: true,
+              recurrence: { freq: 'weekly', weekdays: [3, 1] },
+            },
+          })}
+        />,
+      )
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await user.click(screen.getByRole('button', { name: 'Friday' }))
+      await user.click(fixedSwitch)
+      expect(screen.getByRole('button', { name: 'Friday' })).toHaveAttribute(
+        'aria-pressed',
+        'false',
+      )
+      expect(screen.getByText(RESTORED_HINT)).toBeInTheDocument()
+      expect((await save(onSubmit)).recurrence?.weekdays).toEqual([1, 3])
+    })
+
+    it('series: an unchanged rule in a different stored order is not a restore', async () => {
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              fixed: true,
+              recurrence: { freq: 'weekly', weekdays: [3, 1] },
+            },
+          })}
+        />,
+      )
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await user.click(fixedSwitch)
+      expect(screen.queryByText(RESTORED_HINT)).not.toBeInTheDocument()
+    })
+
+    it('series: restores a changed Repeat frequency', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({
+            onSubmit,
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              fixed: true,
+              recurrence: { freq: 'monthly', nthOrdinal: 3, nthWeekday: 3 },
+            },
+          })}
+        />,
+      )
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await selectComboboxOption(user, 'Repeat', 'Daily')
+      await user.click(fixedSwitch)
+      expect(screen.getByRole('combobox', { name: 'Repeat' })).toHaveTextContent('Monthly')
+      expect((await save(onSubmit)).recurrence).toEqual({
+        freq: 'monthly',
+        nthOrdinal: 3,
+        nthWeekday: 3,
+      })
+    })
+
+    it('announces the revert in the always-mounted hint region, once per revert', async () => {
+      const user = userEvent.setup()
+      render(<EventFormDialog {...editProps({ use24h: true })} />)
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      const region = screen.getByTestId('fixed-hint')
+      expect(region).toHaveAttribute('role', 'status')
+      await user.click(fixedSwitch)
+      expect(screen.getByTestId('fixed-hint')).toBe(region)
+      expect(region).toHaveTextContent('')
+      await setStartHour(user, '10')
+      await user.click(fixedSwitch)
+      expect(region).toHaveTextContent(RESTORED_HINT)
+      expect(fixedSwitch.getAttribute('aria-describedby')).toBe(region.id)
+    })
+
+    it('says nothing was restored when the time was not changed', async () => {
+      const user = userEvent.setup()
+      render(<EventFormDialog {...editProps({ use24h: true })} />)
+      const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+      await user.click(fixedSwitch)
+      await user.click(fixedSwitch)
+      expect(screen.getByTestId('fixed-hint')).toHaveTextContent(
+        'Turn off Fixed to change the time',
+      )
+      expect(screen.queryByText(RESTORED_HINT)).not.toBeInTheDocument()
+    })
+
+    it('an event stored NOT fixed keeps the edited time when Fixed is switched on, and saves it', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(
+        <EventFormDialog
+          {...editProps({
+            onSubmit,
+            use24h: true,
+            initialValues: { title: 'Lunch', startAt: START_AT, endAt: END_AT, fixed: false },
+          })}
+        />,
+      )
+      await setStartHour(user, '10')
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      expect(hourValue('Start time hour')).toBe('10')
+      expect(screen.queryByText(RESTORED_HINT)).not.toBeInTheDocument()
+      const payload = await save(onSubmit)
+      expect(payload.fixed).toBe(true)
+      expect(payload.startAt).toBe('2025-06-18T10:00:00.000Z')
+      // Stored not fixed: the caller sends the time with fixed:true.
+      expect(editTimeFields(payload, false)).toEqual({
+        startAt: '2025-06-18T10:00:00.000Z',
+        endAt: END_AT,
+        allDay: false,
+      })
     })
   })
 

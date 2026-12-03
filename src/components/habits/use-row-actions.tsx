@@ -463,8 +463,10 @@ export function useSeriesActions({
     const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
     const durationMin = Math.round((end.getTime() - start.getTime()) / MS_PER_MINUTE)
     // While a fixed series STAYS fixed its Repeat and time are read-only, so the
-    // rule is not sent (updateSeries refuses a rule change on a fixed series);
-    // turning Fixed off sends it with fixed:false in this one call (cybond-specs#9).
+    // rule is not sent (updateSeries refuses a rule change on a fixed series) —
+    // and nothing is lost: switching Fixed back on in the dialog restores the
+    // seeded rule and time. Turning Fixed off sends it with fixed:false in this
+    // one call (cybond-specs#9).
     const rule =
       series.fixed && values.fixed === true
         ? {}

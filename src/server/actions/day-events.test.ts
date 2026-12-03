@@ -3,6 +3,9 @@ import type { SQL } from 'drizzle-orm'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: vi.fn() },
+}))
 
 let selectRows: Array<Record<string, unknown>> = []
 const whereMock = vi.fn<(condition: SQL) => Array<Record<string, unknown>>>(() => selectRows)
@@ -13,6 +16,7 @@ vi.mock('@/db', () => {
 })
 
 import { auth } from '@/auth'
+import { ratelimit } from '@/lib/redis'
 import { getEventsForDay } from './day-events'
 
 // The browser's local June 2 in Chicago (CDT, UTC-5): a UTC-day filter on
@@ -33,6 +37,20 @@ describe('getEventsForDay', () => {
     vi.clearAllMocks()
     selectRows = []
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
+  })
+
+  it('rate-limits by the session user and returns an empty array when limited, without touching the DB', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await getEventsForDay(CHICAGO_JUNE_2)).toEqual([])
+    expect(ratelimit.limit).toHaveBeenCalledWith('u1')
+    expect(whereMock).not.toHaveBeenCalled()
+  })
+
+  it('does not spend a rate-limit token on a signed-out call', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await getEventsForDay(CHICAGO_JUNE_2)
+    expect(ratelimit.limit).not.toHaveBeenCalled()
   })
 
   it('returns an empty array when unauthenticated, without touching the DB', async () => {

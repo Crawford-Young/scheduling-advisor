@@ -27,6 +27,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { cn } from '@/lib/utils'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 
@@ -242,6 +243,72 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
   )
 }
 
+// ─── Fixed: the seeded time ─────────────────────────────────────────────────
+
+const FIXED_HINT = 'Turn off Fixed to change the time'
+const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
+
+/**
+ * The time and Repeat rule the dialog was seeded with. On a STORED-fixed event
+ * or series, switching Fixed back on restores these, so the read-only fields
+ * always show what will be saved (the callers send no time for it).
+ */
+interface SeededTime {
+  readonly taskDate: Date | undefined
+  readonly startTime: string
+  readonly endTime: string
+  readonly allDay: boolean
+  readonly freq: SeriesFreq | 'none'
+  readonly weekdays: readonly number[]
+  readonly monthlyMode: 'day' | 'nth'
+  readonly nthOrdinal: number | undefined
+  readonly nthWeekday: number | undefined
+  readonly untilDate: Date | undefined
+}
+
+function seedTime(initialValues: Partial<EventFormValues> | undefined): SeededTime {
+  const startAt = initialValues?.startAt
+  const recurrence = initialValues?.recurrence
+  const start = startAt ? new Date(startAt) : undefined
+  return {
+    // Anchor on the instant's LOCAL calendar day (matching `toTimeSlot`'s local
+    // read and `buildIso`'s local day-anchor on submit) — not its UTC day.
+    taskDate: start ? new Date(start.getFullYear(), start.getMonth(), start.getDate()) : undefined,
+    startTime: startAt ? toTimeSlot(startAt) : DEFAULT_START_TIME,
+    endTime: initialValues?.endAt ? toTimeSlot(initialValues.endAt) : DEFAULT_END_TIME,
+    allDay: initialValues?.allDay ?? false,
+    freq: recurrence?.freq ?? 'none',
+    weekdays: recurrence?.weekdays ?? [],
+    monthlyMode: recurrence?.nthOrdinal !== undefined ? 'nth' : 'day',
+    nthOrdinal: recurrence?.nthOrdinal,
+    nthWeekday: recurrence?.nthWeekday,
+    untilDate: recurrence?.until ? parseLocalDateString(recurrence.until) : undefined,
+  }
+}
+
+function sameDate(a: Date | undefined, b: Date | undefined): boolean {
+  return a?.getTime() === b?.getTime()
+}
+
+function sortedKey(days: readonly number[]): string {
+  return [...days].sort((x, y) => x - y).join()
+}
+
+function sameTime(a: SeededTime, b: SeededTime): boolean {
+  return (
+    sameDate(a.taskDate, b.taskDate) &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    a.allDay === b.allDay &&
+    a.freq === b.freq &&
+    sortedKey(a.weekdays) === sortedKey(b.weekdays) &&
+    a.monthlyMode === b.monthlyMode &&
+    a.nthOrdinal === b.nthOrdinal &&
+    a.nthWeekday === b.nthWeekday &&
+    sameDate(a.untilDate, b.untilDate)
+  )
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 // The library DatePicker trigger's look, for the labelled trigger below.
@@ -386,21 +453,11 @@ export function EventFormDialog({
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
-  const [taskDate, setTaskDate] = React.useState<Date | undefined>(() => {
-    if (initialValues?.startAt) {
-      const d = new Date(initialValues.startAt)
-      // Anchor on the instant's LOCAL calendar day (matching `toTimeSlot`'s local
-      // read below and `buildIso`'s local day-anchor on submit) — not its UTC day.
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate())
-    }
-    return undefined
-  })
-  const [startTime, setStartTime] = React.useState<string>(() =>
-    initialValues?.startAt ? toTimeSlot(initialValues.startAt) : DEFAULT_START_TIME,
-  )
-  const [endTime, setEndTime] = React.useState<string>(() =>
-    initialValues?.endAt ? toTimeSlot(initialValues.endAt) : DEFAULT_END_TIME,
-  )
+  // Captured once: callers conditional-mount the dialog per open.
+  const [seeded] = React.useState(() => seedTime(initialValues))
+  const [taskDate, setTaskDate] = React.useState<Date | undefined>(seeded.taskDate)
+  const [startTime, setStartTime] = React.useState<string>(seeded.startTime)
+  const [endTime, setEndTime] = React.useState<string>(seeded.endTime)
   const [color, setColor] = React.useState<CalendarEventColor>(
     (initialValues?.color as CalendarEventColor | undefined) ?? DEFAULT_COLOR,
   )
@@ -409,8 +466,10 @@ export function EventFormDialog({
   )
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
-  const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false)
+  const [allDay, setAllDay] = React.useState(seeded.allDay)
   const [fixed, setFixed] = React.useState(initialValues?.fixed ?? false)
+  // Whether the latest switch-on of Fixed restored the seeded time (hint text).
+  const [timeRestored, setTimeRestored] = React.useState(false)
   const [locationVisible, setLocationVisible] = React.useState(
     initialValues?.locationVisible ?? shareDetailsByDefault,
   )
@@ -419,25 +478,12 @@ export function EventFormDialog({
   )
 
   // ── Repeat (recurrence) ─────────────────────────────────────────────────
-  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(
-    initialValues?.recurrence?.freq ?? 'none',
-  )
-  const [weekdays, setWeekdays] = React.useState<number[]>(() => [
-    ...(initialValues?.recurrence?.weekdays ?? []),
-  ])
-  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(
-    initialValues?.recurrence?.nthOrdinal !== undefined ? 'nth' : 'day',
-  )
-  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(
-    initialValues?.recurrence?.nthOrdinal,
-  )
-  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(
-    initialValues?.recurrence?.nthWeekday,
-  )
-  const [untilDate, setUntilDate] = React.useState<Date | undefined>(() => {
-    const until = initialValues?.recurrence?.until
-    return until ? parseLocalDateString(until) : undefined
-  })
+  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(seeded.freq)
+  const [weekdays, setWeekdays] = React.useState<number[]>(() => [...seeded.weekdays])
+  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(seeded.monthlyMode)
+  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(seeded.nthOrdinal)
+  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(seeded.nthWeekday)
+  const [untilDate, setUntilDate] = React.useState<Date | undefined>(seeded.untilDate)
 
   // ── Habit tracking ──────────────────────────────────────────────────────
   const [tracked, setTracked] = React.useState(initialValues?.tracked ?? false)
@@ -497,6 +543,42 @@ export function EventFormDialog({
   // While Busy or Private nothing is shown to anyone, so the toggles are
   // aria-disabled with one hint; their values are kept and still submitted.
   const sharingDisabledHintId = SHARING_VISIBILITIES.has(visibility) ? null : sharingHintId
+
+  // A stored-fixed row (edit mode, seeded fixed) sends no time while it stays
+  // fixed, so switching Fixed back on puts the seeded time and rule back: the
+  // read-only fields then show exactly what is saved. A row stored NOT fixed
+  // keeps the edited time — its save sends the time with fixed:true.
+  const storedFixed = isEdit && initialValues?.fixed === true
+
+  function handleFixedChange(next: boolean): void {
+    setFixed(next)
+    setTimeRestored(false)
+    if (!next || !storedFixed) return
+    const current: SeededTime = {
+      taskDate,
+      startTime,
+      endTime,
+      allDay,
+      freq,
+      weekdays,
+      monthlyMode,
+      nthOrdinal,
+      nthWeekday,
+      untilDate,
+    }
+    if (sameTime(current, seeded)) return
+    setTaskDate(seeded.taskDate)
+    setStartTime(seeded.startTime)
+    setEndTime(seeded.endTime)
+    setAllDay(seeded.allDay)
+    setFreq(seeded.freq)
+    setWeekdays([...seeded.weekdays])
+    setMonthlyMode(seeded.monthlyMode)
+    setNthOrdinal(seeded.nthOrdinal)
+    setNthWeekday(seeded.nthWeekday)
+    setUntilDate(seeded.untilDate)
+    setTimeRestored(true)
+  }
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -633,14 +715,14 @@ export function EventFormDialog({
       </div>
 
       {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col">
         <div className="flex items-center gap-2">
           {/* aria-labelledby: a <label for> does not name a switch <button> in the
               browser's axe button-name check. */}
           <Switch
             id={fixedId}
             checked={fixed}
-            onCheckedChange={setFixed}
+            onCheckedChange={handleFixedChange}
             aria-labelledby={`${fixedId}-label`}
             aria-describedby={fixed ? fixedHintId : undefined}
           />
@@ -648,11 +730,17 @@ export function EventFormDialog({
             Fixed (can&apos;t be moved)
           </Label>
         </div>
-        {fixed && (
-          <p id={fixedHintId} className="text-muted-foreground text-xs">
-            Turn off Fixed to change the time
-          </p>
-        )}
+        {/* Always mounted (empty, no height, while Fixed is off) so it is a live
+            region before any text arrives: the span mounts each time Fixed turns on,
+            so its text — "Time restored" after a revert — is announced once. */}
+        <p
+          id={fixedHintId}
+          role="status"
+          data-testid="fixed-hint"
+          className={cn('text-muted-foreground text-xs', fixed && 'mt-1.5')}
+        >
+          {fixed && <span>{timeRestored ? FIXED_RESTORED_HINT : FIXED_HINT}</span>}
+        </p>
       </div>
 
       {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
