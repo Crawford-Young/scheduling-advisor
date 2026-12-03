@@ -338,3 +338,151 @@ describe('describeSegment', () => {
     expect(describeSegment({ label: 'Hold 2 of 3', seconds: 30, kind: 'work' })).toBe('Hold 2 of 3')
   })
 })
+
+describe('buildTimerSegments — per side with no rest between rounds', () => {
+  it('cues a switch back to the left between holds (the default yoga shape)', () => {
+    expect(build({ kind: 'hold', holds: 2, holdSec: 30, perSide: true })).toEqual([
+      { label: 'Left side, hold 1 of 2', seconds: 30, kind: 'work' },
+      { label: 'Switch sides', seconds: SWITCH_SIDES_SEC, kind: 'switch' },
+      { label: 'Right side, hold 1 of 2', seconds: 30, kind: 'work' },
+      { label: 'Switch sides', seconds: SWITCH_SIDES_SEC, kind: 'switch' },
+      { label: 'Left side, hold 2 of 2', seconds: 30, kind: 'work' },
+      { label: 'Switch sides', seconds: SWITCH_SIDES_SEC, kind: 'switch' },
+      { label: 'Right side, hold 2 of 2', seconds: 30, kind: 'work' },
+    ])
+  })
+
+  it('treats a zero rest like no rest', () => {
+    expect(
+      labels(build({ kind: 'hold', holds: 2, holdSec: 30, restSec: 0, perSide: true })),
+    ).toEqual([
+      'Left side, hold 1 of 2',
+      'Switch sides',
+      'Right side, hold 1 of 2',
+      'Switch sides',
+      'Left side, hold 2 of 2',
+      'Switch sides',
+      'Right side, hold 2 of 2',
+    ])
+  })
+
+  it('lets a rest stand in for the switch, still returning to the left side', () => {
+    const segments = labels(
+      build({ kind: 'hold', holds: 2, holdSec: 30, restSec: 15, perSide: true }),
+    )
+    expect(segments.slice(2, 5)).toEqual([
+      'Right side, hold 1 of 2',
+      'Rest',
+      'Left side, hold 2 of 2',
+    ])
+    expect(segments.filter((label) => label === 'Switch sides')).toHaveLength(2)
+  })
+
+  it('cues a switch between interval rounds', () => {
+    expect(
+      labels(build({ kind: 'intervals', rounds: 2, workSec: 20, restSec: 0, perSide: true })),
+    ).toEqual([
+      'Left side, work, round 1 of 2',
+      'Switch sides',
+      'Right side, work, round 1 of 2',
+      'Switch sides',
+      'Left side, work, round 2 of 2',
+      'Switch sides',
+      'Right side, work, round 2 of 2',
+    ])
+  })
+
+  it('cues a switch between rounds of a per-side circuit', () => {
+    expect(
+      labels(
+        build({
+          kind: 'circuit',
+          rounds: 2,
+          perSide: true,
+          parts: [{ id: 'l', name: 'Lunge', dose: { kind: 'duration', minutes: 0.5 } }],
+        }),
+      ),
+    ).toEqual([
+      'Lunge, left side, round 1 of 2',
+      'Switch sides',
+      'Lunge, right side, round 1 of 2',
+      'Switch sides',
+      'Lunge, left side, round 2 of 2',
+      'Switch sides',
+      'Lunge, right side, round 2 of 2',
+    ])
+  })
+
+  it('cues a switch between the sets of a per-side set part inside a circuit', () => {
+    expect(
+      labels(
+        build({
+          kind: 'circuit',
+          rounds: 1,
+          parts: [
+            {
+              id: 's',
+              name: 'Step-up',
+              dose: { kind: 'sets', sets: 2, repsMin: 8, repsMax: 8, restSec: 0, perSide: true },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      'Step-up, left side, set 1 of 2',
+      'Switch sides',
+      'Step-up, right side, set 1 of 2',
+      'Switch sides',
+      'Step-up, left side, set 2 of 2',
+      'Switch sides',
+      'Step-up, right side, set 2 of 2',
+    ])
+  })
+
+  it('adds no switch between sets that stay on one side of a per-side circuit', () => {
+    expect(
+      labels(
+        build({
+          kind: 'circuit',
+          rounds: 1,
+          perSide: true,
+          parts: [
+            {
+              id: 's',
+              name: 'Step-up',
+              dose: { kind: 'sets', sets: 2, repsMin: 8, repsMax: 8, restSec: 0, perSide: true },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      'Step-up, left side, set 1 of 2',
+      'Step-up, left side, set 2 of 2',
+      'Switch sides',
+      'Step-up, right side, set 1 of 2',
+      'Step-up, right side, set 2 of 2',
+    ])
+  })
+
+  it('adds no switch between rounds that are not per side', () => {
+    expect(labels(build({ kind: 'hold', holds: 2, holdSec: 30 }))).not.toContain('Switch sides')
+  })
+})
+
+describe('buildTimerSegments — names as written', () => {
+  it('capitalizes only a plain lowercase word, leaving deliberate casing alone', () => {
+    const part = (name: string): string =>
+      labels(
+        build({
+          kind: 'circuit',
+          rounds: 1,
+          parts: [{ id: 'p', name, dose: { kind: 'hold', holds: 1, holdSec: 30 } }],
+        }),
+      )[0]!
+    expect(part('plank')).toBe('Plank')
+    expect(part('eGym row')).toBe('eGym row')
+    expect(part('iPad stretch')).toBe('iPad stretch')
+    expect(part('x')).toBe('x')
+    expect(part('Plank')).toBe('Plank')
+  })
+})

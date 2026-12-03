@@ -55,15 +55,30 @@ function counter(noun: string, index: number, count: number): string {
   return count === 1 ? '' : `${noun} ${index} of ${count}`
 }
 
-/** Joins the non-empty pieces with commas and capitalizes the first letter. */
+// A plain lowercase word ("plank", "left side") gets a capital; anything a
+// person cased on purpose ("eGym row", "iPad stretch") is left as written.
+const PLAIN_LOWERCASE_START = /^[a-z][a-z]/
+
+/** Joins the non-empty pieces with commas, capitalizing a plain lowercase start. */
 function sentence(pieces: readonly string[], fallback: string): string {
   const text = pieces.filter((piece) => piece !== '').join(', ')
   if (text === '') return fallback
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  return PLAIN_LOWERCASE_START.test(text) ? text.charAt(0).toUpperCase() + text.slice(1) : text
 }
 
-function rest(label: string, seconds: number): TimerSegment[] {
-  return seconds > 0 ? [{ label, seconds, kind: 'rest' }] : []
+/**
+ * What runs between two rounds: the rest when there is one. A round split into
+ * sides ends on the right and the next begins on the left, so with no rest a
+ * "Switch sides" cue goes between them instead; a rest already gives that time.
+ */
+function between(label: string, seconds: number, splitsSides: boolean): TimerSegment[] {
+  if (seconds > 0) return [{ label, seconds, kind: 'rest' }]
+  return splitsSides ? [SWITCH_SEGMENT] : []
+}
+
+/** True when this dose, not an outer circuit, splits each block into sides. */
+function splitsSides(ctx: LabelContext, perSide: boolean | undefined): boolean {
+  return ctx.side === null && perSide === true
 }
 
 /**
@@ -79,9 +94,7 @@ function work(
 ): TimerSegment[] {
   const labelFor = (side: string | null): string =>
     sentence([...ctx.prefix, side ?? '', ...core, ...ctx.suffix], fallback)
-  if (ctx.side !== null || perSide !== true) {
-    return [{ label: labelFor(ctx.side), seconds, kind: 'work' }]
-  }
+  if (!splitsSides(ctx, perSide)) return [{ label: labelFor(ctx.side), seconds, kind: 'work' }]
   const [left, right] = SIDES
   return [
     { label: labelFor(left), seconds, kind: 'work' },
@@ -110,13 +123,13 @@ function partSegments(dose: PartDose, ctx: LabelContext): TimerSegment[] {
       return repeat(
         dose.holds,
         (i) => work(ctx, [counter('hold', i, dose.holds)], 'Hold', dose.holdSec, dose.perSide),
-        rest('Rest', dose.restSec ?? 0),
+        between('Rest', dose.restSec ?? 0, splitsSides(ctx, dose.perSide)),
       )
     case 'sets':
       return repeat(
         dose.sets,
         (i) => work(ctx, [counter('set', i, dose.sets)], 'Set', SET_WORK_SEC, dose.perSide),
-        rest('Rest', dose.restSec),
+        between('Rest', dose.restSec, splitsSides(ctx, dose.perSide)),
       )
     case 'intervals': {
       const effort = dose.workEffort ?? 'work'
@@ -124,7 +137,11 @@ function partSegments(dose: PartDose, ctx: LabelContext): TimerSegment[] {
         dose.rounds,
         (i) =>
           work(ctx, [effort, counter('round', i, dose.rounds)], '', dose.workSec, dose.perSide),
-        rest(sentence([dose.restEffort ?? 'rest'], ''), dose.restSec),
+        between(
+          sentence([dose.restEffort ?? 'rest'], ''),
+          dose.restSec,
+          splitsSides(ctx, dose.perSide),
+        ),
       )
     }
     case 'duration':
@@ -151,7 +168,7 @@ function circuitSegments(dose: Extract<Dose, { kind: 'circuit' }>): TimerSegment
       const [left, right] = SIDES
       return [...pass(left, round), SWITCH_SEGMENT, ...pass(right, round)]
     },
-    rest('Rest', dose.restSec ?? 0),
+    between('Rest', dose.restSec ?? 0, dose.perSide === true),
   )
 }
 
