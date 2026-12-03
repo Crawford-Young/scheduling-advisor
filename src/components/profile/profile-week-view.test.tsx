@@ -49,6 +49,7 @@ const PUBLIC_EVENT: ProfileWeekEvent = {
   location: 'Room 4',
   description: 'daily sync',
   completed: false,
+  details: [],
 }
 
 const BUSY_EVENT: ProfileWeekEvent = {

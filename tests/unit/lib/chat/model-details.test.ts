@@ -38,9 +38,52 @@ describe('cleanModelDetails', () => {
     expect(cleanModelDetails(undefined)).toEqual({ ok: true, details: undefined })
   })
 
-  it('returns a valid list unchanged', () => {
-    expect(cleanModelDetails([NOTE])).toEqual({ ok: true, details: [NOTE] })
+  it('returns a valid list, each block hidden when no shared default is given', () => {
+    expect(cleanModelDetails([NOTE])).toEqual({ ok: true, details: [{ ...NOTE, shared: false }] })
     expect(reportMessage).not.toHaveBeenCalled()
+  })
+
+  describe('shared default (cybond-specs#8)', () => {
+    it("gives a block the model left unflagged the user's default", () => {
+      expect(cleanModelDetails([NOTE], true)).toEqual({
+        ok: true,
+        details: [{ ...NOTE, shared: true }],
+      })
+      expect(cleanModelDetails([NOTE], false)).toEqual({
+        ok: true,
+        details: [{ ...NOTE, shared: false }],
+      })
+    })
+
+    it('keeps a shared value the model set, either way', () => {
+      const result = cleanModelDetails(
+        [
+          { ...NOTE, shared: false },
+          { ...NOTE, id: 'n2', shared: true },
+        ],
+        true,
+      )
+      expect(result.ok && result.details?.map((b) => b.shared)).toEqual([false, true])
+      const off = cleanModelDetails([{ ...NOTE, shared: true }], false)
+      expect(off.ok && off.details?.[0]?.shared).toBe(true)
+    })
+
+    it('still rejects a non-boolean shared the model set (never overwritten)', () => {
+      const result = cleanModelDetails([{ ...NOTE, shared: 'yes' }], true)
+      expect(result.ok).toBe(false)
+    })
+
+    it('stamps the default on an exercise block while still dropping a bad diagram', () => {
+      const result = cleanModelDetails([exercise({ shapes: [{ kind: 'blob' }] })], true)
+      expect(result.ok && result.details?.[0]?.shared).toBe(true)
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('never mutates the input blocks', () => {
+      const raw = [{ ...NOTE }]
+      cleanModelDetails(raw, true)
+      expect(raw).toEqual([NOTE])
+    })
   })
 
   it('drops a malformed diagram, reports its path, and keeps the rest of the list', () => {

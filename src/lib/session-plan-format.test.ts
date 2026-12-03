@@ -233,10 +233,10 @@ describe('summarizeSessionPlan', () => {
 })
 
 function exercise(plan: SessionPlan, id = 'ex'): DetailBlock {
-  return { id, kind: 'exercise', plan }
+  return { id, kind: 'exercise', plan, shared: false }
 }
 
-const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water' }
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water', shared: false }
 
 describe('resolveExerciseBlock', () => {
   it("returns the event's own exercise block", () => {

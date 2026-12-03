@@ -3,35 +3,17 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, calendarPrefs } from '@/db/schema'
+import { events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
-import type { Visibility } from '@/lib/schemas/visibility'
+import { resolveSharingFor } from '@/server/sharing-defaults'
 
 type EventRow = (typeof events)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
 type EventActionResult = { data: EventRow } | { error: unknown }
 type DeleteEventResult = { data: { success: boolean } } | { error: unknown }
-
-// No calendarPrefs row (or a row whose defaultVisibility somehow reads
-// undefined) falls back to the most restrictive option.
-const FALLBACK_VISIBILITY: Visibility = 'private'
-
-// Default-visibility cascade (V3): a create payload that omits `visibility`
-// falls back to the caller's `calendarPrefs.defaultVisibility`, or
-// `FALLBACK_VISIBILITY` when the caller has no prefs row at all. Module-private
-// (duplicated in series.ts, not imported: a 'use server' file exports only
-// async actions).
-async function resolveDefaultVisibility(userId: string): Promise<Visibility> {
-  const [prefs] = await db
-    .select({ defaultVisibility: calendarPrefs.defaultVisibility })
-    .from(calendarPrefs)
-    .where(eq(calendarPrefs.userId, userId))
-    .limit(1)
-  return prefs?.defaultVisibility ?? FALLBACK_VISIBILITY
-}
 
 export async function createEvent(input: unknown): Promise<EventActionResult> {
   const session = await auth()
@@ -46,7 +28,9 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
   const data = parsed.data
   const userId = session.user.id
 
-  const visibility = data.visibility ?? (await resolveDefaultVisibility(userId))
+  // Omitted visibility / location / description flags follow the caller's
+  // calendarPrefs (cybond-specs#8), shared with createSeries and createEvents.
+  const sharing = await resolveSharingFor(userId, data)
 
   // No server-side seeding here — a created event is a standalone/one-off
   // original; only generateEventsForSeries (src/server/generation.ts)
@@ -62,7 +46,9 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
       endAt: data.endAt ? new Date(data.endAt) : null,
       allDay: data.allDay ?? false,
       color: data.color ?? null,
-      visibility,
+      visibility: sharing.visibility,
+      locationVisible: sharing.locationVisible,
+      descriptionVisible: sharing.descriptionVisible,
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
       details: data.details ?? [],
@@ -135,6 +121,10 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (fields.allDay !== undefined) updateValues.allDay = fields.allDay
   if (fields.color !== undefined) updateValues.color = fields.color
   if (fields.visibility !== undefined) updateValues.visibility = fields.visibility
+  if (fields.locationVisible !== undefined) updateValues.locationVisible = fields.locationVisible
+  if (fields.descriptionVisible !== undefined) {
+    updateValues.descriptionVisible = fields.descriptionVisible
+  }
   if (fields.status !== undefined) updateValues.status = fields.status
   if (fields.locked !== undefined) updateValues.locked = fields.locked
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked

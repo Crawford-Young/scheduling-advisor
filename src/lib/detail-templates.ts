@@ -15,30 +15,34 @@ export type DetailTemplateKey = 'meeting' | 'class' | 'appointment' | 'errand'
 export interface DetailTemplate {
   readonly key: DetailTemplateKey
   readonly label: string
-  readonly build: () => DraftDetailBlock[]
+  /** `shared` seeds every block's Shared flag (the user's shareDetailsByDefault). */
+  readonly build: (shared?: boolean) => DraftDetailBlock[]
 }
 
 const EMPTY = ''
+// Hidden from other people unless the caller seeds it shared (cybond-specs#8).
+const DEFAULT_SHARED = false
 
 function newId(): string {
   return crypto.randomUUID()
 }
 
-function checklist(label: string, itemCount: number): ChecklistBlock {
+function checklist(label: string, itemCount: number, shared: boolean): ChecklistBlock {
   return {
     id: newId(),
     kind: 'checklist',
     label,
     items: Array.from({ length: itemCount }, () => ({ id: newId(), text: EMPTY, done: false })),
+    shared,
   }
 }
 
-function link(label: string): LinkBlock {
-  return { id: newId(), kind: 'link', label, url: EMPTY }
+function link(label: string, shared: boolean): LinkBlock {
+  return { id: newId(), kind: 'link', label, url: EMPTY, shared }
 }
 
-function note(): NoteBlock {
-  return { id: newId(), kind: 'note', text: EMPTY }
+function note(shared: boolean): NoteBlock {
+  return { id: newId(), kind: 'note', text: EMPTY, shared }
 }
 
 const AGENDA_ITEMS = 3
@@ -49,13 +53,24 @@ export const DETAIL_TEMPLATES: readonly DetailTemplate[] = [
   {
     key: 'meeting',
     label: 'Meeting',
-    build: () => [checklist('Agenda', AGENDA_ITEMS), link('Meeting link')],
+    build: (shared = DEFAULT_SHARED) => [
+      checklist('Agenda', AGENDA_ITEMS, shared),
+      link('Meeting link', shared),
+    ],
   },
-  { key: 'class', label: 'Class', build: () => [note(), link('Class page')] },
+  {
+    key: 'class',
+    label: 'Class',
+    build: (shared = DEFAULT_SHARED) => [note(shared), link('Class page', shared)],
+  },
   {
     key: 'appointment',
     label: 'Appointment',
-    build: () => [checklist('Bring', BRING_ITEMS), note()],
+    build: (shared = DEFAULT_SHARED) => [checklist('Bring', BRING_ITEMS, shared), note(shared)],
   },
-  { key: 'errand', label: 'Errand', build: () => [checklist('To do', ERRAND_ITEMS)] },
+  {
+    key: 'errand',
+    label: 'Errand',
+    build: (shared = DEFAULT_SHARED) => [checklist('To do', ERRAND_ITEMS, shared)],
+  },
 ]

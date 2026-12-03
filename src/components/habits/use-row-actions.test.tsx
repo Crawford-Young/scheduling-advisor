@@ -65,9 +65,17 @@ interface MockEventValues {
   readonly details?: readonly unknown[]
 }
 
-const EVENT_DETAILS: readonly DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Bring ID' }]
+const EVENT_DETAILS: readonly DetailBlock[] = [
+  { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
+]
 const SERIES_DETAILS: readonly DetailBlock[] = [
-  { id: 'c1', kind: 'checklist', label: 'Pack', items: [{ id: 'i1', text: 'Mat', done: false }] },
+  {
+    id: 'c1',
+    kind: 'checklist',
+    label: 'Pack',
+    items: [{ id: 'i1', text: 'Mat', done: false }],
+    shared: false,
+  },
 ]
 
 const EVENT_SUBMIT: MockEventValues = {
@@ -81,7 +89,7 @@ const EVENT_SUBMIT: MockEventValues = {
   visibility: 'public',
   tracked: true,
   weeklyTarget: 2,
-  details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
+  details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
@@ -109,7 +117,9 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-12-31' },
   tracked: true,
   weeklyTarget: 3,
-  details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
+  details: [
+    { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+  ],
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -394,7 +404,7 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
-        details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
+        details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -650,7 +660,9 @@ describe('useSeriesActions', () => {
       weekdays: [1, 3, 5],
       startMinutes: 540, // 9:00 AM local
       durationMin: 30,
-      details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
+      details: [
+        { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+      ],
     })
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()

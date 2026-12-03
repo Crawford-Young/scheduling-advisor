@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { visibilitySchema } from '@/lib/schemas/visibility'
+import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 
@@ -19,6 +19,7 @@ const eventBaseShape = z.object({
   visibility: visibilitySchema.optional(),
   location: z.string().max(MAX_LOCATION_LENGTH).nullable().optional(),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
+  ...detailVisibilityShape,
   ...trackingShape,
   details: detailBlocksSchema.optional(),
 })

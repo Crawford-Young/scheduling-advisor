@@ -30,11 +30,18 @@ const PLAN = {
   ],
 }
 
-const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Hello' }
-const LINK: DetailBlock = { id: 'l1', kind: 'link', label: 'Docs', url: 'https://a.example' }
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Hello', shared: false }
+const LINK: DetailBlock = {
+  id: 'l1',
+  kind: 'link',
+  label: 'Docs',
+  url: 'https://a.example',
+  shared: false,
+}
 const CHECKLIST: DetailBlock = {
   id: 'c1',
   kind: 'checklist',
+  shared: false,
   label: 'Bring',
   items: [
     { id: 'i1', text: 'Towel', done: false },
@@ -89,7 +96,7 @@ describe('DetailsEditor — adding blocks', () => {
     expect(screen.getByRole('group', { name: 'Link 2' })).toBeInTheDocument()
     const blocks = lastBlocks(onChange)
     expect(blocks.map((b) => b.kind)).toEqual(['note', 'checklist', 'link', 'link'])
-    expect(blocks[0]).toEqual({ id: expect.any(String), kind: 'note', text: '' })
+    expect(blocks[0]).toEqual({ id: expect.any(String), kind: 'note', text: '', shared: false })
     expect(new Set(blocks.map((b) => b.id)).size).toBe(4)
   })
 
@@ -181,7 +188,9 @@ describe('DetailsEditor — editing blocks', () => {
     const text = screen.getByRole('textbox', { name: 'Note 1 text' })
     await user.clear(text)
     await user.type(text, 'Bring ID')
-    expect(lastBlocks(onChange)).toEqual([{ id: 'n1', kind: 'note', text: 'Bring ID' }])
+    expect(lastBlocks(onChange)).toEqual([
+      { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
+    ])
   })
 
   it('edits a link’s label and address', async () => {
@@ -194,7 +203,7 @@ describe('DetailsEditor — editing blocks', () => {
     await user.type(screen.getByRole('textbox', { name: 'Link 1 address' }), 'https://b.example')
     expect(lastBlocks(onChange)).toEqual([
       NOTE,
-      { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://b.example' },
+      { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://b.example', shared: false },
     ])
   })
 
@@ -215,6 +224,7 @@ describe('DetailsEditor — editing blocks', () => {
     expect(list).toEqual({
       id: 'c1',
       kind: 'checklist',
+      shared: false,
       label: 'Pack',
       items: [
         { id: 'i1', text: 'Shoes', done: true },
@@ -288,7 +298,7 @@ describe('DetailsEditor — reorder and remove', () => {
   })
 
   it('follows the moved block even when the move renumbers its name', async () => {
-    const second: DetailBlock = { id: 'n2', kind: 'note', text: 'Second' }
+    const second: DetailBlock = { id: 'n2', kind: 'note', text: 'Second', shared: false }
     const user = userEvent.setup()
     render(<Harness initial={[NOTE, second]} />)
     await user.click(screen.getByRole('button', { name: 'Move Note 1 down' }))

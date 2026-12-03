@@ -25,15 +25,22 @@ const PLAN = {
   ],
 }
 
-const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+const NOTE = { id: 'n1', kind: 'note', text: 'Bring water', shared: false }
 const CHECKLIST = {
   id: 'c1',
   kind: 'checklist',
   label: 'Bring',
   items: [{ id: 'i1', text: 'Passport', done: false }],
+  shared: false,
 }
-const LINK = { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://example.com/agenda' }
-const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN }
+const LINK = {
+  id: 'l1',
+  kind: 'link',
+  label: 'Agenda',
+  url: 'https://example.com/agenda',
+  shared: false,
+}
+const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN, shared: true }
 
 function ok(value: unknown): boolean {
   return detailBlocksSchema.safeParse(value).success

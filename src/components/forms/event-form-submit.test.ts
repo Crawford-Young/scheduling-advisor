@@ -9,7 +9,9 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const ORIGINAL_TZ = process.env['TZ']
 
-const DETAILS: readonly DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Bring water' }]
+const DETAILS: readonly DetailBlock[] = [
+  { id: 'n1', kind: 'note', text: 'Bring water', shared: false },
+]
 
 beforeAll(() => {
   process.env['TZ'] = 'America/New_York'

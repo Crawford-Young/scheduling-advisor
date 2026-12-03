@@ -7,6 +7,7 @@ import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
 import { z } from 'zod'
+import { getSharingDefaults, resolveSharing } from '@/server/sharing-defaults'
 
 type EventRow = (typeof events)['$inferSelect']
 type CreateEventsResult = { data: EventRow[] } | { error: unknown }
@@ -39,9 +40,13 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const userId = session.user.id
+  // One prefs read for the whole batch: omitted visibility / location /
+  // description flags follow the same defaults as createEvent (cybond-specs#8).
+  const defaults = await getSharingDefaults(userId)
 
   const rows = parsed.data.events.map((event) => ({
     userId,
+    ...resolveSharing(event, defaults),
     title: event.title,
     description: event.description ?? null,
     location: event.location ?? null,

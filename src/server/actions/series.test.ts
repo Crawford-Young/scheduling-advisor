@@ -244,7 +244,7 @@ describe('createSeries', () => {
   })
 
   it('inserts the details list, and an empty list when the payload omits it', async () => {
-    const details = [{ id: 'n1', kind: 'note', text: 'Bring a towel' }]
+    const details = [{ id: 'n1', kind: 'note', text: 'Bring a towel', shared: true }]
     await createSeries({ ...VALID_WEEKLY_CREATE, details })
 
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ details }))
@@ -276,8 +276,13 @@ describe('createSeries', () => {
   })
 
   describe('visibility cascade (V3)', () => {
-    it('uses the explicit visibility when provided, skipping the prefs lookup', async () => {
-      const result = await createSeries({ ...VALID_WEEKLY_CREATE, visibility: 'public' })
+    it('uses the explicit visibility and detail flags when all are provided, skipping the prefs lookup', async () => {
+      const result = await createSeries({
+        ...VALID_WEEKLY_CREATE,
+        visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: false,
+      })
 
       expect(mockSelect).not.toHaveBeenCalled()
       expect(mockInsertValues).toHaveBeenCalledWith(
@@ -421,6 +426,7 @@ describe('updateSeries', () => {
         kind: 'checklist',
         label: 'Bring',
         items: [{ id: 'i1', text: 'Mat', done: false }],
+        shared: false,
       },
     ]
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])

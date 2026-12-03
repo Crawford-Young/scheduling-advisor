@@ -158,7 +158,7 @@ const STUB_EDIT_VALUES: MockEventFormValues = {
   location: 'Office',
   description: 'notes',
   visibility: 'public',
-  details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
+  details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
 }
 
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
@@ -179,7 +179,9 @@ const STUB_RECURRING_VALUES: MockEventFormValues = {
   description: 'daily sync',
   visibility: 'busy',
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-09-30' },
-  details: [{ id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' }],
+  details: [
+    { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com', shared: false },
+  ],
 }
 
 // A "New habit" submit with Repeat turned off: the dialog clears tracking
@@ -473,7 +475,7 @@ const EVENTS = [
     description: 'leg day',
     status: 'pending' as const,
     visibility: 'public' as const,
-    details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk' }],
+    details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }],
   },
   {
     id: 'evt-done',
@@ -649,7 +651,7 @@ describe('CalendarClient — edit persistence', () => {
     expect(dialog.dataset.mode).toBe('edit')
     // details are not on the library event either — seeded from the persisted row.
     expect(JSON.parse(dialog.dataset.initialDetails!)).toEqual([
-      { id: 'n1', kind: 'note', text: 'Bring chalk' },
+      { id: 'n1', kind: 'note', text: 'Bring chalk', shared: false },
     ])
 
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
@@ -665,7 +667,7 @@ describe('CalendarClient — edit persistence', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
-        details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
+        details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -937,7 +939,7 @@ describe('CalendarClient — header New event button', () => {
         description: 'notes',
         tracked: false,
         weeklyTarget: null,
-        details: [{ id: 'n9', kind: 'note', text: 'Edited note' }],
+        details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -1020,7 +1022,9 @@ describe('CalendarClient — New event recurrence routing', () => {
       visibility: 'busy',
       tracked: false,
       weeklyTarget: null,
-      details: [{ id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' }],
+      details: [
+        { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com', shared: false },
+      ],
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 570,

@@ -463,7 +463,13 @@ describe('deleteSeriesSchema', () => {
 
 describe('series schemas — details', () => {
   const details = [
-    { id: 'c1', kind: 'checklist', label: 'Bring', items: [{ id: 'i1', text: 'ID', done: false }] },
+    {
+      id: 'c1',
+      kind: 'checklist',
+      label: 'Bring',
+      items: [{ id: 'i1', text: 'ID', done: false }],
+      shared: false,
+    },
   ]
 
   it('createSeriesSchema accepts valid details and keeps them', () => {

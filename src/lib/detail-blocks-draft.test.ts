@@ -22,11 +22,18 @@ const PLAN = {
   ],
 } as const
 
-const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water' }
-const LINK: DetailBlock = { id: 'l1', kind: 'link', label: 'Docs', url: 'https://example.com' }
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water', shared: false }
+const LINK: DetailBlock = {
+  id: 'l1',
+  kind: 'link',
+  label: 'Docs',
+  url: 'https://example.com',
+  shared: false,
+}
 const CHECKLIST: DetailBlock = {
   id: 'c1',
   kind: 'checklist',
+  shared: false,
   label: 'Bring',
   items: [{ id: 'c1-a', text: 'Towel', done: false }],
 }
@@ -48,18 +55,32 @@ describe('new block factories', () => {
   it('builds empty drafts with fresh ids on every call', () => {
     const a = newNoteBlock()
     const b = newNoteBlock()
-    expect(a).toEqual({ id: expect.any(String), kind: 'note', text: '' })
+    expect(a).toEqual({ id: expect.any(String), kind: 'note', text: '', shared: false })
     expect(a.id).not.toBe(b.id)
-    expect(newLinkBlock()).toEqual({ id: expect.any(String), kind: 'link', label: '', url: '' })
+    expect(newLinkBlock()).toEqual({
+      id: expect.any(String),
+      kind: 'link',
+      label: '',
+      url: '',
+      shared: false,
+    })
     const list = newChecklistBlock()
     expect(list).toEqual({
       id: expect.any(String),
       kind: 'checklist',
       label: '',
       items: [{ id: expect.any(String), text: '', done: false }],
+      shared: false,
     })
     expect(list.items[0]!.id).not.toBe(list.id)
     expect(newChecklistItem()).toEqual({ id: expect.any(String), text: '', done: false })
+  })
+
+  it('seeds shared from the argument (cybond-specs#8: shareDetailsByDefault)', () => {
+    expect(newNoteBlock(true).shared).toBe(true)
+    expect(newLinkBlock(true).shared).toBe(true)
+    expect(newChecklistBlock(true).shared).toBe(true)
+    expect(newNoteBlock(false).shared).toBe(false)
   })
 })
 
@@ -68,6 +89,7 @@ describe('dropBlankChecklistItems', () => {
     const checklist: DetailBlock = {
       id: 'c1',
       kind: 'checklist',
+      shared: false,
       label: 'Agenda',
       items: [
         { id: 'a', text: '', done: false },
@@ -108,7 +130,7 @@ describe('dropBlankChecklistItems', () => {
   it('does not mutate its input and leaves other kinds untouched', () => {
     const input: DetailBlock[] = [
       { ...CHECKLIST, items: [{ id: 'a', text: '', done: false }] },
-      { id: 'n2', kind: 'note', text: '' },
+      { id: 'n2', kind: 'note', text: '', shared: false },
       EXERCISE,
     ]
     const before = JSON.stringify(input)
@@ -127,16 +149,23 @@ describe('findDetailsProblem', () => {
 
   it('names a link without an https address', () => {
     expect(
-      findDetailsProblem([LINK, { id: 'l2', kind: 'link', label: 'Site', url: 'http://x.com' }]),
+      findDetailsProblem([
+        LINK,
+        { id: 'l2', kind: 'link', label: 'Site', url: 'http://x.com', shared: false },
+      ]),
     ).toEqual({ blockId: 'l2', text: 'Link 2: enter an https:// address' })
     expect(
-      findDetailsProblem([{ id: 'l1', kind: 'link', label: 'Site', url: 'javascript:alert(1)' }]),
+      findDetailsProblem([
+        { id: 'l1', kind: 'link', label: 'Site', url: 'javascript:alert(1)', shared: false },
+      ]),
     ).toEqual({ blockId: 'l1', text: 'Link 1: enter an https:// address' })
   })
 
   it('names a link whose address is too long', () => {
     const url = `https://example.com/${'a'.repeat(3000)}`
-    expect(findDetailsProblem([{ id: 'l1', kind: 'link', label: 'Site', url }])).toEqual({
+    expect(
+      findDetailsProblem([{ id: 'l1', kind: 'link', label: 'Site', url, shared: false }]),
+    ).toEqual({
       blockId: 'l1',
       text: 'Link 1: keep the address to 2048 characters or fewer',
     })
@@ -237,10 +266,11 @@ describe('findDetailsProblem', () => {
 })
 
 describe('sameDetails', () => {
-  const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Room 4' }
+  const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Room 4', shared: false }
   const LIST: DetailBlock = {
     id: 'c1',
     kind: 'checklist',
+    shared: false,
     label: 'Bring',
     items: [{ id: 'i1', text: 'Card', done: false }],
   }
@@ -250,6 +280,7 @@ describe('sameDetails', () => {
       items: [{ done: false, text: 'Card', id: 'i1' }],
       label: 'Bring',
       kind: 'checklist',
+      shared: false,
       id: 'c1',
     } as DetailBlock
     expect(sameDetails([NOTE, LIST], [{ ...NOTE }, reordered])).toBe(true)
@@ -262,7 +293,9 @@ describe('sameDetails', () => {
     expect(
       sameDetails([LIST], [{ ...LIST, items: [{ id: 'i1', text: 'Card', done: true }] }]),
     ).toBe(false)
-    expect(sameDetails([NOTE], [{ id: 'n1', kind: 'note', txt: 'Room 4' } as never])).toBe(false)
+    expect(
+      sameDetails([NOTE], [{ id: 'n1', kind: 'note', txt: 'Room 4', shared: false } as never]),
+    ).toBe(false)
     expect(sameDetails([NOTE], [{ ...NOTE, extra: 1 } as never])).toBe(false)
   })
 

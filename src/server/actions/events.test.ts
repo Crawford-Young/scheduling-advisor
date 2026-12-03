@@ -173,7 +173,7 @@ describe('createEvent', () => {
   })
 
   it('writes the details list, and an empty list when the payload omits it', async () => {
-    const details = [{ id: 'n1', kind: 'note', text: 'Bring the form' }]
+    const details = [{ id: 'n1', kind: 'note', text: 'Bring the form', shared: false }]
     await createEvent({ title: 'Visit', details })
 
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ details }))
@@ -240,8 +240,13 @@ describe('createEvent', () => {
   })
 
   describe('visibility cascade (V3)', () => {
-    it('uses the explicit visibility when provided, skipping the prefs lookup', async () => {
-      const result = await createEvent({ title: 'Lunch', visibility: 'public' })
+    it('uses the explicit visibility and detail flags when all are provided, skipping the prefs lookup', async () => {
+      const result = await createEvent({
+        title: 'Lunch',
+        visibility: 'public',
+        locationVisible: false,
+        descriptionVisible: false,
+      })
 
       expect(mockSelect).not.toHaveBeenCalled()
       expect(mockInsertValues).toHaveBeenCalledWith(
@@ -544,6 +549,24 @@ describe('updateEvent', () => {
     })
   })
 
+  describe('location / description visibility (cybond-specs#8)', () => {
+    it('writes each flag that is provided', async () => {
+      await updateEvent({ id: VALID_ID, locationVisible: true, descriptionVisible: false })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ locationVisible: true, descriptionVisible: false }),
+      )
+    })
+
+    it('leaves both flags alone when the payload omits them', async () => {
+      await updateEvent({ id: VALID_ID, title: 'Renamed' })
+
+      const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+      expect('locationVisible' in set).toBe(false)
+      expect('descriptionVisible' in set).toBe(false)
+    })
+  })
+
   describe('details', () => {
     const DETAILS = [
       {
@@ -551,6 +574,7 @@ describe('updateEvent', () => {
         kind: 'checklist',
         label: 'Bring',
         items: [{ id: 'i1', text: 'ID', done: true }],
+        shared: true,
       },
     ]
 

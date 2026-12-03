@@ -92,6 +92,14 @@ describe('DETAIL_TEMPLATES', () => {
     }
   })
 
+  it('seeds every block hidden by default, or shared from the argument (cybond-specs#8)', () => {
+    for (const t of DETAIL_TEMPLATES) {
+      for (const b of t.build()) expect(b.shared, t.key).toBe(false)
+      for (const b of t.build(true)) expect(b.shared, t.key).toBe(true)
+      for (const b of t.build(false)) expect(b.shared, t.key).toBe(false)
+    }
+  })
+
   it('never ships a non-https url, and never an exercise block', () => {
     for (const t of DETAIL_TEMPLATES) {
       for (const b of t.build() as unknown as Draft[]) {

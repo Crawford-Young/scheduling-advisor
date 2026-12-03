@@ -247,7 +247,11 @@ describe('CalendarPage', () => {
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const client = getByTestId('calendar-client')
 
-    expect(JSON.parse(client.getAttribute('data-event-details')!)).toEqual([[note], [], []])
+    expect(JSON.parse(client.getAttribute('data-event-details')!)).toEqual([
+      [{ ...note, shared: false }],
+      [],
+      [],
+    ])
     expect(JSON.parse(client.getAttribute('data-detail-views')!)).toEqual({ noted: [note] })
     // A corrupt list is reported once, not again by the session-summary pass.
     expect(reportMessage).toHaveBeenCalledTimes(1)

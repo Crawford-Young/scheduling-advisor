@@ -446,9 +446,13 @@ describe('HabitsPage', () => {
 
     await renderPage()
 
-    expect(JSON.parse(screen.getByTestId('habit-row').dataset.details!)).toEqual([link])
+    expect(JSON.parse(screen.getByTestId('habit-row').dataset.details!)).toEqual([
+      { ...link, shared: false },
+    ])
     expect(JSON.parse(screen.getByTestId('series-row').dataset.details!)).toEqual([])
-    expect(JSON.parse(screen.getByTestId('one-off-row').dataset.details!)).toEqual([note])
+    expect(JSON.parse(screen.getByTestId('one-off-row').dataset.details!)).toEqual([
+      { ...note, shared: false },
+    ])
     expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
   })
 

@@ -1,0 +1,70 @@
+'use server'
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { auth } from '@/auth'
+import { db } from '@/db'
+import { calendarPrefs } from '@/db/schema'
+import { ratelimit } from '@/lib/redis'
+import { reportError } from '@/lib/report-error'
+import type { Visibility } from '@/lib/schemas/visibility'
+
+// Threat model: every export of a 'use server' file is a client-callable POST
+// endpoint. Identity comes ONLY from auth() inside the function; the input is
+// the answer alone, strictly parsed, so a client can never name a user.
+
+const sharingSetupSchema = z.strictObject({ accept: z.boolean() })
+
+// One question moves both defaults together (cybond-specs#8): accepting shares
+// events and their details with friends, declining keeps both private.
+const ACCEPTED_VISIBILITY: Visibility = 'friends'
+const DECLINED_VISIBILITY: Visibility = 'private'
+
+interface SharingSetupAnswer {
+  readonly accepted: boolean
+  readonly sharingSetupAt: Date
+}
+
+type SharingSetupResult = { data: SharingSetupAnswer } | { error: string }
+
+/**
+ * Records the answer to the one-time sharing setup step: sets
+ * `defaultVisibility` and `shareDetailsByDefault`, and stamps `sharingSetupAt`
+ * so the step never shows again (server truth). Upserts the prefs row, since
+ * a user who never saved Settings has none.
+ */
+export async function answerSharingSetup(input: unknown): Promise<SharingSetupResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
+
+  const { success } = await ratelimit.limit(userId)
+  if (!success) return { error: 'Too many requests' }
+
+  const parsed = sharingSetupSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Invalid answer' }
+
+  const { accept } = parsed.data
+  const sharingSetupAt = new Date()
+  const answer = {
+    defaultVisibility: accept ? ACCEPTED_VISIBILITY : DECLINED_VISIBILITY,
+    shareDetailsByDefault: accept,
+    sharingSetupAt,
+  }
+
+  try {
+    await db
+      .insert(calendarPrefs)
+      .values({ userId, ...answer })
+      .onConflictDoUpdate({
+        target: calendarPrefs.userId,
+        set: { ...answer, updatedAt: sharingSetupAt },
+      })
+      .returning()
+  } catch (error) {
+    reportError(error)
+    return { error: 'Failed to save your answer' }
+  }
+
+  revalidatePath('/', 'layout')
+  return { data: { accepted: accept, sharingSetupAt } }
+}
