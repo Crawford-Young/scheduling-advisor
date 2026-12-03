@@ -1,5 +1,11 @@
 import { test as setup, expect } from '@playwright/test'
-import { createSession, deleteSession, resetDatabase, seedBaseline } from './support/database'
+import {
+  createSession,
+  deleteSession,
+  executeRaw,
+  resetDatabase,
+  seedBaseline,
+} from './support/database'
 import { SESSION_COOKIE, SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from './support/e2e-config'
 
 // Signed-in routes the specs visit. Requesting each once here compiles it in
@@ -28,4 +34,18 @@ setup('reset, migrate, seed and warm the signed-in routes', async ({ request }) 
   } finally {
     await deleteSession(token)
   }
+})
+
+// Neon's HTTP endpoint runs one statement per request, so a migration missing a
+// `--> statement-breakpoint` fails in production. The shim must fail it too, or
+// the reset above would pass a migration production rejects.
+setup('the Neon shim refuses a multi-statement request, as Neon does', async () => {
+  setup.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+  const failure = await executeRaw('SELECT 1; SELECT 2').then(
+    () => null,
+    (error: unknown) => error,
+  )
+  expect(failure, 'a two-statement request must be refused').toBeInstanceOf(Error)
+  const cause = failure instanceof Error ? failure.cause : undefined
+  expect(String(cause ?? failure)).toMatch(/multiple commands/)
 })

@@ -2,10 +2,12 @@
  * Settings shared by playwright.config.ts, the signed-in setup and the
  * signed-in fixture. Nothing here reaches the app bundle.
  *
- * The signed-in project needs a real, EMPTY Postgres 16 database named by
- * `E2E_PG_URL` (it is wiped and re-migrated on every run). With the variable
- * unset, the signed-in specs skip and the unauthenticated suite runs against
- * the placeholder env as before.
+ * The signed-in project needs a real, disposable Postgres 16 database named
+ * by `E2E_PG_URL`: it is wiped and re-migrated on every run, so the URL is
+ * refused unless its host is local (or CI's `postgres` service) and the
+ * database name contains "e2e" (support/disposable-database.mjs). With the
+ * variable unset, the signed-in specs skip and the unauthenticated suite runs
+ * against the placeholder env as before.
  */
 
 export const E2E_PG_URL = process.env.E2E_PG_URL
@@ -15,9 +17,11 @@ export const E2E_PG_URL = process.env.E2E_PG_URL
 export const SIGNED_IN_ENABLED = Boolean(E2E_PG_URL) && !process.env.E2E_BASE_URL
 
 export const SIGNED_IN_SKIP_REASON =
-  'Signed-in e2e skipped: set E2E_PG_URL to an empty Postgres 16 database ' +
-  '(it is wiped on every run) and leave E2E_BASE_URL unset. See "Signed-in e2e" in AGENTS.md.'
+  'Signed-in e2e skipped: set E2E_PG_URL to a local Postgres 16 database whose name contains ' +
+  '"e2e" (it is wiped on every run) and leave E2E_BASE_URL unset. See "Signed-in e2e" in AGENTS.md.'
 
+// The only defaults: playwright.config.ts passes the resolved ports to the
+// helper servers, which have none of their own.
 const DEFAULT_NEON_SHIM_PORT = 4600
 const DEFAULT_FAKE_UPSTASH_PORT = 4601
 
@@ -61,5 +65,5 @@ export const SEEDED_USER: SeededUser = {
   username: 'e2e_person',
 }
 
-/** Title of the seeded event that starts today at noon UTC. */
+/** Title of the seeded event that starts at noon UTC on the day setup ran. */
 export const SEEDED_TODAY_EVENT_TITLE = 'E2E seeded standup'

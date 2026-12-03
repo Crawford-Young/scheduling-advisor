@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
+import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
+  E2E_PG_URL,
   NEON_SHIM_SQL_URL,
   SEEDED_TODAY_EVENT_TITLE,
   SEEDED_USER,
@@ -30,9 +32,11 @@ const TWO_HOURS_MS = 2 * 60 * 60 * 1000
 
 /**
  * Wipes the database and applies every migration in journal order with
- * drizzle's neon-http migrator, the path production migrations take.
+ * drizzle's neon-http migrator, the path production migrations take. Refuses
+ * first unless E2E_PG_URL names a disposable database (the shim refuses too).
  */
 export async function resetDatabase(): Promise<void> {
+  assertDisposableDatabaseUrl(E2E_PG_URL)
   await db.execute(sql.raw('DROP SCHEMA IF EXISTS drizzle CASCADE'))
   await db.execute(sql.raw('DROP SCHEMA IF EXISTS public CASCADE'))
   await db.execute(sql.raw('CREATE SCHEMA public'))
@@ -40,7 +44,7 @@ export async function resetDatabase(): Promise<void> {
 }
 
 /** Today's noon UTC: always inside the default 9-17 calendar window. */
-export function seededNoon(now: Date = new Date()): Date {
+function seededNoon(now: Date = new Date()): Date {
   return new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), NOON_UTC_HOUR),
   )
@@ -71,6 +75,28 @@ export async function seedBaseline(): Promise<void> {
       endAt: at(TWO_HOURS_MS + HALF_HOUR_MS),
     },
   ])
+}
+
+/**
+ * Runs one raw SQL string through the shim, as the app's driver would. Lets
+ * the setup prove the shim refuses what Neon refuses.
+ */
+export async function executeRaw(statement: string): Promise<void> {
+  await db.execute(sql.raw(statement))
+}
+
+/**
+ * Start of the seeded event with this title, as stored. Specs read it back
+ * rather than recompute "today", so a run crossing midnight or a week
+ * boundary still looks where setup seeded.
+ */
+export async function seededEventStart(title: string): Promise<Date> {
+  const [row] = await db
+    .select({ startAt: schema.events.startAt })
+    .from(schema.events)
+    .where(and(eq(schema.events.userId, SEEDED_USER.id), eq(schema.events.title, title)))
+  if (!row?.startAt) throw new Error(`No seeded event titled "${title}"; did setup run?`)
+  return row.startAt
 }
 
 /** A fresh Auth.js database session for the seeded user; returns its token. */
