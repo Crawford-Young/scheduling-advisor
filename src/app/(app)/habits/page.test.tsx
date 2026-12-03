@@ -249,7 +249,7 @@ function makeEventBase() {
     endAt: new Date('2026-06-22T14:00:00.000Z') as Date | null,
     allDay: false,
     status: 'pending' as 'pending' | 'completed',
-    locked: false,
+    fixed: false,
     color: null,
     visibility: 'private' as const,
     locationVisible: false,

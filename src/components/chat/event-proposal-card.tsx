@@ -1,10 +1,13 @@
 'use client'
 import * as React from 'react'
-import { Check, X } from 'lucide-react'
+import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { getEventsForDay } from '@/server/actions/day-events'
+import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
+import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
@@ -202,6 +205,14 @@ export interface EventProposalCardProps {
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
 
+/** `This overlaps a fixed event: Work.` — names every overlapped fixed event. */
+function fixedWarning(overlaps: readonly DayEvent[]): string {
+  const names = overlaps.map((event) => event.title).join(', ')
+  return overlaps.length === 1
+    ? `This overlaps a fixed event: ${names}.`
+    : `This overlaps fixed events: ${names}.`
+}
+
 export function EventProposalCard({
   title,
   date,
@@ -219,6 +230,32 @@ export function EventProposalCard({
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
+  const [fixedOverlaps, setFixedOverlaps] = React.useState<readonly DayEvent[]>([])
+  const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
+
+  // cybond-specs#9: warn before approval when the proposal overlaps a fixed
+  // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
+  // later occurrences are not checked). A failed lookup shows no warning, so
+  // approval is never blocked.
+  React.useEffect(() => {
+    let active = true
+    getEventsForDay(date)
+      .then((dayEvents) => {
+        if (active) setFixedOverlaps(overlapsFixed({ date, start, end }, dayEvents))
+      })
+      .catch(() => {
+        // No warning: the lookup is advisory only.
+      })
+    return () => {
+      active = false
+    }
+  }, [date, start, end])
+
+  // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
+  React.useEffect(() => {
+    if (overlapDismissed) confirmRef.current?.focus()
+  }, [overlapDismissed])
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
@@ -289,6 +326,7 @@ export function EventProposalCard({
     ? buildRecurrenceSummary(recurrence, recurrenceDays, recurrenceCount)
     : null
   const showActions = state === 'pending' || state === 'denying'
+  const warnFixed = showActions && fixedOverlaps.length > 0 && !overlapDismissed
 
   return (
     <Card className="shadow-sm">
@@ -305,16 +343,19 @@ export function EventProposalCard({
 
           {showActions ? (
             <div className="flex shrink-0 items-center gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Confirm"
-                onClick={handleConfirm}
-                disabled={submitting}
-                className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
-              >
-                <Check className="h-4 w-4" />
-              </Button>
+              {!warnFixed && (
+                <Button
+                  ref={confirmRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Confirm"
+                  onClick={handleConfirm}
+                  disabled={submitting}
+                  className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
@@ -353,6 +394,18 @@ export function EventProposalCard({
             </Button>
           )}
         </div>
+
+        {warnFixed && (
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
+            <p role="status" className="text-foreground min-w-0 flex-1 text-xs">
+              {fixedWarning(fixedOverlaps)}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
+              Add anyway
+            </Button>
+          </div>
+        )}
 
         {preview && <div className="mt-3">{preview}</div>}
 

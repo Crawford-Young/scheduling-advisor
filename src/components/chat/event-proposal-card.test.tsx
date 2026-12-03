@@ -4,6 +4,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { EventProposalCard } from './event-proposal-card'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import { getEventsForDay } from '@/server/actions/day-events'
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -17,9 +18,12 @@ vi.mock('@/lib/ui', () => ({
 
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+// The card loads that day's events itself (cybond-specs#9) to warn about fixed ones.
+vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
 
 const createEventMock = vi.mocked(createEvent)
 const createSeriesMock = vi.mocked(createSeries)
+const getEventsForDayMock = vi.mocked(getEventsForDay)
 
 // Local-wall-clock ISO — constructed the SAME way the component does so the
 // assertion holds in any host TZ (CI is UTC, dev is Eastern). Never a literal.
@@ -44,6 +48,8 @@ describe('EventProposalCard', () => {
   beforeEach(() => {
     createEventMock.mockReset()
     createSeriesMock.mockReset()
+    getEventsForDayMock.mockReset()
+    getEventsForDayMock.mockResolvedValue([])
     createEventMock.mockResolvedValue({
       data: { id: 'event-1', title: 'Standup' },
     } as CreateEventResult)
@@ -374,5 +380,67 @@ describe('EventProposalCard', () => {
     fireEvent.click(screen.getByRole('button', { name: /deny/i }))
     fireEvent.click(screen.getByRole('button', { name: /send/i }))
     expect(props.onDenied).toHaveBeenCalledWith('')
+  })
+
+  describe('fixed-event overlap warning (cybond-specs#9)', () => {
+    const fixedWork = {
+      id: 'wk',
+      title: 'Work shift',
+      start: new Date(2026, 5, 2, 9, 30).toISOString(),
+      end: new Date(2026, 5, 2, 17, 0).toISOString(),
+      fixed: true,
+      allDay: false,
+    }
+
+    it('loads the proposal day and shows no warning without an overlap', async () => {
+      getEventsForDayMock.mockResolvedValue([
+        { ...fixedWork, start: new Date(2026, 5, 2, 10, 0).toISOString() },
+        { ...fixedWork, id: 'x', title: 'Flexible', fixed: false },
+      ])
+      render(<EventProposalCard {...baseProps()} />)
+      await waitFor(() => expect(getEventsForDayMock).toHaveBeenCalledWith('2026-06-02'))
+      expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+    })
+
+    it('warns, naming the fixed event, and hides the confirm button', async () => {
+      getEventsForDayMock.mockResolvedValue([fixedWork])
+      render(<EventProposalCard {...baseProps()} />)
+      expect(await screen.findByText(/Work shift/)).toBeInTheDocument()
+      expect(screen.getByText(/fixed/i)).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /add anyway/i })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
+      expect(createEventMock).not.toHaveBeenCalled()
+    })
+
+    it('keeps the deny button available while warning', async () => {
+      getEventsForDayMock.mockResolvedValue([fixedWork])
+      render(<EventProposalCard {...baseProps()} />)
+      await screen.findByRole('button', { name: /add anyway/i })
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+    })
+
+    it('"Add anyway" dismisses the warning and brings back the confirm button', async () => {
+      getEventsForDayMock.mockResolvedValue([fixedWork])
+      render(<EventProposalCard {...baseProps()} />)
+      fireEvent.click(await screen.findByRole('button', { name: /add anyway/i }))
+      expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    })
+
+    it('never blocks approval when the day lookup fails', async () => {
+      getEventsForDayMock.mockRejectedValue(new Error('offline'))
+      render(<EventProposalCard {...baseProps()} />)
+      await waitFor(() => expect(getEventsForDayMock).toHaveBeenCalled())
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+    })
+
+    it('checks the anchor day for a recurring proposal', async () => {
+      getEventsForDayMock.mockResolvedValue([fixedWork])
+      render(<EventProposalCard {...baseProps()} recurrence="weekly" recurrenceDays={['Tue']} />)
+      expect(await screen.findByRole('button', { name: /add anyway/i })).toBeInTheDocument()
+      expect(getEventsForDayMock).toHaveBeenCalledWith('2026-06-02')
+    })
   })
 })

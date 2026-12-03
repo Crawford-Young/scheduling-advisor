@@ -70,7 +70,7 @@ import { reportMessage } from '@/lib/report-error'
 interface MockClientEvent {
   readonly id: string
   readonly status: string
-  readonly locked?: boolean
+  readonly fixed?: boolean
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
@@ -102,7 +102,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-has-activity-id={String('activityId' in (events[0] ?? {}))}
       data-has-activities-prop={String('activities' in rest)}
       data-evt0-status={events[0]?.status ?? ''}
-      data-evt0-locked={String(events[0]?.locked ?? '')}
+      data-evt0-fixed={String(events[0]?.fixed ?? '')}
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
       data-share-details-by-default={String(shareDetailsByDefault ?? '')}
@@ -127,7 +127,7 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
     endAt: new Date('2026-06-01T10:00:00.000Z'),
     allDay: false,
     status: 'pending',
-    locked: false,
+    fixed: false,
     color: null,
     createdAt: new Date('2026-06-01T00:00:00.000Z'),
     updatedAt: new Date('2026-06-01T00:00:00.000Z'),
@@ -180,15 +180,15 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
   })
 
-  it('maps events to client props, threading status/locked and no activityId', async () => {
-    getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', locked: true })])
+  it('maps events to client props, threading status/fixed and no activityId', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', fixed: true })])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const client = getByTestId('calendar-client')
     expect(client).toHaveAttribute('data-event-count', '1')
     expect(client).toHaveAttribute('data-evt0-id', 'evt-1')
     expect(client).toHaveAttribute('data-evt0-has-activity-id', 'false')
     expect(client).toHaveAttribute('data-evt0-status', 'completed')
-    expect(client).toHaveAttribute('data-evt0-locked', 'true')
+    expect(client).toHaveAttribute('data-evt0-fixed', 'true')
   })
 
   // cybond-specs#8: the row's Shared flags seed the edit dialog, and the

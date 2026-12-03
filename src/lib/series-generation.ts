@@ -52,6 +52,8 @@ export interface GeneratedEventSeed {
   readonly descriptionVisible: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  // Fixed (cybond-specs#9) — a fill field like tracking.
+  readonly fixed: boolean
   readonly details: readonly DetailBlock[]
   readonly startAt: Date
   readonly endAt: Date
@@ -70,6 +72,8 @@ export interface GenerationSeries {
   // Tracking fill fields — stamped onto each occurrence like visibility.
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  // Fixed (cybond-specs#9) — a fill field, never generation-affecting.
+  readonly fixed: boolean
   readonly details: readonly DetailBlock[]
   readonly freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   readonly weekdays: readonly number[] | null
@@ -296,6 +300,7 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           descriptionVisible: series.descriptionVisible,
           tracked: series.tracked,
           weeklyTarget: series.weeklyTarget,
+          fixed: series.fixed,
           details: series.details,
           startAt: slotStart,
           endAt: new Date(t + series.durationMin * MS_PER_MINUTE),

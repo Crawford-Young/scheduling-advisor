@@ -76,7 +76,7 @@ export default async function CalendarPage({
     location: e.location ?? null,
     description: e.description ?? null,
     status: e.status,
-    locked: e.locked,
+    fixed: e.fixed,
     visibility: e.visibility,
     locationVisible: e.locationVisible,
     descriptionVisible: e.descriptionVisible,

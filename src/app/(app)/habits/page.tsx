@@ -43,6 +43,7 @@ function toEventRow(event: EventRowDb): OneOffEventRow {
     visibility: event.visibility,
     locationVisible: event.locationVisible,
     descriptionVisible: event.descriptionVisible,
+    fixed: event.fixed,
     details: parseStoredDetails(event.details, 'event'),
   }
 }
@@ -59,6 +60,7 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     descriptionVisible: series.descriptionVisible,
     tracked: series.tracked,
     weeklyTarget: series.weeklyTarget,
+    fixed: series.fixed,
     // DB `freq` is a plain string but zod-validated at write time; the dialog
     // contract narrows it to the 4-value literal union.
     freq: series.freq as SeriesActionsRow['freq'],

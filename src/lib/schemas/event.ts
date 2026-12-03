@@ -21,6 +21,9 @@ const eventBaseShape = z.object({
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
   ...detailVisibilityShape,
   ...trackingShape,
+  // Fixed (cybond-specs#9): can't be moved or resized. `updateEvent` refuses a
+  // time change on a fixed row unless the same call sets `fixed: false`.
+  fixed: z.boolean().optional(),
   details: detailBlocksSchema.optional(),
 })
 
@@ -51,9 +54,6 @@ export type CreateEvent = z.infer<typeof createEventSchema>
 export const updateEventSchema = eventBaseShape.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
-  // Manual move/resize gate (mirrors tasks.locked) — UI-only, no server-side
-  // startAt/endAt guard by design.
-  locked: z.boolean().optional(),
 })
 
 export type UpdateEvent = z.infer<typeof updateEventSchema>

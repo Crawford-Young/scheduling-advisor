@@ -93,3 +93,14 @@ describe('generateEventsForSeries — sharing fill fields', () => {
     for (const row of rows) expect(row.details).toEqual(details)
   })
 })
+
+describe('generateEventsForSeries — fixed fill field (cybond-specs#9)', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([true, false])('stamps fixed=%s on every inserted row', async (fixed) => {
+    await generateEventsForSeries(seriesRow({ fixed }), new Date('2026-01-05T00:00:00.000Z'))
+    const rows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) expect(row).toMatchObject({ fixed })
+  })
+})

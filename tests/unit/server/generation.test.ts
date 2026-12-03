@@ -55,6 +55,7 @@ interface SeriesRow {
   descriptionVisible: boolean
   tracked: boolean
   weeklyTarget: number | null
+  fixed: boolean
   details: readonly DetailBlock[]
   freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   weekdays: readonly number[] | null
@@ -84,6 +85,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     descriptionVisible: false,
     tracked: false,
     weeklyTarget: null,
+    fixed: false,
     details: [],
     freq: 'weekly',
     weekdays: [1], // Monday

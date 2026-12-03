@@ -122,6 +122,23 @@ describe('createSeriesSchema — habit tracking', () => {
   })
 })
 
+describe('createSeriesSchema — fixed', () => {
+  it('accepts and passes through fixed', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('rejects a non-boolean fixed', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', fixed: 1 })
+    expect(r.success).toBe(false)
+  })
+
+  it('updateSeriesSchema accepts fixed on a partial payload', () => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), fixed: false })
+    expect(r.success && r.data.fixed).toBe(false)
+  })
+})
+
 describe('createSeriesSchema — visibility', () => {
   it.each(['public', 'friends', 'busy', 'private'] as const)(
     'accepts visibility "%s"',

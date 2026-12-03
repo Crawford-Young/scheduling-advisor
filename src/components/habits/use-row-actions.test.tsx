@@ -62,6 +62,7 @@ interface MockEventValues {
   readonly recurrence?: MockRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly fixed?: boolean
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
@@ -94,6 +95,23 @@ const EVENT_SUBMIT: MockEventValues = {
   locationVisible: false,
   descriptionVisible: true,
   details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
+}
+
+// cybond-specs#9: the user turned Fixed off AND moved the event in one save.
+const EVENT_SUBMIT_UNFIXED_MOVED: MockEventValues = {
+  title: 'Dentist',
+  startAt: '2026-07-02T11:00:00.000Z',
+  endAt: '2026-07-02T12:00:00.000Z',
+  allDay: false,
+  fixed: false,
+}
+
+const SERIES_SUBMIT_FIXED: MockEventValues = {
+  title: 'Work',
+  startAt: '2026-07-06T13:00:00.000Z',
+  endAt: '2026-07-06T21:00:00.000Z',
+  recurrence: { freq: 'weekly', weekdays: [1, 2, 3, 4, 5] },
+  fixed: true,
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
@@ -231,9 +249,16 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
           {String(initialValues?.descriptionVisible ?? '')}
         </span>
         <span data-testid="evt-share-default">{String(shareDetailsByDefault ?? '')}</span>
+        <span data-testid="evt-fixed">{String(initialValues?.fixed ?? '')}</span>
         <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
+        </button>
+        <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_UNFIXED_MOVED)}>
+          event-save-unfixed-moved
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
+          series-save-fixed
         </button>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_MIN)}>
           event-save-min
@@ -275,6 +300,7 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     visibility: 'private',
     locationVisible: true,
     descriptionVisible: false,
+    fixed: false,
     details: EVENT_DETAILS,
     ...over,
   }
@@ -331,6 +357,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     locationVisible: false,
     descriptionVisible: true,
     tracked: true,
+    fixed: false,
     weeklyTarget: 3,
     freq: 'weekly',
     weekdays: [1, 3, 5],
@@ -532,6 +559,56 @@ describe('useEventActions (one-off events)', () => {
 
 const DELETE_SERIES_TITLE = 'Delete this series?'
 const DELETE_SERIES_DESCRIPTION = 'Past and completed events are always kept.'
+
+describe('useEventActions — fixed (cybond-specs#9)', () => {
+  beforeEach(() => {
+    updateEventMock.mockClear()
+    refreshMock.mockClear()
+  })
+
+  it('seeds the dialog with the row fixed flag', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-fixed')).toHaveTextContent('true')
+  })
+
+  it('turning Fixed off and moving the event is ONE updateEvent call carrying both', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-unfixed-moved' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
+      id: 'evt-1',
+      startAt: '2026-07-02T11:00:00.000Z',
+      endAt: '2026-07-02T12:00:00.000Z',
+      fixed: false,
+    })
+  })
+})
+
+describe('useSeriesActions — fixed (cybond-specs#9)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear()
+  })
+
+  it('seeds the series edit dialog with the series fixed flag', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-fixed')).toHaveTextContent('true')
+  })
+
+  it('passes fixed through to updateSeries', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-fixed' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ id: 'series-1', fixed: true })
+  })
+})
 
 describe('useSeriesActions', () => {
   beforeEach(() => {

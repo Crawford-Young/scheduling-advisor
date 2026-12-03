@@ -62,6 +62,8 @@ const seriesBaseShape = z.object({
   ...trackingShape,
   // Fill field like title/visibility: stamped onto each generated occurrence.
   details: detailBlocksSchema.optional(),
+  // Fixed (cybond-specs#9) — a fill field, never generation-affecting.
+  fixed: z.boolean().optional(),
   freq: seriesFreqSchema,
   weekdays: z.array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)).nonempty().optional(),
   dayOfMonth: z.number().int().min(MIN_DAY_OF_MONTH).max(MAX_DAY_OF_MONTH).optional(),

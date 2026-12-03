@@ -28,9 +28,17 @@ it('events and eventSeries carry a non-null details list defaulting to empty, an
 
 it('events has the independent-original columns', () => {
   expect(events.status).toBeDefined()
-  expect(events.locked).toBeDefined()
+  expect(events.fixed).toBeDefined()
+  expect('locked' in events).toBe(false)
   expect(events.startAt).toBeDefined()
   expect(events.endAt).toBeDefined()
+})
+
+it('events and eventSeries carry a non-null fixed flag defaulting to false', () => {
+  for (const table of [events, eventSeries]) {
+    expect(table.fixed.notNull).toBe(true)
+    expect(table.fixed.default).toBe(false)
+  }
 })
 
 it('conversations carries the model column', () => {

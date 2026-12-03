@@ -66,6 +66,7 @@ describe('toEventCreateInput', () => {
       location: null,
       description: null,
       tracked: false,
+      fixed: false,
       weeklyTarget: null,
     })
   })
@@ -143,6 +144,7 @@ describe('toSeriesSubmitInput', () => {
       color: null,
       visibility: 'friends',
       tracked: true,
+      fixed: false,
       weeklyTarget: 3,
       freq: 'weekly',
       weekdays: [1, 3, 5],
@@ -194,5 +196,23 @@ describe('toSeriesSubmitInput', () => {
     })
     expect(input.locationVisible).toBe(false)
     expect(input.descriptionVisible).toBe(true)
+  })
+})
+
+describe('fixed passthrough (cybond-specs#9)', () => {
+  it('toEventCreateInput carries fixed, defaulting to false', () => {
+    expect(toEventCreateInput({ title: 'Work', fixed: true })).toMatchObject({ fixed: true })
+    expect(toEventCreateInput({ title: 'Lunch' })).toMatchObject({ fixed: false })
+  })
+
+  it('toSeriesSubmitInput carries fixed, defaulting to false', () => {
+    const values = {
+      title: 'Work',
+      startAt: new Date(2026, 0, 5, 9, 0).toISOString(),
+      endAt: new Date(2026, 0, 5, 17, 0).toISOString(),
+      recurrence: { freq: 'daily' as const },
+    }
+    expect(toSeriesSubmitInput({ ...values, fixed: true })).toMatchObject({ fixed: true })
+    expect(toSeriesSubmitInput(values)).toMatchObject({ fixed: false })
   })
 })

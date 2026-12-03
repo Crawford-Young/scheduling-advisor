@@ -16,6 +16,7 @@ import {
   Switch,
   TaskTimeFields,
   Textarea,
+  TimeInput,
   buildIso,
   toTimeSlot,
   type CalendarEventColor,
@@ -82,6 +83,12 @@ export interface EventFormValues {
    */
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  /**
+   * Fixed (cybond-specs#9): can't be moved or resized. Always emitted. While on,
+   * the time fields are read-only, so turning it off and changing the time
+   * saves both in one payload (one `updateEvent` call).
+   */
+  readonly fixed?: boolean
   /**
    * The event's or series' detail blocks, in order, as the full list (validated
    * with `detailBlocksSchema` first); a seeded exercise block passes through
@@ -236,6 +243,68 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
+interface FixedTimeFieldsProps {
+  readonly date: Date | undefined
+  readonly startTime: string
+  readonly onStartTimeChange: (time: string) => void
+  readonly endTime: string
+  readonly onEndTimeChange: (time: string) => void
+  readonly allDay: boolean
+  readonly use24h: boolean
+}
+
+/**
+ * The time fields, read-only, while Fixed is on (cybond-specs#9). The library's
+ * `TaskTimeFields` takes no `disabled`, so this renders the same library
+ * `DatePicker` and `TimeInput` it composes, with their own `disabled` prop (the
+ * only read-only mode they offer). Focus is never on them when they become
+ * read-only: the Fixed switch holds it, and its hint says how to unlock them.
+ */
+function FixedTimeFields({
+  date,
+  startTime,
+  onStartTimeChange,
+  endTime,
+  onEndTimeChange,
+  allDay,
+  use24h,
+}: FixedTimeFieldsProps): React.JSX.Element {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-1.5">
+        <Label>Date</Label>
+        <DatePicker value={date} placeholder="Pick a date" disabled />
+      </div>
+      {!allDay && (
+        <>
+          <div className="flex flex-col gap-1.5">
+            <Label>Start time</Label>
+            <TimeInput
+              label="Start time"
+              value={startTime}
+              onChange={onStartTimeChange}
+              use24h={use24h}
+              size="md"
+              disabled
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>End time</Label>
+            <TimeInput
+              label="End time"
+              value={endTime}
+              onChange={onEndTimeChange}
+              use24h={use24h}
+              size="md"
+              disabled
+            />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 export function EventFormDialog({
   open,
   onOpenChange,
@@ -275,6 +344,7 @@ export function EventFormDialog({
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
   const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false)
+  const [fixed, setFixed] = React.useState(initialValues?.fixed ?? false)
   const [locationVisible, setLocationVisible] = React.useState(
     initialValues?.locationVisible ?? shareDetailsByDefault,
   )
@@ -354,6 +424,8 @@ export function EventFormDialog({
   const monthlyModeId = React.useId()
   const untilId = React.useId()
   const trackedId = React.useId()
+  const fixedId = React.useId()
+  const fixedHintId = React.useId()
   const targetId = React.useId()
   const sharingHintId = React.useId()
   // While Busy or Private nothing is shown to anyone, so the toggles are
@@ -447,6 +519,7 @@ export function EventFormDialog({
       startAt: buildIso(taskDate, allDay ? ALL_DAY_START_TIME : startTime),
       endAt: buildIso(taskDate, allDay ? ALL_DAY_END_TIME : endTime),
       allDay,
+      fixed,
       color: color === DEFAULT_COLOR ? null : color,
       visibility,
       location: location.trim() || null,
@@ -493,13 +566,47 @@ export function EventFormDialog({
         />
       </div>
 
-      {/* All-day */}
+      {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
+      <div className="flex flex-col gap-1.5">
+        <div className="flex items-center gap-2">
+          <Switch
+            id={fixedId}
+            checked={fixed}
+            onCheckedChange={setFixed}
+            aria-describedby={fixed ? fixedHintId : undefined}
+          />
+          <Label htmlFor={fixedId}>Fixed (can&apos;t be moved)</Label>
+        </div>
+        {fixed && (
+          <p id={fixedHintId} className="text-muted-foreground text-xs">
+            Turn off Fixed to change the time
+          </p>
+        )}
+      </div>
+
+      {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
       <div className="flex items-center gap-2">
-        <Switch id={`${formId}-all-day`} checked={allDay} onCheckedChange={setAllDay} />
+        <Switch
+          id={`${formId}-all-day`}
+          checked={allDay}
+          onCheckedChange={fixed ? undefined : setAllDay}
+          aria-disabled={fixed || undefined}
+          aria-describedby={fixed ? fixedHintId : undefined}
+        />
         <Label htmlFor={`${formId}-all-day`}>All day</Label>
       </div>
 
-      {allDay ? (
+      {fixed ? (
+        <FixedTimeFields
+          date={taskDate}
+          startTime={startTime}
+          onStartTimeChange={setStartTime}
+          endTime={endTime}
+          onEndTimeChange={setEndTime}
+          allDay={allDay}
+          use24h={use24h}
+        />
+      ) : allDay ? (
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={dateFieldId}>Date</Label>
           <DatePicker value={taskDate} onValueChange={setTaskDate} placeholder="Pick a date" />

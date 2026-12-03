@@ -64,14 +64,44 @@ describe('getEventsForDay', () => {
     const startAt = new Date(2026, 5, 2, 9, 0)
     const endAt = new Date(2026, 5, 2, 10, 30)
     selectRows = [
-      { id: 'withEnd', title: 'A', startAt, endAt },
-      { id: 'noEnd', title: 'B', startAt, endAt: null },
+      { id: 'withEnd', title: 'A', startAt, endAt, fixed: false, allDay: false },
+      { id: 'noEnd', title: 'B', startAt, endAt: null, fixed: false, allDay: false },
     ]
     const { getEventsForDay } = await import('./day-events')
     const result = await getEventsForDay('2026-06-02')
     expect(result).toEqual([
-      { id: 'withEnd', title: 'A', start: startAt.toISOString(), end: endAt.toISOString() },
-      { id: 'noEnd', title: 'B', start: startAt.toISOString(), end: startAt.toISOString() },
+      {
+        id: 'withEnd',
+        title: 'A',
+        start: startAt.toISOString(),
+        end: endAt.toISOString(),
+        fixed: false,
+        allDay: false,
+      },
+      {
+        id: 'noEnd',
+        title: 'B',
+        start: startAt.toISOString(),
+        end: startAt.toISOString(),
+        fixed: false,
+        allDay: false,
+      },
+    ])
+  })
+
+  it('returns the fixed and allDay flags of each row (cybond-specs#9)', async () => {
+    const startAt = new Date(2026, 5, 2, 9, 0)
+    selectRows = [
+      { id: 'work', title: 'Work', startAt, endAt: null, fixed: true, allDay: false },
+      { id: 'trip', title: 'Trip', startAt, endAt: null, fixed: true, allDay: true },
+      { id: 'free', title: 'Free', startAt, endAt: null, fixed: false, allDay: false },
+    ]
+    const { getEventsForDay } = await import('./day-events')
+    const result = await getEventsForDay('2026-06-02')
+    expect(result.map((e) => [e.id, e.fixed, e.allDay])).toEqual([
+      ['work', true, false],
+      ['trip', true, true],
+      ['free', false, false],
     ])
   })
 })

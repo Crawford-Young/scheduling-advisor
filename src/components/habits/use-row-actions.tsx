@@ -93,6 +93,14 @@ function trackingFields(
     : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
 }
 
+/**
+ * The Fixed flag of a submit, present only when the dialog emitted it (it
+ * always does) — so a save never clears it by omission (cybond-specs#9).
+ */
+function fixedField(values: EventFormValues): { readonly fixed?: boolean } {
+  return values.fixed !== undefined ? { fixed: values.fixed } : {}
+}
+
 // ── Event rows (one-off events — never habits) ────────────────────────────────────────────────────────
 
 /** Serialized standalone-event row consumed by the one-off section controls. */
@@ -111,6 +119,8 @@ export interface EventActionsRow {
   /** Per-detail sharing (cybond-specs#8); seeds the dialog's Shared toggles. */
   readonly locationVisible: boolean
   readonly descriptionVisible: boolean
+  /** Fixed (cybond-specs#9); seeds the dialog's Fixed switch. */
+  readonly fixed: boolean
   /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
   readonly details: readonly DetailBlock[]
 }
@@ -172,6 +182,9 @@ export function useEventActions({
         location: values.location ?? null,
         description: values.description ?? null,
         ...sharingFields(values),
+        // Turning Fixed off and moving the event saves both in this ONE call,
+        // which is what lets updateEvent's fixed guard accept the time change.
+        ...fixedField(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
       })
@@ -218,6 +231,7 @@ export function useEventActions({
             description: event.description ?? undefined,
             locationVisible: event.locationVisible,
             descriptionVisible: event.descriptionVisible,
+            fixed: event.fixed,
             details: event.details,
           }}
         />
@@ -281,6 +295,8 @@ export interface SeriesActionsRow {
   /** Tracked = a habit. A fill field: applies to occurrences generated after the edit. */
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** Fixed (cybond-specs#9). A fill field: applies to occurrences generated after the edit. */
+  readonly fixed: boolean
   readonly freq: SeriesFreq
   readonly weekdays: readonly number[] | null
   readonly dayOfMonth: number | null
@@ -468,6 +484,7 @@ export function useSeriesActions({
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
         ...trackingFields(values),
+        ...fixedField(values),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -513,6 +530,7 @@ export function useSeriesActions({
             description: series.description ?? undefined,
             locationVisible: series.locationVisible,
             descriptionVisible: series.descriptionVisible,
+            fixed: series.fixed,
             recurrence: buildSeriesRecurrence(series),
             details: series.details,
           }}

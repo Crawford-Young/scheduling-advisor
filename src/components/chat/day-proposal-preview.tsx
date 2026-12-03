@@ -13,6 +13,9 @@ export interface DayEvent {
   readonly title: string
   readonly start: string
   readonly end: string
+  /** Fixed (cybond-specs#9): the proposal card warns when a proposal overlaps one. */
+  readonly fixed: boolean
+  readonly allDay: boolean
 }
 
 type PreviewState = 'ghost' | 'confirmed' | 'removed'

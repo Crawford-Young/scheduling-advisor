@@ -96,6 +96,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     color: null,
     visibility: 'private',
     tracked: false,
+    fixed: false,
     weeklyTarget: null,
     details: [],
     freq: 'weekly',
@@ -241,6 +242,14 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
     )
+  })
+
+  it('inserts fixed from the payload, defaulting to false', async () => {
+    await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+
+    await createSeries(VALID_WEEKLY_CREATE)
+    expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ fixed: false }))
   })
 
   it('inserts the details list, and an empty list when the payload omits it', async () => {
@@ -407,6 +416,29 @@ describe('updateSeries', () => {
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ tracked: true, weeklyTarget: 3 }) })
+  })
+
+  it('fill-only edit (fixed) updates the row, touches no events, and does not regenerate', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+    const result = await updateSeries({ id: VALID_ID, fixed: true })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.not.objectContaining({ generatedThrough: expect.anything() }),
+    )
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(result).toEqual({ data: seriesRow({ fixed: true }) })
+  })
+
+  it('keeps the stored fixed flag when the payload omits it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+    await updateSeries({ id: VALID_ID, title: 'Renamed' })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
   })
 
   it('keeps the stored tracking fields when the payload omits them', async () => {

@@ -1,6 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 
+describe('createEventSchema — fixed', () => {
+  it('accepts and passes through fixed', () => {
+    const r = createEventSchema.safeParse({ title: 'Work', fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('leaves fixed undefined when omitted (DB default false)', () => {
+    const r = createEventSchema.safeParse({ title: 'Work' })
+    expect(r.success && r.data.fixed).toBeUndefined()
+  })
+})
+
 describe('createEventSchema', () => {
   it('accepts a minimal payload', () => {
     const r = createEventSchema.safeParse({ title: 'Standalone dentist visit' })
@@ -150,9 +162,19 @@ describe('updateEventSchema', () => {
     expect(r.success).toBe(false)
   })
 
-  it('accepts a locked flag', () => {
+  it('accepts a fixed flag and passes it through', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('rejects a non-boolean fixed', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), fixed: 'yes' })
+    expect(r.success).toBe(false)
+  })
+
+  it('no longer carries locked (replaced by fixed)', () => {
     const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), locked: true })
-    expect(r.success).toBe(true)
+    expect(r.success && 'locked' in r.data).toBe(false)
   })
 
   it('accepts a tracking update', () => {

@@ -62,6 +62,20 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
   })
 
+  it('marks fixed events with [fixed] on their own line only (cybond-specs#9)', async () => {
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      event({ id: 'work', title: 'Work shift', fixed: true }),
+      event({ id: 'flex', title: 'Dentist', fixed: false }),
+    ] as never)
+    const ctx = await buildContextBlock('UTC', NOW)
+    const lines = ctx.split('\n')
+    const work = lines.find((l) => l.includes('[work]'))
+    const flex = lines.find((l) => l.includes('[flex]'))
+    expect(work).toContain('[fixed]')
+    expect(flex).toBeDefined()
+    expect(flex).not.toContain('[fixed]')
+  })
+
   it('includes date, timezone, and credit balance', async () => {
     const ctx = await buildContextBlock('America/New_York', NOW)
     expect(ctx).toContain('Timezone: America/New_York')

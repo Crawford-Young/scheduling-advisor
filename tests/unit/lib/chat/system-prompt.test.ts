@@ -43,4 +43,15 @@ describe('buildSystemPrompt', () => {
     expect(sys).toContain('recurrenceCount')
     expect(sys).toMatch(/never.*(per occurrence|one call per occurrence)/i)
   })
+
+  it('tells Cy to plan around fixed events and never move, overlap, edit or delete them', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toMatch(/fixed/i)
+    expect(sys).toMatch(/plan around/i)
+    expect(sys).toMatch(/never[^.]*(move|moving)/i)
+    expect(sys).toMatch(/overlap/i)
+    expect(sys).toMatch(/edit/i)
+    expect(sys).toMatch(/delet/i)
+    expect(sys).toContain('[fixed]')
+  })
 })

@@ -24,6 +24,7 @@ function makeSeries(overrides: Record<string, unknown> = {}): GenerationSeries {
     descriptionVisible: false,
     tracked: false,
     weeklyTarget: null,
+    fixed: false,
     details: [],
     freq: 'daily',
     weekdays: null,
@@ -64,5 +65,14 @@ describe('generateSeriesSeeds — sharing fill fields', () => {
     ]
     const seeds = generateSeriesSeeds({ series: makeSeries({ details }), window: WINDOW })
     for (const seed of seeds) expect(seed.details).toEqual(details)
+  })
+})
+
+// cybond-specs#9: `fixed` is a FILL field — stamped on every seed.
+describe('generateSeriesSeeds — fixed fill field', () => {
+  it.each([true, false])('stamps fixed=%s on every seed', (fixed) => {
+    const seeds = generateSeriesSeeds({ series: makeSeries({ fixed }), window: WINDOW })
+    expect(seeds.length).toBeGreaterThan(1)
+    for (const seed of seeds) expect(seed).toMatchObject({ fixed })
   })
 })

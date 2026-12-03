@@ -141,7 +141,7 @@ describe('title field', () => {
 describe('field set', () => {
   it('shows the all-day switch and time fields by default', () => {
     render(<EventFormDialog {...makeProps()} />)
-    expect(screen.getByRole('switch')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: /all day/i })).toBeInTheDocument()
     expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /pick a date/i })).toBeInTheDocument()
   })
@@ -163,13 +163,13 @@ describe('field set', () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...makeProps()} />)
     expect(screen.getByRole('spinbutton', { name: 'Start time hour' })).toBeInTheDocument()
-    await user.click(screen.getByRole('switch'))
+    await user.click(screen.getByRole('switch', { name: /all day/i }))
     expect(screen.queryByRole('spinbutton', { name: 'Start time hour' })).not.toBeInTheDocument()
   })
 
   it('hydrates allDay=true and hides time fields', () => {
     render(<EventFormDialog {...makeProps({ initialValues: { allDay: true, title: 'X' } })} />)
-    expect(screen.getByRole('switch')).toBeChecked()
+    expect(screen.getByRole('switch', { name: /all day/i })).toBeChecked()
     expect(screen.queryByRole('spinbutton', { name: 'Start time hour' })).not.toBeInTheDocument()
   })
 
@@ -304,7 +304,7 @@ describe('all-day mode', () => {
   it('keeps a Date field after toggling all-day on from timed mode', async () => {
     const user = userEvent.setup()
     render(<EventFormDialog {...makeProps()} />)
-    await user.click(screen.getByRole('switch'))
+    await user.click(screen.getByRole('switch', { name: /all day/i }))
     expect(screen.getByText('Date')).toBeInTheDocument()
     expect(screen.queryByRole('spinbutton', { name: 'Start time hour' })).not.toBeInTheDocument()
   })
@@ -1460,5 +1460,170 @@ describe('details', () => {
     await user.click(screen.getByRole('button', { name: /save/i }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual(SEEDED)
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Fixed events (cybond-specs#9)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('fixed switch', () => {
+  const START_AT = '2025-06-18T14:00:00.000Z'
+  const END_AT = '2025-06-18T15:00:00.000Z'
+  const FIXED_LABEL = "Fixed (can't be moved)"
+  const HINT = /turn off fixed to change the time/i
+  const ORIGINAL_TZ = process.env['TZ']
+
+  beforeEach(() => {
+    process.env['TZ'] = 'UTC'
+  })
+
+  afterEach(() => {
+    if (ORIGINAL_TZ === undefined) {
+      delete process.env['TZ']
+    } else {
+      process.env['TZ'] = ORIGINAL_TZ
+    }
+  })
+
+  function isReadOnly(el: HTMLElement): boolean {
+    return (
+      (el as HTMLInputElement).disabled ||
+      (el as HTMLInputElement).readOnly ||
+      el.getAttribute('aria-disabled') === 'true' ||
+      el.getAttribute('aria-readonly') === 'true'
+    )
+  }
+
+  function editProps(overrides: Partial<EventFormDialogProps> = {}): EventFormDialogProps {
+    return makeProps({
+      mode: 'edit',
+      initialValues: { title: 'Work', startAt: START_AT, endAt: END_AT, fixed: true },
+      ...overrides,
+    })
+  }
+
+  async function save(onSubmit: ReturnType<typeof vi.fn>): Promise<EventFormValues> {
+    await userEvent.setup().click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    return onSubmit.mock.calls[0]![0] as EventFormValues
+  }
+
+  it('renders an off "Fixed (can\'t be moved)" switch in create mode', () => {
+    render(<EventFormDialog {...makeProps({ mode: 'create' })} />)
+    expect(screen.getByRole('switch', { name: FIXED_LABEL })).not.toBeChecked()
+  })
+
+  it('renders the switch in edit mode, seeded from initialValues.fixed', () => {
+    render(<EventFormDialog {...editProps()} />)
+    expect(screen.getByRole('switch', { name: FIXED_LABEL })).toBeChecked()
+  })
+
+  it('offers the switch for a series edit too (Repeat shown)', () => {
+    render(
+      <EventFormDialog
+        {...editProps({
+          initialValues: {
+            title: 'Work',
+            startAt: START_AT,
+            endAt: END_AT,
+            fixed: true,
+            recurrence: { freq: 'weekly', weekdays: [1] },
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('switch', { name: FIXED_LABEL })).toBeChecked()
+  })
+
+  it('shows no hint and editable time fields while Fixed is off', () => {
+    render(
+      <EventFormDialog
+        {...editProps({ initialValues: { title: 'W', startAt: START_AT, endAt: END_AT } })}
+      />,
+    )
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+    expect(isReadOnly(screen.getByRole('spinbutton', { name: 'Start time hour' }))).toBe(false)
+    expect(isReadOnly(screen.getByRole('switch', { name: /all day/i }))).toBe(false)
+  })
+
+  it('while Fixed is on: time fields, date and all-day are read-only, with the hint', () => {
+    render(<EventFormDialog {...editProps()} />)
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+    expect(isReadOnly(screen.getByRole('spinbutton', { name: 'Start time hour' }))).toBe(true)
+    expect(isReadOnly(screen.getByRole('spinbutton', { name: 'End time hour' }))).toBe(true)
+    expect(isReadOnly(screen.getByRole('button', { name: /pick a date|jun/i }))).toBe(true)
+    expect(isReadOnly(screen.getByRole('switch', { name: /all day/i }))).toBe(true)
+  })
+
+  it('switching Fixed on in the dialog makes the time fields read-only and shows the hint', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...editProps({ initialValues: { title: 'W', startAt: START_AT, endAt: END_AT } })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    expect(screen.getByText(HINT)).toBeInTheDocument()
+    expect(isReadOnly(screen.getByRole('spinbutton', { name: 'Start time hour' }))).toBe(true)
+  })
+
+  it('switching Fixed off unlocks the time fields and removes the hint', async () => {
+    const user = userEvent.setup()
+    render(<EventFormDialog {...editProps()} />)
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+    expect(isReadOnly(screen.getByRole('spinbutton', { name: 'Start time hour' }))).toBe(false)
+  })
+
+  it('always emits fixed in the payload (false by default)', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { title: 'Lunch', startAt: START_AT, endAt: END_AT },
+        })}
+      />,
+    )
+    expect((await save(onSubmit)).fixed).toBe(false)
+  })
+
+  it('emits fixed:true after switching it on in create mode', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { title: 'Work', startAt: START_AT, endAt: END_AT },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    expect((await save(onSubmit)).fixed).toBe(true)
+  })
+
+  it('saving an untouched fixed event keeps fixed:true and the original time', async () => {
+    const onSubmit = vi.fn()
+    render(<EventFormDialog {...editProps({ onSubmit })} />)
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ fixed: true, startAt: START_AT, endAt: END_AT })
+  })
+
+  it('turning Fixed off, changing the time and saving emits ONE payload with the new time and fixed:false', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...editProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    const hour = screen.getByRole('spinbutton', { name: 'Start time hour' })
+    await user.clear(hour)
+    await user.type(hour, '11')
+    const payload = await save(onSubmit)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(payload.fixed).toBe(false)
+    expect(payload.startAt).not.toBe(START_AT)
   })
 })

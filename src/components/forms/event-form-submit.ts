@@ -59,6 +59,7 @@ export interface EventCreateInput {
   readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  readonly fixed: boolean
   /** The dialog's full block list; absent leaves the action's default (none). */
   readonly details?: readonly DetailBlock[]
 }
@@ -77,6 +78,7 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     locationVisible: values.locationVisible,
     descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
+    fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,
   }
@@ -93,6 +95,8 @@ export interface SeriesSubmitInput {
   readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** Fixed (cybond-specs#9) — a fill field like tracking. */
+  readonly fixed: boolean
   /** A fill field: stamped onto each occurrence at generation. */
   readonly details?: readonly DetailBlock[]
   readonly freq: EventFormRecurrence['freq']
@@ -148,6 +152,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     locationVisible: values.locationVisible,
     descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
+    fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,
     freq: recurrence.freq,

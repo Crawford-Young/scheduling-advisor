@@ -87,7 +87,7 @@ const events = [
     start: '2026-05-29T11:00:00.000Z',
     end: '2026-05-29T12:00:00.000Z',
     status: 'pending' as const,
-    locked: true,
+    fixed: true,
     visibility: 'busy' as const,
   },
 ]
@@ -229,12 +229,10 @@ describe('CalendarClient (unit tree)', () => {
     )
   })
 
-  it('flips the persisted lock via updateEvent', async () => {
+  it('flips the persisted fixed flag via updateEvent', async () => {
     renderClient()
     ;(capturedProps.onEventToggleLock as (e: unknown) => void)({ id: 'e3' })
-    await vi.waitFor(() =>
-      expect(mockUpdateEvent).toHaveBeenCalledWith({ id: 'e3', locked: false }),
-    )
+    await vi.waitFor(() => expect(mockUpdateEvent).toHaveBeenCalledWith({ id: 'e3', fixed: false }))
   })
 
   it('deletes via the confirm dialog', async () => {

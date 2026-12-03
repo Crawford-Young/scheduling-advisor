@@ -39,5 +39,7 @@ export async function getEventsForDay(date: string): Promise<readonly DayEvent[]
       title: row.title,
       start: row.startAt.toISOString(),
       end: (row.endAt ?? row.startAt).toISOString(),
+      fixed: row.fixed,
+      allDay: row.allDay,
     }))
 }

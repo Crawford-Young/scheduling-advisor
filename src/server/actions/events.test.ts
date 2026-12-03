@@ -75,7 +75,7 @@ function eventRow(overrides: Record<string, unknown> = {}): Record<string, unkno
     endAt: new Date('2026-01-05T19:00:00.000Z'),
     allDay: false,
     status: 'pending',
-    locked: false,
+    fixed: false,
     color: null,
     visibility: 'private',
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -119,6 +119,14 @@ describe('createEvent', () => {
 
     expect(result).toEqual({ error: 'Too many requests' })
     expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('inserts fixed from the payload, defaulting to false', async () => {
+    await createEvent({ title: 'Work', fixed: true })
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+
+    await createEvent({ title: 'Lunch' })
+    expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ fixed: false }))
   })
 
   it('rejects invalid input and does not insert', async () => {
@@ -327,7 +335,7 @@ describe('updateEvent', () => {
     expect(result).toEqual({ data: eventRow() })
   })
 
-  it('updates status independently — any field including status/locked, no grouped-edit guard', async () => {
+  it('updates status independently — any field including status/fixed, no grouped-edit guard', async () => {
     mockUpdateReturning.mockResolvedValueOnce([eventRow({ status: 'completed' })])
 
     const result = await updateEvent({ id: VALID_ID, status: 'completed' })
@@ -336,13 +344,104 @@ describe('updateEvent', () => {
     expect(result).toEqual({ data: eventRow({ status: 'completed' }) })
   })
 
-  it('updates locked independently', async () => {
-    mockUpdateReturning.mockResolvedValueOnce([eventRow({ locked: true })])
+  it('updates fixed independently', async () => {
+    mockUpdateReturning.mockResolvedValueOnce([eventRow({ fixed: true })])
 
-    const result = await updateEvent({ id: VALID_ID, locked: true })
+    const result = await updateEvent({ id: VALID_ID, fixed: true })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ locked: true }))
-    expect(result).toEqual({ data: eventRow({ locked: true }) })
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.not.objectContaining({ locked: true }))
+    expect(result).toEqual({ data: eventRow({ fixed: true }) })
+  })
+
+  describe('fixed guard (cybond-specs#9)', () => {
+    const FIXED_ERROR = { error: 'This event is fixed' }
+
+    beforeEach(() => {
+      mockSelectLimit.mockResolvedValue([eventRow({ fixed: true })])
+    })
+
+    it.each([
+      ['startAt', { startAt: '2026-01-05T19:00:00.000Z', endAt: '2026-01-05T20:00:00.000Z' }],
+      ['endAt', { endAt: '2026-01-05T19:30:00.000Z' }],
+      ['allDay', { allDay: true }],
+      ['startAt cleared', { startAt: null }],
+    ])('refuses a %s change on a fixed row and writes nothing', async (_name, change) => {
+      const result = await updateEvent({ id: VALID_ID, ...change })
+
+      expect(result).toEqual(FIXED_ERROR)
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('allows the time change when the same call sets fixed:false, in one write', async () => {
+      mockUpdateReturning.mockResolvedValueOnce([eventRow({ fixed: false })])
+
+      const result = await updateEvent({
+        id: VALID_ID,
+        startAt: '2026-01-05T19:00:00.000Z',
+        endAt: '2026-01-05T20:00:00.000Z',
+        fixed: false,
+      })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startAt: new Date('2026-01-05T19:00:00.000Z'),
+          endAt: new Date('2026-01-05T20:00:00.000Z'),
+          fixed: false,
+        }),
+      )
+    })
+
+    it('still refuses a time change when the same call sets fixed:true', async () => {
+      const result = await updateEvent({
+        id: VALID_ID,
+        endAt: '2026-01-05T19:30:00.000Z',
+        fixed: true,
+      })
+
+      expect(result).toEqual(FIXED_ERROR)
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('allows non-time edits on a fixed row', async () => {
+      mockUpdateReturning.mockResolvedValueOnce([eventRow({ fixed: true, title: 'Renamed' })])
+
+      const result = await updateEvent({
+        id: VALID_ID,
+        title: 'Renamed',
+        location: 'Office',
+        color: 'blue',
+        status: 'completed',
+      })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Renamed', location: 'Office' }),
+      )
+    })
+
+    it('treats a time value equal to the stored one as no change', async () => {
+      const result = await updateEvent({
+        id: VALID_ID,
+        title: 'Same time',
+        startAt: '2026-01-05T18:00:00.000Z',
+        endAt: '2026-01-05T19:00:00.000Z',
+        allDay: false,
+      })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not guard a non-fixed row', async () => {
+      mockSelectLimit.mockResolvedValue([eventRow({ fixed: false })])
+
+      const result = await updateEvent({ id: VALID_ID, endAt: '2026-01-05T19:30:00.000Z' })
+
+      expect(result).toHaveProperty('data')
+    })
   })
 
   it('updates every optional field when all are provided', async () => {
@@ -358,7 +457,7 @@ describe('updateEvent', () => {
       allDay: true,
       color: 'blue',
       status: 'completed' as const,
-      locked: true,
+      fixed: true,
       visibility: 'busy' as const,
     }
     mockUpdateReturning.mockResolvedValueOnce([eventRow(fullEdit)])
@@ -377,7 +476,7 @@ describe('updateEvent', () => {
         allDay: true,
         color: 'blue',
         status: 'completed',
-        locked: true,
+        fixed: true,
         visibility: 'busy',
       }),
     )

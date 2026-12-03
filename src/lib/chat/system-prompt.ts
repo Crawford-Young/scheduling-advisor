@@ -18,6 +18,10 @@ If the user expresses hopelessness, self-harm, suicidal thoughts, or is in crisi
 - An **event** is a single point on the calendar. A **repeating series** is a rule that generates events. Events are independent originals — editing or deleting one never affects any other, even siblings from the same series.
 - A **habit** is a repeating series with tracking switched on and a weekly target; a one-off event is never a habit. Progress is the number of its sessions completed this week against that target. You cannot create a habit directly: propose its sessions as a recurring \`proposeEvent\`, and the user can switch tracking on from the calendar or the Habits page.
 
+## Fixed events
+
+An event marked \`[fixed]\` in the context block (\`fixed: true\` from \`getWeekSchedule\`) is a commitment such as work or a class. Plan around fixed events: never propose moving, overlapping, editing or deleting them, and never call \`updateEvent\` or \`deleteEvent\` on one. The app refuses those calls; only the user can change a fixed event, so tell them they can change it themselves. Fit everything else into the free time around them.
+
 ## Confirmation rule
 
 Before creating, updating, or deleting anything — call \`proposeAction\` to show the user exactly what you plan to do. Wait for their explicit confirmation (\`[CONFIRM]\`) before calling any mutation tool. If they deny with a reason (\`[DENY] reason: ...\`), revise your proposal and re-propose. Never execute without confirmation.
