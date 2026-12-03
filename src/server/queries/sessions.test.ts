@@ -3,7 +3,6 @@ import type { SessionPlan } from '@/lib/schemas/session-plan'
 
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockWhere = vi.hoisted(() => vi.fn())
-const mockLeftJoin = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn())
 
@@ -22,11 +21,6 @@ vi.mock('@/db/schema', () => ({
     status: 'events.status',
     details: 'events.details',
   },
-  eventSeries: {
-    id: 'eventSeries.id',
-    userId: 'eventSeries.userId',
-    details: 'eventSeries.details',
-  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -35,7 +29,7 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { auth } from '@/auth'
-import { events, eventSeries } from '@/db/schema'
+import { events } from '@/db/schema'
 import { getSessionForEvent } from './sessions'
 
 function exerciseBlock(plan: SessionPlan): Record<string, unknown> {
@@ -54,16 +48,6 @@ const EVENT_PLAN: SessionPlan = {
   ],
 }
 
-const SERIES_PLAN: SessionPlan = {
-  routes: [
-    {
-      id: 'yoga',
-      name: 'Yoga',
-      items: [{ id: 'p', name: 'Pigeon', dose: { kind: 'hold', holds: 1, holdSec: 60 }, cues: [] }],
-    },
-  ],
-}
-
 function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: EVENT_ID,
@@ -73,8 +57,7 @@ function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
     status: 'pending',
-    eventDetails: [exerciseBlock(EVENT_PLAN)],
-    seriesDetails: [exerciseBlock(SERIES_PLAN)],
+    details: [exerciseBlock(EVENT_PLAN)],
     // A column the display shape must never carry through.
     userId: 'user-1',
     ...overrides,
@@ -86,8 +69,7 @@ beforeEach(() => {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'user-1' } } as never)
   mockLimit.mockResolvedValue([makeRow()])
   mockWhere.mockReturnValue({ limit: mockLimit })
-  mockLeftJoin.mockReturnValue({ where: mockWhere })
-  mockFrom.mockReturnValue({ leftJoin: mockLeftJoin })
+  mockFrom.mockReturnValue({ where: mockWhere })
   mockSelect.mockReturnValue({ from: mockFrom })
 })
 
@@ -118,15 +100,17 @@ describe('getSessionForEvent', () => {
     expect(mockLimit).toHaveBeenCalledWith(1)
   })
 
-  it("left-joins the event's own series, owned by the same user", async () => {
+  it("reads only the event's own columns: no series join, no series details", async () => {
     await getSessionForEvent(EVENT_ID)
 
-    expect(mockLeftJoin).toHaveBeenCalledWith(eventSeries, {
-      op: 'and',
-      args: [
-        { op: 'eq', col: events.seriesId, val: eventSeries.id },
-        { op: 'eq', col: eventSeries.userId, val: 'user-1' },
-      ],
+    expect(mockSelect).toHaveBeenCalledWith({
+      id: events.id,
+      title: events.title,
+      description: events.description,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      details: events.details,
     })
   })
 
@@ -136,7 +120,7 @@ describe('getSessionForEvent', () => {
     expect(await getSessionForEvent(EVENT_ID)).toBeNull()
   })
 
-  it('returns the display shape field by field, preferring the event plan', async () => {
+  it("returns the display shape field by field, with the event's own plan", async () => {
     const session = await getSessionForEvent(EVENT_ID)
 
     expect(session).toEqual({
@@ -150,14 +134,8 @@ describe('getSessionForEvent', () => {
     })
   })
 
-  it('falls back to the series plan when the event has none', async () => {
-    mockLimit.mockResolvedValueOnce([makeRow({ eventDetails: [] })])
-
-    expect((await getSessionForEvent(EVENT_ID))?.plan).toEqual(SERIES_PLAN)
-  })
-
-  it('returns a null plan when neither has one', async () => {
-    mockLimit.mockResolvedValueOnce([makeRow({ eventDetails: [], seriesDetails: [] })])
+  it("returns a null plan when the event's own details hold no exercise block", async () => {
+    mockLimit.mockResolvedValueOnce([makeRow({ details: [] })])
 
     expect((await getSessionForEvent(EVENT_ID))?.plan).toBeNull()
   })

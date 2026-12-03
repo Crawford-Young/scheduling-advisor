@@ -1,9 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { buildDetailViews, parseStoredDetails, safeHttpsHref, toDetailViews } from './detail-views'
-
-vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
-import { reportMessage } from '@/lib/report-error'
+import { buildDetailViews, safeHttpsHref, toDetailViews } from './detail-views'
 
 const PLAN = {
   routes: [
@@ -29,26 +26,6 @@ const BLOCKS = [
   },
   { id: 'l', kind: 'link', label: 'Join', url: 'https://meet.example.com/abc' },
 ] as unknown as DetailBlock[]
-
-beforeEach(() => vi.mocked(reportMessage).mockClear())
-
-describe('parseStoredDetails', () => {
-  it('returns a valid stored list as blocks', () => {
-    expect(parseStoredDetails(BLOCKS, 'event')).toEqual(BLOCKS)
-    expect(reportMessage).not.toHaveBeenCalled()
-  })
-
-  it('treats null and undefined (a column not yet migrated) as an empty list, silently', () => {
-    expect(parseStoredDetails(null, 'event')).toEqual([])
-    expect(parseStoredDetails(undefined, 'series')).toEqual([])
-    expect(reportMessage).not.toHaveBeenCalled()
-  })
-
-  it('reports an invalid stored value and reads it as an empty list', () => {
-    expect(parseStoredDetails([{ id: 'x', kind: 'video' }], 'series')).toEqual([])
-    expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
-  })
-})
 
 describe('toDetailViews', () => {
   it('keeps note, checklist and link blocks in order and leaves the exercise to the session block', () => {

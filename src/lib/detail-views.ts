@@ -1,10 +1,9 @@
 // Read-only views of an event's detail blocks for the calendar chip popover.
 // Pure, client-safe. The calendar page builds them server-side, field by
 // field, keyed by event id; the exercise block is not here — the popover's
-// session block (`buildSessionSummaries`) shows it, with the series fallback.
+// session block (`buildSessionSummaries`) shows it.
 
-import { reportMessage } from '@/lib/report-error'
-import { detailBlocksSchema, isHttpsUrl, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { isHttpsUrl, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
 export interface NoteView {
   readonly id: string
@@ -33,19 +32,6 @@ export interface LinkView {
 }
 
 export type DetailView = NoteView | ChecklistView | LinkView
-
-/**
- * A stored `details` value as blocks. Null/undefined (a row read before the
- * column exists) is an empty list; an invalid value is reported and also
- * reads as empty, never thrown.
- */
-export function parseStoredDetails(value: unknown, source: 'event' | 'series'): DetailBlock[] {
-  if (value === null || value === undefined) return []
-  const result = detailBlocksSchema.safeParse(value)
-  if (result.success) return result.data
-  reportMessage(`Invalid details on ${source}; ignoring them`)
-  return []
-}
 
 function toDetailView(block: DetailBlock): DetailView | null {
   switch (block.kind) {

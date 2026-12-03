@@ -1,10 +1,11 @@
 import { z } from 'zod'
+import { reportMessage } from '@/lib/report-error'
 import { dropInvalidDiagrams } from './exercise-diagram'
 import { sessionPlanSchema } from './session-plan'
 
 // Typed detail blocks: the ordered list stored in the `details` jsonb column
-// of `events` and `event_series`. Pure module, no db or auth imports, so it is
-// safe to import from client components. Every object is strict and every cap
+// of `events` and `event_series`. No db or auth imports (`reportMessage` is
+// client-safe), so it is safe to import from client components. Every object is strict and every cap
 // rejects: an unknown kind, an extra key or an over-cap list fails the whole
 // list, never silently stripped, the same as `sessionPlanSchema`.
 
@@ -13,7 +14,7 @@ export const MAX_DETAIL_BLOCKS = 20
 // Measured as `JSON.stringify(list).length`. A realistic five-route plan with a
 // diagram on every item serializes to about 128 K characters, so this leaves
 // about twice that room while still bounding a list of twenty full checklists.
-export const MAX_DETAILS_BYTES = 256 * 1024
+export const MAX_DETAILS_CHARS = 256 * 1024
 export const MAX_NOTE_TEXT_LENGTH = 2000
 export const MIN_CHECKLIST_ITEMS = 1
 export const MAX_CHECKLIST_ITEMS = 50
@@ -27,8 +28,13 @@ const HTTPS_PROTOCOL = 'https:'
 
 // ── Primitives ────────────────────────────────────────────────────────────────
 
-function boundedText(max: number): z.ZodString {
-  return z.string().min(1).max(max)
+/** 1–`max` characters, at least one of them not whitespace. */
+function boundedText(max: number): z.ZodType<string> {
+  return z
+    .string()
+    .min(1)
+    .max(max)
+    .refine((text) => text.trim().length > 0, 'Must contain a non-space character')
 }
 
 function hasUniqueIds(entries: readonly { readonly id: string }[]): boolean {
@@ -51,10 +57,7 @@ const blockIdSchema = boundedText(MAX_BLOCK_ID_LENGTH)
 const noteBlockSchema = z.strictObject({
   id: blockIdSchema,
   kind: z.literal('note'),
-  text: boundedText(MAX_NOTE_TEXT_LENGTH).refine(
-    (text) => text.trim().length > 0,
-    'A note needs some text',
-  ),
+  text: boundedText(MAX_NOTE_TEXT_LENGTH),
 })
 
 const checklistItemSchema = z.strictObject({
@@ -109,13 +112,26 @@ export const detailBlocksSchema = z
     (blocks) => blocks.filter((b) => b.kind === 'exercise').length <= MAX_EXERCISE_BLOCKS,
     'At most one exercise block',
   )
-  .refine((blocks) => JSON.stringify(blocks).length <= MAX_DETAILS_BYTES, 'Details are too large')
+  .refine((blocks) => JSON.stringify(blocks).length <= MAX_DETAILS_CHARS, 'Details are too large')
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 /** The list's exercise block (there is at most one), or null. */
 export function findExerciseBlock(blocks: readonly DetailBlock[]): ExerciseBlock | null {
   return blocks.find((b): b is ExerciseBlock => b.kind === 'exercise') ?? null
+}
+
+/**
+ * A stored `details` value, re-validated. Null/undefined (a row read before
+ * the column exists) is no blocks; an invalid list is reported, naming its
+ * source, and also reads as no blocks, never thrown.
+ */
+export function parseStoredDetails(value: unknown, source: 'event' | 'series'): DetailBlock[] {
+  if (value === null || value === undefined) return []
+  const result = detailBlocksSchema.safeParse(value)
+  if (result.success) return result.data
+  reportMessage(`Invalid details on ${source}; ignoring them`)
+  return []
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

@@ -239,87 +239,46 @@ function exercise(plan: SessionPlan, id = 'ex'): DetailBlock {
 const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water' }
 
 describe('resolveExerciseBlock', () => {
-  it('prefers the event exercise block over the series block', () => {
-    expect(resolveExerciseBlock([exercise(ONE_ROUTE_PLAN)], [exercise(TWO_ROUTE_PLAN)])).toEqual(
-      exercise(ONE_ROUTE_PLAN),
-    )
-  })
-
-  it('falls back to the series block when the event has none', () => {
-    expect(resolveExerciseBlock([], [exercise(TWO_ROUTE_PLAN)])).toEqual(exercise(TWO_ROUTE_PLAN))
-    expect(resolveExerciseBlock(null, [exercise(TWO_ROUTE_PLAN)])).toEqual(exercise(TWO_ROUTE_PLAN))
-    expect(resolveExerciseBlock(undefined, [exercise(TWO_ROUTE_PLAN)])).toEqual(
-      exercise(TWO_ROUTE_PLAN),
-    )
-  })
-
-  it('falls back when the event holds only non-exercise blocks', () => {
-    expect(resolveExerciseBlock([NOTE], [exercise(TWO_ROUTE_PLAN)])).toEqual(
-      exercise(TWO_ROUTE_PLAN),
-    )
+  it("returns the event's own exercise block", () => {
+    expect(resolveExerciseBlock([exercise(ONE_ROUTE_PLAN)])).toEqual(exercise(ONE_ROUTE_PLAN))
   })
 
   it('finds the exercise block among other blocks', () => {
-    expect(resolveExerciseBlock([NOTE, exercise(ONE_ROUTE_PLAN)], [])).toEqual(
-      exercise(ONE_ROUTE_PLAN),
-    )
+    expect(resolveExerciseBlock([NOTE, exercise(ONE_ROUTE_PLAN)])).toEqual(exercise(ONE_ROUTE_PLAN))
   })
 
-  it('returns null when neither has one, reporting nothing', () => {
-    expect(resolveExerciseBlock([], [])).toBeNull()
-    expect(resolveExerciseBlock(null, null)).toBeNull()
+  it('returns null for an event with no exercise block, reporting nothing', () => {
+    expect(resolveExerciseBlock([])).toBeNull()
+    expect(resolveExerciseBlock([NOTE])).toBeNull()
+    expect(resolveExerciseBlock(null)).toBeNull()
+    expect(resolveExerciseBlock(undefined)).toBeNull()
     expect(reportMessage).not.toHaveBeenCalled()
   })
 
-  it('reports an invalid event list and falls back to the series block', () => {
-    expect(resolveExerciseBlock('garbage', [exercise(TWO_ROUTE_PLAN)])).toEqual(
-      exercise(TWO_ROUTE_PLAN),
-    )
+  it('reports an invalid event list as the event and treats it as absent', () => {
+    expect(resolveExerciseBlock('garbage')).toBeNull()
     expect(reportMessage).toHaveBeenCalledOnce()
-    expect(vi.mocked(reportMessage).mock.calls[0]![0]).toMatch(/event/)
-  })
-
-  it('reports an invalid series list and treats it as absent', () => {
-    expect(resolveExerciseBlock(null, [{ id: 'x', kind: 'mystery' }])).toBeNull()
-    expect(reportMessage).toHaveBeenCalledOnce()
-    expect(vi.mocked(reportMessage).mock.calls[0]![0]).toMatch(/series/)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
 
   it('treats a list with a malformed exercise plan as invalid', () => {
-    expect(
-      resolveExerciseBlock([{ id: 'ex', kind: 'exercise', plan: { routes: [] } }], null),
-    ).toBeNull()
+    expect(resolveExerciseBlock([{ id: 'ex', kind: 'exercise', plan: { routes: [] } }])).toBeNull()
     expect(reportMessage).toHaveBeenCalledOnce()
   })
 })
 
 describe('buildSessionSummaries', () => {
-  it('maps each event with a resolvable exercise block to its summary', () => {
-    const summaries = buildSessionSummaries(
-      [
-        { id: 'e1', seriesId: null, details: [exercise(ONE_ROUTE_PLAN)] },
-        { id: 'e2', seriesId: 's1', details: [] },
-        { id: 'e3', seriesId: null, details: [] },
-        { id: 'e4', seriesId: 'missing', details: [NOTE] },
-      ],
-      [{ id: 's1', details: [exercise(TWO_ROUTE_PLAN)] }],
-    )
+  it("maps each event with its own exercise block to that block's summary", () => {
+    const summaries = buildSessionSummaries([
+      { id: 'e1', details: [exercise(ONE_ROUTE_PLAN)] },
+      { id: 'e2', details: [NOTE, exercise(TWO_ROUTE_PLAN)] },
+      { id: 'e3', details: [] },
+      { id: 'e4', details: [NOTE] },
+    ])
     expect(summaries).toEqual({
       e1: '4 items · Squat, Push-up, Row …',
       e2: '1 item · Squat',
     })
-  })
-
-  it('reports an invalid series list once, not once per occurrence', () => {
-    const summaries = buildSessionSummaries(
-      [
-        { id: 'e1', seriesId: 's1', details: [] },
-        { id: 'e2', seriesId: 's1', details: [] },
-      ],
-      [{ id: 's1', details: 'nope' }],
-    )
-    expect(summaries).toEqual({})
-    expect(reportMessage).toHaveBeenCalledOnce()
   })
 })
 

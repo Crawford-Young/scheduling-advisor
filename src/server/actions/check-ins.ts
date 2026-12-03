@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events, eventSeries } from '@/db/schema'
+import { checkIns, events } from '@/db/schema'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
@@ -117,18 +117,16 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
       id: events.id,
       seriesId: events.seriesId,
       startAt: events.startAt,
-      eventDetails: events.details,
-      seriesDetails: eventSeries.details,
+      details: events.details,
     })
     .from(events)
-    .leftJoin(eventSeries, and(eq(events.seriesId, eventSeries.id), eq(eventSeries.userId, userId)))
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (event === undefined) return { error: 'Event not found' }
   // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
   if (event.startAt === null) return { error: 'This session has no time' }
 
-  const plan = resolveExerciseBlock(event.eventDetails, event.seriesDetails)?.plan ?? null
+  const plan = resolveExerciseBlock(event.details)?.plan ?? null
   if (plan === null) return { error: 'This session has no plan' }
   const route = resolveRoute(plan, parsed.data.routeId)
   if (typeof route === 'string') return { error: route }

@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+
+import { reportMessage } from '@/lib/report-error'
 import {
   detailBlocksSchema,
   findExerciseBlock,
   MAX_DETAIL_BLOCKS,
-  MAX_DETAILS_BYTES,
+  MAX_DETAILS_CHARS,
   parseModelDetailBlocks,
+  parseStoredDetails,
 } from './detail-blocks'
 import { MAX_DIAGRAM_SHAPES } from './exercise-diagram'
 import { PUSH_UP_DIAGRAM } from './exercise-diagram.fixtures'
@@ -152,13 +157,24 @@ describe('detailBlocksSchema — rejections (never stripping)', () => {
     expect(ok(list)).toBe(false)
   })
 
+  it.each([
+    ['a block id', { ...NOTE, id: '   ' }],
+    ['a checklist label', { ...CHECKLIST, label: ' \t ' }],
+    ['a checklist item text', { ...CHECKLIST, items: [{ id: 'i1', text: '  ', done: false }] }],
+    ['a checklist item id', { ...CHECKLIST, items: [{ id: ' ', text: 'Passport', done: false }] }],
+    ['a link label', { ...LINK, label: '\n ' }],
+    ['a note text', { ...NOTE, text: '   ' }],
+  ])('rejects whitespace-only text in %s', (_field, block) => {
+    expect(ok([block])).toBe(false)
+  })
+
   it('rejects a non-array', () => {
     expect(ok(null)).toBe(false)
     expect(ok({})).toBe(false)
   })
 
-  it('rejects a list whose serialized size exceeds MAX_DETAILS_BYTES', () => {
-    // 20 valid blocks (each under its own cap) can only exceed the byte cap via many large checklists.
+  it('rejects a list whose serialized length exceeds MAX_DETAILS_CHARS', () => {
+    // 20 valid blocks (each under its own cap) can only exceed the character cap via many large checklists.
     const big = (id: string): unknown => ({
       id,
       kind: 'checklist',
@@ -170,12 +186,12 @@ describe('detailBlocksSchema — rejections (never stripping)', () => {
       })),
     })
     const list = Array.from({ length: MAX_DETAIL_BLOCKS }, (_, i) => big(`c${i}`))
-    expect(JSON.stringify(list).length).toBeGreaterThan(MAX_DETAILS_BYTES)
+    expect(JSON.stringify(list).length).toBeGreaterThan(MAX_DETAILS_CHARS)
     expect(ok(list)).toBe(false)
   })
 })
 
-describe('MAX_DETAILS_BYTES', () => {
+describe('MAX_DETAILS_CHARS', () => {
   it('fits a max-size realistic exercise plan with room to spare', () => {
     const items = Array.from({ length: 30 }, (_, i) => ({
       id: `item-${i}`,
@@ -198,13 +214,34 @@ describe('MAX_DETAILS_BYTES', () => {
       : { routes: [{ id: 'r0', name: 'R', items: items.slice(0, 12) }] }
     const list = [{ id: 'x', kind: 'exercise', plan: usable }, NOTE, CHECKLIST, LINK]
     expect(sessionPlanSchema.safeParse(usable).success).toBe(true)
-    expect(JSON.stringify(list).length).toBeLessThanOrEqual(MAX_DETAILS_BYTES)
+    expect(JSON.stringify(list).length).toBeLessThanOrEqual(MAX_DETAILS_CHARS)
     expect(ok(list)).toBe(true)
   })
 
   it('is a positive integer at least 32 KiB', () => {
-    expect(Number.isInteger(MAX_DETAILS_BYTES)).toBe(true)
-    expect(MAX_DETAILS_BYTES).toBeGreaterThanOrEqual(32 * 1024)
+    expect(Number.isInteger(MAX_DETAILS_CHARS)).toBe(true)
+    expect(MAX_DETAILS_CHARS).toBeGreaterThanOrEqual(32 * 1024)
+  })
+})
+
+describe('parseStoredDetails', () => {
+  it('returns a valid stored list unchanged without reporting', () => {
+    vi.mocked(reportMessage).mockClear()
+    expect(parseStoredDetails([NOTE, LINK], 'event')).toEqual([NOTE, LINK])
+    expect(reportMessage).not.toHaveBeenCalled()
+  })
+
+  it('reads null or undefined (a row from before the column) as no blocks, silently', () => {
+    vi.mocked(reportMessage).mockClear()
+    expect(parseStoredDetails(null, 'event')).toEqual([])
+    expect(parseStoredDetails(undefined, 'series')).toEqual([])
+    expect(reportMessage).not.toHaveBeenCalled()
+  })
+
+  it('reports an invalid list, naming its source, and reads it as no blocks', () => {
+    vi.mocked(reportMessage).mockClear()
+    expect(parseStoredDetails([{ id: 'x', kind: 'video' }], 'series')).toEqual([])
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on series; ignoring them')
   })
 })
 

@@ -24,7 +24,7 @@ import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { findDetailsProblem } from '@/lib/detail-blocks-draft'
+import { dropBlankChecklistItems, findDetailsProblem } from '@/lib/detail-blocks-draft'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -397,7 +397,9 @@ export function EventFormDialog({
     // instants of the picked local day so the library can place them.
     if (!taskDate) return
 
-    const problem = findDetailsProblem(details)
+    // Blank checklist items (a template seeds empty ones) are dropped, not errors.
+    const savedDetails = dropBlankChecklistItems(details)
+    const problem = findDetailsProblem(savedDetails)
     if (problem !== null) {
       errorCountRef.current += 1
       setDetailsError({ ...problem, id: errorCountRef.current })
@@ -420,7 +422,7 @@ export function EventFormDialog({
       description: description.trim() || null,
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...tracking,
-      details,
+      details: savedDetails,
     })
   }
 

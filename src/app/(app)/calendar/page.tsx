@@ -4,7 +4,6 @@ import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
-import { getSeriesForUser } from '@/server/queries/series'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -15,7 +14,8 @@ import {
 } from '@/lib/calendar-windows'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
-import { buildDetailViews, parseStoredDetails } from '@/lib/detail-views'
+import { buildDetailViews } from '@/lib/detail-views'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 const MINUTES_PER_HOUR = 60
 
@@ -52,7 +52,7 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  const [dbEvents, series] = await Promise.all([getUserEvents(), getSeriesForUser(session.user.id)])
+  const dbEvents = await getUserEvents()
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   // Each event's details are validated once here (an invalid list is reported
@@ -61,9 +61,9 @@ export default async function CalendarPage({
   const timedEvents = dbEvents
     .filter((e) => e.startAt !== null && e.endAt !== null)
     .map((e) => ({ ...e, details: parseStoredDetails(e.details, 'event') }))
-  // Event id → one-line plan summary for the chip popover's session block
-  // (the event's exercise block wins, else its series' block).
-  const sessionSummaries = buildSessionSummaries(timedEvents, series)
+  // Event id → one-line plan summary for the chip popover's session block,
+  // from the event's own exercise block only (no series fallback).
+  const sessionSummaries = buildSessionSummaries(timedEvents)
   // Event id → read-only note/checklist/link views for the chip popover.
   const detailViews = buildDetailViews(timedEvents)
   const events = timedEvents.map((e) => ({

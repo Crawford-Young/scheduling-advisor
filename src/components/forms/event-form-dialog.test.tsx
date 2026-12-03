@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1288,6 +1289,69 @@ describe('details', () => {
     await user.click(screen.getByRole('button', { name: /save/i }))
     const second = within(screen.getByRole('alert')).getByText('Note 1: write some text')
     expect(second).not.toBe(first)
+  })
+
+  it('drops blank checklist items a template added, then submits', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Errand' }))
+    await user.type(screen.getByRole('textbox', { name: 'Checklist 1 item 2' }), 'Milk')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual([
+      {
+        id: expect.any(String),
+        kind: 'checklist',
+        label: 'To do',
+        items: [{ id: expect.any(String), text: 'Milk', done: false }],
+      },
+    ])
+  })
+
+  it('names a checklist left with no items once its blank items are dropped', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Errand' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Checklist 1: add at least one item')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('starts fresh after cancel and reopen (close→reopen freshness)', async () => {
+    // Mirrors the callers' idiom: the dialog is mounted only while open.
+    function Harness(): React.JSX.Element {
+      const [open, setOpen] = React.useState(false)
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open
+          </button>
+          {open && (
+            <EventFormDialog
+              {...makeProps({ mode: 'create', initialValues: TIMED, onOpenChange: setOpen })}
+            />
+          )}
+        </>
+      )
+    }
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    await user.click(screen.getByRole('button', { name: 'Add note' }))
+    await user.type(screen.getByRole('textbox', { name: 'Note 1 text' }), 'Abandoned draft')
+    await user.click(screen.getByRole('button', { name: /cancel/i }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    const details = screen.getByRole('region', { name: 'Details' })
+    expect(within(details).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(screen.queryByDisplayValue('Abandoned draft')).not.toBeInTheDocument()
   })
 
   it('a series edit keeps its details too', async () => {

@@ -3,6 +3,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { MAX_DETAIL_BLOCKS } from '@/lib/schemas/detail-blocks'
 import {
   detailBlockNames,
+  dropBlankChecklistItems,
   findDetailsProblem,
   newChecklistBlock,
   newChecklistItem,
@@ -58,6 +59,62 @@ describe('new block factories', () => {
     })
     expect(list.items[0]!.id).not.toBe(list.id)
     expect(newChecklistItem()).toEqual({ id: expect.any(String), text: '', done: false })
+  })
+})
+
+describe('dropBlankChecklistItems', () => {
+  it('drops checklist items whose text is blank or whitespace, keeping order and the rest', () => {
+    const checklist: DetailBlock = {
+      id: 'c1',
+      kind: 'checklist',
+      label: 'Agenda',
+      items: [
+        { id: 'a', text: '', done: false },
+        { id: 'b', text: 'Budget', done: true },
+        { id: 'c', text: '   ', done: false },
+        { id: 'd', text: 'Hiring', done: false },
+      ],
+    }
+    expect(dropBlankChecklistItems([NOTE, checklist, LINK])).toEqual([
+      NOTE,
+      {
+        ...checklist,
+        items: [
+          { id: 'b', text: 'Budget', done: true },
+          { id: 'd', text: 'Hiring', done: false },
+        ],
+      },
+      LINK,
+    ])
+  })
+
+  it('leaves a checklist with zero items when every item was blank, so validation names it', () => {
+    const blank: DetailBlock = {
+      ...CHECKLIST,
+      items: [
+        { id: 'a', text: '', done: false },
+        { id: 'b', text: ' ', done: false },
+      ],
+    }
+    const cleaned = dropBlankChecklistItems([NOTE, blank])
+    expect(cleaned).toEqual([NOTE, { ...CHECKLIST, items: [] }])
+    expect(findDetailsProblem(cleaned)).toEqual({
+      blockId: 'c1',
+      text: 'Checklist 1: add at least one item',
+    })
+  })
+
+  it('does not mutate its input and leaves other kinds untouched', () => {
+    const input: DetailBlock[] = [
+      { ...CHECKLIST, items: [{ id: 'a', text: '', done: false }] },
+      { id: 'n2', kind: 'note', text: '' },
+      EXERCISE,
+    ]
+    const before = JSON.stringify(input)
+    const cleaned = dropBlankChecklistItems(input)
+    expect(JSON.stringify(input)).toBe(before)
+    expect(cleaned[1]).toBe(input[1])
+    expect(cleaned[2]).toBe(input[2])
   })
 })
 

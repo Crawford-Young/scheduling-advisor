@@ -62,14 +62,28 @@ export function newChecklistBlock(): ChecklistBlock {
   return { id: newId(), kind: 'checklist', label: EMPTY, items: [newChecklistItem()] }
 }
 
+function isBlank(value: string): boolean {
+  return value.trim() === EMPTY
+}
+
+/**
+ * The list as it is saved: checklist items with blank text are dropped (a
+ * template seeds empty items the person may not need). A checklist left with
+ * no items stays, so validation names it. Never mutates; other blocks are
+ * returned as the same objects.
+ */
+export function dropBlankChecklistItems(blocks: readonly DetailBlock[]): DetailBlock[] {
+  return blocks.map((block) =>
+    block.kind === 'checklist'
+      ? { ...block, items: block.items.filter((item) => !isBlank(item.text)) }
+      : block,
+  )
+}
+
 /** The first problem in a draft list; `blockId` names the block at fault, null for the list. */
 export interface DetailsProblem {
   readonly blockId: string | null
   readonly text: string
-}
-
-function isBlank(value: string): boolean {
-  return value.trim() === EMPTY
 }
 
 function labelProblem(label: string, max: number): string {

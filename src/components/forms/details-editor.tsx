@@ -46,6 +46,10 @@ const TEMPLATE_SIZES: ReadonlyMap<string, number> = new Map(
   DETAIL_TEMPLATES.map((t) => [t.key, t.build().length]),
 )
 
+function moveButtonKey(blockId: string, direction: MoveDirection): string {
+  return `${direction}:${blockId}`
+}
+
 /** The form error, the block at fault (null for the whole list), and a counter so repeats re-announce. */
 export interface DetailsEditorError {
   readonly text: string
@@ -59,6 +63,8 @@ export interface DetailsEditorProps {
   readonly error: DetailsEditorError | null
 }
 
+type MoveDirection = 'up' | 'down'
+
 interface BlockActionsProps {
   readonly name: string
   readonly isFirst: boolean
@@ -66,6 +72,7 @@ interface BlockActionsProps {
   readonly canMove: boolean
   readonly onMove: (step: number) => void
   readonly onRemove: () => void
+  readonly moveButtonRef: (direction: MoveDirection) => React.RefCallback<HTMLButtonElement>
 }
 
 function BlockActions({
@@ -75,6 +82,7 @@ function BlockActions({
   canMove,
   onMove,
   onRemove,
+  moveButtonRef,
 }: BlockActionsProps): React.JSX.Element {
   return (
     <div className="flex shrink-0 items-center gap-1">
@@ -85,6 +93,7 @@ function BlockActions({
             type="button"
             variant="ghost"
             size="icon"
+            ref={moveButtonRef('up')}
             aria-label={`Move ${name} up`}
             aria-disabled={isFirst}
             onClick={() => !isFirst && onMove(-STEP)}
@@ -95,6 +104,7 @@ function BlockActions({
             type="button"
             variant="ghost"
             size="icon"
+            ref={moveButtonRef('down')}
             aria-label={`Move ${name} down`}
             aria-disabled={isLast}
             onClick={() => !isLast && onMove(STEP)}
@@ -185,6 +195,25 @@ function ChecklistFields({
 
   const removable = block.items.length >= MIN_CHECKLIST_ITEMS_SHOWN_REMOVABLE
 
+  // After an item is removed its button is gone: focus the previous item's
+  // text, else "Add item". Set on removal, applied once the new list renders.
+  const itemInputs = React.useRef(new Map<string, HTMLInputElement>())
+  const addItemRef = React.useRef<HTMLButtonElement>(null)
+  const focusAfterRemove = React.useRef<{ readonly itemId: string | null } | null>(null)
+
+  React.useEffect(() => {
+    const request = focusAfterRemove.current
+    if (request === null) return
+    focusAfterRemove.current = null
+    const target = request.itemId !== null ? itemInputs.current.get(request.itemId) : undefined
+    ;(target ?? addItemRef.current)?.focus()
+  }, [block.items])
+
+  function removeItem(index: number): void {
+    focusAfterRemove.current = { itemId: block.items[index - STEP]?.id ?? null }
+    onChange({ ...block, items: block.items.filter((_, i) => i !== index) })
+  }
+
   return (
     <div className="flex flex-col gap-2">
       <Input
@@ -205,6 +234,10 @@ function ChecklistFields({
                 onCheckedChange={(checked) => setItem(index, { done: checked === true })}
               />
               <Input
+                ref={(el) => {
+                  if (el !== null) itemInputs.current.set(item.id, el)
+                  else itemInputs.current.delete(item.id)
+                }}
                 aria-label={itemName}
                 value={item.text}
                 maxLength={MAX_CHECKLIST_ITEM_LENGTH}
@@ -217,9 +250,7 @@ function ChecklistFields({
                   variant="ghost"
                   size="icon"
                   aria-label={`Remove item ${index + FIRST_ORDINAL} from ${name}`}
-                  onClick={() =>
-                    onChange({ ...block, items: block.items.filter((_, i) => i !== index) })
-                  }
+                  onClick={() => removeItem(index)}
                 >
                   <X aria-hidden="true" className={ICON_CLASS} />
                 </Button>
@@ -234,6 +265,7 @@ function ChecklistFields({
           variant="ghost"
           size="sm"
           className="self-start"
+          ref={addItemRef}
           aria-label={`Add item to ${name}`}
           onClick={() => onChange({ ...block, items: [...block.items, newChecklistItem()] })}
         >
@@ -280,11 +312,41 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
   const names = detailBlockNames(blocks)
   const room = MAX_DETAIL_BLOCKS - blocks.length
 
+  // A move re-orders the list (and may renumber names), so focus follows the
+  // moved block by id: its same move button, or the other one when the
+  // pressed one is now aria-disabled at the edge.
+  const moveButtons = React.useRef(new Map<string, HTMLButtonElement>())
+  const focusAfterMove = React.useRef<{
+    readonly blockId: string
+    readonly direction: MoveDirection
+  } | null>(null)
+
+  React.useEffect(() => {
+    const request = focusAfterMove.current
+    if (request === null) return
+    focusAfterMove.current = null
+    const index = blocks.findIndex((b) => b.id === request.blockId)
+    const atEdge = request.direction === 'up' ? index === 0 : index === blocks.length - STEP
+    const direction = atEdge ? (request.direction === 'up' ? 'down' : 'up') : request.direction
+    moveButtons.current.get(moveButtonKey(request.blockId, direction))?.focus()
+  }, [blocks])
+
+  function moveButtonRef(
+    blockId: string,
+  ): (direction: MoveDirection) => React.RefCallback<HTMLButtonElement> {
+    return (direction) => (el) => {
+      const key = moveButtonKey(blockId, direction)
+      if (el !== null) moveButtons.current.set(key, el)
+      else moveButtons.current.delete(key)
+    }
+  }
+
   function replace(index: number, block: DetailBlock): void {
     onChange(blocks.map((b, i) => (i === index ? block : b)))
   }
 
   function move(index: number, step: number): void {
+    focusAfterMove.current = { blockId: blocks[index]!.id, direction: step < 0 ? 'up' : 'down' }
     const next = [...blocks]
     const [moved] = next.splice(index, 1)
     next.splice(index + step, 0, moved!)
@@ -339,6 +401,7 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
                       canMove={block.kind !== 'exercise'}
                       onMove={(step) => move(index, step)}
                       onRemove={() => remove(index)}
+                      moveButtonRef={moveButtonRef(block.id)}
                     />
                   </div>
                   <BlockFields

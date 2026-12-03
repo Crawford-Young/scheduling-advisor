@@ -4,13 +4,21 @@ import type { z } from 'zod'
 // getWeekSchedule reads events for a week via a userId-scoped db select; the
 // rest of the read/mutation surface delegates to auth-scoped queries/actions.
 const mockOrderBy = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
+const mockLimit = vi.hoisted(() => vi.fn())
+const mockWhere = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ orderBy: mockOrderBy, limit: mockLimit }),
+)
 const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
-  events: { userId: 'events.userId', startAt: 'events.startAt' },
+  events: {
+    id: 'events.id',
+    userId: 'events.userId',
+    startAt: 'events.startAt',
+    details: 'events.details',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -383,7 +391,7 @@ describe('buildChatTools (habits model)', () => {
       },
     }
 
-    it.each(['createEvent', 'createEvents', 'updateEvent'] as const)(
+    it.each(['createEvent', 'createEvents'] as const)(
       "%s's input schema accepts an optional details list and says it is validated",
       (name) => {
         const all = buildChatTools('u1')
@@ -391,9 +399,7 @@ describe('buildChatTools (habits model)', () => {
         const base =
           name === 'createEvents'
             ? { events: [{ title: 'A', details: [NOTE] }] }
-            : name === 'updateEvent'
-              ? { id: 'e1', details: [NOTE] }
-              : { title: 'A', details: [NOTE] }
+            : { title: 'A', details: [NOTE] }
         expect(schema.safeParse(base).success).toBe(true)
         expect(all[name].description).toMatch(/details/i)
         expect(all[name].description).toMatch(/nothing is written/i)
@@ -449,19 +455,161 @@ describe('buildChatTools (habits model)', () => {
       expect(result).toEqual({ error: expect.stringMatching(/^Event 2: Invalid details/) })
       expect(createEvents).not.toHaveBeenCalled()
     })
+  })
 
-    it('updateEvent passes validated details to the action', async () => {
-      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-      await execute(buildChatTools('u1'), 'updateEvent', { id: 'e1', details: [NOTE] })
-      expect(updateEvent).toHaveBeenCalledWith({ id: 'e1', details: [NOTE] })
+  describe('updateEvent appends details, never replaces them', () => {
+    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+    const LINK = { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://example.com/a' }
+    const PLAN = {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [{ id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }],
+        },
+      ],
+    }
+    const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN }
+
+    function storedDetails(details: unknown): void {
+      mockLimit.mockResolvedValueOnce([{ details }])
+    }
+
+    it('takes addDetails, and has no details field that could replace the list', () => {
+      const tool = buildChatTools('u1').updateEvent
+      const schema = tool.inputSchema as z.ZodTypeAny
+      expect(schema.safeParse({ id: EVENT_ID, addDetails: [NOTE] }).success).toBe(true)
+      const parsed = schema.parse({ id: EVENT_ID, details: [NOTE] }) as Record<string, unknown>
+      expect(parsed).not.toHaveProperty('details')
+      expect(tool.description).toMatch(/addDetails/)
+      expect(tool.description).toMatch(/append/i)
+      expect(tool.description).toMatch(/never removes or replaces/i)
+      expect(tool.description).toMatch(/nothing is written/i)
     })
 
-    it('updateEvent returns a tool error and writes nothing for an invalid list', async () => {
+    it("appends after the event's stored list, read scoped to the caller", async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([LINK])
+
       const result = await execute(buildChatTools('u1'), 'updateEvent', {
-        id: 'e1',
-        details: [{ ...NOTE, extra: true }],
+        id: EVENT_ID,
+        title: 'Renamed',
+        addDetails: [NOTE],
+      })
+
+      expect(result).toEqual({ data: { id: EVENT_ID } })
+      expect(mockSelect).toHaveBeenCalledWith({ details: 'events.details' })
+      expect(mockWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.id', val: EVENT_ID },
+          { op: 'eq', col: 'events.userId', val: 'u1' },
+        ],
+      })
+      expect(mockLimit).toHaveBeenCalledWith(1)
+      expect(updateEvent).toHaveBeenCalledWith({
+        id: EVENT_ID,
+        title: 'Renamed',
+        details: [LINK, NOTE],
+      })
+    })
+
+    it('treats a row with no details yet (null) as an empty list', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails(null)
+      await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, addDetails: [NOTE] })
+      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, details: [NOTE] })
+    })
+
+    it('reads nothing and sends no details when addDetails is absent', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, title: 'Renamed' })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, title: 'Renamed' })
+    })
+
+    it('drops a malformed diagram from an addition, reports it, and still appends', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([NOTE])
+      const badDiagram = {
+        ...EXERCISE,
+        plan: {
+          routes: [
+            {
+              ...PLAN.routes[0]!,
+              items: [{ ...PLAN.routes[0]!.items[0]!, diagram: { shapes: [{ kind: 'blob' }] } }],
+            },
+          ],
+        },
+      }
+      await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [badDiagram],
+      })
+      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
+      expect(sent.details).toEqual([NOTE, EXERCISE])
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns a tool error and reads and writes nothing for an invalid addition', async () => {
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [{ ...NOTE, extra: true }],
       })
       expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['an id already in the stored list', [NOTE], [{ ...LINK, id: 'n1' }]],
+      ['a second exercise block', [EXERCISE], [{ ...EXERCISE, id: 'x2' }]],
+      [
+        'more blocks than the cap',
+        Array.from({ length: 20 }, (_, i) => ({ ...NOTE, id: `n${i}` })),
+        [LINK],
+      ],
+    ])(
+      're-validates the merged list: %s is a tool error with no write',
+      async (_c, stored, added) => {
+        storedDetails(stored)
+        const result = await execute(buildChatTools('u1'), 'updateEvent', {
+          id: EVENT_ID,
+          addDetails: added,
+        })
+        expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+        expect(updateEvent).not.toHaveBeenCalled()
+      },
+    )
+
+    it('refuses to add to an event whose stored list is invalid, rather than overwrite it', async () => {
+      storedDetails([{ id: 'z', kind: 'video' }])
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it("returns Not found for an event that isn't the caller's, writing nothing", async () => {
+      mockLimit.mockResolvedValueOnce([])
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: 'Not found' })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it('rejects a malformed id before the database', async () => {
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: 'e1',
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: 'Not found' })
+      expect(mockSelect).not.toHaveBeenCalled()
       expect(updateEvent).not.toHaveBeenCalled()
     })
   })

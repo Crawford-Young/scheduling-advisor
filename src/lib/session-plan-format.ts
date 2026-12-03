@@ -3,10 +3,9 @@
 // Times are LOCAL wall clock (local Date getters only, never ISO substrings),
 // per the repo's local-wall-clock invariant.
 
-import { reportMessage } from '@/lib/report-error'
 import {
-  detailBlocksSchema,
   findExerciseBlock,
+  parseStoredDetails,
   type DetailBlock,
   type ExerciseBlock,
 } from '@/lib/schemas/detail-blocks'
@@ -111,56 +110,29 @@ export function summarizeSessionPlan(plan: SessionPlan, routeIndex = 0): string 
   return `${formatItemCount(route.items.length)}${SUMMARY_SEPARATOR}${names.join(', ')}${more}`
 }
 
-function parseDetails(value: unknown, source: 'event' | 'series'): DetailBlock[] | null {
-  if (value === null || value === undefined) return null
-  const result = detailBlocksSchema.safeParse(value)
-  if (result.success) return result.data
-  reportMessage(`Invalid details on ${source}; ignoring them`)
-  return null
-}
-
-function exerciseFrom(value: unknown, source: 'event' | 'series'): ExerciseBlock | null {
-  const blocks = parseDetails(value, source)
-  return blocks === null ? null : findExerciseBlock(blocks)
-}
-
 /**
- * The exercise block a session shows: the event's own exercise block wins,
- * else its series' block. An invalid stored `details` value is reported and
- * treated as absent.
+ * The exercise block a session shows: the event's OWN block only. A series'
+ * details are stamped onto every occurrence at generation (a fill field), so
+ * there is no series fallback: one would only bring back a block the person
+ * removed from this occurrence. An invalid stored `details` value is reported
+ * and treated as absent.
  */
-export function resolveExerciseBlock(
-  eventDetails: unknown,
-  seriesDetails: unknown,
-): ExerciseBlock | null {
-  return exerciseFrom(eventDetails, 'event') ?? exerciseFrom(seriesDetails, 'series')
+export function resolveExerciseBlock(eventDetails: unknown): ExerciseBlock | null {
+  return findExerciseBlock(parseStoredDetails(eventDetails, 'event'))
 }
 
 export interface SummaryEventInput {
   readonly id: string
-  readonly seriesId: string | null
-  readonly details: unknown
+  readonly details: readonly DetailBlock[]
 }
 
-export interface SummarySeriesInput {
-  readonly id: string
-  readonly details: unknown
-}
-
-/**
- * Event id → popover summary, for every event with a resolvable exercise
- * block. Each series' details are validated once and reused for every
- * occurrence, so a corrupt series reports once rather than once per occurrence.
- */
+/** Event id → popover summary, for every event with its own exercise block. */
 export function buildSessionSummaries(
   events: readonly SummaryEventInput[],
-  series: readonly SummarySeriesInput[],
 ): Record<string, string> {
-  const seriesBlocks = new Map(series.map((s) => [s.id, exerciseFrom(s.details, 'series')]))
   const summaries: Record<string, string> = {}
   for (const event of events) {
-    const seriesBlock = event.seriesId !== null ? (seriesBlocks.get(event.seriesId) ?? null) : null
-    const block = exerciseFrom(event.details, 'event') ?? seriesBlock
+    const block = findExerciseBlock(event.details)
     if (block !== null) summaries[event.id] = summarizeSessionPlan(block.plan)
   }
   return summaries

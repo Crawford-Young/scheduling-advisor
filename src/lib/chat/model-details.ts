@@ -2,8 +2,9 @@ import { z } from 'zod'
 import { reportMessage } from '@/lib/report-error'
 import { parseModelDetailBlocks, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
-// Cy's only way to write detail blocks: every chat tool that takes `details`
-// runs it through here before any action is called. A malformed diagram costs
+// Cy's only way to write detail blocks: every chat tool that takes blocks
+// (`details` on the create tools, `addDetails` on updateEvent) runs them
+// through here before any action is called. A malformed diagram costs
 // only that diagram (reported); anything else invalid fails the whole list, so
 // a tool call never writes part of what the model sent.
 

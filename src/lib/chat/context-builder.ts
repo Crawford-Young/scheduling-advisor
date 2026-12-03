@@ -8,9 +8,9 @@ import { formatSeriesLabel } from '@/lib/pattern-label'
 import {
   MAX_DETAIL_LINES,
   MAX_DETAIL_LINES_PER_EVENT,
-  parseStoredDetails,
   summarizeDetailBlocks,
 } from '@/lib/chat/detail-summary'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 // `formatSeriesLabel`'s time rendering — the context block is a fixed
 // convention (not user-preference-threaded), 24h keeps it compact/unambiguous
@@ -107,7 +107,7 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
       const dateStr = dateFormatter.format(event.startAt!)
       const timeStr = event.allDay ? 'all day' : timeFormatter.format(event.startAt!)
       const status = event.status === 'completed' ? 'done' : 'pending'
-      const blocks = parseStoredDetails(event.details)
+      const blocks = parseStoredDetails(event.details, 'event')
       const shown = Math.min(MAX_DETAIL_LINES_PER_EVENT, detailBudget)
       detailBudget -= Math.min(blocks.length, shown)
       return [

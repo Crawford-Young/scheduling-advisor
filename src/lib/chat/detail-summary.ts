@@ -1,5 +1,4 @@
-import { reportMessage } from '@/lib/report-error'
-import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { summarizeSessionPlan } from '@/lib/session-plan-format'
 
 // One-line summaries of an event's detail blocks for Cy (the context block and
@@ -48,19 +47,7 @@ export function summarizeDetailBlocks(blocks: readonly DetailBlock[], max: numbe
   return hidden > 0 ? [...lines, `+${hidden} more`] : lines
 }
 
-/**
- * A stored `details` value, re-validated: an invalid list is reported and
- * reads as no blocks, the same as the session page does.
- */
-export function parseStoredDetails(value: unknown): DetailBlock[] {
-  if (value === null || value === undefined) return []
-  const parsed = detailBlocksSchema.safeParse(value)
-  if (parsed.success) return parsed.data
-  reportMessage('Invalid details on event; leaving them out of the chat context')
-  return []
-}
-
 /** Summaries of a stored `details` value; see `parseStoredDetails`. */
 export function summarizeStoredDetails(value: unknown, max: number): string[] {
-  return summarizeDetailBlocks(parseStoredDetails(value), max)
+  return summarizeDetailBlocks(parseStoredDetails(value, 'event'), max)
 }

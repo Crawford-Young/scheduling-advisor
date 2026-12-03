@@ -12,6 +12,7 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
+import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
 export const CHAT_TOOL_NAMES = [
   'getWeekSchedule',
@@ -138,6 +139,37 @@ function withCleanDetails<T extends { readonly details?: unknown }>(input: T): T
 
 function isToolError(value: object): value is ToolError {
   return 'error' in value
+}
+
+const NOT_FOUND: ToolError = { error: 'Not found' }
+const eventIdSchema = z.guid()
+
+/**
+ * The caller's stored list with `added` appended, re-validated whole (caps,
+ * unique ids, one exercise block), or a tool error. Cy sees only summaries,
+ * so it may only append: a stored list that no longer parses is refused
+ * rather than overwritten. Read and write are two requests (neon-http has no
+ * transactions), so a concurrent edit between them can be overwritten.
+ */
+async function appendDetails(
+  userId: string,
+  eventId: string,
+  added: readonly DetailBlock[],
+): Promise<DetailBlock[] | ToolError> {
+  if (!eventIdSchema.safeParse(eventId).success) return NOT_FOUND
+  const [row] = await db
+    .select({ details: events.details })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (row === undefined) return NOT_FOUND
+  const stored = detailBlocksSchema.safeParse(row.details ?? [])
+  if (!stored.success) {
+    return { error: "This event's stored details are invalid, so nothing can be added to them" }
+  }
+  const merged = detailBlocksSchema.safeParse([...stored.data, ...added])
+  if (!merged.success) return { error: `Invalid details: ${z.prettifyError(merged.error)}` }
+  return merged.data
 }
 
 /**
@@ -306,15 +338,28 @@ export function buildChatTools(userId: string): ChatToolSet {
       },
     }),
     updateEvent: tool({
-      description: `Edit a single event. Only the provided fields change; siblings are never touched. A \`details\` list replaces the event's whole list.${DETAILS_RULE}`,
-      inputSchema: eventInputSchema.partial().extend({
-        id: z.string(),
-        status: z.enum(['pending', 'completed']).optional(),
-        locked: z.boolean().optional(),
-      }),
-      execute: async (props) => {
-        const input = withCleanDetails(props)
-        return isToolError(input) ? input : updateEvent(input)
+      description:
+        "Edit a single event. Only the provided fields change; siblings are never touched. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
+      inputSchema: eventInputSchema
+        .omit({ details: true })
+        .partial()
+        .extend({
+          id: z.string(),
+          status: z.enum(['pending', 'completed']).optional(),
+          locked: z.boolean().optional(),
+          addDetails: detailsInputSchema
+            .optional()
+            .describe(
+              "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
+            ),
+        }),
+      execute: async ({ addDetails, ...fields }) => {
+        if (addDetails === undefined) return updateEvent(fields)
+        const cleaned = cleanModelDetails(addDetails)
+        if (!cleaned.ok) return { error: cleaned.error }
+        // A present raw list always cleans to a present list.
+        const details = await appendDetails(userId, fields.id, cleaned.details!)
+        return isToolError(details) ? details : updateEvent({ ...fields, details })
       },
     }),
     deleteEvent: tool({

@@ -201,7 +201,7 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-has-activities-prop', 'false')
   })
 
-  it('builds session summaries from exercise blocks, falling back to the series block', async () => {
+  it("builds session summaries from each event's own exercise block, never the series'", async () => {
     const plan = (names: readonly string[]) => ({
       routes: [
         {
@@ -224,17 +224,15 @@ describe('CalendarPage', () => {
       makeEvent({ id: 'from-series', seriesId: 'ser-1', details: [] }),
       makeEvent({ id: 'none', seriesId: null, details: [] }),
     ])
-    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', details: exercise(['Pigeon']) }])
+    getSeriesForUserMock.mockResolvedValue([{ id: 'ser-1', details: exercise(['Pigeon']) }])
 
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
 
-    expect(getSeriesForUserMock).toHaveBeenCalledWith('user-1')
+    // An occurrence whose block was removed stays without one: no series read at all.
+    expect(getSeriesForUserMock).not.toHaveBeenCalled()
     expect(
       JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
-    ).toEqual({
-      own: '2 items · Squat, Row',
-      'from-series': '1 item · Pigeon',
-    })
+    ).toEqual({ own: '2 items · Squat, Row' })
   })
 
   it('threads each event’s validated details and builds the popover detail views', async () => {

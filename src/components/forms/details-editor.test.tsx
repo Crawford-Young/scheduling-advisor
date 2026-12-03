@@ -234,6 +234,58 @@ describe('DetailsEditor — reorder and remove', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('keeps focus on the moved block’s same move button', async () => {
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK, CHECKLIST]} />)
+    await user.click(screen.getByRole('button', { name: 'Move Checklist 1 up' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Checklist 1 up' }))
+    await user.click(screen.getByRole('button', { name: 'Move Note 1 down' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Note 1 down' }))
+  })
+
+  it('moves focus to the other move button when the pressed one hits the edge', async () => {
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, LINK, CHECKLIST]} />)
+    await user.click(screen.getByRole('button', { name: 'Move Link 1 up' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Link 1 down' }))
+    // Now Link, Note, Checklist: moving Note down makes it last.
+    await user.click(screen.getByRole('button', { name: 'Move Note 1 down' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Move Note 1 up' }))
+  })
+
+  it('follows the moved block even when the move renumbers its name', async () => {
+    const second: DetailBlock = { id: 'n2', kind: 'note', text: 'Second' }
+    const user = userEvent.setup()
+    render(<Harness initial={[NOTE, second]} />)
+    await user.click(screen.getByRole('button', { name: 'Move Note 1 down' }))
+    // The block that was "Note 1" is now last, so it is "Note 2"; its Up button holds focus.
+    const moved = screen.getByRole('group', { name: 'Note 2' })
+    expect(within(moved).getByRole('textbox')).toHaveValue('Hello')
+    expect(document.activeElement).toBe(
+      within(moved).getByRole('button', { name: 'Move Note 2 up' }),
+    )
+  })
+
+  it('removing a checklist item focuses the previous item’s text, else "Add item"', async () => {
+    const user = userEvent.setup()
+    const three: DetailBlock = {
+      ...CHECKLIST,
+      items: [
+        { id: 'i1', text: 'Towel', done: false },
+        { id: 'i2', text: 'Water', done: false },
+        { id: 'i3', text: 'Snack', done: false },
+      ],
+    }
+    render(<Harness initial={[three]} />)
+    await user.click(screen.getByRole('button', { name: 'Remove item 2 from Checklist 1' }))
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Checklist 1 item 1' }))
+    expect(document.activeElement).toHaveValue('Towel')
+    await user.click(screen.getByRole('button', { name: 'Remove item 1 from Checklist 1' }))
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Add item to Checklist 1' }),
+    )
+  })
+
   it('removes a block and moves focus to the Details heading', async () => {
     const onChange = vi.fn()
     const user = userEvent.setup()

@@ -21,7 +21,7 @@ import {
 } from '@/components/habits/habit-table'
 import type { SeriesActionsRow } from '@/components/habits/use-row-actions'
 import { listHabits, nextSeriesStart, type Habit } from '@/lib/habits'
-import { parseStoredDetails } from '@/lib/detail-views'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 const editParamSchema = z.uuid()
 
