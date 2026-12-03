@@ -165,45 +165,19 @@ export const tokenLedger = pgTable(
   (t) => [index('token_ledger_user_id_idx').on(t.userId)],
 )
 
-// ── Activity model (Wave 3) ──────────────────────────────────────────────────
-// The old `tasks`/`seriesSlotTombstones`/`checkIns` model was dropped in the
-// A8 teardown migration (0019); the `checkIns` table below (0027) is a new,
-// unrelated shape. `activities` is a metadata-only TEMPLATE
-// (min/max session length, weekly session target); `events` are independent
-// originals — no shared-field sync, no grouped deletes. The activity's own
-// `schedule`/`timeZone`/`generatedThrough` columns were dropped in migration
-// 0022 (event-series wave, A9) — generation is series-driven (`eventSeries`
-// below) now. See
-// docs/scheduling-advisor/specs/2026-07-15-activity-abstraction-design.md.
-
-export const activities = pgTable('activities', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => users.id, { onDelete: 'cascade' }),
-  title: text('title').notNull(),
-  color: text('color'),
-  description: text('description'),
-  defaultLocation: text('default_location'),
-  minDurationMin: integer('min_duration_min').notNull(),
-  maxDurationMin: integer('max_duration_min').notNull(),
-  weeklyTargetSessions: integer('weekly_target_sessions').notNull(),
-  createdAt: timestamp('created_at').notNull().defaultNow(),
-  updatedAt: timestamp('updated_at').notNull().defaultNow(),
-})
-
 // ── Event series (Wave 4) ────────────────────────────────────────────────────
 // A recurrence RULE plus fill fields and a `generatedThrough` high-water mark.
 // The sliding-window sweep materialises independent `events` rows from it — no
 // field sync, no tombstones; a deleted occurrence never resurrects. See
 // docs/scheduling-advisor/specs/2026-07-21-event-series-recurrence-design.md.
+// A habit is a series (or a standalone event) with `tracked = true`; the old
+// `activities` template table was dropped in migration 0028 (habits slice 2).
 
 export const eventSeries = pgTable('event_series', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: text('user_id')
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
-  activityId: uuid('activity_id').references(() => activities.id, { onDelete: 'set null' }),
   title: text('title').notNull(),
   description: text('description'),
   location: text('location'),
@@ -240,9 +214,6 @@ export const events = pgTable('events', {
   userId: text('user_id')
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' }),
-  // Nullable: null = standalone event. Deleting the parent activity orphans
-  // (SET NULL) rather than cascades — an original event outlives its template.
-  activityId: uuid('activity_id').references(() => activities.id, { onDelete: 'set null' }),
   // Parent recurrence rule that materialised this occurrence; null = one-off.
   // SET NULL on series delete-keep unlinks occurrences without removing them.
   seriesId: uuid('series_id').references(() => eventSeries.id, { onDelete: 'set null' }),

@@ -197,6 +197,13 @@
       "when": 1796253575916,
       "tag": "0027_naive_squadron_sinister",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796255934396,
+      "tag": "0028_green_chamber",
+      "breakpoints": true
     }
   ]
 }
