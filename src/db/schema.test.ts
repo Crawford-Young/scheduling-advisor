@@ -1,28 +1,25 @@
-import {
-  activities,
-  events,
-  conversations,
-  eventSeries,
-  calendarPrefs,
-  friendships,
-  users,
-} from '@/db/schema'
+import * as schema from '@/db/schema'
+import { events, conversations, eventSeries, calendarPrefs, friendships, users } from '@/db/schema'
 
-it('activities has the template columns', () => {
-  expect(activities.title).toBeDefined()
-  expect(activities.minDurationMin).toBeDefined()
-  expect(activities.maxDurationMin).toBeDefined()
-  expect(activities.weeklyTargetSessions).toBeDefined()
+it('no longer exports the retired activities table (habits slice 2, migration 0028)', () => {
+  expect('activities' in schema).toBe(false)
 })
 
-it('activities no longer has the dropped schedule columns (A9)', () => {
-  expect('schedule' in activities).toBe(false)
-  expect('timeZone' in activities).toBe(false)
-  expect('generatedThrough' in activities).toBe(false)
+it('events and eventSeries no longer carry activityId (migration 0028)', () => {
+  expect('activityId' in events).toBe(false)
+  expect('activityId' in eventSeries).toBe(false)
+})
+
+it('events and eventSeries carry the habit tracking fill fields', () => {
+  for (const table of [events, eventSeries]) {
+    expect(table.tracked.notNull).toBe(true)
+    expect(table.tracked.default).toBe(false)
+    expect(table.weeklyTarget.notNull).toBe(false)
+    expect(table.plan.notNull).toBe(false)
+  }
 })
 
 it('events has the independent-original columns', () => {
-  expect(events.activityId).toBeDefined()
   expect(events.status).toBeDefined()
   expect(events.locked).toBeDefined()
   expect(events.startAt).toBeDefined()
@@ -36,7 +33,6 @@ it('conversations carries the model column', () => {
 it('eventSeries has the recurrence-rule columns', () => {
   expect(eventSeries.id).toBeDefined()
   expect(eventSeries.userId).toBeDefined()
-  expect(eventSeries.activityId).toBeDefined()
   expect(eventSeries.title).toBeDefined()
   expect(eventSeries.description).toBeDefined()
   expect(eventSeries.location).toBeDefined()
