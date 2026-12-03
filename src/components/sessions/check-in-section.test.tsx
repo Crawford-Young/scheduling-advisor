@@ -234,32 +234,35 @@ describe('CheckInSection — saving', () => {
     render(<Harness route={SMALL} />)
     await markAll(user)
 
+    const GENERAL = 'Could not save the check-in. Try again.'
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    // The alert is always mounted and its text lands before the save settles,
+    // so each step waits for the call, the text, then the settled status: a
+    // click while a save is still pending is dropped.
+    const saveAndSettle = async (calls: number, message: string): Promise<void> => {
+      await user.click(save)
+      await waitFor(() => expect(saveCheckIn).toHaveBeenCalledTimes(calls))
+      await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(message))
+      expect(await screen.findByText('Not saved yet.')).toBeInTheDocument()
+    }
+
     vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: 'This session has no time' })
-    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    // The alert is always mounted, so wait for its text, then for the save to settle.
-    const alert = await screen.findByRole('alert')
-    await waitFor(() => expect(alert).toHaveTextContent('This session has no time'))
-    expect(await screen.findByText('Not saved yet.')).toBeInTheDocument()
+    await saveAndSettle(1, 'This session has no time')
 
     vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: { fieldErrors: {} } })
-    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent(
-        'Could not save the check-in. Try again.',
-      ),
-    )
+    await saveAndSettle(2, GENERAL)
+    const general = within(screen.getByRole('alert')).getByText(GENERAL)
 
+    // A thrown save shows the same text again, as a fresh node.
     vi.mocked(saveCheckIn).mockRejectedValueOnce(new Error('offline'))
-    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent(
-        'Could not save the check-in. Try again.',
-      ),
-    )
+    await saveAndSettle(3, GENERAL)
+    await waitFor(() => expect(general).not.toBeInTheDocument())
+    expect(within(screen.getByRole('alert')).getByText(GENERAL)).toBeInTheDocument()
 
     // A good save clears the message.
-    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    await user.click(save)
     await screen.findByText('Saved. No AI call.')
+    expect(saveCheckIn).toHaveBeenCalledTimes(4)
     expect(screen.getByRole('alert')).toBeEmptyDOMElement()
   })
 
