@@ -152,7 +152,7 @@ export function ItemTimerPanel({
           size="sm"
           onClick={timer.next}
           aria-disabled={stopped}
-          className="aria-disabled:opacity-50"
+          className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
         >
           <SkipForward aria-hidden="true" className={ICON_CLASS} />
           Next<span className="sr-only"> segment, {itemName}</span>

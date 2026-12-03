@@ -168,8 +168,18 @@ function circuitSegments(dose: Extract<Dose, { kind: 'circuit' }>): TimerSegment
       const [left, right] = SIDES
       return [...pass(left, round), SWITCH_SEGMENT, ...pass(right, round)]
     },
-    between('Rest', dose.restSec ?? 0, dose.perSide === true),
+    between('Rest', dose.restSec ?? 0, dose.perSide === true || roundEndsAndStartsSplit(dose)),
   )
+}
+
+/**
+ * True when a round ends on a per-side part (so on the right) and the next round
+ * begins on a per-side part (so on the left): the side changes at the boundary.
+ */
+function roundEndsAndStartsSplit(dose: Extract<Dose, { kind: 'circuit' }>): boolean {
+  const first = dose.parts[0]
+  const last = dose.parts[dose.parts.length - 1]
+  return first?.dose.perSide === true && last?.dose.perSide === true
 }
 
 /**
