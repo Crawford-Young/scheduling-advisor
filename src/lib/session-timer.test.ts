@@ -298,6 +298,32 @@ describe('buildTimerSegments — circuit', () => {
       ),
     ).toEqual(['Plank'])
   })
+
+  it('switches sides between rounds when a per-side part ends one round and starts the next', () => {
+    expect(
+      labels(
+        build({
+          kind: 'circuit',
+          rounds: 2,
+          parts: [
+            {
+              id: 'sp',
+              name: 'Side plank',
+              dose: { kind: 'hold', holds: 1, holdSec: 20, perSide: true },
+            },
+          ],
+        }),
+      ),
+    ).toEqual([
+      'Side plank, left side, round 1 of 2',
+      'Switch sides',
+      'Side plank, right side, round 1 of 2',
+      'Switch sides',
+      'Side plank, left side, round 2 of 2',
+      'Switch sides',
+      'Side plank, right side, round 2 of 2',
+    ])
+  })
 })
 
 describe('totalSeconds', () => {
