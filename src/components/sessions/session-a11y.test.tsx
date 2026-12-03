@@ -166,7 +166,8 @@ describe('session surface accessibility', () => {
   it('diagrams on an item, a circuit part and an open timer have no violations', async () => {
     render(<SessionSurface plan={PLAN_WITH_DIAGRAMS} />)
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Push-up' }))
-    expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(2)
+    // The timer's larger copy is decorative: the thumbnail in the same card names it once.
+    expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(1)
     expect(screen.getByRole('img', { name: SQUAT_DIAGRAM.alt })).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })

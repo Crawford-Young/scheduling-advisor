@@ -127,6 +127,7 @@ export function ItemTimerPanel({
           diagram={diagram}
           itemName={itemName}
           size="large"
+          decorative
           className="mx-auto"
         />
       )}

@@ -1159,6 +1159,9 @@ function renderDiagrams(): void {
   )
 }
 
+// The diagram's view box; the panel's icons are svgs too.
+const DIAGRAM_SVG = 'svg[viewBox="0 0 100 100"]'
+
 describe('SessionPlanView — diagrams', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -1192,15 +1195,29 @@ describe('SessionPlanView — diagrams', () => {
     renderDiagrams()
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Pull-up' }))
     const panel = screen.getByRole('group', { name: 'Timer, Pull-up' })
-    expect(within(panel).getByRole('img', { name: PULL_UP_DIAGRAM.alt })).toHaveClass('max-w-40')
+    // Decorative: the thumbnail beside it already names the picture.
+    const large = panel.querySelector(DIAGRAM_SVG)
+    expect(large).toHaveClass('max-w-40')
+    expect(large).toHaveAttribute('aria-hidden', 'true')
+    expect(within(item('Pull-up')).getAllByRole('img', { name: PULL_UP_DIAGRAM.alt })).toHaveLength(
+      1,
+    )
 
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
-    expect(
-      within(screen.getByRole('group', { name: 'Timer, Walk' })).queryByRole('img'),
-    ).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Timer, Walk' }).querySelector(DIAGRAM_SVG)).toBeNull()
   })
 
-  it('renders items without diagrams exactly as before', () => {
+  it('stacks each picture above its text on phones so the text keeps its width', () => {
+    renderDiagrams()
+    const finisher = item('Finisher')
+    const thumb = within(finisher).getAllByRole('img')[0]!
+    expect(thumb.parentElement).toHaveClass('flex-col', 'sm:flex-row')
+    const parts = within(finisher).getByRole('list', { name: 'Finisher parts' })
+    const [squat] = within(parts).getAllByRole('listitem')
+    expect(squat).toHaveClass('flex-col', 'sm:flex-row')
+  })
+
+  it('renders no picture for items without diagrams', () => {
     render(
       <SessionPlanView
         canCheckIn
