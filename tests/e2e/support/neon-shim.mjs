@@ -2,12 +2,14 @@
 // (E2E_PG_URL). Speaks the protocol @neondatabase/serverless 1.x uses for
 // `neon()` queries and `sql.transaction()` batches: rows come back as arrays of
 // Postgres TEXT output and the driver parses them by `dataTypeID`, exactly as
-// against Neon. Plain HTTP on loopback; started by playwright.config.ts.
+// against Neon. Plain HTTP on loopback; started by playwright.config.ts, which
+// passes both variables (the port has no default here: e2e-config.ts owns it).
 import http from 'node:http'
 import pg from 'pg'
+import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 
 const PG_URL = process.env.E2E_PG_URL
-const PORT = Number(process.env.E2E_NEON_SHIM_PORT ?? 4600)
+const PORT = Number(process.env.E2E_NEON_SHIM_PORT)
 const MAX_BODY_BYTES = 10 * 1024 * 1024
 const ERROR_FIELDS = [
   'severity',
@@ -28,8 +30,15 @@ const ERROR_FIELDS = [
   'routine',
 ]
 
-if (!PG_URL) {
-  process.stderr.write('neon-shim: E2E_PG_URL is not set\n')
+// Refuse before the pool exists, so a non-disposable URL is never connected to.
+try {
+  assertDisposableDatabaseUrl(PG_URL)
+} catch (error) {
+  process.stderr.write(`neon-shim: ${error.message}\n`)
+  process.exit(1)
+}
+if (!Number.isInteger(PORT) || PORT <= 0) {
+  process.stderr.write('neon-shim: E2E_NEON_SHIM_PORT must be set to a port number\n')
   process.exit(1)
 }
 
@@ -38,10 +47,8 @@ const pool = new pg.Pool({ connectionString: PG_URL, max: 10 })
 const rawTypes = { getTypeParser: () => (value) => value }
 
 function shapeResult(result) {
-  // A multi-statement simple query (a migration file) returns an array.
-  const last = Array.isArray(result) ? result[result.length - 1] : result
   return {
-    fields: (last.fields ?? []).map((f) => ({
+    fields: (result.fields ?? []).map((f) => ({
       name: f.name,
       tableID: f.tableID,
       columnID: f.columnID,
@@ -50,15 +57,24 @@ function shapeResult(result) {
       dataTypeModifier: f.dataTypeModifier,
       format: 'text',
     })),
-    rows: last.rows ?? [],
-    rowCount: last.rowCount ?? 0,
-    command: last.command ?? null,
+    rows: result.rows ?? [],
+    rowCount: result.rowCount ?? 0,
+    command: result.command ?? null,
     rowAsArray: true,
   }
 }
 
+// Always the extended protocol, even with no params: like Neon's HTTP endpoint
+// it runs ONE statement per request, so a multi-statement string (a migration
+// missing a `--> statement-breakpoint`) errors here as it would in production.
 function runQuery(client, { query, params }) {
-  return client.query({ text: query, values: params ?? [], rowMode: 'array', types: rawTypes })
+  return client.query({
+    text: query,
+    values: params ?? [],
+    rowMode: 'array',
+    types: rawTypes,
+    queryMode: 'extended',
+  })
 }
 
 function isolationClause(level) {
@@ -70,6 +86,7 @@ async function handleSql(headers, payload) {
   const client = await pool.connect()
   try {
     if (!Array.isArray(payload.queries)) return shapeResult(await runQuery(client, payload))
+    // Neon-Batch-Deferrable is ignored: the app makes no transaction/batch calls.
     const readOnly = headers['neon-batch-read-only'] === 'true' ? ' READ ONLY' : ''
     await client.query(`BEGIN${isolationClause(headers['neon-batch-isolation-level'])}${readOnly}`)
     try {

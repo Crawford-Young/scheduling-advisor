@@ -62,7 +62,9 @@ jobs:
       - uses: extractions/setup-just@v4
       - run: pnpm install --frozen-lockfile
       # E2E_PG_URL enables the signed-in project; playwright.config.ts then
-      # points the app's DATABASE_URL at the local Neon shim itself.
+      # points the app's DATABASE_URL at the local Neon shim itself. The URL
+      # must name host `postgres` and a database containing "e2e", or the
+      # disposable-database guard refuses it.
       - run: just e2e
         env:
           E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e

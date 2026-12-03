@@ -1,10 +1,15 @@
 // Local stand-in for the Upstash Redis REST API, so rate-limited server actions
 // work in signed-in e2e. Every rate-limit script call is allowed; other
 // commands get benign replies. Plain HTTP on loopback; started by
-// playwright.config.ts.
+// playwright.config.ts, which passes the port (no default here: e2e-config.ts
+// owns it).
 import http from 'node:http'
 
-const PORT = Number(process.env.E2E_FAKE_UPSTASH_PORT ?? 4601)
+const PORT = Number(process.env.E2E_FAKE_UPSTASH_PORT)
+if (!Number.isInteger(PORT) || PORT <= 0) {
+  process.stderr.write('fake-upstash: E2E_FAKE_UPSTASH_PORT must be set to a port number\n')
+  process.exit(1)
+}
 // @upstash/ratelimit's sliding-window script returns [remaining, limit].
 const ALLOWED = [19, 20]
 const EMPTY_LIST_COMMANDS = new Set([
