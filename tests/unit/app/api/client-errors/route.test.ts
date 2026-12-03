@@ -58,6 +58,16 @@ describe('POST /api/client-errors', () => {
     )
   })
 
+  it("puts a boundary report's kind and Next digest in the header", async () => {
+    await POST(request(JSON.stringify({ ...report, kind: 'boundary', digest: '1234567890' })))
+    expect(loggedStack()).toBe('BrowserError [boundary] on /calendar [digest 1234567890]: boom')
+  })
+
+  it('cannot forge a log line through the digest', async () => {
+    await POST(request(JSON.stringify({ ...report, digest: 'd1\nINFO forged x' })))
+    expect(loggedStack()).toBe('BrowserError [error] on /calendar [digest d1 INFO forged x]: boom')
+  })
+
   it('writes 0 for a missing line or column', async () => {
     await POST(request(JSON.stringify({ ...report, source: 'https://x/a.js' })))
     expect(loggedStack()).toContain('(https://x/a.js:0:0)')

@@ -56,7 +56,9 @@ function toError(report: ClientErrorReport): Error {
   const location = report.source
     ? ` (${oneLine(report.source)}:${report.line ?? 0}:${report.column ?? 0})`
     : ''
-  const header = `BrowserError [${report.kind}] on ${oneLine(report.page)}${location}: ${message}`
+  // Next's digest names the server log entry for an error thrown during server rendering.
+  const digest = report.digest ? ` [digest ${oneLine(report.digest)}]` : ''
+  const header = `BrowserError [${report.kind}] on ${oneLine(report.page)}${location}${digest}: ${message}`
   // The browser's frames follow, each line prefixed so none can pass for a server frame.
   const frames = report.stack
     ?.split(/\r?\n/)
