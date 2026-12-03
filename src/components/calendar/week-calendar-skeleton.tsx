@@ -12,10 +12,10 @@ const HOURS_PER_DAY = 24
 const DAYS_PER_WEEK = 7
 
 /** The props that decide the skeleton's shape. */
-export type WeekCalendarSkeletonProps = Pick<
-  WeekCalendarViewProps,
+type SkeletonShapeProp =
   'events' | 'hourCount' | 'hourHeight' | 'sleepEnabled' | 'dayWindows' | 'className'
->
+
+export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {}
 
 /**
  * The row count `WeekCalendarView` will draw: a full day with sleep zones on,

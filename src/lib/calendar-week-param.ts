@@ -19,14 +19,12 @@ function getCurrentWeekStart(): string {
  * the current week in the viewer's own zone.
  */
 export function parseWeekParam(week: string | undefined): string | undefined {
-  if (
-    week !== undefined &&
-    WEEK_PARAM_RE.test(week) &&
-    !Number.isNaN(new Date(`${week}T00:00:00`).getTime())
-  ) {
-    return week
-  }
-  return undefined
+  if (week === undefined || !WEEK_PARAM_RE.test(week)) return undefined
+  // A day that does not exist (Feb 30) rolls over to a later date instead of
+  // failing, so the date must format back to the same string.
+  const parsed = new Date(`${week}T00:00:00`)
+  if (Number.isNaN(parsed.getTime()) || weekParamFromDate(parsed) !== week) return undefined
+  return week
 }
 
 /**
@@ -41,7 +39,8 @@ const DATE_PAD_WIDTH = 2
 
 /**
  * Formats a Date as the local-wall-clock YYYY-MM-DD string the calendar's
- * `?week=` param accepts (resolveWeekStart snaps any in-week date to Sunday).
+ * `?week=` param accepts (the calendar library snaps any in-week date to its
+ * Sunday).
  * Local getters per the local-wall-clock invariant — never ISO substrings.
  */
 export function weekParamFromDate(date: Date): string {

@@ -14,6 +14,9 @@ describe('parseWeekParam', () => {
     expect(parseWeekParam(undefined)).toBeUndefined()
     expect(parseWeekParam('garbage')).toBeUndefined()
     expect(parseWeekParam('2026-13-99')).toBeUndefined()
+    // A day the month does not have rolls over to a later date instead of failing.
+    expect(parseWeekParam('2026-02-30')).toBeUndefined()
+    expect(parseWeekParam('2026-02-28')).toBe('2026-02-28')
   })
 })
 
