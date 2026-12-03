@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
+import { trackingShape } from '@/lib/schemas/tracking'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -24,9 +25,7 @@ const MIN_START_MINUTES = 0
 const MAX_START_MINUTES = 1439
 
 // Longest real IANA zone id ("America/Argentina/Buenos_Aires") is 32 chars; 64
-// leaves headroom while rejecting obviously-garbage input. Mirrors
-// src/lib/schemas/activity.ts's timeZoneSchema — duplicated (not imported)
-// because that one is not exported; A9 teardown can consolidate them.
+// leaves headroom while rejecting obviously-garbage input.
 const MAX_TIME_ZONE_LENGTH = 64
 
 // A string is a valid IANA zone id iff Intl accepts it as a timeZone option
@@ -52,12 +51,12 @@ export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>
 
 const seriesBaseShape = z.object({
-  activityId: z.uuid().nullable().optional(),
   title: z.string().min(1, 'Title required'),
   description: z.string().nullable().optional(),
   location: z.string().nullable().optional(),
   color: z.string().nullable().optional(),
   visibility: visibilitySchema.optional(),
+  ...trackingShape,
   freq: seriesFreqSchema,
   weekdays: z.array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)).nonempty().optional(),
   dayOfMonth: z.number().int().min(MIN_DAY_OF_MONTH).max(MAX_DAY_OF_MONTH).optional(),

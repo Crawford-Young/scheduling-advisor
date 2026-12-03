@@ -19,7 +19,7 @@ vi.mock('@/db', () => ({ db: { select: mockSelect, delete: mockDelete } }))
 vi.mock('@/db/schema', () => ({
   events: {
     userId: 'events.userId',
-    activityId: 'events.activityId',
+    tracked: 'events.tracked',
     status: 'events.status',
     endAt: 'events.endAt',
     id: 'events.id',
@@ -94,19 +94,34 @@ describe('deleteExpiredEvents', () => {
     vi.useRealTimers()
   })
 
-  it('composes the WHERE clause scoping to standalone (activityId IS NULL), non-completed events', async () => {
+  it('composes the WHERE clause scoping to untracked (tracked = false), non-completed events', async () => {
     mockSelectWhere.mockResolvedValueOnce([{ ttlDays: 14 }])
     mockDeleteReturning.mockResolvedValueOnce([])
 
     await deleteExpiredEvents()
 
     expect(vi.mocked(eq).mock.calls).toContainEqual(['events.userId', 'user-123'])
-    expect(vi.mocked(isNull).mock.calls).toContainEqual(['events.activityId'])
+    expect(vi.mocked(eq).mock.calls).toContainEqual(['events.tracked', false])
     expect(vi.mocked(ne).mock.calls).toContainEqual(['events.status', 'completed'])
     expect(vi.mocked(isNotNull).mock.calls).toContainEqual(['events.endAt'])
     expect(vi.mocked(lt).mock.calls[0]![0]).toBe('events.endAt')
     expect(vi.mocked(and)).toHaveBeenCalled()
     expect(mockDeleteWhere).toHaveBeenCalled()
+  })
+
+  // Regression (habits slice 2): TTL used to key on `activityId IS NULL`, and
+  // migration 0028 drops that column — re-keying on anything but `tracked`
+  // would make every pending habit occurrence eligible for deletion.
+  it('never makes a tracked (habit) event eligible: the only exemption predicate is tracked = false', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ ttlDays: 14 }])
+    mockDeleteReturning.mockResolvedValueOnce([])
+
+    await deleteExpiredEvents()
+
+    const predicates = vi.mocked(and).mock.calls[0]!
+    expect(predicates).toContainEqual({ op: 'eq', col: 'events.tracked', val: false })
+    expect(vi.mocked(isNull)).not.toHaveBeenCalled()
+    expect(vi.mocked(eq).mock.calls).not.toContainEqual(['events.tracked', true])
   })
 
   it('returns the deleted count from the query result', async () => {

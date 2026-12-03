@@ -14,8 +14,7 @@ import { isRenameBlocked } from '@/lib/username-rename'
 import { revalidatePath } from 'next/cache'
 
 // Module-private: a 'use server' file may export ONLY async functions, so this
-// type stays here rather than being exported — mirrors ActivityActionResult,
-// src/server/actions/activities.ts:13.
+// type stays here rather than being exported.
 type SetUsernameResult = { data: { username: string } } | { error: unknown }
 
 export async function setUsername(raw: string): Promise<SetUsernameResult> {

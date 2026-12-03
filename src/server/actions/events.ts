@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { activities, events, calendarPrefs } from '@/db/schema'
+import { events, calendarPrefs } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
@@ -19,25 +19,11 @@ type DeleteEventResult = { data: { success: boolean } } | { error: unknown }
 // undefined) falls back to the most restrictive option.
 const FALLBACK_VISIBILITY: Visibility = 'private'
 
-// Verifies a client-supplied activityId belongs to the calling user before it
-// can be attached to an event (A9 hardening — A4 review Minor). Without this,
-// a caller could attach an event to a foreign tenant's activity id: no data
-// disclosure (all reads stay userId-scoped), but a dangling reference that
-// silently nulls on that activity's deletion (FK `onDelete: 'set null'`).
-async function activityBelongsToUser(activityId: string, userId: string): Promise<boolean> {
-  const [owned] = await db
-    .select({ id: activities.id })
-    .from(activities)
-    .where(and(eq(activities.id, activityId), eq(activities.userId, userId)))
-    .limit(1)
-  return owned !== undefined
-}
-
 // Default-visibility cascade (V3): a create payload that omits `visibility`
 // falls back to the caller's `calendarPrefs.defaultVisibility`, or
-// `FALLBACK_VISIBILITY` when the caller has no prefs row at all. Mirrors
-// `activityBelongsToUser`'s module-private, per-file shape (duplicated in
-// series.ts too, not imported).
+// `FALLBACK_VISIBILITY` when the caller has no prefs row at all. Module-private
+// (duplicated in series.ts, not imported: a 'use server' file exports only
+// async actions).
 async function resolveDefaultVisibility(userId: string): Promise<Visibility> {
   const [prefs] = await db
     .select({ defaultVisibility: calendarPrefs.defaultVisibility })
@@ -60,10 +46,6 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
   const data = parsed.data
   const userId = session.user.id
 
-  if (data.activityId && !(await activityBelongsToUser(data.activityId, userId))) {
-    return { error: 'Activity not found' }
-  }
-
   const visibility = data.visibility ?? (await resolveDefaultVisibility(userId))
 
   // No server-side seeding here — a created event is a standalone/one-off
@@ -73,7 +55,6 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
     .insert(events)
     .values({
       userId,
-      activityId: data.activityId ?? null,
       title: data.title,
       description: data.description ?? null,
       location: data.location ?? null,
@@ -82,13 +63,15 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
       allDay: data.allDay ?? false,
       color: data.color ?? null,
       visibility,
+      tracked: data.tracked ?? false,
+      weeklyTarget: data.weeklyTarget ?? null,
     })
     .returning()
 
   if (!event) return { error: 'Insert failed' }
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, eventId: event.id }, 'Event created')
   return { data: event }
 }
@@ -114,19 +97,13 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
 
   if (!current) return { error: 'Not found' }
 
-  if (fields.activityId && !(await activityBelongsToUser(fields.activityId, userId))) {
-    return { error: 'Activity not found' }
-  }
-
-  // Merge-then-validate (A9 hardening, mirrors the A3 updateActivity
-  // precedent): a partial payload can enforce field-level rules but not the
+  // Merge-then-validate (A9 hardening): a partial payload can enforce field-level rules but not the
   // endAt>startAt cross-field invariant it can't see — e.g. an endAt-only
   // edit could otherwise invert a previously-valid row. Merge the input over
   // the stored row and re-validate the WHOLE object against the full create
   // schema BEFORE writing.
   const merged = {
     title: fields.title !== undefined ? fields.title : current.title,
-    activityId: fields.activityId !== undefined ? fields.activityId : current.activityId,
     startAt:
       fields.startAt !== undefined ? fields.startAt : (current.startAt?.toISOString() ?? null),
     endAt: fields.endAt !== undefined ? fields.endAt : (current.endAt?.toISOString() ?? null),
@@ -146,7 +123,6 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   // clobbers unrelated fields.
   const updateValues: Partial<EventInsert> = { updatedAt: new Date() }
   if (fields.title !== undefined) updateValues.title = fields.title
-  if (fields.activityId !== undefined) updateValues.activityId = fields.activityId
   if (fields.description !== undefined) updateValues.description = fields.description
   if (fields.location !== undefined) updateValues.location = fields.location
   if (fields.startAt !== undefined) {
@@ -160,6 +136,8 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (fields.visibility !== undefined) updateValues.visibility = fields.visibility
   if (fields.status !== undefined) updateValues.status = fields.status
   if (fields.locked !== undefined) updateValues.locked = fields.locked
+  if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
+  if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
 
   const [updated] = await db
     .update(events)
@@ -170,7 +148,7 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (!updated) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, eventId: id }, 'Event updated')
   return { data: updated }
 }
@@ -197,7 +175,7 @@ export async function deleteEvent(input: unknown): Promise<DeleteEventResult> {
   if (deleted.length === 0) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, eventId: id }, 'Event deleted')
   return { data: { success: true } }
 }

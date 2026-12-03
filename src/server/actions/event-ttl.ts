@@ -3,7 +3,7 @@ import { reportError } from '@/lib/report-error'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, calendarPrefs } from '@/db/schema'
-import { and, eq, ne, lt, isNull, isNotNull } from 'drizzle-orm'
+import { and, eq, ne, lt, isNotNull } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
@@ -11,10 +11,11 @@ const MS_PER_DAY = 24 * 60 * 60 * 1000
 type DeleteExpiredEventsResult = { data: { deleted: number } } | { error: unknown }
 
 /**
- * Deletes the current user's still-pending, STANDALONE events (`activityId
- * IS NULL`) whose endAt is more than calendarPrefs.ttlDays days in the past.
- * Completed events and any event generated from an activity (recurring
- * pattern) are never touched — TTL applies to standalone events only.
+ * Deletes the current user's still-pending, UNTRACKED events (`tracked =
+ * false`) whose endAt is more than calendarPrefs.ttlDays days in the past.
+ * Completed events and every habit occurrence (`tracked = true`) are never
+ * touched. An untracked series' occurrences are eligible like any other
+ * untracked event.
  */
 export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> {
   const session = await auth()
@@ -34,7 +35,7 @@ export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> 
     .where(
       and(
         eq(events.userId, session.user.id),
-        isNull(events.activityId),
+        eq(events.tracked, false),
         ne(events.status, 'completed'),
         isNotNull(events.endAt),
         lt(events.endAt, cutoff),

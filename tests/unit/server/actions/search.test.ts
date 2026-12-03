@@ -21,11 +21,12 @@ vi.mock('@/db/schema', () => ({
     location: 'events.location',
     startAt: 'events.startAt',
   },
-  activities: {
-    id: 'activities.id',
-    userId: 'activities.userId',
-    title: 'activities.title',
-    description: 'activities.description',
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    title: 'eventSeries.title',
+    description: 'eventSeries.description',
+    tracked: 'eventSeries.tracked',
   },
   conversations: {
     id: 'conversations.id',
@@ -58,7 +59,7 @@ import { eq, ilike, isNull, isNotNull, gt } from 'drizzle-orm'
 const EVENT_ROWS = [
   { id: 'ev-1', title: 'Dinner', startAt: new Date('2026-07-25T00:00:00Z'), location: null },
 ]
-const ACTIVITY_ROWS = [{ id: 'act-1', title: 'Dinner prep' }]
+const HABIT_ROWS = [{ id: 'ser-1', title: 'Dinner prep' }]
 const REFLECTION_ROWS = [{ id: 'conv-1', title: 'Weekly review' }]
 
 beforeEach(() => {
@@ -67,7 +68,7 @@ beforeEach(() => {
   mockRateLimit.mockResolvedValue({ success: true })
   mockLimit
     .mockResolvedValueOnce(EVENT_ROWS)
-    .mockResolvedValueOnce(ACTIVITY_ROWS)
+    .mockResolvedValueOnce(HABIT_ROWS)
     .mockResolvedValueOnce(REFLECTION_ROWS)
   mockSearchUsers.mockResolvedValue([{ username: 'sam', name: 'Sam', image: null }])
 })
@@ -93,13 +94,20 @@ describe('globalSearch', () => {
   it('scopes all three queries to the session user and returns all three groups', async () => {
     const result = await globalSearch({ query: 'dinner' })
     expect(result).toEqual({
-      data: { events: EVENT_ROWS, activities: ACTIVITY_ROWS, reflections: REFLECTION_ROWS },
+      data: { events: EVENT_ROWS, habits: HABIT_ROWS, reflections: REFLECTION_ROWS },
     })
     expect(vi.mocked(eq)).toHaveBeenCalledWith('events.userId', 'user-123')
-    expect(vi.mocked(eq)).toHaveBeenCalledWith('activities.userId', 'user-123')
+    expect(vi.mocked(eq)).toHaveBeenCalledWith('eventSeries.userId', 'user-123')
     expect(vi.mocked(eq)).toHaveBeenCalledWith('conversations.userId', 'user-123')
     expect(mockLimit).toHaveBeenCalledTimes(3)
     expect(mockLimit).toHaveBeenCalledWith(8)
+  })
+
+  it('searches only tracked series (habits) by title or description', async () => {
+    await globalSearch({ query: 'dinner' })
+    expect(vi.mocked(eq)).toHaveBeenCalledWith('eventSeries.tracked', true)
+    expect(vi.mocked(ilike)).toHaveBeenCalledWith('eventSeries.title', '%dinner%')
+    expect(vi.mocked(ilike)).toHaveBeenCalledWith('eventSeries.description', '%dinner%')
   })
 
   it('escapes LIKE metacharacters in the pattern', async () => {

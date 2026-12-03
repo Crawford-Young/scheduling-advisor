@@ -20,7 +20,6 @@ vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
     userId: 'events.userId',
-    activityId: 'events.activityId',
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
@@ -30,7 +29,6 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   and: vi.fn((...conds: unknown[]) => ({ op: 'and', conds })),
-  or: vi.fn((...conds: unknown[]) => ({ op: 'or', conds })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
 }))
@@ -39,12 +37,12 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 
 import { generateEventsForSeries, generateEvents } from '@/server/generation'
 import { events, eventSeries } from '@/db/schema'
+import { and, eq } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 
 interface SeriesRow {
   id: string
   userId: string
-  activityId: string | null
   title: string
   description: string | null
   location: string | null
@@ -72,7 +70,6 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
   return {
     id: 'series-1',
     userId: 'user-123',
-    activityId: null,
     title: 'Gym',
     description: null,
     location: null,
@@ -101,9 +98,9 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
 describe('generateEventsForSeries', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('inserts seeds stamped with seriesId/activityId/status/visibility and advances generatedThrough', async () => {
+  it('inserts seeds stamped with seriesId/status/visibility and advances generatedThrough', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    const series = makeSeriesRow({ id: 'series-1', activityId: 'act-1', visibility: 'public' })
+    const series = makeSeriesRow({ id: 'series-1', visibility: 'public' })
 
     const count = await generateEventsForSeries(series, now)
 
@@ -113,11 +110,11 @@ describe('generateEventsForSeries', () => {
     expect(insertedRows[0]).toMatchObject({
       userId: 'user-123',
       seriesId: 'series-1',
-      activityId: 'act-1',
       status: 'pending',
       title: 'Gym',
       visibility: 'public',
     })
+    expect(insertedRows[0]).not.toHaveProperty('activityId')
     expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ generatedThrough: new Date('2026-03-02T00:00:00.000Z') }),
@@ -192,7 +189,7 @@ describe('generateEventsForSeries', () => {
 
   it('dedupes against an existing pending event matching seriesId, ignoring null-startAt rows', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    const series = makeSeriesRow({ id: 'series-1', activityId: null })
+    const series = makeSeriesRow({ id: 'series-1' })
     mockSelectWhere.mockResolvedValueOnce([
       { startAt: new Date('2026-01-05T10:00:00.000Z') },
       { startAt: null },
@@ -206,19 +203,15 @@ describe('generateEventsForSeries', () => {
     expect(starts.length).toBeGreaterThan(0)
   })
 
-  it('dedupes against an existing pending event matching activityId (0021-transition belt)', async () => {
+  it('dedupes on seriesId alone (the 0021-transition activityId belt is retired)', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-    const series = makeSeriesRow({ id: 'series-1', activityId: 'act-1' })
-    // Activity-generated row from the pre-cutover sweep — carries no seriesId
-    // but matches activityId.
-    mockSelectWhere.mockResolvedValueOnce([{ startAt: new Date('2026-01-05T10:00:00.000Z') }])
+    await generateEventsForSeries(makeSeriesRow({ id: 'series-1' }), now)
 
-    await generateEventsForSeries(series, now)
-
-    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
-    expect(starts).not.toContain('2026-01-05T10:00:00.000Z')
-    expect(starts.length).toBeGreaterThan(0)
+    const dedupe = vi.mocked(and).mock.calls[0]!
+    expect(dedupe).toContainEqual({ op: 'eq', col: 'events.seriesId', val: 'series-1' })
+    expect(vi.mocked(eq).mock.calls.some(([col]) => String(col) === 'events.activityId')).toBe(
+      false,
+    )
   })
 
   it('does not resurrect a deleted occurrence once the high-water mark has passed it', async () => {

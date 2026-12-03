@@ -250,7 +250,9 @@ describe('getProfileWeekEvents', () => {
       status: 'pending',
       color: 'blue',
       visibility: 'public',
-      activityId: 'act-1',
+      seriesId: 'ser-1',
+      tracked: true,
+      weeklyTarget: 3,
       ...overrides,
     }
   }
@@ -314,7 +316,9 @@ describe('getProfileWeekEvents', () => {
     expect('location' in busyRow).toBe(false)
     expect('description' in busyRow).toBe(false)
     expect('color' in busyRow).toBe(false)
-    expect('activityId' in busyRow).toBe(false)
+    expect('seriesId' in busyRow).toBe(false)
+    expect('tracked' in busyRow).toBe(false)
+    expect('weeklyTarget' in busyRow).toBe(false)
     expect('allDay' in busyRow).toBe(false)
     expect('completed' in busyRow).toBe(false)
   })

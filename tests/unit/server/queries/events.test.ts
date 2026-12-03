@@ -13,7 +13,7 @@ vi.mock('@/db/schema', () => ({
   events: {
     id: 'events.id',
     userId: 'events.userId',
-    activityId: 'events.activityId',
+    tracked: 'events.tracked',
     seriesId: 'events.seriesId',
     startAt: 'events.startAt',
     endAt: 'events.endAt',
@@ -31,7 +31,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { getUserEvents, getStandaloneEvents } from '@/server/queries/events'
 import { events } from '@/db/schema'
-import { isNull, asc } from 'drizzle-orm'
+import { eq, isNull, asc } from 'drizzle-orm'
 
 describe('getUserEvents', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -58,12 +58,13 @@ describe('getUserEvents', () => {
 describe('getStandaloneEvents', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('scopes to standalone (activityId IS NULL) events for the user, ordered by startAt, including past events', async () => {
+  it('scopes to untracked (tracked = false) events for the user, ordered by startAt, including past events', async () => {
     const result = await getStandaloneEvents()
 
     expect(result).toEqual([{ id: 'evt-1', title: 'Lunch' }])
     expect(mockFrom).toHaveBeenCalledWith(events)
-    expect(vi.mocked(isNull).mock.calls).toContainEqual([events.activityId])
+    expect(vi.mocked(eq).mock.calls).toContainEqual([events.userId, 'user-123'])
+    expect(vi.mocked(eq).mock.calls).toContainEqual([events.tracked, false])
     expect(vi.mocked(asc).mock.calls[0]?.[0]).toBe(events.startAt)
   })
 

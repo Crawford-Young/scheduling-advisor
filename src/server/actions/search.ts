@@ -2,7 +2,7 @@
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { activities, conversations, events } from '@/db/schema'
+import { conversations, eventSeries, events } from '@/db/schema'
 import { and, desc, eq, gt, ilike, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import { ratelimit } from '@/lib/redis'
 import { globalSearchSchema, type GlobalSearchData } from '@/lib/schemas/search'
@@ -25,7 +25,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
   const pattern = `%${escapeLikePattern(parsed.data.query)}%`
   const now = new Date()
 
-  const [eventRows, activityRows, reflectionRows] = await Promise.all([
+  const [eventRows, habitRows, reflectionRows] = await Promise.all([
     db
       .select({
         id: events.id,
@@ -50,16 +50,18 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
         sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${now})))`,
       )
       .limit(GROUP_RESULT_LIMIT),
+    // Habits are tracked series; a result deep-links to /habits?edit=<seriesId>.
     db
-      .select({ id: activities.id, title: activities.title })
-      .from(activities)
+      .select({ id: eventSeries.id, title: eventSeries.title })
+      .from(eventSeries)
       .where(
         and(
-          eq(activities.userId, userId),
-          or(ilike(activities.title, pattern), ilike(activities.description, pattern)),
+          eq(eventSeries.userId, userId),
+          eq(eventSeries.tracked, true),
+          or(ilike(eventSeries.title, pattern), ilike(eventSeries.description, pattern)),
         ),
       )
-      .orderBy(activities.title)
+      .orderBy(eventSeries.title)
       .limit(GROUP_RESULT_LIMIT),
     db
       .select({ id: conversations.id, title: conversations.title })
@@ -80,7 +82,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
   return {
     data: {
       events: eventRows,
-      activities: activityRows,
+      habits: habitRows,
       // conversations.title is nullable in the schema; isNotNull(...) above
       // guarantees every row here has a real title (mirrors searchUsers'
       // `username: row.username as string` pattern in profile.ts).

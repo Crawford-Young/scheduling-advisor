@@ -1,4 +1,4 @@
-// Pure series-label derivation for the activities page (event-series wave).
+// Pure series-label derivation for the Habits page (event-series wave).
 // Renders a series RULE as a compact human label — e.g. "Mon/Wed/Fri · 9:00 AM
 // · 30m", "3rd Thu monthly · 18:00 · 60m" — Sunday-first weekdays, local
 // wall-clock time. Replaces the retired activity-`schedule`-based
