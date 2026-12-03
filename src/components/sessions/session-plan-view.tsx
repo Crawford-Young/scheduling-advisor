@@ -1,13 +1,25 @@
 'use client'
 
 import * as React from 'react'
-import { useId, useState } from 'react'
-import { Badge, Card, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import { useId, useMemo, useState } from 'react'
+import { Play, Volume2, VolumeX } from 'lucide-react'
+import { Badge, Button, Card, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { formatDose, formatItemCount } from '@/lib/session-plan-format'
+import {
+  buildTimerSegments,
+  describeSegment,
+  totalSeconds,
+  type TimerSegment,
+} from '@/lib/session-timer'
+import { playDoneCue, playSegmentCue, unlockTimerAudio } from '@/lib/timer-audio'
+import { useTimerMute } from '@/hooks/use-timer-mute'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
+import { ItemTimerPanel, TimerLauncher } from './item-timer'
 
 const INDEX_PAD_WIDTH = 2
 const MEDICAL_LINE = 'This plan is not medical advice.'
+const DONE_ANNOUNCEMENT = 'Done'
+const ICON_CLASS = 'size-4'
 
 interface SessionPlanViewProps {
   readonly plan: SessionPlan | null
@@ -53,10 +65,16 @@ function PlanItem({
   item,
   index,
   headingId,
+  launcher,
+  panel,
 }: {
   readonly item: SessionItem
   readonly index: number
   readonly headingId: string
+  /** The compact Start control, when the item has a timer that is not open. */
+  readonly launcher: React.ReactNode
+  /** The open timer panel, if this item's timer is the one running. */
+  readonly panel: React.ReactNode
 }): React.JSX.Element {
   return (
     <li aria-labelledby={headingId}>
@@ -65,29 +83,41 @@ function PlanItem({
           {String(index + 1).padStart(INDEX_PAD_WIDTH, '0')}
         </span>
         <div className="min-w-0 flex-1 space-y-2">
-          <div>
-            <h3 id={headingId} className="font-semibold break-words">
-              {item.name}
-            </h3>
-            {item.variant !== undefined && (
-              <p className="text-muted-foreground text-sm break-words">{item.variant}</p>
-            )}
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 id={headingId} className="font-semibold break-words">
+                {item.name}
+              </h3>
+              {item.variant !== undefined && (
+                <p className="text-muted-foreground text-sm break-words">{item.variant}</p>
+              )}
+            </div>
+            {launcher}
           </div>
           <p className="text-sm">{formatDose(item.dose)}</p>
           <CueList cues={item.cues} />
           {item.dose.kind === 'circuit' && (
             <CircuitParts itemName={item.name} parts={item.dose.parts} />
           )}
+          {panel}
         </div>
       </Card>
     </li>
   )
 }
 
+/** The open timer: which item, and a run number so reopening it restarts it. */
+interface OpenTimer {
+  readonly itemId: string
+  readonly run: number
+}
+
 /**
- * The session's stats line, route chooser and ordered item list. The route
- * choice is client state only (first route by default) — the check-in slice
- * stores the route taken; nothing is persisted here.
+ * The session's stats line, route chooser and ordered item list, with a
+ * built-in timer on every item whose dose holds a time. The route choice is
+ * client state only (first route by default) — the check-in slice stores the
+ * route taken; nothing is persisted here. One timer runs at a time: opening
+ * another unmounts (and so resets) the open one.
  */
 export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
@@ -98,8 +128,74 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
   const hasChoice = plan !== null && plan.routes.length > 1
   const helpId = `${baseId}-route-help`
 
+  const [openTimer, setOpenTimer] = useState<OpenTimer | null>(null)
+  const [announcement, setAnnouncement] = useState('')
+  const [muted, setMuted] = useTimerMute()
+  // Index-aligned with the route's items; null where the dose holds no time.
+  const itemSegments = useMemo(
+    () => (route?.items ?? []).map((item) => buildTimerSegments(item.dose)),
+    [route],
+  )
+  const timedItems = (route?.items ?? []).filter((_, index) => itemSegments[index] !== null)
+
+  // Runs inside the click that opens a timer, so the audio context may start.
+  function openItemTimer(item: SessionItem): void {
+    unlockTimerAudio()
+    setAnnouncement(`Get ready, ${item.name}`)
+    setOpenTimer((current) => ({ itemId: item.id, run: (current?.run ?? 0) + 1 }))
+  }
+
+  function handleSegmentChange(prev: TimerSegment, next: TimerSegment): void {
+    if (!muted) playSegmentCue(prev, next)
+    setAnnouncement(describeSegment(next))
+  }
+
+  function handleDone(): void {
+    if (!muted) playDoneCue()
+    setAnnouncement(DONE_ANNOUNCEMENT)
+  }
+
+  function renderTimer(
+    item: SessionItem,
+    segments: readonly TimerSegment[] | null,
+  ): { launcher: React.ReactNode; panel: React.ReactNode } {
+    if (segments === null) return { launcher: null, panel: null }
+    if (openTimer?.itemId !== item.id) {
+      return {
+        launcher: (
+          <TimerLauncher
+            itemName={item.name}
+            totalSeconds={totalSeconds(segments)}
+            onStart={() => openItemTimer(item)}
+          />
+        ),
+        panel: null,
+      }
+    }
+    const nextItem = timedItems[timedItems.indexOf(item) + 1] ?? null
+    return {
+      launcher: null,
+      panel: (
+        <ItemTimerPanel
+          key={openTimer.run}
+          itemName={item.name}
+          segments={segments}
+          onActivate={unlockTimerAudio}
+          onSegmentChange={handleSegmentChange}
+          onDone={handleDone}
+          nextItem={
+            nextItem === null
+              ? null
+              : { name: nextItem.name, onOpen: () => openItemTimer(nextItem) }
+          }
+        />
+      ),
+    }
+  }
+
   return (
-    <div className="space-y-6">
+    // `relative` keeps the sr-only live region from escaping into the scroller.
+    <div className="relative space-y-6">
       {(durationMin !== null || route !== null) && (
         <p
           data-testid="session-stats"
@@ -127,7 +223,10 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
             onValueChange={(value) => {
               // A single ToggleGroup lets the pressed item un-press; a route
               // must always be chosen, so ignore the empty value.
-              if (value !== '') setRouteId(value)
+              if (value !== '') {
+                setRouteId(value)
+                setOpenTimer(null)
+              }
             }}
             className="flex-wrap justify-start"
           >
@@ -152,20 +251,51 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
         </div>
       ) : (
         <section aria-labelledby={`${baseId}-plan`} className="space-y-4">
-          <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
-            Plan
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
+              Plan
+            </h2>
+            {timedItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-3">
+                <Toggle
+                  variant="outline"
+                  size="sm"
+                  pressed={muted}
+                  onPressedChange={setMuted}
+                  aria-label="Mute timer sounds"
+                >
+                  {muted ? (
+                    <VolumeX aria-hidden="true" className={ICON_CLASS} />
+                  ) : (
+                    <Volume2 aria-hidden="true" className={ICON_CLASS} />
+                  )}
+                </Toggle>
+                <Button type="button" size="sm" onClick={() => openItemTimer(timedItems[0]!)}>
+                  <Play aria-hidden="true" className={ICON_CLASS} />
+                  Start session
+                </Button>
+              </div>
+            )}
+          </div>
           <ol aria-label="Plan items" className="space-y-3">
-            {route.items.map((item, index) => (
-              <PlanItem
-                key={item.id}
-                item={item}
-                index={index}
-                // Plan ids are free text (may hold spaces), so the DOM id uses the position.
-                headingId={`${baseId}-item-${index}`}
-              />
-            ))}
+            {route.items.map((item, index) => {
+              const { launcher, panel } = renderTimer(item, itemSegments[index]!)
+              return (
+                <PlanItem
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  // Plan ids are free text (may hold spaces), so the DOM id uses the position.
+                  headingId={`${baseId}-item-${index}`}
+                  launcher={launcher}
+                  panel={panel}
+                />
+              )
+            })}
           </ol>
+          <p role="status" className="sr-only">
+            {announcement}
+          </p>
           <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
         </section>
       )}

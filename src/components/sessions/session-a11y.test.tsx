@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axe } from 'jest-axe'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
@@ -73,6 +73,13 @@ async function expectNoViolationsInBothThemes(): Promise<void> {
 describe('session surface accessibility', () => {
   it('a two-route plan has no violations in either theme', async () => {
     render(<SessionSurface plan={PLAN} />)
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('an open timer, with its controls and live region, has no violations in either theme', async () => {
+    render(<SessionSurface plan={PLAN} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Push-up' }))
+    expect(screen.getByRole('timer')).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })
 

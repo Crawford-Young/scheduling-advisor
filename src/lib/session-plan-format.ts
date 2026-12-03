@@ -47,7 +47,8 @@ export function formatSeconds(seconds: number): string {
   return rest === 0 ? `${minutes} min` : `${minutes} min ${rest} s`
 }
 
-function formatSpan(seconds: number): string {
+/** Rest and interval spans: "90 s" below 2 min, then `formatSeconds` ("3 min"). */
+export function formatSpan(seconds: number): string {
   return seconds < SHORT_SPAN_MAX_SEC ? `${seconds} s` : formatSeconds(seconds)
 }
 
