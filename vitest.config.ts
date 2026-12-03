@@ -28,7 +28,6 @@ export default defineConfig({
         'src/lib/chat/system-prompt.ts',
         'src/proxy.ts',
         'src/trigger/**',
-        'src/components/activity/activity-settings-menu.tsx',
       ],
       thresholds: {
         statements: 99,

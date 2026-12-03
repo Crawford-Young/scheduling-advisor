@@ -30,7 +30,8 @@ const PUBLIC_PATHS = [
 ]
 
 const PROTECTED_PATHS = [
-  '/activities',
+  '/habits',
+  '/habits/anything',
   '/calendar',
   '/calendar/anything',
   '/chat/abc123',
@@ -59,6 +60,12 @@ describe('proxy matcher', () => {
 
   it.each(PROTECTED_PATHS)('still intercepts %s', (pathname) => {
     expect(matches(pathname)).toBe(true)
+  })
+
+  // /activities is a permanent next.config redirect to /habits, which runs
+  // before the proxy — the proxy then guards /habits itself.
+  it('leaves the retired /activities path to the next.config redirect', () => {
+    expect(matches('/activities')).toBe(false)
   })
 
   it('never matches static asset paths', () => {

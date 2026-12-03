@@ -29,10 +29,10 @@ export function PublicHome(): React.JSX.Element {
         </div>
 
         <p className="text-foreground leading-relaxed">
-          Cybond is a week calendar for the activities you want to keep up. Give each activity a
-          weekly target, put single or repeating events on your calendar, show friends your week at
-          the level of detail you choose, and ask Cy, the built-in assistant, to propose events that
-          you approve before they are added.
+          Cybond is a week calendar for the habits you want to keep up. Give each habit a weekly
+          target, put single or repeating events on your calendar, show friends your week at the
+          level of detail you choose, and ask Cy, the built-in assistant, to propose events that you
+          approve before they are added.
         </p>
 
         <MagneticButton asChild variant="outline" size="lg" className="self-center">

@@ -1,0 +1,148 @@
+// Pure mapping from an EventFormDialog create submit onto the createEvent /
+// createSeries action inputs. Shared by the calendar's "New event" / "New
+// habit" buttons and the Habits page's "New habit" button. All day math reads
+// LOCAL Date getters, per the local-wall-clock invariant.
+import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
+import type { Visibility } from '@/lib/schemas/visibility'
+
+const ONE_HOUR_MS = 60 * 60 * 1000
+const MINUTES_PER_HOUR = 60
+const MS_PER_MINUTE = 60 * 1000
+// A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
+// generating occurrences after this local instant.
+const UNTIL_END_HOUR = 23
+const UNTIL_END_MINUTE = 59
+const UNTIL_END_SECOND = 59
+const UNTIL_END_MS = 999
+// `EventFormRecurrence.until` is `'YYYY-MM-DD'` (1-based month); `Date`'s
+// month constructor arg is 0-based.
+const UNTIL_MONTH_OFFSET = 1
+
+/**
+ * Today's next full hour (local wall-clock), one hour long, as real UTC
+ * instants — the default slot for the header create buttons.
+ */
+export function nextFullHourRange(): { readonly startAt: string; readonly endAt: string } {
+  const start = new Date()
+  start.setMinutes(0, 0, 0)
+  start.setHours(start.getHours() + 1)
+  const end = new Date(start.getTime() + ONE_HOUR_MS)
+  return { startAt: start.toISOString(), endAt: end.toISOString() }
+}
+
+/**
+ * "New habit" seed: the next full hour, tracking on, repeating weekly on that
+ * slot's local weekday.
+ */
+export function newHabitDefaults(): Partial<EventFormValues> {
+  const range = nextFullHourRange()
+  return {
+    ...range,
+    allDay: false,
+    tracked: true,
+    recurrence: { freq: 'weekly', weekdays: [new Date(range.startAt).getDay()] },
+  }
+}
+
+export interface EventCreateInput {
+  readonly title: string
+  readonly startAt: string | null
+  readonly endAt: string | null
+  readonly allDay: boolean
+  readonly color: string | null
+  readonly visibility?: Visibility
+  readonly location: string | null
+  readonly description: string | null
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+}
+
+/** A one-off (no recurrence) create submit → createEvent's input. */
+export function toEventCreateInput(values: EventFormValues): EventCreateInput {
+  return {
+    title: values.title,
+    startAt: values.startAt ?? null,
+    endAt: values.endAt ?? null,
+    allDay: values.allDay ?? false,
+    color: values.color ?? null,
+    visibility: values.visibility,
+    location: values.location ?? null,
+    description: values.description ?? null,
+    tracked: values.tracked ?? false,
+    weeklyTarget: values.weeklyTarget ?? null,
+  }
+}
+
+export interface SeriesSubmitInput {
+  readonly title: string
+  readonly description: string | null
+  readonly location: string | null
+  readonly color: string | null
+  readonly visibility?: Visibility
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
+  readonly freq: EventFormRecurrence['freq']
+  readonly weekdays?: readonly number[]
+  readonly dayOfMonth?: number
+  readonly nthOrdinal?: number
+  readonly nthWeekday?: number
+  readonly month?: number
+  readonly startMinutes: number
+  readonly durationMin: number
+  readonly timeZone: string
+  readonly anchorStartAt: string
+  readonly until: Date | null
+}
+
+// Local minutes-since-midnight reading of a real UTC instant.
+function localMinutesSinceMidnight(iso: string): number {
+  const d = new Date(iso)
+  return d.getHours() * MINUTES_PER_HOUR + d.getMinutes()
+}
+
+// Local end-of-day `Date` for a `'YYYY-MM-DD'` string (never `new
+// Date(dateStr)`, which parses UTC midnight — local-wall-clock invariant).
+function localEndOfDay(dateStr: string): Date {
+  const [year, month, day] = dateStr.split('-').map(Number)
+  return new Date(
+    year!,
+    month! - UNTIL_MONTH_OFFSET,
+    day!,
+    UNTIL_END_HOUR,
+    UNTIL_END_MINUTE,
+    UNTIL_END_SECOND,
+    UNTIL_END_MS,
+  )
+}
+
+/**
+ * A recurrence-bearing create submit → createSeries' input. Rule fields are
+ * copied straight from the already fully-formed EventFormRecurrence (never
+ * rebuilt). `values.startAt`/`endAt` are always real instants here —
+ * EventFormDialog refuses to submit without a date.
+ */
+export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput {
+  const recurrence = values.recurrence!
+  const startAt = values.startAt!
+  const endAt = values.endAt!
+  return {
+    title: values.title,
+    description: values.description ?? null,
+    location: values.location ?? null,
+    color: values.color ?? null,
+    visibility: values.visibility,
+    tracked: values.tracked ?? false,
+    weeklyTarget: values.weeklyTarget ?? null,
+    freq: recurrence.freq,
+    weekdays: recurrence.weekdays,
+    dayOfMonth: recurrence.dayOfMonth,
+    nthOrdinal: recurrence.nthOrdinal,
+    nthWeekday: recurrence.nthWeekday,
+    month: recurrence.month,
+    startMinutes: localMinutesSinceMidnight(startAt),
+    durationMin: (new Date(endAt).getTime() - new Date(startAt).getTime()) / MS_PER_MINUTE,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    anchorStartAt: startAt,
+    until: recurrence.until ? localEndOfDay(recurrence.until) : null,
+  }
+}

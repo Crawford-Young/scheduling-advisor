@@ -3,7 +3,6 @@ import { ViewTransition } from 'react'
 import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { getUserEvents } from '@/server/queries/events'
-import { getUserActivities } from '@/server/queries/activities'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getSeriesForUser } from '@/server/queries/series'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -52,11 +51,7 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  const [dbEvents, activities, series] = await Promise.all([
-    getUserEvents(),
-    getUserActivities(),
-    getSeriesForUser(session.user.id),
-  ])
+  const [dbEvents, series] = await Promise.all([getUserEvents(), getSeriesForUser(session.user.id)])
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   const timedEvents = dbEvents.filter((e) => e.startAt !== null && e.endAt !== null)
@@ -74,22 +69,7 @@ export default async function CalendarPage({
     description: e.description ?? null,
     status: e.status,
     locked: e.locked,
-    activityId: e.activityId ?? null,
     visibility: e.visibility,
-  }))
-
-  // Full activity templates threaded to CalendarClient: they feed both the
-  // drag-create popover's picker AND the in-calendar "Edit activity" flow
-  // (which seeds ActivityTemplateDialog / updateActivity).
-  const activityOptions = activities.map((a) => ({
-    id: a.id,
-    title: a.title,
-    color: a.color ?? null,
-    description: a.description,
-    defaultLocation: a.defaultLocation,
-    minDurationMin: a.minDurationMin,
-    maxDurationMin: a.maxDurationMin,
-    weeklyTargetSessions: a.weeklyTargetSessions,
   }))
 
   return (
@@ -98,7 +78,6 @@ export default async function CalendarPage({
         <CalendarClient
           weekStart={weekStart}
           events={events}
-          activities={activityOptions}
           wakeHour={wakeHour}
           sleepHour={sleepHour}
           dayWindows={dayWindows}

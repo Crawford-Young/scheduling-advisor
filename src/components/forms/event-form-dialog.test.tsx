@@ -830,6 +830,182 @@ describe('showRecurrence prop', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// Habit tracking — "Track as a habit" + "Weekly target", create mode by default
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('habit tracking', () => {
+  const START_AT = '2025-06-18T14:00:00.000Z' // a Wednesday in UTC
+  const END_AT = '2025-06-18T15:00:00.000Z'
+  const ORIGINAL_TZ = process.env['TZ']
+
+  beforeEach(() => {
+    process.env['TZ'] = 'UTC'
+  })
+
+  afterEach(() => {
+    if (ORIGINAL_TZ === undefined) {
+      delete process.env['TZ']
+    } else {
+      process.env['TZ'] = ORIGINAL_TZ
+    }
+  })
+
+  function createProps(overrides: Partial<EventFormDialogProps> = {}): EventFormDialogProps {
+    return makeProps({
+      mode: 'create',
+      initialValues: { title: 'Run', startAt: START_AT, endAt: END_AT },
+      ...overrides,
+    })
+  }
+
+  async function save(onSubmit: ReturnType<typeof vi.fn>): Promise<EventFormValues> {
+    await userEvent.setup().click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    return onSubmit.mock.calls[0]![0] as EventFormValues
+  }
+
+  it('renders an off "Track as a habit" switch in create mode, with no target field yet', () => {
+    render(<EventFormDialog {...createProps()} />)
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).not.toBeChecked()
+    expect(screen.queryByLabelText('Weekly target')).not.toBeInTheDocument()
+  })
+
+  it('emits tracked false and a null target when tracking stays off', async () => {
+    const onSubmit = vi.fn()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
+  })
+
+  it('switching tracking on shows the target, derived from the schedule until edited', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    // Does not repeat → one session a week.
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(7)
+    await selectComboboxOption(user, 'Repeat', 'Weekly')
+    await user.click(screen.getByRole('button', { name: 'Friday' }))
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(2)
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: 2 })
+  })
+
+  it('keeps a typed target once the user edits it', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value: '4' } })
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(4)
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: 4 })
+  })
+
+  it.each(['', '0', '51'])('disables Save for a weekly target of "%s"', async (value) => {
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps()} />)
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value } })
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+  })
+
+  it('seeds tracking on with weekly recurrence and titles the dialog "New habit"', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...createProps({
+          onSubmit,
+          initialValues: {
+            title: 'Run',
+            startAt: START_AT,
+            endAt: END_AT,
+            tracked: true,
+            recurrence: { freq: 'weekly', weekdays: [3] },
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('heading', { name: 'New habit' })).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(1)
+
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({
+      tracked: true,
+      weeklyTarget: 1,
+      recurrence: { freq: 'weekly', weekdays: [3] },
+    })
+  })
+
+  it('hides tracking in edit mode and omits both keys from the payload', async () => {
+    const onSubmit = vi.fn()
+    render(<EventFormDialog {...createProps({ onSubmit, mode: 'edit' })} />)
+    expect(screen.queryByRole('switch', { name: 'Track as a habit' })).not.toBeInTheDocument()
+    const payload = await save(onSubmit)
+    expect('tracked' in payload).toBe(false)
+    expect('weeklyTarget' in payload).toBe(false)
+  })
+
+  it('shows tracking in edit mode when showTracking is set, seeded from the persisted target', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...createProps({
+          onSubmit,
+          mode: 'edit',
+          showTracking: true,
+          initialValues: {
+            title: 'Run',
+            startAt: START_AT,
+            endAt: END_AT,
+            tracked: true,
+            weeklyTarget: 5,
+            recurrence: { freq: 'daily' },
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('heading', { name: 'Edit event' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Weekly target')).toHaveValue(5)
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: true, weeklyTarget: 5 })
+  })
+
+  it('a direct form submit with tracking on and no target sends a null target', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...createProps({ onSubmit })} />)
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    fireEvent.change(screen.getByLabelText('Weekly target'), { target: { value: '' } })
+    fireEvent.submit(screen.getByLabelText('Weekly target').closest('form')!)
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0]![0]).toMatchObject({ tracked: true, weeklyTarget: null })
+  })
+
+  it('switching tracking off clears the target from the payload', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...createProps({
+          onSubmit,
+          initialValues: { title: 'Run', startAt: START_AT, endAt: END_AT, tracked: true },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    const payload = await save(onSubmit)
+    expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Visibility — renders in every mode, seeded from initialValues / defaultVisibility,
 // always emitted explicitly in the submit payload.
 // ═══════════════════════════════════════════════════════════════════════════════

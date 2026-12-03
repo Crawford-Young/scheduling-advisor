@@ -3,17 +3,13 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import {
-  useActivityActions,
   useEventActions,
   useSeriesActions,
-  type ActivityActionsRow,
   type EventActionsRow,
   type SeriesActionsRow,
-} from './use-activity-actions'
+} from './use-row-actions'
 
 const refreshMock = vi.fn()
-const updateActivityMock = vi.fn().mockResolvedValue({ data: {} })
-const deleteActivityMock = vi.fn().mockResolvedValue({ data: { success: true } })
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
 const deleteEventMock = vi.fn().mockResolvedValue({ data: { success: true } })
 const updateSeriesMock = vi.fn().mockResolvedValue({ data: {} })
@@ -33,11 +29,6 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: refreshMock }),
 }))
 
-vi.mock('@/server/actions/activities', () => ({
-  updateActivity: (input: unknown) => updateActivityMock(input),
-  deleteActivity: (input: unknown) => deleteActivityMock(input),
-}))
-
 vi.mock('@/server/actions/events', () => ({
   updateEvent: (input: unknown) => updateEventMock(input),
   deleteEvent: (input: unknown) => deleteEventMock(input),
@@ -47,16 +38,6 @@ vi.mock('@/server/actions/series', () => ({
   updateSeries: (input: unknown) => updateSeriesMock(input),
   deleteSeries: (input: unknown) => deleteSeriesMock(input),
 }))
-
-interface MockTemplateValues {
-  readonly title: string
-  readonly color?: string | null
-  readonly description?: string | null
-  readonly defaultLocation?: string | null
-  readonly minDurationMin: number
-  readonly maxDurationMin: number
-  readonly weeklyTargetSessions: number
-}
 
 interface MockRecurrence {
   readonly freq: string
@@ -78,24 +59,8 @@ interface MockEventValues {
   readonly description?: string | null
   readonly visibility?: string
   readonly recurrence?: MockRecurrence | null
-}
-
-const TEMPLATE_SUBMIT: MockTemplateValues = {
-  title: 'Edited running',
-  color: 'violet',
-  description: 'cardio edited',
-  defaultLocation: 'Track',
-  minDurationMin: 25,
-  maxDurationMin: 55,
-  weeklyTargetSessions: 4,
-}
-
-// Optional fields omitted → exercises the ?? null fallbacks in updateActivity.
-const TEMPLATE_SUBMIT_MIN: MockTemplateValues = {
-  title: 'Minimal',
-  minDurationMin: 20,
-  maxDurationMin: 40,
-  weeklyTargetSessions: 2,
+  readonly tracked?: boolean
+  readonly weeklyTarget?: number | null
 }
 
 const EVENT_SUBMIT: MockEventValues = {
@@ -107,10 +72,15 @@ const EVENT_SUBMIT: MockEventValues = {
   location: 'Office',
   description: 'notes',
   visibility: 'public',
+  tracked: true,
+  weeklyTarget: 2,
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
 const EVENT_SUBMIT_MIN: MockEventValues = { title: 'Minimal event' }
+
+// Tracking switched off with no target key at all → the target clears to null.
+const EVENT_SUBMIT_UNTRACKED: MockEventValues = { title: 'Untracked', tracked: false }
 
 // 2026-07-06T13:00:00Z is 9:00 AM America/New_York (EDT, UTC-4 in July).
 const SERIES_SUBMIT_WEEKLY: MockEventValues = {
@@ -123,6 +93,8 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   description: 'daily notes',
   visibility: 'busy',
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-12-31' },
+  tracked: true,
+  weeklyTarget: 3,
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -169,50 +141,7 @@ vi.mock('@/lib/ui', () => ({
 
 // Module-level mount counters — a persistent (broken) mount fires the mount
 // effect once; a conditional (fixed) render remounts fresh on every reopen.
-let templateMountCount = 0
 let eventMountCount = 0
-
-vi.mock('@/components/forms/activity-template-dialog', () => ({
-  // ActivityTemplateDialog — surfaces data props as text so contract bugs surface.
-  ActivityTemplateDialog: ({
-    open,
-    onOpenChange,
-    onSubmit,
-    initialValues,
-    use24h,
-  }: {
-    open: boolean
-    onOpenChange: (open: boolean) => void
-    onSubmit: (values: MockTemplateValues) => void
-    initialValues?: Partial<MockTemplateValues>
-    use24h?: boolean
-  }) => {
-    React.useEffect(() => {
-      templateMountCount += 1
-    }, [])
-    return open ? (
-      <div role="dialog" aria-label="activity-template">
-        <span data-testid="tpl-title">{initialValues?.title ?? ''}</span>
-        <span data-testid="tpl-color">{initialValues?.color ?? ''}</span>
-        <span data-testid="tpl-description">{initialValues?.description ?? ''}</span>
-        <span data-testid="tpl-default-location">{initialValues?.defaultLocation ?? ''}</span>
-        <span data-testid="tpl-min">{String(initialValues?.minDurationMin ?? '')}</span>
-        <span data-testid="tpl-max">{String(initialValues?.maxDurationMin ?? '')}</span>
-        <span data-testid="tpl-weekly">{String(initialValues?.weeklyTargetSessions ?? '')}</span>
-        <span data-testid="tpl-use24h">{String(use24h ?? '')}</span>
-        <button type="button" onClick={() => onSubmit(TEMPLATE_SUBMIT)}>
-          template-save
-        </button>
-        <button type="button" onClick={() => onSubmit(TEMPLATE_SUBMIT_MIN)}>
-          template-save-min
-        </button>
-        <button type="button" onClick={() => onOpenChange(false)}>
-          template-close
-        </button>
-      </div>
-    ) : null
-  },
-}))
 
 vi.mock('@/components/forms/event-form-dialog', () => ({
   // EventFormDialog — surfaces data props as text.
@@ -224,6 +153,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     use24h,
     mode,
     showRecurrence,
+    showTracking,
   }: {
     open: boolean
     onOpenChange: (open: boolean) => void
@@ -232,6 +162,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     use24h?: boolean
     mode?: 'create' | 'edit'
     showRecurrence?: boolean
+    showTracking?: boolean
   }) => {
     React.useEffect(() => {
       eventMountCount += 1
@@ -250,6 +181,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-use24h">{String(use24h ?? '')}</span>
         <span data-testid="evt-mode">{mode ?? ''}</span>
         <span data-testid="evt-show-recurrence">{String(showRecurrence ?? 'default')}</span>
+        <span data-testid="evt-show-tracking">{String(showTracking ?? 'default')}</span>
+        <span data-testid="evt-tracked">{String(initialValues?.tracked ?? '')}</span>
+        <span data-testid="evt-weekly-target">{String(initialValues?.weeklyTarget ?? '')}</span>
         <span data-testid="evt-recur-freq">{recurrence?.freq ?? ''}</span>
         <span data-testid="evt-recur-weekdays">{(recurrence?.weekdays ?? []).join(',')}</span>
         <span data-testid="evt-recur-day-of-month">{String(recurrence?.dayOfMonth ?? '')}</span>
@@ -262,6 +196,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_MIN)}>
           event-save-min
+        </button>
+        <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_UNTRACKED)}>
+          event-save-untracked
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_WEEKLY)}>
           series-save-weekly
@@ -283,20 +220,6 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
   },
 }))
 
-function makeActivity(over: Partial<ActivityActionsRow> = {}): ActivityActionsRow {
-  return {
-    id: 'act-1',
-    title: 'Running',
-    color: 'blue',
-    description: 'cardio',
-    defaultLocation: 'Park',
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-    ...over,
-  }
-}
-
 function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
   return {
     id: 'evt-1',
@@ -309,26 +232,10 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    tracked: false,
+    weeklyTarget: null,
     ...over,
   }
-}
-
-/** Host exposing the activity hook's controls as buttons. */
-function ActivityHarness(props: {
-  activity: ActivityActionsRow
-  use24h?: boolean
-  initialEditOpen?: boolean
-}): React.JSX.Element {
-  const { isPending, openEdit, openDelete, dialogs } = useActivityActions(props)
-  return (
-    <>
-      <button onClick={openEdit} disabled={isPending}>
-        edit-activity
-      </button>
-      <button onClick={openDelete}>delete-activity</button>
-      {dialogs}
-    </>
-  )
 }
 
 /** Host exposing the one-off-event hook's controls as buttons. */
@@ -349,7 +256,11 @@ function EventHarness(props: { event: EventActionsRow; use24h?: boolean }): Reac
 }
 
 /** Host exposing the series hook's controls as buttons. */
-function SeriesHarness(props: { series: SeriesActionsRow; use24h?: boolean }): React.JSX.Element {
+function SeriesHarness(props: {
+  series: SeriesActionsRow
+  use24h?: boolean
+  initialEditOpen?: boolean
+}): React.JSX.Element {
   const { isPending, openEdit, openDelete, dialogs } = useSeriesActions(props)
   return (
     <>
@@ -370,6 +281,8 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     location: 'Home',
     color: 'blue',
     visibility: 'private',
+    tracked: true,
+    weeklyTarget: 3,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
@@ -383,178 +296,22 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
   }
 }
 
-const DELETE_ACTIVITY_TITLE = 'Delete this activity?'
-// Intended wording, written independently of the component (repo copy rule).
-const DELETE_ACTIVITY_DESCRIPTION = 'Deletes future pending events; past events are kept'
-
-describe('useActivityActions (activity templates)', () => {
-  beforeEach(() => {
-    refreshMock.mockClear()
-    updateActivityMock.mockClear().mockResolvedValue({ data: {} })
-    deleteActivityMock.mockClear().mockResolvedValue({ data: { success: true } })
-    toastErrorMock.mockClear()
-    templateMountCount = 0
-    eventMountCount = 0
-  })
-
-  it('opens the template dialog seeded from the current activity row', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} use24h />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Running')
-    expect(screen.getByTestId('tpl-color')).toHaveTextContent('blue')
-    expect(screen.getByTestId('tpl-description')).toHaveTextContent('cardio')
-    expect(screen.getByTestId('tpl-default-location')).toHaveTextContent('Park')
-    expect(screen.getByTestId('tpl-min')).toHaveTextContent('30')
-    expect(screen.getByTestId('tpl-max')).toHaveTextContent('60')
-    expect(screen.getByTestId('tpl-weekly')).toHaveTextContent('3')
-    expect(screen.getByTestId('tpl-use24h')).toHaveTextContent('true')
-  })
-
-  it('auto-opens the dialog when initialEditOpen is set (deep-link path)', () => {
-    render(<ActivityHarness activity={makeActivity()} initialEditOpen />)
-    expect(screen.getByRole('dialog', { name: 'activity-template' })).toBeInTheDocument()
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Running')
-  })
-
-  it('saves an edit via updateActivity with the mapped metadata-only payload (no schedule/timeZone)', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
-
-    await waitFor(() =>
-      expect(updateActivityMock).toHaveBeenCalledWith({
-        id: 'act-1',
-        title: 'Edited running',
-        color: 'violet',
-        description: 'cardio edited',
-        defaultLocation: 'Track',
-        minDurationMin: 25,
-        maxDurationMin: 55,
-        weeklyTargetSessions: 4,
-      }),
-    )
-    const payload = updateActivityMock.mock.calls[0]![0] as Record<string, unknown>
-    expect(payload).not.toHaveProperty('schedule')
-    expect(payload).not.toHaveProperty('timeZone')
-    expect(refreshMock).toHaveBeenCalled()
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-  })
-
-  it('maps omitted optional template fields to null on save', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save-min' }))
-
-    await waitFor(() =>
-      expect(updateActivityMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'act-1',
-          title: 'Minimal',
-          color: null,
-          description: null,
-          defaultLocation: null,
-        }),
-      ),
-    )
-  })
-
-  it('shows a toast and does not refresh when the edit save fails', async () => {
-    updateActivityMock.mockResolvedValueOnce({ error: 'Not found' })
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
-
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save activity'))
-    expect(refreshMock).not.toHaveBeenCalled()
-  })
-
-  it('re-seeds the dialog from the current row on close then reopen (freshness)', async () => {
-    const user = userEvent.setup()
-    const { rerender } = render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Running')
-    await user.click(screen.getByRole('button', { name: 'template-close' }))
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-
-    // Row changes underneath (e.g. a refresh landed new data), then reopen.
-    rerender(<ActivityHarness activity={makeActivity({ title: 'Swimming', minDurationMin: 45 })} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Swimming')
-    expect(screen.getByTestId('tpl-min')).toHaveTextContent('45')
-  })
-
-  it('remounts the template dialog fresh on each open (no stale draft on reopen)', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    expect(templateMountCount).toBe(1)
-    await user.click(screen.getByRole('button', { name: 'template-close' }))
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    expect(templateMountCount).toBe(2)
-  })
-
-  it('re-seeds a deep-linked auto-open dialog from the current row (freshness)', () => {
-    const { rerender } = render(<ActivityHarness activity={makeActivity()} initialEditOpen />)
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Running')
-    rerender(<ActivityHarness activity={makeActivity({ title: 'Cycling' })} initialEditOpen />)
-    expect(screen.getByTestId('tpl-title')).toHaveTextContent('Cycling')
-  })
-
-  it('seeds empty optional fields when the activity has null color/description/location', async () => {
-    const user = userEvent.setup()
-    render(
-      <ActivityHarness
-        activity={makeActivity({ color: null, description: null, defaultLocation: null })}
-      />,
-    )
-    await user.click(screen.getByRole('button', { name: 'edit-activity' }))
-    expect(screen.getByTestId('tpl-color')).toHaveTextContent('')
-    expect(screen.getByTestId('tpl-description')).toHaveTextContent('')
-    expect(screen.getByTestId('tpl-default-location')).toHaveTextContent('')
-  })
-
-  it('opens the delete dialog with the child-event-semantics copy', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'delete-activity' }))
-    expect(screen.getByText(DELETE_ACTIVITY_TITLE)).toBeInTheDocument()
-    expect(screen.getByText(DELETE_ACTIVITY_DESCRIPTION)).toBeInTheDocument()
-  })
-
-  it('confirms delete via deleteActivity and refreshes', async () => {
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'delete-activity' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    await waitFor(() => expect(deleteActivityMock).toHaveBeenCalledWith({ id: 'act-1' }))
-    expect(refreshMock).toHaveBeenCalled()
-  })
-
-  it('shows a toast and does not refresh when delete fails', async () => {
-    deleteActivityMock.mockResolvedValueOnce({ error: 'Not found' })
-    const user = userEvent.setup()
-    render(<ActivityHarness activity={makeActivity()} />)
-    await user.click(screen.getByRole('button', { name: 'delete-activity' }))
-    await user.click(screen.getByRole('button', { name: 'Confirm delete' }))
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete activity'))
-    expect(refreshMock).not.toHaveBeenCalled()
-  })
-})
-
 describe('useEventActions (one-off events)', () => {
   beforeEach(() => {
     refreshMock.mockClear()
     updateEventMock.mockClear().mockResolvedValue({ data: {} })
     deleteEventMock.mockClear().mockResolvedValue({ data: { success: true } })
     toastErrorMock.mockClear()
-    templateMountCount = 0
     eventMountCount = 0
+  })
+
+  it('opens the event dialog with tracking shown, seeded from a tracked event', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ tracked: true, weeklyTarget: 2 })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-weekly-target')).toHaveTextContent('2')
   })
 
   it('opens the event dialog seeded from the current event row in edit mode', async () => {
@@ -620,6 +377,8 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        tracked: true,
+        weeklyTarget: 2,
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -642,6 +401,18 @@ describe('useEventActions (one-off events)', () => {
         location: null,
         description: null,
       }),
+    )
+  })
+
+  it('switching tracking off clears the weekly target', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ tracked: true, weeklyTarget: 2 })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untracked' }))
+    await waitFor(() =>
+      expect(updateEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({ tracked: false, weeklyTarget: null }),
+      ),
     )
   })
 
@@ -714,7 +485,6 @@ describe('useSeriesActions', () => {
     updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
     deleteSeriesMock.mockClear().mockResolvedValue({ data: { success: true } })
     toastErrorMock.mockClear()
-    templateMountCount = 0
     eventMountCount = 0
   })
 
@@ -932,6 +702,40 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not save series'))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('auto-opens the edit dialog when initialEditOpen is set (?edit= deep link)', () => {
+    render(<SeriesHarness series={makeSeries()} initialEditOpen />)
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(screen.getByTestId('evt-title')).toHaveTextContent('Stretch')
+  })
+
+  it('shows tracking in the series edit dialog, seeded from the series', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ tracked: false, weeklyTarget: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-tracked')).toHaveTextContent('false')
+    expect(screen.getByTestId('evt-weekly-target')).toHaveTextContent('')
+  })
+
+  it('passes tracking through to updateSeries, and omits it when the submit has none', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-weekly' }))
+    await waitFor(() =>
+      expect(updateSeriesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
+      ),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-daily' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(2))
+    const second = updateSeriesMock.mock.calls[1]![0] as Record<string, unknown>
+    expect(second).not.toHaveProperty('tracked')
+    expect(second).not.toHaveProperty('weeklyTarget')
   })
 
   it('opens the two-mode delete confirm dialog with the series copy', async () => {

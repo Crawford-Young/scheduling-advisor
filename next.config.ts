@@ -34,6 +34,14 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.join(import.meta.dirname, '..'),
   },
+  // Habits slice 2: /activities became /habits. Permanent, and Next passes the
+  // query through, so an old `/activities?edit=<id>` link lands on the habit
+  // edit deep link (an id that names no tracked series is ignored there).
+  // next.config redirects run before the proxy, so /activities needs no
+  // matcher entry.
+  async redirects() {
+    return [{ source: '/activities', destination: '/habits', permanent: true }]
+  },
   async headers() {
     return [
       {
