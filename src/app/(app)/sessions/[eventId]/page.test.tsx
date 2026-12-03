@@ -105,9 +105,11 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
     eventId,
     plan,
     checkIn,
+    canCheckIn,
     durationMin,
   }: {
     eventId: string
+    canCheckIn: boolean
     plan: SessionPlan | null
     checkIn: { routeId: string | null; results: { itemId: string }[] } | null
     durationMin: number | null
@@ -115,6 +117,7 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
     <div
       data-testid="plan-view"
       data-event-id={eventId}
+      data-can-check-in={String(canCheckIn)}
       data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
       data-check-in={
         checkIn === null
@@ -217,6 +220,8 @@ describe('SessionPage', () => {
     expect(screen.getByTestId('when')).toHaveAttribute('data-start-at', '')
     expect(screen.getByTestId('when')).toHaveAttribute('data-end-at', '')
     expect(screen.getByTestId('plan-view')).toHaveAttribute('data-duration', 'none')
+    // No start time, no week to count it in: the view shows no check-in form.
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-can-check-in', 'false')
   })
 
   it('passes the plan and duration to the plan view', async () => {
@@ -231,6 +236,7 @@ describe('SessionPage', () => {
     const view = screen.getByTestId('plan-view')
     expect(getCheckInForEventMock).toHaveBeenCalledWith(EVENT_ID)
     expect(view).toHaveAttribute('data-event-id', EVENT_ID)
+    expect(view).toHaveAttribute('data-can-check-in', 'true')
     expect(view).toHaveAttribute('data-check-in', 'none')
   })
 

@@ -54,16 +54,24 @@ const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 function SessionSurface({
   plan,
   checkIn = null,
+  canCheckIn = true,
 }: {
   readonly plan: SessionPlan | null
   readonly checkIn?: SavedCheckIn | null
+  readonly canCheckIn?: boolean
 }): React.JSX.Element {
   return (
     <main>
       <SessionBreadcrumb startAt={START} title="Strength" />
       <SessionWhen startAt={START} endAt={END} allDay={false} use24h />
       <h1>Strength</h1>
-      <SessionPlanView eventId={EVENT_ID} checkIn={checkIn} plan={plan} durationMin={53} />
+      <SessionPlanView
+        canCheckIn={canCheckIn}
+        eventId={EVENT_ID}
+        checkIn={checkIn}
+        plan={plan}
+        durationMin={53}
+      />
     </main>
   )
 }
@@ -110,6 +118,12 @@ describe('session surface accessibility', () => {
     fireEvent.change(screen.getByLabelText('Set 1'), { target: { value: '' } })
     fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(screen.getByRole('alert')).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('a session with no time, which cannot be checked in, has no violations', async () => {
+    render(<SessionSurface plan={PLAN} canCheckIn={false} />)
+    expect(screen.getByText(/can't be checked in/)).toBeInTheDocument()
     await expectNoViolationsInBothThemes()
   })
 

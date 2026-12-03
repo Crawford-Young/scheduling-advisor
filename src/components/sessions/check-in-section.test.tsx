@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -75,17 +75,24 @@ function Harness({ route }: { readonly route: SessionRoute }): React.JSX.Element
     route.items.map((item) => initialItemDraft(item, undefined)),
   )
   const [saved, setSaved] = useState(false)
+  const [editCount, setEditCount] = useState(0)
+  const editCountRef = useRef(0)
   return (
     <CheckInSection
       eventId={EVENT_ID}
       route={route}
       drafts={drafts}
       saved={saved}
+      editCount={editCount}
       onItemChange={(itemId, draft) => {
         setDrafts((current) => current.map((d, i) => (route.items[i]!.id === itemId ? draft : d)))
+        editCountRef.current += 1
+        setEditCount(editCountRef.current)
         setSaved(false)
       }}
-      onSaved={() => setSaved(true)}
+      onSaved={(atEdit) => {
+        if (atEdit === editCountRef.current) setSaved(true)
+      }}
     />
   )
 }
@@ -128,7 +135,9 @@ describe('CheckInSection — fields', () => {
     const side = within(itemGroup('Side plank')).getByRole('group', { name: 'Seconds held' })
     expect(within(side).getByLabelText('Hold 1 left')).toHaveValue(30)
     expect(within(side).getByLabelText('Hold 1 right')).toHaveValue(30)
-    expect(within(itemGroup('Side plank')).queryByLabelText('Weight')).not.toBeInTheDocument()
+    // A hold records the weight used too, free text, empty when the plan names none.
+    expect(within(itemGroup('Side plank')).getByLabelText('Weight')).toHaveValue('')
+    expect(within(itemGroup('Walk')).queryByLabelText('Weight')).not.toBeInTheDocument()
   })
 
   it('asks for minutes as a decimal, and rounds completed for intervals and circuits', () => {
@@ -245,7 +254,71 @@ describe('CheckInSection — saving', () => {
     // A good save clears the message.
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     await screen.findByText('Saved. No AI call.')
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+  })
+
+  it('links a problem to its item, and clears it on the next edit', async () => {
+    const user = userEvent.setup()
+    render(<Harness route={SMALL} />)
+    await user.click(within(itemGroup('Goblet squat')).getByRole('radio', { name: 'Done' }))
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+
+    const alert = screen.getByRole('alert')
+    const walkResult = screen.getByRole('radiogroup', { name: 'Result, Walk' })
+    expect(walkResult).toHaveAttribute('aria-describedby', alert.id)
+    expect(walkResult).toHaveAccessibleDescription('Choose Done, Partly or Skipped for Walk.')
+    expect(screen.getByRole('radiogroup', { name: 'Result, Goblet squat' })).not.toHaveAttribute(
+      'aria-describedby',
+    )
+
+    await user.type(within(itemGroup('Goblet squat')).getByLabelText('Note (optional)'), 'x')
+
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(walkResult).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('announces the same problem again as a fresh node', async () => {
+    const user = userEvent.setup()
+    render(<Harness route={SMALL} />)
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    await user.click(save)
+    const first = within(screen.getByRole('alert')).getByText(/Choose Done/)
+    await user.click(save)
+    const second = within(screen.getByRole('alert')).getByText(/Choose Done/)
+    expect(second).toHaveTextContent(first.textContent!)
+    expect(second).not.toBe(first)
+    expect(first).not.toBeInTheDocument()
+  })
+
+  it('keeps a server error linked to no item', async () => {
+    const user = userEvent.setup()
+    render(<Harness route={SMALL} />)
+    await markAll(user)
+    vi.mocked(saveCheckIn).mockResolvedValueOnce({ error: 'Event not found' })
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Event not found')).toBeInTheDocument()
+    for (const group of screen.getAllByRole('radiogroup')) {
+      expect(group).not.toHaveAttribute('aria-describedby')
+    }
+  })
+
+  it('stays unsaved when the draft is edited while the save is in flight', async () => {
+    const user = userEvent.setup()
+    let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
+    vi.mocked(saveCheckIn).mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    render(<Harness route={SMALL} />)
+    await markAll(user)
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    await user.type(within(itemGroup('Goblet squat')).getByLabelText('Set 1'), '0')
+
+    await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
+
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    expect(screen.queryByText('Saved. No AI call.')).not.toBeInTheDocument()
   })
 
   it('ignores a second press while a save is in flight, keeping focus on the button', async () => {

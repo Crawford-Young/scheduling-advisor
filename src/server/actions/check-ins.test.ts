@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 
@@ -16,8 +18,6 @@ const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 
-const mockAiCall = vi.hoisted(() => vi.fn())
-
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn() },
@@ -25,8 +25,6 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-// No AI call on this path: if anything reached for the model, this would fire.
-vi.mock('ai', () => ({ generateText: mockAiCall, streamText: mockAiCall }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
 }))
@@ -108,6 +106,45 @@ const TWO_ROUTES: SessionPlan = {
           id: 'rdl',
           name: 'RDL',
           dose: { kind: 'intervals', rounds: 3, workSec: 30, restSec: 30 },
+          cues: [],
+        },
+      ],
+    },
+  ],
+}
+
+const PER_SIDE: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [
+        {
+          id: 'lunge',
+          name: 'Lunge',
+          dose: { kind: 'sets', sets: 2, repsMin: 6, repsMax: 6, restSec: 0, perSide: true },
+          cues: [],
+        },
+        {
+          id: 'side',
+          name: 'Side plank',
+          dose: { kind: 'hold', holds: 1, holdSec: 30, perSide: true },
+          cues: [],
+        },
+        {
+          id: 'circ',
+          name: 'Core circuit',
+          dose: {
+            kind: 'circuit',
+            rounds: 2,
+            parts: [
+              {
+                id: 'p',
+                name: 'Plank',
+                dose: { kind: 'hold', holds: 1, holdSec: 20, perSide: true },
+              },
+            ],
+          },
           cues: [],
         },
       ],
@@ -302,6 +339,77 @@ describe('saveCheckIn — matching the plan', () => {
     )
   })
 
+  it('requires one reps value per set, and one per side of a per-side set', async () => {
+    await expectRejected(
+      { results: [{ itemId: 'goblet', status: 'done', actual: { kind: 'sets', reps: [8] } }] },
+      'Goblet squat needs 2 values',
+    )
+    await expectRejected(
+      {
+        results: [{ itemId: 'goblet', status: 'done', actual: { kind: 'sets', reps: [8, 8, 8] } }],
+      },
+      'Goblet squat needs 2 values',
+    )
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    await expectRejected(
+      { results: [{ itemId: 'lunge', status: 'done', actual: { kind: 'sets', reps: [6, 6] } }] },
+      'Lunge needs 4 values',
+    )
+  })
+
+  it('requires one seconds value per hold, doubled per side', async () => {
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    await expectRejected(
+      { results: [{ itemId: 'side', status: 'done', actual: { kind: 'hold', holdSec: [30] } }] },
+      'Side plank needs 2 values',
+    )
+  })
+
+  it('accepts exact per-side counts, and checks counts on circuit parts too', async () => {
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    expect(
+      await saveCheckIn({
+        eventId: EVENT_ID,
+        results: [
+          { itemId: 'lunge', status: 'done', actual: { kind: 'sets', reps: [6, 6, 5, 5] } },
+          {
+            itemId: 'side',
+            status: 'done',
+            actual: { kind: 'hold', holdSec: [30, 28], weight: '10 lb' },
+          },
+          {
+            itemId: 'circ',
+            status: 'done',
+            actual: {
+              kind: 'circuit',
+              rounds: 2,
+              parts: [{ partId: 'p', actual: { kind: 'hold', holdSec: [20, 20] } }],
+            },
+          },
+        ],
+      }),
+    ).toEqual({ data: { savedAt: NOW.toISOString() } })
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockInsert.mockClear()
+    mockUpdate.mockClear()
+    await expectRejected(
+      {
+        results: [
+          {
+            itemId: 'circ',
+            status: 'done',
+            actual: {
+              kind: 'circuit',
+              rounds: 2,
+              parts: [{ partId: 'p', actual: { kind: 'hold', holdSec: [20] } }],
+            },
+          },
+        ],
+      },
+      'Plank needs 2 values',
+    )
+  })
+
   it('accepts matching circuit parts and results with no actual', async () => {
     const result = await saveCheckIn({
       eventId: EVENT_ID,
@@ -402,9 +510,15 @@ describe('saveCheckIn — the write', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 
-  it('makes no AI call', async () => {
-    await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
-    expect(mockAiCall).not.toHaveBeenCalled()
+  it('imports nothing that can reach a model (no AI call on this path)', () => {
+    const source = readFileSync(join(__dirname, 'check-ins.ts'), 'utf8')
+    const imports = [...source.matchAll(/^import[^'"]*['"]([^'"]+)['"]/gm)].map((m) => m[1])
+    expect(imports.length).toBeGreaterThan(0)
+    for (const specifier of imports) {
+      expect(specifier).not.toMatch(
+        /^(ai$|ai\/|@ai-sdk\/|@anthropic-ai\/|@\/lib\/ai$|@\/lib\/chat)/,
+      )
+    }
   })
 
   it('fails closed when the upsert writes no row, without touching the event', async () => {
