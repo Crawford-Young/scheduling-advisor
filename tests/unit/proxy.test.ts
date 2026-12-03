@@ -8,6 +8,23 @@ import { describe, it, expect, vi } from 'vitest'
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
 
 const { config } = await import('@/proxy')
+const staticInfo = await import('next/dist/build/analysis/get-page-static-info')
+const routeMatcherModule =
+  await import('next/dist/shared/lib/router/utils/middleware-route-matcher')
+// CJS modules: named exports surface on `default` under vitest's interop.
+// Next's .d.ts does not declare `getMiddlewareMatchers`, though the JS exports it.
+const { getMiddlewareMatchers } = (staticInfo.default ?? staticInfo) as unknown as {
+  getMiddlewareMatchers(matchers: readonly string[], nextConfig: object): unknown[]
+}
+const { getMiddlewareRouteMatcher } = (routeMatcherModule.default ??
+  routeMatcherModule) as typeof routeMatcherModule
+
+// The REAL matcher, compiled by Next's own build-time and request-time code, so
+// the transport variants (.rsc, segment prefetch, _next/data) and any source
+// Next would reject are covered. Next exits the process on an invalid source.
+const routeMatcher = getMiddlewareRouteMatcher(
+  getMiddlewareMatchers(config.matcher, {}) as Parameters<typeof getMiddlewareRouteMatcher>[0],
+)
 
 /**
  * Public paths must never reach the auth proxy. Before the AdSense compliance
@@ -50,7 +67,7 @@ const PROTECTED_PATHS = [
 ]
 
 function matches(pathname: string): boolean {
-  return config.matcher.some((pattern) => new RegExp(`^${pattern}$`).test(pathname))
+  return routeMatcher(pathname, {} as never, {})
 }
 
 describe('proxy matcher', () => {
@@ -66,6 +83,24 @@ describe('proxy matcher', () => {
   // before the proxy — the proxy then guards /habits itself.
   it('leaves the retired /activities path to the next.config redirect', () => {
     expect(matches('/activities')).toBe(false)
+  })
+
+  it.each([
+    '/habits.rsc',
+    '/habits/anything.rsc',
+    '/habits.segments/_tree.segment.rsc',
+    '/_next/data/build-id/habits.json',
+    '/api/calendar/events.rsc',
+  ])('still intercepts the transport variant %s', (pathname) => {
+    expect(matches(pathname)).toBe(true)
+  })
+
+  it.each([
+    '/privacy.rsc',
+    '/privacy.segments/_tree.segment.rsc',
+    '/_next/data/build-id/privacy.json',
+  ])('lets the transport variant %s through', (pathname) => {
+    expect(matches(pathname)).toBe(false)
   })
 
   it('never matches static asset paths', () => {
