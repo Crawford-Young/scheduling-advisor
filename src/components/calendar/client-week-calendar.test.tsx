@@ -118,6 +118,24 @@ describe('ClientWeekCalendar', () => {
     expect(gridHeight(html)).toBe(`${8 * HOUR_HEIGHT_PX}px`)
   })
 
+  it('adds the all-day row when any event is all-day, as the library does', () => {
+    const allDay: CalendarEvent = { ...EVENT, id: 'evt-2', allDay: true }
+    const withRow = renderToString(<ClientWeekCalendar events={[EVENT, allDay]} />)
+    const withoutRow = renderToString(<ClientWeekCalendar events={[EVENT]} />)
+
+    expect(withRow).toContain('data-testid="week-calendar-skeleton-all-day"')
+    expect(withoutRow).not.toContain('data-testid="week-calendar-skeleton-all-day"')
+  })
+
+  it('passes className through and scrolls like the library root', () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(<ClientWeekCalendar events={[]} className="h-full" />)
+    const root = holder.querySelector('[data-testid="week-calendar-skeleton"]')
+
+    expect(root).toHaveClass('h-full', 'overflow-auto')
+    expect(root).not.toHaveClass('overflow-hidden')
+  })
+
   it('honours a custom hourHeight', () => {
     const html = renderToString(<ClientWeekCalendar events={[]} hourCount={2} hourHeight={40} />)
     expect(gridHeight(html)).toBe('80px')

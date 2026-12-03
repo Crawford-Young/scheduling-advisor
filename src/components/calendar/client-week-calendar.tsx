@@ -1,59 +1,8 @@
 'use client'
 import * as React from 'react'
-import { Skeleton, WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
+import { WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
 import { useIsClient } from '@/hooks/use-is-client'
-
-// Library defaults and constants (`WeekCalendarView` in @crawfordyoung/ui's
-// dist), mirrored so the skeleton takes the calendar's own height.
-const LIBRARY_HOUR_HEIGHT_PX = 56
-const LIBRARY_HOUR_COUNT = 14
-const HOURS_PER_DAY = 24
-const DAYS_PER_WEEK = 7
-
-/**
- * The row count `WeekCalendarView` will draw: a full day with sleep zones on,
- * else the union of seven per-day windows rounded outward, else `hourCount`
- * (a window list that is not seven long is ignored, as in the library).
- */
-function effectiveHourCount({
-  sleepEnabled,
-  dayWindows,
-  hourCount = LIBRARY_HOUR_COUNT,
-}: WeekCalendarViewProps): number {
-  if (sleepEnabled) return HOURS_PER_DAY
-  if (dayWindows?.length === DAYS_PER_WEEK) {
-    const wake = Math.min(...dayWindows.map((w) => w.wake))
-    const sleep = Math.max(...dayWindows.map((w) => w.sleep))
-    return Math.ceil(sleep) - Math.floor(wake)
-  }
-  return hourCount
-}
-
-function WeekCalendarSkeleton(props: WeekCalendarViewProps): React.JSX.Element {
-  const hourHeight = props.hourHeight ?? LIBRARY_HOUR_HEIGHT_PX
-  return (
-    <div
-      data-testid="week-calendar-skeleton"
-      aria-hidden="true"
-      className="bg-card flex flex-col overflow-hidden rounded-md border"
-    >
-      {/* Nav bar, then the day-header row, at the library's rendered heights. */}
-      <div className="flex h-[45px] items-center border-b px-2">
-        <Skeleton className="h-6 w-40" />
-      </div>
-      <div className="h-[49px] border-b p-2">
-        <Skeleton className="h-full w-full" />
-      </div>
-      <div
-        data-testid="week-calendar-skeleton-grid"
-        className="p-2"
-        style={{ height: `${effectiveHourCount(props) * hourHeight}px` }}
-      >
-        <Skeleton className="h-full w-full" />
-      </div>
-    </div>
-  )
-}
+import { WeekCalendarSkeleton } from '@/components/calendar/week-calendar-skeleton'
 
 /**
  * The ONE way the app renders `WeekCalendarView` (issue #98). Everything the

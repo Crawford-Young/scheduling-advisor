@@ -12,6 +12,7 @@ export const DEFAULT_SLEEP_MINUTES = 1020
 export const MAX_DISPLAY_MINUTES = 1439
 
 const DAYS_PER_WEEK = 7
+const MINUTES_PER_HOUR = 60
 
 export interface DayWindow {
   readonly wake: number
@@ -51,4 +52,16 @@ export function resolveDayWindows(prefs: CalendarWindowPrefs | null): readonly D
 
     return override ?? { wake: workingHoursStart, sleep: workingHoursEnd }
   })
+}
+
+/**
+ * `resolveDayWindows` in the fractional HOURS `WeekCalendarView`'s `dayWindows`
+ * takes — the one conversion shared by the calendar page and its loading
+ * skeleton (`null` prefs = the defaults), so both size the grid alike.
+ */
+export function calendarDayWindows(prefs: CalendarWindowPrefs | null): readonly DayWindow[] {
+  return resolveDayWindows(prefs).map((w) => ({
+    wake: w.wake / MINUTES_PER_HOUR,
+    sleep: w.sleep / MINUTES_PER_HOUR,
+  }))
 }

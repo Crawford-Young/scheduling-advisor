@@ -11,7 +11,7 @@ import { CalendarClient } from '@/components/calendar/calendar-client'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
-  resolveDayWindows,
+  calendarDayWindows,
 } from '@/lib/calendar-windows'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
@@ -42,12 +42,9 @@ export default async function CalendarPage({
   const wakeHour = Math.floor(wakeMinutes / MINUTES_PER_HOUR)
   const sleepHour = Math.ceil(sleepMinutes / MINUTES_PER_HOUR)
 
-  // resolveDayWindows emits minutes-since-midnight; the library's dayWindows
-  // expect fractional HOURS. Convert at this single boundary.
-  const dayWindows = resolveDayWindows(prefs).map((w) => ({
-    wake: w.wake / MINUTES_PER_HOUR,
-    sleep: w.sleep / MINUTES_PER_HOUR,
-  }))
+  // Fractional HOURS for the library's dayWindows — the same helper the
+  // route's loading skeleton uses, so both size the grid alike.
+  const dayWindows = calendarDayWindows(prefs)
 
   // TTL sweep, then the sliding-window generation sweep (both read-path safe),
   // BEFORE reading events so the fresh window is visible on this render.

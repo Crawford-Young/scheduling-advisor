@@ -6,7 +6,8 @@ import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 
 export interface ScheduleState {
   readonly visible: boolean
-  readonly weekStart: string
+  /** Absent: the calendar opens on the viewer's current week. */
+  readonly weekStart?: string
   readonly events: readonly CalendarEvent[]
 }
 
