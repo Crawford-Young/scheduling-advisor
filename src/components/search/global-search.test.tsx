@@ -321,6 +321,28 @@ describe('GlobalSearch', () => {
     }
   })
 
+  it('points the closed input at a list that exists, so its aria-controls is valid', async () => {
+    vi.useRealTimers()
+    render(
+      <header>
+        <GlobalSearch username="crawford" />
+      </header>,
+    )
+    const controls = getInput().getAttribute('aria-controls')
+    expect(controls).toBeTruthy()
+    expect(document.getElementById(controls as string)).not.toBeNull()
+    // Nothing is listed until the dropdown opens.
+    expect(screen.queryByText('Calendar')).not.toBeInTheDocument()
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
+
+  it('overrides the library presence-selector so enabled items are neither faded nor unclickable', () => {
+    render(<GlobalSearch username="crawford" />)
+    const command = getInput().closest('[cmdk-root]')
+    expect(command?.className).toContain('[&_[cmdk-item]]:pointer-events-auto!')
+    expect(command?.className).toContain('[&_[cmdk-item]]:opacity-100!')
+  })
+
   it('keeps user results absent when the user search action returns an error shape', async () => {
     searchUsersGlobalMock.mockResolvedValue({ error: 'Too many requests' })
     render(<GlobalSearch username="crawford" />)
