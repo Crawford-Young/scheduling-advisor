@@ -77,26 +77,44 @@ describe('buildContextBlock (habits model)', () => {
     expect(ctx).toContain('[run] Morning Run — Mon · 7:00 · 30m · target 3/wk · this week 1/3')
   })
 
-  it('lists a tracked standalone event as a one-off habit in the user timezone', async () => {
+  it('never lists a tracked event with no series as a habit', async () => {
     vi.mocked(getUserEvents).mockResolvedValueOnce([
       event({
-        id: 'hike',
-        title: 'Hike',
+        id: 'kept',
+        title: 'Kept run',
         tracked: true,
-        weeklyTarget: 1,
-        startAt: new Date('2026-06-06T14:00:00.000Z'),
+        weeklyTarget: 3,
+        startAt: OUT_OF_WEEK,
       }),
     ] as never)
-    const ctx = await buildContextBlock('America/New_York', NOW)
-    expect(ctx).toContain('[hike] Hike — one-off 2026-06-06 10:00 · target 1/wk · this week 0/1')
+    const ctx = await buildContextBlock('UTC', NOW)
+    const habits = ctx.split("This week's events")[0]!
+    expect(habits).not.toContain('[kept]')
+    expect(habits).toMatch(/Habits[^\n]*\n {2}\(none\)/)
   })
 
-  it('renders an unscheduled standalone habit and a habit with no target', async () => {
-    vi.mocked(getUserEvents).mockResolvedValueOnce([
-      event({ id: 'read', title: 'Read', tracked: true, startAt: null }),
+  it('renders a habit with no weekly target as a bare count', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      series({ id: 'read', title: 'Read', tracked: true, weeklyTarget: null }),
     ] as never)
     const ctx = await buildContextBlock('UTC', NOW)
-    expect(ctx).toContain('[read] Read — one-off, unscheduled · no weekly target · this week 0')
+    expect(ctx).toContain('[read] Read — Mon · 7:00 · 30m · no weekly target · this week 0')
+  })
+
+  it('caps the habits block at 20 lines', async () => {
+    const many = Array.from({ length: 25 }, (_, i) =>
+      series({
+        id: `h-${String(i).padStart(2, '0')}`,
+        title: `Habit ${String(i).padStart(2, '0')}`,
+        tracked: true,
+        weeklyTarget: 1,
+      }),
+    )
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce(many as never)
+    const ctx = await buildContextBlock('UTC', NOW)
+    expect(ctx).toContain('[h-00]')
+    expect(ctx).toContain('[h-19]')
+    expect(ctx).not.toContain('[h-20]')
   })
 
   it('lists untracked series in the repeating block, never in the habits block', async () => {

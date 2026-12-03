@@ -40,8 +40,6 @@ function toEventRow(event: EventRowDb): OneOffEventRow {
     description: event.description,
     status: event.status,
     visibility: event.visibility,
-    tracked: event.tracked,
-    weeklyTarget: event.weeklyTarget,
   }
 }
 
@@ -69,15 +67,13 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
   }
 }
 
-function toHabitRow(habit: Habit<SeriesRowDb, EventRowDb>): HabitRow {
-  const fit = {
+function toHabitRow(habit: Habit<SeriesRowDb>): HabitRow {
+  return {
+    series: toSeriesActionsRow(habit.series),
     completedThisWeek: habit.fit.completed,
     weeklyTarget: habit.fit.target,
     nextEventIso: toIso(habit.nextStartAt),
   }
-  return habit.kind === 'series'
-    ? { kind: 'series', series: toSeriesActionsRow(habit.series), ...fit }
-    : { kind: 'event', event: toEventRow(habit.event), ...fit }
 }
 
 interface HabitsPageProps {

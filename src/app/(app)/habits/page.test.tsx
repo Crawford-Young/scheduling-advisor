@@ -83,9 +83,7 @@ vi.mock('@/components/habits/new-habit-button', () => ({
 }))
 
 interface MockHabitRow {
-  readonly kind: 'series' | 'event'
-  readonly series?: { id: string; title: string; tracked: boolean; weeklyTarget: number | null }
-  readonly event?: { id: string; title: string; tracked: boolean; weeklyTarget: number | null }
+  readonly series: { id: string; title: string; tracked: boolean; weeklyTarget: number | null }
   readonly completedThisWeek: number
   readonly weeklyTarget: number | null
   readonly nextEventIso: string | null
@@ -107,12 +105,11 @@ vi.mock('@/components/habits/habit-table', () => ({
       data-initial-edit-id={initialEditId ?? ''}
     >
       {items.map((row) => {
-        const source = row.kind === 'series' ? row.series! : row.event!
+        const source = row.series
         return (
           <div
-            key={`${row.kind}:${source.id}`}
+            key={source.id}
             data-testid="habit-row"
-            data-kind={row.kind}
             data-id={source.id}
             data-tracked={String(source.tracked)}
             data-weekly-target={String(row.weeklyTarget)}
@@ -288,7 +285,7 @@ describe('HabitsPage', () => {
     expect(getSeriesForUserMock).toHaveBeenCalledWith('user-1')
   })
 
-  it('lists one habit row per tracked series and per tracked standalone event', async () => {
+  it('lists one habit row per tracked series — a tracked standalone event is not a habit', async () => {
     getSeriesForUserMock.mockResolvedValue([
       makeSeries({ id: 's-run', title: 'Run' }),
       makeSeries({ id: 's-sync', title: 'Team sync', tracked: false, weeklyTarget: null }),
@@ -302,10 +299,7 @@ describe('HabitsPage', () => {
     await renderPage()
 
     const rows = screen.getAllByTestId('habit-row')
-    expect(rows.map((r) => [r.dataset.kind, r.dataset.id])).toEqual([
-      ['event', 'e-hike'],
-      ['series', 's-run'],
-    ])
+    expect(rows.map((r) => r.dataset.id)).toEqual(['s-run'])
   })
 
   it("computes each habit's this-week fit and next event", async () => {

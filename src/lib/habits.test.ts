@@ -47,7 +47,7 @@ function event(overrides: Record<string, unknown> = {}) {
 }
 
 describe('listHabits', () => {
-  it('lists tracked series and tracked standalone events, never untracked rows or occurrences', () => {
+  it('lists tracked series only — never untracked series, occurrences or standalone events', () => {
     const habits = listHabits(
       [series(), series({ id: 'ser-sync', title: 'Team sync', tracked: false })],
       [
@@ -58,16 +58,29 @@ describe('listHabits', () => {
       NOW,
     )
 
-    expect(habits.map((h) => [h.kind, h.id])).toEqual([
-      ['event', 'evt-hike'],
-      ['series', 'ser-run'],
-    ])
+    expect(habits.map((h) => h.id)).toEqual(['ser-run'])
+  })
+
+  // Regression (director decision: a habit is a tracked SERIES). Deleting a
+  // tracked series with "keep events" leaves its occurrences tracked with
+  // seriesId = null; they must not each turn into a habit of their own.
+  it('turns the kept, still-tracked occurrences of a deleted series into zero habits', () => {
+    const kept = [
+      event({ id: 'k1', title: 'Run', tracked: true, weeklyTarget: 3, seriesId: null }),
+      event({ id: 'k2', title: 'Run', tracked: true, weeklyTarget: 3, seriesId: null }),
+    ]
+
+    expect(listHabits([], kept, NOW)).toEqual([])
   })
 
   it('sorts habits by title, case-insensitively', () => {
     const habits = listHabits(
-      [series({ id: 'b', title: 'yoga' }), series({ id: 'a', title: 'Reading' })],
-      [event({ id: 'c', title: 'Archery', tracked: true })],
+      [
+        series({ id: 'b', title: 'yoga' }),
+        series({ id: 'a', title: 'Reading' }),
+        series({ id: 'c', title: 'Archery' }),
+      ],
+      [],
       NOW,
     )
 
@@ -92,46 +105,22 @@ describe('listHabits', () => {
     )
 
     expect(habit).toMatchObject({
-      kind: 'series',
       fit: { completed: 1, target: 3 },
       nextStartAt: new Date(2026, 0, 9, 7),
     })
-  })
-
-  it('gives a standalone habit its own fit and a next start only when it is still ahead', () => {
-    const ahead = listHabits([], [event({ tracked: true, weeklyTarget: 2 })], NOW)[0]
-    const done = listHabits(
-      [],
-      [
-        event({
-          tracked: true,
-          weeklyTarget: 2,
-          status: 'completed',
-          startAt: new Date(2026, 0, 6, 9),
-        }),
-      ],
-      NOW,
-    )[0]
-
-    expect(ahead).toMatchObject({
-      kind: 'event',
-      fit: { completed: 0, target: 2 },
-      nextStartAt: new Date(2026, 0, 8, 9),
-    })
-    expect(done).toMatchObject({ fit: { completed: 1, target: 2 }, nextStartAt: null })
   })
 
   it('keeps the source row on the summary for callers to render', () => {
     const row = series()
     const [habit] = listHabits([row], [], NOW)
 
-    expect(habit).toMatchObject({ kind: 'series', series: row, nextStartAt: null })
-  })
-
-  it('treats an unscheduled standalone habit as having no next start', () => {
-    const [habit] = listHabits([], [event({ tracked: true, startAt: null })], NOW)
-
-    expect(habit).toMatchObject({ kind: 'event', nextStartAt: null })
+    expect(habit).toEqual({
+      id: 'ser-run',
+      title: 'Run',
+      series: row,
+      fit: { completed: 0, target: 3 },
+      nextStartAt: null,
+    })
   })
 })
 

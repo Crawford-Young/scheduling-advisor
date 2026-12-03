@@ -96,22 +96,10 @@ function makeSeriesHabit(
 ): HabitRow {
   const series = makeSeriesActionsRow(over)
   return {
-    kind: 'series',
     series,
     completedThisWeek: fit.completedThisWeek ?? 2,
     weeklyTarget: series.weeklyTarget,
     nextEventIso: fit.nextEventIso === undefined ? '2026-07-02T20:00:00.000Z' : fit.nextEventIso,
-  }
-}
-
-function makeEventHabit(over: Partial<OneOffEventRow> = {}, completedThisWeek = 0): HabitRow {
-  const event = makeEventRow({ title: 'Long hike', tracked: true, weeklyTarget: 1, ...over })
-  return {
-    kind: 'event',
-    event,
-    completedThisWeek,
-    weeklyTarget: event.weeklyTarget,
-    nextEventIso: event.startAt,
   }
 }
 
@@ -127,8 +115,6 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
-    tracked: false,
-    weeklyTarget: null,
     ...over,
   }
 }
@@ -166,18 +152,6 @@ describe('HabitTable', () => {
   it('appends the "ends" suffix when a series habit has an until date', () => {
     render(<HabitTable items={[makeSeriesHabit({ until: '2026-12-31T18:00:00.000Z' })]} />)
     expect(screen.getByText(/ends 12\/31\/2026/)).toBeInTheDocument()
-  })
-
-  it('renders a standalone habit with a one-off pattern and its own time', () => {
-    render(<HabitTable items={[makeEventHabit()]} />)
-    expect(screen.getByText('Long hike')).toBeInTheDocument()
-    // 2026-07-02T20:00Z → 4:00 PM in America/New_York.
-    expect(screen.getByText(/^One-off · Jul 2/)).toHaveTextContent('4:00 PM')
-  })
-
-  it('renders an unscheduled standalone habit as "One-off · No time set"', () => {
-    render(<HabitTable items={[makeEventHabit({ startAt: null, endAt: null })]} />)
-    expect(screen.getByText('One-off · No time set')).toBeInTheDocument()
   })
 
   it('renders the weekly-fit count and a progress bar', () => {
@@ -243,16 +217,13 @@ describe('HabitTable', () => {
     expect(deleteSeriesMock).toHaveBeenCalledWith({ id: 'series-1', mode: 'keep' })
   })
 
-  it('gives a standalone habit complete, edit (no Repeat) and delete controls', async () => {
-    const user = userEvent.setup()
-    render(<HabitTable items={[makeEventHabit()]} />)
-    expect(screen.getByRole('button', { name: 'Mark complete' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete habit: Long hike' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Edit habit: Long hike' }))
-    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
-      'data-show-recurrence',
-      'false',
-    )
+  it('gives a habit only edit and delete — no complete toggle (occurrences carry completion)', () => {
+    render(<HabitTable items={[makeSeriesHabit()]} />)
+    expect(screen.getByRole('button', { name: 'Edit habit: Stretch' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete habit: Stretch' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: /Mark (complete|pending)/ }),
+    ).not.toBeInTheDocument()
   })
 
   it('auto-opens the edit dialog only for the series habit matching initialEditId', () => {
@@ -261,7 +232,6 @@ describe('HabitTable', () => {
         items={[
           makeSeriesHabit({ id: 'a', title: 'Run' }),
           makeSeriesHabit({ id: 'b', title: 'Swim' }),
-          makeEventHabit({ id: 'b' }),
         ]}
         initialEditId="b"
       />,
@@ -283,7 +253,10 @@ describe('HabitTable', () => {
       <HabitTable
         items={[
           makeSeriesHabit({ id: 'a', title: 'Run' }, { completedThisWeek: 1, nextEventIso: null }),
-          makeEventHabit({ id: 'b', startAt: null }, 1),
+          makeSeriesHabit(
+            { id: 'b', title: 'Archery', freq: 'daily', weekdays: null },
+            { completedThisWeek: 1 },
+          ),
           makeSeriesHabit({ id: 'c', title: 'Swim' }, { completedThisWeek: 3 }),
         ]}
       />,

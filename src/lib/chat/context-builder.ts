@@ -1,5 +1,5 @@
 import { auth } from '@/auth'
-import { getUserEvents, type EventRowDb } from '@/server/queries/events'
+import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
 import { localWeekBounds } from '@/lib/weekly-fit'
@@ -14,6 +14,9 @@ const SERIES_LABEL_USE_24H = true
 // current week — cap the line count directly so an unbounded rule count can
 // never blow up the context block.
 const MAX_STANDALONE_SERIES_LINES = 20
+// The habits block is capped the same way: a user with many tracked series
+// must never blow up the context block.
+const MAX_HABIT_LINES = 20
 
 /** `[id] Title — <series label>` lines for untracked series, capped for token budget. */
 function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
@@ -28,7 +31,7 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
 }
 
 /** "target N/wk · this week c/N", or a bare count when the habit has no target. */
-function fitLabel(habit: Habit<SeriesRowDb, EventRowDb>): string {
+function fitLabel(habit: Habit<SeriesRowDb>): string {
   const { completed, target } = habit.fit
   return target === null
     ? `no weekly target · this week ${completed}`
@@ -75,15 +78,11 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
   const { start: weekStart, end: weekEnd } = localWeekBounds(now)
 
   const habitLines = listHabits(seriesList, events, now)
-    .map((habit) => {
-      const pattern =
-        habit.kind === 'series'
-          ? formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H)
-          : habit.event.startAt === null
-            ? 'one-off, unscheduled'
-            : `one-off ${dateFormatter.format(habit.event.startAt)} ${timeFormatter.format(habit.event.startAt)}`
-      return `  [${habit.id}] ${habit.title} — ${pattern} · ${fitLabel(habit)}`
-    })
+    .slice(0, MAX_HABIT_LINES)
+    .map(
+      (habit) =>
+        `  [${habit.id}] ${habit.title} — ${formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H)} · ${fitLabel(habit)}`,
+    )
     .join('\n')
 
   const eventLines = events
@@ -110,7 +109,7 @@ Week: ${weekRange}
 Timezone: ${timezone}
 Credits remaining: ${balance}
 
-Habits (tracked series and one-off events, with this week's progress):
+Habits (tracked series, with this week's progress):
 ${habitLines || '  (none)'}
 
 This week's events:

@@ -13,9 +13,13 @@ import { formatSeriesLabel, type SeriesLabelInput } from '@/lib/pattern-label'
 const PERCENT_MAX = 100
 const NO_NEXT_EVENT = '—'
 const NO_TIME_SET = 'No time set'
-const ONE_OFF_PREFIX = 'One-off · '
 
-interface HabitRowFit {
+/**
+ * One habit row (built server-side in the page). A habit is a tracked SERIES;
+ * a tracked event with no series is never its own habit.
+ */
+export interface HabitRow {
+  readonly series: SeriesActionsRow
   /** Completed sessions in the local week (weekly-fit numerator). */
   readonly completedThisWeek: number
   /** Weekly target; null when the habit has none. */
@@ -23,14 +27,6 @@ interface HabitRowFit {
   /** Earliest future start (ISO), or null when none is scheduled. */
   readonly nextEventIso: string | null
 }
-
-/**
- * One habit row (built server-side in the page): a tracked series, or a
- * tracked standalone event that counts against itself.
- */
-export type HabitRow =
-  | (HabitRowFit & { readonly kind: 'series'; readonly series: SeriesActionsRow })
-  | (HabitRowFit & { readonly kind: 'event'; readonly event: EventActionsRow })
 
 /** Serialized standalone-event row for the one-off section. */
 export type OneOffEventRow = EventActionsRow
@@ -66,20 +62,8 @@ function formatDateTime(iso: string, use24h: boolean): string {
   })
 }
 
-function habitTitle(row: HabitRow): string {
-  return row.kind === 'series' ? row.series.title : row.event.title
-}
-
-function habitColor(row: HabitRow): string | null {
-  return row.kind === 'series' ? row.series.color : row.event.color
-}
-
 function habitPattern(row: HabitRow, use24h: boolean): string {
-  if (row.kind === 'series') return formatSeriesLabel(toSeriesLabelInput(row.series), use24h)
-  return (
-    ONE_OFF_PREFIX +
-    (row.event.startAt === null ? NO_TIME_SET : formatDateTime(row.event.startAt, use24h))
-  )
+  return formatSeriesLabel(toSeriesLabelInput(row.series), use24h)
 }
 
 function fitPercent(completed: number, target: number): number {
@@ -135,17 +119,14 @@ interface HabitRowActionsProps {
 }
 
 function HabitRowActions({ row, use24h, autoOpenEdit }: HabitRowActionsProps): React.JSX.Element {
-  const title = habitTitle(row)
-  const labels = { edit: `Edit habit: ${title}`, delete: `Delete habit: ${title}` }
-  return row.kind === 'series' ? (
+  const { title } = row.series
+  return (
     <SeriesRowActions
       series={row.series}
       use24h={use24h}
       autoOpenEdit={autoOpenEdit}
-      labels={labels}
+      labels={{ edit: `Edit habit: ${title}`, delete: `Delete habit: ${title}` }}
     />
-  ) : (
-    <EventRowActions row={row.event} use24h={use24h} labels={labels} />
   )
 }
 
@@ -153,12 +134,12 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
   return [
     {
       id: 'title',
-      accessorFn: habitTitle,
+      accessorFn: (row) => row.series.title,
       header: 'Title',
       cell: ({ row }) => (
         <span className="flex min-w-[12rem] items-center gap-2">
-          <ColorDot color={habitColor(row.original)} />
-          <span className="max-w-[16rem] min-w-0 truncate">{habitTitle(row.original)}</span>
+          <ColorDot color={row.original.series.color} />
+          <span className="max-w-[16rem] min-w-0 truncate">{row.original.series.title}</span>
         </span>
       ),
     },
@@ -176,7 +157,7 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
       header: 'This week',
       cell: ({ row }) => (
         <WeeklyFitCell
-          title={habitTitle(row.original)}
+          title={row.original.series.title}
           completed={row.original.completedThisWeek}
           target={row.original.weeklyTarget}
         />
@@ -204,7 +185,7 @@ function buildHabitColumns(use24h: boolean, initialEditId: string | null): Colum
           row={row.original}
           use24h={use24h}
           // The ?edit= deep link names a SERIES id; a standalone habit never auto-opens.
-          autoOpenEdit={row.original.kind === 'series' && row.original.series.id === initialEditId}
+          autoOpenEdit={row.original.series.id === initialEditId}
         />
       ),
     },
@@ -239,20 +220,14 @@ interface ActionLabels {
   readonly delete: string
 }
 
-const EVENT_LABELS: ActionLabels = { edit: 'Edit event', delete: 'Delete event' }
 const SERIES_LABELS: ActionLabels = { edit: 'Edit series', delete: 'Delete series' }
 
 interface EventRowActionsProps {
   readonly row: OneOffEventRow
   readonly use24h?: boolean
-  readonly labels?: ActionLabels
 }
 
-function EventRowActions({
-  row,
-  use24h,
-  labels = EVENT_LABELS,
-}: EventRowActionsProps): React.JSX.Element {
+function EventRowActions({ row, use24h }: EventRowActionsProps): React.JSX.Element {
   const { completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
     useEventActions({ event: row, use24h })
   return (
@@ -266,10 +241,10 @@ function EventRowActions({
       >
         <Check className="h-3.5 w-3.5" aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon" aria-label={labels.edit} onClick={openEdit}>
+      <Button variant="ghost" size="icon" aria-label="Edit event" onClick={openEdit}>
         <Pencil className="h-3.5 w-3.5" aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon" aria-label={labels.delete} onClick={openDelete}>
+      <Button variant="ghost" size="icon" aria-label="Delete event" onClick={openDelete}>
         <Trash2 className="h-3.5 w-3.5" aria-hidden />
       </Button>
       {dialogs}

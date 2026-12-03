@@ -58,13 +58,15 @@ describe('getUserEvents', () => {
 describe('getStandaloneEvents', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('scopes to untracked (tracked = false) events for the user, ordered by startAt, including past events', async () => {
+  it("scopes to the user's events with no series, tracked or not, ordered by startAt, past included", async () => {
     const result = await getStandaloneEvents()
 
     expect(result).toEqual([{ id: 'evt-1', title: 'Lunch' }])
     expect(mockFrom).toHaveBeenCalledWith(events)
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.userId, 'user-123'])
-    expect(vi.mocked(eq).mock.calls).toContainEqual([events.tracked, false])
+    // A habit is a tracked SERIES: a tracked event with no series (e.g. kept
+    // after its series was deleted) is an ordinary one-off and must show here.
+    expect(vi.mocked(eq).mock.calls).not.toContainEqual([events.tracked, false])
     expect(vi.mocked(asc).mock.calls[0]?.[0]).toBe(events.startAt)
   })
 

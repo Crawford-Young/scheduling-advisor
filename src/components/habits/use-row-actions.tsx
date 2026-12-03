@@ -75,7 +75,7 @@ function trackingFields(
     : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
 }
 
-// ── Event rows (one-off events and standalone habits) ────────────────────────────────────────────────────────
+// ── Event rows (one-off events — never habits) ────────────────────────────────────────────────────────
 
 /** Serialized standalone-event row consumed by the one-off section controls. */
 export interface EventActionsRow {
@@ -90,9 +90,6 @@ export interface EventActionsRow {
   readonly status: EventStatus
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
-  /** Tracked = a standalone habit. */
-  readonly tracked: boolean
-  readonly weeklyTarget: number | null
 }
 
 export interface UseEventActionsArgs {
@@ -145,7 +142,6 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        ...trackingFields(values),
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -178,10 +174,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
-          showTracking
           initialValues={{
-            tracked: event.tracked,
-            weeklyTarget: event.weeklyTarget,
             title: event.title,
             startAt: event.startAt ?? undefined,
             endAt: event.endAt ?? undefined,

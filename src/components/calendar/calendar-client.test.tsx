@@ -179,13 +179,14 @@ const STUB_RECURRING_VALUES: MockEventFormValues = {
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-09-30' },
 }
 
-// A tracked one-off "New habit" submit (no recurrence).
+// A "New habit" submit with Repeat turned off: the dialog clears tracking
+// (a habit is a tracked series), so it arrives untracked.
 const STUB_TRACKED_VALUES: MockEventFormValues = {
   title: 'Long hike',
   startAt: '2026-01-10T15:00:00.000Z',
   endAt: '2026-01-10T19:00:00.000Z',
-  tracked: true,
-  weeklyTarget: 1,
+  tracked: false,
+  weeklyTarget: null,
 }
 
 // A tracked recurring "New habit" submit.
@@ -1165,7 +1166,7 @@ describe('CalendarClient — header New habit button', () => {
     await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
   })
 
-  it('creates a tracked one-off event when the habit does not repeat', async () => {
+  it('creates a plain one-off event when Repeat was turned off', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -1174,7 +1175,7 @@ describe('CalendarClient — header New habit button', () => {
 
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Long hike', tracked: true, weeklyTarget: 1 }),
+        expect.objectContaining({ title: 'Long hike', tracked: false, weeklyTarget: null }),
       ),
     )
     expect(createSeriesMock).not.toHaveBeenCalled()
