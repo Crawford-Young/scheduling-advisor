@@ -3,9 +3,10 @@ import { render } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CLIENT_ERROR_ENDPOINT } from '@/lib/client-error'
-import { useReportBoundaryError } from './use-report-boundary-error'
 
 type BoundaryError = Error & { digest?: string }
+
+let useReportBoundaryError: typeof import('./use-report-boundary-error').useReportBoundaryError
 
 function Boundary({ error }: { readonly error: BoundaryError }): React.JSX.Element {
   useReportBoundaryError(error)
@@ -18,7 +19,10 @@ function postedBodies(fetchMock: ReturnType<typeof vi.fn>): unknown[] {
 
 let fetchMock: ReturnType<typeof vi.fn>
 
-beforeEach(() => {
+beforeEach(async () => {
+  // The dedupe is module state; a fresh module per test keeps the tests order-independent.
+  vi.resetModules()
+  ;({ useReportBoundaryError } = await import('./use-report-boundary-error'))
   fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
 })
@@ -44,6 +48,12 @@ describe('useReportBoundaryError', () => {
       digest: '1234567890',
       page: window.location.pathname,
     })
+  })
+
+  it('starts each test with a fresh page-load dedupe', () => {
+    // Same message and digest as the first test: posts only because the module state was reset.
+    render(<Boundary error={Object.assign(new Error('render failed'), { digest: '1234567890' })} />)
+    expect(fetchMock).toHaveBeenCalledOnce()
   })
 
   it('does not post again when the boundary re-renders with the same error', () => {

@@ -226,6 +226,20 @@ describe('reportBoundaryError', () => {
     )
   })
 
+  it('posts server render errors that share a message but differ by digest', async () => {
+    const { reportBoundaryError } = await freshModule()
+    const send = vi.fn()
+    // Production hides a Server Component error's message; only the digest tells them apart.
+    const generic = 'An error occurred in the Server Components render.'
+    reportBoundaryError(Object.assign(new Error(generic), { digest: '111' }), '/', send)
+    reportBoundaryError(Object.assign(new Error(generic), { digest: '222' }), '/', send)
+    reportBoundaryError(Object.assign(new Error(generic), { digest: '222' }), '/', send)
+    expect(send.mock.calls.map(([report]) => (report as { digest?: string }).digest)).toEqual([
+      '111',
+      '222',
+    ])
+  })
+
   it('counts an error already reported from window once', async () => {
     const { createClientErrorHandler, reportBoundaryError } = await freshModule()
     const send = vi.fn()
