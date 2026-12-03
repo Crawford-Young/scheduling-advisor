@@ -73,12 +73,17 @@ export type ClientErrorSender = (report: ClientErrorReport) => void
 
 /** Fire-and-forget POST. A failed send is dropped, never reported, so the reporter cannot loop. */
 export const sendClientError: ClientErrorSender = (report) => {
-  fetch(CLIENT_ERROR_ENDPOINT, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(report),
-    keepalive: true,
-  }).catch(() => undefined)
+  try {
+    fetch(CLIENT_ERROR_ENDPOINT, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(report),
+      keepalive: true,
+    }).catch(() => undefined)
+  } catch {
+    // A missing or patched `fetch` throws at once. Inside the window `error`
+    // listener that throw would be reported as a new error, and so on.
+  }
 }
 
 /**
