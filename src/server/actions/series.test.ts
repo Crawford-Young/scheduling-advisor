@@ -433,6 +433,87 @@ describe('updateSeries', () => {
     expect(result).toEqual({ data: seriesRow({ fixed: true }) })
   })
 
+  describe('fixed guard (cybond-specs#9)', () => {
+    it('refuses a rule change on a fixed series, writing nothing', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600 })
+
+      expect(result).toEqual({ error: 'This series is fixed' })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['weekdays', { weekdays: [2] }],
+      ['freq', { freq: 'daily' }],
+      ['duration', { durationMin: 45 }],
+      ['until', { until: new Date('2026-12-31T23:59:59.999Z') }],
+      ['time zone', { timeZone: 'America/Chicago' }],
+    ])('refuses a %s change on a fixed series', async (_name, change) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      expect(await updateSeries({ id: VALID_ID, ...change })).toEqual({
+        error: 'This series is fixed',
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('refuses a rule change that keeps fixed:true in the same call', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      expect(await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: true })).toEqual({
+        error: 'This series is fixed',
+      })
+    })
+
+    it('allows a rule change that sets fixed:false in the same call, and regenerates', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: false })
+
+      expect(result).toEqual({ data: seriesRow({ startMinutes: 600 }) })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ startMinutes: 600, fixed: false }),
+      )
+      expect(mockGenerateEventsForSeries).toHaveBeenCalled()
+    })
+
+    it('allows a fill-only edit of a fixed series', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true, title: 'Work' })])
+
+      const result = await updateSeries({ id: VALID_ID, title: 'Work' })
+
+      expect(result).toEqual({ data: seriesRow({ fixed: true, title: 'Work' }) })
+    })
+
+    it('allows resending the stored rule unchanged on a fixed series', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      const result = await updateSeries({
+        id: VALID_ID,
+        freq: 'weekly',
+        weekdays: [1, 3, 5],
+        startMinutes: 540,
+        durationMin: 30,
+        fixed: true,
+      })
+
+      expect(result).toHaveProperty('data')
+    })
+
+    it('does not guard a series that was not fixed, even when the call fixes it', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: true })
+
+      expect(result).toHaveProperty('data')
+    })
+  })
+
   it('keeps the stored fixed flag when the payload omits it', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
 

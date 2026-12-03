@@ -4,8 +4,9 @@ import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
-import { getEventsForDay } from '@/server/actions/day-events'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
+import type { DayLookup } from '@/components/chat/use-day-events'
+import type { DayRange } from '@/lib/chat/day-range'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
@@ -201,9 +202,15 @@ export interface EventProposalCardProps {
   readonly onDenied: (reason: string) => void
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
+  /** The proposal day's local range — the one `dayLookup` was fetched with. */
+  readonly dayRange: DayRange
+  /** That day's events, looked up ONCE by the parent (`useDayEvents`, cybond-specs#9). */
+  readonly dayLookup: DayLookup
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
+
+const NO_OVERLAPS: readonly DayEvent[] = []
 
 /** `This overlaps a fixed event: Work.` — names every overlapped fixed event. */
 function fixedWarning(overlaps: readonly DayEvent[]): string {
@@ -226,36 +233,29 @@ export function EventProposalCard({
   onDenied,
   append,
   preview,
+  dayRange,
+  dayLookup,
 }: EventProposalCardProps): React.JSX.Element {
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
-  const [fixedOverlaps, setFixedOverlaps] = React.useState<readonly DayEvent[]>([])
   const [overlapDismissed, setOverlapDismissed] = React.useState(false)
   const confirmRef = React.useRef<HTMLButtonElement>(null)
+  const actionsRef = React.useRef<HTMLDivElement>(null)
+  const addAnywayRef = React.useRef<HTMLButtonElement>(null)
 
   // cybond-specs#9: warn before approval when the proposal overlaps a fixed
   // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
-  // later occurrences are not checked). A failed lookup shows no warning, so
-  // approval is never blocked.
-  React.useEffect(() => {
-    let active = true
-    getEventsForDay(date)
-      .then((dayEvents) => {
-        if (active) setFixedOverlaps(overlapsFixed({ date, start, end }, dayEvents))
-      })
-      .catch(() => {
-        // No warning: the lookup is advisory only.
-      })
-    return () => {
-      active = false
-    }
-  }, [date, start, end])
-
-  // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
-  React.useEffect(() => {
-    if (overlapDismissed) confirmRef.current?.focus()
-  }, [overlapDismissed])
+  // later occurrences are not checked). While the lookup is pending there is
+  // no ✓ (so nothing can be added unchecked); a failed lookup shows ✓ and no
+  // warning, so approval is never blocked.
+  const fixedOverlaps = React.useMemo(
+    () =>
+      dayLookup.status === 'ready'
+        ? overlapsFixed({ date, start, end }, dayLookup.events, dayRange)
+        : NO_OVERLAPS,
+    [dayLookup, dayRange, date, start, end],
+  )
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
@@ -327,6 +327,21 @@ export function EventProposalCard({
     : null
   const showActions = state === 'pending' || state === 'denying'
   const warnFixed = showActions && fixedOverlaps.length > 0 && !overlapDismissed
+  const checkingDay = dayLookup.status === 'loading'
+  const warning = warnFixed ? fixedWarning(fixedOverlaps) : null
+
+  // The warning replaces ✓ under the user's hands: when it appears while focus
+  // is on the card's actions, move focus to "Add anyway" so it is not lost.
+  React.useEffect(() => {
+    if (warnFixed && actionsRef.current?.contains(document.activeElement)) {
+      addAnywayRef.current?.focus()
+    }
+  }, [warnFixed])
+
+  // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
+  React.useEffect(() => {
+    if (overlapDismissed) confirmRef.current?.focus()
+  }, [overlapDismissed])
 
   return (
     <Card className="shadow-sm">
@@ -342,19 +357,25 @@ export function EventProposalCard({
           </div>
 
           {showActions ? (
-            <div className="flex shrink-0 items-center gap-1">
-              {!warnFixed && (
-                <Button
-                  ref={confirmRef}
-                  variant="ghost"
-                  size="icon"
-                  aria-label="Confirm"
-                  onClick={handleConfirm}
-                  disabled={submitting}
-                  className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
-                >
-                  <Check className="h-4 w-4" />
-                </Button>
+            <div ref={actionsRef} className="flex shrink-0 items-center gap-1">
+              {checkingDay ? (
+                <span role="status" className="text-muted-foreground px-1 text-xs">
+                  Checking your day…
+                </span>
+              ) : (
+                !warnFixed && (
+                  <Button
+                    ref={confirmRef}
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Confirm"
+                    onClick={handleConfirm}
+                    disabled={submitting}
+                    className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                  >
+                    <Check className="h-4 w-4" />
+                  </Button>
+                )
               )}
               <Button
                 variant="ghost"
@@ -395,17 +416,31 @@ export function EventProposalCard({
           )}
         </div>
 
-        {warnFixed && (
-          <div className="mt-3 flex flex-wrap items-center gap-2">
+        {/* Always mounted (and never display:none) so it is a live region before the
+            warning arrives; the text sits in a keyed span, so a new warning is a new
+            node and is announced. Empty, it has no height. */}
+        <div className={`flex flex-wrap items-center gap-2${warning !== null ? 'mt-3' : ''}`}>
+          {warning !== null && (
             <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
-            <p role="status" className="text-foreground min-w-0 flex-1 text-xs">
-              {fixedWarning(fixedOverlaps)}
-            </p>
-            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
+          )}
+          <p
+            role="status"
+            data-testid="fixed-warning"
+            className="text-foreground min-w-0 flex-1 text-xs"
+          >
+            {warning !== null && <span key={warning}>{warning}</span>}
+          </p>
+          {warning !== null && (
+            <Button
+              ref={addAnywayRef}
+              variant="outline"
+              size="sm"
+              onClick={() => setOverlapDismissed(true)}
+            >
               Add anyway
             </Button>
-          </div>
-        )}
+          )}
+        </div>
 
         {preview && <div className="mt-3">{preview}</div>}
 

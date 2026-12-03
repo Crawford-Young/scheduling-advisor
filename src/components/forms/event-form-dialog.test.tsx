@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
@@ -1611,6 +1612,137 @@ describe('fixed switch', () => {
     render(<EventFormDialog {...editProps({ onSubmit })} />)
     const payload = await save(onSubmit)
     expect(payload).toMatchObject({ fixed: true, startAt: START_AT, endAt: END_AT })
+  })
+
+  describe('series Repeat while Fixed', () => {
+    function seriesProps(fixed: boolean): EventFormDialogProps {
+      return editProps({
+        initialValues: {
+          title: 'Work',
+          startAt: START_AT,
+          endAt: END_AT,
+          fixed,
+          recurrence: { freq: 'weekly', weekdays: [1, 3], until: '2025-12-31' },
+        },
+      })
+    }
+
+    it('makes every Repeat control read-only, with the hint, while Fixed is on', () => {
+      render(<EventFormDialog {...seriesProps(true)} />)
+      const repeat = screen.getByRole('combobox', { name: 'Repeat' })
+      expect(isReadOnly(repeat)).toBe(true)
+      const hintIds = repeat.getAttribute('aria-describedby')!.split(' ')
+      expect(hintIds.map((id) => document.getElementById(id)?.textContent)).toContain(
+        'Turn off Fixed to change the time',
+      )
+      for (const day of within(screen.getByRole('group', { name: 'Repeat days' })).getAllByRole(
+        'button',
+      )) {
+        expect(isReadOnly(day)).toBe(true)
+      }
+      expect(isReadOnly(screen.getByRole('button', { name: /ends on|december/i }))).toBe(true)
+      expect(screen.getByText(HINT)).toBeInTheDocument()
+    })
+
+    it('leaves the Repeat controls editable while Fixed is off', () => {
+      render(<EventFormDialog {...seriesProps(false)} />)
+      expect(isReadOnly(screen.getByRole('combobox', { name: 'Repeat' }))).toBe(false)
+      expect(isReadOnly(screen.getByRole('button', { name: 'Monday' }))).toBe(false)
+      expect(screen.queryByText(HINT)).not.toBeInTheDocument()
+    })
+
+    it('turning Fixed off unlocks Repeat, and the rule edit saves with fixed:false', async () => {
+      const onSubmit = vi.fn()
+      const user = userEvent.setup()
+      render(<EventFormDialog {...seriesProps(true)} onSubmit={onSubmit} />)
+      await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+      await user.click(screen.getByRole('button', { name: 'Friday' }))
+      const payload = await save(onSubmit)
+      expect(payload.fixed).toBe(false)
+      expect(payload.recurrence?.weekdays).toEqual([1, 3, 5])
+    })
+
+    it('a click on a read-only weekday changes nothing', async () => {
+      const onSubmit = vi.fn()
+      render(<EventFormDialog {...seriesProps(true)} onSubmit={onSubmit} />)
+      fireEvent.click(screen.getByRole('button', { name: 'Friday' }))
+      expect((await save(onSubmit)).recurrence?.weekdays).toEqual([1, 3])
+    })
+  })
+
+  describe('accessible names (browser axe button-name)', () => {
+    function labelledText(el: HTMLElement): string {
+      return el
+        .getAttribute('aria-labelledby')!
+        .split(' ')
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ')
+    }
+
+    it('names the Fixed and All day switches by aria-labelledby on their visible labels', () => {
+      render(<EventFormDialog {...editProps()} />)
+      expect(labelledText(screen.getByRole('switch', { name: FIXED_LABEL }))).toBe(FIXED_LABEL)
+      expect(labelledText(screen.getByRole('switch', { name: 'All day' }))).toBe('All day')
+    })
+
+    it('names the Track as a habit switch by aria-labelledby on its visible label', () => {
+      render(
+        <EventFormDialog
+          {...makeProps({
+            mode: 'create',
+            initialValues: { title: 'W', recurrence: { freq: 'daily' } },
+          })}
+        />,
+      )
+      const tracked = screen.getByRole('switch', { name: 'Track as a habit' })
+      expect(labelledText(tracked)).toBe('Track as a habit')
+    })
+
+    it('wires the read-only Date label to the date button, keeping the date in its name', () => {
+      render(<EventFormDialog {...editProps()} />)
+      const dateButton = screen.getByRole('button', { name: 'Date June 18, 2025' })
+      expect(isReadOnly(dateButton)).toBe(true)
+      const label = screen.getByText('Date', { selector: 'label' })
+      expect(label).toHaveAttribute('for', dateButton.id)
+    })
+
+    it('has no axe violations for a fixed series edit, in either theme', async () => {
+      render(
+        <EventFormDialog
+          {...editProps({
+            showTracking: true,
+            initialValues: {
+              title: 'Work',
+              startAt: START_AT,
+              endAt: END_AT,
+              fixed: true,
+              tracked: true,
+              recurrence: { freq: 'weekly', weekdays: [1, 3], until: '2025-12-31' },
+            },
+          })}
+        />,
+      )
+      // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+      const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body, options)).toHaveNoViolations()
+      }
+      document.documentElement.className = ''
+    })
+
+    it('wires the all-day Date label to its date button too', () => {
+      render(
+        <EventFormDialog
+          {...editProps({
+            initialValues: { title: 'Trip', startAt: START_AT, endAt: END_AT, allDay: true },
+          })}
+        />,
+      )
+      const dateButton = screen.getByRole('button', { name: 'Date June 18, 2025' })
+      expect(isReadOnly(dateButton)).toBe(false)
+      expect(screen.getByText('Date', { selector: 'label' })).toHaveAttribute('for', dateButton.id)
+    })
   })
 
   it('turning Fixed off, changing the time and saving emits ONE payload with the new time and fixed:false', async () => {

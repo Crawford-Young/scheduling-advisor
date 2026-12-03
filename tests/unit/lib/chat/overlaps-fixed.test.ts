@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
+import { localDayRange } from '@/lib/chat/day-range'
 
 // cybond-specs#9: a pure check of a proposal against that day's events.
 // Instants are built from LOCAL getters so the test holds in any host zone.
@@ -32,7 +33,9 @@ function check(
   end: string,
   dayEvents: Array<Record<string, unknown>>,
 ): readonly string[] {
-  return overlapsFixed({ date: DATE, start, end }, dayEvents as never).map((e) => e.id)
+  return overlapsFixed({ date: DATE, start, end }, dayEvents as never, localDayRange(DATE)).map(
+    (e) => e.id,
+  )
 }
 
 describe('overlapsFixed', () => {
@@ -93,5 +96,32 @@ describe('overlapsFixed', () => {
       end: new Date(2026, 5, 3, 10, 0).toISOString(),
     })
     expect(check('09:00', '10:00', [nextDay])).toEqual([])
+  })
+  it('an overnight fixed event from the previous evening overlaps the early morning', () => {
+    const overnight = ev('night', 0, 0, {
+      start: new Date(2026, 5, 1, 22, 0).toISOString(),
+      end: new Date(2026, 5, 2, 2, 0).toISOString(),
+    })
+    expect(check('01:00', '01:30', [overnight])).toEqual(['night'])
+    expect(check('02:00', '03:00', [overnight])).toEqual([])
+  })
+
+  it('an all-day fixed event overlaps the day when it only touches part of the range', () => {
+    // Stored by someone in another zone: it still covers part of this local day.
+    const partial = ev('trip', 0, 0, {
+      allDay: true,
+      start: new Date(2026, 5, 1, 19, 0).toISOString(),
+      end: new Date(2026, 5, 2, 18, 59).toISOString(),
+    })
+    expect(check('20:00', '21:00', [partial])).toEqual(['trip'])
+  })
+
+  it('an all-day fixed event ending exactly at the start of the day does not overlap', () => {
+    const before = ev('prev', 0, 0, {
+      allDay: true,
+      start: new Date(2026, 5, 1, 0, 0).toISOString(),
+      end: new Date(2026, 5, 2, 0, 0).toISOString(),
+    })
+    expect(check('09:00', '10:00', [before])).toEqual([])
   })
 })

@@ -18,6 +18,7 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { editTimeFields } from '@/components/forms/event-form-submit'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -174,9 +175,8 @@ export function useEventActions({
       const result = await updateEvent({
         id: event.id,
         title: values.title,
-        startAt: values.startAt ?? null,
-        endAt: values.endAt ?? null,
-        allDay: values.allDay ?? false,
+        // No time while the event stays fixed; the new time with fixed:false otherwise.
+        ...editTimeFields(values, event.fixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
@@ -462,6 +462,23 @@ export function useSeriesActions({
     const end = values.endAt ? new Date(values.endAt) : start
     const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
     const durationMin = Math.round((end.getTime() - start.getTime()) / MS_PER_MINUTE)
+    // While a fixed series STAYS fixed its Repeat and time are read-only, so the
+    // rule is not sent (updateSeries refuses a rule change on a fixed series);
+    // turning Fixed off sends it with fixed:false in this one call (cybond-specs#9).
+    const rule =
+      series.fixed && values.fixed === true
+        ? {}
+        : {
+            freq: recurrence.freq,
+            weekdays: recurrence.weekdays,
+            dayOfMonth: recurrence.dayOfMonth,
+            nthOrdinal: recurrence.nthOrdinal,
+            nthWeekday: recurrence.nthWeekday,
+            month: recurrence.month,
+            startMinutes,
+            durationMin,
+            until: untilStringToDate(recurrence.until),
+          }
 
     startTransition(async () => {
       const result = await updateSeries({
@@ -471,15 +488,7 @@ export function useSeriesActions({
         location: values.location ?? null,
         color: values.color ?? null,
         visibility: values.visibility,
-        freq: recurrence.freq,
-        weekdays: recurrence.weekdays,
-        dayOfMonth: recurrence.dayOfMonth,
-        nthOrdinal: recurrence.nthOrdinal,
-        nthWeekday: recurrence.nthWeekday,
-        month: recurrence.month,
-        startMinutes,
-        durationMin,
-        until: untilStringToDate(recurrence.until),
+        ...rule,
         ...sharingFields(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),

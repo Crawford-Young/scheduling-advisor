@@ -219,6 +219,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
     !untilEqual(merged.until, current.until)
 
+  // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
+  // series' rule cannot change unless the SAME call clears fixed (the dialog's
+  // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
+  if (ruleChanged && current.fixed && fields.fixed !== false) {
+    return { error: 'This series is fixed' }
+  }
+
   const now = new Date()
   const updateValues: Partial<SeriesInsert> = {
     title: merged.title,

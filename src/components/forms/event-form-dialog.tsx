@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { Calendar as CalendarIcon } from 'lucide-react'
 import {
   ColorSwatchPicker,
   DatePicker,
@@ -243,6 +244,67 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
+// The library DatePicker trigger's look, for the labelled trigger below.
+const DATE_TRIGGER_CLASS =
+  'border-border bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+
+interface LabelledDatePickerProps {
+  readonly id: string
+  readonly label: string
+  readonly placeholder: string
+  readonly value: Date | undefined
+  readonly onValueChange?: (date: Date | undefined) => void
+  readonly disabled?: boolean
+}
+
+/**
+ * The library `DatePicker` with its visible label wired to the trigger. The
+ * library's own trigger takes no id and names itself by `aria-label` (the date
+ * alone), so a `<label for>` cannot reach it; this trigger carries the id and is
+ * named "<label> <date>" via `aria-labelledby` (the label, then its date text).
+ */
+function LabelledDatePicker({
+  id,
+  label,
+  placeholder,
+  value,
+  onValueChange,
+  disabled,
+}: LabelledDatePickerProps): React.JSX.Element {
+  const labelId = `${id}-label`
+  const valueId = `${id}-value`
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label id={labelId} htmlFor={id}>
+        {label}
+      </Label>
+      <DatePicker
+        value={value}
+        onValueChange={onValueChange}
+        placeholder={placeholder}
+        disabled={disabled}
+        renderTrigger={({ label: text }) => (
+          <button
+            type="button"
+            id={id}
+            disabled={disabled}
+            aria-labelledby={`${labelId} ${valueId}`}
+            className={DATE_TRIGGER_CLASS}
+          >
+            <CalendarIcon className="text-accent h-4 w-4 shrink-0" aria-hidden="true" />
+            <span
+              id={valueId}
+              className={value ? 'flex-1 text-left' : 'text-muted-foreground flex-1 text-left'}
+            >
+              {text}
+            </span>
+          </button>
+        )}
+      />
+    </div>
+  )
+}
+
 interface FixedTimeFieldsProps {
   readonly date: Date | undefined
   readonly startTime: string
@@ -269,12 +331,16 @@ function FixedTimeFields({
   allDay,
   use24h,
 }: FixedTimeFieldsProps): React.JSX.Element {
+  const dateId = React.useId()
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-col gap-1.5">
-        <Label>Date</Label>
-        <DatePicker value={date} placeholder="Pick a date" disabled />
-      </div>
+      <LabelledDatePicker
+        id={dateId}
+        label="Date"
+        placeholder="Pick a date"
+        value={date}
+        disabled
+      />
       {!allDay && (
         <>
           <div className="flex flex-col gap-1.5">
@@ -569,13 +635,18 @@ export function EventFormDialog({
       {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center gap-2">
+          {/* aria-labelledby: a <label for> does not name a switch <button> in the
+              browser's axe button-name check. */}
           <Switch
             id={fixedId}
             checked={fixed}
             onCheckedChange={setFixed}
+            aria-labelledby={`${fixedId}-label`}
             aria-describedby={fixed ? fixedHintId : undefined}
           />
-          <Label htmlFor={fixedId}>Fixed (can&apos;t be moved)</Label>
+          <Label id={`${fixedId}-label`} htmlFor={fixedId}>
+            Fixed (can&apos;t be moved)
+          </Label>
         </div>
         {fixed && (
           <p id={fixedHintId} className="text-muted-foreground text-xs">
@@ -590,10 +661,13 @@ export function EventFormDialog({
           id={`${formId}-all-day`}
           checked={allDay}
           onCheckedChange={fixed ? undefined : setAllDay}
+          aria-labelledby={`${formId}-all-day-label`}
           aria-disabled={fixed || undefined}
           aria-describedby={fixed ? fixedHintId : undefined}
         />
-        <Label htmlFor={`${formId}-all-day`}>All day</Label>
+        <Label id={`${formId}-all-day-label`} htmlFor={`${formId}-all-day`}>
+          All day
+        </Label>
       </div>
 
       {fixed ? (
@@ -607,10 +681,13 @@ export function EventFormDialog({
           use24h={use24h}
         />
       ) : allDay ? (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={dateFieldId}>Date</Label>
-          <DatePicker value={taskDate} onValueChange={setTaskDate} placeholder="Pick a date" />
-        </div>
+        <LabelledDatePicker
+          id={dateFieldId}
+          label="Date"
+          placeholder="Pick a date"
+          value={taskDate}
+          onValueChange={setTaskDate}
+        />
       ) : (
         <TaskTimeFields
           date={taskDate}
@@ -624,13 +701,20 @@ export function EventFormDialog({
         />
       )}
 
-      {/* Repeat — composes with all-day (all-day series emit real day-boundary instants). */}
+      {/* Repeat — composes with all-day (all-day series emit real day-boundary instants).
+          The rule is part of the time, so it is read-only while Fixed is on (natively
+          disabled like the time fields, described by the same hint; focus is on the
+          Fixed switch when that happens). */}
       {showRecurrence && (
         <div className="border-border flex flex-col gap-3 border-t pt-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={repeatId}>Repeat</Label>
-            <Select value={freq} onValueChange={handleFreqChange}>
-              <SelectTrigger id={repeatId} aria-label="Repeat">
+            <Select value={freq} onValueChange={handleFreqChange} disabled={fixed}>
+              <SelectTrigger
+                id={repeatId}
+                aria-label="Repeat"
+                aria-describedby={fixed ? fixedHintId : undefined}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -651,11 +735,12 @@ export function EventFormDialog({
                   type="button"
                   aria-label={DAY_FULL[day]}
                   aria-pressed={weekdays.includes(day)}
+                  disabled={fixed}
                   onClick={() => toggleWeekday(day)}
                   className={
                     weekdays.includes(day)
-                      ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none'
-                      : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none'
+                      ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+                      : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
                   }
                 >
                   {DAY_ABBR[day]}
@@ -667,7 +752,7 @@ export function EventFormDialog({
           {freq === 'monthly' && (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={monthlyModeId}>Monthly mode</Label>
-              <Select value={monthlyMode} onValueChange={handleMonthlyModeChange}>
+              <Select value={monthlyMode} onValueChange={handleMonthlyModeChange} disabled={fixed}>
                 <SelectTrigger id={monthlyModeId} aria-label="Monthly mode">
                   <SelectValue />
                 </SelectTrigger>
@@ -682,6 +767,7 @@ export function EventFormDialog({
                   <Select
                     value={String(nthOrdinal)}
                     onValueChange={(v) => setNthOrdinal(Number(v))}
+                    disabled={fixed}
                   >
                     <SelectTrigger aria-label="Ordinal" className="w-32">
                       <SelectValue />
@@ -697,6 +783,7 @@ export function EventFormDialog({
                   <Select
                     value={String(nthWeekday)}
                     onValueChange={(v) => setNthWeekday(Number(v))}
+                    disabled={fixed}
                   >
                     <SelectTrigger aria-label="Weekday" className="w-32">
                       <SelectValue />
@@ -721,10 +808,14 @@ export function EventFormDialog({
           )}
 
           {freq !== 'none' && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={untilId}>Ends on</Label>
-              <DatePicker value={untilDate} onValueChange={setUntilDate} placeholder="Ends on" />
-            </div>
+            <LabelledDatePicker
+              id={untilId}
+              label="Ends on"
+              placeholder="No end date"
+              value={untilDate}
+              onValueChange={setUntilDate}
+              disabled={fixed}
+            />
           )}
         </div>
       )}
@@ -733,8 +824,15 @@ export function EventFormDialog({
       {trackable && (
         <div className="border-border flex flex-col gap-3 border-t pt-3">
           <div className="flex items-center gap-2">
-            <Switch id={trackedId} checked={tracked} onCheckedChange={setTracked} />
-            <Label htmlFor={trackedId}>Track as a habit</Label>
+            <Switch
+              id={trackedId}
+              checked={tracked}
+              onCheckedChange={setTracked}
+              aria-labelledby={`${trackedId}-label`}
+            />
+            <Label id={`${trackedId}-label`} htmlFor={trackedId}>
+              Track as a habit
+            </Label>
           </div>
           {tracked && (
             <div className="flex flex-col gap-1.5">

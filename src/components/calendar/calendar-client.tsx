@@ -23,6 +23,7 @@ import {
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import {
+  editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
   toEventCreateInput,
@@ -255,13 +256,14 @@ export function CalendarClient({
   // EventFormDialog seeded from the event, and this persists the finished edit.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     setEditTarget(null)
+    // Server truth: the PERSISTED row's flag, not the library's optimistic event.
+    const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
         title: values.title,
-        startAt: values.startAt ?? null,
-        endAt: values.endAt ?? null,
-        allDay: values.allDay ?? false,
+        // No time while the event stays fixed; the new time with fixed:false otherwise.
+        ...editTimeFields(values, storedFixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
@@ -351,7 +353,7 @@ export function CalendarClient({
     startTransition(async () => {
       const result = await updateEvent({ id: libEvent.id, fixed: !currentlyFixed })
       if ('error' in result) {
-        toast.error('Could not update lock — calendar restored')
+        toast.error('Could not update Fixed — calendar restored')
       }
       refreshAndResync()
     })

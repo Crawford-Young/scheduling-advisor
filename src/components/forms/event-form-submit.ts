@@ -45,6 +45,30 @@ export function newHabitDefaults(): Partial<EventFormValues> {
   }
 }
 
+/** The time fields of an edit save; empty when the save must not touch the time. */
+export interface EditTimeFields {
+  readonly startAt?: string | null
+  readonly endAt?: string | null
+  readonly allDay?: boolean
+}
+
+/**
+ * The time part of an edit save (cybond-specs#9). While a stored fixed event
+ * STAYS fixed its time fields are read-only, so there is nothing to send — and
+ * sending them would be refused: the dialog re-builds the time from minute
+ * fields (seconds dropped; all-day as local 00:00–23:59), which need not equal
+ * the stored instants. Turning Fixed off (or an event that was never fixed)
+ * sends the time, so a move and `fixed: false` go out in ONE call.
+ */
+export function editTimeFields(values: EventFormValues, storedFixed: boolean): EditTimeFields {
+  if (storedFixed && values.fixed === true) return {}
+  return {
+    startAt: values.startAt ?? null,
+    endAt: values.endAt ?? null,
+    allDay: values.allDay ?? false,
+  }
+}
+
 export interface EventCreateInput {
   readonly title: string
   readonly startAt: string | null

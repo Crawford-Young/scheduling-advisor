@@ -4,7 +4,8 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { EventProposalCard } from './event-proposal-card'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
-import { getEventsForDay } from '@/server/actions/day-events'
+import { localDayRange } from '@/lib/chat/day-range'
+import type { DayEvent } from './day-proposal-preview'
 
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -18,12 +19,9 @@ vi.mock('@/lib/ui', () => ({
 
 vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
-// The card loads that day's events itself (cybond-specs#9) to warn about fixed ones.
-vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
 
 const createEventMock = vi.mocked(createEvent)
 const createSeriesMock = vi.mocked(createSeries)
-const getEventsForDayMock = vi.mocked(getEventsForDay)
 
 // Local-wall-clock ISO — constructed the SAME way the component does so the
 // assertion holds in any host TZ (CI is UTC, dev is Eastern). Never a literal.
@@ -38,6 +36,9 @@ function baseProps() {
     end: '10:00',
     onConfirmed: vi.fn(),
     onDenied: vi.fn(),
+    // The parent looks the day up once and passes the result down (cybond-specs#9).
+    dayRange: localDayRange('2026-06-02'),
+    dayLookup: { status: 'ready', events: [] } as const,
   }
 }
 
@@ -48,8 +49,6 @@ describe('EventProposalCard', () => {
   beforeEach(() => {
     createEventMock.mockReset()
     createSeriesMock.mockReset()
-    getEventsForDayMock.mockReset()
-    getEventsForDayMock.mockResolvedValue([])
     createEventMock.mockResolvedValue({
       data: { id: 'event-1', title: 'Standup' },
     } as CreateEventResult)
@@ -383,7 +382,7 @@ describe('EventProposalCard', () => {
   })
 
   describe('fixed-event overlap warning (cybond-specs#9)', () => {
-    const fixedWork = {
+    const fixedWork: DayEvent = {
       id: 'wk',
       title: 'Work shift',
       start: new Date(2026, 5, 2, 9, 30).toISOString(),
@@ -392,55 +391,138 @@ describe('EventProposalCard', () => {
       allDay: false,
     }
 
-    it('loads the proposal day and shows no warning without an overlap', async () => {
-      getEventsForDayMock.mockResolvedValue([
-        { ...fixedWork, start: new Date(2026, 5, 2, 10, 0).toISOString() },
-        { ...fixedWork, id: 'x', title: 'Flexible', fixed: false },
-      ])
-      render(<EventProposalCard {...baseProps()} />)
-      await waitFor(() => expect(getEventsForDayMock).toHaveBeenCalledWith('2026-06-02'))
+    function ready(events: readonly DayEvent[]) {
+      return { status: 'ready', events } as const
+    }
+
+    it('shows no warning without an overlap', () => {
+      render(
+        <EventProposalCard
+          {...baseProps()}
+          dayLookup={ready([
+            { ...fixedWork, start: new Date(2026, 5, 2, 10, 0).toISOString() },
+            { ...fixedWork, id: 'x', title: 'Flexible', fixed: false },
+          ])}
+        />,
+      )
       expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
     })
 
-    it('warns, naming the fixed event, and hides the confirm button', async () => {
-      getEventsForDayMock.mockResolvedValue([fixedWork])
-      render(<EventProposalCard {...baseProps()} />)
-      expect(await screen.findByText(/Work shift/)).toBeInTheDocument()
-      expect(screen.getByText(/fixed/i)).toBeInTheDocument()
+    it('hides the confirm button behind a "Checking your day…" status while loading', () => {
+      render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />)
+      expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
+      const checking = screen.getByText('Checking your day…')
+      expect(checking.closest('[role="status"]')).not.toBeNull()
+      expect(checking.closest('button')).toBeNull()
+      expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+    })
+
+    it('shows the confirm button and no warning when the day lookup fails', () => {
+      render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'failed' }} />)
+      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+      expect(screen.queryByText('Checking your day…')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
+    })
+
+    it('warns, naming the fixed event, and hides the confirm button', () => {
+      render(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent(
+        'This overlaps a fixed event: Work shift.',
+      )
       expect(screen.getByRole('button', { name: /add anyway/i })).toBeInTheDocument()
       expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
       expect(createEventMock).not.toHaveBeenCalled()
     })
 
-    it('keeps the deny button available while warning', async () => {
-      getEventsForDayMock.mockResolvedValue([fixedWork])
-      render(<EventProposalCard {...baseProps()} />)
-      await screen.findByRole('button', { name: /add anyway/i })
+    it('names every overlapped fixed event', () => {
+      render(
+        <EventProposalCard
+          {...baseProps()}
+          dayLookup={ready([fixedWork, { ...fixedWork, id: 'cl', title: 'Class' }])}
+        />,
+      )
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent(
+        'This overlaps fixed events: Work shift, Class.',
+      )
+    })
+
+    it('keeps the warning region mounted as a status region before the warning arrives', () => {
+      const { rerender } = render(
+        <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
+      )
+      const region = screen.getByTestId('fixed-warning')
+      expect(region).toHaveAttribute('role', 'status')
+      expect(region).toHaveTextContent('')
+      rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      expect(screen.getByTestId('fixed-warning')).toBe(region)
+      expect(region).toHaveTextContent('Work shift')
+    })
+
+    it('warns about an overnight fixed event from the previous evening', () => {
+      const overnight: DayEvent = {
+        ...fixedWork,
+        title: 'Night shift',
+        start: new Date(2026, 5, 1, 22, 0).toISOString(),
+        end: new Date(2026, 5, 2, 9, 30).toISOString(),
+      }
+      render(<EventProposalCard {...baseProps()} dayLookup={ready([overnight])} />)
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent('Night shift')
+    })
+
+    it('moves focus to "Add anyway" when the warning appears while focus is on the actions', () => {
+      const { rerender } = render(
+        <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
+      )
+      screen.getByRole('button', { name: 'Deny' }).focus()
+      rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      expect(screen.getByRole('button', { name: /add anyway/i })).toHaveFocus()
+    })
+
+    it('leaves focus alone when it is elsewhere as the warning appears', () => {
+      const { rerender } = render(
+        <>
+          <button>elsewhere</button>
+          <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />
+        </>,
+      )
+      screen.getByRole('button', { name: 'elsewhere' }).focus()
+      rerender(
+        <>
+          <button>elsewhere</button>
+          <EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />
+        </>,
+      )
+      expect(screen.getByRole('button', { name: 'elsewhere' })).toHaveFocus()
+    })
+
+    it('keeps the deny button available while warning', () => {
+      render(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
       expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
     })
 
-    it('"Add anyway" dismisses the warning and brings back the confirm button', async () => {
-      getEventsForDayMock.mockResolvedValue([fixedWork])
-      render(<EventProposalCard {...baseProps()} />)
-      fireEvent.click(await screen.findByRole('button', { name: /add anyway/i }))
+    it('"Add anyway" dismisses the warning and brings back a focused confirm button', async () => {
+      render(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
+      fireEvent.click(screen.getByRole('button', { name: /add anyway/i }))
       expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+      expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
+      const confirm = screen.getByRole('button', { name: 'Confirm' })
+      expect(confirm).toHaveFocus()
+      fireEvent.click(confirm)
       await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
     })
 
-    it('never blocks approval when the day lookup fails', async () => {
-      getEventsForDayMock.mockRejectedValue(new Error('offline'))
-      render(<EventProposalCard {...baseProps()} />)
-      await waitFor(() => expect(getEventsForDayMock).toHaveBeenCalled())
-      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
-    })
-
-    it('checks the anchor day for a recurring proposal', async () => {
-      getEventsForDayMock.mockResolvedValue([fixedWork])
-      render(<EventProposalCard {...baseProps()} recurrence="weekly" recurrenceDays={['Tue']} />)
-      expect(await screen.findByRole('button', { name: /add anyway/i })).toBeInTheDocument()
-      expect(getEventsForDayMock).toHaveBeenCalledWith('2026-06-02')
+    it('checks the anchor day for a recurring proposal', () => {
+      render(
+        <EventProposalCard
+          {...baseProps()}
+          dayLookup={ready([fixedWork])}
+          recurrence="weekly"
+          recurrenceDays={['Tue']}
+        />,
+      )
+      expect(screen.getByRole('button', { name: /add anyway/i })).toBeInTheDocument()
     })
   })
 })
