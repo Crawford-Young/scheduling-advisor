@@ -341,7 +341,7 @@ describe('HabitsPage', () => {
   it('renders a Habits heading and the New habit button with prefs threaded', async () => {
     getCalendarPrefsMock.mockResolvedValue({ use24h: true, defaultVisibility: 'friends' })
     await renderPage()
-    expect(screen.getByRole('heading', { name: 'Habits', level: 2 })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Habits', level: 1 })).toBeInTheDocument()
     const button = screen.getByTestId('new-habit-button')
     expect(button).toHaveAttribute('data-use24h', 'true')
     expect(button).toHaveAttribute('data-default-visibility', 'friends')

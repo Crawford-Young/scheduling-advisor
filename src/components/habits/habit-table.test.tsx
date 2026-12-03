@@ -187,6 +187,17 @@ describe('HabitTable', () => {
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '67')
   })
 
+  it('names the progress bar after its habit', () => {
+    render(
+      <HabitTable
+        items={[makeSeriesHabit({ title: 'Reading', weeklyTarget: 7 }, { completedThisWeek: 3 })]}
+      />,
+    )
+    expect(
+      screen.getByRole('progressbar', { name: 'Reading: 3 of 7 sessions this week' }),
+    ).toBeInTheDocument()
+  })
+
   it('clamps the progress bar at 100% when over target', () => {
     render(<HabitTable items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 5 })]} />)
     expect(screen.getByText('5 of 3')).toBeInTheDocument()
