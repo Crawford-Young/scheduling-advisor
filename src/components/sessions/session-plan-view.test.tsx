@@ -1,8 +1,19 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { hydrateRoot } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
+import { GET_READY_SEGMENT } from '@/lib/session-timer'
+import { playDoneCue, playSegmentCue, unlockTimerAudio } from '@/lib/timer-audio'
+import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
 import { SessionPlanView } from './session-plan-view'
+
+vi.mock('@/lib/timer-audio', () => ({
+  unlockTimerAudio: vi.fn(),
+  playSegmentCue: vi.fn(),
+  playDoneCue: vi.fn(),
+}))
 
 const ONE_ROUTE: SessionPlan = {
   routes: [
@@ -244,5 +255,256 @@ describe('SessionPlanView — no plan', () => {
   it('renders no stats line when there is neither a plan nor a duration', () => {
     render(<SessionPlanView plan={null} durationMin={null} />)
     expect(screen.queryByTestId('session-stats')).not.toBeInTheDocument()
+  })
+})
+
+const TIMED: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [
+        {
+          id: 'wall',
+          name: 'Wall sit',
+          dose: { kind: 'hold', holds: 2, holdSec: 30, restSec: 20 },
+          cues: [],
+        },
+        {
+          id: 'push',
+          name: 'Push-up',
+          dose: { kind: 'sets', sets: 3, repsMin: 10, repsMax: 10, restSec: 0 },
+          cues: [],
+        },
+        {
+          id: 'side',
+          name: 'Side plank',
+          dose: { kind: 'hold', holds: 1, holdSec: 30, perSide: true },
+          cues: [],
+        },
+        { id: 'walk', name: 'Walk', dose: { kind: 'duration', minutes: 1 }, cues: [] },
+      ],
+    },
+    {
+      id: 'alt',
+      name: 'Alternative',
+      items: [{ id: 'jog', name: 'Jog', dose: { kind: 'duration', minutes: 5 }, cues: [] }],
+    },
+  ],
+}
+
+const UNTIMED: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [
+        {
+          id: 'push',
+          name: 'Push-up',
+          dose: { kind: 'sets', sets: 3, repsMin: 10, repsMax: 10, restSec: 0 },
+          cues: [],
+        },
+      ],
+    },
+  ],
+}
+
+function advance(ms: number): void {
+  act(() => {
+    vi.advanceTimersByTime(ms)
+  })
+}
+
+function item(name: string): HTMLElement {
+  return screen.getByRole('listitem', { name })
+}
+
+function announcer(): HTMLElement {
+  return screen.getByRole('status')
+}
+
+describe('SessionPlanView — timers', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.mocked(unlockTimerAudio).mockClear()
+    vi.mocked(playSegmentCue).mockClear()
+    vi.mocked(playDoneCue).mockClear()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    window.localStorage.clear()
+  })
+
+  it('gives each item with a time a Start control showing its total, and none to an item without', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+
+    // 30 + 20 rest + 30.
+    expect(within(item('Wall sit')).getByText('1:20')).toBeInTheDocument()
+    expect(
+      within(item('Wall sit')).getByRole('button', { name: 'Start timer, Wall sit' }),
+    ).toBeInTheDocument()
+    // 30 left + 5 switch + 30 right.
+    expect(within(item('Side plank')).getByText('1:05')).toBeInTheDocument()
+    expect(within(item('Walk')).getByText('1:00')).toBeInTheDocument()
+    expect(within(item('Push-up')).queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+  })
+
+  it('opens and starts the timer from its Start control, unlocking audio inside the click', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+
+    const panel = within(item('Wall sit')).getByRole('group', { name: 'Timer, Wall sit' })
+    expect(panel).toHaveTextContent('Get ready')
+    expect(unlockTimerAudio).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Start timer, Wall sit' })).not.toBeInTheDocument()
+    expect(announcer()).toHaveTextContent('Get ready, Wall sit')
+  })
+
+  it('announces each segment change once, plays its cue, and stays quiet between changes', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+
+    advance(5000)
+    expect(announcer()).toHaveTextContent('Hold 1 of 2')
+    expect(playSegmentCue).toHaveBeenCalledWith(GET_READY_SEGMENT, {
+      label: 'Hold 1 of 2',
+      seconds: 30,
+      kind: 'work',
+    })
+
+    advance(3000)
+    expect(announcer()).toHaveTextContent('Hold 1 of 2')
+    expect(playSegmentCue).toHaveBeenCalledTimes(1)
+
+    advance(27_000)
+    expect(announcer()).toHaveTextContent('Rest 20 s')
+  })
+
+  it('announces the switch-sides cue', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Side plank' }))
+
+    advance(35_000)
+
+    expect(announcer()).toHaveTextContent('Switch sides')
+  })
+
+  it('announces and sounds the end', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+
+    advance(85_000)
+
+    expect(announcer()).toHaveTextContent('Done')
+    expect(playDoneCue).toHaveBeenCalledTimes(1)
+  })
+
+  it('runs one timer at a time: starting another resets the first', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+    advance(6000)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Side plank' }))
+
+    expect(screen.queryByRole('group', { name: 'Timer, Wall sit' })).not.toBeInTheDocument()
+    expect(within(item('Wall sit')).getByText('1:20')).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Timer, Side plank' })).toHaveTextContent('Get ready')
+    expect(screen.getAllByRole('timer')).toHaveLength(1)
+  })
+
+  it('mutes the cues but keeps the announcements, and remembers the choice', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    const mute = screen.getByRole('button', { name: 'Mute timer sounds' })
+    expect(mute).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.click(mute)
+    expect(mute).toHaveAttribute('aria-pressed', 'true')
+    expect(window.localStorage.getItem(TIMER_MUTE_STORAGE_KEY)).toBe('1')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    advance(5000)
+    expect(announcer()).toHaveTextContent('Go')
+    advance(60_000)
+    expect(announcer()).toHaveTextContent('Done')
+    expect(playSegmentCue).not.toHaveBeenCalled()
+    expect(playDoneCue).not.toHaveBeenCalled()
+  })
+
+  it('walks the session: Start session opens the first timer, Next item the next timed item', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    expect(screen.getByRole('group', { name: 'Timer, Wall sit' })).toBeInTheDocument()
+
+    // Push-up has no timer, so the walk skips it.
+    fireEvent.click(screen.getByRole('button', { name: 'Next item, Side plank' }))
+    expect(screen.queryByRole('group', { name: 'Timer, Wall sit' })).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Timer, Side plank' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next item, Walk' }))
+    expect(screen.getByRole('group', { name: 'Timer, Walk' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Next item/ })).not.toBeInTheDocument()
+    expect(unlockTimerAudio).toHaveBeenCalledTimes(3)
+  })
+
+  it('restarts the first timer when Start session is pressed again', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    advance(10_000)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+
+    expect(screen.getByRole('group', { name: 'Timer, Wall sit' })).toHaveTextContent('Get ready')
+  })
+
+  it('closes the open timer when the route changes', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Alternative' }))
+
+    expect(screen.queryByRole('timer')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Start timer, Jog' })).toBeInTheDocument()
+  })
+
+  it('offers no session start or mute when nothing in the plan is timed', () => {
+    render(<SessionPlanView plan={UNTIMED} durationMin={30} />)
+    expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mute timer sounds' })).not.toBeInTheDocument()
+  })
+
+  it('offers no session start without a plan', () => {
+    render(<SessionPlanView plan={null} durationMin={30} />)
+    expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
+  })
+})
+
+describe('SessionPlanView — hydration', () => {
+  afterEach(() => {
+    window.localStorage.clear()
+    document.body.innerHTML = ''
+  })
+
+  it('hydrates without a mismatch when a mute choice is stored, then shows it', async () => {
+    const view = <SessionPlanView plan={TIMED} durationMin={30} />
+    // A real server cannot see the browser's storage, so render the HTML first.
+    const container = document.createElement('div')
+    container.innerHTML = renderToString(view)
+    document.body.appendChild(container)
+    window.localStorage.setItem(TIMER_MUTE_STORAGE_KEY, '1')
+    const onRecoverableError = vi.fn()
+
+    const root = await act(async () => hydrateRoot(container, view, { onRecoverableError }))
+
+    expect(onRecoverableError).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Mute timer sounds' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    act(() => root.unmount())
   })
 })
