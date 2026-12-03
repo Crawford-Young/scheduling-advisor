@@ -82,9 +82,11 @@ export function FullPageChatLayout({
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
+  // No weekStart until a tool or proposal names one: ClientWeekCalendar then
+  // opens on the viewer's own current week (a UTC date substring is the wrong
+  // day near midnight away from UTC — issue #98's class).
   const [scheduleState, setScheduleState] = React.useState<ScheduleState>({
     visible: false,
-    weekStart: new Date().toISOString().slice(0, 10),
     events: [],
   })
   // Bumped on every scheduleState mutation so WeekCalendarView re-seeds from the

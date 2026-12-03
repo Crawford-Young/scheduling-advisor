@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { reportMessage } from '@/lib/report-error'
 import {
+  calendarDayWindows,
   resolveDayWindows,
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -133,5 +134,26 @@ describe('resolveDayWindows', () => {
     expect(
       resolveDayWindows({ workingHoursStart: 0, workingHoursEnd: 24, dayOverrides: 42 }),
     ).toHaveLength(7)
+  })
+})
+
+describe('calendarDayWindows', () => {
+  it('converts the resolved minute windows to the fractional hours the calendar takes', () => {
+    expect(
+      calendarDayWindows({
+        workingHoursStart: 450,
+        workingHoursEnd: 1350,
+        dayOverrides: { '0': { wake: 600, sleep: 1200 } },
+      }),
+    ).toEqual([
+      { wake: 10, sleep: 20 },
+      ...Array.from({ length: 6 }, () => ({ wake: 7.5, sleep: 22.5 })),
+    ])
+  })
+
+  it('uses the default hours when there are no prefs', () => {
+    expect(calendarDayWindows(null)).toEqual(
+      Array.from({ length: 7 }, () => ({ wake: 9, sleep: 17 })),
+    )
   })
 })

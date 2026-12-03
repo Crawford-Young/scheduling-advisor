@@ -112,7 +112,7 @@ vi.mock('@/components/chat/schedule-panel', () => ({
       <div
         data-testid="schedule-panel"
         data-visible={state.visible}
-        data-week-start={state.weekStart}
+        data-week-start={state.weekStart ?? 'viewer-current-week'}
         data-event-count={state.events.length}
         data-resync-token={resyncToken}
       />
@@ -432,6 +432,23 @@ describe('FullPageChatLayout', () => {
     expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-event-count', '1')
     expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-visible', 'true')
     expect(capturedResyncToken).not.toBe(tokenBefore)
+  })
+
+  // A UTC date substring is the wrong day near midnight away from UTC; with no
+  // week from a tool or proposal, the calendar picks the viewer's own week.
+  it('reveals the panel on the viewer-local current week when no week was set', () => {
+    renderLayout()
+    expect(screen.getByTestId('schedule-panel')).toHaveAttribute(
+      'data-week-start',
+      'viewer-current-week',
+    )
+    act(() => {
+      capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
+    })
+    expect(screen.getByTestId('schedule-panel')).toHaveAttribute(
+      'data-week-start',
+      'viewer-current-week',
+    )
   })
 
   it('onItemConfirmed with no date/time uses defaults', () => {
