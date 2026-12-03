@@ -114,6 +114,30 @@ describe('timer audio — context', () => {
     }).not.toThrow()
   })
 
+  it('swallows a refused resume, so it never reaches the rejection reporter', async () => {
+    const audio = await load()
+    audio.unlockTimerAudio()
+    const ctx = FakeAudioContext.instances[0]!
+    ctx.state = 'suspended'
+    // A plain function: a vi.fn would attach its own handlers to the promise.
+    let calls = 0
+    Object.assign(ctx, {
+      resume: () => {
+        calls++
+        return Promise.reject(new Error('not allowed'))
+      },
+    })
+    const onUnhandled = vi.fn()
+    process.on('unhandledRejection', onUnhandled)
+
+    audio.unlockTimerAudio()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+
+    process.off('unhandledRejection', onUnhandled)
+    expect(calls).toBe(1)
+    expect(onUnhandled).not.toHaveBeenCalled()
+  })
+
   it('swallows a failure while scheduling a tone', async () => {
     const audio = await load()
     audio.unlockTimerAudio()
@@ -150,6 +174,13 @@ describe('timer audio — cues', () => {
     const [low, high] = frequencies()
     expect(frequencies()).toHaveLength(2)
     expect(high!).toBeGreaterThan(low!)
+  })
+
+  it('plays one short tone when a run starts', async () => {
+    const audio = await load()
+    audio.unlockTimerAudio()
+    audio.playStartCue()
+    expect(frequencies()).toHaveLength(1)
   })
 
   it('plays a rising triple when done', async () => {

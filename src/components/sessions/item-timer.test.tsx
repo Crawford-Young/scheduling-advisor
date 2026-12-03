@@ -14,7 +14,8 @@ interface PanelOverrides {
 
 function renderPanel(overrides: PanelOverrides = {}) {
   const props = {
-    onActivate: vi.fn(),
+    onStart: vi.fn(),
+    onResume: vi.fn(),
     onSegmentChange: vi.fn(),
     onDone: vi.fn(),
   }
@@ -87,12 +88,16 @@ describe('ItemTimerPanel', () => {
     )
   })
 
-  it('highlights the switch-sides cue', () => {
+  it('highlights the get-ready lead-in and the switch-sides cue, not the work', () => {
     renderPanel()
     const panel = screen.getByRole('group', { name: 'Timer, Side plank' })
+    expect(panel).toHaveClass('bg-accent-subtle', 'text-accent-subtle-foreground')
+
+    advance(5000)
+    expect(screen.getByText('Left side')).toBeInTheDocument()
     expect(panel).not.toHaveClass('bg-accent-subtle')
 
-    advance(35_000)
+    advance(30_000)
 
     expect(screen.getByText('Switch sides')).toBeInTheDocument()
     expect(panel).toHaveClass('bg-accent-subtle', 'text-accent-subtle-foreground')
@@ -102,19 +107,20 @@ describe('ItemTimerPanel', () => {
   })
 
   it('pauses and resumes, marking the label while paused', () => {
-    const { onActivate } = renderPanel()
+    const { onResume, onStart } = renderPanel()
     advance(7000)
 
     fireEvent.click(screen.getByRole('button', { name: 'Pause timer, Side plank' }))
     expect(screen.getByText('Left side (paused)')).toBeInTheDocument()
-    expect(onActivate).not.toHaveBeenCalled()
+    expect(onResume).not.toHaveBeenCalled()
     const frozen = clock().textContent
     advance(4000)
     expect(clock().textContent).toBe(frozen)
 
     fireEvent.click(screen.getByRole('button', { name: 'Resume timer, Side plank' }))
-    // Resuming is a start: the click unlocks audio again.
-    expect(onActivate).toHaveBeenCalledTimes(1)
+    // The resume click unlocks audio again; it is not a new run.
+    expect(onResume).toHaveBeenCalledTimes(1)
+    expect(onStart).not.toHaveBeenCalled()
     expect(screen.getByText('Left side')).toBeInTheDocument()
   })
 
@@ -127,29 +133,58 @@ describe('ItemTimerPanel', () => {
     expect(onSegmentChange).toHaveBeenCalledWith(GET_READY_SEGMENT, LEFT)
   })
 
-  it('resets to the full time, ready to start again', () => {
-    renderPanel()
+  it('resets to the full time, ready to start again as a new run', () => {
+    const { onStart } = renderPanel()
     advance(9000)
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset timer, Side plank' }))
 
     expect(screen.getByText('Ready')).toBeInTheDocument()
     expect(clock()).toHaveTextContent('1:05')
-    expect(screen.getByRole('button', { name: 'Next segment, Side plank' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next segment, Side plank' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
 
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Side plank' }))
     expect(screen.getByText('Get ready')).toBeInTheDocument()
+    expect(onStart).toHaveBeenCalledTimes(1)
   })
 
-  it('finishes, reports done and offers a restart', () => {
-    const { onDone } = renderPanel()
+  it('finishes, reports done and offers a restart as a new run', () => {
+    const { onDone, onStart } = renderPanel()
     advance(70_000)
 
     expect(screen.getByText('Done')).toBeInTheDocument()
     expect(clock()).toHaveTextContent('0:00')
     expect(onDone).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: 'Restart timer, Side plank' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Next segment, Side plank' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Next segment, Side plank' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart timer, Side plank' }))
+    expect(onStart).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Get ready')).toBeInTheDocument()
+  })
+
+  it('keeps focus on a real control when Next runs past the last segment', () => {
+    const { onSegmentChange, onDone } = renderPanel()
+    const next = screen.getByRole('button', { name: 'Next segment, Side plank' })
+    next.focus()
+
+    // Lead-in, left, switch, right, then past the end.
+    for (let i = 0; i < 4; i++) fireEvent.click(next)
+
+    expect(screen.getByText('Done')).toBeInTheDocument()
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(next).toHaveFocus()
+    expect(next).not.toBeDisabled()
+    expect(next).toHaveAttribute('aria-disabled', 'true')
+
+    fireEvent.click(next)
+    expect(onSegmentChange).toHaveBeenCalledTimes(3)
+    expect(onDone).toHaveBeenCalledTimes(1)
   })
 
   it('offers the next item by name when there is one', () => {

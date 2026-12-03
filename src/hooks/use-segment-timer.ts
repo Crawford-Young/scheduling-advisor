@@ -67,21 +67,29 @@ export function useSegmentTimer(
     index: 0,
     remainingMs: LEAD_IN_MS,
   }))
-  // The tick and the handlers read these synchronously, so several ticks
-  // flushed in one batch never see a stale index.
+  // The engine lives in refs, read and written synchronously, so ticks flushed
+  // in one batch (or a click between renders) never act on stale values. The
+  // state above only mirrors them for rendering.
+  const statusRef = useRef<SegmentTimerStatus>(autoStart ? 'running' : 'idle')
   const indexRef = useRef(0)
   const endAtRef = useRef(0)
+  const remainingRef = useRef(LEAD_IN_MS)
   const pendingAutoStartRef = useRef(autoStart)
 
+  function commit(status: SegmentTimerStatus, index: number, remainingMs: number): void {
+    statusRef.current = status
+    indexRef.current = index
+    remainingRef.current = remainingMs
+    setState({ status, index, remainingMs })
+  }
+
   function finish(): void {
-    const last = list.length - 1
-    indexRef.current = last
-    setState({ status: 'done', index: last, remainingMs: 0 })
+    commit('done', list.length - 1, 0)
     onDone?.()
   }
 
-  const tick = useEffectEvent((): void => {
-    const now = Date.now()
+  /** Moves the run up to `now`; false when that reaches the end, which finishes it. */
+  function catchUp(now: number): boolean {
     const from = indexRef.current
     let index = from
     let end = endAtRef.current
@@ -89,14 +97,21 @@ export function useSegmentTimer(
       index++
       if (index >= list.length) {
         finish()
-        return
+        return false
       }
       end += segmentMs(list[index]!)
     }
     indexRef.current = index
     endAtRef.current = end
-    setState({ status: 'running', index, remainingMs: end - now })
     if (index !== from) onSegmentChange?.(list[from]!, list[index]!)
+    return true
+  }
+
+  const tick = useEffectEvent((): void => {
+    // The interval outlives a finish until the next render clears it.
+    if (statusRef.current !== 'running') return
+    const now = Date.now()
+    if (catchUp(now)) commit('running', indexRef.current, endAtRef.current - now)
   })
 
   useEffect(() => {
@@ -110,39 +125,35 @@ export function useSegmentTimer(
   }, [state.status])
 
   function start(): void {
-    indexRef.current = 0
     endAtRef.current = Date.now() + LEAD_IN_MS
-    setState({ status: 'running', index: 0, remainingMs: LEAD_IN_MS })
+    commit('running', 0, LEAD_IN_MS)
   }
 
   function pause(): void {
-    if (state.status !== 'running') return
-    setState({
-      status: 'paused',
-      index: indexRef.current,
-      remainingMs: endAtRef.current - Date.now(),
-    })
+    if (statusRef.current !== 'running') return
+    const now = Date.now()
+    if (catchUp(now)) commit('paused', indexRef.current, endAtRef.current - now)
   }
 
   function resume(): void {
-    if (state.status !== 'paused') return
-    endAtRef.current = Date.now() + state.remainingMs
-    setState({ ...state, status: 'running' })
+    if (statusRef.current !== 'paused') return
+    endAtRef.current = Date.now() + remainingRef.current
+    commit('running', indexRef.current, remainingRef.current)
   }
 
   function toggle(): void {
-    if (state.status === 'running') pause()
-    else if (state.status === 'paused') resume()
+    if (statusRef.current === 'running') pause()
+    else if (statusRef.current === 'paused') resume()
     else start()
   }
 
   function reset(): void {
-    indexRef.current = 0
-    setState({ status: 'idle', index: 0, remainingMs: LEAD_IN_MS })
+    commit('idle', 0, LEAD_IN_MS)
   }
 
   function next(): void {
-    if (state.status !== 'running' && state.status !== 'paused') return
+    const status = statusRef.current
+    if (status !== 'running' && status !== 'paused') return
     const from = indexRef.current
     const index = from + 1
     if (index >= list.length) {
@@ -150,9 +161,8 @@ export function useSegmentTimer(
       return
     }
     const remainingMs = segmentMs(list[index]!)
-    indexRef.current = index
-    if (state.status === 'running') endAtRef.current = Date.now() + remainingMs
-    setState({ status: state.status, index, remainingMs })
+    if (status === 'running') endAtRef.current = Date.now() + remainingMs
+    commit(status, index, remainingMs)
     onSegmentChange?.(list[from]!, list[index]!)
   }
 

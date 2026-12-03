@@ -253,6 +253,52 @@ describe('useSegmentTimer — done and reset', () => {
   })
 })
 
+describe('useSegmentTimer — finishing and clock jumps', () => {
+  it('calls onDone exactly once when time runs well past the end', () => {
+    const onDone = vi.fn()
+    const { result } = setup({ onDone })
+    act(() => result.current.start())
+
+    advance(TOTAL_MS + 5000)
+
+    expect(onDone).toHaveBeenCalledTimes(1)
+    expect(result.current.status).toBe('done')
+    expect(result.current.remainingSeconds).toBe(0)
+  })
+
+  it('catches up to the current segment before pausing after a clock jump', () => {
+    const onSegmentChange = vi.fn()
+    const { result } = setup({ onSegmentChange })
+    act(() => result.current.start())
+    advance(1000)
+
+    // 41 s have now passed with no tick: the run is 4 s from the end of the rest.
+    vi.setSystemTime(Date.now() + 40_000)
+    act(() => result.current.pause())
+
+    expect(result.current.status).toBe('paused')
+    expect(result.current.segment).toEqual(REST)
+    expect(result.current.remainingSeconds).toBe(4)
+    expect(onSegmentChange).toHaveBeenLastCalledWith(GET_READY_SEGMENT, REST)
+
+    act(() => result.current.resume())
+    advance(4000)
+    expect(result.current.segment).toEqual(HOLD_2)
+  })
+
+  it('finishes instead of pausing when the jump passes the end', () => {
+    const onDone = vi.fn()
+    const { result } = setup({ onDone })
+    act(() => result.current.start())
+
+    vi.setSystemTime(Date.now() + TOTAL_MS + 1000)
+    act(() => result.current.pause())
+
+    expect(result.current.status).toBe('done')
+    expect(onDone).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('useSegmentTimer — lifecycle', () => {
   it('starts on mount when asked to', () => {
     const onSegmentChange = vi.fn()

@@ -16,6 +16,8 @@ const BEEP_SEC = 0.18
 const BEEP_GAP_SEC = 0.3
 const REST_TONE_SEC = 0.35
 const WORK_TONE_SEC = 0.3
+const START_HZ = 520
+const START_TONE_SEC = 0.1
 const DONE_OFFSETS_SEC = [0, 0.25, 0.5] as const
 const DONE_SHORT_SEC = 0.2
 const DONE_LAST_SEC = 0.7
@@ -26,6 +28,8 @@ const ATTACK_SEC = 0.02
 const STOP_TAIL_SEC = 0.05
 
 let context: AudioContext | null = null
+
+function ignore(): void {}
 
 function audioConstructor(): AudioContextConstructor | undefined {
   const scope = globalThis as typeof globalThis & {
@@ -42,7 +46,8 @@ export function unlockTimerAudio(): void {
       if (Context === undefined) return
       context = new Context()
     }
-    if (context.state === 'suspended') void context.resume()
+    // A refused resume only means no sound; never let it reach the rejection reporter.
+    if (context.state === 'suspended') context.resume().catch(ignore)
   } catch {
     context = null
   }
@@ -81,6 +86,11 @@ export function playSegmentCue(prev: TimerSegment, next: TimerSegment): void {
   } else {
     tone(WORK_HZ, 0, WORK_TONE_SEC)
   }
+}
+
+/** One short tone when a run starts, so it is clear the timer is live. */
+export function playStartCue(): void {
+  tone(START_HZ, 0, START_TONE_SEC)
 }
 
 /** A rising triple when the timer finishes. */

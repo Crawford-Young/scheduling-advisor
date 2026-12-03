@@ -71,4 +71,28 @@ describe('useTimerMute', () => {
     act(() => result.current[1](false))
     expect(result.current[0]).toBe(false)
   })
+
+  it('lets the in-memory choice win once a write fails, even though reads still work', async () => {
+    // A fresh module, so the failed write cannot leak into other tests.
+    vi.resetModules()
+    const fresh = await import('./use-timer-mute')
+    const stored = new Map<string, string>()
+    const readOnly = {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: () => {
+        throw new Error('quota exceeded')
+      },
+      removeItem: () => {
+        throw new Error('quota exceeded')
+      },
+    } as unknown as Storage
+    vi.spyOn(window, 'localStorage', 'get').mockReturnValue(readOnly)
+    const { result } = renderHook(() => fresh.useTimerMute())
+
+    act(() => result.current[1](true))
+    expect(result.current[0]).toBe(true)
+
+    act(() => result.current[1](false))
+    expect(result.current[0]).toBe(false)
+  })
 })
