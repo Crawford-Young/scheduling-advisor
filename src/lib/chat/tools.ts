@@ -57,7 +57,10 @@ function toHabitToolSummary(habit: Habit<SeriesRowDb>): HabitToolSummary {
 
 type EventRow = (typeof events)['$inferSelect']
 
-/** One event as getWeekSchedule reports it: built field by field, never a row spread. */
+/**
+ * One event as getWeekSchedule and the event mutation tools report it: built
+ * field by field, never a row spread.
+ */
 export interface WeekScheduleEvent {
   readonly id: string
   readonly title: string
@@ -141,6 +144,15 @@ function isToolError(value: object): value is ToolError {
   return 'error' in value
 }
 
+type EventActionResult = Awaited<ReturnType<typeof createEvent>>
+
+/** An event action's result with its row replaced by the built shape; an error passes through. */
+function toEventToolResult(
+  result: EventActionResult,
+): { readonly data: WeekScheduleEvent } | Exclude<EventActionResult, { data: unknown }> {
+  return 'data' in result ? { data: toWeekScheduleEvent(result.data) } : result
+}
+
 const NOT_FOUND: ToolError = { error: 'Not found' }
 const eventIdSchema = z.guid()
 
@@ -174,10 +186,11 @@ async function appendDetails(
 
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
- * (never client-supplied) and is used ONLY to scope the getWeekSchedule and
- * getHabits reads;
- * every mutation tool delegates to a 'use server' action that re-derives
- * identity from auth() itself.
+ * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
+ * getHabits, and updateEvent's read of the stored details it appends to.
+ * Every write goes through a 'use server' action that re-derives identity
+ * from auth() itself. Event mutation tools return the built
+ * `WeekScheduleEvent` shape, never the action's raw rows.
  */
 export function buildChatTools(userId: string): ChatToolSet {
   return {
@@ -321,7 +334,7 @@ export function buildChatTools(userId: string): ChatToolSet {
       inputSchema: eventInputSchema,
       execute: async (props) => {
         const input = withCleanDetails(props)
-        return isToolError(input) ? input : createEvent(input)
+        return isToolError(input) ? input : toEventToolResult(await createEvent(input))
       },
     }),
     createEvents: tool({
@@ -334,7 +347,8 @@ export function buildChatTools(userId: string): ChatToolSet {
           if (isToolError(input)) return { error: `Event ${index + 1}: ${input.error}` }
           cleaned.push(input)
         }
-        return createEvents({ ...props, events: cleaned })
+        const result = await createEvents({ ...props, events: cleaned })
+        return 'data' in result ? { data: result.data.map(toWeekScheduleEvent) } : result
       },
     }),
     updateEvent: tool({
@@ -354,12 +368,14 @@ export function buildChatTools(userId: string): ChatToolSet {
             ),
         }),
       execute: async ({ addDetails, ...fields }) => {
-        if (addDetails === undefined) return updateEvent(fields)
+        if (addDetails === undefined) return toEventToolResult(await updateEvent(fields))
         const cleaned = cleanModelDetails(addDetails)
         if (!cleaned.ok) return { error: cleaned.error }
         // A present raw list always cleans to a present list.
         const details = await appendDetails(userId, fields.id, cleaned.details!)
-        return isToolError(details) ? details : updateEvent({ ...fields, details })
+        return isToolError(details)
+          ? details
+          : toEventToolResult(await updateEvent({ ...fields, details }))
       },
     }),
     deleteEvent: tool({

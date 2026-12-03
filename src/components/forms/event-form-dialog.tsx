@@ -24,7 +24,7 @@ import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
-import { dropBlankChecklistItems, findDetailsProblem } from '@/lib/detail-blocks-draft'
+import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
@@ -75,9 +75,12 @@ export interface EventFormValues {
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
   /**
-   * The event's or series' detail blocks, in order. Always emitted on submit as
-   * the full list (validated with `detailBlocksSchema` first); a seeded exercise
-   * block passes through untouched unless removed.
+   * The event's or series' detail blocks, in order, as the full list (validated
+   * with `detailBlocksSchema` first); a seeded exercise block passes through
+   * untouched unless removed. Create mode always emits it; edit mode emits it
+   * only when the saved list differs from `initialValues.details`, so an
+   * untouched save never overwrites the stored list (which may have changed
+   * since the dialog was seeded, or not have reached the seed yet).
    */
   readonly details?: readonly DetailBlock[]
 }
@@ -422,7 +425,9 @@ export function EventFormDialog({
       description: description.trim() || null,
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...tracking,
-      details: savedDetails,
+      ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
+        ? {}
+        : { details: savedDetails }),
     })
   }
 

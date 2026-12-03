@@ -1354,7 +1354,7 @@ describe('details', () => {
     expect(screen.queryByDisplayValue('Abandoned draft')).not.toBeInTheDocument()
   })
 
-  it('a series edit keeps its details too', async () => {
+  it('a series edit with untouched details sends no details, so the stored list stays', async () => {
     const onSubmit = vi.fn()
     const user = userEvent.setup()
     render(
@@ -1371,6 +1371,86 @@ describe('details', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     const payload = onSubmit.mock.calls[0]![0] as EventFormValues
     expect(payload.recurrence).toEqual({ freq: 'daily' })
-    expect(payload.details).toEqual(SEEDED)
+    expect(payload).not.toHaveProperty('details')
+  })
+
+  it('an edit with untouched details sends no details key', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'edit', initialValues: { ...TIMED, details: SEEDED } })}
+      />,
+    )
+    await user.clear(screen.getByRole('textbox', { name: 'Title' }))
+    await user.type(screen.getByRole('textbox', { name: 'Title' }), 'Renamed')
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect(payload.title).toBe('Renamed')
+    expect(payload).not.toHaveProperty('details')
+  })
+
+  it('an edit seeded with no details (event not loaded yet) never writes an empty list', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'edit', initialValues: { ...TIMED, details: [] } })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('details')
+  })
+
+  it('an edit that changes and then restores the list sends no details key', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'edit', initialValues: { ...TIMED, details: SEEDED } })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Move Link 1 up' }))
+    await user.click(screen.getByRole('button', { name: 'Move Note 1 up' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('details')
+  })
+
+  it('an edit that only adds a blank checklist item sends no details key', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    const seeded: EventFormValues['details'] = [
+      {
+        id: 'c1',
+        kind: 'checklist',
+        label: 'Bring',
+        items: [{ id: 'i1', text: 'Card', done: false }],
+      },
+    ]
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'edit', initialValues: { ...TIMED, details: seeded } })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /add item/i }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty('details')
+  })
+
+  it('create mode always sends details, even an unchanged duplicated list', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ onSubmit, mode: 'create', initialValues: { ...TIMED, details: SEEDED } })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual(SEEDED)
   })
 })

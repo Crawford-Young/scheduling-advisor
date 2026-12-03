@@ -145,7 +145,8 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        details: values.details,
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -427,7 +428,8 @@ export function useSeriesActions({
         startMinutes,
         durationMin,
         until: untilStringToDate(recurrence.until),
-        details: values.details,
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
         ...trackingFields(values),
       })
       if ('error' in result) {

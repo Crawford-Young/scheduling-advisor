@@ -11,6 +11,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   generateSeriesSeeds,
   nextGeneratedThrough,
@@ -54,7 +55,10 @@ export async function generateEventsForSeries(series: SeriesRow, now: Date): Pro
     if (row.startAt !== null) existingStartAtMs.add(row.startAt.getTime())
   }
 
-  const seeds = generateSeriesSeeds({ series, window, existingStartAtMs })
+  // The stored list is parsed once per series, not per seed: an invalid or
+  // pre-migration value stamps [] and is reported once.
+  const details = parseStoredDetails(series.details, 'series')
+  const seeds = generateSeriesSeeds({ series: { ...series, details }, window, existingStartAtMs })
 
   if (seeds.length > 0) {
     await db.insert(events).values(

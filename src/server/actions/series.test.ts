@@ -435,13 +435,31 @@ describe('updateSeries', () => {
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
   })
 
-  it('keeps the stored details when the payload omits them', async () => {
+  it('leaves the stored details untouched (not written) when the payload omits them', async () => {
     const stored = [{ id: 'n1', kind: 'note', text: 'Stored' }]
     mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: stored })])
 
     await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: stored }))
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written).toMatchObject({ title: 'Renamed' })
+    expect(written).not.toHaveProperty('details')
+  })
+
+  it('saves an untouched edit of a series whose stored details are invalid', async () => {
+    // A duplicate id: the stored list no longer passes detailBlocksSchema.
+    const invalid = [
+      { id: 'a', kind: 'note', text: 'x' },
+      { id: 'a', kind: 'note', text: 'y' },
+    ]
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: invalid })])
+
+    const result = await updateSeries({ id: VALID_ID, title: 'Renamed' })
+
+    expect(result).not.toHaveProperty('error')
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written).toMatchObject({ title: 'Renamed' })
+    expect(written).not.toHaveProperty('details')
   })
 
   it('rejects an invalid details list before touching the db', async () => {

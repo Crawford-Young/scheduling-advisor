@@ -321,6 +321,15 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
     readonly direction: MoveDirection
   } | null>(null)
 
+  // Set by an add that fills the list; applied once the add row has unmounted.
+  const focusHeadingAfterFill = React.useRef(false)
+
+  React.useEffect(() => {
+    if (!focusHeadingAfterFill.current) return
+    focusHeadingAfterFill.current = false
+    headingRef.current?.focus()
+  }, [blocks])
+
   React.useEffect(() => {
     const request = focusAfterMove.current
     if (request === null) return
@@ -360,7 +369,10 @@ export function DetailsEditor({ blocks, onChange, error }: DetailsEditorProps): 
   }
 
   function append(added: readonly DetailBlock[]): void {
-    onChange([...blocks, ...added])
+    const next = [...blocks, ...added]
+    // Filling the list unmounts the add row, focused button included.
+    focusHeadingAfterFill.current = next.length >= MAX_DETAIL_BLOCKS
+    onChange(next)
   }
 
   return (

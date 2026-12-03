@@ -34,8 +34,10 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { generateEventsForSeries, generateEvents } from '@/server/generation'
+import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
@@ -161,6 +163,31 @@ describe('generateEventsForSeries', () => {
     for (const row of insertedRows) {
       expect(row).toMatchObject({ tracked: true, weeklyTarget: 2, details })
     }
+  })
+
+  it('stamps [] for invalid stored series details, reporting once per series, not per seed', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const invalid = [{ id: 'x', kind: 'mystery' }] as unknown as DetailBlock[]
+    const series = makeSeriesRow({ id: 'series-1', details: invalid })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows.length).toBeGreaterThan(1)
+    for (const row of insertedRows) expect(row.details).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('series'))
+  })
+
+  it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const series = makeSeriesRow({ details: null as unknown as DetailBlock[] })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    for (const row of insertedRows) expect(row.details).toEqual([])
+    expect(reportMessage).not.toHaveBeenCalled()
   })
 
   it('stamps untracked defaults when the series is not tracked', async () => {

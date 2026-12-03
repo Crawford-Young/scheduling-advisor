@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import {
@@ -127,6 +127,40 @@ describe('DetailsEditor — adding blocks', () => {
       'true',
     )
     expect(screen.getByRole('menuitem', { name: 'Errand' })).not.toHaveAttribute('aria-disabled')
+  })
+
+  it('moves focus to the Details heading when adding the last allowed block hides the add row', async () => {
+    const user = userEvent.setup()
+    const almostFull = Array.from({ length: MAX_DETAIL_BLOCKS - 1 }, (_, i) => ({
+      ...NOTE,
+      id: `n${i}`,
+    }))
+    render(<Harness initial={almostFull} />)
+    await user.click(screen.getByRole('button', { name: 'Add note' }))
+    expect(screen.queryByRole('button', { name: 'Add note' })).not.toBeInTheDocument()
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Details' }))
+  })
+
+  it('moves focus to the Details heading when a template fills the list', async () => {
+    const user = userEvent.setup()
+    const almostFull = Array.from({ length: MAX_DETAIL_BLOCKS - 1 }, (_, i) => ({
+      ...NOTE,
+      id: `n${i}`,
+    }))
+    render(<Harness initial={almostFull} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Errand' }))
+    expect(screen.queryByRole('button', { name: 'Add from template' })).not.toBeInTheDocument()
+    await waitFor(() =>
+      expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Details' })),
+    )
+  })
+
+  it('leaves focus on the add button while there is still room', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    await user.click(screen.getByRole('button', { name: 'Add note' }))
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add note' }))
   })
 
   it('hides every add control once the list holds the most blocks allowed', () => {

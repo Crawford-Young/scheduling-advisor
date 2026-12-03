@@ -164,6 +164,13 @@ describe('detailBlocksSchema — rejections (never stripping)', () => {
     ['a checklist item id', { ...CHECKLIST, items: [{ id: ' ', text: 'Passport', done: false }] }],
     ['a link label', { ...LINK, label: '\n ' }],
     ['a note text', { ...NOTE, text: '   ' }],
+    // Unicode spaces (no-break, ideographic) are blank too.
+    ['a checklist label (unicode spaces)', { ...CHECKLIST, label: ' 　' }],
+    [
+      'a checklist item text (unicode spaces)',
+      { ...CHECKLIST, items: [{ id: 'i1', text: ' ', done: false }] },
+    ],
+    ['a link label (unicode spaces)', { ...LINK, label: '　 ' }],
   ])('rejects whitespace-only text in %s', (_field, block) => {
     expect(ok([block])).toBe(false)
   })

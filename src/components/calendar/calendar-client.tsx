@@ -89,6 +89,8 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
 // action delivered (start/end are already real UTC instants). `visibility` and
 // `details` are NOT part of the library's CalendarEvent contract, so the caller
 // looks the row up in the app's own persisted `events` state and passes it in.
+// An event not in that state yet (optimistic create) seeds `[]`; the dialog
+// sends `details` only when the list changed, so an untouched save writes none.
 function toEventFormValues(
   e: LibraryCalendarEvent,
   persisted: AppCalendarEvent | undefined,
@@ -247,7 +249,8 @@ export function CalendarClient({
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
-        details: values.details,
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save event — calendar restored')

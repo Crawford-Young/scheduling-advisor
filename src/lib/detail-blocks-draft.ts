@@ -80,6 +80,24 @@ export function dropBlankChecklistItems(blocks: readonly DetailBlock[]): DetailB
   )
 }
 
+/**
+ * Whether two block lists hold the same blocks in the same order. Structural
+ * (key order ignored), over the plain JSON values a block list is made of.
+ */
+export function sameDetails(a: readonly DetailBlock[], b: readonly DetailBlock[]): boolean {
+  return sameJson(a, b)
+}
+
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a) !== Array.isArray(b)) return false
+  const aEntries = Object.entries(a)
+  const bRecord = b as Readonly<Record<string, unknown>>
+  if (aEntries.length !== Object.keys(b).length) return false
+  return aEntries.every(([key, value]) => Object.hasOwn(b, key) && sameJson(value, bRecord[key]))
+}
+
 /** The first problem in a draft list; `blockId` names the block at fault, null for the list. */
 export interface DetailsProblem {
   readonly blockId: string | null

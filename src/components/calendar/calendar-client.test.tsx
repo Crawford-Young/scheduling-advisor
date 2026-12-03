@@ -708,6 +708,9 @@ describe('CalendarClient — edit persistence', () => {
         description: null,
       }),
     )
+    // The dialog sends no details when they were not changed; neither may the
+    // save, or an untouched edit would overwrite the stored list.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
   })
 
   it('closing the edit dialog clears it without persisting', async () => {

@@ -418,6 +418,8 @@ describe('useEventActions (one-off events)', () => {
         description: null,
       }),
     )
+    // Unchanged details are not sent, so the stored list is left alone.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
   })
 
   it('shows a toast and does not refresh when the event edit fails', async () => {
@@ -742,6 +744,15 @@ describe('useSeriesActions', () => {
     const second = updateSeriesMock.mock.calls[1]![0] as Record<string, unknown>
     expect(second).not.toHaveProperty('tracked')
     expect(second).not.toHaveProperty('weeklyTarget')
+  })
+
+  it('sends no details key on a series save whose submit has none', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-daily' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('details')
   })
 
   it('switching a habit series to untracked clears its weekly target', async () => {

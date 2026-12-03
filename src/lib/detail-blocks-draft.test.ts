@@ -9,6 +9,7 @@ import {
   newChecklistItem,
   newLinkBlock,
   newNoteBlock,
+  sameDetails,
 } from './detail-blocks-draft'
 
 const PLAN = {
@@ -232,5 +233,41 @@ describe('findDetailsProblem', () => {
       blockId: null,
       text: 'Details: block ids must be unique',
     })
+  })
+})
+
+describe('sameDetails', () => {
+  const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Room 4' }
+  const LIST: DetailBlock = {
+    id: 'c1',
+    kind: 'checklist',
+    label: 'Bring',
+    items: [{ id: 'i1', text: 'Card', done: false }],
+  }
+
+  it('is true for structurally equal lists, whatever the key order', () => {
+    const reordered = {
+      items: [{ done: false, text: 'Card', id: 'i1' }],
+      label: 'Bring',
+      kind: 'checklist',
+      id: 'c1',
+    } as DetailBlock
+    expect(sameDetails([NOTE, LIST], [{ ...NOTE }, reordered])).toBe(true)
+    expect(sameDetails([], [])).toBe(true)
+  })
+
+  it('is false when order, length, a nested value or a key differs', () => {
+    expect(sameDetails([NOTE, LIST], [LIST, NOTE])).toBe(false)
+    expect(sameDetails([NOTE], [NOTE, LIST])).toBe(false)
+    expect(
+      sameDetails([LIST], [{ ...LIST, items: [{ id: 'i1', text: 'Card', done: true }] }]),
+    ).toBe(false)
+    expect(sameDetails([NOTE], [{ id: 'n1', kind: 'note', txt: 'Room 4' } as never])).toBe(false)
+    expect(sameDetails([NOTE], [{ ...NOTE, extra: 1 } as never])).toBe(false)
+  })
+
+  it('tells an array from an object and null from an object', () => {
+    expect(sameDetails([{ a: [] } as never], [{ a: {} } as never])).toBe(false)
+    expect(sameDetails([{ a: null } as never], [{ a: {} } as never])).toBe(false)
   })
 })
