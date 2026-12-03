@@ -35,11 +35,13 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
   const [query, setQuery] = React.useState('')
-  // Bumped on every close to give cmdk a fresh store: it keeps the last selected item
-  // id after the items unmount, leaving aria-activedescendant on the always-mounted
-  // input and list pointing at a node that no longer exists (and the app cannot
-  // override that attribute). Every close path already blurs the input.
+  // Bumped on every open→closed transition (never on mount) to give cmdk a fresh
+  // store: it keeps the last selected item id after the items unmount, leaving
+  // aria-activedescendant on the always-mounted input and list pointing at a node that
+  // no longer exists (and the app cannot override that attribute). The remount also
+  // drops focus from the input, which is what every close path wants.
   const [closeCount, setCloseCount] = React.useState(0)
+  const wasOpenRef = React.useRef(false)
   const [eventResults, setEventResults] = React.useState<readonly EventSearchResult[] | null>(null)
   const [activityResults, setActivityResults] = React.useState<
     readonly ActivitySearchResult[] | null
@@ -117,9 +119,10 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
       // regardless of which path closed it.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setQuery('')
-      setCloseCount((n) => n + 1)
+      if (wasOpenRef.current) setCloseCount((n) => n + 1)
       clearResults()
     }
+    wasOpenRef.current = open
   }, [open, clearResults])
 
   React.useEffect(() => {
