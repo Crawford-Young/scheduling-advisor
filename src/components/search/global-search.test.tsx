@@ -21,7 +21,7 @@ const EVENT = {
 }
 const SEARCH_DATA = {
   events: [EVENT],
-  activities: [{ id: 'act-1', title: 'Dinner prep' }],
+  habits: [{ id: 'ser-1', title: 'Dinner prep' }],
   reflections: [{ id: 'conv-1', title: 'Weekly review' }],
 }
 const USERS = [{ username: 'sam', name: 'Sam Lee', image: null }]
@@ -175,7 +175,7 @@ describe('GlobalSearch', () => {
     await typeQuery('lunch meeting')
     await act(async () => {
       first.resolve({
-        data: { events: [{ ...EVENT, title: 'STALE EVENT' }], activities: [], reflections: [] },
+        data: { events: [{ ...EVENT, title: 'STALE EVENT' }], habits: [], reflections: [] },
       })
     })
     expect(screen.queryByText('STALE EVENT')).not.toBeInTheDocument()
@@ -192,7 +192,7 @@ describe('GlobalSearch', () => {
 
   it('navigates to bare /calendar for an event without startAt', async () => {
     globalSearchMock.mockResolvedValue({
-      data: { events: [{ ...EVENT, startAt: null }], activities: [], reflections: [] },
+      data: { events: [{ ...EVENT, startAt: null }], habits: [], reflections: [] },
     })
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -201,12 +201,13 @@ describe('GlobalSearch', () => {
     expect(pushMock).toHaveBeenCalledWith('/calendar')
   })
 
-  it('navigates with the activity title filter on activity select', async () => {
+  it('renders a Habits group and deep-links the habit editor on select', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
+    expect(screen.getByText('Habits')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Dinner prep'))
-    expect(pushMock).toHaveBeenCalledWith('/activities?q=Dinner%20prep')
+    expect(pushMock).toHaveBeenCalledWith('/habits?edit=ser-1')
   })
 
   it('renders a Reflections group and navigates to the conversation on select', async () => {
@@ -250,7 +251,7 @@ describe('GlobalSearch', () => {
     const input = getInput()
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(pushMock).toHaveBeenCalledWith('/activities')
+    expect(pushMock).toHaveBeenCalledWith('/habits')
   })
 
   it('fetches fresh after Escape-close then reopen — no stale results, input reset', async () => {
@@ -282,7 +283,7 @@ describe('GlobalSearch', () => {
   })
 
   it('shows the empty state when everything resolves empty and no page matches', async () => {
-    globalSearchMock.mockResolvedValue({ data: { events: [], activities: [], reflections: [] } })
+    globalSearchMock.mockResolvedValue({ data: { events: [], habits: [], reflections: [] } })
     searchUsersGlobalMock.mockResolvedValue({ data: [] })
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -381,7 +382,7 @@ describe('GlobalSearch', () => {
 
   it('renders an event result without a location suffix when location is null', async () => {
     globalSearchMock.mockResolvedValue({
-      data: { events: [{ ...EVENT, location: null }], activities: [], reflections: [] },
+      data: { events: [{ ...EVENT, location: null }], habits: [], reflections: [] },
     })
     const { container } = render(<GlobalSearch username="crawford" />)
     await openViaFocus()

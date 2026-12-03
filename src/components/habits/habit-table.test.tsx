@@ -2,14 +2,14 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import {
-  ActivityTable,
+  HabitTable,
   OneOffEventsTable,
   SeriesTable,
-  type ActivityRow,
+  type HabitRow,
   type OneOffEventRow,
   type StandaloneSeriesRow,
-} from './activity-table'
-import type { SeriesActionsRow } from './use-activity-actions'
+} from './habit-table'
+import type { SeriesActionsRow } from './use-row-actions'
 
 const refreshMock = vi.fn()
 const toastErrorMock = vi.fn()
@@ -25,11 +25,6 @@ afterAll(() => {
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: refreshMock }),
-}))
-
-vi.mock('@/server/actions/activities', () => ({
-  updateActivity: vi.fn().mockResolvedValue({ data: {} }),
-  deleteActivity: vi.fn().mockResolvedValue({ data: { success: true } }),
 }))
 
 vi.mock('@/server/actions/events', () => ({
@@ -50,19 +45,6 @@ vi.mock('@/server/actions/series', () => ({
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
-}))
-
-vi.mock('@/components/forms/activity-template-dialog', () => ({
-  ActivityTemplateDialog: ({
-    open,
-    initialValues,
-  }: {
-    open: boolean
-    initialValues?: { title?: string }
-  }) =>
-    open ? (
-      <div role="dialog" aria-label="activity-template" data-initial-title={initialValues?.title} />
-    ) : null,
 }))
 
 vi.mock('@/components/forms/event-form-dialog', () => ({
@@ -93,6 +75,8 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
     location: 'Home',
     color: '#22c55e',
     visibility: 'private',
+    tracked: true,
+    weeklyTarget: 3,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
@@ -106,20 +90,28 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
   }
 }
 
-function makeActivityRow(over: Partial<ActivityRow> = {}): ActivityRow {
+function makeSeriesHabit(
+  over: Partial<SeriesActionsRow> = {},
+  fit: { completedThisWeek?: number; nextEventIso?: string | null } = {},
+): HabitRow {
+  const series = makeSeriesActionsRow(over)
   return {
-    id: 'act-1',
-    title: 'Running',
-    color: '#3b82f6',
-    description: 'cardio',
-    defaultLocation: 'Park',
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-    series: [makeSeriesActionsRow()],
-    completedThisWeek: 2,
-    nextEventIso: '2026-07-02T20:00:00.000Z',
-    ...over,
+    kind: 'series',
+    series,
+    completedThisWeek: fit.completedThisWeek ?? 2,
+    weeklyTarget: series.weeklyTarget,
+    nextEventIso: fit.nextEventIso === undefined ? '2026-07-02T20:00:00.000Z' : fit.nextEventIso,
+  }
+}
+
+function makeEventHabit(over: Partial<OneOffEventRow> = {}, completedThisWeek = 0): HabitRow {
+  const event = makeEventRow({ title: 'Long hike', tracked: true, weeklyTarget: 1, ...over })
+  return {
+    kind: 'event',
+    event,
+    completedThisWeek,
+    weeklyTarget: event.weeklyTarget,
+    nextEventIso: event.startAt,
   }
 }
 
@@ -135,6 +127,8 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    tracked: false,
+    weeklyTarget: null,
     ...over,
   }
 }
@@ -156,184 +150,139 @@ async function sortBy(user: ReturnType<typeof userEvent.setup>, name: RegExp): P
   expect(header).not.toHaveAttribute('aria-sort', 'none')
 }
 
-describe('ActivityTable', () => {
+describe('HabitTable', () => {
   beforeEach(() => {
     refreshMock.mockClear()
     toastErrorMock.mockClear()
   })
 
-  it('renders the activity title and color dot', () => {
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    expect(screen.getByText('Running')).toBeInTheDocument()
-    expect(document.querySelector('[data-color="#3b82f6"]')).toBeInTheDocument()
-  })
-
-  it('renders the series label(s) for an activity with series', () => {
-    render(<ActivityTable items={[makeActivityRow()]} />)
+  it('renders a series habit: title, color dot, pattern label', () => {
+    render(<HabitTable items={[makeSeriesHabit()]} />)
+    expect(screen.getByText('Stretch')).toBeInTheDocument()
+    expect(document.querySelector('[data-color="#22c55e"]')).toBeInTheDocument()
     expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
   })
 
-  it('renders one label line per series for an activity with multiple series', () => {
-    render(
-      <ActivityTable
-        items={[
-          makeActivityRow({
-            series: [
-              makeSeriesActionsRow({ id: 's1', title: 'Morning stretch', startMinutes: 480 }),
-              makeSeriesActionsRow({ id: 's2', title: 'Evening stretch', startMinutes: 1200 }),
-            ],
-          }),
-        ]}
-      />,
-    )
-    expect(screen.getByText('Mon/Wed/Fri · 8:00 AM · 30m')).toBeInTheDocument()
-    expect(screen.getByText('Mon/Wed/Fri · 8:00 PM · 30m')).toBeInTheDocument()
-  })
-
-  it('renders "No series" for an activity with no series', () => {
-    render(<ActivityTable items={[makeActivityRow({ series: [] })]} />)
-    expect(screen.getByText('No series')).toBeInTheDocument()
-  })
-
-  it('appends the "ends" suffix when a series has an until date', () => {
-    render(
-      <ActivityTable
-        items={[
-          makeActivityRow({
-            series: [makeSeriesActionsRow({ until: '2026-12-31T18:00:00.000Z' })],
-          }),
-        ]}
-      />,
-    )
+  it('appends the "ends" suffix when a series habit has an until date', () => {
+    render(<HabitTable items={[makeSeriesHabit({ until: '2026-12-31T18:00:00.000Z' })]} />)
     expect(screen.getByText(/ends 12\/31\/2026/)).toBeInTheDocument()
   })
 
-  it('renders edit/delete series controls inline per series, scoped to that series title', async () => {
-    const user = userEvent.setup()
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    await user.click(screen.getByRole('button', { name: 'Edit series: Stretch' }))
-    const dialog = screen.getByRole('dialog', { name: 'event-form' })
-    expect(dialog).toBeInTheDocument()
-    // Series edit site — showRecurrence is left at its default (Repeat stays on).
-    expect(dialog).toHaveAttribute('data-show-recurrence', 'default')
+  it('renders a standalone habit with a one-off pattern and its own time', () => {
+    render(<HabitTable items={[makeEventHabit()]} />)
+    expect(screen.getByText('Long hike')).toBeInTheDocument()
+    // 2026-07-02T20:00Z → 4:00 PM in America/New_York.
+    expect(screen.getByText(/^One-off · Jul 2/)).toHaveTextContent('4:00 PM')
   })
 
-  it('opens the two-mode series delete confirm from the inline delete control', async () => {
-    const user = userEvent.setup()
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    await user.click(screen.getByRole('button', { name: 'Delete series: Stretch' }))
-    expect(screen.getByText('Delete this series?')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Keep events' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete future events too' })).toBeInTheDocument()
+  it('renders an unscheduled standalone habit as "One-off · No time set"', () => {
+    render(<HabitTable items={[makeEventHabit({ startAt: null, endAt: null })]} />)
+    expect(screen.getByText('One-off · No time set')).toBeInTheDocument()
   })
 
   it('renders the weekly-fit count and a progress bar', () => {
-    render(
-      <ActivityTable
-        items={[makeActivityRow({ completedThisWeek: 2, weeklyTargetSessions: 3 })]}
-      />,
-    )
+    render(<HabitTable items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 2 })]} />)
     expect(screen.getByText('2 of 3')).toBeInTheDocument()
     // 2/3 → 67%.
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '67')
   })
 
   it('clamps the progress bar at 100% when over target', () => {
-    render(
-      <ActivityTable
-        items={[makeActivityRow({ completedThisWeek: 5, weeklyTargetSessions: 3 })]}
-      />,
-    )
+    render(<HabitTable items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 5 })]} />)
     expect(screen.getByText('5 of 3')).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   })
 
-  it('formats the next event time (12-hour by default)', () => {
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    // 2026-07-02T20:00Z → 4:00 PM in America/New_York.
-    expect(screen.getByText(/Jul 2/)).toHaveTextContent('4:00 PM')
+  it('shows a bare count and no progress bar when the habit has no weekly target', () => {
+    render(
+      <HabitTable items={[makeSeriesHabit({ weeklyTarget: null }, { completedThisWeek: 2 })]} />,
+    )
+    expect(screen.getByText('2 done')).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
-  it('formats the next event time as 24-hour when use24h is set', () => {
-    render(<ActivityTable items={[makeActivityRow()]} use24h />)
-    expect(screen.getByText(/Jul 2/)).toHaveTextContent('16:00')
+  it('formats the next event time, 12-hour by default and 24-hour on request', () => {
+    const { unmount } = render(<HabitTable items={[makeSeriesHabit()]} />)
+    expect(screen.getAllByText(/Jul 2/).at(-1)).toHaveTextContent('4:00 PM')
+    unmount()
+    render(<HabitTable items={[makeSeriesHabit()]} use24h />)
+    expect(screen.getAllByText(/Jul 2/).at(-1)).toHaveTextContent('16:00')
   })
 
-  it('renders an em dash when the activity has no next event', () => {
-    render(<ActivityTable items={[makeActivityRow({ nextEventIso: null })]} />)
+  it('renders an em dash when the habit has no next event', () => {
+    render(<HabitTable items={[makeSeriesHabit({}, { nextEventIso: null })]} />)
     expect(screen.getByText('—')).toBeInTheDocument()
   })
 
-  it('renders edit and delete action controls per row', () => {
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    expect(screen.getByRole('button', { name: 'Edit activity' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete activity' })).toBeInTheDocument()
+  it('edits a series habit through the series dialog, Repeat left on', async () => {
+    const user = userEvent.setup()
+    render(<HabitTable items={[makeSeriesHabit()]} />)
+    await user.click(screen.getByRole('button', { name: 'Edit habit: Stretch' }))
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog).toHaveAttribute('data-initial-title', 'Stretch')
+    expect(dialog).toHaveAttribute('data-show-recurrence', 'default')
   })
 
-  it('does not auto-open any dialog without a matching initialEditId', () => {
-    render(<ActivityTable items={[makeActivityRow()]} />)
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
+  it('deletes a series habit through the two-mode series confirm', async () => {
+    const user = userEvent.setup()
+    render(<HabitTable items={[makeSeriesHabit()]} />)
+    await user.click(screen.getByRole('button', { name: 'Delete habit: Stretch' }))
+    expect(screen.getByText('Delete this series?')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Keep events' }))
+    expect(deleteSeriesMock).toHaveBeenCalledWith({ id: 'series-1', mode: 'keep' })
   })
 
-  it('auto-opens the template dialog for the row matching initialEditId, seeded from that row', () => {
+  it('gives a standalone habit complete, edit (no Repeat) and delete controls', async () => {
+    const user = userEvent.setup()
+    render(<HabitTable items={[makeEventHabit()]} />)
+    expect(screen.getByRole('button', { name: 'Mark complete' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete habit: Long hike' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit habit: Long hike' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-show-recurrence',
+      'false',
+    )
+  })
+
+  it('auto-opens the edit dialog only for the series habit matching initialEditId', () => {
     render(
-      <ActivityTable
+      <HabitTable
         items={[
-          makeActivityRow({ id: 'a', title: 'Running' }),
-          makeActivityRow({ id: 'b', title: 'Swimming' }),
+          makeSeriesHabit({ id: 'a', title: 'Run' }),
+          makeSeriesHabit({ id: 'b', title: 'Swim' }),
+          makeEventHabit({ id: 'b' }),
         ]}
         initialEditId="b"
       />,
     )
-    const dialog = screen.getByRole('dialog', { name: 'activity-template' })
-    expect(dialog).toHaveAttribute('data-initial-title', 'Swimming')
+    const dialogs = screen.getAllByRole('dialog', { name: 'event-form' })
+    expect(dialogs).toHaveLength(1)
+    expect(dialogs[0]).toHaveAttribute('data-initial-title', 'Swim')
   })
 
-  it('does not auto-open when initialEditId matches no row', () => {
-    render(<ActivityTable items={[makeActivityRow({ id: 'a' })]} initialEditId="missing" />)
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-  })
-
-  it('renders one row per activity', () => {
-    render(
-      <ActivityTable
-        items={[
-          makeActivityRow({ id: 'a', title: 'Running' }),
-          makeActivityRow({ id: 'b', title: 'Swimming' }),
-        ]}
-      />,
-    )
-    expect(screen.getByText('Running')).toBeInTheDocument()
-    expect(screen.getByText('Swimming')).toBeInTheDocument()
+  it('opens nothing without a matching initialEditId', () => {
+    render(<HabitTable items={[makeSeriesHabit({ id: 'a' })]} initialEditId="missing" />)
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
   })
 
   // Sorting invokes each column's accessorFn (derived sort keys).
-  it('sorts by the derived pattern, weekly-fit, and next-event columns', async () => {
+  it('sorts by the title, pattern, weekly-fit, and next-event columns', async () => {
     const user = userEvent.setup()
     render(
-      <ActivityTable
+      <HabitTable
         items={[
-          makeActivityRow({
-            id: 'a',
-            title: 'Running',
-            completedThisWeek: 1,
-            series: [],
-            nextEventIso: null,
-          }),
-          makeActivityRow({
-            id: 'b',
-            title: 'Swimming',
-            completedThisWeek: 3,
-            nextEventIso: '2026-07-05T20:00:00.000Z',
-          }),
+          makeSeriesHabit({ id: 'a', title: 'Run' }, { completedThisWeek: 1, nextEventIso: null }),
+          makeEventHabit({ id: 'b', startAt: null }, 1),
+          makeSeriesHabit({ id: 'c', title: 'Swim' }, { completedThisWeek: 3 }),
         ]}
       />,
     )
+    await sortBy(user, /Title/)
     await sortBy(user, /Pattern/)
     await sortBy(user, /This week/)
     await sortBy(user, /Next event/)
-    expect(screen.getByText('Running')).toBeInTheDocument()
-    expect(screen.getByText('Swimming')).toBeInTheDocument()
+    expect(screen.getByText('Run')).toBeInTheDocument()
+    expect(screen.getByText('Swim')).toBeInTheDocument()
   })
 })
 

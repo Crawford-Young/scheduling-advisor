@@ -6,7 +6,7 @@ export interface PageSearchEntry {
 
 export const PAGE_INDEX: readonly PageSearchEntry[] = [
   { label: 'Calendar', route: '/calendar', keywords: ['week', 'schedule', 'events'] },
-  { label: 'Activities', route: '/activities', keywords: ['templates', 'sessions', 'habits'] },
+  { label: 'Habits', route: '/habits', keywords: ['tracking', 'sessions', 'activities'] },
   { label: 'Feed', route: '/feed', keywords: ['people', 'social'] },
   { label: 'Reflections', route: '/reflections', keywords: ['chat', 'conversations', 'cy'] },
   { label: 'Tokens', route: '/tokens', keywords: ['balance', 'billing', 'plan'] },

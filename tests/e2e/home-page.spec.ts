@@ -28,19 +28,28 @@ test.describe('Home page', () => {
     await expect(page).toHaveURL(/\/login/)
   })
 
-  test('unauthenticated user redirected to login from /activities', async ({ page }) => {
-    await page.goto('/activities')
+  test('unauthenticated user redirected to login from /habits', async ({ page }) => {
+    await page.goto('/habits')
     await expect(page).toHaveURL(/\/login/)
   })
 
-  // Goals/Habits/Tasks were unified into /activities (Wave 2). These used to
+  // /activities became /habits (habits slice 2): a permanent redirect that keeps
+  // the query, so an old ?edit= deep link still lands on the habit editor.
+  test('/activities permanently redirects to /habits, keeping the query', async ({ request }) => {
+    const response = await request.get('/activities?edit=abc', { maxRedirects: 0 })
+    expect(response.status()).toBe(308)
+    expect(response.headers()['location']).toBe('/habits?edit=abc')
+  })
+
+  // Goals/Tasks were unified into /activities (Wave 2), since renamed /habits
+  // (which is why /habits left this list). These used to
   // assert a redirect to /login, because the auth proxy's catch-all matcher
   // swallowed every unrouted path and a 404 was genuinely unobservable — the
   // assertion was encoding that soft-404 bug as the expected behavior. The
   // AdSense compliance wave narrowed the matcher to an allow-list, so a removed
   // route now reaches Next's own 404 handler and this can assert removal
   // directly instead of standing in for it.
-  for (const route of ['/goals', '/habits', '/tasks']) {
+  for (const route of ['/goals', '/tasks']) {
     test(`removed route ${route} returns a real 404`, async ({ request }) => {
       expect((await request.get(route)).status()).toBe(404)
     })

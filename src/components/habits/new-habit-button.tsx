@@ -1,0 +1,74 @@
+'use client'
+import * as React from 'react'
+import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import { Plus } from 'lucide-react'
+import { Button, toast } from '@/lib/ui'
+import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
+import {
+  newHabitDefaults,
+  toEventCreateInput,
+  toSeriesSubmitInput,
+} from '@/components/forms/event-form-submit'
+import { createEvent } from '@/server/actions/events'
+import { createSeries } from '@/server/actions/series'
+import type { Visibility } from '@/lib/schemas/visibility'
+
+export interface NewHabitButtonProps {
+  /** Display times as 24-hour instead of 12-hour with AM/PM. */
+  readonly use24h?: boolean
+  /** Account default (`calendarPrefs.defaultVisibility`) for the Visibility select. */
+  readonly defaultVisibility?: Visibility
+}
+
+/**
+ * "New habit" on the Habits page: EventFormDialog in create mode, seeded with
+ * tracking on and a weekly rule. A repeating submit creates a tracked series, a
+ * non-repeating one a tracked standalone event.
+ */
+export function NewHabitButton({
+  use24h,
+  defaultVisibility,
+}: NewHabitButtonProps): React.JSX.Element {
+  const router = useRouter()
+  // null = closed; a fresh seed per open (conditional mount — no stale draft).
+  const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)
+  const [isPending, startTransition] = useTransition()
+
+  function handleSubmit(values: EventFormValues): void {
+    startTransition(async () => {
+      const result = values.recurrence
+        ? await createSeries(toSeriesSubmitInput(values))
+        : await createEvent(toEventCreateInput(values))
+      if ('error' in result) {
+        toast.error('Could not create habit')
+        return
+      }
+      setSeed(null)
+      router.refresh()
+    })
+  }
+
+  return (
+    <>
+      <Button type="button" onClick={() => setSeed(newHabitDefaults())}>
+        <Plus className="mr-1 h-4 w-4" aria-hidden />
+        New habit
+      </Button>
+      {seed !== null && (
+        <EventFormDialog
+          open
+          mode="create"
+          onOpenChange={(open) => {
+            if (!open) setSeed(null)
+          }}
+          onSubmit={handleSubmit}
+          isPending={isPending}
+          use24h={use24h}
+          defaultVisibility={defaultVisibility}
+          initialValues={seed}
+        />
+      )}
+    </>
+  )
+}

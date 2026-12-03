@@ -73,9 +73,9 @@ export default function TermsPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Your content</h2>
           <p>
-            The activities, events, and conversations you create remain yours. You grant only what
-            is needed to operate the service — storing, processing, and displaying that content back
-            to you. Handling of it is described in the{' '}
+            The habits, events, and conversations you create remain yours. You grant only what is
+            needed to operate the service — storing, processing, and displaying that content back to
+            you. Handling of it is described in the{' '}
             <Link href="/privacy" className={LINK_CLASS}>
               Privacy Policy
             </Link>

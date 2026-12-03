@@ -18,8 +18,6 @@ beforeAll(() => {
 const mockCreateEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'new-evt' } }))
 const mockUpdateEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'e1' } }))
 const mockDeleteEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { success: true } }))
-const mockCreateActivity = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'act-new' } }))
-const mockUpdateActivity = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'act-1' } }))
 const mockCreateSeries = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'series-1' } }))
 const mockToastError = vi.hoisted(() => vi.fn())
 const mockRefresh = vi.hoisted(() => vi.fn())
@@ -33,10 +31,6 @@ vi.mock('@/server/actions/events', () => ({
   createEvent: mockCreateEvent,
   updateEvent: mockUpdateEvent,
   deleteEvent: mockDeleteEvent,
-}))
-vi.mock('@/server/actions/activities', () => ({
-  createActivity: mockCreateActivity,
-  updateActivity: mockUpdateActivity,
 }))
 vi.mock('@/server/actions/series', () => ({
   createSeries: mockCreateSeries,
@@ -76,7 +70,6 @@ const events = [
     location: 'Park',
     description: 'cardio',
     status: 'pending' as const,
-    activityId: 'act-1',
     visibility: 'public' as const,
   },
   {
@@ -86,7 +79,6 @@ const events = [
     end: '2026-05-29T10:00:00.000Z',
     color: 'violet',
     status: 'completed' as const,
-    activityId: null,
     visibility: 'private' as const,
   },
   {
@@ -96,23 +88,7 @@ const events = [
     end: '2026-05-29T12:00:00.000Z',
     status: 'pending' as const,
     locked: true,
-    activityId: null,
     visibility: 'busy' as const,
-  },
-]
-
-const activities = [
-  {
-    id: 'act-1',
-    title: 'Running',
-    color: 'blue',
-    description: 'cardio',
-    defaultLocation: 'Park',
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-    schedule: [{ day: 1, startMinutes: 420, durationMin: 45 }],
-    timeZone: 'America/New_York',
   },
 ]
 
@@ -121,7 +97,6 @@ function renderClient(use24h = false): void {
     <CalendarClient
       weekStart="2026-05-25"
       events={events}
-      activities={activities}
       wakeHour={9}
       sleepHour={17}
       dayWindows={DAY_WINDOWS}
@@ -137,8 +112,6 @@ describe('CalendarClient (unit tree)', () => {
     mockCreateEvent.mockResolvedValue({ data: { id: 'new-evt' } })
     mockUpdateEvent.mockResolvedValue({ data: { id: 'e1' } })
     mockDeleteEvent.mockResolvedValue({ data: { success: true } })
-    mockCreateActivity.mockResolvedValue({ data: { id: 'act-new' } })
-    mockUpdateActivity.mockResolvedValue({ data: { id: 'act-1' } })
     mockCreateSeries.mockResolvedValue({ data: { id: 'series-1' } })
     capturedProps = {}
     mountCount.value = 0
@@ -150,9 +123,11 @@ describe('CalendarClient (unit tree)', () => {
     expect(capturedProps.onEventClick).toBeUndefined()
   })
 
-  it('does not pass onCreateActivityRequest to the library view (drag-create picker entry dropped)', () => {
+  it('wires no activity picker, new-activity request, or Edit activity action', () => {
     renderClient()
     expect(capturedProps.onCreateActivityRequest).toBeUndefined()
+    expect('createActivityOptions' in capturedProps).toBe(false)
+    expect('onEventEditActivity' in capturedProps).toBe(false)
   })
 
   it('passes axe', async () => {
@@ -160,7 +135,6 @@ describe('CalendarClient (unit tree)', () => {
       <CalendarClient
         weekStart="2026-05-25"
         events={events}
-        activities={activities}
         wakeHour={9}
         sleepHour={17}
         dayWindows={DAY_WINDOWS}
@@ -171,7 +145,7 @@ describe('CalendarClient (unit tree)', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
-  it('maps status/lock/activityId onto library events', () => {
+  it('maps status/lock onto library events, with no activityId', () => {
     renderClient()
     const libEvents = capturedProps.events as ReadonlyArray<{
       id: string
@@ -186,24 +160,11 @@ describe('CalendarClient (unit tree)', () => {
     const locked = libEvents.find((e) => e.id === 'e3')!
     expect(run.completed).toBe(false)
     expect(run.completable).toBe(true)
-    expect(run.activityId).toBe('act-1')
+    expect('activityId' in run).toBe(false)
     expect(run.color).toBe('default')
     expect(done.completed).toBe(true)
     expect(done.color).toBe('violet')
-    expect(done.activityId).toBeUndefined()
     expect(locked.locked).toBe(true)
-  })
-
-  it('builds createActivityOptions from the activities prop', () => {
-    renderClient()
-    const options = capturedProps.createActivityOptions as ReadonlyArray<{
-      id: string
-      label: string
-      defaultDurationMin?: number
-    }>
-    expect(options).toEqual([
-      { id: 'act-1', label: 'Running', color: 'blue', defaultDurationMin: 30 },
-    ])
   })
 
   it('forwards dayWindows and use24h', () => {
@@ -247,7 +208,7 @@ describe('CalendarClient (unit tree)', () => {
     expect(mountCount.value).toBe(initialMount)
   })
 
-  it('creates exactly one event on a drag-create submission', async () => {
+  it('creates exactly one plain event on a drag-create submission, dropping any activityId', async () => {
     renderClient()
     ;(capturedProps.onEventCreate as (e: unknown) => void)({
       title: 'Drawn',
@@ -256,9 +217,8 @@ describe('CalendarClient (unit tree)', () => {
       activityId: 'act-1',
     })
     await vi.waitFor(() => expect(mockCreateEvent).toHaveBeenCalledTimes(1))
-    expect(mockCreateEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ title: 'Drawn', activityId: 'act-1' }),
-    )
+    expect(mockCreateEvent).toHaveBeenCalledWith(expect.objectContaining({ title: 'Drawn' }))
+    expect(mockCreateEvent.mock.calls[0]![0]).not.toHaveProperty('activityId')
   })
 
   it('toggles completion via updateEvent status', async () => {
@@ -318,31 +278,38 @@ describe('CalendarClient (unit tree)', () => {
     expect(screen.queryByRole('combobox', { name: 'Repeat' })).not.toBeInTheDocument()
   })
 
-  it('opens the in-calendar activity template dialog on edit-activity (no navigation)', async () => {
+  it('opens a real EventFormDialog on New habit with tracking on and creates a tracked series', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local
     renderClient()
-    ;(capturedProps.onEventEditActivity as (e: unknown) => void)({ id: 'e1', activityId: 'act-1' })
-    // The real @/lib/ui ActivityTemplateDialog renders its own dialog, seeded
-    // from the threaded activity (title input shows "Running").
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
-    expect(await screen.findByDisplayValue('Running')).toBeInTheDocument()
-    expect(mockPush).not.toHaveBeenCalled()
-  })
+    await userEvent.click(screen.getByRole('button', { name: 'New habit' }))
 
-  it('opens an empty real ActivityTemplateDialog on New activity and creates via createActivity', async () => {
-    renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'New activity' }))
+    const dialog = await screen.findByRole('dialog', { name: 'New habit' })
+    expect(within(dialog).getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
+    expect(within(dialog).getByRole('combobox', { name: 'Repeat' })).toHaveTextContent('Weekly')
+    expect(within(dialog).getByRole('button', { name: 'Tuesday' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    expect(within(dialog).getByLabelText('Weekly target')).toHaveValue(1)
 
-    expect(await screen.findByRole('dialog', { name: 'New activity template' })).toBeInTheDocument()
-    expect(screen.getByLabelText('Title')).toHaveValue('')
-
-    await userEvent.type(screen.getByLabelText('Title'), 'Yoga')
-    await userEvent.click(screen.getByRole('button', { name: /^save$/i }))
+    await userEvent.type(within(dialog).getByLabelText('Title'), 'Run')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Thursday' }))
+    await userEvent.click(within(dialog).getByRole('button', { name: /^save$/i }))
 
     await vi.waitFor(() =>
-      expect(mockCreateActivity).toHaveBeenCalledWith(expect.objectContaining({ title: 'Yoga' })),
+      expect(mockCreateSeries).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'Run',
+          tracked: true,
+          weeklyTarget: 2,
+          freq: 'weekly',
+          weekdays: [2, 4],
+        }),
+      ),
     )
-    expect(mockRefresh).toHaveBeenCalled()
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(mockCreateEvent).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   it('opens a real EventFormDialog on New event, empty and ready for a standalone create', async () => {
@@ -357,7 +324,7 @@ describe('CalendarClient (unit tree)', () => {
 
     await vi.waitFor(() =>
       expect(mockCreateEvent).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Standup', activityId: null }),
+        expect.objectContaining({ title: 'Standup', tracked: false, weeklyTarget: null }),
       ),
     )
     expect(mockRefresh).toHaveBeenCalled()
@@ -392,7 +359,8 @@ describe('CalendarClient (unit tree)', () => {
     expect(mockCreateSeries).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Standup',
-        activityId: null,
+        tracked: false,
+        weeklyTarget: null,
         freq: 'daily',
         startMinutes: 600,
         durationMin: 60,
@@ -406,7 +374,7 @@ describe('CalendarClient (unit tree)', () => {
     vi.useRealTimers()
   })
 
-  it('wires onEventDuplicate to set a createRequest seeded from the event', async () => {
+  it('wires onEventDuplicate to set a createRequest seeded from the event, with no activity', async () => {
     renderClient()
     expect(capturedProps.createRequest ?? null).toBeNull()
     ;(capturedProps.onEventDuplicate as (e: unknown) => void)({
@@ -417,17 +385,15 @@ describe('CalendarClient (unit tree)', () => {
       color: 'blue',
       location: 'Park',
       description: 'cardio',
-      activityId: 'act-1',
     })
     await vi.waitFor(() => {
       const cr = capturedProps.createRequest as {
         slot: { start: string; end: string }
-        activityId: string | null
         draft: { title: string; color?: string; location?: string; description?: string }
       }
       expect(cr.slot.start).toBe('2026-05-29T07:00:00.000Z')
       expect(cr.slot.end).toBe('2026-05-29T08:00:00.000Z')
-      expect(cr.activityId).toBe('act-1')
+      expect('activityId' in cr).toBe(false)
       expect(cr.draft.title).toBe('Morning run')
       expect(cr.draft.color).toBe('blue')
     })

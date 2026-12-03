@@ -18,19 +18,11 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
-import {
-  ActivityTemplateDialog,
-  type ActivityTemplateValues,
-} from '@/components/forms/activity-template-dialog'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
-import { updateActivity, deleteActivity } from '@/server/actions/activities'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
-/** Child-event semantics stated verbatim in the activity delete confirm dialog. */
-const DELETE_ACTIVITY_TITLE = 'Delete this activity?'
-const DELETE_ACTIVITY_DESCRIPTION = 'Deletes future pending events; past events are kept'
 const DELETE_EVENT_TITLE = 'Delete this event?'
 const DELETE_EVENT_DESCRIPTION = 'This cannot be undone.'
 
@@ -44,7 +36,7 @@ interface ConfirmDeleteDialogProps {
   readonly onConfirm: () => void
 }
 
-/** Shared confirm dialog for both activity and event deletes. */
+/** Confirm dialog for a single event delete. */
 function ConfirmDeleteDialog({
   open,
   onOpenChange,
@@ -70,121 +62,20 @@ function ConfirmDeleteDialog({
   )
 }
 
-// ── Activity template rows ────────────────────────────────────────────────────
-
-/** Serialized activity template row consumed by the edit/delete controls. */
-export interface ActivityActionsRow {
-  readonly id: string
-  readonly title: string
-  readonly color: string | null
-  readonly description: string | null
-  readonly defaultLocation: string | null
-  readonly minDurationMin: number
-  readonly maxDurationMin: number
-  readonly weeklyTargetSessions: number
+/**
+ * The tracking keys of a submit, present only when the dialog emitted them
+ * (it does whenever it shows the tracking fields) — so an edit never clears a
+ * row's tracking by omission.
+ */
+function trackingFields(
+  values: EventFormValues,
+): { readonly tracked: boolean; readonly weeklyTarget: number | null } | Record<string, never> {
+  return values.tracked === undefined
+    ? {}
+    : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
 }
 
-export interface UseActivityActionsArgs {
-  readonly activity: ActivityActionsRow
-  /** Display schedule times as 24-hour in the template dialog. */
-  readonly use24h?: boolean
-  /** Auto-open the edit dialog on mount — the `?edit=<activityId>` deep-link path. */
-  readonly initialEditOpen?: boolean
-}
-
-export interface UseActivityActionsResult {
-  readonly isPending: boolean
-  readonly openEdit: () => void
-  readonly openDelete: () => void
-  readonly dialogs: React.ReactNode
-}
-
-/** Edit (ActivityTemplateDialog → updateActivity) + delete (deleteActivity) wiring for an activity row. */
-export function useActivityActions({
-  activity,
-  use24h,
-  initialEditOpen,
-}: UseActivityActionsArgs): UseActivityActionsResult {
-  const router = useRouter()
-  const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
-  const [isPending, startTransition] = useTransition()
-
-  function handleEditSubmit(values: ActivityTemplateValues): void {
-    startTransition(async () => {
-      const result = await updateActivity({
-        id: activity.id,
-        title: values.title,
-        color: values.color ?? null,
-        description: values.description ?? null,
-        defaultLocation: values.defaultLocation ?? null,
-        minDurationMin: values.minDurationMin,
-        maxDurationMin: values.maxDurationMin,
-        weeklyTargetSessions: values.weeklyTargetSessions,
-        // Metadata-only (A5): no schedule/timeZone stamp.
-      })
-      if ('error' in result) {
-        toast.error('Could not save activity')
-        return
-      }
-      setEditOpen(false)
-      router.refresh()
-    })
-  }
-
-  function handleConfirmDelete(): void {
-    startTransition(async () => {
-      const result = await deleteActivity({ id: activity.id })
-      if ('error' in result) {
-        toast.error('Could not delete activity')
-        return
-      }
-      router.refresh()
-    })
-  }
-
-  // Conditional-mount the edit dialog: a fresh mount per open re-seeds its
-  // internal draft state from the CURRENT row, so a cancelled edit never leaks
-  // an abandoned draft into the next open.
-  const dialogs = (
-    <>
-      {editOpen && (
-        <ActivityTemplateDialog
-          open
-          onOpenChange={setEditOpen}
-          onSubmit={handleEditSubmit}
-          isPending={isPending}
-          use24h={use24h}
-          initialValues={{
-            title: activity.title,
-            color: activity.color ?? undefined,
-            description: activity.description ?? undefined,
-            defaultLocation: activity.defaultLocation ?? undefined,
-            minDurationMin: activity.minDurationMin,
-            maxDurationMin: activity.maxDurationMin,
-            weeklyTargetSessions: activity.weeklyTargetSessions,
-          }}
-        />
-      )}
-      <ConfirmDeleteDialog
-        open={deleteOpen}
-        onOpenChange={setDeleteOpen}
-        title={DELETE_ACTIVITY_TITLE}
-        description={DELETE_ACTIVITY_DESCRIPTION}
-        onConfirm={handleConfirmDelete}
-      />
-    </>
-  )
-
-  return {
-    isPending,
-    openEdit: () => setEditOpen(true),
-    openDelete: () => setDeleteOpen(true),
-    dialogs,
-  }
-}
-
-// ── One-off event rows ────────────────────────────────────────────────────────
+// ── Event rows (one-off events and standalone habits) ────────────────────────────────────────────────────────
 
 /** Serialized standalone-event row consumed by the one-off section controls. */
 export interface EventActionsRow {
@@ -199,6 +90,9 @@ export interface EventActionsRow {
   readonly status: EventStatus
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Tracked = a standalone habit. */
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
 }
 
 export interface UseEventActionsArgs {
@@ -251,6 +145,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        ...trackingFields(values),
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -283,7 +178,10 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
+          showTracking
           initialValues={{
+            tracked: event.tracked,
+            weeklyTarget: event.weeklyTarget,
             title: event.title,
             startAt: event.startAt ?? undefined,
             endAt: event.endAt ?? undefined,
@@ -348,6 +246,9 @@ export interface SeriesActionsRow {
   readonly color: string | null
   /** Who can see this series' occurrences when they surface on someone else's profile view. */
   readonly visibility: Visibility
+  /** Tracked = a habit. A fill field: applies to occurrences generated after the edit. */
+  readonly tracked: boolean
+  readonly weeklyTarget: number | null
   readonly freq: SeriesFreq
   readonly weekdays: readonly number[] | null
   readonly dayOfMonth: number | null
@@ -364,6 +265,8 @@ export interface UseSeriesActionsArgs {
   readonly series: SeriesActionsRow
   /** Display series times as 24-hour in the edit dialog. */
   readonly use24h?: boolean
+  /** Auto-open the edit dialog on mount — the `/habits?edit=<seriesId>` deep link. */
+  readonly initialEditOpen?: boolean
 }
 
 export interface UseSeriesActionsResult {
@@ -485,9 +388,13 @@ function ConfirmDeleteSeriesDialog({
 }
 
 /** Edit (EventFormDialog → updateSeries) + delete (deleteSeries, both modes) wiring for a series row. */
-export function useSeriesActions({ series, use24h }: UseSeriesActionsArgs): UseSeriesActionsResult {
+export function useSeriesActions({
+  series,
+  use24h,
+  initialEditOpen,
+}: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
-  const [editOpen, setEditOpen] = useState(false)
+  const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
 
@@ -520,6 +427,7 @@ export function useSeriesActions({ series, use24h }: UseSeriesActionsArgs): UseS
         startMinutes,
         durationMin,
         until: untilStringToDate(recurrence.until),
+        ...trackingFields(values),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -551,7 +459,10 @@ export function useSeriesActions({ series, use24h }: UseSeriesActionsArgs): UseS
           onSubmit={handleEditSubmit}
           isPending={isPending}
           use24h={use24h}
+          showTracking
           initialValues={{
+            tracked: series.tracked,
+            weeklyTarget: series.weeklyTarget,
             title: series.title,
             ...buildSeriesAnchor(series),
             allDay: false,

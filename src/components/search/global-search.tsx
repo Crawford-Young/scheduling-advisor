@@ -15,7 +15,7 @@ import { globalSearch, searchUsersGlobal } from '@/server/actions/search'
 import { filterPages, PAGE_INDEX } from '@/lib/search-pages'
 import {
   SEARCH_QUERY_MIN_LENGTH,
-  type ActivitySearchResult,
+  type HabitSearchResult,
   type EventSearchResult,
   type ReflectionSearchResult,
 } from '@/lib/schemas/search'
@@ -43,9 +43,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
   const [closeCount, setCloseCount] = React.useState(0)
   const wasOpenRef = React.useRef(false)
   const [eventResults, setEventResults] = React.useState<readonly EventSearchResult[] | null>(null)
-  const [activityResults, setActivityResults] = React.useState<
-    readonly ActivitySearchResult[] | null
-  >(null)
+  const [habitResults, setHabitResults] = React.useState<readonly HabitSearchResult[] | null>(null)
   const [reflectionResults, setReflectionResults] = React.useState<
     readonly ReflectionSearchResult[] | null
   >(null)
@@ -58,7 +56,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
 
   const clearResults = React.useCallback((): void => {
     setEventResults(null)
-    setActivityResults(null)
+    setHabitResults(null)
     setReflectionResults(null)
     setUserResults(null)
   }, [])
@@ -141,7 +139,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
         .then((result) => {
           if (requestIdRef.current !== requestId || !('data' in result)) return
           setEventResults(result.data.events)
-          setActivityResults(result.data.activities)
+          setHabitResults(result.data.habits)
           setReflectionResults(result.data.reflections)
         })
         .finally(() => setPendingCount((count) => count - 1))
@@ -209,7 +207,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
             onValueChange={setQuery}
             onFocus={() => setOpen(true)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Search events, activities, people…"
+            placeholder="Search events, habits, people…"
             aria-label="Global search"
             className="pr-12"
           />
@@ -270,17 +268,15 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                     ))}
                   </CommandGroup>
                 ) : null}
-                {activityResults !== null && activityResults.length > 0 ? (
-                  <CommandGroup heading="Activities">
-                    {activityResults.map((activity) => (
+                {habitResults !== null && habitResults.length > 0 ? (
+                  <CommandGroup heading="Habits">
+                    {habitResults.map((habit) => (
                       <CommandItem
-                        key={activity.id}
-                        value={`activity:${activity.id}`}
-                        onSelect={() =>
-                          navigate(`/activities?q=${encodeURIComponent(activity.title)}`)
-                        }
+                        key={habit.id}
+                        value={`habit:${habit.id}`}
+                        onSelect={() => navigate(`/habits?edit=${habit.id}`)}
                       >
-                        {activity.title}
+                        {habit.title}
                       </CommandItem>
                     ))}
                   </CommandGroup>

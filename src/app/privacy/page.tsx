@@ -85,9 +85,9 @@ export default function PrivacyPage(): React.JSX.Element {
               logged in. It is not used for advertising or tracking.
             </li>
             <li>
-              <strong className="text-foreground">Your content.</strong> Activities, events, and
-              chat conversations you create are stored so the product can function. They are visible
-              only to you unless you explicitly mark an event public or share your profile.
+              <strong className="text-foreground">Your content.</strong> Habits, events, and chat
+              conversations you create are stored so the product can function. They are visible only
+              to you unless you explicitly mark an event public or share your profile.
             </li>
             <li>
               <strong className="text-foreground">Server logs.</strong> The hosting provider
@@ -240,8 +240,8 @@ export default function PrivacyPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Data deletion</h2>
           <p>
-            Deleting your account removes the content stored against it — your activities, events,
-            chat conversations, profile, and preferences — along with the Google tokens held for any
+            Deleting your account removes the content stored against it — your habits, events, chat
+            conversations, profile, and preferences — along with the Google tokens held for any
             calendar connection you granted.
           </p>
           <p className="mt-3">

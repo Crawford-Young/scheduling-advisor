@@ -12,8 +12,6 @@ const pushMock = vi.fn()
 const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
-const createActivityMock = vi.fn()
-const updateActivityMock = vi.fn()
 const createSeriesMock = vi.fn()
 const toastErrorMock = vi.fn()
 
@@ -30,11 +28,6 @@ vi.mock('@/server/actions/events', () => ({
   createEvent: (input: unknown) => createEventMock(input),
   updateEvent: (input: unknown) => updateEventMock(input),
   deleteEvent: (input: unknown) => deleteEventMock(input),
-}))
-
-vi.mock('@/server/actions/activities', () => ({
-  createActivity: (input: unknown) => createActivityMock(input),
-  updateActivity: (input: unknown) => updateActivityMock(input),
 }))
 
 vi.mock('@/server/actions/series', () => ({
@@ -55,7 +48,6 @@ interface MockLibEvent {
   readonly completed?: boolean
   readonly completable?: boolean
   readonly locked?: boolean
-  readonly activityId?: string | null
 }
 
 interface MockDayWindow {
@@ -74,16 +66,8 @@ interface MockCreatePayload {
   readonly activityId?: string | null
 }
 
-interface MockActivityOption {
-  readonly id: string
-  readonly label: string
-  readonly color?: string
-  readonly defaultDurationMin?: number
-}
-
 interface MockCreateRequest {
   readonly slot: { readonly start: string; readonly end: string }
-  readonly activityId?: string | null
   readonly draft?: {
     readonly title?: string
     readonly color?: string
@@ -99,14 +83,12 @@ interface WeekCalendarViewProps {
   readonly onEventResize?: (e: MockLibEvent) => void
   readonly onEventDelete?: (e: MockLibEvent) => void
   readonly onEventEdit?: (e: MockLibEvent) => void
-  readonly onEventEditActivity?: (e: MockLibEvent) => void
   readonly onEventDuplicate?: (e: MockLibEvent) => void
   readonly onEventCreate?: (e: MockCreatePayload) => void
   readonly onEventToggleComplete?: (e: MockLibEvent) => void
   readonly onEventToggleLock?: (e: MockLibEvent) => void
   readonly onCreateRequestDismiss?: () => void
   readonly createRequest?: MockCreateRequest | null
-  readonly createActivityOptions?: ReadonlyArray<MockActivityOption>
   readonly onWeekChange?: (weekStart: string) => void
   readonly resyncToken?: string | number
   readonly hourStart?: number
@@ -139,6 +121,8 @@ interface MockEventFormValues {
   readonly description?: string | null
   readonly visibility?: string
   readonly recurrence?: MockEventFormRecurrence | null
+  readonly tracked?: boolean
+  readonly weeklyTarget?: number | null
 }
 
 interface MockEventFormDialogProps {
@@ -149,24 +133,6 @@ interface MockEventFormDialogProps {
   readonly use24h?: boolean
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
-}
-
-interface MockActivityTemplateValues {
-  readonly title: string
-  readonly color?: string | null
-  readonly description?: string | null
-  readonly defaultLocation?: string | null
-  readonly minDurationMin: number
-  readonly maxDurationMin: number
-  readonly weeklyTargetSessions: number
-}
-
-interface MockActivityTemplateDialogProps {
-  readonly open: boolean
-  readonly onOpenChange: (open: boolean) => void
-  readonly onSubmit: (values: MockActivityTemplateValues) => void
-  readonly initialValues?: Partial<MockActivityTemplateValues>
-  readonly use24h?: boolean
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -213,23 +179,21 @@ const STUB_RECURRING_VALUES: MockEventFormValues = {
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-09-30' },
 }
 
-const STUB_TEMPLATE_VALUES: MockActivityTemplateValues = {
-  title: 'Running',
-  color: 'blue',
-  description: 'cardio',
-  defaultLocation: 'Park',
-  minDurationMin: 30,
-  maxDurationMin: 60,
-  weeklyTargetSessions: 3,
+// A tracked one-off "New habit" submit (no recurrence).
+const STUB_TRACKED_VALUES: MockEventFormValues = {
+  title: 'Long hike',
+  startAt: '2026-01-10T15:00:00.000Z',
+  endAt: '2026-01-10T19:00:00.000Z',
+  tracked: true,
+  weeklyTarget: 1,
 }
 
-// A minimal template (color/description/defaultLocation omitted) → exercises
-// the ?? null fallbacks in both createActivity and the drawn-slot createEvent.
-const STUB_TEMPLATE_VALUES_MIN: MockActivityTemplateValues = {
-  title: 'Reading',
-  minDurationMin: 20,
-  maxDurationMin: 40,
-  weeklyTargetSessions: 2,
+// A tracked recurring "New habit" submit.
+const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
+  ...STUB_RECURRING_VALUES,
+  title: 'Run',
+  tracked: true,
+  weeklyTarget: 3,
 }
 
 vi.mock('@/lib/ui', () => ({
@@ -247,34 +211,32 @@ vi.mock('@/lib/ui', () => ({
       data-evt0-description={props.events?.[0]?.description ?? ''}
       data-evt0-completed={String(props.events?.[0]?.completed ?? '')}
       data-evt0-completable={String(props.events?.[0]?.completable ?? '')}
-      data-evt0-activity-id={props.events?.[0]?.activityId ?? ''}
-      // evt-done: truthy color passes through; null activityId → undefined.
+      // No activity link survives on a library event (activities retired).
+      data-evt0-has-activity-id={String('activityId' in (props.events?.[0] ?? {}))}
+      // evt-done: truthy color passes through.
       data-evt1-color={props.events?.[1]?.color ?? ''}
       data-evt1-completed={String(props.events?.[1]?.completed ?? '')}
-      data-evt1-activity-id={String(props.events?.[1]?.activityId ?? '')}
       // evt-locked: persisted lock flag seeded onto the library event.
       data-evt-locked={String(props.events?.find((e) => e.id === 'evt-locked')?.locked ?? '')}
       data-use24h={String(props.use24h ?? '')}
       data-day-windows-length={String(props.dayWindows?.length ?? '')}
       data-day-windows-wake0={String(props.dayWindows?.[0]?.wake ?? '')}
       data-resync-token={String(props.resyncToken ?? '')}
-      // createRequest reopen contract (new-activity flow + duplicate).
+      // createRequest reopen contract (Duplicate).
       data-has-create-request={String(props.createRequest != null)}
       data-cr-start={props.createRequest?.slot.start ?? ''}
       data-cr-end={props.createRequest?.slot.end ?? ''}
-      data-cr-activity={props.createRequest?.activityId ?? ''}
+      data-cr-has-activity={String('activityId' in (props.createRequest ?? {}))}
       data-cr-draft-title={props.createRequest?.draft?.title ?? ''}
       data-cr-draft-color={props.createRequest?.draft?.color ?? ''}
       data-cr-draft-location={props.createRequest?.draft?.location ?? ''}
       data-cr-draft-description={props.createRequest?.draft?.description ?? ''}
-      // createActivityOptions built from the activities prop.
-      data-activity-options={(props.createActivityOptions ?? [])
-        .map((o) => `${o.id}:${o.label}:${o.color ?? 'none'}:${o.defaultDurationMin ?? ''}`)
-        .join('|')}
       data-event-ids={(props.events ?? []).map((e) => e.id).join(',')}
-      // A13: drag-create's "New activity…" picker entry is gated (lib 0.26.1) on
-      // this prop being provided — the app no longer passes it.
+      // Activity-picker / edit-activity props are gone: drag-create makes a
+      // plain event and no chip offers "Edit activity".
       data-has-create-activity-request={String('onCreateActivityRequest' in props)}
+      data-has-create-activity-options={String('createActivityOptions' in props)}
+      data-has-edit-activity={String('onEventEditActivity' in props)}
     >
       {/* Each event's popover extension, rendered the way the chip popover does. */}
       {(props.events ?? []).map((e) => (
@@ -326,24 +288,6 @@ vi.mock('@/lib/ui', () => ({
       </button>
       <button
         type="button"
-        onClick={() => props.onEventEditActivity?.({ ...STUB_EDIT_LIB_EVENT, activityId: 'act-1' })}
-      >
-        trigger-edit-activity
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventEditActivity?.({ ...STUB_EDIT_LIB_EVENT, activityId: 'act-2' })}
-      >
-        trigger-edit-activity-2
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventEditActivity?.({ ...STUB_EDIT_LIB_EVENT, activityId: 'nope' })}
-      >
-        trigger-edit-activity-unknown
-      </button>
-      <button
-        type="button"
         onClick={() => props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: true })}
       >
         trigger-toggle-complete
@@ -377,7 +321,6 @@ vi.mock('@/lib/ui', () => ({
             color: 'green',
             location: 'Studio',
             description: 'practice',
-            activityId: 'act-2',
           })
         }
       >
@@ -478,6 +421,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-default-visibility={props.defaultVisibility ?? ''}
         data-use24h={String(props.use24h ?? '')}
         data-mode={props.mode ?? ''}
+        data-initial-tracked={String(props.initialValues?.tracked ?? '')}
+        data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
+        data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
       >
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES)}>
           event-form-save
@@ -488,42 +434,17 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <button type="button" onClick={() => props.onSubmit(STUB_RECURRING_VALUES)}>
           event-form-save-recurring
         </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_TRACKED_VALUES)}>
+          event-form-save-tracked
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_TRACKED_RECURRING_VALUES)}>
+          event-form-save-tracked-recurring
+        </button>
         <button type="button" onClick={() => props.onOpenChange(false)}>
           event-form-close
         </button>
         <button type="button" onClick={() => props.onOpenChange(true)}>
           event-form-open-noop
-        </button>
-      </div>
-    ) : null,
-}))
-
-vi.mock('@/components/forms/activity-template-dialog', () => ({
-  ActivityTemplateDialog: (props: MockActivityTemplateDialogProps) =>
-    props.open ? (
-      <div
-        role="dialog"
-        aria-label="activity-template"
-        data-use24h={String(props.use24h ?? '')}
-        data-initial-title={props.initialValues?.title ?? ''}
-        data-initial-color={props.initialValues?.color ?? ''}
-        data-initial-description={props.initialValues?.description ?? ''}
-        data-initial-location={props.initialValues?.defaultLocation ?? ''}
-        data-initial-min={String(props.initialValues?.minDurationMin ?? '')}
-        data-initial-max={String(props.initialValues?.maxDurationMin ?? '')}
-        data-initial-weekly={String(props.initialValues?.weeklyTargetSessions ?? '')}
-      >
-        <button type="button" onClick={() => props.onSubmit(STUB_TEMPLATE_VALUES)}>
-          template-save
-        </button>
-        <button type="button" onClick={() => props.onSubmit(STUB_TEMPLATE_VALUES_MIN)}>
-          template-save-min
-        </button>
-        <button type="button" onClick={() => props.onOpenChange(true)}>
-          template-open-noop
-        </button>
-        <button type="button" onClick={() => props.onOpenChange(false)}>
-          template-close
         </button>
       </div>
     ) : null,
@@ -546,7 +467,6 @@ const EVENTS = [
     location: 'Gym',
     description: 'leg day',
     status: 'pending' as const,
-    activityId: 'act-1',
     visibility: 'public' as const,
   },
   {
@@ -556,7 +476,6 @@ const EVENTS = [
     end: '2026-01-06T10:00:00.000Z',
     color: 'violet',
     status: 'completed' as const,
-    activityId: null,
     visibility: 'private' as const,
   },
   {
@@ -566,31 +485,7 @@ const EVENTS = [
     end: '2026-01-06T21:00:00.000Z',
     status: 'pending' as const,
     locked: true,
-    activityId: null,
     visibility: 'busy' as const,
-  },
-]
-
-const ACTIVITIES = [
-  {
-    id: 'act-1',
-    title: 'Running',
-    color: 'blue',
-    description: 'cardio',
-    defaultLocation: 'Park',
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-  },
-  {
-    id: 'act-2',
-    title: 'Reading',
-    color: null,
-    description: null,
-    defaultLocation: null,
-    minDurationMin: 45,
-    maxDurationMin: 90,
-    weeklyTargetSessions: 2,
   },
 ]
 
@@ -599,7 +494,6 @@ function renderClient(): void {
     <CalendarClient
       weekStart={WEEK_START}
       events={EVENTS}
-      activities={ACTIVITIES}
       wakeHour={9}
       sleepHour={17}
       dayWindows={DAY_WINDOWS}
@@ -619,10 +513,6 @@ function resetMocks(): void {
   updateEventMock.mockResolvedValue({ data: { id: 'evt-1' } })
   deleteEventMock.mockClear()
   deleteEventMock.mockResolvedValue({ data: { success: true } })
-  createActivityMock.mockClear()
-  createActivityMock.mockResolvedValue({ data: { id: 'act-new' } })
-  updateActivityMock.mockClear()
-  updateActivityMock.mockResolvedValue({ data: { id: 'act-1' } })
   createSeriesMock.mockClear()
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
   toastErrorMock.mockClear()
@@ -635,21 +525,20 @@ function resetMocks(): void {
 describe('CalendarClient — event mapping', () => {
   beforeEach(resetMocks)
 
-  it('maps status, color, activityId, and passthrough fields onto library events', () => {
+  it('maps status, color, and passthrough fields onto library events, with no activityId', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
-    // evt-1: null color → 'default'; activityId threaded; passthrough fields.
+    // evt-1: null color → 'default'; passthrough fields.
     expect(view.dataset.evt0Color).toBe('default')
     expect(view.dataset.evt0AllDay).toBe('true')
     expect(view.dataset.evt0Location).toBe('Gym')
     expect(view.dataset.evt0Description).toBe('leg day')
     expect(view.dataset.evt0Completed).toBe('false')
     expect(view.dataset.evt0Completable).toBe('true')
-    expect(view.dataset.evt0ActivityId).toBe('act-1')
-    // evt-done: truthy color passes through; completed true; null activityId.
+    expect(view.dataset.evt0HasActivityId).toBe('false')
+    // evt-done: truthy color passes through; completed true.
     expect(view.dataset.evt1Color).toBe('violet')
     expect(view.dataset.evt1Completed).toBe('true')
-    expect(view.dataset.evt1ActivityId).toBe('')
     // evt-locked: persisted lock flag seeded.
     expect(view.dataset.evtLocked).toBe('true')
   })
@@ -665,11 +554,12 @@ describe('CalendarClient — event mapping', () => {
     expect(view.dataset.hasEventClick).toBe('false')
   })
 
-  it('builds createActivityOptions from the activities prop', () => {
+  it('wires no activity picker, new-activity request, or Edit activity action', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
-    // act-1: color 'blue', min 30; act-2: null color → none, min 45.
-    expect(view.dataset.activityOptions).toBe('act-1:Running:blue:30|act-2:Reading:none:45')
+    expect(view.dataset.hasCreateActivityOptions).toBe('false')
+    expect(view.dataset.hasCreateActivityRequest).toBe('false')
+    expect(view.dataset.hasEditActivity).toBe('false')
   })
 })
 
@@ -678,7 +568,7 @@ describe('CalendarClient — event mapping', () => {
 describe('CalendarClient — create', () => {
   beforeEach(resetMocks)
 
-  it('persists exactly one event via createEvent, threading activityId', async () => {
+  it('persists exactly one plain event via createEvent, with no activity link', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -693,12 +583,11 @@ describe('CalendarClient — create', () => {
       color: 'violet',
       location: 'Gym',
       description: 'leg day',
-      activityId: 'act-1',
     })
     expect(refreshMock).toHaveBeenCalled()
   })
 
-  it('maps missing optional create fields to null / allDay:false / activityId:null', async () => {
+  it('maps missing optional create fields to null / allDay:false', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -712,7 +601,6 @@ describe('CalendarClient — create', () => {
           color: null,
           location: null,
           description: null,
-          activityId: null,
         }),
       ),
     )
@@ -994,91 +882,6 @@ describe('CalendarClient — delete', () => {
   })
 })
 
-// ── header "New activity" button ────────────────────────────────────────────
-
-describe('CalendarClient — header New activity button', () => {
-  beforeEach(resetMocks)
-
-  it('does not pass onCreateActivityRequest to WeekCalendarView (drag-create picker entry dropped)', () => {
-    renderClient()
-    const view = screen.getByTestId('week-calendar-view')
-    expect(view.dataset.hasCreateActivityRequest).toBe('false')
-  })
-
-  it('opens an empty ActivityTemplateDialog, creates via createActivity, and resyncs with no createRequest', async () => {
-    const user = userEvent.setup()
-    renderClient()
-    const view = screen.getByTestId('week-calendar-view')
-
-    await user.click(screen.getByRole('button', { name: 'New activity' }))
-    const dialog = await screen.findByRole('dialog', { name: 'activity-template' })
-    expect(dialog.dataset.initialTitle).toBe('')
-
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
-
-    await waitFor(() =>
-      expect(createActivityMock).toHaveBeenCalledWith({
-        title: 'Running',
-        color: 'blue',
-        description: 'cardio',
-        defaultLocation: 'Park',
-        minDurationMin: 30,
-        maxDurationMin: 60,
-        weeklyTargetSessions: 3,
-      }),
-    )
-    // No follow-up event popover — the template dialog just closes.
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
-    expect(view.dataset.hasCreateRequest).toBe('false')
-    expect(refreshMock).toHaveBeenCalled()
-  })
-
-  it('toasts and still resyncs when the activity creation fails', async () => {
-    createActivityMock.mockResolvedValueOnce({ error: 'Too many requests' })
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'New activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
-
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not create activity — calendar restored'),
-    )
-    expect(refreshMock).toHaveBeenCalled()
-  })
-
-  it('maps a minimal template submit to null optional fields', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'New activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save-min' }))
-
-    await waitFor(() =>
-      expect(createActivityMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          title: 'Reading',
-          color: null,
-          description: null,
-          defaultLocation: null,
-        }),
-      ),
-    )
-  })
-
-  it('closing the dialog clears it without creating anything', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'New activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-close' }))
-
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-    expect(createActivityMock).not.toHaveBeenCalled()
-  })
-})
-
 // ── header "New event" button ───────────────────────────────────────────────
 
 describe('CalendarClient — header New event button', () => {
@@ -1101,7 +904,7 @@ describe('CalendarClient — header New event button', () => {
     expect(dialog.dataset.defaultVisibility).toBe('busy')
   })
 
-  it('creates a standalone event (activityId null) via createEvent and resyncs on submit', async () => {
+  it('creates an untracked standalone event via createEvent and resyncs on submit', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -1118,7 +921,8 @@ describe('CalendarClient — header New event button', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
-        activityId: null,
+        tracked: false,
+        weeklyTarget: null,
       }),
     )
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -1128,7 +932,7 @@ describe('CalendarClient — header New event button', () => {
     expect(createSeriesMock).not.toHaveBeenCalled()
   })
 
-  it('maps omitted optional fields to null / allDay:false with activityId null on a minimal submit', async () => {
+  it('maps omitted optional fields to null / allDay:false / untracked on a minimal submit', async () => {
     const user = userEvent.setup()
     renderClient()
 
@@ -1144,7 +948,8 @@ describe('CalendarClient — header New event button', () => {
         color: null,
         location: null,
         description: null,
-        activityId: null,
+        tracked: false,
+        weeklyTarget: null,
       }),
     )
   })
@@ -1198,7 +1003,8 @@ describe('CalendarClient — New event recurrence routing', () => {
       location: 'Office',
       color: 'blue',
       visibility: 'busy',
-      activityId: null,
+      tracked: false,
+      weeklyTarget: null,
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 570,
@@ -1207,6 +1013,7 @@ describe('CalendarClient — New event recurrence routing', () => {
       anchorStartAt: STUB_RECURRING_VALUES.startAt,
       until: new Date(2026, 8, 30, 23, 59, 59, 999),
     })
+    expect(createSeriesMock.mock.calls[0]![0]).not.toHaveProperty('activityId')
     // The one-off path is never touched on a recurring submit.
     expect(createEventMock).not.toHaveBeenCalled()
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -1237,13 +1044,12 @@ describe('CalendarClient — New event recurrence routing', () => {
 describe('CalendarClient — create-request dismiss', () => {
   beforeEach(resetMocks)
 
-  it('clears createRequest and resyncs to reveal generated events on dismiss', async () => {
+  it('clears createRequest and resyncs on dismiss', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    // Open a createRequest via Duplicate — the only remaining path in
-    // (createRequest STAYS for Duplicate; the new-activity path was dropped).
+    // Open a createRequest via Duplicate — its only path in.
     await user.click(screen.getByRole('button', { name: 'trigger-duplicate' }))
     await waitFor(() => expect(view.dataset.hasCreateRequest).toBe('true'))
     expect(refreshMock).not.toHaveBeenCalled()
@@ -1261,7 +1067,7 @@ describe('CalendarClient — create-request dismiss', () => {
 describe('CalendarClient — duplicate event', () => {
   beforeEach(resetMocks)
 
-  it('sets createRequest from the source event bounds, activity, and draft fields', async () => {
+  it('sets createRequest from the source event bounds and draft fields, with no activity', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
@@ -1271,7 +1077,7 @@ describe('CalendarClient — duplicate event', () => {
     await waitFor(() => expect(view.dataset.hasCreateRequest).toBe('true'))
     expect(view.dataset.crStart).toBe('2026-01-07T14:00:00.000Z')
     expect(view.dataset.crEnd).toBe('2026-01-07T15:00:00.000Z')
-    expect(view.dataset.crActivity).toBe('act-2')
+    expect(view.dataset.crHasActivity).toBe('false')
     expect(view.dataset.crDraftTitle).toBe('Dup title')
     expect(view.dataset.crDraftColor).toBe('green')
     expect(view.dataset.crDraftLocation).toBe('Studio')
@@ -1281,7 +1087,7 @@ describe('CalendarClient — duplicate event', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
-  it('maps a standalone event with no optional fields to a null activity and empty draft', async () => {
+  it('maps an event with no optional fields to an empty draft', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
@@ -1289,8 +1095,6 @@ describe('CalendarClient — duplicate event', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-duplicate-min' }))
 
     await waitFor(() => expect(view.dataset.hasCreateRequest).toBe('true'))
-    // activityId undefined → null → renders empty.
-    expect(view.dataset.crActivity).toBe('')
     expect(view.dataset.crDraftTitle).toBe('Bare')
     expect(view.dataset.crDraftColor).toBe('')
     expect(view.dataset.crDraftLocation).toBe('')
@@ -1312,125 +1116,87 @@ describe('CalendarClient — duplicate event', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-duplicate-min' }))
     await waitFor(() => expect(view.dataset.crDraftTitle).toBe('Bare'))
     expect(view.dataset.crStart).toBe('2026-01-08T14:00:00.000Z')
-    expect(view.dataset.crActivity).toBe('')
     expect(view.dataset.hasCreateRequest).toBe('true')
   })
 })
 
-// ── in-calendar activity edit ─────────────────────────────────────────────────
+// ── header "New habit" button ───────────────────────────────────────────────
+// resyncToken: every New habit submit goes through refreshAndResync(), so the
+// assertion is the token bump after the refresh, never the events prop.
 
-describe('CalendarClient — edit activity (in-calendar)', () => {
+describe('CalendarClient — header New habit button', () => {
   beforeEach(resetMocks)
+  afterEach(() => vi.useRealTimers())
 
-  it('opens the ActivityTemplateDialog seeded from the event activity, without navigating', async () => {
-    const user = userEvent.setup()
+  it('opens a create dialog seeded with tracking on and weekly recurrence on the start day', () => {
+    vi.useFakeTimers()
+    // 2026-01-07 is a Wednesday in every zone at 12:22 UTC + 1h.
+    vi.setSystemTime(new Date('2026-01-07T12:22:00.000Z'))
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New habit' }))
 
-    const dialog = await screen.findByRole('dialog', { name: 'activity-template' })
-    // Seeded from act-1 (threaded via the activities prop).
-    expect(dialog.dataset.initialTitle).toBe('Running')
-    expect(dialog.dataset.initialColor).toBe('blue')
-    expect(dialog.dataset.initialDescription).toBe('cardio')
-    expect(dialog.dataset.initialLocation).toBe('Park')
-    expect(dialog.dataset.initialMin).toBe('30')
-    expect(dialog.dataset.initialMax).toBe('60')
-    expect(dialog.dataset.initialWeekly).toBe('3')
-    expect(pushMock).not.toHaveBeenCalled()
-  })
-
-  it('persists the edited activity via updateActivity and resyncs', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
-
-    await waitFor(() =>
-      expect(updateActivityMock).toHaveBeenCalledWith({
-        id: 'act-1',
-        title: 'Running',
-        color: 'blue',
-        description: 'cardio',
-        defaultLocation: 'Park',
-        minDurationMin: 30,
-        maxDurationMin: 60,
-        weeklyTargetSessions: 3,
-      }),
+    const dialog = screen.getByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.mode).toBe('create')
+    expect(dialog.dataset.initialTracked).toBe('true')
+    expect(dialog.dataset.initialFreq).toBe('weekly')
+    expect(dialog.dataset.initialWeekdays).toBe(
+      String(new Date(dialog.dataset.initialStart!).getDay()),
     )
-    expect(refreshMock).toHaveBeenCalled()
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
+    expect(dialog.dataset.initialStart).toBe('2026-01-07T13:00:00.000Z')
+    expect(dialog.dataset.defaultVisibility).toBe('busy')
   })
 
-  it('toasts and resyncs when the activity update fails', async () => {
-    updateActivityMock.mockResolvedValueOnce({ error: 'Not found' })
+  it('creates a tracked series via createSeries and bumps the resync token', async () => {
     const user = userEvent.setup()
     renderClient()
+    const view = screen.getByTestId('week-calendar-view')
 
-    const beforeNode = screen.getByTestId('week-calendar-view')
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity' }))
-    await user.click(screen.getByRole('button', { name: 'template-save' }))
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-tracked-recurring' }))
 
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not save activity — calendar restored'),
-    )
-    await waitFor(() => expect(beforeNode.dataset.resyncToken).toBe('1'))
-    expect(refreshMock).toHaveBeenCalled()
-  })
-
-  it('closing the edit-activity dialog clears it without persisting', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity' }))
-    // open-noop leaves it open.
-    await user.click(screen.getByRole('button', { name: 'template-open-noop' }))
-    expect(screen.getByRole('dialog', { name: 'activity-template' })).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: 'template-close' }))
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-    expect(updateActivityMock).not.toHaveBeenCalled()
-  })
-
-  it('ignores an edit-activity request for an unknown activity id', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity-unknown' }))
-    expect(screen.queryByRole('dialog', { name: 'activity-template' })).not.toBeInTheDocument()
-    expect(updateActivityMock).not.toHaveBeenCalled()
-    expect(pushMock).not.toHaveBeenCalled()
-  })
-
-  it('seeds null activity fields as empty and maps omitted edit fields to null on save', async () => {
-    const user = userEvent.setup()
-    renderClient()
-
-    // act-2 has null color/description/defaultLocation → empty seed attrs.
-    await user.click(screen.getByRole('button', { name: 'trigger-edit-activity-2' }))
-    const dialog = await screen.findByRole('dialog', { name: 'activity-template' })
-    expect(dialog.dataset.initialTitle).toBe('Reading')
-    expect(dialog.dataset.initialColor).toBe('')
-    expect(dialog.dataset.initialDescription).toBe('')
-    expect(dialog.dataset.initialLocation).toBe('')
-
-    // A min template submit → the ?? null fallbacks in updateActivity fire.
-    await user.click(screen.getByRole('button', { name: 'template-save-min' }))
-    await waitFor(() =>
-      expect(updateActivityMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          id: 'act-2',
-          color: null,
-          description: null,
-          defaultLocation: null,
-        }),
+      expect(createSeriesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Run', tracked: true, weeklyTarget: 3, freq: 'weekly' }),
       ),
     )
+    expect(createEventMock).not.toHaveBeenCalled()
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+  })
+
+  it('creates a tracked one-off event when the habit does not repeat', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-tracked' }))
+
+    await waitFor(() =>
+      expect(createEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'Long hike', tracked: true, weeklyTarget: 1 }),
+      ),
+    )
+    expect(createSeriesMock).not.toHaveBeenCalled()
+  })
+
+  it('closing the dialog creates nothing', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(createSeriesMock).not.toHaveBeenCalled()
+    expect(createEventMock).not.toHaveBeenCalled()
+  })
+
+  it('no longer offers a New activity button', () => {
+    renderClient()
+    expect(screen.queryByRole('button', { name: 'New activity' })).not.toBeInTheDocument()
   })
 })
-
-// ── week URL sync ─────────────────────────────────────────────────────────────
 
 describe('CalendarClient — navigation', () => {
   beforeEach(resetMocks)
@@ -1474,7 +1240,6 @@ describe('CalendarClient — session summary in the event popover', () => {
       <CalendarClient
         weekStart={WEEK_START}
         events={EVENTS}
-        activities={ACTIVITIES}
         wakeHour={9}
         sleepHour={17}
         dayWindows={DAY_WINDOWS}

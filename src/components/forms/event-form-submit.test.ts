@@ -1,0 +1,158 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  newHabitDefaults,
+  nextFullHourRange,
+  toEventCreateInput,
+  toSeriesSubmitInput,
+} from './event-form-submit'
+
+const ORIGINAL_TZ = process.env['TZ']
+
+beforeAll(() => {
+  process.env['TZ'] = 'America/New_York'
+})
+
+afterAll(() => {
+  process.env['TZ'] = ORIGINAL_TZ
+  vi.useRealTimers()
+})
+
+describe('nextFullHourRange', () => {
+  it('starts at the next full local hour and runs one hour', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 7, 9, 41))
+
+    expect(nextFullHourRange()).toEqual({
+      startAt: new Date(2026, 0, 7, 10, 0).toISOString(),
+      endAt: new Date(2026, 0, 7, 11, 0).toISOString(),
+    })
+    vi.useRealTimers()
+  })
+})
+
+describe('newHabitDefaults', () => {
+  it('seeds tracking on and a weekly rule on the start day', () => {
+    vi.useFakeTimers()
+    // Wednesday Jan 7 2026, 21:30 local → next hour 22:00 Wednesday.
+    vi.setSystemTime(new Date(2026, 0, 7, 21, 30))
+
+    expect(newHabitDefaults()).toEqual({
+      startAt: new Date(2026, 0, 7, 22, 0).toISOString(),
+      endAt: new Date(2026, 0, 7, 23, 0).toISOString(),
+      allDay: false,
+      tracked: true,
+      recurrence: { freq: 'weekly', weekdays: [3] },
+    })
+    vi.useRealTimers()
+  })
+})
+
+describe('toEventCreateInput', () => {
+  it('maps a one-off submit, defaulting optional fields and tracking off', () => {
+    expect(
+      toEventCreateInput({ title: 'Dentist', startAt: 'S', endAt: 'E', visibility: 'busy' }),
+    ).toEqual({
+      title: 'Dentist',
+      startAt: 'S',
+      endAt: 'E',
+      allDay: false,
+      color: null,
+      visibility: 'busy',
+      location: null,
+      description: null,
+      tracked: false,
+      weeklyTarget: null,
+    })
+  })
+
+  it('carries tracking and the remaining fields through', () => {
+    expect(
+      toEventCreateInput({
+        title: 'Hike',
+        startAt: null,
+        endAt: null,
+        allDay: true,
+        color: 'green',
+        location: 'Trail',
+        description: 'Long one',
+        tracked: true,
+        weeklyTarget: 1,
+      }),
+    ).toMatchObject({
+      startAt: null,
+      endAt: null,
+      allDay: true,
+      color: 'green',
+      location: 'Trail',
+      description: 'Long one',
+      tracked: true,
+      weeklyTarget: 1,
+    })
+  })
+})
+
+describe('toSeriesSubmitInput', () => {
+  // Built per test: the describe body runs before beforeAll pins the TZ.
+  let start: Date
+  let end: Date
+  beforeEach(() => {
+    start = new Date(2026, 0, 7, 7, 30)
+    end = new Date(2026, 0, 7, 8, 15)
+  })
+
+  it('maps the rule, local start minutes, duration, anchor, zone and inclusive until', () => {
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      visibility: 'friends',
+      tracked: true,
+      weeklyTarget: 3,
+      recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-03-31' },
+    })
+
+    expect(input).toEqual({
+      title: 'Run',
+      description: null,
+      location: null,
+      color: null,
+      visibility: 'friends',
+      tracked: true,
+      weeklyTarget: 3,
+      freq: 'weekly',
+      weekdays: [1, 3, 5],
+      dayOfMonth: undefined,
+      nthOrdinal: undefined,
+      nthWeekday: undefined,
+      month: undefined,
+      startMinutes: 450,
+      durationMin: 45,
+      timeZone: 'America/New_York',
+      anchorStartAt: start.toISOString(),
+      until: new Date(2026, 2, 31, 23, 59, 59, 999),
+    })
+    expect(input).not.toHaveProperty('activityId')
+  })
+
+  it('defaults tracking off and until to null', () => {
+    const input = toSeriesSubmitInput({
+      title: 'Sync',
+      startAt: start.toISOString(),
+      endAt: end.toISOString(),
+      description: 'd',
+      location: 'l',
+      color: 'blue',
+      recurrence: { freq: 'monthly', dayOfMonth: 7 },
+    })
+
+    expect(input).toMatchObject({
+      description: 'd',
+      location: 'l',
+      color: 'blue',
+      tracked: false,
+      weeklyTarget: null,
+      dayOfMonth: 7,
+      until: null,
+    })
+  })
+})

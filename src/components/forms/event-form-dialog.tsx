@@ -7,6 +7,7 @@ import {
   FormDialog,
   Input,
   Label,
+  NumberInput,
   Select,
   SelectContent,
   SelectItem,
@@ -21,6 +22,7 @@ import {
 } from '@/lib/ui'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
+import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -63,6 +65,12 @@ export interface EventFormValues {
   readonly visibility?: Visibility
   /** Absent/null = one-off event. Present = the event is (or becomes) a series. */
   readonly recurrence?: EventFormRecurrence | null
+  /**
+   * Habit tracking. Emitted only where the dialog shows the tracking fields
+   * (`showTracking`); `weeklyTarget` is null whenever `tracked` is false.
+   */
+  readonly tracked?: boolean
+  readonly weeklyTarget?: number | null
 }
 
 export interface EventFormDialogProps {
@@ -92,6 +100,12 @@ export interface EventFormDialogProps {
    * `recurrence` key entirely rather than emitting it unused.
    */
   readonly showRecurrence?: boolean
+  /**
+   * Shows the "Track as a habit" switch and "Weekly target" field. Defaults to
+   * create mode only; the Habits page's edit sites opt in. When hidden, the
+   * payload omits `tracked` and `weeklyTarget` entirely.
+   */
+  readonly showTracking?: boolean
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -145,6 +159,10 @@ const MAX_NORMAL_ORDINAL = 4
 const DAYS_PER_WEEK = 7
 /** Convert a 0-based `Date#getMonth()` to a 1-based calendar month. */
 const MONTH_OFFSET = 1
+/** Sessions a daily rule schedules per week (the migration 0028 split rule). */
+const DAILY_SESSIONS_PER_WEEK = 7
+/** Sessions a one-off, monthly or yearly rule counts per week. */
+const SINGLE_SESSION_PER_WEEK = 1
 
 // ─── Recurrence helpers ─────────────────────────────────────────────────────
 
@@ -168,6 +186,25 @@ function parseLocalDateString(value: string): Date {
   return new Date(year!, month! - MONTH_OFFSET, day!)
 }
 
+/**
+ * Sessions per week the chosen rule schedules — the default weekly target until
+ * the user types one. Same rule as migration 0028's per-series split.
+ */
+function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[]): number {
+  if (freq === 'daily') return DAILY_SESSIONS_PER_WEEK
+  if (freq === 'weekly') return Math.max(SINGLE_SESSION_PER_WEEK, weekdays.length)
+  return SINGLE_SESSION_PER_WEEK
+}
+
+function isValidWeeklyTarget(value: number | undefined): value is number {
+  return (
+    value !== undefined &&
+    Number.isInteger(value) &&
+    value >= MIN_WEEKLY_TARGET &&
+    value <= MAX_WEEKLY_TARGET
+  )
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
 
 export function EventFormDialog({
@@ -179,6 +216,7 @@ export function EventFormDialog({
   use24h = false,
   mode,
   showRecurrence = true,
+  showTracking = mode === 'create',
   defaultVisibility,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
@@ -229,14 +267,30 @@ export function EventFormDialog({
     return until ? parseLocalDateString(until) : undefined
   })
 
+  // ── Habit tracking ──────────────────────────────────────────────────────
+  const [tracked, setTracked] = React.useState(initialValues?.tracked ?? false)
+  // undefined = not typed yet: the field shows (and submits) the rule's
+  // sessions per week, following Repeat edits until the user types a value.
+  const [typedTarget, setTypedTarget] = React.useState<number | undefined>(
+    initialValues?.weeklyTarget ?? undefined,
+  )
+  const [targetTyped, setTargetTyped] = React.useState(
+    initialValues?.weeklyTarget !== undefined && initialValues.weeklyTarget !== null,
+  )
+  const weeklyTarget = targetTyped ? typedTarget : sessionsPerWeek(freq, weekdays)
+
+  function handleTargetChange(value: number | undefined): void {
+    setTargetTyped(true)
+    setTypedTarget(value)
+  }
+
   const anchor = taskDate ?? new Date()
 
-  const dialogTitle = mode
-    ? mode === 'edit'
-      ? 'Edit event'
-      : 'New event'
-    : initialValues
-      ? 'Edit event'
+  const isEdit = mode ? mode === 'edit' : initialValues !== undefined
+  const dialogTitle = isEdit
+    ? 'Edit event'
+    : initialValues?.tracked === true
+      ? 'New habit'
       : 'New event'
 
   const formId = React.useId()
@@ -246,6 +300,8 @@ export function EventFormDialog({
   const visibilityId = React.useId()
   const monthlyModeId = React.useId()
   const untilId = React.useId()
+  const trackedId = React.useId()
+  const targetId = React.useId()
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -314,6 +370,9 @@ export function EventFormDialog({
     if (!taskDate) return
 
     const recurrence = showRecurrence ? buildRecurrence() : undefined
+    const tracking = showTracking
+      ? { tracked, weeklyTarget: tracked ? (weeklyTarget ?? null) : null }
+      : {}
 
     onSubmit({
       title,
@@ -325,6 +384,7 @@ export function EventFormDialog({
       location: location.trim() || null,
       description: description.trim() || null,
       ...(recurrence !== undefined ? { recurrence } : {}),
+      ...tracking,
     })
   }
 
@@ -337,7 +397,10 @@ export function EventFormDialog({
       description="Create or edit an event."
       isPending={isPending}
       submitDisabled={
-        title.trim() === '' || !taskDate || (freq === 'weekly' && weekdays.length === 0)
+        title.trim() === '' ||
+        !taskDate ||
+        (freq === 'weekly' && weekdays.length === 0) ||
+        (showTracking && tracked && !isValidWeeklyTarget(weeklyTarget))
       }
     >
       {/* Title */}
@@ -477,6 +540,30 @@ export function EventFormDialog({
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={untilId}>Ends on</Label>
               <DatePicker value={untilDate} onValueChange={setUntilDate} placeholder="Ends on" />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Habit tracking — a tracked event or series is a habit. */}
+      {showTracking && (
+        <div className="border-border flex flex-col gap-3 border-t pt-3">
+          <div className="flex items-center gap-2">
+            <Switch id={trackedId} checked={tracked} onCheckedChange={setTracked} />
+            <Label htmlFor={trackedId}>Track as a habit</Label>
+          </div>
+          {tracked && (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={targetId}>Weekly target</Label>
+              <NumberInput
+                id={targetId}
+                aria-label="Weekly target"
+                allowEmpty
+                value={weeklyTarget}
+                onChange={handleTargetChange}
+                min={MIN_WEEKLY_TARGET}
+                max={MAX_WEEKLY_TARGET}
+              />
             </div>
           )}
         </div>

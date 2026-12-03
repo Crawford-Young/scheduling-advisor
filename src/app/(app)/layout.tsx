@@ -27,7 +27,7 @@ import React from 'react'
 
 const NAV_ITEMS_BEFORE_PROFILE = [
   { label: 'Calendar', href: '/calendar', icon: <Calendar className="h-4 w-4" /> },
-  { label: 'Activities', href: '/activities', icon: <ListChecks className="h-4 w-4" /> },
+  { label: 'Habits', href: '/habits', icon: <ListChecks className="h-4 w-4" /> },
   { label: 'Reflections', href: '/reflections', icon: <MessageSquare className="h-4 w-4" /> },
   { label: 'Feed', href: '/feed', icon: <Rss className="h-4 w-4" /> },
   { label: 'Friends', href: '/friends', icon: <Users className="h-4 w-4" /> },

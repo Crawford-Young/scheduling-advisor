@@ -21,7 +21,6 @@ import { WeekCalendarView } from '@/lib/ui'
 const updateEventMock = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'e1' } }))
 const createEventMock = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'e1' } }))
 const deleteEventMock = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { success: true } }))
-const createActivityMock = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'act-1' } }))
 const refreshMock = vi.hoisted(() => vi.fn())
 const replaceMock = vi.hoisted(() => vi.fn())
 const pushMock = vi.hoisted(() => vi.fn())
@@ -33,10 +32,6 @@ vi.mock('@/server/actions/events', () => ({
   createEvent: createEventMock,
   updateEvent: updateEventMock,
   deleteEvent: deleteEventMock,
-}))
-vi.mock('@/server/actions/activities', () => ({
-  createActivity: createActivityMock,
-  updateActivity: vi.fn().mockResolvedValue({ data: { id: 'act-1' } }),
 }))
 // A7: CalendarClient now imports createSeries — mock it so this real-library
 // tree never pulls in the real 'use server' module (and its auth() import
@@ -57,23 +52,7 @@ const events = [
     end: '2026-01-05T10:00:00.000Z',
     color: null,
     status: 'pending' as const,
-    activityId: null,
     visibility: 'private' as const,
-  },
-]
-
-const activities = [
-  {
-    id: 'act-1',
-    title: 'Running',
-    color: 'blue',
-    description: 'cardio',
-    defaultLocation: 'Park',
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-    schedule: [{ day: 1, startMinutes: 420, durationMin: 45 }],
-    timeZone: 'America/New_York',
   },
 ]
 
@@ -82,7 +61,6 @@ function renderClient(): void {
     <CalendarClient
       weekStart="2026-01-04"
       events={events}
-      activities={activities}
       wakeHour={0}
       sleepHour={24}
       dayWindows={DAY_WINDOWS}
@@ -98,7 +76,6 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     updateEventMock.mockResolvedValue({ data: { id: 'e1' } })
     createEventMock.mockClear()
     deleteEventMock.mockClear()
-    createActivityMock.mockClear()
     refreshMock.mockClear()
     replaceMock.mockClear()
     pushMock.mockClear()
@@ -165,20 +142,18 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(deleteEventMock).not.toHaveBeenCalled()
   })
 
-  it('reopens the real create popover from a createRequest transition, draft title winning over the activity option', async () => {
+  it('reopens the real create popover from a createRequest transition, seeded from the draft', async () => {
     // A null→non-null createRequest transition (what CalendarClient produces on
-    // duplicate / new-activity) opens the REAL create popover, seeded from the
-    // slot with the activity preselected and `draft` overriding the option seed.
-    // Driven via rerender so the open is decoupled from any click (see the
-    // artifact note above), proving the reopen renders in this environment.
-    const options = [{ id: 'act-1', label: 'Running' as const, color: 'blue' as const }]
+    // Duplicate — no activity picker, no activityId since habits slice 2) opens
+    // the REAL create popover, seeded from the slot and `draft`. Driven via
+    // rerender so the open is decoupled from any click (see the artifact note
+    // above), proving the reopen renders in this environment.
     const props = {
       defaultWeekStart: '2026-01-04',
       events: [],
       hourStart: 0,
       hourCount: 24,
       dayWindows: DAY_WINDOWS,
-      createActivityOptions: options,
       onCreateRequestDismiss: () => {},
       onEventCreate: () => {},
     }
@@ -188,14 +163,12 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
         {...props}
         createRequest={{
           slot: { start: '2026-01-05T09:00:00.000Z', end: '2026-01-05T10:00:00.000Z' },
-          activityId: 'act-1',
           draft: { title: 'Duplicated run' },
         }}
       />,
     )
 
-    // draft.title ('Duplicated run') wins over the preselected option label
-    // ('Running') — the app's seeding-precedence contract, rendered for real.
+    // draft.title seeds the real popover's title field.
     expect(await screen.findByDisplayValue('Duplicated run')).toBeInTheDocument()
   })
 

@@ -2,12 +2,12 @@
 
 import { RouteErrorFallback } from '@/lib/ui'
 
-export default function ActivitiesError({
+export default function HabitsError({
   error,
   reset,
 }: {
   error: Error & { digest?: string }
   reset: () => void
 }) {
-  return <RouteErrorFallback error={error} reset={reset} title="Failed to load activities" />
+  return <RouteErrorFallback error={error} reset={reset} title="Failed to load habits" />
 }

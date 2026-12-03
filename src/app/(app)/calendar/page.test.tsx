@@ -4,7 +4,6 @@ import CalendarPage from './page'
 
 const authMock = vi.fn()
 const getUserEventsMock = vi.fn()
-const getUserActivitiesMock = vi.fn()
 const safeDeleteExpiredEventsMock = vi.fn()
 const safeGenerateEventsMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
@@ -49,10 +48,6 @@ vi.mock('@/server/queries/events', () => ({
   getUserEvents: () => getUserEventsMock(),
 }))
 
-vi.mock('@/server/queries/activities', () => ({
-  getUserActivities: () => getUserActivitiesMock(),
-}))
-
 vi.mock('@/server/actions/event-ttl', () => ({
   safeDeleteExpiredEvents: () => safeDeleteExpiredEventsMock(),
 }))
@@ -73,26 +68,19 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 interface MockClientEvent {
   readonly id: string
-  readonly activityId: string | null
   readonly status: string
   readonly locked?: boolean
-}
-
-interface MockActivityOption {
-  readonly id: string
-  readonly minDurationMin: number
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
   CalendarClient: ({
     weekStart,
     events,
-    activities,
     sessionSummaries,
+    ...rest
   }: {
     weekStart: string
     events: readonly MockClientEvent[]
-    activities: readonly MockActivityOption[]
     sessionSummaries?: Readonly<Record<string, string>>
   }) => (
     <div
@@ -101,10 +89,10 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-week-start={weekStart}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
-      data-evt0-activity-id={events[0]?.activityId ?? ''}
+      data-evt0-has-activity-id={String('activityId' in (events[0] ?? {}))}
+      data-has-activities-prop={String('activities' in rest)}
       data-evt0-status={events[0]?.status ?? ''}
       data-evt0-locked={String(events[0]?.locked ?? '')}
-      data-activity-options={activities.map((a) => `${a.id}:${a.minDurationMin}`).join('|')}
     />
   ),
 }))
@@ -126,7 +114,8 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
   return {
     id: 'evt-1',
     userId: 'user-1',
-    activityId: 'act-1',
+    seriesId: null,
+    tracked: false,
     title: 'Session',
     description: null,
     location: null,
@@ -142,31 +131,10 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeActivity(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 'act-1',
-    userId: 'user-1',
-    title: 'Running',
-    color: 'blue',
-    description: null,
-    defaultLocation: null,
-    minDurationMin: 30,
-    maxDurationMin: 60,
-    weeklyTargetSessions: 3,
-    schedule: [],
-    timeZone: null,
-    generatedThrough: null,
-    createdAt: new Date('2026-06-01T00:00:00.000Z'),
-    updatedAt: new Date('2026-06-01T00:00:00.000Z'),
-    ...overrides,
-  }
-}
-
 describe('CalendarPage', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue(makeSession())
     getUserEventsMock.mockReset().mockResolvedValue([])
-    getUserActivitiesMock.mockReset().mockResolvedValue([])
     safeDeleteExpiredEventsMock.mockReset().mockResolvedValue(undefined)
     safeGenerateEventsMock.mockReset().mockResolvedValue(undefined)
     getCalendarPrefsMock.mockReset().mockResolvedValue(null)
@@ -212,13 +180,13 @@ describe('CalendarPage', () => {
     )
   })
 
-  it('maps events to client props, threading activityId/status/locked', async () => {
+  it('maps events to client props, threading status/locked and no activityId', async () => {
     getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', locked: true })])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const client = getByTestId('calendar-client')
     expect(client).toHaveAttribute('data-event-count', '1')
     expect(client).toHaveAttribute('data-evt0-id', 'evt-1')
-    expect(client).toHaveAttribute('data-evt0-activity-id', 'act-1')
+    expect(client).toHaveAttribute('data-evt0-has-activity-id', 'false')
     expect(client).toHaveAttribute('data-evt0-status', 'completed')
     expect(client).toHaveAttribute('data-evt0-locked', 'true')
   })
@@ -235,10 +203,9 @@ describe('CalendarPage', () => {
     expect(client).toHaveAttribute('data-evt0-id', 'timed')
   })
 
-  it('builds activity options with minDurationMin as the default duration', async () => {
-    getUserActivitiesMock.mockResolvedValueOnce([makeActivity({ id: 'act-1', minDurationMin: 25 })])
+  it('threads no activity templates to the client (activities retired)', async () => {
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-    expect(getByTestId('calendar-client')).toHaveAttribute('data-activity-options', 'act-1:25')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-has-activities-prop', 'false')
   })
 
   it('builds session summaries from event plans, falling back to the series plan', async () => {

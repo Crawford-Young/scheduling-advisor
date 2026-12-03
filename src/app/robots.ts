@@ -18,11 +18,11 @@ export default function robots(): MetadataRoute.Robots {
         allow: ['/$', '/login', '/privacy', '/terms'],
         disallow: [
           '/api/',
-          '/activities',
           '/calendar',
           '/chat',
           '/feed',
           '/friends',
+          '/habits',
           '/reflections',
           '/sessions',
           '/settings',
