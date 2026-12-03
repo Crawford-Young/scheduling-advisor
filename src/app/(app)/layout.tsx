@@ -10,6 +10,7 @@ import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
+import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
@@ -157,6 +158,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
       <SharingSetupGate />
+      {/* Writes the tz cookie the server's week maths reads (#85). */}
+      <ViewerTimeZoneSync />
       <Toaster />
     </>
   )

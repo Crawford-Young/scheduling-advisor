@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { getUserEvents, getStandaloneEvents, type EventRowDb } from '@/server/queries/events'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { EmptyState, StaggerReveal } from '@/lib/ui'
@@ -106,14 +107,16 @@ export default async function HabitsPage({
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
   const shareDetailsByDefault = prefs?.shareDetailsByDefault ?? false
 
-  const [events, oneOffEvents, seriesRows] = await Promise.all([
+  const [events, oneOffEvents, seriesRows, timeZone] = await Promise.all([
     getUserEvents(),
     getStandaloneEvents(),
     getSeriesForUser(session.user.id),
+    getViewerTimeZone(),
   ])
 
   const now = new Date()
-  const habitRows = listHabits(seriesRows, events, now).map(toHabitRow)
+  // "This week" is the viewer's Sunday–Saturday (tz cookie, UTC fallback), #85.
+  const habitRows = listHabits(seriesRows, events, now, timeZone).map(toHabitRow)
 
   // Validate the ?edit deep link: a well-formed uuid naming one of the user's
   // own tracked series (ownership via the session-scoped getSeriesForUser).

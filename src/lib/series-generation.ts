@@ -122,7 +122,8 @@ export function nextGeneratedThrough(window: GenerationWindow, until: Date | nul
 // Ported VERBATIM from src/lib/event-generation.ts:93-173 (retired at A3). No
 // new dependency: Intl.DateTimeFormat (Node ships full ICU) resolves a zone's
 // offset at any instant, which is all that's needed to convert a local
-// wall-clock to a UTC instant across DST.
+// wall-clock to a UTC instant across DST. Exported for weekly-fit.ts, whose
+// viewer-zone week (#85) is built from the same helpers.
 
 interface WallClock {
   readonly year: number
@@ -134,7 +135,7 @@ interface WallClock {
 }
 
 /** Local wall-clock (calendar + time-of-day) of a UTC instant in `timeZone`. */
-function zonedWallClock(timeZone: string, instant: Date): WallClock {
+export function zonedWallClock(timeZone: string, instant: Date): WallClock {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hour12: false,
@@ -173,7 +174,7 @@ function zoneOffsetMs(timeZone: string, instant: Date): number {
 // Two-pass guess-and-correct: guess by treating the wall-clock as UTC, resolve
 // the offset at that guess, correct, then re-resolve once (handles a DST offset
 // change straddling the guess).
-function wallClockToUtc(
+export function wallClockToUtc(
   timeZone: string,
   year: number,
   month: number,
@@ -191,12 +192,12 @@ function wallClockToUtc(
 }
 
 // Weekday (0 = Sunday) of a local calendar date — Date.UTC as a pure calendar proxy.
-function localWeekday(year: number, month: number, day: number): number {
+export function localWeekday(year: number, month: number, day: number): number {
   return new Date(Date.UTC(year, month, day)).getUTCDay()
 }
 
 // Adds `n` calendar days to a local (y, m, d), normalizing month/year rollover.
-function addCalendarDays(
+export function addCalendarDays(
   year: number,
   month: number,
   day: number,
