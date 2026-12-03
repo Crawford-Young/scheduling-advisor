@@ -15,7 +15,14 @@ it('events and eventSeries carry the habit tracking fill fields', () => {
     expect(table.tracked.notNull).toBe(true)
     expect(table.tracked.default).toBe(false)
     expect(table.weeklyTarget.notNull).toBe(false)
-    expect(table.plan.notNull).toBe(false)
+  }
+})
+
+it('events and eventSeries carry a non-null details list defaulting to empty, and no plan', () => {
+  for (const table of [events, eventSeries]) {
+    expect(table.details.notNull).toBe(true)
+    expect(table.details.default).toEqual([])
+    expect('plan' in table).toBe(false)
   }
 })
 

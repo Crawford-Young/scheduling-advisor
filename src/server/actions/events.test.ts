@@ -172,6 +172,24 @@ describe('createEvent', () => {
     )
   })
 
+  it('writes the details list, and an empty list when the payload omits it', async () => {
+    const details = [{ id: 'n1', kind: 'note', text: 'Bring the form' }]
+    await createEvent({ title: 'Visit', details })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ details }))
+
+    await createEvent({ title: 'Lunch' })
+
+    expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ details: [] }))
+  })
+
+  it('rejects an invalid details list without inserting', async () => {
+    const result = await createEvent({ title: 'Visit', details: [{ id: 'x', kind: 'mystery' }] })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
   it('passes tracked and weeklyTarget through on a standalone event insert', async () => {
     await createEvent({ title: 'Long run', tracked: true, weeklyTarget: 1 })
 
@@ -523,6 +541,48 @@ describe('updateEvent', () => {
 
       expect(revalidatePath).toHaveBeenCalledWith('/habits')
       expect(revalidatePath).not.toHaveBeenCalledWith('/activities')
+    })
+  })
+
+  describe('details', () => {
+    const DETAILS = [
+      {
+        id: 'c1',
+        kind: 'checklist',
+        label: 'Bring',
+        items: [{ id: 'i1', text: 'ID', done: true }],
+      },
+    ]
+
+    it('writes a replacement details list', async () => {
+      await updateEvent({ id: VALID_ID, details: DETAILS })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: DETAILS }))
+    })
+
+    it('clears the list when given an empty one', async () => {
+      await updateEvent({ id: VALID_ID, details: [] })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: [] }))
+    })
+
+    it('leaves details untouched when the payload omits them', async () => {
+      await updateEvent({ id: VALID_ID, title: 'Retitled' })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.not.objectContaining({ details: expect.anything() }),
+      )
+    })
+
+    it('rejects an invalid list before touching the database', async () => {
+      const result = await updateEvent({
+        id: VALID_ID,
+        details: [{ id: 'l1', kind: 'link', label: 'Site', url: 'javascript:alert(1)' }],
+      })
+
+      expect(result).toHaveProperty('error')
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
     })
   })
 })

@@ -95,6 +95,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
       visibility,
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
+      details: data.details ?? [],
       freq: data.freq,
       weekdays: data.weekdays ?? null,
       dayOfMonth: data.dayOfMonth ?? null,
@@ -162,6 +163,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     visibility: fields.visibility !== undefined ? fields.visibility : current.visibility,
     tracked: fields.tracked !== undefined ? fields.tracked : current.tracked,
     weeklyTarget: fields.weeklyTarget !== undefined ? fields.weeklyTarget : current.weeklyTarget,
+    details: fields.details !== undefined ? fields.details : current.details,
     freq: fields.freq !== undefined ? fields.freq : current.freq,
     weekdays:
       fields.weekdays !== undefined
@@ -204,8 +206,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
 
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
-  // edit (title/description/location/color/visibility/tracked/weeklyTarget)
-  // never retro-edits existing rows — fill fields apply at generation time only.
+  // edit (title/description/location/color/visibility/tracked/weeklyTarget/
+  // details) never retro-edits existing rows — fill fields apply at generation time only.
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -227,6 +229,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     visibility: merged.visibility,
     tracked: merged.tracked,
     weeklyTarget: merged.weeklyTarget ?? null,
+    details: merged.details,
     freq: merged.freq,
     weekdays: merged.weekdays ?? null,
     dayOfMonth: merged.dayOfMonth ?? null,

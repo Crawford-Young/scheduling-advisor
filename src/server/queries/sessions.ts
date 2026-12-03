@@ -3,7 +3,7 @@ import { and, eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { resolveSessionPlan } from '@/lib/session-plan-format'
+import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 
 // `events.id` is a Postgres uuid. `z.guid()` accepts any 8-4-4-4-12 hex id —
@@ -23,8 +23,8 @@ export interface SessionView {
 }
 
 /**
- * The caller's own event plus its resolved session plan (the event's own plan
- * wins, else its series' plan). Owner-only: identity comes from `auth()` here,
+ * The caller's own event plus its resolved session plan (the event's own
+ * exercise block wins, else its series' block). Owner-only: identity comes from `auth()` here,
  * and the row must match both the id and the session user. Returns null when
  * unauthenticated, for a malformed id, or when the event is not the caller's.
  * Plain module, not `'use server'` — called from the page's server body only.
@@ -45,8 +45,8 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
-      eventPlan: events.plan,
-      seriesPlan: eventSeries.plan,
+      eventDetails: events.details,
+      seriesDetails: eventSeries.details,
     })
     .from(events)
     .leftJoin(eventSeries, and(eq(events.seriesId, eventSeries.id), eq(eventSeries.userId, userId)))
@@ -61,6 +61,6 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
     startAt: row.startAt,
     endAt: row.endAt,
     allDay: row.allDay,
-    plan: resolveSessionPlan(row.eventPlan, row.seriesPlan),
+    plan: resolveExerciseBlock(row.eventDetails, row.seriesDetails)?.plan ?? null,
   }
 }

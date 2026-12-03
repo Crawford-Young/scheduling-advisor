@@ -20,12 +20,12 @@ vi.mock('@/db/schema', () => ({
     endAt: 'events.endAt',
     allDay: 'events.allDay',
     status: 'events.status',
-    plan: 'events.plan',
+    details: 'events.details',
   },
   eventSeries: {
     id: 'eventSeries.id',
     userId: 'eventSeries.userId',
-    plan: 'eventSeries.plan',
+    details: 'eventSeries.details',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -37,6 +37,10 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { auth } from '@/auth'
 import { events, eventSeries } from '@/db/schema'
 import { getSessionForEvent } from './sessions'
+
+function exerciseBlock(plan: SessionPlan): Record<string, unknown> {
+  return { id: 'ex-block', kind: 'exercise', plan }
+}
 
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
@@ -69,8 +73,8 @@ function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
     status: 'pending',
-    eventPlan: EVENT_PLAN,
-    seriesPlan: SERIES_PLAN,
+    eventDetails: [exerciseBlock(EVENT_PLAN)],
+    seriesDetails: [exerciseBlock(SERIES_PLAN)],
     // A column the display shape must never carry through.
     userId: 'user-1',
     ...overrides,
@@ -147,13 +151,13 @@ describe('getSessionForEvent', () => {
   })
 
   it('falls back to the series plan when the event has none', async () => {
-    mockLimit.mockResolvedValueOnce([makeRow({ eventPlan: null })])
+    mockLimit.mockResolvedValueOnce([makeRow({ eventDetails: [] })])
 
     expect((await getSessionForEvent(EVENT_ID))?.plan).toEqual(SERIES_PLAN)
   })
 
   it('returns a null plan when neither has one', async () => {
-    mockLimit.mockResolvedValueOnce([makeRow({ eventPlan: null, seriesPlan: null })])
+    mockLimit.mockResolvedValueOnce([makeRow({ eventDetails: [], seriesDetails: [] })])
 
     expect((await getSessionForEvent(EVENT_ID))?.plan).toBeNull()
   })

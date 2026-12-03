@@ -68,7 +68,7 @@ export async function generateEventsForSeries(series: SeriesRow, now: Date): Pro
         visibility: seed.visibility,
         tracked: seed.tracked,
         weeklyTarget: seed.weeklyTarget,
-        plan: seed.plan,
+        details: seed.details,
         startAt: seed.startAt,
         endAt: seed.endAt,
         status: 'pending' as const,

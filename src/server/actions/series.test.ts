@@ -97,7 +97,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     visibility: 'private',
     tracked: false,
     weeklyTarget: null,
-    plan: null,
+    details: [],
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
@@ -241,6 +241,27 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
     )
+  })
+
+  it('inserts the details list, and an empty list when the payload omits it', async () => {
+    const details = [{ id: 'n1', kind: 'note', text: 'Bring a towel' }]
+    await createSeries({ ...VALID_WEEKLY_CREATE, details })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ details }))
+
+    await createSeries(VALID_WEEKLY_CREATE)
+
+    expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ details: [] }))
+  })
+
+  it('rejects an invalid details list and does not insert', async () => {
+    const result = await createSeries({
+      ...VALID_WEEKLY_CREATE,
+      details: [{ id: 'l1', kind: 'link', label: 'Site', url: 'http://example.com' }],
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('inserts weekdays as null for a daily series (no weekdays field)', async () => {
@@ -391,6 +412,50 @@ describe('updateSeries', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ tracked: true, weeklyTarget: 4 }),
     )
+  })
+
+  it('fill-only edit (details) replaces the list, touches no events, and does not regenerate', async () => {
+    const details = [
+      {
+        id: 'c1',
+        kind: 'checklist',
+        label: 'Bring',
+        items: [{ id: 'i1', text: 'Mat', done: false }],
+      },
+    ]
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+
+    await updateSeries({ id: VALID_ID, details })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details }))
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.not.objectContaining({ generatedThrough: expect.anything() }),
+    )
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+  })
+
+  it('keeps the stored details when the payload omits them', async () => {
+    const stored = [{ id: 'n1', kind: 'note', text: 'Stored' }]
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ details: stored })])
+
+    await updateSeries({ id: VALID_ID, title: 'Renamed' })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ details: stored }))
+  })
+
+  it('rejects an invalid details list before touching the db', async () => {
+    const result = await updateSeries({
+      id: VALID_ID,
+      details: [
+        { id: 'a', kind: 'note', text: 'x' },
+        { id: 'a', kind: 'note', text: 'y' },
+      ],
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('clears the weekly target to null when explicitly sent', async () => {

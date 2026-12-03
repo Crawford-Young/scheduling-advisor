@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { exerciseDiagramSchema } from './exercise-diagram'
 
 // Session-content model for tracked events/series (habits slice 1). A
-// SessionPlan is stored in the `plan` jsonb column of `events`/`event_series`;
+// SessionPlan is stored as the `exercise` block of the `details` jsonb column
+// of `events`/`event_series` (see detail-blocks.ts);
 // CheckInResults is stored in `check_ins.results`. Pure module — no db or auth
 // imports — so it is safe to import from client components. Every object is
 // strict: an unknown key is rejected, never silently stripped, so a plan an LLM
@@ -31,7 +32,7 @@ const MAX_ROUNDS = 100
 const MAX_CIRCUIT_PARTS = 20
 const MAX_CUES = 10
 const MAX_ITEMS_PER_ROUTE = 50
-const MAX_ROUTES = 5
+export const MAX_ROUTES = 5
 const MAX_RESULTS = MAX_ITEMS_PER_ROUTE
 
 const MAX_ID_LENGTH = 64

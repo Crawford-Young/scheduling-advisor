@@ -56,7 +56,7 @@ export default async function CalendarPage({
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   const timedEvents = dbEvents.filter((e) => e.startAt !== null && e.endAt !== null)
   // Event id → one-line plan summary for the chip popover's session block
-  // (event plan wins, else its series' plan).
+  // (the event's exercise block wins, else its series' block).
   const sessionSummaries = buildSessionSummaries(timedEvents, series)
   const events = timedEvents.map((e) => ({
     id: e.id,

@@ -197,7 +197,7 @@ function makeEventBase() {
     visibility: 'private' as const,
     tracked: false,
     weeklyTarget: null as number | null,
-    plan: null,
+    details: [],
     createdAt: new Date('2026-06-01T00:00:00.000Z'),
     updatedAt: new Date('2026-06-01T00:00:00.000Z'),
   }
@@ -220,7 +220,7 @@ function makeSeriesBase() {
     visibility: 'private' as const,
     tracked: true,
     weeklyTarget: 3 as number | null,
-    plan: null,
+    details: [],
     freq: 'weekly' as 'daily' | 'weekly' | 'monthly' | 'yearly',
     weekdays: [1, 3, 5] as readonly number[] | null,
     dayOfMonth: null,

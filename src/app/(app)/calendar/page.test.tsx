@@ -195,7 +195,7 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-has-activities-prop', 'false')
   })
 
-  it('builds session summaries from event plans, falling back to the series plan', async () => {
+  it('builds session summaries from exercise blocks, falling back to the series block', async () => {
     const plan = (names: readonly string[]) => ({
       routes: [
         {
@@ -210,12 +210,15 @@ describe('CalendarPage', () => {
         },
       ],
     })
+    const exercise = (names: readonly string[]) => [
+      { id: 'ex', kind: 'exercise', plan: plan(names) },
+    ]
     getUserEventsMock.mockResolvedValueOnce([
-      makeEvent({ id: 'own', seriesId: null, plan: plan(['Squat', 'Row']) }),
-      makeEvent({ id: 'from-series', seriesId: 'ser-1', plan: null }),
-      makeEvent({ id: 'none', seriesId: null, plan: null }),
+      makeEvent({ id: 'own', seriesId: null, details: exercise(['Squat', 'Row']) }),
+      makeEvent({ id: 'from-series', seriesId: 'ser-1', details: [] }),
+      makeEvent({ id: 'none', seriesId: null, details: [] }),
     ])
-    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', plan: plan(['Pigeon']) }])
+    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', details: exercise(['Pigeon']) }])
 
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
 

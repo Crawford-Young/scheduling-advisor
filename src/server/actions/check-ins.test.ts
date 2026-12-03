@@ -35,10 +35,14 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     startAt: 'events.startAt',
     status: 'events.status',
-    plan: 'events.plan',
+    details: 'events.details',
     updatedAt: 'events.updatedAt',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', plan: 'eventSeries.plan' },
+  eventSeries: {
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    details: 'eventSeries.details',
+  },
   checkIns: {
     id: 'checkIns.id',
     userId: 'checkIns.userId',
@@ -157,13 +161,17 @@ const DONE_RESULTS: CheckInResults = [
   { itemId: 'fin', status: 'partial', actual: { kind: 'circuit', rounds: 2 } },
 ]
 
+function exerciseBlock(plan: SessionPlan): Record<string, unknown> {
+  return { id: 'ex-block', kind: 'exercise', plan }
+}
+
 function eventRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: EVENT_ID,
     seriesId: SERIES_ID,
     startAt: START_AT,
-    eventPlan: null,
-    seriesPlan: ONE_ROUTE,
+    eventDetails: [],
+    seriesDetails: [exerciseBlock(ONE_ROUTE)],
     ...overrides,
   }
 }
@@ -265,17 +273,17 @@ describe('saveCheckIn — matching the plan', () => {
   }
 
   it('rejects a check-in for a session with no plan', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: null })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [] })])
     await expectRejected({ results: DONE_RESULTS }, 'This session has no plan')
   })
 
   it("prefers the event's own plan over its series'", async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ eventPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([eventRow({ eventDetails: [exerciseBlock(TWO_ROUTES)] })])
     await expectRejected({ results: DONE_RESULTS }, 'Choose a route')
   })
 
   it('requires a route when the plan offers more than one', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(TWO_ROUTES)] })])
     await expectRejected({ results: [{ itemId: 'squat', status: 'done' }] }, 'Choose a route')
   })
 
@@ -284,7 +292,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it("rejects an item that isn't on the chosen route", async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(TWO_ROUTES)] })])
     await expectRejected(
       { routeId: 'wt', results: [{ itemId: 'squat', status: 'done' }] },
       'Unknown item: squat',
@@ -350,7 +358,7 @@ describe('saveCheckIn — matching the plan', () => {
       },
       'Goblet squat needs 2 values',
     )
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(PER_SIDE)] })])
     await expectRejected(
       { results: [{ itemId: 'lunge', status: 'done', actual: { kind: 'sets', reps: [6, 6] } }] },
       'Lunge needs 4 values',
@@ -358,7 +366,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it('requires one seconds value per hold, doubled per side', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(PER_SIDE)] })])
     await expectRejected(
       { results: [{ itemId: 'side', status: 'done', actual: { kind: 'hold', holdSec: [30] } }] },
       'Side plank needs 2 values',
@@ -366,7 +374,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it('accepts exact per-side counts, and checks counts on circuit parts too', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(PER_SIDE)] })])
     expect(
       await saveCheckIn({
         eventId: EVENT_ID,
@@ -389,7 +397,7 @@ describe('saveCheckIn — matching the plan', () => {
         ],
       }),
     ).toEqual({ data: { savedAt: NOW.toISOString() } })
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ seriesDetails: [exerciseBlock(PER_SIDE)] })])
     mockInsert.mockClear()
     mockUpdate.mockClear()
     await expectRejected(
@@ -462,7 +470,9 @@ describe('saveCheckIn — the write', () => {
   })
 
   it('stores the chosen route of a two-route plan, and a one-off with no series', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesId: null, eventPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([
+      eventRow({ seriesId: null, eventDetails: [exerciseBlock(TWO_ROUTES)] }),
+    ])
     await saveCheckIn({
       eventId: EVENT_ID,
       routeId: 'wt',
