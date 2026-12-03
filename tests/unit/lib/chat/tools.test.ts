@@ -19,8 +19,8 @@ vi.mock('drizzle-orm', () => ({
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
 }))
-vi.mock('@/server/queries/activities', () => ({ getUserActivities: vi.fn() }))
-vi.mock('@/server/actions/activities', () => ({ createActivity: vi.fn() }))
+vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -28,8 +28,8 @@ vi.mock('@/server/actions/events', () => ({
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 
-import { getUserActivities } from '@/server/queries/activities'
-import { createActivity } from '@/server/actions/activities'
+import { getSeriesForUser } from '@/server/queries/series'
+import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
@@ -56,14 +56,18 @@ const KILLED_TOOLS = [
   'updateItem',
   'createCalendarEvent',
   'getCalendarEvents',
+  // Retired with activities (habits slice 2); Cy creates habits via proposeEvent.
+  'getActivities',
+  'createActivity',
 ] as const
 
-describe('buildChatTools (activity model)', () => {
+describe('buildChatTools (habits model)', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('exposes exactly the 12 activity-model tools', () => {
+  it('exposes exactly the 11 tools, getHabits included and no habit create tool', () => {
     expect(Object.keys(buildChatTools('u1')).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(12)
+    expect(CHAT_TOOL_NAMES).toHaveLength(11)
+    expect(CHAT_TOOL_NAMES).toContain('getHabits')
   })
 
   it('no longer exposes any killed task/habit/goal/check-in tool', () => {
@@ -91,71 +95,128 @@ describe('buildChatTools (activity model)', () => {
     await expect(execute(all, name, props)).resolves.toEqual(props)
   })
 
-  it('proposeAction echoes an activity-entity proposal', async () => {
+  it('proposeAction echoes an event-entity proposal', async () => {
     const all = buildChatTools('u1')
-    const props = { action: 'Create Gym activity', entityType: 'activity', detail: '3x/week' }
+    const props = { action: 'Delete Gym', entityType: 'event', entityId: 'e1' }
     await expect(execute(all, 'proposeAction', props)).resolves.toEqual(props)
   })
 
-  it('getWeekSchedule returns week-scoped events plus the user activities', async () => {
+  it("proposeAction's entity type no longer admits 'activity'", () => {
+    const schema = buildChatTools('u1').proposeAction.inputSchema as z.ZodTypeAny
+    expect(schema.safeParse({ action: 'x', entityType: 'activity' }).success).toBe(false)
+    expect(schema.safeParse({ action: 'x', entityType: 'event' }).success).toBe(true)
+  })
+
+  it('getWeekSchedule returns the week-scoped events', async () => {
     mockOrderBy.mockResolvedValueOnce([{ id: 'e1', title: 'Gym' }])
-    vi.mocked(getUserActivities).mockResolvedValueOnce([{ id: 'a1', title: 'Gym' }] as never)
     const all = buildChatTools('u1')
     const result = (await execute(all, 'getWeekSchedule', { weekStart: '2026-06-03' })) as {
       events: unknown
-      activities: unknown
     }
     expect(mockSelect).toHaveBeenCalled()
-    expect(result.events).toEqual([{ id: 'e1', title: 'Gym' }])
-    expect(result.activities).toEqual([{ id: 'a1', title: 'Gym' }])
+    expect(result).toEqual({ weekStart: expect.any(String), events: [{ id: 'e1', title: 'Gym' }] })
   })
 
-  it('getActivities delegates to the auth-scoped activities query', async () => {
-    vi.mocked(getUserActivities).mockResolvedValueOnce([{ id: 'a1' }] as never)
-    const all = buildChatTools('u1')
-    await expect(execute(all, 'getActivities', {})).resolves.toEqual([{ id: 'a1' }])
+  it('getHabits lists tracked series and standalone events with pattern and this-week fit', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 5, 3, 12)) // Wednesday, local
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([
+      {
+        id: 's1',
+        title: 'Run',
+        tracked: true,
+        weeklyTarget: 3,
+        freq: 'weekly',
+        weekdays: [1, 3, 5],
+        dayOfMonth: null,
+        nthOrdinal: null,
+        nthWeekday: null,
+        month: null,
+        startMinutes: 420,
+        durationMin: 30,
+        until: null,
+      },
+      { id: 's2', title: 'Team sync', tracked: false },
+    ] as never)
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      {
+        id: 'o1',
+        title: 'Run',
+        seriesId: 's1',
+        tracked: true,
+        status: 'completed',
+        startAt: new Date(2026, 5, 1, 7),
+      },
+      {
+        id: 'o2',
+        title: 'Run',
+        seriesId: 's1',
+        tracked: true,
+        status: 'pending',
+        startAt: new Date(2026, 5, 5, 7),
+      },
+      {
+        id: 'e1',
+        title: 'Hike',
+        seriesId: null,
+        tracked: true,
+        weeklyTarget: 1,
+        status: 'pending',
+        startAt: new Date(2026, 5, 6, 9),
+      },
+    ] as never)
+
+    const result = await execute(buildChatTools('u1'), 'getHabits', {})
+
+    expect(getSeriesForUser).toHaveBeenCalledWith('u1')
+    expect(result).toEqual([
+      {
+        kind: 'event',
+        id: 'e1',
+        title: 'Hike',
+        pattern: `one-off ${new Date(2026, 5, 6, 9).toISOString()}`,
+        weeklyTarget: 1,
+        completedThisWeek: 0,
+        nextEventAt: new Date(2026, 5, 6, 9).toISOString(),
+      },
+      {
+        kind: 'series',
+        id: 's1',
+        title: 'Run',
+        pattern: 'Mon/Wed/Fri · 7:00 · 30m',
+        weeklyTarget: 3,
+        completedThisWeek: 1,
+        nextEventAt: new Date(2026, 5, 5, 7).toISOString(),
+      },
+    ])
+    vi.useRealTimers()
   })
 
-  it('createActivity delegates to the activities action', async () => {
-    vi.mocked(createActivity).mockResolvedValueOnce({ data: { id: 'a1' } } as never)
-    const all = buildChatTools('u1')
-    const params = {
-      title: 'Gym',
-      minDurationMin: 30,
-      maxDurationMin: 60,
-      weeklyTargetSessions: 3,
-    }
-    await expect(execute(all, 'createActivity', params)).resolves.toEqual({ data: { id: 'a1' } })
-    expect(createActivity).toHaveBeenCalledWith(params)
-  })
+  it('getHabits labels an unscheduled standalone habit and reports no next event', async () => {
+    vi.mocked(getSeriesForUser).mockResolvedValueOnce([])
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      {
+        id: 'e1',
+        title: 'Read',
+        seriesId: null,
+        tracked: true,
+        weeklyTarget: null,
+        status: 'pending',
+        startAt: null,
+      },
+    ] as never)
 
-  describe('createActivity schema', () => {
-    const schema = buildChatTools('u1').createActivity.inputSchema as z.ZodTypeAny
-    const valid = {
-      title: 'Gym',
-      minDurationMin: 30,
-      maxDurationMin: 60,
-      weeklyTargetSessions: 3,
-    }
-
-    it('accepts a metadata-only payload with no schedule/timeZone', () => {
-      expect(schema.safeParse(valid).success).toBe(true)
-    })
-
-    it('strips a schedule field (retired — activities carry no schedule of their own)', () => {
-      const result = schema.safeParse({
-        ...valid,
-        schedule: [{ day: 1, startMinutes: 420, durationMin: 60 }],
-      })
-      expect(result.success).toBe(true)
-      expect(result.success && (result.data as Record<string, unknown>).schedule).toBeUndefined()
-    })
-
-    it('strips a timeZone field (retired alongside schedule)', () => {
-      const result = schema.safeParse({ ...valid, timeZone: 'America/New_York' })
-      expect(result.success).toBe(true)
-      expect(result.success && (result.data as Record<string, unknown>).timeZone).toBeUndefined()
-    })
+    await expect(execute(buildChatTools('u1'), 'getHabits', {})).resolves.toEqual([
+      {
+        kind: 'event',
+        id: 'e1',
+        title: 'Read',
+        pattern: 'one-off, unscheduled',
+        weeklyTarget: null,
+        completedThisWeek: 0,
+        nextEventAt: null,
+      },
+    ])
   })
 
   it('createEvent delegates to the events action', async () => {

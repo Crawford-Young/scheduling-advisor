@@ -10,16 +10,16 @@ const ADVISOR_MAX_STEPS = 5
 // Explicit literal allowlist — NOT an alias of CHAT_TOOL_NAMES. Advisor drops
 // the direct event-creation tools (createEvent/createEvents): calendar events
 // go through proposeEvent for user approval, whose card creates them. It keeps
-// createActivity/updateEvent/deleteEvent (proposeAction-gated) and proposeEvent.
+// updateEvent/deleteEvent (proposeAction-gated) and proposeEvent. There is no
+// habit create tool: habits arrive through proposeEvent (habits slice 8).
 const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'getWeekSchedule',
-  'getActivities',
+  'getHabits',
   'showWeekCalendar',
   'showScheduleSuggestion',
   'showLifeBalance',
   'proposeAction',
   'proposeEvent',
-  'createActivity',
   'updateEvent',
   'deleteEvent',
 ] as const

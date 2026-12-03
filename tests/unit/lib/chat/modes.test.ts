@@ -26,8 +26,8 @@ vi.mock('drizzle-orm', () => ({
   lt: vi.fn(),
   asc: vi.fn(),
 }))
-vi.mock('@/server/queries/activities', () => ({ getUserActivities: vi.fn() }))
-vi.mock('@/server/actions/activities', () => ({ createActivity: vi.fn() }))
+vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
+vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -38,7 +38,7 @@ vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 import { getMode } from '@/lib/chat/modes'
 import { CHAT_TOOL_NAMES } from '@/lib/chat/tools'
 
-describe('mode registry (activity model)', () => {
+describe('mode registry (habits model)', () => {
   it('advisor: sonnet, all tools except the direct event-create pair, persisted, history 50, maxSteps 5', () => {
     const m = getMode('advisor')
     expect((m.model as { modelId: string }).modelId).toBe('claude-sonnet-4-6')
@@ -76,6 +76,8 @@ describe('mode registry (activity model)', () => {
       'createHabit',
       'createGoal',
       'createTask',
+      'createActivity',
+      'getActivities',
       'updateItem',
       'createCalendarEvent',
       'showTaskCard',
