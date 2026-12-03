@@ -49,23 +49,36 @@ function oneLine(value: string): string {
   return value.replace(UNSAFE_LOG_CHARS, ' ')
 }
 
-function toError(report: ClientErrorReport): Error {
-  const message = oneLine(report.message)
-  const error = new Error(message)
-  error.name = 'BrowserError'
+/**
+ * Next's digests are hash digits and short codes. Anything else (spaces and
+ * brackets included) becomes `_`, so a digest can never close its own
+ * `[digest …]` bracket and pass text off as the message.
+ */
+const UNSAFE_DIGEST_CHARS = /[^A-Za-z0-9_@;:./+=-]/g
+
+function digestForLog(value: string): string {
+  return value.replace(UNSAFE_DIGEST_CHARS, '_')
+}
+
+/**
+ * The log entry as TEXT, never an Error object: Next's server patches how a
+ * logged Error is printed and keeps only its name, message and the frames it
+ * can parse, which drops this header (kind, page, location, digest) and every
+ * guttered browser frame. A string is printed as written.
+ */
+function toLogText(report: ClientErrorReport): string {
   const location = report.source
     ? ` (${oneLine(report.source)}:${report.line ?? 0}:${report.column ?? 0})`
     : ''
   // Next's digest names the server log entry for an error thrown during server rendering.
-  const digest = report.digest ? ` [digest ${oneLine(report.digest)}]` : ''
-  const header = `BrowserError [${report.kind}] on ${oneLine(report.page)}${location}${digest}: ${message}`
+  const digest = report.digest ? ` [digest ${digestForLog(report.digest)}]` : ''
+  const header = `BrowserError [${report.kind}] on ${oneLine(report.page)}${location}${digest}: ${oneLine(report.message)}`
   // The browser's frames follow, each line prefixed so none can pass for a server frame.
   const frames = report.stack
     ?.split(/\r?\n/)
     .map((line) => `${STACK_LINE_PREFIX}${oneLine(line)}`)
     .join('\n')
-  error.stack = frames ? `${header}\n${frames}` : header
-  return error
+  return frames ? `${header}\n${frames}` : header
 }
 
 function tooLarge(): NextResponse {
@@ -114,6 +127,6 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: z.flattenError(parsed.error) }, { status: HTTP_BAD_REQUEST })
   }
 
-  reportError(toError(parsed.data))
+  reportError(toLogText(parsed.data))
   return new NextResponse(null, { status: HTTP_NO_CONTENT })
 }

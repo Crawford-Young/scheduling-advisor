@@ -22,8 +22,13 @@ function request(body: string, headers: Record<string, string> = {}): NextReques
   })
 }
 
+/**
+ * The route must log TEXT: Next's server reprints a logged Error from its name,
+ * message and parseable frames only, which drops the header and gutter lines.
+ */
 function loggedStack(): string | undefined {
-  return (mockReportError.mock.calls[0]?.[0] as Error | undefined)?.stack
+  const logged: unknown = mockReportError.mock.calls[0]?.[0]
+  return typeof logged === 'string' ? logged : undefined
 }
 
 describe('POST /api/client-errors', () => {
@@ -35,11 +40,9 @@ describe('POST /api/client-errors', () => {
   it('logs a valid report through reportError and returns 204', async () => {
     const res = await POST(request(JSON.stringify(report)))
     expect(res.status).toBe(204)
-    const logged = mockReportError.mock.calls[0]?.[0] as Error
-    expect(logged).toBeInstanceOf(Error)
-    expect(logged.name).toBe('BrowserError')
-    expect(logged.message).toBe('boom')
-    expect(logged.stack).toBe('BrowserError [error] on /calendar: boom')
+    expect(mockReportError).toHaveBeenCalledExactlyOnceWith(
+      'BrowserError [error] on /calendar: boom',
+    )
   })
 
   it('puts the source location in the header and prefixes each browser frame', async () => {
@@ -72,7 +75,21 @@ describe('POST /api/client-errors', () => {
     ['U+2066 LEFT-TO-RIGHT ISOLATE', String.fromCharCode(0x2066)],
   ])('cannot forge a log line through the digest with %s', async (_label, unsafe) => {
     await POST(request(JSON.stringify({ ...report, digest: `d1${unsafe}INFO forged` })))
-    expect(loggedStack()).toBe('BrowserError [error] on /calendar [digest d1 INFO forged]: boom')
+    expect(loggedStack()).toBe('BrowserError [error] on /calendar [digest d1_INFO_forged]: boom')
+  })
+
+  it('keeps a digest inside its bracket', async () => {
+    await POST(request(JSON.stringify({ ...report, digest: 'x]: forged message [y' })))
+    expect(loggedStack()).toBe(
+      'BrowserError [error] on /calendar [digest x_:_forged_message__y]: boom',
+    )
+  })
+
+  it('leaves the characters of a real digest alone', async () => {
+    await POST(
+      request(JSON.stringify({ ...report, digest: 'NEXT_HTTP_ERROR;404@E394:a.b/c+d=e-f' })),
+    )
+    expect(loggedStack()).toContain('[digest NEXT_HTTP_ERROR;404@E394:a.b/c+d=e-f]')
   })
 
   it('writes 0 for a missing line or column', async () => {

@@ -121,6 +121,15 @@ describe('sendClientError', () => {
     expect(() => sendClientError(report)).not.toThrow()
     await expect(fetchMock.mock.results[0]?.value).rejects.toThrow('offline')
   })
+
+  it('swallows a fetch that throws at once', () => {
+    const fetchMock = vi.fn(() => {
+      throw new TypeError('fetch is not available')
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    expect(() => sendClientError(report)).not.toThrow()
+    expect(fetchMock).toHaveBeenCalledOnce()
+  })
 })
 
 /** The dedupe and cap are module state shared by every reporting path, so each test starts fresh. */
