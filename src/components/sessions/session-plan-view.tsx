@@ -11,7 +11,7 @@ import {
   totalSeconds,
   type TimerSegment,
 } from '@/lib/session-timer'
-import { playDoneCue, playSegmentCue, unlockTimerAudio } from '@/lib/timer-audio'
+import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { useTimerMute } from '@/hooks/use-timer-mute'
 import type { SessionItem, SessionPlan } from '@/lib/schemas/session-plan'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
@@ -106,6 +106,22 @@ function PlanItem({
   )
 }
 
+/** What renders in an item's timer slots: the compact launcher, or the open panel. */
+interface ItemTimerSlots {
+  readonly launcher: React.ReactNode
+  readonly panel: React.ReactNode
+}
+
+/**
+ * The live region's text, plus a counter used as the key of the node holding it,
+ * so repeating the same text ("Get ready, Walk" twice) replaces the node and is
+ * announced again rather than ignored as unchanged.
+ */
+interface Announcement {
+  readonly text: string
+  readonly id: number
+}
+
 /** The open timer: which item, and a run number so reopening it restarts it. */
 interface OpenTimer {
   readonly itemId: string
@@ -129,7 +145,7 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
   const helpId = `${baseId}-route-help`
 
   const [openTimer, setOpenTimer] = useState<OpenTimer | null>(null)
-  const [announcement, setAnnouncement] = useState('')
+  const [announcement, setAnnouncement] = useState<Announcement>({ text: '', id: 0 })
   const [muted, setMuted] = useTimerMute()
   // Index-aligned with the route's items; null where the dose holds no time.
   const itemSegments = useMemo(
@@ -138,27 +154,37 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
   )
   const timedItems = (route?.items ?? []).filter((_, index) => itemSegments[index] !== null)
 
-  // Runs inside the click that opens a timer, so the audio context may start.
-  function openItemTimer(item: SessionItem): void {
+  function announce(text: string): void {
+    setAnnouncement((current) => ({ text, id: current.id + 1 }))
+  }
+
+  // Every run start: opening a timer, Start after Reset, or Restart. Runs
+  // inside the click, so the audio context may start (autoplay policy).
+  function startRun(item: SessionItem): void {
     unlockTimerAudio()
-    setAnnouncement(`Get ready, ${item.name}`)
+    if (!muted) playStartCue()
+    announce(`Get ready, ${item.name}`)
+  }
+
+  function openItemTimer(item: SessionItem): void {
+    startRun(item)
     setOpenTimer((current) => ({ itemId: item.id, run: (current?.run ?? 0) + 1 }))
   }
 
   function handleSegmentChange(prev: TimerSegment, next: TimerSegment): void {
     if (!muted) playSegmentCue(prev, next)
-    setAnnouncement(describeSegment(next))
+    announce(describeSegment(next))
   }
 
   function handleDone(): void {
     if (!muted) playDoneCue()
-    setAnnouncement(DONE_ANNOUNCEMENT)
+    announce(DONE_ANNOUNCEMENT)
   }
 
   function renderTimer(
     item: SessionItem,
     segments: readonly TimerSegment[] | null,
-  ): { launcher: React.ReactNode; panel: React.ReactNode } {
+  ): ItemTimerSlots {
     if (segments === null) return { launcher: null, panel: null }
     if (openTimer?.itemId !== item.id) {
       return {
@@ -180,7 +206,8 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
           key={openTimer.run}
           itemName={item.name}
           segments={segments}
-          onActivate={unlockTimerAudio}
+          onStart={() => startRun(item)}
+          onResume={unlockTimerAudio}
           onSegmentChange={handleSegmentChange}
           onDone={handleDone}
           nextItem={
@@ -294,7 +321,7 @@ export function SessionPlanView({ plan, durationMin }: SessionPlanViewProps): Re
             })}
           </ol>
           <p role="status" className="sr-only">
-            {announcement}
+            <span key={announcement.id}>{announcement.text}</span>
           </p>
           <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
         </section>

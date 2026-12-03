@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import { GET_READY_SEGMENT } from '@/lib/session-timer'
-import { playDoneCue, playSegmentCue, unlockTimerAudio } from '@/lib/timer-audio'
+import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
 import { SessionPlanView } from './session-plan-view'
 
@@ -13,6 +13,7 @@ vi.mock('@/lib/timer-audio', () => ({
   unlockTimerAudio: vi.fn(),
   playSegmentCue: vi.fn(),
   playDoneCue: vi.fn(),
+  playStartCue: vi.fn(),
 }))
 
 const ONE_ROUTE: SessionPlan = {
@@ -330,6 +331,7 @@ describe('SessionPlanView — timers', () => {
     vi.mocked(unlockTimerAudio).mockClear()
     vi.mocked(playSegmentCue).mockClear()
     vi.mocked(playDoneCue).mockClear()
+    vi.mocked(playStartCue).mockClear()
   })
 
   afterEach(() => {
@@ -469,6 +471,54 @@ describe('SessionPlanView — timers', () => {
 
     expect(screen.queryByRole('timer')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Start timer, Jog' })).toBeInTheDocument()
+  })
+
+  it('plays the start tone when a timer opens, unless muted', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    expect(playStartCue).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Mute timer sounds' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
+    expect(playStartCue).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces Get ready and sounds the start again when a finished timer restarts', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    advance(65_000)
+    expect(announcer()).toHaveTextContent('Done')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restart timer, Walk' }))
+
+    expect(announcer()).toHaveTextContent('Get ready, Walk')
+    expect(playStartCue).toHaveBeenCalledTimes(2)
+    expect(unlockTimerAudio).toHaveBeenCalledTimes(2)
+  })
+
+  it('re-announces the same text as a fresh node, after Reset then Start', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    const first = announcer().firstElementChild
+    expect(first).toHaveTextContent('Get ready, Walk')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reset timer, Walk' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+
+    const second = announcer().firstElementChild
+    expect(second).toHaveTextContent('Get ready, Walk')
+    expect(second).not.toBe(first)
+  })
+
+  it('unlocks audio without a new run when resuming', () => {
+    render(<SessionPlanView plan={TIMED} durationMin={30} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Start timer, Walk' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Pause timer, Walk' }))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Resume timer, Walk' }))
+
+    expect(unlockTimerAudio).toHaveBeenCalledTimes(2)
+    expect(playStartCue).toHaveBeenCalledTimes(1)
   })
 
   it('offers no session start or mute when nothing in the plan is timed', () => {

@@ -4,9 +4,11 @@ export const TIMER_MUTE_STORAGE_KEY = 'session-timer-muted'
 const MUTED_VALUE = '1'
 
 const listeners = new Set<() => void>()
-// The choice for this page load when localStorage is unavailable (e.g. blocked
-// storage); localStorage wins whenever it can be read.
+// The choice for this page load. localStorage is the source of truth only while
+// it both reads and writes: once a write fails (blocked or full storage), the
+// stored value is stale and this in-memory choice wins.
 let memoryMuted = false
+let storageWritable = true
 
 function notify(): void {
   for (const listener of listeners) listener()
@@ -22,6 +24,7 @@ function subscribe(listener: () => void): () => void {
 }
 
 function getSnapshot(): boolean {
+  if (!storageWritable) return memoryMuted
   try {
     return window.localStorage.getItem(TIMER_MUTE_STORAGE_KEY) === MUTED_VALUE
   } catch {
@@ -39,7 +42,7 @@ function setMuted(muted: boolean): void {
     if (muted) window.localStorage.setItem(TIMER_MUTE_STORAGE_KEY, MUTED_VALUE)
     else window.localStorage.removeItem(TIMER_MUTE_STORAGE_KEY)
   } catch {
-    // Storage unavailable: the in-memory choice still holds for this page.
+    storageWritable = false
   }
   notify()
 }

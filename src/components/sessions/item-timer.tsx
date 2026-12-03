@@ -46,8 +46,10 @@ interface ItemTimerPanelProps {
   readonly itemName: string
   /** Must be stable (memoized) for the life of the panel. */
   readonly segments: readonly TimerSegment[]
-  /** Called inside every click that starts or resumes the timer (audio unlock). */
-  readonly onActivate: () => void
+  /** Called inside the click that starts a fresh run (Start after Reset, Restart). */
+  readonly onStart: () => void
+  /** Called inside the click that resumes a paused run (audio unlock). */
+  readonly onResume: () => void
   readonly onSegmentChange: (prev: TimerSegment, next: TimerSegment) => void
   readonly onDone: () => void
   /** The next item with a timer, for walking the session; null on the last. */
@@ -74,7 +76,8 @@ function segmentLabel(status: SegmentTimerStatus, label: string): string {
 export function ItemTimerPanel({
   itemName,
   segments,
-  onActivate,
+  onStart,
+  onResume,
   onSegmentChange,
   onDone,
   nextItem,
@@ -93,12 +96,14 @@ export function ItemTimerPanel({
   const { status } = timer
   const idle = status === 'idle'
   const stopped = idle || status === 'done'
-  const isSwitch = !stopped && timer.segment.kind === 'switch'
+  // The lead-in and the switch cue are the moments to look up: highlight both.
+  const highlighted = !stopped && (timer.segmentIndex === 0 || timer.segment.kind === 'switch')
   const clockSeconds = idle ? totalSeconds(segments) : timer.remainingSeconds
   const primaryLabel = PRIMARY_LABEL[status]
 
   function handlePrimary(): void {
-    if (status !== 'running') onActivate()
+    if (status === 'paused') onResume()
+    else if (stopped) onStart()
     timer.toggle()
   }
 
@@ -109,7 +114,7 @@ export function ItemTimerPanel({
       aria-label={`Timer, ${itemName}`}
       className={cn(
         'space-y-3 rounded-lg border p-3 transition-colors',
-        isSwitch ? 'bg-accent-subtle text-accent-subtle-foreground' : 'bg-surface',
+        highlighted ? 'bg-accent-subtle text-accent-subtle-foreground' : 'bg-surface',
       )}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -139,7 +144,16 @@ export function ItemTimerPanel({
           <RotateCcw aria-hidden="true" className={ICON_CLASS} />
           Reset<span className="sr-only"> timer, {itemName}</span>
         </Button>
-        <Button type="button" variant="outline" size="sm" onClick={timer.next} disabled={stopped}>
+        {/* aria-disabled, not disabled: a natively disabled button drops its focus to
+            <body> when Next itself finishes the run. `next` is a no-op when stopped. */}
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={timer.next}
+          aria-disabled={stopped}
+          className="aria-disabled:opacity-50"
+        >
           <SkipForward aria-hidden="true" className={ICON_CLASS} />
           Next<span className="sr-only"> segment, {itemName}</span>
         </Button>
