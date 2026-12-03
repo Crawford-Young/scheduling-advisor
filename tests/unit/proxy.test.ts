@@ -7,6 +7,8 @@ import { describe, it, expect, vi } from 'vitest'
 // against those — it imported nothing from the app and could not fail.
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
 
+import type { ProxyMatcher } from 'next/dist/build/analysis/get-page-static-info'
+
 const { config } = await import('@/proxy')
 const staticInfo = await import('next/dist/build/analysis/get-page-static-info')
 const routeMatcherModule =
@@ -14,17 +16,17 @@ const routeMatcherModule =
 // CJS modules: named exports surface on `default` under vitest's interop.
 // Next's .d.ts does not declare `getMiddlewareMatchers`, though the JS exports it.
 const { getMiddlewareMatchers } = (staticInfo.default ?? staticInfo) as unknown as {
-  getMiddlewareMatchers(matchers: readonly string[], nextConfig: object): unknown[]
+  getMiddlewareMatchers(matchers: readonly string[], nextConfig: object): ProxyMatcher[]
 }
 const { getMiddlewareRouteMatcher } = (routeMatcherModule.default ??
   routeMatcherModule) as typeof routeMatcherModule
 
 // The REAL matcher, compiled by Next's own build-time and request-time code, so
 // the transport variants (.rsc, segment prefetch, _next/data) and any source
-// Next would reject are covered. Next exits the process on an invalid source.
-const routeMatcher = getMiddlewareRouteMatcher(
-  getMiddlewareMatchers(config.matcher, {}) as Parameters<typeof getMiddlewareRouteMatcher>[0],
-)
+// Next would reject are covered. An invalid source fails this whole file at load
+// (under vitest it surfaces as an AsyncLocalStorage invariant from Next's error
+// reporter, not as the source error itself).
+const routeMatcher = getMiddlewareRouteMatcher(getMiddlewareMatchers(config.matcher, {}))
 
 /**
  * Public paths must never reach the auth proxy. Before the AdSense compliance
