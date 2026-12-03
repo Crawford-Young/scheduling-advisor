@@ -2,8 +2,7 @@
 import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { activities, events } from '@/db/schema'
-import { and, eq, inArray } from 'drizzle-orm'
+import { events } from '@/db/schema'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
@@ -41,33 +40,8 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
 
   const userId = session.user.id
 
-  // Verify every referenced activityId belongs to the caller before
-  // inserting any row (A9 hardening — mirrors the same check in
-  // src/server/actions/events.ts). A foreign-tenant id would otherwise
-  // silently attach, then dangle-orphan on that activity's deletion (FK is
-  // `onDelete: 'set null'`). Reject the WHOLE batch on any miss — this is a
-  // single insert statement, not a partial-success operation.
-  const activityIds = [
-    ...new Set(
-      parsed.data.events
-        .map((event) => event.activityId)
-        .filter((id): id is string => id !== null && id !== undefined),
-    ),
-  ]
-  if (activityIds.length > 0) {
-    const owned = await db
-      .select({ id: activities.id })
-      .from(activities)
-      .where(and(eq(activities.userId, userId), inArray(activities.id, activityIds)))
-    const ownedIds = new Set(owned.map((row) => row.id))
-    if (!activityIds.every((activityId) => ownedIds.has(activityId))) {
-      return { error: 'Activity not found' }
-    }
-  }
-
   const rows = parsed.data.events.map((event) => ({
     userId,
-    activityId: event.activityId ?? null,
     title: event.title,
     description: event.description ?? null,
     location: event.location ?? null,
@@ -75,12 +49,14 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
     endAt: event.endAt ? new Date(event.endAt) : null,
     allDay: event.allDay ?? false,
     color: event.color ?? null,
+    tracked: event.tracked ?? false,
+    weeklyTarget: event.weeklyTarget ?? null,
   }))
 
   const inserted = await db.insert(events).values(rows).returning()
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, count: inserted.length }, 'Events created (bulk)')
   return { data: inserted }
 }

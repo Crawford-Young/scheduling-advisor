@@ -41,10 +41,6 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/db/schema', () => ({
-  activities: {
-    id: 'activities.id',
-    userId: 'activities.userId',
-  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -62,17 +58,16 @@ vi.mock('drizzle-orm', () => ({
 
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { revalidatePath } from 'next/cache'
-import { activities, events, calendarPrefs } from '@/db/schema'
+import { events, calendarPrefs } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
-const ACTIVITY_ID = '660e8400-e29b-41d4-a716-446655440001'
 
 function eventRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: VALID_ID,
     userId: 'user-123',
-    activityId: null,
+    seriesId: null,
     title: 'Standalone lunch',
     description: null,
     location: null,
@@ -102,9 +97,8 @@ describe('createEvent', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([eventRow()])
-    // Default: any activityId ownership check resolves "owned" — individual
-    // tests override with mockResolvedValueOnce([]) to simulate a miss.
-    mockSelectLimit.mockResolvedValue([{ id: ACTIVITY_ID }])
+    // Default: the visibility cascade finds no prefs row.
+    mockSelectLimit.mockResolvedValue([])
   })
 
   it('returns Unauthorized when no session', async () => {
@@ -145,7 +139,7 @@ describe('createEvent', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('validates and inserts a standalone event (no activityId, no server-side seeding)', async () => {
+  it('validates and inserts an untracked standalone event (no server-side seeding)', async () => {
     const inserted = eventRow({ id: 'evt-new' })
     mockInsertReturning.mockResolvedValueOnce([inserted])
 
@@ -153,18 +147,37 @@ describe('createEvent', () => {
 
     expect(mockInsert).toHaveBeenCalledWith(events)
     expect(mockInsertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: 'user-123', title: 'Lunch', activityId: null }),
+      expect.objectContaining({
+        userId: 'user-123',
+        title: 'Lunch',
+        tracked: false,
+        weeklyTarget: null,
+      }),
+    )
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.not.objectContaining({ activityId: expect.anything() }),
     )
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/activities')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
     expect(result).toEqual({ data: inserted })
   })
 
-  it('skips the activityId ownership check for a standalone event, but still resolves the visibility cascade (V3)', async () => {
-    await createEvent({ title: 'Lunch' })
+  it('reads only the visibility cascade — no activity lookup remains (migration 0028)', async () => {
+    await createEvent({ title: 'Lunch', activityId: VALID_ID })
 
-    expect(mockSelectFrom).not.toHaveBeenCalledWith(activities)
+    expect(mockSelectFrom).toHaveBeenCalledTimes(1)
     expect(mockSelectFrom).toHaveBeenCalledWith(calendarPrefs)
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.not.objectContaining({ activityId: expect.anything() }),
+    )
+  })
+
+  it('inserts a tracked standalone event with its weekly target (a habit)', async () => {
+    await createEvent({ title: 'Long run', tracked: true, weeklyTarget: 1 })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ tracked: true, weeklyTarget: 1 }),
+    )
   })
 
   it('validates and inserts an event with all optional fields provided', async () => {
@@ -173,7 +186,8 @@ describe('createEvent', () => {
 
     const fullInput = {
       title: 'Full event',
-      activityId: ACTIVITY_ID,
+      tracked: true,
+      weeklyTarget: 4,
       startAt: '2026-02-01T10:00:00.000Z',
       endAt: '2026-02-01T11:00:00.000Z',
       allDay: true,
@@ -186,7 +200,8 @@ describe('createEvent', () => {
 
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({
-        activityId: ACTIVITY_ID,
+        tracked: true,
+        weeklyTarget: 4,
         startAt: new Date('2026-02-01T10:00:00.000Z'),
         endAt: new Date('2026-02-01T11:00:00.000Z'),
         allDay: true,
@@ -204,26 +219,6 @@ describe('createEvent', () => {
     const result = await createEvent({ title: 'Lunch' })
 
     expect(result).toEqual({ error: 'Insert failed' })
-  })
-
-  it('rejects an activityId that does not belong to the caller and does not insert (A9 hardening)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([])
-
-    const result = await createEvent({ title: 'Gym session', activityId: ACTIVITY_ID })
-
-    expect(result).toEqual({ error: 'Activity not found' })
-    expect(mockInsert).not.toHaveBeenCalled()
-  })
-
-  it('inserts when the activityId belongs to the caller (A9 hardening)', async () => {
-    mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }])
-    const inserted = eventRow({ id: 'evt-owned', activityId: ACTIVITY_ID })
-    mockInsertReturning.mockResolvedValueOnce([inserted])
-
-    const result = await createEvent({ title: 'Gym session', activityId: ACTIVITY_ID })
-
-    expect(mockInsert).toHaveBeenCalledWith(events)
-    expect(result).toEqual({ data: inserted })
   })
 
   describe('visibility cascade (V3)', () => {
@@ -257,25 +252,13 @@ describe('createEvent', () => {
         expect.objectContaining({ visibility: 'private' }),
       )
     })
-
-    it('resolves both the activityId ownership check and the visibility cascade when an activityId is supplied', async () => {
-      mockSelectLimit
-        .mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // ownership check
-        .mockResolvedValueOnce([{ defaultVisibility: 'busy' }]) // prefs cascade
-
-      await createEvent({ title: 'Gym', activityId: ACTIVITY_ID })
-
-      expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ visibility: 'busy' }))
-    })
   })
 })
 
 describe('updateEvent', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    // First select() call = the current-row fetch (fetch-merge-revalidate);
-    // a second call (when activityId is being attached) = the ownership
-    // check. This default satisfies both with a valid, ownable row.
+    // The only select() call is the current-row fetch (fetch-merge-revalidate).
     mockSelectLimit.mockResolvedValue([eventRow()])
     mockUpdateReturning.mockResolvedValue([eventRow()])
   })
@@ -343,7 +326,8 @@ describe('updateEvent', () => {
     const fullEdit = {
       id: VALID_ID,
       title: 'Full edit',
-      activityId: ACTIVITY_ID,
+      tracked: true,
+      weeklyTarget: 2,
       description: 'Desc',
       location: 'Loc',
       startAt: '2026-02-01T10:00:00.000Z',
@@ -361,7 +345,8 @@ describe('updateEvent', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Full edit',
-        activityId: ACTIVITY_ID,
+        tracked: true,
+        weeklyTarget: 2,
         description: 'Desc',
         location: 'Loc',
         startAt: new Date('2026-02-01T10:00:00.000Z'),
@@ -455,7 +440,7 @@ describe('updateEvent', () => {
     expect(result).toEqual({ data: eventRow({ startAt: null, endAt: null, title: 'Retitled' }) })
   })
 
-  describe('merge-then-validate (A9 hardening — mirrors updateActivity fetch-merge-revalidate)', () => {
+  describe('merge-then-validate (A9 hardening)', () => {
     it('rejects an endAt-only edit that would invert the stored startAt', async () => {
       mockSelectLimit.mockResolvedValueOnce([
         eventRow({
@@ -513,39 +498,31 @@ describe('updateEvent', () => {
     })
   })
 
-  describe('activityId ownership (A9 hardening)', () => {
-    it('rejects attaching to an activityId that does not belong to the caller', async () => {
-      mockSelectLimit.mockResolvedValueOnce([eventRow()]) // current row fetch
-      mockSelectLimit.mockResolvedValueOnce([]) // ownership check: not found
-
-      const result = await updateEvent({ id: VALID_ID, activityId: ACTIVITY_ID })
-
-      expect(result).toEqual({ error: 'Activity not found' })
-      expect(mockUpdate).not.toHaveBeenCalled()
-    })
-
-    it('allows attaching to an activityId the caller owns', async () => {
-      mockSelectLimit.mockResolvedValueOnce([eventRow()])
-      mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }])
-      mockUpdateReturning.mockResolvedValueOnce([eventRow({ activityId: ACTIVITY_ID })])
-
-      const result = await updateEvent({ id: VALID_ID, activityId: ACTIVITY_ID })
+  describe('habit tracking', () => {
+    it('switches tracking off and clears the weekly target', async () => {
+      await updateEvent({ id: VALID_ID, tracked: false, weeklyTarget: null })
 
       expect(mockUpdateSet).toHaveBeenCalledWith(
-        expect.objectContaining({ activityId: ACTIVITY_ID }),
+        expect.objectContaining({ tracked: false, weeklyTarget: null }),
       )
-      expect(result).toEqual({ data: eventRow({ activityId: ACTIVITY_ID }) })
     })
 
-    it('allows clearing activityId to null without an ownership check', async () => {
-      mockSelectLimit.mockResolvedValueOnce([eventRow({ activityId: ACTIVITY_ID })])
-      mockUpdateReturning.mockResolvedValueOnce([eventRow({ activityId: null })])
+    it('leaves tracking untouched when the payload omits it', async () => {
+      await updateEvent({ id: VALID_ID, title: 'Retitled' })
 
-      const result = await updateEvent({ id: VALID_ID, activityId: null })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.not.objectContaining({ tracked: expect.anything() }),
+      )
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.not.objectContaining({ weeklyTarget: expect.anything() }),
+      )
+    })
 
-      expect(mockSelect).toHaveBeenCalledTimes(1)
-      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ activityId: null }))
-      expect(result).toEqual({ data: eventRow({ activityId: null }) })
+    it('revalidates the habits page', async () => {
+      await updateEvent({ id: VALID_ID, tracked: true })
+
+      expect(revalidatePath).toHaveBeenCalledWith('/habits')
+      expect(revalidatePath).not.toHaveBeenCalledWith('/activities')
     })
   })
 })
@@ -588,7 +565,7 @@ describe('deleteEvent', () => {
 
     expect(mockDelete).toHaveBeenCalledWith(events)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/activities')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
     expect(result).toEqual({ data: { success: true } })
   })
 

@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { activities, events, eventSeries, calendarPrefs } from '@/db/schema'
+import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { and, eq, gt } from 'drizzle-orm'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
@@ -24,18 +24,6 @@ const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 // No calendarPrefs row (or a row whose defaultVisibility somehow reads
 // undefined) falls back to the most restrictive option.
 const FALLBACK_VISIBILITY: Visibility = 'private'
-
-// Mirrors `activityBelongsToUser` in events.ts (module-private there too, so
-// duplicated rather than imported) — verifies a client-supplied activityId
-// belongs to the calling user before a series can be attached to it.
-async function activityBelongsToUser(activityId: string, userId: string): Promise<boolean> {
-  const [owned] = await db
-    .select({ id: activities.id })
-    .from(activities)
-    .where(and(eq(activities.id, activityId), eq(activities.userId, userId)))
-    .limit(1)
-  return owned !== undefined
-}
 
 // Mirrors `resolveDefaultVisibility` in events.ts (module-private there too,
 // so duplicated rather than imported) — default-visibility cascade (V3): a
@@ -87,10 +75,6 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   const data = parsed.data
   const userId = session.user.id
 
-  if (data.activityId && !(await activityBelongsToUser(data.activityId, userId))) {
-    return { error: 'Activity not found' }
-  }
-
   // Start-anchor seeding: `anchorStartAt` is input-only (never a column, see
   // src/lib/schemas/series.ts) — it is not referenced below, so it is
   // implicitly stripped before insert.
@@ -104,12 +88,13 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
     .insert(eventSeries)
     .values({
       userId,
-      activityId: data.activityId ?? null,
       title: data.title,
       description: data.description ?? null,
       location: data.location ?? null,
       color: data.color ?? null,
       visibility,
+      tracked: data.tracked ?? false,
+      weeklyTarget: data.weeklyTarget ?? null,
       freq: data.freq,
       weekdays: data.weekdays ?? null,
       dayOfMonth: data.dayOfMonth ?? null,
@@ -129,7 +114,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   await generateEventsForSeries(series, new Date())
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, seriesId: series.id }, 'Series created')
   return { data: series }
 }
@@ -155,12 +140,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
 
   if (!current) return { error: 'Not found' }
 
-  if (fields.activityId && !(await activityBelongsToUser(fields.activityId, userId))) {
-    return { error: 'Activity not found' }
-  }
-
-  // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts —
-  // and updateActivity's full re-validation): a partial payload can enforce
+  // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
+  // partial payload can enforce
   // field-level rules but not the per-freq cross-field invariants it can't
   // see. Merge the input over the stored row and re-validate the WHOLE
   // object against the full create schema BEFORE writing.
@@ -174,12 +155,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   // per-freq superRefine (monthly forbids weekdays).
   const freqChanging = fields.freq !== undefined && fields.freq !== current.freq
   const merged = {
-    activityId: fields.activityId !== undefined ? fields.activityId : current.activityId,
     title: fields.title !== undefined ? fields.title : current.title,
     description: fields.description !== undefined ? fields.description : current.description,
     location: fields.location !== undefined ? fields.location : current.location,
     color: fields.color !== undefined ? fields.color : current.color,
     visibility: fields.visibility !== undefined ? fields.visibility : current.visibility,
+    tracked: fields.tracked !== undefined ? fields.tracked : current.tracked,
+    weeklyTarget: fields.weeklyTarget !== undefined ? fields.weeklyTarget : current.weeklyTarget,
     freq: fields.freq !== undefined ? fields.freq : current.freq,
     weekdays:
       fields.weekdays !== undefined
@@ -222,8 +204,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
 
   // A rule-shape edit (any field that changes what/when the sweep generates)
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
-  // edit (title/description/location/color/activityId) never retro-edits
-  // existing rows — fill fields apply at generation time only.
+  // edit (title/description/location/color/visibility/tracked/weeklyTarget)
+  // never retro-edits existing rows — fill fields apply at generation time only.
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -238,12 +220,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
 
   const now = new Date()
   const updateValues: Partial<SeriesInsert> = {
-    activityId: merged.activityId ?? null,
     title: merged.title,
     description: merged.description ?? null,
     location: merged.location ?? null,
     color: merged.color ?? null,
     visibility: merged.visibility,
+    tracked: merged.tracked,
+    weeklyTarget: merged.weeklyTarget ?? null,
     freq: merged.freq,
     weekdays: merged.weekdays ?? null,
     dayOfMonth: merged.dayOfMonth ?? null,
@@ -283,7 +266,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   }
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, seriesId: id, ruleChanged }, 'Series updated')
   return { data: updated }
 }
@@ -303,8 +286,7 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   const now = new Date()
 
   // Sequential deletes (no db.transaction — the neon-http driver used here
-  // does not support transactions; mirrors deleteActivity's sequential-delete
-  // shape, src/server/actions/activities.ts). `deleteFuture` removes only
+  // does not support transactions). `deleteFuture` removes only
   // future pending occurrences before the series row goes; `keep` leaves
   // every occurrence in place — the FK's SET NULL (events.seriesId) unlinks
   // them from the deleted series. Past/completed rows are untouched either
@@ -330,7 +312,7 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   if (deleted.length === 0) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/activities')
+  revalidatePath('/habits')
   logger.info({ userId, seriesId: id, mode }, 'Series deleted')
   return { data: { success: true } }
 }

@@ -74,7 +74,8 @@ describe('createSeriesSchema — valid payloads per freq', () => {
     const r = createSeriesSchema.safeParse({
       ...base,
       freq: 'daily',
-      activityId: crypto.randomUUID(),
+      tracked: true,
+      weeklyTarget: 7,
       description: 'Daily huddle',
       location: 'Zoom',
       color: 'blue',
@@ -92,6 +93,32 @@ describe('createSeriesSchema — valid payloads per freq', () => {
       anchorStartAt: '2026-09-03T09:00:00.000Z',
     })
     expect(r.success).toBe(true)
+  })
+})
+
+describe('createSeriesSchema — habit tracking', () => {
+  it('accepts tracked with a weekly target', () => {
+    const r = createSeriesSchema.safeParse({
+      ...base,
+      freq: 'daily',
+      tracked: true,
+      weeklyTarget: 5,
+    })
+    expect(r.success && r.data).toMatchObject({ tracked: true, weeklyTarget: 5 })
+  })
+
+  it.each([0, 51, 2.5])('rejects weeklyTarget %s', (weeklyTarget) => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', weeklyTarget })
+    expect(r.success).toBe(false)
+  })
+
+  it('strips a legacy activityId key (activities retired, migration 0028)', () => {
+    const r = createSeriesSchema.safeParse({
+      ...base,
+      freq: 'daily',
+      activityId: crypto.randomUUID(),
+    })
+    expect(r.success && 'activityId' in r.data).toBe(false)
   })
 })
 
@@ -385,6 +412,20 @@ describe('updateSeriesSchema', () => {
     // updateSeriesSchema does not carry superRefine — merge-then-revalidate in the action.
     const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), freq: 'weekly' })
     expect(r.success).toBe(true)
+  })
+
+  it('accepts a tracking update', () => {
+    const r = updateSeriesSchema.safeParse({
+      id: crypto.randomUUID(),
+      tracked: true,
+      weeklyTarget: 2,
+    })
+    expect(r.success).toBe(true)
+  })
+
+  it('rejects an out-of-range weeklyTarget update', () => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), weeklyTarget: 51 })
+    expect(r.success).toBe(false)
   })
 
   it('accepts a visibility update', () => {

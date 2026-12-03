@@ -2,33 +2,22 @@ import { describe, it, expect } from 'vitest'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 
 describe('createEventSchema', () => {
-  it('accepts a minimal payload with no activityId', () => {
+  it('accepts a minimal payload', () => {
     const r = createEventSchema.safeParse({ title: 'Standalone dentist visit' })
     expect(r.success).toBe(true)
   })
 
-  it('accepts a null activityId (standalone event)', () => {
-    const r = createEventSchema.safeParse({ title: 'Standalone', activityId: null })
+  it('strips a legacy activityId key (activities retired, migration 0028)', () => {
+    const r = createEventSchema.safeParse({ title: 'Gym', activityId: crypto.randomUUID() })
     expect(r.success).toBe(true)
-  })
-
-  it('accepts a valid uuid activityId', () => {
-    const r = createEventSchema.safeParse({
-      title: 'Gym session',
-      activityId: crypto.randomUUID(),
-    })
-    expect(r.success).toBe(true)
-  })
-
-  it('rejects a non-uuid activityId', () => {
-    const r = createEventSchema.safeParse({ title: 'Gym session', activityId: 'nope' })
-    expect(r.success).toBe(false)
+    expect(r.success && 'activityId' in r.data).toBe(false)
   })
 
   it('accepts full optional fields', () => {
     const r = createEventSchema.safeParse({
       title: 'Gym session',
-      activityId: crypto.randomUUID(),
+      tracked: true,
+      weeklyTarget: 3,
       startAt: '2026-07-20T09:00:00.000Z',
       endAt: '2026-07-20T10:00:00.000Z',
       allDay: false,
@@ -47,6 +36,31 @@ describe('createEventSchema', () => {
   it('rejects a non-datetime startAt', () => {
     const r = createEventSchema.safeParse({ title: 'x', startAt: 'not-a-date' })
     expect(r.success).toBe(false)
+  })
+})
+
+describe('createEventSchema — habit tracking', () => {
+  it('accepts tracked with a weekly target', () => {
+    const r = createEventSchema.safeParse({ title: 'Run', tracked: true, weeklyTarget: 3 })
+    expect(r.success && r.data).toMatchObject({ tracked: true, weeklyTarget: 3 })
+  })
+
+  it('accepts omitted tracking fields and a null weekly target', () => {
+    expect(createEventSchema.safeParse({ title: 'x' }).success).toBe(true)
+    expect(createEventSchema.safeParse({ title: 'x', weeklyTarget: null }).success).toBe(true)
+  })
+
+  it.each([0, -1, 1.5, 51, '3'])('rejects weeklyTarget %s', (weeklyTarget) => {
+    expect(createEventSchema.safeParse({ title: 'x', weeklyTarget }).success).toBe(false)
+  })
+
+  it('accepts the weekly-target bounds 1 and 50', () => {
+    expect(createEventSchema.safeParse({ title: 'x', weeklyTarget: 1 }).success).toBe(true)
+    expect(createEventSchema.safeParse({ title: 'x', weeklyTarget: 50 }).success).toBe(true)
+  })
+
+  it('rejects a non-boolean tracked', () => {
+    expect(createEventSchema.safeParse({ title: 'x', tracked: 'yes' }).success).toBe(false)
   })
 })
 
@@ -141,9 +155,18 @@ describe('updateEventSchema', () => {
     expect(r.success).toBe(true)
   })
 
-  it('accepts clearing activityId to null (detach from activity)', () => {
-    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), activityId: null })
+  it('accepts a tracking update', () => {
+    const r = updateEventSchema.safeParse({
+      id: crypto.randomUUID(),
+      tracked: false,
+      weeklyTarget: null,
+    })
     expect(r.success).toBe(true)
+  })
+
+  it('rejects an out-of-range weeklyTarget update', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), weeklyTarget: 0 })
+    expect(r.success).toBe(false)
   })
 
   it('accepts a visibility update', () => {

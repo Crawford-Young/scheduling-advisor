@@ -6,9 +6,7 @@ const mockInsertValues = vi.hoisted(() =>
 )
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
-const mockSelectWhere = vi.hoisted(() => vi.fn())
-const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+const mockSelect = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
@@ -20,26 +18,18 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { insert: mockInsert, select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
-  activities: { id: 'activities.id', userId: 'activities.userId' },
   events: { id: 'events.id', userId: 'events.userId' },
-}))
-vi.mock('drizzle-orm', () => ({
-  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
-  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
-  inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),
 }))
 
 import { createEvents } from '@/server/actions/chat-mutations'
 import { revalidatePath } from 'next/cache'
 import { events } from '@/db/schema'
 
-const ACTIVITY_ID = '660e8400-e29b-41d4-a716-446655440001'
-
 function insertedRow(id: string): Record<string, unknown> {
   return {
     id,
     userId: 'user-123',
-    activityId: null,
+    seriesId: null,
     title: id,
     startAt: new Date('2026-06-03T12:00:00.000Z'),
     endAt: new Date('2026-06-03T13:00:00.000Z'),
@@ -60,9 +50,6 @@ describe('createEvents (mass tool)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([insertedRow('e1')])
-    // Default: any activityId referenced in a batch resolves "owned" —
-    // ownership-specific tests override with mockResolvedValueOnce([]).
-    mockSelectWhere.mockResolvedValue([{ id: ACTIVITY_ID }])
   })
 
   it('returns Unauthorized when no session', async () => {
@@ -149,69 +136,25 @@ describe('createEvents (mass tool)', () => {
     }
     expect(valuesArg[0]!.startAt).toEqual(new Date('2026-06-01T07:00:00.000Z'))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/activities')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
     expect(result).toEqual({ data: inserted })
   })
 
-  it('links each row to a provided activityId while keeping rows independent', async () => {
+  it('carries per-row habit tracking while keeping rows independent', async () => {
     await createEvents({
-      events: [
-        { title: 'Gym A', activityId: ACTIVITY_ID },
-        { title: 'Gym B', activityId: ACTIVITY_ID },
-      ],
+      events: [{ title: 'Gym A', tracked: true, weeklyTarget: 2 }, { title: 'Lunch' }],
     })
 
     const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(valuesArg.every((r) => r.activityId === ACTIVITY_ID)).toBe(true)
+    expect(valuesArg[0]).toMatchObject({ tracked: true, weeklyTarget: 2 })
+    expect(valuesArg[1]).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
-  describe('activityId ownership (A9 hardening)', () => {
-    it('skips the ownership check when no event in the batch references an activityId', async () => {
-      await createEvents({ events: [{ title: 'Standalone' }] })
+  it('never reads or writes an activity link (activities retired, migration 0028)', async () => {
+    await createEvents({ events: [{ title: 'Gym A', activityId: crypto.randomUUID() }] })
 
-      expect(mockSelect).not.toHaveBeenCalled()
-    })
-
-    it('rejects the whole batch when a referenced activityId does not belong to the caller', async () => {
-      mockSelectWhere.mockResolvedValueOnce([])
-
-      const result = await createEvents({
-        events: [{ title: 'Gym A', activityId: ACTIVITY_ID }],
-      })
-
-      expect(result).toEqual({ error: 'Activity not found' })
-      expect(mockInsert).not.toHaveBeenCalled()
-    })
-
-    it('rejects the whole batch when only one of several referenced activityIds is unowned', async () => {
-      const OTHER_ACTIVITY_ID = '770e8400-e29b-41d4-a716-446655440002'
-      mockSelectWhere.mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // OTHER_ACTIVITY_ID missing
-
-      const result = await createEvents({
-        events: [
-          { title: 'Gym A', activityId: ACTIVITY_ID },
-          { title: 'Yoga B', activityId: OTHER_ACTIVITY_ID },
-        ],
-      })
-
-      expect(result).toEqual({ error: 'Activity not found' })
-      expect(mockInsert).not.toHaveBeenCalled()
-    })
-
-    it('inserts when every referenced activityId belongs to the caller', async () => {
-      mockSelectWhere.mockResolvedValueOnce([{ id: ACTIVITY_ID }])
-      const inserted = [insertedRow('e1'), insertedRow('e2')]
-      mockInsertReturning.mockResolvedValueOnce(inserted)
-
-      const result = await createEvents({
-        events: [
-          { title: 'Gym A', activityId: ACTIVITY_ID },
-          { title: 'Gym B', activityId: ACTIVITY_ID },
-        ],
-      })
-
-      expect(mockInsert).toHaveBeenCalledWith(events)
-      expect(result).toEqual({ data: inserted })
-    })
+    expect(mockSelect).not.toHaveBeenCalled()
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(valuesArg[0]).not.toHaveProperty('activityId')
   })
 })

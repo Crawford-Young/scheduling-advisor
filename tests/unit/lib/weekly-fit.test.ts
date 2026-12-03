@@ -52,49 +52,100 @@ describe('localWeekBounds', () => {
 })
 
 describe('computeWeeklyFit', () => {
-  const activity = { id: 'act-1', weeklyTargetSessions: 3 }
   // Wednesday Jan 7 2026 (local) — week bounds are Jan 4 (inclusive) .. Jan 11 (exclusive).
   const now = new Date(2026, 0, 7, 12, 0)
 
-  it("counts only this activity's completed events inside the local week", () => {
-    const events = [
-      { activityId: 'act-1', status: 'completed', startAt: new Date(2026, 0, 5, 9, 0) },
-      { activityId: 'act-1', status: 'completed', startAt: new Date(2026, 0, 9, 9, 0) },
-    ]
+  describe('a tracked series habit', () => {
+    const habit = { kind: 'series', id: 'ser-1', weeklyTarget: 3 } as const
 
-    expect(computeWeeklyFit(activity, events, now)).toEqual({ completed: 2, target: 3 })
+    it("counts this series' completed occurrences inside the local week", () => {
+      const events = [
+        { id: 'e1', seriesId: 'ser-1', status: 'completed', startAt: new Date(2026, 0, 5, 9, 0) },
+        { id: 'e2', seriesId: 'ser-1', status: 'completed', startAt: new Date(2026, 0, 9, 9, 0) },
+      ]
+
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 2, target: 3 })
+    })
+
+    it('excludes occurrences of another series and standalone events', () => {
+      const events = [
+        { id: 'e1', seriesId: 'ser-2', status: 'completed', startAt: new Date(2026, 0, 5, 9, 0) },
+        { id: 'ser-1', seriesId: null, status: 'completed', startAt: new Date(2026, 0, 5, 9, 0) },
+      ]
+
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 0, target: 3 })
+    })
+
+    it('excludes pending (non-completed) occurrences', () => {
+      const events = [
+        { id: 'e1', seriesId: 'ser-1', status: 'pending', startAt: new Date(2026, 0, 5, 9, 0) },
+      ]
+
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 0, target: 3 })
+    })
+
+    it('excludes occurrences outside the local week (before start, or at/after the exclusive end)', () => {
+      const events = [
+        { id: 'e1', seriesId: 'ser-1', status: 'completed', startAt: new Date(2026, 0, 3, 23, 59) },
+        { id: 'e2', seriesId: 'ser-1', status: 'completed', startAt: new Date(2026, 0, 11, 0, 0) },
+      ]
+
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 0, target: 3 })
+    })
+
+    it('excludes occurrences with a null startAt', () => {
+      const events = [{ id: 'e1', seriesId: 'ser-1', status: 'completed', startAt: null }]
+
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 0, target: 3 })
+    })
+
+    it("always returns the series' weeklyTarget as target, even with zero events", () => {
+      expect(computeWeeklyFit(habit, [], now)).toEqual({ completed: 0, target: 3 })
+    })
+
+    it('reports a null target when the series has no weekly target', () => {
+      expect(computeWeeklyFit({ ...habit, weeklyTarget: null }, [], now)).toEqual({
+        completed: 0,
+        target: null,
+      })
+    })
   })
 
-  it('excludes events belonging to a different activity', () => {
-    const events = [
-      { activityId: 'act-2', status: 'completed', startAt: new Date(2026, 0, 5, 9, 0) },
-    ]
+  describe('a tracked standalone event habit', () => {
+    const habit = { kind: 'event', id: 'evt-1', weeklyTarget: 2 } as const
 
-    expect(computeWeeklyFit(activity, events, now)).toEqual({ completed: 0, target: 3 })
-  })
+    it('counts itself once when completed inside the local week', () => {
+      const events = [
+        { id: 'evt-1', seriesId: null, status: 'completed', startAt: new Date(2026, 0, 6, 9, 0) },
+        { id: 'evt-2', seriesId: null, status: 'completed', startAt: new Date(2026, 0, 6, 9, 0) },
+      ]
 
-  it('excludes pending (non-completed) events', () => {
-    const events = [{ activityId: 'act-1', status: 'pending', startAt: new Date(2026, 0, 5, 9, 0) }]
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 1, target: 2 })
+    })
 
-    expect(computeWeeklyFit(activity, events, now)).toEqual({ completed: 0, target: 3 })
-  })
+    it('counts nothing when it is pending or outside the week', () => {
+      expect(
+        computeWeeklyFit(
+          habit,
+          [{ id: 'evt-1', seriesId: null, status: 'pending', startAt: new Date(2026, 0, 6) }],
+          now,
+        ),
+      ).toEqual({ completed: 0, target: 2 })
+      expect(
+        computeWeeklyFit(
+          habit,
+          [{ id: 'evt-1', seriesId: null, status: 'completed', startAt: new Date(2026, 0, 12) }],
+          now,
+        ),
+      ).toEqual({ completed: 0, target: 2 })
+    })
 
-  it('excludes events outside the local week window (before start, or at/after the exclusive end)', () => {
-    const events = [
-      { activityId: 'act-1', status: 'completed', startAt: new Date(2026, 0, 3, 23, 59) },
-      { activityId: 'act-1', status: 'completed', startAt: new Date(2026, 0, 11, 0, 0) },
-    ]
+    it("does not count a series occurrence whose seriesId equals the event's id", () => {
+      const events = [
+        { id: 'x', seriesId: 'evt-1', status: 'completed', startAt: new Date(2026, 0, 6, 9, 0) },
+      ]
 
-    expect(computeWeeklyFit(activity, events, now)).toEqual({ completed: 0, target: 3 })
-  })
-
-  it('excludes events with a null startAt', () => {
-    const events = [{ activityId: 'act-1', status: 'completed', startAt: null }]
-
-    expect(computeWeeklyFit(activity, events, now)).toEqual({ completed: 0, target: 3 })
-  })
-
-  it('always returns the activity weeklyTargetSessions as target, even with zero events', () => {
-    expect(computeWeeklyFit(activity, [], now)).toEqual({ completed: 0, target: 3 })
+      expect(computeWeeklyFit(habit, events, now)).toEqual({ completed: 0, target: 2 })
+    })
   })
 })

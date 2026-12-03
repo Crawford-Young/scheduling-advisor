@@ -167,7 +167,7 @@ function toPublicWeekEvent(row: EventRowDb): ProfileWeekEvent {
 /**
  * Sanitizes a `busy`-visibility row down to the three timing fields a
  * non-owner viewer may see — constructed field-by-field, NEVER spread from
- * the row, so title/location/description/color/activityId never leave the
+ * the row, so title/location/description/color/seriesId never leave the
  * server for a row the viewer isn't fully allowed to see.
  */
 function toBusyWeekEvent(row: EventRowDb): ProfileWeekEvent {

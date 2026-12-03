@@ -16,10 +16,10 @@ export async function getUserEvents(): Promise<EventRowDb[]> {
 }
 
 /**
- * Standalone events for the user — no linked activity AND no linked series
- * (`activityId IS NULL AND seriesId IS NULL`), earliest first, including past
- * events. Occurrences generated from a standalone series carry `seriesId` and
- * belong to the "Repeating events" section instead, not here.
+ * One-off events for the user — untracked AND not from a series
+ * (`tracked = false AND seriesId IS NULL`), earliest first, including past
+ * events. A series' occurrences belong to the "Repeating events" (or Habits)
+ * section, and a tracked standalone event is a habit, so neither renders here.
  */
 export async function getStandaloneEvents(): Promise<EventRowDb[]> {
   const session = await auth()
@@ -28,7 +28,7 @@ export async function getStandaloneEvents(): Promise<EventRowDb[]> {
     .select()
     .from(events)
     .where(
-      and(eq(events.userId, session.user.id), isNull(events.activityId), isNull(events.seriesId)),
+      and(eq(events.userId, session.user.id), eq(events.tracked, false), isNull(events.seriesId)),
     )
     .orderBy(asc(events.startAt))
 }

@@ -43,10 +43,6 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/db/schema', () => ({
-  activities: {
-    id: 'activities.id',
-    userId: 'activities.userId',
-  },
   events: {
     id: 'events.id',
     userId: 'events.userId',
@@ -76,11 +72,10 @@ vi.mock('@/server/generation', () => ({
 
 import { createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
 import { revalidatePath } from 'next/cache'
-import { activities, events, eventSeries, calendarPrefs } from '@/db/schema'
+import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, gt } from 'drizzle-orm'
 
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
-const ACTIVITY_ID = '660e8400-e29b-41d4-a716-446655440001'
 const OTHER_SERIES_ID = '770e8400-e29b-41d4-a716-446655440002'
 
 const VALID_WEEKLY_CREATE = {
@@ -95,12 +90,14 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
   return {
     id: VALID_ID,
     userId: 'user-123',
-    activityId: null,
     title: 'Standup',
     description: null,
     location: null,
     color: null,
     visibility: 'private',
+    tracked: false,
+    weeklyTarget: null,
+    plan: null,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
@@ -132,9 +129,8 @@ describe('createSeries', () => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([seriesRow()])
     mockGenerateEventsForSeries.mockResolvedValue(0)
-    // Default: any activityId ownership check resolves "owned" — individual
-    // tests override with mockResolvedValueOnce([]) to simulate a miss.
-    mockSelectLimit.mockResolvedValue([{ id: ACTIVITY_ID }])
+    // Default: the visibility cascade finds no prefs row.
+    mockSelectLimit.mockResolvedValue([])
   })
 
   it('returns Unauthorized when no session', async () => {
@@ -190,11 +186,16 @@ describe('createSeries', () => {
         freq: 'weekly',
         weekdays: [1, 3, 5],
         generatedThrough: null,
+        tracked: false,
+        weeklyTarget: null,
       }),
+    )
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.not.objectContaining({ activityId: expect.anything() }),
     )
     expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/activities')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
     expect(result).toEqual({ data: inserted })
   })
 
@@ -227,30 +228,19 @@ describe('createSeries', () => {
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
   })
 
-  it('rejects a foreign activityId and does not insert', async () => {
-    mockSelectLimit.mockResolvedValueOnce([])
+  it('reads only the visibility cascade — no activity lookup remains (migration 0028)', async () => {
+    await createSeries({ ...VALID_WEEKLY_CREATE, activityId: VALID_ID })
 
-    const result = await createSeries({ ...VALID_WEEKLY_CREATE, activityId: ACTIVITY_ID })
-
-    expect(result).toEqual({ error: 'Activity not found' })
-    expect(mockInsert).not.toHaveBeenCalled()
-  })
-
-  it('inserts when the activityId belongs to the caller', async () => {
-    mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }])
-    const inserted = seriesRow({ id: 'series-owned', activityId: ACTIVITY_ID })
-    mockInsertReturning.mockResolvedValueOnce([inserted])
-
-    const result = await createSeries({ ...VALID_WEEKLY_CREATE, activityId: ACTIVITY_ID })
-
-    expect(result).toEqual({ data: inserted })
-  })
-
-  it('skips the activityId ownership check for a standalone series, but still resolves the visibility cascade (V3)', async () => {
-    await createSeries(VALID_WEEKLY_CREATE)
-
-    expect(mockSelectFrom).not.toHaveBeenCalledWith(activities)
+    expect(mockSelectFrom).toHaveBeenCalledTimes(1)
     expect(mockSelectFrom).toHaveBeenCalledWith(calendarPrefs)
+  })
+
+  it('inserts a tracked series with its weekly target (a habit)', async () => {
+    await createSeries({ ...VALID_WEEKLY_CREATE, tracked: true, weeklyTarget: 3 })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
+    )
   })
 
   it('inserts weekdays as null for a daily series (no weekdays field)', async () => {
@@ -294,16 +284,6 @@ describe('createSeries', () => {
       expect(mockInsertValues).toHaveBeenCalledWith(
         expect.objectContaining({ visibility: 'private' }),
       )
-    })
-
-    it('resolves both the activityId ownership check and the visibility cascade when an activityId is supplied', async () => {
-      mockSelectLimit
-        .mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // ownership check
-        .mockResolvedValueOnce([{ defaultVisibility: 'busy' }]) // prefs cascade
-
-      await createSeries({ ...VALID_WEEKLY_CREATE, activityId: ACTIVITY_ID })
-
-      expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ visibility: 'busy' }))
     })
   })
 })
@@ -386,54 +366,44 @@ describe('updateSeries', () => {
     expect(result).toEqual({ data: seriesRow({ visibility: 'public' }) })
   })
 
-  it('fill-only edit (activityId) also touches no events', async () => {
-    const current = seriesRow()
-    mockSelectLimit.mockResolvedValueOnce([current]) // current-row fetch
-    mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // ownership check: owned
-    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ activityId: ACTIVITY_ID })])
+  it('fill-only edit (tracking) updates the row, touches no events, and does not regenerate', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ tracked: true, weeklyTarget: 3 })])
 
-    await updateSeries({ id: VALID_ID, activityId: ACTIVITY_ID })
+    const result = await updateSeries({ id: VALID_ID, tracked: true, weeklyTarget: 3 })
 
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
+    )
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.not.objectContaining({ generatedThrough: expect.anything() }),
+    )
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(result).toEqual({ data: seriesRow({ tracked: true, weeklyTarget: 3 }) })
   })
 
-  describe('activityId ownership on reattach', () => {
-    it('rejects a foreign activityId and does not write', async () => {
-      mockSelectLimit.mockResolvedValueOnce([seriesRow()]) // current-row fetch
-      mockSelectLimit.mockResolvedValueOnce([]) // ownership check: not found
+  it('keeps the stored tracking fields when the payload omits them', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true, weeklyTarget: 4 })])
 
-      const result = await updateSeries({ id: VALID_ID, activityId: ACTIVITY_ID })
+    await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
-      expect(result).toEqual({ error: 'Activity not found' })
-      expect(mockUpdate).not.toHaveBeenCalled()
-    })
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ tracked: true, weeklyTarget: 4 }),
+    )
+  })
 
-    it('allows reattaching to an activityId the caller owns', async () => {
-      mockSelectLimit.mockResolvedValueOnce([seriesRow()]) // current-row fetch
-      mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // ownership check: owned
-      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ activityId: ACTIVITY_ID })])
+  it('clears the weekly target to null when explicitly sent', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ tracked: true, weeklyTarget: 4 })])
 
-      const result = await updateSeries({ id: VALID_ID, activityId: ACTIVITY_ID })
+    await updateSeries({ id: VALID_ID, weeklyTarget: null })
 
-      expect(result).toEqual({ data: seriesRow({ activityId: ACTIVITY_ID }) })
-    })
-
-    it('skips the ownership check when clearing activityId to null (detach)', async () => {
-      mockSelectLimit.mockResolvedValueOnce([seriesRow({ activityId: ACTIVITY_ID })])
-      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ activityId: null })])
-
-      const result = await updateSeries({ id: VALID_ID, activityId: null })
-
-      expect(mockSelect).toHaveBeenCalledTimes(1)
-      expect(result).toEqual({ data: seriesRow({ activityId: null }) })
-    })
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ weeklyTarget: null }))
   })
 
   it('updates every fill field + monthly day-mode rule field when all are explicitly provided', async () => {
     const current = seriesRow({ freq: 'daily', weekdays: null })
     mockSelectLimit.mockResolvedValueOnce([current]) // current-row fetch
-    mockSelectLimit.mockResolvedValueOnce([{ id: ACTIVITY_ID }]) // ownership check: owned
     const fullEdit = {
       id: VALID_ID,
       title: 'Rent due',
@@ -441,7 +411,8 @@ describe('updateSeries', () => {
       location: 'Bank app',
       color: 'red',
       visibility: 'busy' as const,
-      activityId: ACTIVITY_ID,
+      tracked: true,
+      weeklyTarget: 1,
       freq: 'monthly' as const,
       dayOfMonth: 15,
       startMinutes: 600,
@@ -460,7 +431,8 @@ describe('updateSeries', () => {
         location: 'Bank app',
         color: 'red',
         visibility: 'busy',
-        activityId: ACTIVITY_ID,
+        tracked: true,
+        weeklyTarget: 1,
         freq: 'monthly',
         dayOfMonth: 15,
         startMinutes: 600,
@@ -724,7 +696,7 @@ describe('deleteSeries', () => {
     expect(mockDelete).toHaveBeenCalledTimes(1)
     expect(mockDelete).toHaveBeenCalledWith(eventSeries)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/activities')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
     expect(result).toEqual({ data: { success: true } })
   })
 
