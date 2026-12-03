@@ -142,7 +142,8 @@ describe('SessionPlanView — one route', () => {
 
     const first = items[0]!
     expect(first).toHaveTextContent('01')
-    expect(within(first).getByRole('heading', { name: 'Push-up' })).toBeInTheDocument()
+    // The session page's item headings stay h3 (cybond-specs#8 left them alone).
+    expect(within(first).getByRole('heading', { name: 'Push-up' }).tagName).toBe('H3')
     expect(first).toHaveTextContent('Incline push-up')
     expect(first).toHaveTextContent('3 sets of 5 to 8, rest 90 s')
     expect(within(first).getByText('Brace your core')).toBeInTheDocument()

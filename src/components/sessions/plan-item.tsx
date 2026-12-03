@@ -9,6 +9,8 @@ import { ExerciseDiagramView } from './exercise-diagram'
 // sees on a profile (cybond-specs#8). No state, no timers here.
 
 const INDEX_PAD_WIDTH = 2
+// In a narrow container a picture never outgrows the column it sits in.
+const COMPACT_DIAGRAM_CLASS = 'max-w-full'
 
 type CircuitPart = Extract<SessionItem['dose'], { kind: 'circuit' }>['parts'][number]
 
@@ -45,7 +47,12 @@ function CircuitParts({
           className={compact ? 'flex flex-col gap-2' : 'flex flex-col gap-2 sm:flex-row sm:gap-3'}
         >
           {part.diagram !== undefined && (
-            <ExerciseDiagramView diagram={part.diagram} itemName={part.name} size="part" />
+            <ExerciseDiagramView
+              diagram={part.diagram}
+              itemName={part.name}
+              size="part"
+              className={compact ? COMPACT_DIAGRAM_CLASS : undefined}
+            />
           )}
           <div className="min-w-0 flex-1 space-y-1">
             <p className="font-medium break-words">{part.name}</p>
@@ -83,8 +90,10 @@ export function PlanItem({
   compact = false,
 }: PlanItemProps): React.JSX.Element {
   return (
-    <li aria-labelledby={headingId}>
-      <Card className={compact ? 'flex gap-3 p-3 shadow-none' : 'flex gap-4 p-4 shadow-none'}>
+    <li aria-labelledby={headingId} className={compact ? 'min-w-0' : undefined}>
+      <Card
+        className={compact ? 'flex min-w-0 gap-3 p-3 shadow-none' : 'flex gap-4 p-4 shadow-none'}
+      >
         <span aria-hidden="true" className="text-muted-foreground font-mono text-sm tabular-nums">
           {String(index + 1).padStart(INDEX_PAD_WIDTH, '0')}
         </span>
@@ -97,7 +106,12 @@ export function PlanItem({
           }
         >
           {item.diagram !== undefined && (
-            <ExerciseDiagramView diagram={item.diagram} itemName={item.name} size="thumbnail" />
+            <ExerciseDiagramView
+              diagram={item.diagram}
+              itemName={item.name}
+              size="thumbnail"
+              className={compact ? COMPACT_DIAGRAM_CLASS : undefined}
+            />
           )}
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-start justify-between gap-3">

@@ -40,9 +40,10 @@ function SharedExercise({ plan }: { readonly plan: SessionPlan }): React.JSX.Ele
   const headingId = useId()
   return (
     <section aria-labelledby={headingId} className="border-border space-y-2 border-t px-3 py-2">
-      <p id={headingId} className="text-foreground text-xs font-medium">
+      {/* h2: the popover follows the profile's h1; plan items are h3 below it. */}
+      <h2 id={headingId} className="text-foreground text-xs font-medium">
         {EXERCISE_HEADING}
-      </p>
+      </h2>
       <ReadOnlyPlan plan={plan} />
     </section>
   )
@@ -67,9 +68,13 @@ export function SharedDetailsView({
     (block): block is Extract<SharedDetailBlock, { kind: 'exercise' }> => block.kind === 'exercise',
   )
   return (
-    <>
+    // Never wider than the library popover (w-72): shrinks to it and breaks
+    // long words anywhere. Where the popover sits horizontally (it can run
+    // past a 390 px viewport) is the library's placement, not this content's
+    // width — tracked in issue #99.
+    <div className="w-full max-w-full min-w-0 wrap-anywhere">
       {views.length > 0 && <EventDetailsView views={views} />}
       {exercise !== undefined && <SharedExercise plan={exercise.plan} />}
-    </>
+    </div>
   )
 }

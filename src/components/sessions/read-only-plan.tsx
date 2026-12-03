@@ -16,7 +16,7 @@ export function ReadOnlyPlan({ plan }: { readonly plan: SessionPlan }): React.JS
   const baseId = useId()
   const hasChoice = plan.routes.length > 1
   return (
-    <div className="space-y-3">
+    <div className="max-w-full min-w-0 space-y-3">
       {plan.routes.map((route, routeIndex) => {
         // Plan ids are free text (may hold spaces), so DOM ids use positions.
         const routeId = `${baseId}-route-${routeIndex}`

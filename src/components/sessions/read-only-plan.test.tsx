@@ -115,6 +115,21 @@ describe('ReadOnlyPlan', () => {
     ).toBeInTheDocument()
   })
 
+  it('wraps within a narrow container: no row or picture can widen it', () => {
+    const { container } = render(<ReadOnlyPlan plan={ONE_ROUTE} />)
+    expect(container.firstElementChild).toHaveClass('min-w-0', 'max-w-full')
+    const squat = screen.getByRole('listitem', { name: 'Goblet squat' })
+    expect(squat).toHaveClass('min-w-0')
+    expect(within(squat).getByText('3 sets of 8 to 10, rest 90 s')).toHaveClass('break-words')
+    expect(within(squat).getByText('Chest up')).toHaveClass('break-words')
+    expect(within(squat).getByRole('heading', { name: 'Goblet squat' })).toHaveClass('break-words')
+    for (const picture of screen.getAllByRole('img')) {
+      expect(picture).toHaveClass('max-w-full')
+    }
+    const parts = screen.getByRole('list', { name: 'Finisher parts' })
+    expect(within(parts).getByText('30 s')).toHaveClass('break-words')
+  })
+
   it('keeps item heading ids unique across routes and instances', () => {
     const { container } = render(
       <>

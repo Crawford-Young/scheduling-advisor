@@ -14,10 +14,11 @@ import type { Visibility } from '@/lib/schemas/visibility'
 
 const sharingSetupSchema = z.strictObject({ accept: z.boolean() })
 
-// One question moves both defaults together (cybond-specs#8): accepting shares
-// events and their details with friends, declining keeps both private.
+// Accepting shares events and their details with friends (cybond-specs#8).
+// Declining only keeps details hidden: it never resets a default visibility
+// the person already chose (a new prefs row gets the column default,
+// 'private').
 const ACCEPTED_VISIBILITY: Visibility = 'friends'
-const DECLINED_VISIBILITY: Visibility = 'private'
 
 interface SharingSetupAnswer {
   readonly accepted: boolean
@@ -28,9 +29,9 @@ type SharingSetupResult = { data: SharingSetupAnswer } | { error: string }
 
 /**
  * Records the answer to the one-time sharing setup step: sets
- * `defaultVisibility` and `shareDetailsByDefault`, and stamps `sharingSetupAt`
- * so the step never shows again (server truth). Upserts the prefs row, since
- * a user who never saved Settings has none.
+ * `shareDetailsByDefault` (and, on accept only, `defaultVisibility`), and
+ * stamps `sharingSetupAt` so the step never shows again (server truth).
+ * Upserts the prefs row, since a user who never saved Settings has none.
  */
 export async function answerSharingSetup(input: unknown): Promise<SharingSetupResult> {
   const session = await auth()
@@ -46,7 +47,7 @@ export async function answerSharingSetup(input: unknown): Promise<SharingSetupRe
   const { accept } = parsed.data
   const sharingSetupAt = new Date()
   const answer = {
-    defaultVisibility: accept ? ACCEPTED_VISIBILITY : DECLINED_VISIBILITY,
+    ...(accept ? { defaultVisibility: ACCEPTED_VISIBILITY } : {}),
     shareDetailsByDefault: accept,
     sharingSetupAt,
   }

@@ -343,16 +343,6 @@ describe('getProfileWeekEvents — blocks', () => {
     ])
   })
 
-  it('an extra key stored inside a shared plan is never forwarded', async () => {
-    const poisoned = {
-      ...SHARED_EXERCISE,
-      plan: { ...PLAN, leak: 'PLAN-EXTRA-KEY-VALUE' },
-    }
-    const result = await run('non-friend', [makeRow({ details: [poisoned] })])
-    expect(JSON.stringify(result)).not.toContain('PLAN-EXTRA-KEY-VALUE')
-    expect(JSON.stringify(result)).not.toContain('leak')
-  })
-
   it('an unknown column on the row is never forwarded, for every viewer', async () => {
     for (const viewer of ['owner', 'friend', 'non-friend'] as const) {
       const result = await run(viewer, [makeRow()])

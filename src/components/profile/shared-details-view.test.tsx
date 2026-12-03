@@ -98,6 +98,37 @@ describe('SharedDetailsView', () => {
     expect(screen.queryByRole('timer')).not.toBeInTheDocument()
   })
 
+  it('gives the plan a real heading under the page h1, with items one level below', () => {
+    render(
+      <main>
+        <h1>Sam</h1>
+        <SharedDetailsView blocks={[EXERCISE]} />
+      </main>,
+    )
+    expect(screen.getByRole('heading', { name: 'Exercise plan' }).tagName).toBe('H2')
+    expect(screen.getByRole('heading', { name: 'Goblet squat' }).tagName).toBe('H3')
+  })
+
+  it('keeps heading order valid when the popover follows the page h1', async () => {
+    const { container } = render(
+      <main>
+        <h1>Sam</h1>
+        <SharedDetailsView blocks={[NOTE, EXERCISE]} />
+      </main>,
+    )
+    expect(await axe(container, { runOnly: ['heading-order'] })).toHaveNoViolations()
+  })
+
+  it('never widens the popover: its root shrinks to the popover width and wraps long words', () => {
+    const { container } = render(<SharedDetailsView blocks={[NOTE, EXERCISE]} />)
+    expect(container.firstElementChild).toHaveClass(
+      'w-full',
+      'min-w-0',
+      'max-w-full',
+      'wrap-anywhere',
+    )
+  })
+
   it('has no axe violations with every kind, in either theme', async () => {
     const { container } = render(
       <main>

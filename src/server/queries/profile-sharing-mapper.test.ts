@@ -129,10 +129,14 @@ describe('toSharedBlock (via getProfileWeekEvents, raw blocks)', () => {
     expect(out).toEqual([{ id: 'x1', kind: 'exercise', plan: PLAN }])
   })
 
-  it('an extra key stored inside the plan is NOT forwarded', async () => {
+  it('an extra key stored inside the plan is NOT forwarded (the strict re-parse drops the block)', async () => {
     const out = await details([
       { id: 'x1', kind: 'exercise', plan: { ...PLAN, leak: 'PLAN-LEAK' }, shared: true },
     ])
+    // Pins the strict re-parse in toSharedBlock: parseStoredDetails is a
+    // pass-through here, so nothing upstream rejects the key; the strict
+    // sessionPlanSchema rejects (never strips) it, so the block goes.
+    expect(out).toEqual([])
     expect(JSON.stringify(out)).not.toContain('PLAN-LEAK')
   })
 

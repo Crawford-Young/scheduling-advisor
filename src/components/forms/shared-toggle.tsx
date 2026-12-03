@@ -41,7 +41,10 @@ export function SharedToggle({
       aria-pressed={shared}
       aria-disabled={disabled}
       aria-describedby={disabledHintId ?? undefined}
-      className="aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
+      // Disabled reads as a muted icon in a dashed outline rather than a fade:
+      // an opacity fade was hard to see in the light theme and drags the icon
+      // under 3:1, while muted-foreground keeps it legible in both themes.
+      className="aria-disabled:text-muted-foreground aria-disabled:border-border aria-disabled:hover:text-muted-foreground aria-disabled:cursor-not-allowed aria-disabled:border aria-disabled:border-dashed aria-disabled:hover:bg-transparent"
       onClick={() => !disabled && onSharedChange(!shared)}
     >
       <Icon aria-hidden="true" className="size-4" />
