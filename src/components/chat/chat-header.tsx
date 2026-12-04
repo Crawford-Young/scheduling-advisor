@@ -33,9 +33,10 @@ export function ChatHeader({
       <TooltipProvider>
         <Tooltip>
           <TooltipTrigger asChild>
-            <p className="text-foreground min-w-0 flex-1 truncate px-4 text-center text-sm font-medium">
+            {/* The conversation title is the /chat/<id> page heading. */}
+            <h1 className="text-foreground min-w-0 flex-1 truncate px-4 text-center text-sm font-medium">
               {displayTitle}
-            </p>
+            </h1>
           </TooltipTrigger>
           <TooltipContent>{displayTitle}</TooltipContent>
         </Tooltip>

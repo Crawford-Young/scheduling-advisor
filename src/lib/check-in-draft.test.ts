@@ -5,6 +5,7 @@ import {
   checkInFieldGroup,
   initialItemDraft,
   markDoneIfUnset,
+  matchesSavedResults,
   type ItemDraft,
 } from './check-in-draft'
 
@@ -234,6 +235,70 @@ describe('weight on holds', () => {
     expect(buildCheckInResults([HOLD], [draft({ values: ['30', '25'], weight: '  ' })])).toEqual({
       results: [{ itemId: 'plank', status: 'done', actual: { kind: 'hold', holdSec: [30, 25] } }],
     })
+  })
+})
+
+describe('matchesSavedResults', () => {
+  const ITEMS = [SETS, SETS_PER_SIDE, DURATION, CIRCUIT]
+  const MATCHING: CheckInResult[] = [
+    { itemId: 'goblet', status: 'done', actual: { kind: 'sets', reps: [8, 8, 7] } },
+    { itemId: 'lunge', status: 'partial', actual: { kind: 'sets', reps: [6, 6, 5, 5] } },
+    { itemId: 'walk', status: 'skipped', note: 'Rain' },
+    { itemId: 'fin', status: 'done', actual: { kind: 'circuit', rounds: 3 } },
+  ]
+
+  function withResult(index: number, result: CheckInResult): CheckInResult[] {
+    return MATCHING.map((r, i) => (i === index ? result : r))
+  }
+
+  it('is true when every item has a result in its own kind and value count', () => {
+    expect(matchesSavedResults(ITEMS, MATCHING)).toBe(true)
+    expect(matchesSavedResults(ITEMS, [...MATCHING].reverse())).toBe(true)
+  })
+
+  it('is false once the plan holds more sets than the saved result', () => {
+    const grown = item({ ...SETS, dose: { ...SETS.dose, sets: 4 } as SessionItem['dose'] })
+    expect(matchesSavedResults([grown, SETS_PER_SIDE, DURATION, CIRCUIT], MATCHING)).toBe(false)
+  })
+
+  it('is false when a per-side item lost its second side, or gained one', () => {
+    const oneSide = withResult(1, {
+      itemId: 'lunge',
+      status: 'done',
+      actual: { kind: 'sets', reps: [6, 6] },
+    })
+    expect(matchesSavedResults(ITEMS, oneSide)).toBe(false)
+  })
+
+  it("is false when a saved actual is no longer the item's kind", () => {
+    const hold = withResult(0, {
+      itemId: 'goblet',
+      status: 'done',
+      actual: { kind: 'hold', holdSec: [30, 30, 30] },
+    })
+    expect(matchesSavedResults(ITEMS, hold)).toBe(false)
+  })
+
+  it('is false when an item has no result, or a result names an item not on the route', () => {
+    expect(matchesSavedResults(ITEMS, MATCHING.slice(1))).toBe(false)
+    expect(
+      matchesSavedResults(ITEMS.slice(1), [
+        ...MATCHING.slice(1),
+        { itemId: 'gone', status: 'skipped' },
+      ]),
+    ).toBe(false)
+  })
+
+  it('is false for a done result with no numbers, or a skipped one with numbers', () => {
+    expect(matchesSavedResults(ITEMS, withResult(0, { itemId: 'goblet', status: 'done' }))).toBe(
+      false,
+    )
+    const skippedWithNumbers = withResult(2, {
+      itemId: 'walk',
+      status: 'skipped',
+      actual: { kind: 'duration', minutes: 1 },
+    })
+    expect(matchesSavedResults(ITEMS, skippedWithNumbers)).toBe(false)
   })
 })
 

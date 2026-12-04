@@ -9,11 +9,11 @@ import {
   CardContent,
   CardDescription,
   CardHeader,
-  CardTitle,
   Input,
   Label,
   Textarea,
 } from '@/lib/ui'
+import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { setUsername, updateProfile } from '@/server/actions/profile'
 import { PROFILE_NAME_MAX, PROFILE_BIO_MAX } from '@/lib/schemas/profile'
 import { sanitizeUsernameInput, USERNAME_MAX, USERNAME_MIN } from '@/lib/schemas/username'
@@ -76,7 +76,7 @@ export function ProfileSection({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Profile</CardTitle>
+        <h2 className={CARD_TITLE_CLASS}>Profile</h2>
         <CardDescription>How you appear to other people on Cybond.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -157,7 +157,10 @@ export function ProfileSection({
         </div>
 
         {initialUsername !== '' ? (
-          <Link href={`/u/${initialUsername}`} className="text-primary text-xs hover:underline">
+          <Link
+            href={`/u/${initialUsername}`}
+            className="text-foreground text-xs font-medium underline underline-offset-4"
+          >
             View public profile
           </Link>
         ) : (

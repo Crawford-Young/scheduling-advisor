@@ -225,6 +225,13 @@
       "when": 1796314309452,
       "tag": "0031_harsh_vengeance",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796317968802,
+      "tag": "0032_drop_plan_and_locked",
+      "breakpoints": true
     }
   ]
 }

@@ -1,0 +1,73 @@
+import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ReflectionsPage from './page'
+
+const authMock = vi.hoisted(() => vi.fn())
+const listConversationsMock = vi.hoisted(() => vi.fn())
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    ViewTransition: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
+  }
+})
+
+vi.mock('@/auth', () => ({ auth: () => authMock() }))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+}))
+vi.mock('@/server/queries/conversations', () => ({
+  listConversations: () => listConversationsMock(),
+}))
+vi.mock('@/components/reflections/conversation-table', () => ({
+  ConversationTable: ({ conversations }: { readonly conversations: readonly unknown[] }) => (
+    <p>{conversations.length} conversations</p>
+  ),
+}))
+vi.mock('@/components/reflections/conversation-filters', () => ({
+  ConversationFilters: () => <p>filters</p>,
+}))
+vi.mock('@/components/reflections/new-conversation-button', () => ({
+  NewConversationButton: () => <button type="button">New conversation</button>,
+}))
+vi.mock('@/lib/ui', () => ({
+  StaggerReveal: ({
+    children,
+    className,
+  }: {
+    readonly children: React.ReactNode
+    readonly className?: string
+  }) => (
+    <div data-testid="stagger-reveal" className={className}>
+      {children}
+    </div>
+  ),
+}))
+
+describe('ReflectionsPage', () => {
+  beforeEach(() => {
+    authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
+    listConversationsMock.mockReset().mockResolvedValue([])
+  })
+
+  it('redirects to /login when unauthenticated', async () => {
+    authMock.mockResolvedValueOnce(null as never)
+    await expect(ReflectionsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+  })
+
+  // axe page-has-heading-one (#104). Outside the stagger: StaggerReveal wraps
+  // each child in an in-flow box, so a hidden heading inside would still open
+  // a space-y gap above the filters.
+  it('names the page with one visually hidden h1 outside the stagger', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    // getByRole throws unless exactly one h1 matches.
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading).toHaveTextContent('Reflections')
+    expect(heading).toHaveClass('sr-only')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+  })
+})

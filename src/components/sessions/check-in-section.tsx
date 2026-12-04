@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useId, useState, useTransition } from 'react'
+import { useEffect, useId, useRef, useState, useTransition } from 'react'
 import { Check, CircleCheck } from 'lucide-react'
 import { Button, Card, Input, Label, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { buildCheckInResults, checkInFieldGroup, type ItemDraft } from '@/lib/check-in-draft'
@@ -31,7 +31,10 @@ interface CheckInSectionProps {
   readonly drafts: readonly ItemDraft[]
   /** True while the drafts match the saved check-in. */
   readonly saved: boolean
-  /** Bumped on every draft edit; a save or an error belongs to the count it was made at. */
+  /**
+   * Bumped on every draft edit. A save belongs to the count it was made at; an
+   * error to the count when it is shown (a server error: when its answer arrives).
+   */
   readonly editCount: number
   readonly onItemChange: (itemId: string, draft: ItemDraft) => void
   /** Called with the edit count the save was submitted at, so later edits stay unsaved. */
@@ -190,6 +193,11 @@ export function CheckInSection({
   const baseId = useId()
   const [pending, startTransition] = useTransition()
   const [error, setError] = useState<CheckInError | null>(null)
+  // The latest edit count, read when a save's answer arrives (after the await).
+  const editCountRef = useRef(editCount)
+  useEffect(() => {
+    editCountRef.current = editCount
+  }, [editCount])
   const headingId = `${baseId}-heading`
   const errorId = `${baseId}-error`
   // Any draft edit after the error was raised makes it stale, so it is hidden.
@@ -208,17 +216,20 @@ export function CheckInSection({
       showError(built.error, built.itemId ?? null, atEdit)
       return
     }
+    // A server failure belongs to the draft as it is when the answer arrives, so
+    // an edit made while the save ran never hides why it failed; the next edit does.
     startTransition(async () => {
       try {
         const result = await saveCheckIn({ eventId, routeId: route.id, results: built.results })
         if ('error' in result) {
-          showError(typeof result.error === 'string' ? result.error : GENERIC_ERROR, null, atEdit)
+          const text = typeof result.error === 'string' ? result.error : GENERIC_ERROR
+          showError(text, null, editCountRef.current)
           return
         }
         setError(null)
         onSaved(atEdit)
       } catch {
-        showError(GENERIC_ERROR, null, atEdit)
+        showError(GENERIC_ERROR, null, editCountRef.current)
       }
     })
   }

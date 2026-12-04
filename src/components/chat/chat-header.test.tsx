@@ -32,6 +32,18 @@ describe('ChatHeader', () => {
     expect(screen.getByText('Untitled')).toBeInTheDocument()
   })
 
+  // The header only renders on /chat/<id>, where the conversation title is
+  // the page heading (axe page-has-heading-one, #104).
+  it('renders the title as the page h1', () => {
+    render(<ChatHeader title="My chat" {...baseProps} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'My chat' })).toBeInTheDocument()
+  })
+
+  it('renders Untitled as the page h1 when title is null', () => {
+    render(<ChatHeader title={null} {...baseProps} />)
+    expect(screen.getByRole('heading', { level: 1, name: 'Untitled' })).toBeInTheDocument()
+  })
+
   it('calls onBack when back button clicked', async () => {
     const user = userEvent.setup()
     const onBack = vi.fn()

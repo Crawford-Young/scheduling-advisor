@@ -146,6 +146,32 @@ export function initialItemDraft(item: SessionItem, saved: CheckInResult | undef
   }
 }
 
+/** True when a saved result is what this form would send for the item today. */
+function matchesItem(item: SessionItem, result: CheckInResult): boolean {
+  if (result.status === 'skipped') return result.actual === undefined
+  const actual = result.actual
+  if (actual?.kind !== item.dose.kind) return false
+  return actualValues(actual).length === checkInFieldGroup(item.dose).fields.length
+}
+
+/**
+ * True when the saved results still fit the CURRENT route: one result per item
+ * and none for an item the route lacks, each skipped with no numbers or in the
+ * item's own kind with one value per field. A plan edited since the save (a
+ * set added, a dose kind changed) makes this false, so the form never shows
+ * "Saved" for a draft that a save would change.
+ */
+export function matchesSavedResults(
+  items: readonly SessionItem[],
+  results: CheckInResults,
+): boolean {
+  if (results.length !== items.length) return false
+  return items.every((item) => {
+    const result = results.find((r) => r.itemId === item.id)
+    return result !== undefined && matchesItem(item, result)
+  })
+}
+
 /** A finished timer marks its item Done — never over the user's own choice. */
 export function markDoneIfUnset(draft: ItemDraft): ItemDraft {
   return draft.status === null ? { ...draft, status: 'done' } : draft

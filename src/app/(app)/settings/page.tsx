@@ -33,6 +33,10 @@ export default async function SettingsPage() {
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-5xl" style={SETTINGS_NAV_STYLE}>
+        {/* Scrolls away above the strip. Its mb-6 and the nav's -mt-6 collapse
+            to zero, so the strip starts flush under it and, once stuck, keeps
+            the height --settings-nav-h describes. */}
+        <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsNav />
         <StaggerReveal className="space-y-10 pt-6">
           <section id="profile" className="scroll-mt-[var(--settings-nav-h)]">
