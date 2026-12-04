@@ -13,9 +13,15 @@ const securityHeaders = [
   },
   {
     key: 'Content-Security-Policy',
+    // AdSense hosts (#129): one header serves every route, but the loader only
+    // renders for free members (src/components/ads/member-ad.tsx). frame-src and
+    // connect-src keep 'self', the default-src they used to fall back to; ad
+    // images ride the existing https: in img-src.
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-eval' 'unsafe-inline'",
+      "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://pagead2.googlesyndication.com https://www.googletagservices.com https://fundingchoicesmessages.google.com",
+      "frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://*.safeframe.googlesyndication.com",
+      "connect-src 'self' https://pagead2.googlesyndication.com https://*.g.doubleclick.net https://fundingchoicesmessages.google.com",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' blob: data: https:",
       "font-src 'self'",
