@@ -69,6 +69,22 @@ describe('SettingsForm', () => {
     expect(mockRefresh).toHaveBeenCalledTimes(1)
   })
 
+  // The status region is mounted (empty) before the save, so the later
+  // "Calendar saved." is an insertion a screen reader announces.
+  it('announces "Calendar saved." through a status region mounted before the save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+    render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
+    await user.click(screen.getByLabelText('24-hour time'))
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save calendar settings' }))
+    })
+    expect(status).toHaveTextContent('Calendar saved.')
+    expect(status).toHaveClass('text-success-text')
+  })
+
   it('does not refresh the route when the calendar save fails', async () => {
     const user = userEvent.setup()
     vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ error: 'boom' } as never)
@@ -77,9 +93,9 @@ describe('SettingsForm', () => {
     await act(async () => {
       await user.click(screen.getByRole('button', { name: 'Save calendar settings' }))
     })
-    expect(
-      await screen.findByText('Could not save calendar settings — try again.'),
-    ).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not save calendar settings — try again.')
+    expect(alert).toHaveClass('text-destructive-text')
     expect(mockRefresh).not.toHaveBeenCalled()
   })
 

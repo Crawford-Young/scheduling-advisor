@@ -62,7 +62,11 @@ function ResultRow({ user, relation, onSent }: ResultRowProps): React.JSX.Elemen
         ) : (
           <span className="text-muted-foreground text-sm">{RELATION_STATUS_LABEL[relation]}</span>
         )}
-        {hasError && <p className="text-destructive text-sm">{FRIEND_ACTION_ERROR_MESSAGE}</p>}
+        {hasError && (
+          <p role="alert" className="text-destructive-text text-sm">
+            {FRIEND_ACTION_ERROR_MESSAGE}
+          </p>
+        )}
       </div>
     </FriendRow>
   )

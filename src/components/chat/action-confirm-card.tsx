@@ -2,6 +2,12 @@
 import * as React from 'react'
 import { Check, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
+import {
+  ACCEPTED_BADGE_CLASS,
+  CONFIRM_BUTTON_CLASS,
+  DECLINED_BADGE_CLASS,
+  DENY_BUTTON_CLASS,
+} from '@/components/chat/decision-styles'
 
 export interface ActionConfirmCardProps {
   readonly action: string
@@ -18,13 +24,6 @@ export interface ActionConfirmCardProps {
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied'
-
-const entityBadgeClass: Record<ActionConfirmCardProps['entityType'], string> = {
-  habit: 'border-blue-500/30 bg-blue-500/10 text-blue-500',
-  goal: 'border-purple-500/30 bg-purple-500/10 text-purple-500',
-  event: 'border-green-500/30 bg-green-500/10 text-green-500',
-  activity: 'border-amber-500/30 bg-amber-500/10 text-amber-500',
-}
 
 export function ActionConfirmCard({
   action,
@@ -68,11 +67,14 @@ export function ActionConfirmCard({
             {dateTime && (
               <p className="text-muted-foreground mt-0.5 text-xs">
                 {dateTime}
+                {/* One neutral tone for every type: the word names it. A span,
+                    since a div is invalid inside this <p>. */}
                 <Badge
-                  variant="outline"
-                  className={`ml-2 text-[10px] tracking-wide uppercase ${entityBadgeClass[entityType]}`}
+                  asChild
+                  variant="secondary"
+                  className="ml-2 text-[10px] tracking-wide uppercase"
                 >
-                  {entityType}
+                  <span>{entityType}</span>
                 </Badge>
               </p>
             )}
@@ -80,38 +82,32 @@ export function ActionConfirmCard({
           </div>
 
           {state === 'pending' || state === 'denying' ? (
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-2">
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Confirm"
+                aria-label={`Confirm: ${action}`}
                 onClick={handleConfirm}
-                className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                className={CONFIRM_BUTTON_CLASS}
               >
                 <Check className="h-4 w-4" />
               </Button>
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Deny"
+                aria-label={`Deny: ${action}`}
                 onClick={handleDenyClick}
-                className="h-8 w-8 rounded-full bg-red-500/10 text-red-500 hover:bg-red-500/20"
+                className={DENY_BUTTON_CLASS}
               >
                 <X className="h-4 w-4" />
               </Button>
             </div>
           ) : state === 'confirmed' ? (
-            <Badge
-              variant="outline"
-              className="shrink-0 rounded-full border-green-500/30 bg-green-500/10 text-green-500"
-            >
+            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
               Confirmed
             </Badge>
           ) : (
-            <Badge
-              variant="outline"
-              className="shrink-0 rounded-full border-red-500/30 bg-red-500/10 text-red-500"
-            >
+            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
               Declined
             </Badge>
           )}

@@ -162,6 +162,13 @@ describe('ChatMessagesPanel', () => {
       expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
     })
 
+    it('announces the failure as an alert in the destructive text tone', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={new Error('boom')} />)
+      const alert = screen.getByRole('alert')
+      expect(alert).toHaveTextContent("Cy couldn't respond. Try again.")
+      expect(alert).toHaveClass('text-destructive-text')
+    })
+
     it('calls onRetry once when Retry is clicked', () => {
       const onRetry = vi.fn()
       render(

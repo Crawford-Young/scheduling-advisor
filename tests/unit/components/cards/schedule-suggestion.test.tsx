@@ -52,6 +52,16 @@ describe('ScheduleSuggestion', () => {
     expect(await screen.findByText(/Scheduled/)).toBeInTheDocument()
   })
 
+  // The clicked Accept unmounts with the slot list, so the outcome is spoken
+  // as a status, in the success text tone (4.5:1 in both themes).
+  it('announces the accepted slot as a status in the success text tone', async () => {
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByText('Accept')[0]!)
+    const status = await screen.findByRole('status')
+    expect(status).toHaveTextContent('Scheduled! Added to your calendar.')
+    expect(status).toHaveClass('text-success-text')
+  })
+
   it('does not set accepted when fetch fails', async () => {
     server.use(http.post('/api/calendar/events', () => HttpResponse.json({}, { status: 500 })))
     render(<ScheduleSuggestion {...baseProps} />)
@@ -83,6 +93,7 @@ describe('ScheduleSuggestion', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       "Couldn't add that slot to your calendar. Try again.",
     )
+    expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
     expect(screen.queryByText(/Failed to create event/)).not.toBeInTheDocument()
     // The slots stay so the person can retry.
     expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(2)

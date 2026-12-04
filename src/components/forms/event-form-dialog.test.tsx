@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EventFormDialog } from './event-form-dialog'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields } from './event-form-submit'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -64,6 +65,17 @@ describe('open / close + header', () => {
     expect(screen.getByRole('heading', { name: /edit event/i })).toBeInTheDocument()
   })
 
+  // The description says what this dialog does, not both modes at once.
+  it('describes a new event as creating one', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription('Create an event.')
+  })
+
+  it('describes an edit as editing the event details', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { title: 'X' } })} />)
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription('Edit event details.')
+  })
+
   it('shows "New event" when mode="create" despite seeded initialValues (create defaults)', () => {
     render(
       <EventFormDialog
@@ -84,11 +96,6 @@ describe('open / close + header', () => {
   it('shows "Edit event" when mode="edit"', () => {
     render(<EventFormDialog {...makeProps({ mode: 'edit', initialValues: { title: 'X' } })} />)
     expect(screen.getByRole('heading', { name: /edit event/i })).toBeInTheDocument()
-  })
-
-  it('renders a DialogDescription for a11y', () => {
-    render(<EventFormDialog {...makeProps()} />)
-    expect(screen.getByText(/create or edit an event/i)).toBeInTheDocument()
   })
 })
 
@@ -609,6 +616,11 @@ describe('repeat / recurrence', () => {
       />,
     )
     const group = screen.getByRole('group', { name: 'Repeat days' })
+    // 32px pills with a 40px hit area, 8px apart so the overhangs never overlap.
+    expect(group).toHaveClass('gap-2')
+    for (const pill of within(group).getAllByRole('button')) {
+      expect(pill).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+    }
     expect(within(group).getByRole('button', { name: 'Wednesday' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -1261,7 +1273,10 @@ describe('labels + validation feedback', () => {
         {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
       />,
     )
-    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    // The destructive TEXT tone: the base tone measures 3.7:1 on the dark dialog.
+    expect(screen.getByText('End time must be after the start time.')).toHaveClass(
+      'text-destructive-text',
+    )
     const save = screen.getByRole('button', { name: /save/i })
     expect(save).toBeDisabled()
     expect(save).toHaveAccessibleDescription('Fix the end time to save.')

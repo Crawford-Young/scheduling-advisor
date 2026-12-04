@@ -1,7 +1,9 @@
 import * as React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { axe } from 'jest-axe'
 import { EventProposalCard } from './event-proposal-card'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import { localDayRange } from '@/lib/chat/day-range'
@@ -10,7 +12,9 @@ import type { DayEvent } from './day-proposal-preview'
 vi.mock('@/lib/ui', () => ({
   Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   CardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
+  Badge: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <span className={className}>{children}</span>
+  ),
   Button: ({ children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
     <button {...rest}>{children}</button>
   ),
@@ -315,6 +319,62 @@ describe('EventProposalCard', () => {
     await waitFor(() => expect(screen.getByText(/added/i)).toBeInTheDocument())
   })
 
+  // Several proposals can sit in one thread: each icon button names its event.
+  it('names Confirm and Deny for the proposed event', () => {
+    render(<EventProposalCard {...baseProps()} />)
+    expect(screen.getByRole('button', { name: 'Confirm: Standup' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
+  })
+
+  it('gives Confirm and Deny a 40px hit area without growing their 32px circles', () => {
+    render(<EventProposalCard {...baseProps()} />)
+    for (const name of ['Confirm: Standup', 'Deny: Standup']) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+    }
+    // 8px apart, so the two 4px overhangs meet without overlapping.
+    expect(screen.getByRole('button', { name: 'Deny: Standup' }).parentElement).toHaveClass('gap-2')
+  })
+
+  it('marks an added proposal in the accent-subtle tone and a declined one in the destructive text tone', async () => {
+    const { unmount } = render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByText('Added')).toHaveClass(
+      'bg-accent-subtle',
+      'text-accent-subtle-foreground',
+    )
+    unmount()
+
+    render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByText('Declined')).toHaveClass('text-destructive-text')
+  })
+
+  it('announces a failed create as an alert', async () => {
+    createEventMock.mockResolvedValue({ error: 'boom' } as CreateEventResult)
+    render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't create the event. Try again.",
+    )
+  })
+
+  it('has no axe violations while pending, while denying and once added', async () => {
+    render(
+      <main>
+        <EventProposalCard {...baseProps()} />
+      </main>,
+    )
+    expect(await axe(document.body)).toHaveNoViolations()
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    expect(await axe(document.body)).toHaveNoViolations()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await screen.findByText('Added')
+    expect(await axe(document.body)).toHaveNoViolations()
+  })
+
   it('enters the error state with a Retry button when the create fails', async () => {
     createEventMock.mockResolvedValue({ error: 'boom' } as CreateEventResult)
     const props = baseProps()
@@ -419,19 +479,19 @@ describe('EventProposalCard', () => {
         />,
       )
       expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Confirm: Standup' })).toBeInTheDocument()
       expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
     })
 
     it('hides the confirm button behind a "Checking your day…" status while loading', () => {
       render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />)
-      expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Confirm: Standup' })).not.toBeInTheDocument()
       const checking = screen.getByText('Checking your day…')
       // The card's one always-mounted status region, not a region of its own.
       expect(checking.closest('[role="status"]')).toBe(screen.getByTestId('fixed-warning'))
       expect(screen.getAllByRole('status')).toHaveLength(1)
       expect(checking.closest('button')).toBeNull()
-      expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
     })
 
     it('mounts the status region empty and only then inserts "Checking your day…", so it is announced', () => {
@@ -475,7 +535,7 @@ describe('EventProposalCard', () => {
       )
       rerender(<EventProposalCard {...baseProps()} dayLookup={ready([])} />)
       expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
-      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Confirm: Standup' })).toBeInTheDocument()
     })
 
     it('spaces the status row as separate gap-2 and mt-3 classes only while it has text', () => {
@@ -490,7 +550,7 @@ describe('EventProposalCard', () => {
 
     it('shows the confirm button and no warning when the day lookup fails', () => {
       render(<EventProposalCard {...baseProps()} dayLookup={{ status: 'failed' }} />)
-      expect(screen.getByRole('button', { name: 'Confirm' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Confirm: Standup' })).toBeInTheDocument()
       expect(screen.queryByText('Checking your day…')).not.toBeInTheDocument()
       expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
     })
@@ -501,7 +561,7 @@ describe('EventProposalCard', () => {
         'This overlaps a fixed event: Work shift.',
       )
       expect(screen.getByRole('button', { name: /add anyway/i })).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: 'Confirm' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Confirm: Standup' })).not.toBeInTheDocument()
       expect(createEventMock).not.toHaveBeenCalled()
     })
 
@@ -549,7 +609,7 @@ describe('EventProposalCard', () => {
       const { rerender } = render(
         <EventProposalCard {...baseProps()} dayLookup={{ status: 'loading' }} />,
       )
-      const deny = screen.getByRole('button', { name: 'Deny' })
+      const deny = screen.getByRole('button', { name: 'Deny: Standup' })
       deny.focus()
       rerender(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
       expect(deny).toHaveFocus()
@@ -580,7 +640,7 @@ describe('EventProposalCard', () => {
 
     it('keeps the deny button available while warning', () => {
       render(<EventProposalCard {...baseProps()} dayLookup={ready([fixedWork])} />)
-      expect(screen.getByRole('button', { name: 'Deny' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Deny: Standup' })).toBeInTheDocument()
     })
 
     it('"Add anyway" dismisses the warning and brings back a focused confirm button', async () => {
@@ -588,7 +648,7 @@ describe('EventProposalCard', () => {
       fireEvent.click(screen.getByRole('button', { name: /add anyway/i }))
       expect(screen.queryByRole('button', { name: /add anyway/i })).not.toBeInTheDocument()
       expect(screen.getByTestId('fixed-warning')).toHaveTextContent('')
-      const confirm = screen.getByRole('button', { name: 'Confirm' })
+      const confirm = screen.getByRole('button', { name: 'Confirm: Standup' })
       expect(confirm).toHaveFocus()
       fireEvent.click(confirm)
       await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
