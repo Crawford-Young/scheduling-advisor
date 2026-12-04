@@ -5,7 +5,8 @@ import { useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { Play, Volume2, VolumeX } from 'lucide-react'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
-import { formatItemCount } from '@/lib/session-plan-format'
+import { formatDay, formatItemCount } from '@/lib/session-plan-format'
+import { useIsClient } from '@/hooks/use-is-client'
 import {
   buildTimerSegments,
   describeSegment,
@@ -28,12 +29,15 @@ import { ItemTimerPanel, TimerLauncher } from './item-timer'
 import { PlanItem } from './plan-item'
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
-const PLAN_REQUEST = 'Can you write a session plan for this session?'
 const DONE_ANNOUNCEMENT = 'Done'
 const ICON_CLASS = 'size-4'
 
 interface SessionPlanViewProps {
   readonly eventId: string
+  /** The event's title; it reaches Cy only as composer text, never as markup. */
+  readonly title: string
+  /** ISO instant, or null for an unscheduled event. */
+  readonly startAt: string | null
   readonly plan: SessionPlan | null
   /** The session's saved check-in, or null before the first one. */
   readonly checkIn: SavedCheckIn | null
@@ -57,6 +61,15 @@ interface ItemTimerSlots {
 interface Announcement {
   readonly text: string
   readonly id: number
+}
+
+/**
+ * The "Ask Cy for a plan" composer text, naming the session so Cy knows which
+ * one. The day is LOCAL, so it is added only in the browser.
+ */
+function planRequest(title: string, startAt: string | null, isClient: boolean): string {
+  const day = isClient && startAt !== null ? ` on ${formatDay(new Date(startAt))}` : ''
+  return `Can you write a session plan for "${title}"${day}?`
 }
 
 /** The open timer: which item, and a run number so reopening it restarts it. */
@@ -95,12 +108,15 @@ function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): s
  */
 export function SessionPlanView({
   eventId,
+  title,
+  startAt,
   plan,
   checkIn,
   canCheckIn,
   durationMin,
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
+  const isClient = useIsClient()
   const savedRoute = savedRouteOf(plan, checkIn)
   // Open on the saved check-in's route; else the first (sessionPlanSchema
   // guarantees at least one route, so routes[0] always exists).
@@ -293,7 +309,10 @@ export function SessionPlanView({
             Cy or you can add one later, with the exercises and how much of each.
           </p>
           <div className="flex flex-wrap items-center justify-center gap-4 pt-3">
-            <OpenChatButton label="Ask Cy for a plan" prefill={PLAN_REQUEST} />
+            <OpenChatButton
+              label="Ask Cy for a plan"
+              prefill={planRequest(title, startAt, isClient)}
+            />
             <Link
               href="/calendar"
               className="text-foreground text-sm font-medium underline underline-offset-4"

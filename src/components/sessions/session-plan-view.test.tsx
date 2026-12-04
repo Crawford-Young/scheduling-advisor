@@ -15,6 +15,9 @@ import { SessionPlanView } from './session-plan-view'
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
 
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const TITLE = 'Strength'
+// Local wall clock (no TZ is pinned), so the day reads Mon 30 Nov in any zone.
+const START_AT = new Date(2026, 10, 30, 17, 15).toISOString()
 
 vi.mock('@/lib/timer-audio', () => ({
   unlockTimerAudio: vi.fn(),
@@ -101,6 +104,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}
@@ -117,6 +122,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}
@@ -132,6 +139,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}
@@ -159,6 +168,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}
@@ -180,6 +191,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}
@@ -193,6 +206,8 @@ describe('SessionPlanView — one route', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={null}
@@ -208,6 +223,8 @@ describe('SessionPlanView — two routes', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={40}
@@ -230,6 +247,8 @@ describe('SessionPlanView — two routes', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={40}
@@ -247,6 +266,8 @@ describe('SessionPlanView — two routes', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={40}
@@ -270,6 +291,8 @@ describe('SessionPlanView — two routes', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={40}
@@ -306,14 +329,30 @@ describe('SessionPlanView — free-text plan ids', () => {
 
   it('names each item by its heading even when its id holds a space', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={PLAN} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={PLAN}
+        durationMin={30}
+      />,
     )
     expect(screen.getByRole('listitem', { name: 'Goblet squat' })).toBeInTheDocument()
   })
 
   it('renders repeated cues once each', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={PLAN} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={PLAN}
+        durationMin={30}
+      />,
     )
     expect(screen.getAllByText('Breathe')).toHaveLength(2)
   })
@@ -326,6 +365,8 @@ describe('SessionPlanView — refreshed plan', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={40}
@@ -337,6 +378,8 @@ describe('SessionPlanView — refreshed plan', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={40}
@@ -351,7 +394,15 @@ describe('SessionPlanView — refreshed plan', () => {
 describe('SessionPlanView — no plan', () => {
   it('shows an empty state and no medical line', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     expect(screen.getByText('No session plan yet')).toBeInTheDocument()
     expect(screen.getByText(/Cy or you can add one later/)).toBeInTheDocument()
@@ -359,7 +410,7 @@ describe('SessionPlanView — no plan', () => {
     expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
   })
 
-  it('offers to ask Cy for a plan, opening the chat with a plan request prefilled', async () => {
+  async function askCyPrefill(title: string, startAt: string | null): Promise<unknown> {
     const user = userEvent.setup()
     const opened: unknown[] = []
     const listener = (event: Event): void => {
@@ -367,19 +418,47 @@ describe('SessionPlanView — no plan', () => {
     }
     window.addEventListener('open-chat', listener)
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn={startAt !== null}
+        eventId={EVENT_ID}
+        title={title}
+        startAt={startAt}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     await user.click(screen.getByRole('button', { name: 'Ask Cy for a plan' }))
     window.removeEventListener('open-chat', listener)
     expect(opened).toHaveLength(1)
-    const detail = opened[0] as { prefill?: unknown }
-    expect(typeof detail.prefill).toBe('string')
-    expect(detail.prefill).toMatch(/session plan/i)
+    return (opened[0] as { prefill?: unknown }).prefill
+  }
+
+  it('asks Cy for a plan naming the session and its local day', async () => {
+    expect(await askCyPrefill(TITLE, START_AT)).toBe(
+      'Can you write a session plan for "Strength" on Mon 30 Nov?',
+    )
+  })
+
+  it('asks Cy for a plan by title alone when the session has no start', async () => {
+    expect(await askCyPrefill('Mobility <b>flow</b>', null)).toBe(
+      'Can you write a session plan for "Mobility <b>flow</b>"?',
+    )
+    // The title travels only as composer text, never as markup.
+    expect(document.querySelector('b')).toBeNull()
   })
 
   it('links back to the calendar', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     expect(screen.getByRole('link', { name: 'Back to calendar' })).toHaveAttribute(
       'href',
@@ -392,6 +471,8 @@ describe('SessionPlanView — no plan', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={30}
@@ -403,7 +484,15 @@ describe('SessionPlanView — no plan', () => {
 
   it('still shows the duration', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     expect(screen.getByTestId('session-stats')).toHaveTextContent('30 min')
   })
@@ -413,6 +502,8 @@ describe('SessionPlanView — no plan', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={null}
         durationMin={null}
@@ -507,6 +598,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -530,6 +623,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -550,6 +645,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -578,6 +675,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -595,6 +694,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -613,6 +714,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -634,6 +737,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -660,6 +765,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -685,6 +792,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -703,6 +812,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -721,6 +832,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -739,6 +852,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -760,6 +875,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -782,6 +899,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -801,6 +920,8 @@ describe('SessionPlanView — timers', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={UNTIMED}
         durationMin={30}
@@ -812,7 +933,15 @@ describe('SessionPlanView — timers', () => {
 
   it('offers no session start without a plan', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     expect(screen.queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
   })
@@ -826,7 +955,15 @@ describe('SessionPlanView — hydration', () => {
 
   it('hydrates without a mismatch when a mute choice is stored, then shows it', async () => {
     const view = (
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={TIMED} durationMin={30} />
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={TIMED}
+        durationMin={30}
+      />
     )
     // A real server cannot see the browser's storage, so render the HTML first.
     const container = document.createElement('div')
@@ -871,6 +1008,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -889,6 +1028,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -925,6 +1066,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={{
           routeId: 'wt',
           results: [
@@ -963,6 +1106,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={{ routeId: null, results: [{ itemId: 'squat', status: 'skipped' }] }}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -979,6 +1124,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={{ routeId: 'gone', results: [] }}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -998,6 +1145,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={{
           routeId: 'bw',
           results: [{ itemId: 'squat', status: 'done', actual: { kind: 'duration', minutes: 2 } }],
@@ -1033,6 +1182,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -1067,6 +1218,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={SAVED_WEIGHTS}
         plan={TWO_ROUTES}
         durationMin={30}
@@ -1091,6 +1244,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={SAVED_WEIGHTS}
         plan={grown}
         durationMin={30}
@@ -1114,6 +1269,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={SAVED_WEIGHTS}
         plan={held}
         durationMin={30}
@@ -1127,6 +1284,8 @@ describe('SessionPlanView — check-in', () => {
       <SessionPlanView
         canCheckIn={false}
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TWO_ROUTES}
         durationMin={null}
@@ -1141,7 +1300,15 @@ describe('SessionPlanView — check-in', () => {
 
   it('offers no check-in without a plan', () => {
     render(
-      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
     )
     expect(screen.queryByRole('region', { name: 'Check in' })).not.toBeInTheDocument()
   })
@@ -1168,6 +1335,8 @@ describe('SessionPlanView — a finished timer marks its item done', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -1190,6 +1359,8 @@ describe('SessionPlanView — a finished timer marks its item done', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={TIMED}
         durationMin={30}
@@ -1252,6 +1423,8 @@ function renderDiagrams(): void {
     <SessionPlanView
       canCheckIn
       eventId={EVENT_ID}
+      title={TITLE}
+      startAt={START_AT}
       checkIn={null}
       plan={DIAGRAMS}
       durationMin={30}
@@ -1322,6 +1495,8 @@ describe('SessionPlanView — diagrams', () => {
       <SessionPlanView
         canCheckIn
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={null}
         plan={ONE_ROUTE}
         durationMin={53}

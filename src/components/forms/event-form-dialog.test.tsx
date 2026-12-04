@@ -2245,4 +2245,38 @@ describe('fixed switch', () => {
     const payload = await save(onSubmit)
     expect(payload.fixed).toBe(true)
   })
+
+  // Only a row stored fixed that stays fixed sends no time; anything else with
+  // Fixed on sends the time it shows, so an end at or before the start still blocks.
+  it('still blocks Save on the time order for a new event with Fixed switched on', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          onSubmit,
+          initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).toBeDisabled()
+    expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('still blocks Save on the time order for a non-fixed row switched to Fixed', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...editProps({ initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT } })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).toBeDisabled()
+    expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
+  })
 })

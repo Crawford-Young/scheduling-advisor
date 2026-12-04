@@ -138,7 +138,8 @@ export function buildSessionSummaries(
   return summaries
 }
 
-function formatDay(date: Date): string {
+/** A LOCAL day, e.g. "Mon 30 Nov". Call it only in the browser (see `formatSessionWhen`). */
+export function formatDay(date: Date): string {
   return `${DAY_SHORT_NAMES[date.getDay()]} ${date.getDate()} ${MONTH_SHORT_NAMES[date.getMonth()]}`
 }
 

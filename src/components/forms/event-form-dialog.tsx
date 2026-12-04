@@ -626,9 +626,10 @@ export function EventFormDialog({
 
   // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
   // form has one date, so an end at or before the start can never be valid. Not
-  // while Fixed: the time is read-only then (a fixed overnight row reads end
-  // before start), so a blocked Save would name a fix the user cannot make there.
-  const timeOrderInvalid = !fixed && !allDay && endTime <= startTime
+  // for a row stored fixed that stays fixed: its save sends no time (a fixed
+  // overnight row reads end before start), so there is nothing to fix. A new or
+  // non-fixed row with Fixed switched on sends the time it shows, so it is checked.
+  const timeOrderInvalid = !(storedFixed && fixed) && !allDay && endTime <= startTime
   const blockedReason = saveBlockedReason({
     titleMissing: title.trim() === '',
     dateMissing: !taskDate,

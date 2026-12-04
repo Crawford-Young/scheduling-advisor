@@ -22,10 +22,13 @@ import {
   TableHead,
   TableHeader,
   TableRow,
+  toast,
 } from '@/lib/ui'
 
 const DELETE_TITLE = 'Delete this conversation?'
 const DELETE_DESCRIPTION = 'It will be removed from your reflections.'
+// Generic on purpose: the action's own error text never reaches the page.
+const DELETE_ERROR = 'Could not delete the conversation. Try again.'
 
 interface ConversationTableProps {
   readonly conversations: ConversationRow[]
@@ -66,11 +69,23 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
   const rows = conversations.filter((r) => !deletedIds.has(r.id))
 
   function handleConfirmDelete(): void {
-    const id = pendingDeleteId!
+    // A second click while the dialog animates closed finds no pending id.
+    const id = pendingDeleteId
+    if (id === null) return
     setPendingDeleteId(null)
     setDeletedIds((prev) => new Set(prev).add(id))
     startTransition(async () => {
-      await deleteConversation(id)
+      try {
+        await deleteConversation(id)
+      } catch {
+        // The optimistic hide was wrong: bring the row back.
+        setDeletedIds((prev) => {
+          const next = new Set(prev)
+          next.delete(id)
+          return next
+        })
+        toast.error(DELETE_ERROR)
+      }
     })
   }
 

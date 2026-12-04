@@ -84,6 +84,9 @@ const PLAN_WITH_DIAGRAMS: SessionPlan = {
 const START = new Date(2026, 10, 30, 17, 15).toISOString()
 const END = new Date(2026, 10, 30, 18, 8).toISOString()
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const TITLE = 'Strength'
+// Local wall clock (no TZ is pinned), so the day reads Mon 30 Nov in any zone.
+const START_AT = new Date(2026, 10, 30, 17, 15).toISOString()
 
 // Mirrors the page body inside AppShell's <main> (a bare fragment trips axe's
 // `region` rule on the harness, not on the surface).
@@ -104,6 +107,8 @@ function SessionSurface({
       <SessionPlanView
         canCheckIn={canCheckIn}
         eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
         checkIn={checkIn}
         plan={plan}
         durationMin={53}

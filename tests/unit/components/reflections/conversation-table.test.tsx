@@ -4,6 +4,10 @@ import { ConversationTable } from '@/components/reflections/conversation-table'
 import { deleteConversation } from '@/server/actions/conversations'
 
 const pushMock = vi.fn()
+const toastErrorMock = vi.hoisted(() => vi.fn())
+// Radix keeps a closing dialog mounted for its exit animation, so its buttons
+// can still take a click; a test sets this to mirror that window.
+const dialogState = vi.hoisted(() => ({ lingerOnClose: false }))
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
@@ -27,6 +31,7 @@ vi.mock('@/lib/ui', async () => {
   const React = await import('react')
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
   return {
+    toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
     Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
     Button: ({
       children,
@@ -55,9 +60,11 @@ vi.mock('@/lib/ui', async () => {
       onOpenChange: (open: boolean) => void
       children: React.ReactNode
     }) =>
-      open ? (
+      open || dialogState.lingerOnClose ? (
         <CloseContext.Provider value={onOpenChange}>
-          <div role="alertdialog">{children}</div>
+          <div role="alertdialog" data-state={open ? 'open' : 'closed'}>
+            {children}
+          </div>
         </CloseContext.Provider>
       ) : null,
     AlertDialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -114,6 +121,8 @@ const conversations = [
 describe('ConversationTable', () => {
   beforeEach(() => {
     pushMock.mockClear()
+    toastErrorMock.mockReset()
+    dialogState.lingerOnClose = false
     vi.mocked(deleteConversation).mockClear()
   })
 
@@ -232,5 +241,35 @@ describe('ConversationTable', () => {
     })
     rerender(<ConversationTable conversations={[...conversations]} />)
     expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
+  })
+
+  it('deletes once when Delete is clicked again while the dialog closes', async () => {
+    dialogState.lingerOnClose = true
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    const confirm = screen.getByRole('button', { name: 'Delete' })
+    fireEvent.click(confirm)
+    expect(screen.getByRole('alertdialog')).toHaveAttribute('data-state', 'closed')
+    fireEvent.click(confirm)
+    await vi.waitFor(() => {
+      expect(deleteConversation).toHaveBeenCalledWith('conv-1')
+    })
+    expect(deleteConversation).toHaveBeenCalledTimes(1)
+    // The second click hides nothing else: the other row stays.
+    expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  it('restores the row and shows a generic toast when the delete fails', async () => {
+    vi.mocked(deleteConversation).mockRejectedValueOnce(new Error('Forbidden'))
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not delete the conversation. Try again.')
+    })
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(toastErrorMock.mock.calls)).not.toContain('Forbidden')
+    expect(screen.getByRole('link', { name: 'My first chat' })).toBeInTheDocument()
+    expect(screen.getByText('Untitled')).toBeInTheDocument()
   })
 })

@@ -57,6 +57,8 @@ export default async function SessionPage({
         </div>
         <SessionPlanView
           eventId={view.id}
+          title={view.title}
+          startAt={startAt}
           plan={view.plan}
           checkIn={checkIn}
           canCheckIn={view.startAt !== null}
