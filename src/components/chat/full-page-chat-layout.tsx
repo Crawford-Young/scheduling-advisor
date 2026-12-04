@@ -42,6 +42,26 @@ const DEFAULT_PANEL_LAYOUT: Record<string, number> = {
   [SCHEDULE_PANEL_ID]: SCHEDULE_FLEX_GROW,
 }
 
+// Below Tailwind's md the schedule panel is hidden (`hidden md:flex`), so the
+// proposal cards carry their own day preview there instead.
+const PHONE_QUERY = '(max-width: 767px)'
+
+function subscribeToPhoneWidth(onChange: () => void): () => void {
+  const mql = window.matchMedia(PHONE_QUERY)
+  mql.addEventListener('change', onChange)
+  return () => mql.removeEventListener('change', onChange)
+}
+
+function isPhoneWidth(): boolean {
+  return window.matchMedia(PHONE_QUERY).matches
+}
+
+// The server cannot know the width: it (and the hydration pass) renders the
+// desktop shape, then the client snapshot takes over without a mismatch.
+function isPhoneWidthOnServer(): boolean {
+  return false
+}
+
 function buildIsoDateTime(date?: string, time?: string): string {
   // Today in the viewer's own zone: a UTC date string is tomorrow in the evening west of UTC.
   const d = date ?? weekParamFromDate(new Date())
@@ -83,6 +103,11 @@ export function FullPageChatLayout({
   tokenBalance: initialBalance,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
+  const isPhone = React.useSyncExternalStore(
+    subscribeToPhoneWidth,
+    isPhoneWidth,
+    isPhoneWidthOnServer,
+  )
   const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
@@ -230,6 +255,7 @@ export function FullPageChatLayout({
               onEventProposed={handleEventProposed}
               onEventResolved={handleEventResolved}
               carriedProposals={carriedProposals}
+              inlineDayPreview={isPhone}
             />
           </div>
         </Panel>

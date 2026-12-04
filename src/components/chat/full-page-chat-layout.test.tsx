@@ -1,6 +1,8 @@
 import * as React from 'react'
 import { render, screen, fireEvent, act } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { hydrateRoot } from 'react-dom/client'
+import { renderToString } from 'react-dom/server'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { FullPageChatLayout } from './full-page-chat-layout'
 import type { ConversationRow } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
@@ -62,6 +64,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventProposed,
     onEventResolved,
     carriedProposals,
+    inlineDayPreview,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -80,6 +83,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
       created?: CreatedEvent,
     ) => void
     carriedProposals?: readonly EventProposal[]
+    inlineDayPreview?: boolean
   }) => {
     capturedInitialBalance = initialTokenBalance
     capturedInitialMessages = initialMessages
@@ -96,6 +100,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         data-balance={initialTokenBalance}
         data-message-count={initialMessages.length}
         data-carried-count={carriedProposals?.length ?? 0}
+        data-inline-preview={String(inlineDayPreview)}
       />
     )
   },
@@ -162,6 +167,25 @@ const conversation: ConversationRow = {
 
 const initialMessages: ConversationMessage[] = [{ id: 'm1', role: 'user', content: 'Hi' }]
 
+// Phone = below Tailwind's md (the schedule panel is `hidden md:flex` there).
+const PHONE_QUERY = '(max-width: 767px)'
+let phoneWidth = false
+const mediaListeners = new Set<() => void>()
+
+function stubMatchMedia(): void {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === PHONE_QUERY ? phoneWidth : false,
+    media: query,
+    addEventListener: (_type: string, fn: () => void) => mediaListeners.add(fn),
+    removeEventListener: (_type: string, fn: () => void) => mediaListeners.delete(fn),
+  })) as unknown as typeof window.matchMedia
+}
+
+function resizeTo(phone: boolean): void {
+  phoneWidth = phone
+  act(() => mediaListeners.forEach((notify) => notify()))
+}
+
 describe('FullPageChatLayout', () => {
   beforeEach(() => {
     pushMock.mockClear()
@@ -176,7 +200,12 @@ describe('FullPageChatLayout', () => {
     capturedScheduleState = undefined
     capturedResyncToken = undefined
     window.sessionStorage.clear()
+    phoneWidth = false
+    mediaListeners.clear()
+    stubMatchMedia()
   })
+
+  afterEach(() => vi.restoreAllMocks())
 
   function renderLayout(): void {
     render(
@@ -482,6 +511,61 @@ describe('FullPageChatLayout', () => {
       vi.useRealTimers()
       process.env.TZ = originalTz
     }
+  })
+
+  describe('inline day preview on phones (schedule panel hidden below md)', () => {
+    function inlinePreview(): string | null {
+      return screen.getByTestId('chat-surface').getAttribute('data-inline-preview')
+    }
+
+    it('shows the inline day preview on proposal cards at phone width', () => {
+      phoneWidth = true
+      renderLayout()
+      expect(inlinePreview()).toBe('true')
+    })
+
+    it('leaves it to the schedule panel from md up', () => {
+      renderLayout()
+      expect(inlinePreview()).toBe('false')
+    })
+
+    it('follows the viewport across the md breakpoint', () => {
+      renderLayout()
+      resizeTo(true)
+      expect(inlinePreview()).toBe('true')
+      resizeTo(false)
+      expect(inlinePreview()).toBe('false')
+    })
+
+    it('hydrates a phone client over the server render without a mismatch', async () => {
+      phoneWidth = true
+      const ui = (
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={initialMessages}
+          tokenBalance={42}
+        />
+      )
+      const html = renderToString(ui)
+      // The server cannot know the width, so it renders the desktop shape.
+      expect(html).toContain('data-inline-preview="false"')
+      const container = document.createElement('div')
+      container.innerHTML = html
+      document.body.appendChild(container)
+      const onRecoverableError = vi.fn()
+      let root!: ReturnType<typeof hydrateRoot>
+      await act(async () => {
+        root = hydrateRoot(container, ui, { onRecoverableError })
+      })
+      expect(onRecoverableError).not.toHaveBeenCalled()
+      expect(
+        container
+          .querySelector('[data-testid="chat-surface"]')
+          ?.getAttribute('data-inline-preview'),
+      ).toBe('true')
+      act(() => root.unmount())
+      container.remove()
+    })
   })
 
   describe('event proposal ghost flow', () => {
