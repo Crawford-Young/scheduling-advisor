@@ -78,7 +78,7 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
           layers the isolated scroller contains; this wrapper is isolated too,
           so the lift stops here. pointer-events-none leaves the grid usable. */}
       {events.length === 0 && (
-        <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex justify-center px-4">
+        <div className="pointer-events-none absolute inset-x-0 top-1/6 z-10 flex justify-center px-4">
           <EmptyPanel
             testId="profile-week-empty"
             icon={CalendarX2}
