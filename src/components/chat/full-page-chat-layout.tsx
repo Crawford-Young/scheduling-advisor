@@ -263,15 +263,23 @@ export function FullPageChatLayout({
             />
           </div>
         </Panel>
-        <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
-        <Panel
-          id={SCHEDULE_PANEL_ID}
-          defaultSize={SCHEDULE_DEFAULT_SIZE}
-          minSize={SCHEDULE_MIN_SIZE}
-          className="hidden md:flex"
-        >
-          <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
-        </Panel>
+        {/* Phones drop the schedule column outright: Panel puts className on an
+            inner div, so `hidden` alone left an empty 40% column. The chat
+            Panel stays first, so the live ChatSurface never remounts. The
+            classes still cover the server render, which is the desktop shape. */}
+        {!isPhone && (
+          <>
+            <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
+            <Panel
+              id={SCHEDULE_PANEL_ID}
+              defaultSize={SCHEDULE_DEFAULT_SIZE}
+              minSize={SCHEDULE_MIN_SIZE}
+              className="hidden md:flex"
+            >
+              <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
+            </Panel>
+          </>
+        )}
       </Group>
     </div>
   )

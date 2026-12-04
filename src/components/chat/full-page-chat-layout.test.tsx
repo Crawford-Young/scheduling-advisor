@@ -54,6 +54,7 @@ let capturedOnEventResolved:
   | undefined
 let capturedCarriedProposals: readonly EventProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
+let chatSurfaceMounts = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
   ChatSurface: ({
@@ -89,6 +90,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onTitleGenerated?: (title: string) => void
   }) => {
     capturedOnTitleGenerated = onTitleGenerated
+    React.useEffect(() => {
+      chatSurfaceMounts += 1
+    }, [])
     capturedInitialBalance = initialTokenBalance
     capturedInitialMessages = initialMessages
     capturedOnScheduleUpdate = onScheduleUpdate
@@ -202,6 +206,7 @@ describe('FullPageChatLayout', () => {
     capturedOnEventResolved = undefined
     capturedCarriedProposals = undefined
     capturedOnTitleGenerated = undefined
+    chatSurfaceMounts = 0
     capturedScheduleState = undefined
     capturedResyncToken = undefined
     window.sessionStorage.clear()
@@ -562,6 +567,28 @@ describe('FullPageChatLayout', () => {
       expect(inlinePreview()).toBe('true')
       resizeTo(false)
       expect(inlinePreview()).toBe('false')
+    })
+
+    it('gives the chat the full width on phones: no schedule column, no resize handle', () => {
+      // The library Panel puts className on an INNER div, so `hidden md:flex`
+      // only blanked the schedule content and left its 40% column empty.
+      phoneWidth = true
+      renderLayout()
+      expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('resize-handle')).not.toBeInTheDocument()
+      expect(screen.getAllByTestId('panel')).toHaveLength(1)
+      expect(screen.getByTestId('panel')).toHaveAttribute('data-id', 'chat-panel')
+    })
+
+    it('keeps the live chat mounted when the viewport crosses md', () => {
+      renderLayout()
+      expect(screen.getByTestId('schedule-panel')).toBeInTheDocument()
+      resizeTo(true)
+      expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+      resizeTo(false)
+      expect(screen.getByTestId('schedule-panel')).toBeInTheDocument()
+      // Streaming messages and live proposal cards live in ChatSurface state.
+      expect(chatSurfaceMounts).toBe(1)
     })
 
     it('hydrates a phone client over the server render without a mismatch', async () => {

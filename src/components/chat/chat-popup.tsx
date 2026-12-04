@@ -198,7 +198,8 @@ export function ChatPopup(): React.JSX.Element | null {
         <>
           <Button type="button" variant="ghost" size="sm" onClick={handleNewChat}>
             <Plus className="h-4 w-4" aria-hidden="true" />
-            New chat
+            {/* Icon-only below sm, so the header controls fit a phone-width panel. */}
+            <span className="sr-only sm:not-sr-only">New chat</span>
           </Button>
           <ModelTierSelect value={model} onChange={handleModelChange} />
           <Button

@@ -224,6 +224,17 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
     })
 
+    it('keeps the "New chat" name but shows only its icon below sm, so the header fits a phone', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      const label = screen.getByText('New chat')
+      expect(newChat).toContainElement(label)
+      expect(label).toHaveClass('sr-only')
+      expect(label).toHaveClass('sm:not-sr-only')
+    })
+
     it('renders non-modal, with no backdrop, so the rest of the page stays interactive', async () => {
       render(<ChatPopup />)
       openFab()
