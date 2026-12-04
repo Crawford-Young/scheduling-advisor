@@ -1,6 +1,7 @@
 'use client'
 
 import * as React from 'react'
+import { Calendar as CalendarIcon } from 'lucide-react'
 import {
   ColorSwatchPicker,
   DatePicker,
@@ -16,6 +17,7 @@ import {
   Switch,
   TaskTimeFields,
   Textarea,
+  TimeInput,
   buildIso,
   toTimeSlot,
   type CalendarEventColor,
@@ -25,6 +27,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { cn } from '@/lib/utils'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 
@@ -82,6 +85,12 @@ export interface EventFormValues {
    */
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  /**
+   * Fixed (cybond-specs#9): can't be moved or resized. Always emitted. While on,
+   * the time fields are read-only, so turning it off and changing the time
+   * saves both in one payload (one `updateEvent` call).
+   */
+  readonly fixed?: boolean
   /**
    * The event's or series' detail blocks, in order, as the full list (validated
    * with `detailBlocksSchema` first); a seeded exercise block passes through
@@ -234,7 +243,203 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
   )
 }
 
+// ─── Fixed: the seeded time ─────────────────────────────────────────────────
+
+const FIXED_HINT = 'Turn off Fixed to change the time'
+const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
+// Owner ruling: a series' Fixed change also reaches its upcoming events.
+const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
+const SERIES_UNFIXED_HINT = 'Upcoming events in this series will be movable again.'
+
+/**
+ * The time and Repeat rule the dialog was seeded with. On a STORED-fixed event
+ * or series, switching Fixed back on restores these, so the read-only fields
+ * always show what will be saved (the callers send no time for it).
+ */
+interface SeededTime {
+  readonly taskDate: Date | undefined
+  readonly startTime: string
+  readonly endTime: string
+  readonly allDay: boolean
+  readonly freq: SeriesFreq | 'none'
+  readonly weekdays: readonly number[]
+  readonly monthlyMode: 'day' | 'nth'
+  readonly nthOrdinal: number | undefined
+  readonly nthWeekday: number | undefined
+  readonly untilDate: Date | undefined
+}
+
+function seedTime(initialValues: Partial<EventFormValues> | undefined): SeededTime {
+  const startAt = initialValues?.startAt
+  const recurrence = initialValues?.recurrence
+  const start = startAt ? new Date(startAt) : undefined
+  return {
+    // Anchor on the instant's LOCAL calendar day (matching `toTimeSlot`'s local
+    // read and `buildIso`'s local day-anchor on submit) — not its UTC day.
+    taskDate: start ? new Date(start.getFullYear(), start.getMonth(), start.getDate()) : undefined,
+    startTime: startAt ? toTimeSlot(startAt) : DEFAULT_START_TIME,
+    endTime: initialValues?.endAt ? toTimeSlot(initialValues.endAt) : DEFAULT_END_TIME,
+    allDay: initialValues?.allDay ?? false,
+    freq: recurrence?.freq ?? 'none',
+    weekdays: recurrence?.weekdays ?? [],
+    monthlyMode: recurrence?.nthOrdinal !== undefined ? 'nth' : 'day',
+    nthOrdinal: recurrence?.nthOrdinal,
+    nthWeekday: recurrence?.nthWeekday,
+    untilDate: recurrence?.until ? parseLocalDateString(recurrence.until) : undefined,
+  }
+}
+
+function sameDate(a: Date | undefined, b: Date | undefined): boolean {
+  return a?.getTime() === b?.getTime()
+}
+
+function sortedKey(days: readonly number[]): string {
+  return [...days].sort((x, y) => x - y).join()
+}
+
+function sameTime(a: SeededTime, b: SeededTime): boolean {
+  return (
+    sameDate(a.taskDate, b.taskDate) &&
+    a.startTime === b.startTime &&
+    a.endTime === b.endTime &&
+    a.allDay === b.allDay &&
+    a.freq === b.freq &&
+    sortedKey(a.weekdays) === sortedKey(b.weekdays) &&
+    a.monthlyMode === b.monthlyMode &&
+    a.nthOrdinal === b.nthOrdinal &&
+    a.nthWeekday === b.nthWeekday &&
+    sameDate(a.untilDate, b.untilDate)
+  )
+}
+
 // ─── Component ────────────────────────────────────────────────────────────────
+
+// The library DatePicker trigger's look, for the labelled trigger below.
+const DATE_TRIGGER_CLASS =
+  'border-border bg-surface ring-offset-background hover:bg-item-hover focus-visible:ring-ring inline-flex min-w-[176px] items-center gap-2 rounded-md border px-3 py-2 text-sm transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+
+interface LabelledDatePickerProps {
+  readonly id: string
+  readonly label: string
+  readonly placeholder: string
+  readonly value: Date | undefined
+  readonly onValueChange?: (date: Date | undefined) => void
+  readonly disabled?: boolean
+}
+
+/**
+ * The library `DatePicker` with its visible label wired to the trigger. The
+ * library's own trigger takes no id and names itself by `aria-label` (the date
+ * alone), so a `<label for>` cannot reach it; this trigger carries the id and is
+ * named "<label> <date>" via `aria-labelledby` (the label, then its date text).
+ */
+function LabelledDatePicker({
+  id,
+  label,
+  placeholder,
+  value,
+  onValueChange,
+  disabled,
+}: LabelledDatePickerProps): React.JSX.Element {
+  const labelId = `${id}-label`
+  const valueId = `${id}-value`
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Label id={labelId} htmlFor={id}>
+        {label}
+      </Label>
+      <DatePicker
+        value={value}
+        onValueChange={onValueChange}
+        placeholder={placeholder}
+        disabled={disabled}
+        renderTrigger={({ label: text }) => (
+          <button
+            type="button"
+            id={id}
+            disabled={disabled}
+            aria-labelledby={`${labelId} ${valueId}`}
+            className={DATE_TRIGGER_CLASS}
+          >
+            <CalendarIcon className="text-accent h-4 w-4 shrink-0" aria-hidden="true" />
+            <span
+              id={valueId}
+              className={value ? 'flex-1 text-left' : 'text-muted-foreground flex-1 text-left'}
+            >
+              {text}
+            </span>
+          </button>
+        )}
+      />
+    </div>
+  )
+}
+
+interface FixedTimeFieldsProps {
+  readonly date: Date | undefined
+  readonly startTime: string
+  readonly onStartTimeChange: (time: string) => void
+  readonly endTime: string
+  readonly onEndTimeChange: (time: string) => void
+  readonly allDay: boolean
+  readonly use24h: boolean
+}
+
+/**
+ * The time fields, read-only, while Fixed is on (cybond-specs#9). The library's
+ * `TaskTimeFields` takes no `disabled`, so this renders the same library
+ * `DatePicker` and `TimeInput` it composes, with their own `disabled` prop (the
+ * only read-only mode they offer). Focus is never on them when they become
+ * read-only: the Fixed switch holds it, and its hint says how to unlock them.
+ */
+function FixedTimeFields({
+  date,
+  startTime,
+  onStartTimeChange,
+  endTime,
+  onEndTimeChange,
+  allDay,
+  use24h,
+}: FixedTimeFieldsProps): React.JSX.Element {
+  const dateId = React.useId()
+  return (
+    <div className="flex flex-col gap-4">
+      <LabelledDatePicker
+        id={dateId}
+        label="Date"
+        placeholder="Pick a date"
+        value={date}
+        disabled
+      />
+      {!allDay && (
+        <>
+          <div className="flex flex-col gap-1.5">
+            <Label>Start time</Label>
+            <TimeInput
+              label="Start time"
+              value={startTime}
+              onChange={onStartTimeChange}
+              use24h={use24h}
+              size="md"
+              disabled
+            />
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Label>End time</Label>
+            <TimeInput
+              label="End time"
+              value={endTime}
+              onChange={onEndTimeChange}
+              use24h={use24h}
+              size="md"
+              disabled
+            />
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
 
 export function EventFormDialog({
   open,
@@ -251,21 +456,11 @@ export function EventFormDialog({
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
-  const [taskDate, setTaskDate] = React.useState<Date | undefined>(() => {
-    if (initialValues?.startAt) {
-      const d = new Date(initialValues.startAt)
-      // Anchor on the instant's LOCAL calendar day (matching `toTimeSlot`'s local
-      // read below and `buildIso`'s local day-anchor on submit) — not its UTC day.
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate())
-    }
-    return undefined
-  })
-  const [startTime, setStartTime] = React.useState<string>(() =>
-    initialValues?.startAt ? toTimeSlot(initialValues.startAt) : DEFAULT_START_TIME,
-  )
-  const [endTime, setEndTime] = React.useState<string>(() =>
-    initialValues?.endAt ? toTimeSlot(initialValues.endAt) : DEFAULT_END_TIME,
-  )
+  // Captured once: callers conditional-mount the dialog per open.
+  const [seeded] = React.useState(() => seedTime(initialValues))
+  const [taskDate, setTaskDate] = React.useState<Date | undefined>(seeded.taskDate)
+  const [startTime, setStartTime] = React.useState<string>(seeded.startTime)
+  const [endTime, setEndTime] = React.useState<string>(seeded.endTime)
   const [color, setColor] = React.useState<CalendarEventColor>(
     (initialValues?.color as CalendarEventColor | undefined) ?? DEFAULT_COLOR,
   )
@@ -274,7 +469,10 @@ export function EventFormDialog({
   )
   const [location, setLocation] = React.useState(initialValues?.location ?? '')
   const [description, setDescription] = React.useState(initialValues?.description ?? '')
-  const [allDay, setAllDay] = React.useState(initialValues?.allDay ?? false)
+  const [allDay, setAllDay] = React.useState(seeded.allDay)
+  const [fixed, setFixed] = React.useState(initialValues?.fixed ?? false)
+  // Whether the latest switch-on of Fixed restored the seeded time (hint text).
+  const [timeRestored, setTimeRestored] = React.useState(false)
   const [locationVisible, setLocationVisible] = React.useState(
     initialValues?.locationVisible ?? shareDetailsByDefault,
   )
@@ -283,25 +481,12 @@ export function EventFormDialog({
   )
 
   // ── Repeat (recurrence) ─────────────────────────────────────────────────
-  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(
-    initialValues?.recurrence?.freq ?? 'none',
-  )
-  const [weekdays, setWeekdays] = React.useState<number[]>(() => [
-    ...(initialValues?.recurrence?.weekdays ?? []),
-  ])
-  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(
-    initialValues?.recurrence?.nthOrdinal !== undefined ? 'nth' : 'day',
-  )
-  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(
-    initialValues?.recurrence?.nthOrdinal,
-  )
-  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(
-    initialValues?.recurrence?.nthWeekday,
-  )
-  const [untilDate, setUntilDate] = React.useState<Date | undefined>(() => {
-    const until = initialValues?.recurrence?.until
-    return until ? parseLocalDateString(until) : undefined
-  })
+  const [freq, setFreq] = React.useState<SeriesFreq | 'none'>(seeded.freq)
+  const [weekdays, setWeekdays] = React.useState<number[]>(() => [...seeded.weekdays])
+  const [monthlyMode, setMonthlyMode] = React.useState<'day' | 'nth'>(seeded.monthlyMode)
+  const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(seeded.nthOrdinal)
+  const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(seeded.nthWeekday)
+  const [untilDate, setUntilDate] = React.useState<Date | undefined>(seeded.untilDate)
 
   // ── Habit tracking ──────────────────────────────────────────────────────
   const [tracked, setTracked] = React.useState(initialValues?.tracked ?? false)
@@ -354,11 +539,58 @@ export function EventFormDialog({
   const monthlyModeId = React.useId()
   const untilId = React.useId()
   const trackedId = React.useId()
+  const fixedId = React.useId()
+  const fixedHintId = React.useId()
+  const seriesFixedHintId = React.useId()
   const targetId = React.useId()
   const sharingHintId = React.useId()
   // While Busy or Private nothing is shown to anyone, so the toggles are
   // aria-disabled with one hint; their values are kept and still submitted.
   const sharingDisabledHintId = SHARING_VISIBILITIES.has(visibility) ? null : sharingHintId
+
+  // A stored-fixed row (edit mode, seeded fixed) sends no time while it stays
+  // fixed, so switching Fixed back on puts the seeded time and rule back: the
+  // read-only fields then show exactly what is saved. A row stored NOT fixed
+  // keeps the edited time — its save sends the time with fixed:true.
+  const storedFixed = isEdit && initialValues?.fixed === true
+  // Only an existing series has occurrences a Fixed change reaches (updateSeries
+  // sets the flag on its future pending ones); only its edit seeds a recurrence.
+  const isSeriesEdit = isEdit && initialValues?.recurrence != null
+  const seriesFixedChanged = isSeriesEdit && fixed !== (initialValues?.fixed ?? false)
+  const fixedSwitchDescribedBy =
+    [fixed ? fixedHintId : null, seriesFixedChanged ? seriesFixedHintId : null]
+      .filter((id) => id !== null)
+      .join(' ') || undefined
+
+  function handleFixedChange(next: boolean): void {
+    setFixed(next)
+    setTimeRestored(false)
+    if (!next || !storedFixed) return
+    const current: SeededTime = {
+      taskDate,
+      startTime,
+      endTime,
+      allDay,
+      freq,
+      weekdays,
+      monthlyMode,
+      nthOrdinal,
+      nthWeekday,
+      untilDate,
+    }
+    if (sameTime(current, seeded)) return
+    setTaskDate(seeded.taskDate)
+    setStartTime(seeded.startTime)
+    setEndTime(seeded.endTime)
+    setAllDay(seeded.allDay)
+    setFreq(seeded.freq)
+    setWeekdays([...seeded.weekdays])
+    setMonthlyMode(seeded.monthlyMode)
+    setNthOrdinal(seeded.nthOrdinal)
+    setNthWeekday(seeded.nthWeekday)
+    setUntilDate(seeded.untilDate)
+    setTimeRestored(true)
+  }
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -447,6 +679,7 @@ export function EventFormDialog({
       startAt: buildIso(taskDate, allDay ? ALL_DAY_START_TIME : startTime),
       endAt: buildIso(taskDate, allDay ? ALL_DAY_END_TIME : endTime),
       allDay,
+      fixed,
       color: color === DEFAULT_COLOR ? null : color,
       visibility,
       location: location.trim() || null,
@@ -493,17 +726,80 @@ export function EventFormDialog({
         />
       </div>
 
-      {/* All-day */}
-      <div className="flex items-center gap-2">
-        <Switch id={`${formId}-all-day`} checked={allDay} onCheckedChange={setAllDay} />
-        <Label htmlFor={`${formId}-all-day`}>All day</Label>
+      {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
+      <div className="flex flex-col">
+        <div className="flex items-center gap-2">
+          {/* aria-labelledby: a <label for> does not name a switch <button> in the
+              browser's axe button-name check. */}
+          <Switch
+            id={fixedId}
+            checked={fixed}
+            onCheckedChange={handleFixedChange}
+            aria-labelledby={`${fixedId}-label`}
+            aria-describedby={fixedSwitchDescribedBy}
+          />
+          <Label id={`${fixedId}-label`} htmlFor={fixedId}>
+            Fixed (can&apos;t be moved)
+          </Label>
+        </div>
+        {/* Always mounted (empty, no height, while Fixed is off) so it is a live
+            region before any text arrives: the span mounts each time Fixed turns on,
+            so its text — "Time restored" after a revert — is announced once. */}
+        <p
+          id={fixedHintId}
+          role="status"
+          data-testid="fixed-hint"
+          className={cn('text-muted-foreground text-xs', fixed && 'mt-1.5')}
+        >
+          {fixed && <span>{timeRestored ? FIXED_RESTORED_HINT : FIXED_HINT}</span>}
+        </p>
+        {/* Series edit only, always mounted like the hint above: says what the
+            pending Fixed change does to the events already on the calendar. */}
+        {isSeriesEdit && (
+          <p
+            id={seriesFixedHintId}
+            role="status"
+            data-testid="fixed-series-hint"
+            className={cn('text-muted-foreground text-xs', seriesFixedChanged && 'mt-1.5')}
+          >
+            {seriesFixedChanged && <span>{fixed ? SERIES_FIXED_HINT : SERIES_UNFIXED_HINT}</span>}
+          </p>
+        )}
       </div>
 
-      {allDay ? (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={dateFieldId}>Date</Label>
-          <DatePicker value={taskDate} onValueChange={setTaskDate} placeholder="Pick a date" />
-        </div>
+      {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
+      <div className="flex items-center gap-2">
+        <Switch
+          id={`${formId}-all-day`}
+          checked={allDay}
+          onCheckedChange={fixed ? undefined : setAllDay}
+          aria-labelledby={`${formId}-all-day-label`}
+          aria-disabled={fixed || undefined}
+          aria-describedby={fixed ? fixedHintId : undefined}
+        />
+        <Label id={`${formId}-all-day-label`} htmlFor={`${formId}-all-day`}>
+          All day
+        </Label>
+      </div>
+
+      {fixed ? (
+        <FixedTimeFields
+          date={taskDate}
+          startTime={startTime}
+          onStartTimeChange={setStartTime}
+          endTime={endTime}
+          onEndTimeChange={setEndTime}
+          allDay={allDay}
+          use24h={use24h}
+        />
+      ) : allDay ? (
+        <LabelledDatePicker
+          id={dateFieldId}
+          label="Date"
+          placeholder="Pick a date"
+          value={taskDate}
+          onValueChange={setTaskDate}
+        />
       ) : (
         <TaskTimeFields
           date={taskDate}
@@ -517,13 +813,20 @@ export function EventFormDialog({
         />
       )}
 
-      {/* Repeat — composes with all-day (all-day series emit real day-boundary instants). */}
+      {/* Repeat — composes with all-day (all-day series emit real day-boundary instants).
+          The rule is part of the time, so it is read-only while Fixed is on (natively
+          disabled like the time fields, described by the same hint; focus is on the
+          Fixed switch when that happens). */}
       {showRecurrence && (
         <div className="border-border flex flex-col gap-3 border-t pt-3">
           <div className="flex flex-col gap-1.5">
             <Label htmlFor={repeatId}>Repeat</Label>
-            <Select value={freq} onValueChange={handleFreqChange}>
-              <SelectTrigger id={repeatId} aria-label="Repeat">
+            <Select value={freq} onValueChange={handleFreqChange} disabled={fixed}>
+              <SelectTrigger
+                id={repeatId}
+                aria-label="Repeat"
+                aria-describedby={fixed ? fixedHintId : undefined}
+              >
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -544,11 +847,12 @@ export function EventFormDialog({
                   type="button"
                   aria-label={DAY_FULL[day]}
                   aria-pressed={weekdays.includes(day)}
+                  disabled={fixed}
                   onClick={() => toggleWeekday(day)}
                   className={
                     weekdays.includes(day)
-                      ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none'
-                      : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none'
+                      ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+                      : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
                   }
                 >
                   {DAY_ABBR[day]}
@@ -560,7 +864,7 @@ export function EventFormDialog({
           {freq === 'monthly' && (
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={monthlyModeId}>Monthly mode</Label>
-              <Select value={monthlyMode} onValueChange={handleMonthlyModeChange}>
+              <Select value={monthlyMode} onValueChange={handleMonthlyModeChange} disabled={fixed}>
                 <SelectTrigger id={monthlyModeId} aria-label="Monthly mode">
                   <SelectValue />
                 </SelectTrigger>
@@ -575,6 +879,7 @@ export function EventFormDialog({
                   <Select
                     value={String(nthOrdinal)}
                     onValueChange={(v) => setNthOrdinal(Number(v))}
+                    disabled={fixed}
                   >
                     <SelectTrigger aria-label="Ordinal" className="w-32">
                       <SelectValue />
@@ -590,6 +895,7 @@ export function EventFormDialog({
                   <Select
                     value={String(nthWeekday)}
                     onValueChange={(v) => setNthWeekday(Number(v))}
+                    disabled={fixed}
                   >
                     <SelectTrigger aria-label="Weekday" className="w-32">
                       <SelectValue />
@@ -614,10 +920,14 @@ export function EventFormDialog({
           )}
 
           {freq !== 'none' && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={untilId}>Ends on</Label>
-              <DatePicker value={untilDate} onValueChange={setUntilDate} placeholder="Ends on" />
-            </div>
+            <LabelledDatePicker
+              id={untilId}
+              label="Ends on"
+              placeholder="No end date"
+              value={untilDate}
+              onValueChange={setUntilDate}
+              disabled={fixed}
+            />
           )}
         </div>
       )}
@@ -626,8 +936,15 @@ export function EventFormDialog({
       {trackable && (
         <div className="border-border flex flex-col gap-3 border-t pt-3">
           <div className="flex items-center gap-2">
-            <Switch id={trackedId} checked={tracked} onCheckedChange={setTracked} />
-            <Label htmlFor={trackedId}>Track as a habit</Label>
+            <Switch
+              id={trackedId}
+              checked={tracked}
+              onCheckedChange={setTracked}
+              aria-labelledby={`${trackedId}-label`}
+            />
+            <Label id={`${trackedId}-label`} htmlFor={trackedId}>
+              Track as a habit
+            </Label>
           </div>
           {tracked && (
             <div className="flex flex-col gap-1.5">

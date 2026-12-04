@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 const mockInsertReturning = vi.hoisted(() => vi.fn())
 const mockInsertValues = vi.hoisted(() =>
@@ -38,6 +38,8 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+
 vi.mock('@/db', () => ({
   db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
@@ -72,9 +74,11 @@ vi.mock('@/server/generation', () => ({
 
 import { createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
 import { revalidatePath } from 'next/cache'
+import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, gt } from 'drizzle-orm'
 
+const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
 const OTHER_SERIES_ID = '770e8400-e29b-41d4-a716-446655440002'
 
@@ -96,6 +100,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     color: null,
     visibility: 'private',
     tracked: false,
+    fixed: false,
     weeklyTarget: null,
     details: [],
     freq: 'weekly',
@@ -241,6 +246,25 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({ tracked: true, weeklyTarget: 3 }),
     )
+  })
+
+  it('inserts fixed from the payload, defaulting to false', async () => {
+    await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
+
+    await createSeries(VALID_WEEKLY_CREATE)
+    expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ fixed: false }))
+  })
+
+  it('generates occurrences from the inserted fixed series (generation stamps its fixed flag)', async () => {
+    const inserted = seriesRow({ fixed: true })
+    mockInsertReturning.mockResolvedValueOnce([inserted])
+
+    await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
+
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
+    // No separate occurrence write: the rows are born fixed.
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('inserts the details list, and an empty list when the payload omits it', async () => {
@@ -407,6 +431,238 @@ describe('updateSeries', () => {
     expect(mockDelete).not.toHaveBeenCalled()
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
     expect(result).toEqual({ data: seriesRow({ tracked: true, weeklyTarget: 3 }) })
+  })
+
+  it('fixed-only edit updates the row without deleting or regenerating occurrences', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+    const result = await updateSeries({ id: VALID_ID, fixed: true })
+
+    expect(mockUpdateSet.mock.calls[0]![0]).toEqual(expect.objectContaining({ fixed: true }))
+    expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('generatedThrough')
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(result).toEqual({ data: seriesRow({ fixed: true }) })
+  })
+
+  // Owner ruling: marking a repeating series Fixed fixes the occurrences already
+  // on the calendar too — its FUTURE PENDING ones only. The one deliberate
+  // exception to the fill-field rule.
+  describe('fixed propagation to upcoming occurrences', () => {
+    afterEach(() => {
+      // Never leak an unconsumed once-value (a failed write) into later tests.
+      mockUpdateWhere.mockReset()
+      mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    })
+
+    function whereArgs(callIndex: number): unknown[] {
+      const clause = mockUpdateWhere.mock.calls[callIndex]![0] as { op: string; args: unknown[] }
+      expect(clause.op).toBe('and')
+      return clause.args
+    }
+
+    it.each([
+      ['fixing', false, true],
+      ['un-fixing', true, false],
+    ])(
+      '%s a series sets the new flag on its future pending occurrences, after the series write',
+      async (_name, stored, next) => {
+        mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: stored })])
+        mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: next })])
+
+        const result = await updateSeries({ id: VALID_ID, fixed: next })
+
+        expect(result).toEqual({ data: seriesRow({ fixed: next }) })
+        expect(mockUpdate).toHaveBeenCalledTimes(2)
+        expect(mockUpdate.mock.calls[0]![0]).toBe(eventSeries)
+        expect(mockUpdate.mock.calls[1]![0]).toBe(events)
+        expect(mockUpdateSet.mock.calls[1]![0]).toEqual({
+          fixed: next,
+          updatedAt: expect.any(Date),
+        })
+        expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+        expect(revalidatePath).toHaveBeenCalledWith('/habits')
+      },
+    )
+
+    it('scopes the occurrence write to this series, the session user, pending, and the future', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      const before = Date.now()
+
+      await updateSeries({ id: VALID_ID, fixed: true })
+
+      const args = whereArgs(1)
+      expect(args).toHaveLength(4)
+      expect(args).toContainEqual({ op: 'eq', col: events.seriesId, val: VALID_ID })
+      expect(args).toContainEqual({ op: 'eq', col: events.userId, val: 'user-123' })
+      expect(args).toContainEqual({ op: 'eq', col: events.status, val: 'pending' })
+      const future = args.find((arg) => (arg as { op: string }).op === 'gt') as {
+        col: unknown
+        val: Date
+      }
+      expect(future.col).toBe(events.startAt)
+      expect(future.val.getTime()).toBeGreaterThanOrEqual(before)
+    })
+
+    it.each([
+      ['unchanged (true → true)', true, { fixed: true, title: 'Work' }],
+      ['unchanged (false → false)', false, { fixed: false, title: 'Work' }],
+      ['omitted', true, { title: 'Work' }],
+    ])('leaves occurrences untouched when fixed is %s', async (_name, stored, change) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: stored })])
+
+      const result = await updateSeries({ id: VALID_ID, ...change })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    })
+
+    it('a rule edit that also changes fixed rebuilds occurrences from the new series row, with no separate flag write', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      const updatedRow = seriesRow({ fixed: false, startMinutes: 600 })
+      mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: false })
+
+      expect(result).toEqual({ data: updatedRow })
+      expect(mockDelete).toHaveBeenCalledWith(events)
+      // Generation stamps the series' (new) fixed flag onto every rebuilt row.
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('reports a failed occurrence write, reverts the series flag so a re-save retries, and returns an error', async () => {
+      const dbError = new Error('db down')
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateWhere
+        .mockReturnValueOnce({ returning: mockUpdateReturning })
+        .mockRejectedValueOnce(dbError)
+
+      const result = await updateSeries({ id: VALID_ID, fixed: true })
+
+      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(reportError).toHaveBeenCalledWith(dbError)
+      expect(mockUpdate).toHaveBeenCalledTimes(3)
+      expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false })
+      const revertArgs = whereArgs(2)
+      expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.id, val: VALID_ID })
+      expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.userId, val: 'user-123' })
+      // The series' other fields did save.
+      expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+      expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    })
+
+    it('still returns the error, and reports both, when the revert fails too', async () => {
+      const first = new Error('db down')
+      const second = new Error('still down')
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: false })])
+      mockUpdateWhere
+        .mockReturnValueOnce({ returning: mockUpdateReturning })
+        .mockRejectedValueOnce(first)
+        .mockRejectedValueOnce(second)
+
+      const result = await updateSeries({ id: VALID_ID, fixed: false })
+
+      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(reportError).toHaveBeenCalledWith(first)
+      expect(reportError).toHaveBeenCalledWith(second)
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: true })
+    })
+  })
+
+  describe('fixed guard (cybond-specs#9)', () => {
+    it('refuses a rule change on a fixed series, writing nothing', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600 })
+
+      expect(result).toEqual({ error: 'This series is fixed' })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(mockDelete).not.toHaveBeenCalled()
+      expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['weekdays', { weekdays: [2] }],
+      ['freq', { freq: 'daily' }],
+      ['duration', { durationMin: 45 }],
+      ['until', { until: new Date('2026-12-31T23:59:59.999Z') }],
+      ['time zone', { timeZone: 'America/Chicago' }],
+    ])('refuses a %s change on a fixed series', async (_name, change) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      expect(await updateSeries({ id: VALID_ID, ...change })).toEqual({
+        error: 'This series is fixed',
+      })
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('refuses a rule change that keeps fixed:true in the same call', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      expect(await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: true })).toEqual({
+        error: 'This series is fixed',
+      })
+    })
+
+    it('allows a rule change that sets fixed:false in the same call, and regenerates', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: false })
+
+      expect(result).toEqual({ data: seriesRow({ startMinutes: 600 }) })
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ startMinutes: 600, fixed: false }),
+      )
+      expect(mockGenerateEventsForSeries).toHaveBeenCalled()
+    })
+
+    it('allows a fill-only edit of a fixed series', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true, title: 'Work' })])
+
+      const result = await updateSeries({ id: VALID_ID, title: 'Work' })
+
+      expect(result).toEqual({ data: seriesRow({ fixed: true, title: 'Work' }) })
+    })
+
+    it('allows resending the stored rule unchanged on a fixed series', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+      const result = await updateSeries({
+        id: VALID_ID,
+        freq: 'weekly',
+        weekdays: [1, 3, 5],
+        startMinutes: 540,
+        durationMin: 30,
+        fixed: true,
+      })
+
+      expect(result).toHaveProperty('data')
+    })
+
+    it('does not guard a series that was not fixed, even when the call fixes it', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+
+      const result = await updateSeries({ id: VALID_ID, startMinutes: 600, fixed: true })
+
+      expect(result).toHaveProperty('data')
+    })
+  })
+
+  it('keeps the stored fixed flag when the payload omits it', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+    await updateSeries({ id: VALID_ID, title: 'Renamed' })
+
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))
   })
 
   it('keeps the stored tracking fields when the payload omits them', async () => {

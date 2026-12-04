@@ -15,6 +15,29 @@ type EventInsert = (typeof events)['$inferInsert']
 type EventActionResult = { data: EventRow } | { error: unknown }
 type DeleteEventResult = { data: { success: boolean } } | { error: unknown }
 
+const FIXED_EVENT_ERROR = 'This event is fixed'
+
+function instantMs(value: Date | string | null): number | null {
+  return value === null ? null : new Date(value).getTime()
+}
+
+// True when the payload changes the event's time: a provided startAt/endAt/
+// allDay whose value differs from the stored one (an equal value is no change).
+function changesTime(
+  fields: {
+    readonly startAt?: string | null
+    readonly endAt?: string | null
+    readonly allDay?: boolean
+  },
+  current: EventRow,
+): boolean {
+  return (
+    (fields.startAt !== undefined && instantMs(fields.startAt) !== instantMs(current.startAt)) ||
+    (fields.endAt !== undefined && instantMs(fields.endAt) !== instantMs(current.endAt)) ||
+    (fields.allDay !== undefined && fields.allDay !== current.allDay)
+  )
+}
+
 export async function createEvent(input: unknown): Promise<EventActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
@@ -51,6 +74,7 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
       descriptionVisible: sharing.descriptionVisible,
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
+      fixed: data.fixed ?? false,
       details: data.details ?? [],
     })
     .returning()
@@ -84,6 +108,15 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
 
   if (!current) return { error: 'Not found' }
 
+  // Fixed guard (cybond-specs#9): a fixed event's time can't change unless the
+  // SAME call un-fixes it (the edit dialog's "turn Fixed off and move" save).
+  // Cy calls this action too, so the guard lives here, not only in the client;
+  // calendar moves/resizes are refused here as well (the library blocks them
+  // client-side first via `locked`).
+  if (current.fixed && fields.fixed !== false && changesTime(fields, current)) {
+    return { error: FIXED_EVENT_ERROR }
+  }
+
   // Merge-then-validate (A9 hardening): a partial payload can enforce field-level rules but not the
   // endAt>startAt cross-field invariant it can't see — e.g. an endAt-only
   // edit could otherwise invert a previously-valid row. Merge the input over
@@ -103,10 +136,10 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   const revalidated = createEventSchema.safeParse(merged)
   if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
-  // Events are independent originals — every field (including status/locked)
+  // Events are independent originals — every field (including status/fixed)
   // is updatable directly on its own row, with NO grouped-edit guard and no
   // sibling lookup. Only explicitly-provided keys are written (undefined =
-  // "leave unchanged"), so a partial payload from e.g. a lock toggle never
+  // "leave unchanged"), so a partial payload from e.g. a fixed toggle never
   // clobbers unrelated fields.
   const updateValues: Partial<EventInsert> = { updatedAt: new Date() }
   if (fields.title !== undefined) updateValues.title = fields.title
@@ -126,7 +159,7 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
     updateValues.descriptionVisible = fields.descriptionVisible
   }
   if (fields.status !== undefined) updateValues.status = fields.status
-  if (fields.locked !== undefined) updateValues.locked = fields.locked
+  if (fields.fixed !== undefined) updateValues.fixed = fields.fixed
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.

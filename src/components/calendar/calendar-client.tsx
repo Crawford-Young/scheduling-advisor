@@ -23,6 +23,7 @@ import {
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import {
+  editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
   toEventCreateInput,
@@ -48,10 +49,11 @@ interface AppCalendarEvent {
   readonly description?: string | null
   readonly status: 'pending' | 'completed'
   /**
-   * Persisted move/resize gate (`events.locked`). Seeds the library chip's lock
-   * state; the lock toggle flips this and persists it via updateEvent.
+   * Fixed (`events.fixed`, cybond-specs#9). Maps onto the library's `locked`,
+   * which blocks drag/resize client-side; the chip's lock toggle flips it via
+   * updateEvent, and updateEvent refuses a time change on a fixed row.
    */
-  readonly locked?: boolean
+  readonly fixed?: boolean
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
   /** Per-detail sharing (cybond-specs#8); seeds the edit dialog's Shared toggles. */
@@ -82,9 +84,10 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     // fires onEventToggleComplete.
     completed: e.status === 'completed',
     completable: true,
-    // Lock state: drives the chip's lock affordance; the library gates
-    // move/resize on locked rows client-side.
-    locked: e.locked ?? undefined,
+    // Fixed → the library's `locked`: drives the chip's lock affordance, and
+    // the library gates move/resize on locked rows client-side. This is the
+    // ONLY place the app speaks `locked`.
+    locked: e.fixed ?? undefined,
   }
 }
 
@@ -111,6 +114,7 @@ function toEventFormValues(
     visibility: persisted?.visibility,
     locationVisible: persisted?.locationVisible,
     descriptionVisible: persisted?.descriptionVisible,
+    fixed: persisted?.fixed,
     details: persisted?.details ?? [],
   }
 }
@@ -252,13 +256,14 @@ export function CalendarClient({
   // EventFormDialog seeded from the event, and this persists the finished edit.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     setEditTarget(null)
+    // Server truth: the PERSISTED row's flag, not the library's optimistic event.
+    const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
         title: values.title,
-        startAt: values.startAt ?? null,
-        endAt: values.endAt ?? null,
-        allDay: values.allDay ?? false,
+        // No time while the event stays fixed; the new time with fixed:false otherwise.
+        ...editTimeFields(values, storedFixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
@@ -269,6 +274,9 @@ export function CalendarClient({
         ...(values.descriptionVisible !== undefined
           ? { descriptionVisible: values.descriptionVisible }
           : {}),
+        // Turning Fixed off and moving the event saves both in this ONE call,
+        // so updateEvent's fixed guard accepts the time change.
+        ...(values.fixed !== undefined ? { fixed: values.fixed } : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
       })
@@ -336,15 +344,16 @@ export function CalendarClient({
     })
   }
 
-  // The chip's lock affordance bubbles up as onEventToggleLock. Flip the row's
-  // PERSISTED locked state (server truth, not the library's optimistic event)
-  // and persist it via updateEvent with only { id, locked }.
+  // The chip's lock affordance (library-owned) bubbles up as onEventToggleLock
+  // and toggles Fixed. Flip the row's PERSISTED fixed state (server truth, not
+  // the library's optimistic event) via updateEvent with only { id, fixed };
+  // refreshAndResync then re-seeds the chip from the fresh row.
   function handleToggleLock(libEvent: LibraryCalendarEvent): void {
-    const currentlyLocked = events.find((e) => e.id === libEvent.id)?.locked ?? false
+    const currentlyFixed = events.find((e) => e.id === libEvent.id)?.fixed ?? false
     startTransition(async () => {
-      const result = await updateEvent({ id: libEvent.id, locked: !currentlyLocked })
+      const result = await updateEvent({ id: libEvent.id, fixed: !currentlyFixed })
       if ('error' in result) {
-        toast.error('Could not update lock — calendar restored')
+        toast.error('Could not update Fixed — calendar restored')
       }
       refreshAndResync()
     })

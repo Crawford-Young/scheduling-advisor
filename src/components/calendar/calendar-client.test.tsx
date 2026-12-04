@@ -123,6 +123,7 @@ interface MockEventFormValues {
   readonly recurrence?: MockEventFormRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly fixed?: boolean
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
@@ -164,6 +165,34 @@ const STUB_EDIT_VALUES: MockEventFormValues = {
   locationVisible: false,
   descriptionVisible: true,
   details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+}
+
+// cybond-specs#9: the user turned Fixed off AND moved the event in one save.
+const STUB_UNFIXED_MOVED_VALUES: MockEventFormValues = {
+  title: 'Locked event',
+  startAt: '2026-01-06T22:00:00.000Z',
+  endAt: '2026-01-06T23:00:00.000Z',
+  allDay: false,
+  fixed: false,
+}
+
+/**
+ * What the real dialog emits on an UNTOUCHED save: its date/time fields hold
+ * minutes, so a timed value is re-built without seconds, and an all-day value
+ * is re-built as local 00:00–23:59 (cybond-specs#9). Neither need equal the
+ * stored instants.
+ */
+function untouchedSubmit(initial: Partial<MockEventFormValues> | undefined): MockEventFormValues {
+  const start = new Date(initial!.startAt!)
+  const end = new Date(initial!.endAt!)
+  const day = (d: Date, h: number, m: number): string =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).toISOString()
+  return {
+    ...initial,
+    title: initial!.title!,
+    startAt: initial!.allDay ? day(start, 0, 0) : day(start, start.getHours(), start.getMinutes()),
+    endAt: initial!.allDay ? day(end, 23, 59) : day(end, end.getHours(), end.getMinutes()),
+  }
 }
 
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
@@ -318,6 +347,19 @@ vi.mock('@/lib/ui', () => ({
       >
         trigger-toggle-unlock
       </button>
+      <button
+        type="button"
+        onClick={() => props.onEventEdit?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
+      >
+        trigger-edit-fixed
+      </button>
+      {/* Edits evt-locked exactly as the library delivers it (mapped from props). */}
+      <button
+        type="button"
+        onClick={() => props.onEventEdit?.(props.events!.find((e) => e.id === 'evt-locked')!)}
+      >
+        trigger-edit-fixed-mapped
+      </button>
       <button type="button" onClick={() => props.onCreateRequestDismiss?.()}>
         trigger-create-request-dismiss
       </button>
@@ -435,6 +477,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-initial-description-visible={String(props.initialValues?.descriptionVisible ?? '')}
         data-use24h={String(props.use24h ?? '')}
         data-mode={props.mode ?? ''}
+        data-initial-fixed={String(props.initialValues?.fixed ?? '')}
         data-initial-tracked={String(props.initialValues?.tracked ?? '')}
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
@@ -442,6 +485,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
       >
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES)}>
           event-form-save
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_UNFIXED_MOVED_VALUES)}>
+          event-form-save-unfixed-moved
+        </button>
+        <button type="button" onClick={() => props.onSubmit(untouchedSubmit(props.initialValues))}>
+          event-form-save-untouched
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES_MIN)}>
           event-form-save-min
@@ -502,7 +551,7 @@ const EVENTS = [
     start: '2026-01-06T20:00:00.000Z',
     end: '2026-01-06T21:00:00.000Z',
     status: 'pending' as const,
-    locked: true,
+    fixed: true,
     visibility: 'busy' as const,
   },
 ]
@@ -558,7 +607,7 @@ describe('CalendarClient — event mapping', () => {
     // evt-done: truthy color passes through; completed true.
     expect(view.dataset.evt1Color).toBe('violet')
     expect(view.dataset.evt1Completed).toBe('true')
-    // evt-locked: persisted lock flag seeded.
+    // evt-locked: persisted `fixed` flag seeded onto the library's `locked`.
     expect(view.dataset.evtLocked).toBe('true')
   })
 
@@ -838,23 +887,124 @@ describe('CalendarClient — complete toggle', () => {
 
 // ── lock toggle (server-truth flip) ──────────────────────────────────────────
 
+describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
+  beforeEach(resetMocks)
+
+  it('seeds the edit dialog with the persisted fixed flag', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.initialFixed).toBe('true')
+  })
+
+  it('turning Fixed off and moving is ONE updateEvent call with the new time and fixed:false', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-unfixed-moved' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
+      id: 'evt-locked',
+      startAt: '2026-01-06T22:00:00.000Z',
+      endAt: '2026-01-06T23:00:00.000Z',
+      fixed: false,
+    })
+    // resyncToken: the dialog save goes through refreshAndResync like every
+    // server-mutating path, so the calendar re-seeds from the fresh events.
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
+  })
+
+  function renderWithFixed(fixedRow: Record<string, unknown>): void {
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={[
+          {
+            id: 'evt-locked',
+            title: 'Work',
+            status: 'pending' as const,
+            visibility: 'private' as const,
+            ...fixedRow,
+          } as never,
+        ]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="private"
+      />,
+    )
+  }
+
+  async function saveUntouched(): Promise<Record<string, unknown>> {
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    return updateEventMock.mock.calls[0]![0] as Record<string, unknown>
+  }
+
+  it('an untouched save of a fixed event with seconds in its stored time sends no time', async () => {
+    renderWithFixed({
+      start: '2026-01-06T20:00:30.000Z',
+      end: '2026-01-06T21:00:45.000Z',
+      fixed: true,
+    })
+    const payload = await saveUntouched()
+    expect(payload).toMatchObject({ id: 'evt-locked', title: 'Work', fixed: true })
+    expect(payload).not.toHaveProperty('startAt')
+    expect(payload).not.toHaveProperty('endAt')
+    expect(payload).not.toHaveProperty('allDay')
+  })
+
+  it('an untouched save of a fixed UTC-midnight all-day event sends no time', async () => {
+    renderWithFixed({
+      start: '2026-01-06T00:00:00.000Z',
+      end: '2026-01-06T23:59:00.000Z',
+      allDay: true,
+      fixed: true,
+    })
+    const payload = await saveUntouched()
+    expect(payload).toMatchObject({ id: 'evt-locked', fixed: true })
+    expect(payload).not.toHaveProperty('startAt')
+    expect(payload).not.toHaveProperty('endAt')
+    expect(payload).not.toHaveProperty('allDay')
+  })
+
+  it('an untouched save of an event that is not fixed still sends its time', async () => {
+    renderWithFixed({
+      start: '2026-01-06T20:00:00.000Z',
+      end: '2026-01-06T21:00:00.000Z',
+      fixed: false,
+    })
+    const payload = await saveUntouched()
+    expect(payload).toMatchObject({
+      startAt: '2026-01-06T20:00:00.000Z',
+      endAt: '2026-01-06T21:00:00.000Z',
+      allDay: false,
+    })
+  })
+})
+
 describe('CalendarClient — lock toggle', () => {
   beforeEach(resetMocks)
 
-  it('locks an unlocked row via updateEvent { id, locked: true }', async () => {
+  it('fixes a non-fixed row via updateEvent { id, fixed: true }', async () => {
     const user = userEvent.setup()
     renderClient()
     await user.click(screen.getByRole('button', { name: 'trigger-toggle-lock' }))
-    await waitFor(() => expect(updateEventMock).toHaveBeenCalledWith({ id: 'evt-1', locked: true }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledWith({ id: 'evt-1', fixed: true }))
     expect(refreshMock).toHaveBeenCalled()
   })
 
-  it('unlocks a locked row via updateEvent { id, locked: false }', async () => {
+  it('un-fixes a fixed row via updateEvent { id, fixed: false }', async () => {
     const user = userEvent.setup()
     renderClient()
     await user.click(screen.getByRole('button', { name: 'trigger-toggle-unlock' }))
     await waitFor(() =>
-      expect(updateEventMock).toHaveBeenCalledWith({ id: 'evt-locked', locked: false }),
+      expect(updateEventMock).toHaveBeenCalledWith({ id: 'evt-locked', fixed: false }),
     )
   })
 
@@ -865,7 +1015,7 @@ describe('CalendarClient — lock toggle', () => {
     const beforeNode = screen.getByTestId('week-calendar-view')
     await user.click(screen.getByRole('button', { name: 'trigger-toggle-lock' }))
     await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith('Could not update lock — calendar restored'),
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not update Fixed — calendar restored'),
     )
     await waitFor(() => expect(beforeNode.dataset.resyncToken).toBe('1'))
   })
@@ -963,6 +1113,7 @@ describe('CalendarClient — header New event button', () => {
         locationVisible: false,
         descriptionVisible: true,
         tracked: false,
+        fixed: false,
         weeklyTarget: null,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
       }),
@@ -991,6 +1142,7 @@ describe('CalendarClient — header New event button', () => {
         location: null,
         description: null,
         tracked: false,
+        fixed: false,
         weeklyTarget: null,
       }),
     )
@@ -1046,6 +1198,7 @@ describe('CalendarClient — New event recurrence routing', () => {
       color: 'blue',
       visibility: 'busy',
       tracked: false,
+      fixed: false,
       weeklyTarget: null,
       details: [
         { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com', shared: false },

@@ -201,6 +201,9 @@ export const eventSeries = pgTable('event_series', {
   // Typed detail blocks (detail-blocks.ts). On a series, a fill field like the
   // others: stamped onto each generated occurrence, never retro-edited.
   details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+  // Fixed (cybond-specs#9) — a FILL field: stamped onto each generated
+  // occurrence, never retro-edited, not generation-affecting.
+  fixed: boolean('fixed').notNull().default(false),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -237,7 +240,10 @@ export const events = pgTable('events', {
   status: text('status', { enum: ['pending', 'completed'] })
     .notNull()
     .default('pending'),
-  locked: boolean('locked').notNull().default(false),
+  // Fixed (cybond-specs#9): can't be moved or resized; updateEvent refuses a
+  // time change unless the same call sets fixed:false. Replaces the UI-only
+  // `locked` column, whose DROP waits for the cleanup migration (with `plan`).
+  fixed: boolean('fixed').notNull().default(false),
   color: text('color'),
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()

@@ -67,6 +67,13 @@ describe('mode registry (habits model)', () => {
     }
   })
 
+  it('advisor stable prefix carries the fixed-event rule and still no dates (cybond-specs#9)', () => {
+    const sys = getMode('advisor').buildSystem()
+    expect(sys).toMatch(/plan around fixed events/i)
+    expect(sys).not.toMatch(/\d{4}-\d{2}-\d{2}/)
+    expect(getMode('advisor').buildSystem()).toBe(sys)
+  })
+
   it('advisor system prompt mentions no killed tool name', () => {
     const sys = getMode('advisor').buildSystem()
     for (const killed of [

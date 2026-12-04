@@ -82,6 +82,7 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
     descriptionVisible: false,
     tracked: true,
     weeklyTarget: 3,
+    fixed: false,
     freq: 'weekly',
     weekdays: [1, 3, 5],
     dayOfMonth: null,
@@ -123,6 +124,7 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     visibility: 'private',
     locationVisible: false,
     descriptionVisible: false,
+    fixed: false,
     details: [],
     ...over,
   }

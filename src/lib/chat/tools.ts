@@ -75,7 +75,8 @@ export interface WeekScheduleEvent {
   readonly visibility: string
   readonly tracked: boolean
   readonly seriesId: string | null
-  readonly locked: boolean
+  /** Fixed (cybond-specs#9): Cy plans around it and never moves, edits or deletes it. */
+  readonly fixed: boolean
   /** One-line block summaries, capped, never the raw blocks. */
   readonly details: readonly string[]
 }
@@ -94,7 +95,7 @@ function toWeekScheduleEvent(row: EventRow): WeekScheduleEvent {
     visibility: row.visibility,
     tracked: row.tracked,
     seriesId: row.seriesId,
-    locked: row.locked,
+    fixed: row.fixed,
     details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT),
   }
 }
@@ -159,7 +160,24 @@ function toEventToolResult(
 }
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
+const FIXED_REFUSAL: ToolError = { error: 'That event is fixed; you can change it yourself.' }
 const eventIdSchema = z.guid()
+
+/**
+ * Refuses a fixed event before Cy's updateEvent/deleteEvent reach the action
+ * (cybond-specs#9): reads `fixed` by id AND the session user, so another
+ * user's event reads as Not found. Null means the edit may proceed.
+ */
+async function refuseFixed(userId: string, eventId: string): Promise<ToolError | null> {
+  if (!eventIdSchema.safeParse(eventId).success) return NOT_FOUND
+  const [row] = await db
+    .select({ fixed: events.fixed })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (row === undefined) return NOT_FOUND
+  return row.fixed ? FIXED_REFUSAL : null
+}
 
 /**
  * The caller's stored list with `added` appended, re-validated whole (caps,
@@ -173,7 +191,7 @@ async function appendDetails(
   eventId: string,
   added: readonly DetailBlock[],
 ): Promise<DetailBlock[] | ToolError> {
-  if (!eventIdSchema.safeParse(eventId).success) return NOT_FOUND
+  // `eventId` is a guid already: refuseFixed validated it before this read.
   const [row] = await db
     .select({ details: events.details })
     .from(events)
@@ -200,8 +218,9 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
  * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
- * getHabits, updateEvent's read of the stored details it appends to, and the
- * user's sharing default for model-written blocks.
+ * getHabits, updateEvent's and deleteEvent's fixed-event check, updateEvent's
+ * read of the stored details it appends to, and the user's sharing default for
+ * model-written blocks.
  * Every write goes through a 'use server' action that re-derives identity
  * from auth() itself. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows.
@@ -372,14 +391,13 @@ export function buildChatTools(userId: string): ChatToolSet {
     }),
     updateEvent: tool({
       description:
-        "Edit a single event. Only the provided fields change; siblings are never touched. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
+        "Edit a single event. Only the provided fields change; siblings are never touched. A fixed event is refused: tell the user they can change it themselves. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
       inputSchema: eventInputSchema
         .omit({ details: true })
         .partial()
         .extend({
           id: z.string(),
           status: z.enum(['pending', 'completed']).optional(),
-          locked: z.boolean().optional(),
           addDetails: detailsInputSchema
             .optional()
             .describe(
@@ -387,9 +405,15 @@ export function buildChatTools(userId: string): ChatToolSet {
             ),
         }),
       execute: async ({ addDetails, ...fields }) => {
-        if (addDetails === undefined) return toEventToolResult(await updateEvent(fields))
-        const cleaned = cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
-        if (!cleaned.ok) return { error: cleaned.error }
+        // An invalid addition fails before any read of the event.
+        const cleaned =
+          addDetails === undefined
+            ? undefined
+            : cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
+        if (cleaned !== undefined && !cleaned.ok) return { error: cleaned.error }
+        const refused = await refuseFixed(userId, fields.id)
+        if (refused !== null) return refused
+        if (cleaned === undefined) return toEventToolResult(await updateEvent(fields))
         // A present raw list always cleans to a present list.
         const details = await appendDetails(userId, fields.id, cleaned.details!)
         return isToolError(details)
@@ -398,9 +422,13 @@ export function buildChatTools(userId: string): ChatToolSet {
       },
     }),
     deleteEvent: tool({
-      description: 'Delete a single event.',
+      description:
+        'Delete a single event. A fixed event is refused: tell the user they can delete it themselves.',
       inputSchema: z.object({ id: z.string() }),
-      execute: async (props) => deleteEvent(props),
+      execute: async (props) => {
+        const refused = await refuseFixed(userId, props.id)
+        return refused ?? deleteEvent(props)
+      },
     }),
   }
 }

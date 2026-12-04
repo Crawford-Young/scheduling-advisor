@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
   toEventCreateInput,
@@ -66,6 +67,7 @@ describe('toEventCreateInput', () => {
       location: null,
       description: null,
       tracked: false,
+      fixed: false,
       weeklyTarget: null,
     })
   })
@@ -143,6 +145,7 @@ describe('toSeriesSubmitInput', () => {
       color: null,
       visibility: 'friends',
       tracked: true,
+      fixed: false,
       weeklyTarget: 3,
       freq: 'weekly',
       weekdays: [1, 3, 5],
@@ -194,5 +197,62 @@ describe('toSeriesSubmitInput', () => {
     })
     expect(input.locationVisible).toBe(false)
     expect(input.descriptionVisible).toBe(true)
+  })
+})
+
+describe('fixed passthrough (cybond-specs#9)', () => {
+  it('toEventCreateInput carries fixed, defaulting to false', () => {
+    expect(toEventCreateInput({ title: 'Work', fixed: true })).toMatchObject({ fixed: true })
+    expect(toEventCreateInput({ title: 'Lunch' })).toMatchObject({ fixed: false })
+  })
+
+  it('toSeriesSubmitInput carries fixed, defaulting to false', () => {
+    const values = {
+      title: 'Work',
+      startAt: new Date(2026, 0, 5, 9, 0).toISOString(),
+      endAt: new Date(2026, 0, 5, 17, 0).toISOString(),
+      recurrence: { freq: 'daily' as const },
+    }
+    expect(toSeriesSubmitInput({ ...values, fixed: true })).toMatchObject({ fixed: true })
+    expect(toSeriesSubmitInput(values)).toMatchObject({ fixed: false })
+  })
+})
+
+describe('editTimeFields (cybond-specs#9)', () => {
+  // What the dialog emits for an untouched save of a stored 09:00:30 event:
+  // the time re-built to the minute, so it no longer equals the stored value.
+  const untouched = {
+    title: 'Work',
+    startAt: '2026-07-02T09:00:00.000Z',
+    endAt: '2026-07-02T17:00:00.000Z',
+    allDay: false,
+  }
+
+  it('sends no time fields while a stored fixed event stays fixed', () => {
+    expect(editTimeFields({ ...untouched, fixed: true }, true)).toEqual({})
+  })
+
+  it('sends the new time when Fixed is turned off in the same save', () => {
+    expect(editTimeFields({ ...untouched, fixed: false }, true)).toEqual({
+      startAt: untouched.startAt,
+      endAt: untouched.endAt,
+      allDay: false,
+    })
+  })
+
+  it('sends the time for an event that was not fixed, even when it is being fixed', () => {
+    expect(editTimeFields({ ...untouched, fixed: true }, false)).toEqual({
+      startAt: untouched.startAt,
+      endAt: untouched.endAt,
+      allDay: false,
+    })
+  })
+
+  it('falls back to null times and not-all-day when the submit has none', () => {
+    expect(editTimeFields({ title: 'x' }, false)).toEqual({
+      startAt: null,
+      endAt: null,
+      allDay: false,
+    })
   })
 })

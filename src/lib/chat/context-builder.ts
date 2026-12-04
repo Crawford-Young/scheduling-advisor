@@ -107,11 +107,13 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
       const dateStr = dateFormatter.format(event.startAt!)
       const timeStr = event.allDay ? 'all day' : timeFormatter.format(event.startAt!)
       const status = event.status === 'completed' ? 'done' : 'pending'
+      // cybond-specs#9: Cy plans around fixed events (stable-prefix rule).
+      const fixed = event.fixed ? ' [fixed]' : ''
       const blocks = parseStoredDetails(event.details, 'event')
       const shown = Math.min(MAX_DETAIL_LINES_PER_EVENT, detailBudget)
       detailBudget -= Math.min(blocks.length, shown)
       return [
-        `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}`,
+        `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}${fixed}`,
         ...summarizeDetailBlocks(blocks, shown).map((line) => `    · ${line}`),
       ]
     })
