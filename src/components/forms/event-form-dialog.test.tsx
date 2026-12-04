@@ -1237,12 +1237,12 @@ describe('labels + validation feedback', () => {
         })}
       />,
     )
-    // The picker's own aria-label is its "Ends on" placeholder, so getByLabelText
-    // alone can't prove the <label> association — follow htmlFor explicitly.
+    // Follow htmlFor explicitly: the trigger is named "<label> <date>" by
+    // aria-labelledby, which alone would not prove the <label for> association.
     const label = screen.getByText('Ends on', { selector: 'label' }) as HTMLLabelElement
     const picker = document.getElementById(label.htmlFor)
     expect(picker?.tagName).toBe('BUTTON')
-    expect(picker).toBe(screen.getByRole('button', { name: 'Ends on' }))
+    expect(picker).toBe(screen.getByRole('button', { name: 'Ends on No end date' }))
   })
 
   it('names the color swatch group by its visible, non-hidden "Color" caption', () => {
@@ -2213,10 +2213,36 @@ describe('fixed switch', () => {
     await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
     const hour = screen.getByRole('spinbutton', { name: 'Start time hour' })
     await user.clear(hour)
-    await user.type(hour, '11')
+    // 1 PM keeps the start before the seeded 3 PM end (an end at or before the
+    // start blocks Save).
+    await user.type(hour, '1')
     const payload = await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(payload.fixed).toBe(false)
-    expect(payload.startAt).not.toBe(START_AT)
+    expect(payload.startAt).toBe('2025-06-18T13:00:00.000Z')
+  })
+
+  it('does not block Save on the time order while Fixed holds the time read-only', async () => {
+    const onSubmit = vi.fn()
+    // A stored-fixed overnight row: its minute fields read end (02:00) before start (22:00).
+    render(
+      <EventFormDialog
+        {...editProps({
+          onSubmit,
+          initialValues: {
+            title: 'Night shift',
+            startAt: '2025-06-18T22:00:00.000Z',
+            endAt: '2025-06-19T02:00:00.000Z',
+            fixed: true,
+          },
+        })}
+      />,
+    )
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).not.toBeDisabled()
+    expect(saveButton).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText('End time must be after the start time.')).toBeNull()
+    const payload = await save(onSubmit)
+    expect(payload.fixed).toBe(true)
   })
 })
