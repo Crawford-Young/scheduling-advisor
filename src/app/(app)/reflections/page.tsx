@@ -40,11 +40,10 @@ export default async function ReflectionsPage({
           in-flow box and open a space-y gap for it. */}
       <div>
         <h1 className="sr-only">Reflections</h1>
-        <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+        {/* Data surface: the control row sits 16px over the table it filters. */}
+        <StaggerReveal className="mx-auto max-w-5xl space-y-4">
           <div className="flex flex-wrap items-center gap-3">
-            <div className="flex-1">
-              <ConversationFilters />
-            </div>
+            <ConversationFilters />
             <NewConversationButton />
           </div>
           <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />

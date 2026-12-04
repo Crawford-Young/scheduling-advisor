@@ -3,7 +3,8 @@
 import * as React from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { Play, Volume2, VolumeX } from 'lucide-react'
+import { ClipboardList, Play, Volume2, VolumeX } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { formatDay, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -254,7 +255,9 @@ export function SessionPlanView({
       {(durationMin !== null || route !== null) && (
         <p
           data-testid="session-stats"
-          className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+          // Header meta: the page's 24px rhythm less 16 puts it 8px under the
+          // title block, the same step as the when line above the title.
+          className="text-muted-foreground -mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
         >
           {durationMin !== null && <span>{durationMin} min</span>}
           {route !== null && <span>{formatItemCount(route.items.length)}</span>}
@@ -303,24 +306,28 @@ export function SessionPlanView({
       )}
 
       {route === null ? (
-        <div className="border-border space-y-1 rounded-xl border border-dashed p-6 text-center">
-          <h2 className="font-semibold">No session plan yet</h2>
-          <p className="text-muted-foreground text-sm">
-            Cy or you can add one later, with the exercises and how much of each.
-          </p>
-          <div className="flex flex-wrap items-center justify-center gap-4 pt-3">
-            <OpenChatButton
-              label="Ask Cy for a plan"
-              prefill={planRequest(title, startAt, isClient)}
-            />
-            <Link
-              href="/calendar"
-              className="text-foreground text-sm font-medium underline underline-offset-4"
-            >
-              Back to calendar
-            </Link>
-          </div>
-        </div>
+        <EmptyPanel
+          testId="session-no-plan"
+          icon={ClipboardList}
+          headingLevel={2}
+          title="No session plan yet"
+          description="Cy or you can add one later, with the exercises and how much of each."
+          className="border-border rounded-xl border border-dashed"
+          action={
+            <>
+              <OpenChatButton
+                label="Ask Cy for a plan"
+                prefill={planRequest(title, startAt, isClient)}
+              />
+              <Link
+                href="/calendar"
+                className="text-foreground text-sm font-medium underline underline-offset-4"
+              >
+                Back to calendar
+              </Link>
+            </>
+          }
+        />
       ) : (
         <section aria-labelledby={`${baseId}-plan`} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

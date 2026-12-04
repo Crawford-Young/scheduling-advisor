@@ -57,18 +57,20 @@ export function ConversationFilters(): React.JSX.Element {
     }
   }, [])
 
+  // A fragment: the page's toolbar row lays these out beside New conversation.
+  // Phones: search takes its own row, then type + button share the next one.
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <>
       <Input
         aria-label="Search conversations"
         placeholder="Search conversations..."
         value={search}
         onChange={(e) => handleSearchChange(e.target.value)}
-        className="min-w-[12rem] flex-1"
+        className="w-full sm:w-auto sm:flex-1"
       />
 
       <Select value={type} onValueChange={(value) => replaceParam('type', value)}>
-        <SelectTrigger aria-label="Filter by type" className="w-[9rem]">
+        <SelectTrigger aria-label="Filter by type" className="w-auto flex-1 sm:w-36 sm:flex-none">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -80,6 +82,6 @@ export function ConversationFilters(): React.JSX.Element {
           ))}
         </SelectContent>
       </Select>
-    </div>
+    </>
   )
 }

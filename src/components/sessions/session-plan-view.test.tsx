@@ -482,6 +482,43 @@ describe('SessionPlanView — no plan', () => {
     expect(screen.queryByRole('link', { name: 'Back to calendar' })).not.toBeInTheDocument()
   })
 
+  it('heads the empty state as an h2 with a decorative icon, centred in a dashed panel', () => {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
+    )
+    const panel = screen.getByTestId('session-no-plan')
+    expect(
+      within(panel).getByRole('heading', { level: 2, name: 'No session plan yet' }),
+    ).toBeInTheDocument()
+    expect(panel).toHaveClass('border-dashed', 'items-center')
+    expect(panel.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  // The duration is header meta: 8px under the title block (the page's 24px
+  // rhythm less 16), not a line floating between header and content.
+  it('pulls the stats line up into the header rhythm', () => {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={null}
+        durationMin={30}
+      />,
+    )
+    expect(screen.getByTestId('session-stats')).toHaveClass('-mt-4')
+  })
+
   it('still shows the duration', () => {
     render(
       <SessionPlanView

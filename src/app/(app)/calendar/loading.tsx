@@ -13,7 +13,7 @@ export default function CalendarLoading() {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6">
-        <div className="mb-2 flex h-10 justify-end">
+        <div className="mb-4 flex h-10 justify-end">
           <Skeleton className="h-10 w-80" />
         </div>
         <WeekCalendarSkeleton events={NO_EVENTS} dayWindows={calendarDayWindows(null)} />

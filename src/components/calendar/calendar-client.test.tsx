@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // ── shared mock functions ──────────────────────────────────────────────────
 
@@ -432,7 +433,17 @@ vi.mock('@/lib/ui', () => ({
     }
     return open ? <div role="alertdialog">{children}</div> : null
   },
-  AlertDialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  AlertDialogContent: ({
+    children,
+    className,
+  }: {
+    children: React.ReactNode
+    className?: string
+  }) => (
+    <div data-testid="alert-content" className={className}>
+      {children}
+    </div>
+  ),
   AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
   AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
@@ -631,6 +642,18 @@ describe('CalendarClient — empty calendar cue', () => {
     expect(screen.getByRole('button', { name: 'New habit' })).toBeInTheDocument()
   })
 
+  // The cue takes the toolbar's empty left side instead of a row of its own,
+  // so the grid sits where it does in a populated week.
+  it('sits in the toolbar row, beside the header buttons, with a decorative icon', () => {
+    renderWith([])
+    const cue = screen.getByTestId('calendar-empty-cue')
+    const actions = screen.getByRole('button', { name: 'New event' }).parentElement!.parentElement!
+    expect(cue.parentElement).toBe(actions.parentElement)
+    expect(actions).toHaveClass('ml-auto', 'justify-end')
+    expect(cue).toHaveClass('basis-full', 'sm:flex-1')
+    expect(cue.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
   it('shows no cue once there are events', () => {
     renderWith(EVENTS)
     expect(screen.queryByTestId('calendar-empty-cue')).not.toBeInTheDocument()
@@ -658,6 +681,12 @@ describe('CalendarClient — event mapping', () => {
     expect(view.dataset.evt1Completed).toBe('true')
     // evt-locked: persisted `fixed` flag seeded onto the library's `locked`.
     expect(view.dataset.evtLocked).toBe('true')
+  })
+
+  it('keeps the phone gutter on the delete confirm dialog', () => {
+    renderClient()
+    fireEvent.click(screen.getByRole('button', { name: 'trigger-delete' }))
+    expect(screen.getByTestId('alert-content')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
   })
 
   it('names the chip lock for what it does to a fixed event', () => {

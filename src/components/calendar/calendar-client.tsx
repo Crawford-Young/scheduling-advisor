@@ -3,7 +3,7 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { Lock } from 'lucide-react'
+import { CalendarPlus, Lock } from 'lucide-react'
 import {
   SleepToggle,
   Button,
@@ -23,6 +23,7 @@ import {
 } from '@/lib/ui'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
   newHabitDefaults,
@@ -460,41 +461,52 @@ export function CalendarClient({
 
   return (
     <>
-      <div className="mb-2 flex flex-wrap items-center justify-end gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setNewEventDefaults(newHabitDefaults())}
+      {/* Toolbar, 16px over the grid (data-surface rhythm). The first-run cue
+          takes the row's otherwise empty left side, so the grid stays where a
+          populated week has it; on phones it takes a full row above the
+          buttons. It reads the persisted `events` prop, so an optimistic
+          drag-create keeps it until the refresh lands. */}
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+        {events.length === 0 && (
+          <p
+            data-testid="calendar-empty-cue"
+            className="text-muted-foreground flex basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-0"
           >
-            New habit
-          </Button>
-          <Button
-            type="button"
-            onClick={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
-          >
-            New event
-          </Button>
+            <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>
+              {/* Short enough for one desktop line beside the buttons. */}
+              Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
+              <Link
+                href="/settings#integrations"
+                className="text-foreground font-medium underline underline-offset-4"
+              >
+                Settings
+              </Link>
+              .
+            </span>
+          </p>
+        )}
+        {/* Actions cluster, right-aligned: on phones the sleep toggle wraps
+            under the buttons and keeps the same right edge. */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setNewEventDefaults(newHabitDefaults())}
+            >
+              New habit
+            </Button>
+            <Button
+              type="button"
+              onClick={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
+            >
+              New event
+            </Button>
+          </div>
+          <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
         </div>
-        <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
       </div>
-
-      {/* First-run cue: one muted line, never a modal. It reads the persisted
-          `events` prop, so an optimistic drag-create keeps it until the
-          refresh lands. */}
-      {events.length === 0 && (
-        <p data-testid="calendar-empty-cue" className="text-muted-foreground mb-2 text-sm">
-          Your calendar is empty. Add an event or a habit to get started, or connect Google Calendar
-          in{' '}
-          <Link
-            href="/settings#integrations"
-            className="text-foreground font-medium underline underline-offset-4"
-          >
-            Settings
-          </Link>{' '}
-          so Cy can add the events you accept.
-        </p>
-      )}
 
       {/* Below 640px the seven day columns would squeeze to ~34px each; the
           week view keeps a 640px floor and scrolls sideways instead. */}
@@ -593,7 +605,7 @@ export function CalendarClient({
       )}
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={handleDeleteOpenChange}>
-        <AlertDialogContent>
+        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete event</AlertDialogTitle>
             <AlertDialogDescription>

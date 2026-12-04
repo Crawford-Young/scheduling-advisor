@@ -4,7 +4,10 @@ import { useRouter } from 'next/navigation'
 import { useTransition, useState } from 'react'
 import { deleteConversation } from '@/server/actions/conversations'
 import type { ConversationRow } from '@/server/queries/conversations'
-import { Trash2 } from 'lucide-react'
+import { MessageSquare, SearchX, Trash2 } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
+import { cn } from '@/lib/utils'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -24,6 +27,11 @@ import {
   TableRow,
   toast,
 } from '@/lib/ui'
+
+// Dense data rows (design system: cells px-3, rows h-12): py-1 around the
+// 40px delete button makes a 48px row; the library default is p-4 (57px).
+const CELL = 'px-3 py-1'
+const HEAD = 'px-3'
 
 const DELETE_TITLE = 'Delete this conversation?'
 const DELETE_DESCRIPTION = 'It will be removed from your reflections.'
@@ -97,7 +105,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
       // No AlertDialogTrigger: the trash button opens it, so a change is always a close.
       onOpenChange={() => setPendingDeleteId(null)}
     >
-      <AlertDialogContent>
+      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
         <AlertDialogHeader>
           <AlertDialogTitle>{DELETE_TITLE}</AlertDialogTitle>
           <AlertDialogDescription>{DELETE_DESCRIPTION}</AlertDialogDescription>
@@ -111,12 +119,21 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
   )
 
   if (rows.length === 0) {
-    return (
-      <p className="text-muted-foreground py-12 text-center text-sm">
-        {filtered
-          ? 'No matching conversations.'
-          : 'No conversations yet. Tap the AI button to start one.'}
-      </p>
+    // No action button: the filter bar and New conversation sit right above.
+    return filtered ? (
+      <EmptyPanel
+        testId="reflections-empty"
+        icon={SearchX}
+        title="No matching conversations"
+        description="Try a different search or type."
+      />
+    ) : (
+      <EmptyPanel
+        testId="reflections-empty"
+        icon={MessageSquare}
+        title="No conversations yet"
+        description="Start one with New conversation, or from the chat button."
+      />
     )
   }
 
@@ -125,11 +142,12 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead>Type</TableHead>
-            <TableHead>Title</TableHead>
-            <TableHead>Date</TableHead>
-            <TableHead>Preview</TableHead>
-            <TableHead />
+            {/* Phones keep Title, Date and delete; Type and Preview return at sm/md. */}
+            <TableHead className={cn(HEAD, 'hidden sm:table-cell')}>Type</TableHead>
+            <TableHead className={HEAD}>Title</TableHead>
+            <TableHead className={HEAD}>Date</TableHead>
+            <TableHead className={cn(HEAD, 'hidden md:table-cell')}>Preview</TableHead>
+            <TableHead className="w-px px-0" />
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -139,10 +157,10 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
               onClick={() => router.push(`/chat/${row.id}`)}
               className="cursor-pointer"
             >
-              <TableCell>
+              <TableCell className={cn(CELL, 'hidden sm:table-cell')}>
                 <TypeBadge type={row.type} />
               </TableCell>
-              <TableCell className="max-w-[200px] truncate font-medium">
+              <TableCell className={cn(CELL, 'max-w-[200px] truncate font-medium')}>
                 {/* The link is the keyboard and screen-reader path; the row
                     click is a pointer convenience, so the link stops it. */}
                 <Link
@@ -153,11 +171,19 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   {row.title ?? 'Untitled'}
                 </Link>
               </TableCell>
-              <TableCell className="whitespace-nowrap">{formatDate(row.updatedAt)}</TableCell>
-              <TableCell className="text-muted-foreground max-w-[300px] truncate">
+              <TableCell className={cn(CELL, 'whitespace-nowrap')}>
+                {formatDate(row.updatedAt)}
+              </TableCell>
+              {/* w-full + max-w-0: Preview takes the free width and truncates in it. */}
+              <TableCell
+                className={cn(
+                  CELL,
+                  'text-muted-foreground hidden w-full max-w-0 truncate md:table-cell',
+                )}
+              >
                 {row.lastMessagePreview || '—'}
               </TableCell>
-              <TableCell>
+              <TableCell className="w-px px-0 py-1">
                 <Button
                   variant="ghost"
                   size="icon"

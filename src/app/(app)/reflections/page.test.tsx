@@ -76,7 +76,14 @@ describe('ReflectionsPage', () => {
     expect(heading).toHaveTextContent('Reflections')
     expect(heading).toHaveClass('sr-only')
     expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
-    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl')
+  })
+
+  // Data surface: the filter row sits 16px over the table it filters.
+  it('keeps the filter row tight to the table (space-y-4)', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('space-y-4')
+    expect(screen.getByTestId('stagger-reveal')).not.toHaveClass('space-y-6')
   })
 
   // F-02: the table tells "nothing yet" apart from "nothing matches".

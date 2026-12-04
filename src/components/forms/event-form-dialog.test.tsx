@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields } from './event-form-submit'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Repeat select can be driven in tests.
@@ -1264,6 +1265,49 @@ describe('labels + validation feedback', () => {
     const save = screen.getByRole('button', { name: /save/i })
     expect(save).toBeDisabled()
     expect(save).toHaveAccessibleDescription('Fix the end time to save.')
+  })
+
+  it('keeps the time error right under the time fields it explains', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    const error = screen.getByText('End time must be after the start time.')
+    const group = error.parentElement!
+    expect(group).toContainElement(screen.getByRole('spinbutton', { name: 'End time hour' }))
+    expect(group).toHaveClass('gap-1.5')
+  })
+
+  it('stacks Save over Cancel with a gap on phones, the reason beside them from sm up', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    const save = screen.getByRole('button', { name: /save/i })
+    const cancel = screen.getByRole('button', { name: /cancel/i })
+    const buttons = save.parentElement!
+    expect(buttons).toBe(cancel.parentElement)
+    expect(buttons).toHaveClass('flex-col-reverse', 'gap-2', 'sm:flex-row')
+    const row = buttons.parentElement!
+    expect(row).toContainElement(screen.getByText('Fix the end time to save.'))
+    expect(row).toHaveClass('gap-3', 'sm:flex-row', 'sm:items-center')
+  })
+
+  it('keeps the 16px phone gutter around the dialog', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    expect(screen.getByRole('dialog')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
+  })
+
+  it('spaces fields 16px apart and keeps the Fixed and All day switches one tight set', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    const fields = screen.getByLabelText('Title').parentElement!.parentElement!
+    expect(fields).toHaveClass('flex', 'flex-col', 'gap-4')
+    const switches = screen.getByTestId('time-switches')
+    expect(switches).toHaveClass('gap-3')
+    expect(switches).toContainElement(screen.getByRole('switch', { name: /fixed/i }))
+    expect(switches).toContainElement(screen.getByRole('switch', { name: /all day/i }))
   })
 
   it('treats an end time equal to the start time as invalid', () => {

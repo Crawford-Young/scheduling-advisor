@@ -2,6 +2,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { deleteConversation } from '@/server/actions/conversations'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 const pushMock = vi.fn()
 const toastErrorMock = vi.hoisted(() => vi.fn())
@@ -45,8 +46,12 @@ vi.mock('@/lib/ui', async () => {
     ),
     Table: ({ children }: { children: React.ReactNode }) => <table>{children}</table>,
     TableBody: ({ children }: { children: React.ReactNode }) => <tbody>{children}</tbody>,
-    TableCell: ({ children }: { children: React.ReactNode }) => <td>{children}</td>,
-    TableHead: ({ children }: { children: React.ReactNode }) => <th>{children}</th>,
+    TableCell: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+      <td className={className}>{children}</td>
+    ),
+    TableHead: ({ children, className }: { children?: React.ReactNode; className?: string }) => (
+      <th className={className}>{children}</th>
+    ),
     TableHeader: ({ children }: { children: React.ReactNode }) => <thead>{children}</thead>,
     TableRow: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
       <tr onClick={onClick}>{children}</tr>
@@ -67,7 +72,17 @@ vi.mock('@/lib/ui', async () => {
           </div>
         </CloseContext.Provider>
       ) : null,
-    AlertDialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogContent: ({
+      children,
+      className,
+    }: {
+      children: React.ReactNode
+      className?: string
+    }) => (
+      <div data-testid="alert-content" className={className}>
+        {children}
+      </div>
+    ),
     AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
@@ -128,14 +143,45 @@ describe('ConversationTable', () => {
 
   it('shows empty state when no conversations', () => {
     render(<ConversationTable conversations={[]} />)
-    expect(screen.getByText(/no conversations yet/i)).toBeInTheDocument()
+    expect(screen.getByText('No conversations yet')).toBeInTheDocument()
+    expect(screen.getByText(/new conversation/i)).toBeInTheDocument()
     expect(screen.queryByText(/no matching conversations/i)).not.toBeInTheDocument()
   })
 
   it('shows a no-match state when a filter yields nothing', () => {
     render(<ConversationTable conversations={[]} filtered />)
-    expect(screen.getByText('No matching conversations.')).toBeInTheDocument()
+    expect(screen.getByText('No matching conversations')).toBeInTheDocument()
+    expect(screen.getByText('Try a different search or type.')).toBeInTheDocument()
     expect(screen.queryByText(/no conversations yet/i)).not.toBeInTheDocument()
+  })
+
+  it('centres either empty state as one panel with a decorative icon', () => {
+    const { container } = render(<ConversationTable conversations={[]} filtered />)
+    const panel = screen.getByTestId('reflections-empty')
+    expect(panel).toHaveClass('items-center', 'text-center')
+    expect(container.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('drops the Type column below sm and Preview below md, so phone rows fit', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const [typeHead, , , previewHead] = screen.getAllByRole('columnheader')
+    expect(typeHead).toHaveClass('hidden', 'sm:table-cell')
+    expect(previewHead).toHaveClass('hidden', 'md:table-cell')
+    expect(screen.getByText('Daily Check-in').closest('td')).toHaveClass('hidden', 'sm:table-cell')
+  })
+
+  it('uses the dense data row: px-3 cells, 48px rows (py-1 around the 40px button)', () => {
+    render(<ConversationTable conversations={conversations} />)
+    expect(screen.getByText('My first chat').closest('td')).toHaveClass('px-3', 'py-1')
+    expect(screen.getAllByRole('columnheader')[1]).toHaveClass('px-3')
+  })
+
+  it('lets Preview take the free width and shrinks the delete column to its button', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const deleteCell = screen.getAllByRole('button', { name: 'Delete conversation' })[0]!
+    // No side padding: the 40px button's own box is the gutter, so phone rows fit.
+    expect(deleteCell.closest('td')).toHaveClass('w-px', 'px-0')
+    expect(screen.getByText('—').closest('td')).toHaveClass('w-full')
   })
 
   it('renders conversation rows', () => {
@@ -153,7 +199,7 @@ describe('ConversationTable', () => {
 
     rerender(<ConversationTable conversations={[]} filtered />)
     expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
-    expect(screen.getByText('No matching conversations.')).toBeInTheDocument()
+    expect(screen.getByText('No matching conversations')).toBeInTheDocument()
   })
 
   it('shows "Untitled" for null title', () => {
@@ -207,6 +253,12 @@ describe('ConversationTable', () => {
     expect(deleteConversation).not.toHaveBeenCalled()
     expect(pushMock).not.toHaveBeenCalled()
     expect(screen.getByRole('link', { name: 'My first chat' })).toBeInTheDocument()
+  })
+
+  it('keeps the phone gutter on the confirm dialog', () => {
+    render(<ConversationTable conversations={[conversations[0]!]} />)
+    fireEvent.click(screen.getByRole('button', { name: /delete conversation/i }))
+    expect(screen.getByTestId('alert-content')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
   })
 
   it('keeps the conversation when the dialog is cancelled', () => {

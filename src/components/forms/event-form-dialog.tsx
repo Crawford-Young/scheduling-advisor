@@ -29,6 +29,7 @@ import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { cn } from '@/lib/utils'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 
@@ -752,372 +753,390 @@ export function EventFormDialog({
           : 'Create or edit an event.'
       }
       isPending={isPending}
+      className={DIALOG_GUTTER_CLASS}
       // Own footer (same Cancel/Save pair as FormDialog's default) so a disabled
       // Save can name its reason via aria-describedby.
+      // One row (the library footer is flex-col-reverse with no gap, so bare
+      // buttons touched on phones): the reason first, then the buttons, 12px
+      // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
+      // reason takes the left and centres on the buttons' 40px line.
       footer={({ formId: dialogFormId, isPending: pending, close }) => (
-        <>
+        <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
           {blockedReason !== null && (
-            <p
-              id={blockedReasonId}
-              className="text-muted-foreground text-sm max-sm:order-last max-sm:mb-2 sm:mr-auto sm:self-center"
-            >
+            <p id={blockedReasonId} className="text-muted-foreground text-sm sm:mr-auto">
               {blockedReason}
             </p>
           )}
-          <Button type="button" variant="outline" onClick={close}>
-            Cancel
-          </Button>
-          <Button
-            type="submit"
-            form={dialogFormId}
-            disabled={blockedReason !== null || pending}
-            aria-describedby={blockedReason !== null ? blockedReasonId : undefined}
-          >
-            {pending ? 'Saving…' : 'Save'}
-          </Button>
-        </>
+          <div className="flex flex-col-reverse gap-2 sm:ml-auto sm:flex-row">
+            <Button type="button" variant="outline" onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              form={dialogFormId}
+              disabled={blockedReason !== null || pending}
+              aria-describedby={blockedReason !== null ? blockedReasonId : undefined}
+            >
+              {pending ? 'Saving…' : 'Save'}
+            </Button>
+          </div>
+        </div>
       )}
     >
-      {/* Title */}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={titleId}>Title</Label>
-        <Input
-          id={titleId}
-          aria-label="Title"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          placeholder="Event title"
-          maxLength={MAX_TITLE_LENGTH}
-        />
-      </div>
-
-      {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
-      <div className="flex flex-col">
-        <div className="flex items-center gap-2">
-          {/* aria-labelledby: a <label for> does not name a switch <button> in the
-              browser's axe button-name check. */}
-          <Switch
-            id={fixedId}
-            checked={fixed}
-            onCheckedChange={handleFixedChange}
-            aria-labelledby={`${fixedId}-label`}
-            aria-describedby={fixedSwitchDescribedBy}
+      {/* Field rhythm (design system forms): 16px between fields, 6px label to
+          control, 12px inside a tight set, sections split by a rule. */}
+      <div className="flex flex-col gap-4">
+        {/* Title */}
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={titleId}>Title</Label>
+          <Input
+            id={titleId}
+            aria-label="Title"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            placeholder="Event title"
+            maxLength={MAX_TITLE_LENGTH}
           />
-          {/* The calendar chip's lock glyph, closed while Fixed is on. Decoration
-          only: the label text stays the switch's whole accessible name. */}
-          <Label
-            id={`${fixedId}-label`}
-            htmlFor={fixedId}
-            className="inline-flex items-center gap-1.5"
-          >
-            {fixed ? (
-              <Lock className="size-4" aria-hidden="true" />
-            ) : (
-              <LockOpen className="text-muted-foreground size-4" aria-hidden="true" />
-            )}
-            Fixed (can&apos;t be moved)
-          </Label>
         </div>
-        {/* Always mounted (empty, no height, while Fixed is off) so it is a live
+
+        {/* Fixed and All day both govern the time below: one tight set. */}
+        <div data-testid="time-switches" className="flex flex-col gap-3">
+          {/* Fixed (cybond-specs#9) — while on, the time below is read-only. */}
+          <div className="flex flex-col">
+            <div className="flex items-center gap-2">
+              {/* aria-labelledby: a <label for> does not name a switch <button> in the
+              browser's axe button-name check. */}
+              <Switch
+                id={fixedId}
+                checked={fixed}
+                onCheckedChange={handleFixedChange}
+                aria-labelledby={`${fixedId}-label`}
+                aria-describedby={fixedSwitchDescribedBy}
+              />
+              {/* The calendar chip's lock glyph, closed while Fixed is on. Decoration
+              only: the label text stays the switch's whole accessible name. */}
+              <Label
+                id={`${fixedId}-label`}
+                htmlFor={fixedId}
+                className="inline-flex items-center gap-1.5"
+              >
+                {fixed ? (
+                  <Lock className="size-4" aria-hidden="true" />
+                ) : (
+                  <LockOpen className="text-muted-foreground size-4" aria-hidden="true" />
+                )}
+                Fixed (can&apos;t be moved)
+              </Label>
+            </div>
+            {/* Always mounted (empty, no height, while Fixed is off) so it is a live
             region before any text arrives: the span mounts each time Fixed turns on,
             so its text — "Time restored" after a revert — is announced once. */}
-        <p
-          id={fixedHintId}
-          role="status"
-          data-testid="fixed-hint"
-          className={cn('text-muted-foreground text-xs', fixed && 'mt-1.5')}
-        >
-          {fixed && <span>{timeRestored ? FIXED_RESTORED_HINT : FIXED_HINT}</span>}
-        </p>
-        {/* Series edit only, always mounted like the hint above: says what the
+            <p
+              id={fixedHintId}
+              role="status"
+              data-testid="fixed-hint"
+              className={cn('text-muted-foreground text-xs', fixed && 'mt-1.5')}
+            >
+              {fixed && <span>{timeRestored ? FIXED_RESTORED_HINT : FIXED_HINT}</span>}
+            </p>
+            {/* Series edit only, always mounted like the hint above: says what the
             pending Fixed change does to the events already on the calendar. */}
-        {isSeriesEdit && (
-          <p
-            id={seriesFixedHintId}
-            role="status"
-            data-testid="fixed-series-hint"
-            className={cn('text-muted-foreground text-xs', seriesFixedChanged && 'mt-1.5')}
-          >
-            {seriesFixedChanged && <span>{fixed ? SERIES_FIXED_HINT : SERIES_UNFIXED_HINT}</span>}
-          </p>
-        )}
-      </div>
+            {isSeriesEdit && (
+              <p
+                id={seriesFixedHintId}
+                role="status"
+                data-testid="fixed-series-hint"
+                className={cn('text-muted-foreground text-xs', seriesFixedChanged && 'mt-1.5')}
+              >
+                {seriesFixedChanged && (
+                  <span>{fixed ? SERIES_FIXED_HINT : SERIES_UNFIXED_HINT}</span>
+                )}
+              </p>
+            )}
+          </div>
 
-      {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
-      <div className="flex items-center gap-2">
-        <Switch
-          id={`${formId}-all-day`}
-          checked={allDay}
-          onCheckedChange={fixed ? undefined : setAllDay}
-          aria-labelledby={`${formId}-all-day-label`}
-          aria-disabled={fixed || undefined}
-          aria-describedby={fixed ? fixedHintId : undefined}
-        />
-        <Label id={`${formId}-all-day-label`} htmlFor={`${formId}-all-day`}>
-          All day
-        </Label>
-      </div>
+          {/* All-day — aria-disabled (still focusable, never native disabled) while Fixed. */}
+          <div className="flex items-center gap-2">
+            <Switch
+              id={`${formId}-all-day`}
+              checked={allDay}
+              onCheckedChange={fixed ? undefined : setAllDay}
+              aria-labelledby={`${formId}-all-day-label`}
+              aria-disabled={fixed || undefined}
+              aria-describedby={fixed ? fixedHintId : undefined}
+            />
+            <Label id={`${formId}-all-day-label`} htmlFor={`${formId}-all-day`}>
+              All day
+            </Label>
+          </div>
+        </div>
 
-      {fixed ? (
-        <FixedTimeFields
-          date={taskDate}
-          startTime={startTime}
-          onStartTimeChange={setStartTime}
-          endTime={endTime}
-          onEndTimeChange={setEndTime}
-          allDay={allDay}
-          use24h={use24h}
-        />
-      ) : allDay ? (
-        <LabelledDatePicker
-          id={dateFieldId}
-          label="Date"
-          placeholder="Pick a date"
-          value={taskDate}
-          onValueChange={setTaskDate}
-        />
-      ) : (
-        <>
-          <TaskTimeFields
+        {fixed ? (
+          <FixedTimeFields
             date={taskDate}
-            onDateChange={setTaskDate}
             startTime={startTime}
             onStartTimeChange={setStartTime}
             endTime={endTime}
             onEndTimeChange={setEndTime}
-            showDate
+            allDay={allDay}
             use24h={use24h}
           />
-          {timeOrderInvalid && <p className="text-destructive text-sm">{TIME_ORDER_ERROR}</p>}
-        </>
-      )}
+        ) : allDay ? (
+          <LabelledDatePicker
+            id={dateFieldId}
+            label="Date"
+            placeholder="Pick a date"
+            value={taskDate}
+            onValueChange={setTaskDate}
+          />
+        ) : (
+          // The error hugs the End time it explains (6px, the label-to-control step).
+          <div className="flex flex-col gap-1.5">
+            <TaskTimeFields
+              date={taskDate}
+              onDateChange={setTaskDate}
+              startTime={startTime}
+              onStartTimeChange={setStartTime}
+              endTime={endTime}
+              onEndTimeChange={setEndTime}
+              showDate
+              use24h={use24h}
+            />
+            {timeOrderInvalid && <p className="text-destructive text-sm">{TIME_ORDER_ERROR}</p>}
+          </div>
+        )}
 
-      {/* Repeat — composes with all-day (all-day series emit real day-boundary instants).
+        {/* Repeat — composes with all-day (all-day series emit real day-boundary instants).
           The rule is part of the time, so it is read-only while Fixed is on (natively
           disabled like the time fields, described by the same hint; focus is on the
           Fixed switch when that happens). */}
-      {showRecurrence && (
-        <div className="border-border flex flex-col gap-3 border-t pt-3">
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={repeatId}>Repeat</Label>
-            <Select value={freq} onValueChange={handleFreqChange} disabled={fixed}>
-              <SelectTrigger
-                id={repeatId}
-                aria-label="Repeat"
-                aria-describedby={fixed ? fixedHintId : undefined}
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="none">Does not repeat</SelectItem>
-                <SelectItem value="daily">Daily</SelectItem>
-                <SelectItem value="weekly">Weekly</SelectItem>
-                <SelectItem value="monthly">Monthly</SelectItem>
-                <SelectItem value="yearly">Yearly</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          {freq === 'weekly' && (
-            <div className="flex gap-1.5" role="group" aria-label="Repeat days">
-              {WEEKDAYS.map((day) => (
-                <button
-                  key={day}
-                  type="button"
-                  aria-label={DAY_FULL[day]}
-                  aria-pressed={weekdays.includes(day)}
-                  disabled={fixed}
-                  onClick={() => toggleWeekday(day)}
-                  className={
-                    weekdays.includes(day)
-                      ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
-                      : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
-                  }
-                >
-                  {DAY_ABBR[day]}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {freq === 'monthly' && (
+        {showRecurrence && (
+          <div className="border-border flex flex-col gap-4 border-t pt-4">
             <div className="flex flex-col gap-1.5">
-              <Label htmlFor={monthlyModeId}>Monthly mode</Label>
-              <Select value={monthlyMode} onValueChange={handleMonthlyModeChange} disabled={fixed}>
-                <SelectTrigger id={monthlyModeId} aria-label="Monthly mode">
+              <Label htmlFor={repeatId}>Repeat</Label>
+              <Select value={freq} onValueChange={handleFreqChange} disabled={fixed}>
+                <SelectTrigger
+                  id={repeatId}
+                  aria-label="Repeat"
+                  aria-describedby={fixed ? fixedHintId : undefined}
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="day">{`On day ${anchor.getDate()}`}</SelectItem>
-                  <SelectItem value="nth">On the Nth weekday</SelectItem>
+                  <SelectItem value="none">Does not repeat</SelectItem>
+                  <SelectItem value="daily">Daily</SelectItem>
+                  <SelectItem value="weekly">Weekly</SelectItem>
+                  <SelectItem value="monthly">Monthly</SelectItem>
+                  <SelectItem value="yearly">Yearly</SelectItem>
                 </SelectContent>
               </Select>
-
-              {monthlyMode === 'nth' && (
-                <div className="flex gap-2">
-                  <Select
-                    value={String(nthOrdinal)}
-                    onValueChange={(v) => setNthOrdinal(Number(v))}
-                    disabled={fixed}
-                  >
-                    <SelectTrigger aria-label="Ordinal" className="w-32">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {ORDINAL_OPTIONS.map((o) => (
-                        <SelectItem key={o.value} value={String(o.value)}>
-                          {o.label}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select
-                    value={String(nthWeekday)}
-                    onValueChange={(v) => setNthWeekday(Number(v))}
-                    disabled={fixed}
-                  >
-                    <SelectTrigger aria-label="Weekday" className="w-32">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {WEEKDAYS.map((day) => (
-                        <SelectItem key={day} value={String(day)}>
-                          {DAY_FULL[day]}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-              )}
             </div>
-          )}
 
-          {freq === 'yearly' && (
-            <p className="text-muted-foreground text-sm">
-              {`Repeats every year on ${MONTH_NAMES[anchor.getMonth()]} ${anchor.getDate()}`}
+            {freq === 'weekly' && (
+              <div className="flex gap-1.5" role="group" aria-label="Repeat days">
+                {WEEKDAYS.map((day) => (
+                  <button
+                    key={day}
+                    type="button"
+                    aria-label={DAY_FULL[day]}
+                    aria-pressed={weekdays.includes(day)}
+                    disabled={fixed}
+                    onClick={() => toggleWeekday(day)}
+                    className={
+                      weekdays.includes(day)
+                        ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+                        : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
+                    }
+                  >
+                    {DAY_ABBR[day]}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {freq === 'monthly' && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor={monthlyModeId}>Monthly mode</Label>
+                <Select
+                  value={monthlyMode}
+                  onValueChange={handleMonthlyModeChange}
+                  disabled={fixed}
+                >
+                  <SelectTrigger id={monthlyModeId} aria-label="Monthly mode">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="day">{`On day ${anchor.getDate()}`}</SelectItem>
+                    <SelectItem value="nth">On the Nth weekday</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                {monthlyMode === 'nth' && (
+                  <div className="flex gap-2">
+                    <Select
+                      value={String(nthOrdinal)}
+                      onValueChange={(v) => setNthOrdinal(Number(v))}
+                      disabled={fixed}
+                    >
+                      <SelectTrigger aria-label="Ordinal" className="w-32">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {ORDINAL_OPTIONS.map((o) => (
+                          <SelectItem key={o.value} value={String(o.value)}>
+                            {o.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Select
+                      value={String(nthWeekday)}
+                      onValueChange={(v) => setNthWeekday(Number(v))}
+                      disabled={fixed}
+                    >
+                      <SelectTrigger aria-label="Weekday" className="w-32">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {WEEKDAYS.map((day) => (
+                          <SelectItem key={day} value={String(day)}>
+                            {DAY_FULL[day]}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {freq === 'yearly' && (
+              <p className="text-muted-foreground text-sm">
+                {`Repeats every year on ${MONTH_NAMES[anchor.getMonth()]} ${anchor.getDate()}`}
+              </p>
+            )}
+
+            {freq !== 'none' && (
+              <LabelledDatePicker
+                id={untilId}
+                label="Ends on"
+                placeholder="No end date"
+                value={untilDate}
+                onValueChange={setUntilDate}
+                disabled={fixed}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Habit tracking — a tracked series is a habit; offered only while repeating. */}
+        {trackable && (
+          <div className="border-border flex flex-col gap-4 border-t pt-4">
+            <div className="flex items-center gap-2">
+              <Switch
+                id={trackedId}
+                checked={tracked}
+                onCheckedChange={setTracked}
+                aria-labelledby={`${trackedId}-label`}
+              />
+              <Label id={`${trackedId}-label`} htmlFor={trackedId}>
+                Track as a habit
+              </Label>
+            </div>
+            {tracked && (
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor={targetId}>Weekly target</Label>
+                <NumberInput
+                  id={targetId}
+                  aria-label="Weekly target"
+                  allowEmpty
+                  value={weeklyTarget}
+                  onChange={handleTargetChange}
+                  min={MIN_WEEKLY_TARGET}
+                  max={MAX_WEEKLY_TARGET}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Color — the visible caption names the group. ColorSwatchPicker can't take
+          aria-labelledby, so its own inner group gets a distinct name. */}
+        <div className="flex flex-col gap-1.5" role="group" aria-labelledby={colorLabelId}>
+          <span id={colorLabelId} className="text-sm leading-none font-medium">
+            Color
+          </span>
+          <ColorSwatchPicker value={color} onChange={setColor} label="Color swatches" />
+        </div>
+
+        {/* Visibility — who can see this event/series on a profile view. */}
+        <div className="flex flex-col gap-1.5">
+          <Label htmlFor={visibilityId}>Visibility</Label>
+          <Select value={visibility} onValueChange={(v) => setVisibility(v as Visibility)}>
+            <SelectTrigger id={visibilityId} aria-label="Visibility">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="public">Public</SelectItem>
+              <SelectItem value="friends">Friends</SelectItem>
+              <SelectItem value="busy">Busy (time only)</SelectItem>
+              <SelectItem value="private">Private</SelectItem>
+            </SelectContent>
+          </Select>
+          {sharingDisabledHintId !== null && (
+            <p id={sharingDisabledHintId} className="text-muted-foreground text-xs">
+              {SHARING_DISABLED_HINT}
             </p>
           )}
-
-          {freq !== 'none' && (
-            <LabelledDatePicker
-              id={untilId}
-              label="Ends on"
-              placeholder="No end date"
-              value={untilDate}
-              onValueChange={setUntilDate}
-              disabled={fixed}
-            />
-          )}
         </div>
-      )}
 
-      {/* Habit tracking — a tracked series is a habit; offered only while repeating. */}
-      {trackable && (
-        <div className="border-border flex flex-col gap-3 border-t pt-3">
-          <div className="flex items-center gap-2">
-            <Switch
-              id={trackedId}
-              checked={tracked}
-              onCheckedChange={setTracked}
-              aria-labelledby={`${trackedId}-label`}
+        {/* Location */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor={`${formId}-location`}>Location</Label>
+            <SharedToggle
+              subject="location"
+              shared={locationVisible}
+              onSharedChange={setLocationVisible}
+              disabledHintId={sharingDisabledHintId}
             />
-            <Label id={`${trackedId}-label`} htmlFor={trackedId}>
-              Track as a habit
-            </Label>
           </div>
-          {tracked && (
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor={targetId}>Weekly target</Label>
-              <NumberInput
-                id={targetId}
-                aria-label="Weekly target"
-                allowEmpty
-                value={weeklyTarget}
-                onChange={handleTargetChange}
-                min={MIN_WEEKLY_TARGET}
-                max={MAX_WEEKLY_TARGET}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* Color — the visible caption names the group. ColorSwatchPicker can't take
-          aria-labelledby, so its own inner group gets a distinct name. */}
-      <div className="flex flex-col gap-1.5" role="group" aria-labelledby={colorLabelId}>
-        <span id={colorLabelId} className="text-sm leading-none font-medium">
-          Color
-        </span>
-        <ColorSwatchPicker value={color} onChange={setColor} label="Color swatches" />
-      </div>
-
-      {/* Visibility — who can see this event/series on a profile view. */}
-      <div className="flex flex-col gap-1.5">
-        <Label htmlFor={visibilityId}>Visibility</Label>
-        <Select value={visibility} onValueChange={(v) => setVisibility(v as Visibility)}>
-          <SelectTrigger id={visibilityId} aria-label="Visibility">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="public">Public</SelectItem>
-            <SelectItem value="friends">Friends</SelectItem>
-            <SelectItem value="busy">Busy (time only)</SelectItem>
-            <SelectItem value="private">Private</SelectItem>
-          </SelectContent>
-        </Select>
-        {sharingDisabledHintId !== null && (
-          <p id={sharingDisabledHintId} className="text-muted-foreground text-xs">
-            {SHARING_DISABLED_HINT}
-          </p>
-        )}
-      </div>
-
-      {/* Location */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <Label htmlFor={`${formId}-location`}>Location</Label>
-          <SharedToggle
-            subject="location"
-            shared={locationVisible}
-            onSharedChange={setLocationVisible}
-            disabledHintId={sharingDisabledHintId}
+          <Input
+            id={`${formId}-location`}
+            value={location}
+            onChange={(e) => setLocation(e.target.value)}
+            placeholder="Location (optional)"
           />
         </div>
-        <Input
-          id={`${formId}-location`}
-          value={location}
-          onChange={(e) => setLocation(e.target.value)}
-          placeholder="Location (optional)"
-        />
-      </div>
 
-      {/* Description */}
-      <div className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <Label htmlFor={`${formId}-description`}>Description</Label>
-          <SharedToggle
-            subject="description"
-            shared={descriptionVisible}
-            onSharedChange={setDescriptionVisible}
-            disabledHintId={sharingDisabledHintId}
+        {/* Description */}
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <Label htmlFor={`${formId}-description`}>Description</Label>
+            <SharedToggle
+              subject="description"
+              shared={descriptionVisible}
+              onSharedChange={setDescriptionVisible}
+              disabledHintId={sharingDisabledHintId}
+            />
+          </div>
+          <Textarea
+            id={`${formId}-description`}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Description (optional)"
+            className="min-h-16"
           />
         </div>
-        <Textarea
-          id={`${formId}-description`}
-          value={description}
-          onChange={(e) => setDescription(e.target.value)}
-          placeholder="Description (optional)"
-          className="min-h-16"
+
+        <DetailsEditor
+          blocks={details}
+          onChange={handleDetailsChange}
+          error={detailsError}
+          sharedSeed={shareDetailsByDefault}
+          sharingHintId={sharingDisabledHintId}
         />
       </div>
-
-      <DetailsEditor
-        blocks={details}
-        onChange={handleDetailsChange}
-        error={detailsError}
-        sharedSeed={shareDetailsByDefault}
-        sharingHintId={sharingDisabledHintId}
-      />
     </FormDialog>
   )
 }
