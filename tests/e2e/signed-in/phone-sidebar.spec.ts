@@ -92,7 +92,10 @@ test('collapsed sidebar: Sign out is visible, clickable and at least 40px square
   expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
     (sidebarBox?.x ?? 0) + (sidebarBox?.width ?? 0),
   )
-  // Clickable: a real click lands on it and signs the user out.
+  // Clickable: a real click lands on it and signs the user out. Next's dev-only indicator badge
+  // sits over the bottom-left corner of the viewport, exactly where the collapsed Sign out is;
+  // it does not exist in a production build, so take it out of the hit test.
+  await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' })
   await signOut.click({ timeout: 5_000 })
   await expect(page).toHaveURL(/\/login/)
 })
