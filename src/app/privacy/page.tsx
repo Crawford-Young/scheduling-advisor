@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'November 30, 2026'
+const EFFECTIVE_DATE = 'December 4, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://www.google.com/settings/ads'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
