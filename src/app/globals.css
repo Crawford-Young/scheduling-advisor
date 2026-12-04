@@ -87,39 +87,85 @@ html[data-intro='pending'] [data-intro-cover] {
   }
 }
 
-/* Intro splash motion (#128, IntroSplash). Under 1.2 s end to end: the crest
-   strokes draw on over --motion-hero while the crest settles from a slight
-   scale, the heads and the wordmark fade up after it, the splash holds to
-   800 ms, then the wordmark morphs into the sidebar BrandMark over
+/* Intro splash motion (#128, IntroSplash). One line drawing, in order, so
+   every frame reads as the same crest growing (BrandCrest's data-crest parts):
+   0 ms     the shield's apex is already down, a short peak;
+   0-400    the outline runs down both sides at once to the bottom point;
+   250-500  the heart's lobes branch in from the sides and meet at the dip;
+   400-550  the ring drops from the dip; the heads pop in (400-650);
+   400-800  the wordmark rises in under it.
+   The crest eases up from 0.94 scale and half opacity meanwhile; the splash
+   holds to 800 ms, then the wordmark morphs into the sidebar BrandMark over
    --motion-slow. Motion-safe only; under reduced motion the splash never
    mounts. Colours come from the token classes on the elements. */
 @media (prefers-reduced-motion: no-preference) {
   .intro-crest {
     animation: intro-settle var(--motion-slow) var(--ease-out) both;
   }
-  .intro-crest [data-crest='stroke'] {
+  .intro-crest [data-crest='outline'],
+  .intro-crest [data-crest='lobe'],
+  .intro-crest [data-crest='ring'] {
     stroke-dasharray: 1;
     stroke-dashoffset: 1;
-    animation: intro-draw var(--motion-hero) var(--ease-in-out) forwards;
   }
-  .intro-crest [data-crest='head'],
+  .intro-crest [data-crest='outline'] {
+    animation: intro-draw-from-apex var(--motion-slow) var(--ease-in-out) both;
+  }
+  .intro-crest [data-crest='lobe'] {
+    animation: intro-draw var(--motion-base) var(--ease-out) var(--motion-base) both;
+  }
+  .intro-crest [data-crest='ring'] {
+    animation: intro-draw var(--motion-fast) var(--ease-out) var(--motion-slow) both;
+  }
+  .intro-crest [data-crest='head'] {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: intro-pop var(--motion-base) var(--ease-out) var(--motion-slow) both;
+  }
   .intro-wordmark {
-    animation: intro-rise var(--motion-slow) var(--ease-out) var(--motion-fast) both;
+    animation: intro-rise var(--motion-slow) var(--ease-out) var(--motion-slow) both;
   }
 }
 @keyframes intro-settle {
   from {
-    opacity: 0;
-    transform: scale(0.92);
+    opacity: 0.5;
+    transform: scale(0.94);
   }
   to {
     opacity: 1;
     transform: scale(1);
   }
 }
-@keyframes intro-draw {
+@keyframes intro-draw-from-apex {
+  from {
+    stroke-dashoffset: 0.88;
+  }
   to {
     stroke-dashoffset: 0;
+  }
+}
+/* Hidden until it starts: at an offset of exactly 1, a round cap still paints
+   a dot where the zero-length dash sits. */
+@keyframes intro-draw {
+  from {
+    stroke-dashoffset: 1;
+    opacity: 0;
+  }
+  1% {
+    opacity: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes intro-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.4);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 @keyframes intro-rise {

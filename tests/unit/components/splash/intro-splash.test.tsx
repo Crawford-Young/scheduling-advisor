@@ -32,6 +32,18 @@ describe('IntroSplash', () => {
     expect(screen.getByText('Cybond')).toBeInTheDocument()
   })
 
+  it('sets the crest over the wordmark as one centred column, spaced on the layout scale', () => {
+    render(<IntroSplash onComplete={vi.fn()} />)
+    const classes = overlay().className.split(/\s+/)
+    expect(classes).toEqual(
+      expect.arrayContaining(['flex', 'flex-col', 'items-center', 'justify-center', 'gap-6']),
+    )
+    const crest = overlay().querySelector('svg') as SVGSVGElement
+    // A deliberate size: about three wordmark line heights (text-4xl, 40px).
+    expect(crest.getAttribute('class')?.split(/\s+/)).toContain('size-28')
+    expect(crest.nextElementSibling).toBe(screen.getByText('Cybond'))
+  })
+
   it('names the wordmark for the view-transition handoff to the sidebar BrandMark', () => {
     render(<IntroSplash onComplete={vi.fn()} />)
     expect((screen.getByText('Cybond') as HTMLElement).style.viewTransitionName).toBe(

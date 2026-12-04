@@ -4,10 +4,10 @@ import { useCallback, useEffect, useRef } from 'react'
 import { BRAND_WORDMARK, BrandCrest } from '@/components/layout/brand-mark'
 
 /**
- * How long the intro holds before handing off. The crest draws on over
- * --motion-hero (600 ms) and the wordmark lands by about 550 ms; the handoff
- * morph then takes --motion-slow (400 ms, globals.css), so the whole intro
- * stays within 1.2 s.
+ * How long the intro holds before handing off. The crest's line drawing is
+ * complete by 650 ms and the wordmark lands at 800 ms (timeline in
+ * globals.css); the handoff morph then takes --motion-slow (400 ms), so the
+ * whole intro stays within 1.2 s.
  */
 export const INTRO_DURATION_MS = 800
 
@@ -45,9 +45,9 @@ export function IntroSplash({ onComplete }: IntroSplashProps): React.JSX.Element
       role="status"
       aria-label={`Opening ${BRAND_WORDMARK}`}
       onClick={complete}
-      className="bg-background fixed inset-0 z-100 flex cursor-pointer flex-col items-center justify-center gap-5 select-none"
+      className="bg-background fixed inset-0 z-100 flex cursor-pointer flex-col items-center justify-center gap-6 select-none"
     >
-      <BrandCrest className="intro-crest size-24 text-[rgb(var(--accent-text))]" />
+      <BrandCrest className="intro-crest size-28 text-[rgb(var(--accent-text))]" />
       <span
         className="intro-wordmark text-foreground text-4xl font-bold tracking-tight"
         style={{ viewTransitionName: 'brand-wordmark' }}
