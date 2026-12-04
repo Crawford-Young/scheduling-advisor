@@ -13,6 +13,7 @@ vi.mock('next/navigation', () => ({
     throw new Error('REDIRECT')
   }),
   usePathname: () => '/calendar',
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn(), replace: vi.fn() }),
 }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: async () => 42 }))
 vi.mock('@/db', () => ({
