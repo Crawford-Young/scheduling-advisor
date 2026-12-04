@@ -458,6 +458,23 @@ export function CalendarClient({
         <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
       </div>
 
+      {/* First-run cue: one muted line, never a modal. It reads the persisted
+          `events` prop, so an optimistic drag-create keeps it until the
+          refresh lands. */}
+      {events.length === 0 && (
+        <p data-testid="calendar-empty-cue" className="text-muted-foreground mb-2 text-sm">
+          Your calendar is empty. Add an event or a habit to get started, or connect Google Calendar
+          in{' '}
+          <Link
+            href="/settings#integrations"
+            className="text-foreground font-medium underline underline-offset-4"
+          >
+            Settings
+          </Link>{' '}
+          so Cy can add the events you accept.
+        </p>
+      )}
+
       <div data-testid="week-calendar">
         {/* resyncToken (habits slice 2): dropping the activity picker
             (createActivityOptions), the "Edit activity" action

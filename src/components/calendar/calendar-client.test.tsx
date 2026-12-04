@@ -588,6 +588,51 @@ function resetMocks(): void {
   capturedOnOpenChange = undefined
 }
 
+// ── first-run cue ────────────────────────────────────────────────────────────
+
+describe('CalendarClient — empty calendar cue', () => {
+  beforeEach(resetMocks)
+
+  function renderWith(events: typeof EVENTS | []): void {
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+  }
+
+  it('with no events, suggests adding an event or habit and links to the Google Calendar setting', () => {
+    renderWith([])
+    const cue = screen.getByTestId('calendar-empty-cue')
+    expect(cue).toHaveTextContent(/event/i)
+    expect(cue).toHaveTextContent(/habit/i)
+    expect(cue).toHaveTextContent(/Google Calendar/)
+    expect(within(cue).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+      'href',
+      '/settings#integrations',
+    )
+  })
+
+  it('keeps the week grid and the header buttons alongside the cue', () => {
+    renderWith([])
+    expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New event' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'New habit' })).toBeInTheDocument()
+  })
+
+  it('shows no cue once there are events', () => {
+    renderWith(EVENTS)
+    expect(screen.queryByTestId('calendar-empty-cue')).not.toBeInTheDocument()
+  })
+})
+
 // ── toLibraryEvent mapping ───────────────────────────────────────────────────
 
 describe('CalendarClient — event mapping', () => {

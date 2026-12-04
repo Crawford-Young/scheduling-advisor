@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
+import Link from 'next/link'
 import { Play, Volume2, VolumeX } from 'lucide-react'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
 import { formatItemCount } from '@/lib/session-plan-format'
@@ -21,11 +22,13 @@ import {
   type SavedCheckIn,
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
+import { OpenChatButton } from '@/components/chat/open-chat-button'
 import { CheckInSection } from './check-in-section'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
 import { PlanItem } from './plan-item'
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
+const PLAN_REQUEST = 'Can you write a session plan for this session?'
 const DONE_ANNOUNCEMENT = 'Done'
 const ICON_CLASS = 'size-4'
 
@@ -289,6 +292,15 @@ export function SessionPlanView({
           <p className="text-muted-foreground text-sm">
             Cy or you can add one later, with the exercises and how much of each.
           </p>
+          <div className="flex flex-wrap items-center justify-center gap-4 pt-3">
+            <OpenChatButton label="Ask Cy for a plan" prefill={PLAN_REQUEST} />
+            <Link
+              href="/calendar"
+              className="text-foreground text-sm font-medium underline underline-offset-4"
+            >
+              Back to calendar
+            </Link>
+          </div>
         </div>
       ) : (
         <section aria-labelledby={`${baseId}-plan`} className="space-y-4">

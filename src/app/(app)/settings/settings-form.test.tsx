@@ -8,6 +8,11 @@ vi.mock('@/server/actions/calendar-prefs', () => ({
   setCalendarWindow: vi.fn(),
 }))
 
+const mockRefresh = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: mockRefresh }),
+}))
+
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Default visibility select can be driven
 // in tests (mirrors src/components/forms/event-form-dialog.test.tsx).
@@ -48,6 +53,34 @@ async function selectComboboxOption(
 describe('SettingsForm', () => {
   beforeEach(() => {
     vi.mocked(calendarActions.setCalendarWindow).mockReset()
+    mockRefresh.mockReset()
+  })
+
+  // A refresh re-renders the server props, so the saved values become the new
+  // initial values and Save is no longer dirty.
+  it('refreshes the route after a successful calendar save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+    render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+    await user.click(screen.getByLabelText('24-hour time'))
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save calendar settings' }))
+    })
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not refresh the route when the calendar save fails', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ error: 'boom' } as never)
+    render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+    await user.click(screen.getByLabelText('24-hour time'))
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save calendar settings' }))
+    })
+    expect(
+      await screen.findByText('Could not save calendar settings — try again.'),
+    ).toBeInTheDocument()
+    expect(mockRefresh).not.toHaveBeenCalled()
   })
 
   describe('Calendar section', () => {

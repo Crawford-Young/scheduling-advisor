@@ -359,6 +359,48 @@ describe('SessionPlanView — no plan', () => {
     expect(screen.queryByRole('list', { name: 'Plan items' })).not.toBeInTheDocument()
   })
 
+  it('offers to ask Cy for a plan, opening the chat with a plan request prefilled', async () => {
+    const user = userEvent.setup()
+    const opened: unknown[] = []
+    const listener = (event: Event): void => {
+      opened.push((event as CustomEvent<unknown>).detail)
+    }
+    window.addEventListener('open-chat', listener)
+    render(
+      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Ask Cy for a plan' }))
+    window.removeEventListener('open-chat', listener)
+    expect(opened).toHaveLength(1)
+    const detail = opened[0] as { prefill?: unknown }
+    expect(typeof detail.prefill).toBe('string')
+    expect(detail.prefill).toMatch(/session plan/i)
+  })
+
+  it('links back to the calendar', () => {
+    render(
+      <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,
+    )
+    expect(screen.getByRole('link', { name: 'Back to calendar' })).toHaveAttribute(
+      'href',
+      '/calendar',
+    )
+  })
+
+  it('offers neither the Cy button nor the calendar link when there is a plan', () => {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        checkIn={null}
+        plan={ONE_ROUTE}
+        durationMin={30}
+      />,
+    )
+    expect(screen.queryByRole('button', { name: 'Ask Cy for a plan' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Back to calendar' })).not.toBeInTheDocument()
+  })
+
   it('still shows the duration', () => {
     render(
       <SessionPlanView canCheckIn eventId={EVENT_ID} checkIn={null} plan={null} durationMin={30} />,

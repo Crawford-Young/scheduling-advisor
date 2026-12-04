@@ -80,6 +80,28 @@ describe('ProfileWeekView', () => {
     expect(view).toHaveAttribute('data-hour-count', '24')
   })
 
+  it('with nothing visible, says only that nothing is shared this week', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const cue = screen.getByText('Nothing shared this week.')
+    // Neutral: it must not hint that hidden events exist.
+    expect(cue.textContent).not.toMatch(/private|hidden|busy/i)
+    // The week grid stays, so the viewer can still move between weeks.
+    expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
+  })
+
+  it('shows no empty cue when a busy block is visible', () => {
+    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" />)
+
+    expect(screen.queryByText('Nothing shared this week.')).not.toBeInTheDocument()
+  })
+
+  it('shows no empty cue when a public event is visible', () => {
+    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" />)
+
+    expect(screen.queryByText('Nothing shared this week.')).not.toBeInTheDocument()
+  })
+
   it('threads resyncToken as weekStart, so a server-refetched week re-seeds localEvents', () => {
     render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
 

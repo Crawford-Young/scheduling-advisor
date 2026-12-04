@@ -9,10 +9,76 @@ vi.mock('@/server/actions/profile', () => ({
   setUsername: vi.fn(),
 }))
 
+const mockRefresh = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: mockRefresh }),
+}))
+
 describe('ProfileSection', () => {
   beforeEach(() => {
     vi.mocked(profileActions.updateProfile).mockReset()
     vi.mocked(profileActions.setUsername).mockReset()
+    mockRefresh.mockReset()
+  })
+
+  // A refresh re-renders the server props: the new initial values clear the
+  // dirty state, and the sidebar's Profile link picks up a new username.
+  it('refreshes the route after a successful profile save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
+    render(<ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="cy" />)
+    await user.type(screen.getByLabelText('Name'), ' Jr')
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save profile' }))
+    })
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not refresh the route when the profile save fails', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockRejectedValueOnce(new Error('boom'))
+    render(<ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="cy" />)
+    await user.type(screen.getByLabelText('Name'), ' Jr')
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save profile' }))
+    })
+    expect(await screen.findByText('Could not save profile — try again.')).toBeInTheDocument()
+    expect(mockRefresh).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the route after a successful username save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({
+      data: { username: 'new_name' },
+    })
+    render(
+      <ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="old_name" />,
+    )
+    const usernameInput = screen.getByDisplayValue('old_name')
+    await user.clear(usernameInput)
+    await user.type(usernameInput, 'new_name')
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save username' }))
+    })
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not refresh the route when the username is refused', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })
+    render(
+      <ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="old_name" />,
+    )
+    const usernameInput = screen.getByDisplayValue('old_name')
+    await user.clear(usernameInput)
+    await user.type(usernameInput, 'new_name')
+    await act(async () => {
+      await user.click(screen.getByRole('button', { name: 'Save username' }))
+    })
+    expect(
+      await screen.findByText("That username isn't available. Try another."),
+    ).toBeInTheDocument()
+    expect(mockRefresh).not.toHaveBeenCalled()
   })
 
   it('renders initial name, bio, and username values', () => {

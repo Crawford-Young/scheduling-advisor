@@ -67,6 +67,11 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
 
   return (
     <div data-testid="profile-week-calendar">
+      {/* Neutral on purpose: `events` holds only what this viewer may see, so
+          the line must say nothing about what else might be on the week. */}
+      {events.length === 0 && (
+        <p className="text-muted-foreground mb-2 text-sm">Nothing shared this week.</p>
+      )}
       {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
           calendar mounted once on the client — never remounted, so the
           resyncToken below stays the only re-seed path. */}
