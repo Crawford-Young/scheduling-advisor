@@ -155,6 +155,7 @@ function makeView(overrides: Record<string, unknown> = {}): Record<string, unkno
     startAt: new Date('2026-11-30T17:15:00.000Z'),
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
+    fixed: false,
     plan: PLAN,
     ...overrides,
   }
@@ -192,6 +193,18 @@ describe('SessionPage', () => {
     render(await renderPage())
     expect(screen.getByRole('heading', { level: 1, name: 'Strength' })).toBeInTheDocument()
     expect(screen.getByText('Full body, easy day')).toBeInTheDocument()
+  })
+
+  it('marks a fixed session with the lock, named "Fixed", beside the title', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView({ fixed: true }))
+    render(await renderPage())
+    const heading = screen.getByRole('heading', { level: 1, name: 'Strength' })
+    expect(within(heading.parentElement!).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('shows no lock when the session is not fixed', async () => {
+    render(await renderPage())
+    expect(screen.queryByRole('img', { name: 'Fixed' })).not.toBeInTheDocument()
   })
 
   it('omits the description paragraph when there is none', async () => {

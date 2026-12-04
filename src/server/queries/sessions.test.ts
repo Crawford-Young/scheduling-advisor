@@ -18,6 +18,7 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     endAt: 'events.endAt',
     allDay: 'events.allDay',
+    fixed: 'events.fixed',
     status: 'events.status',
     details: 'events.details',
   },
@@ -56,6 +57,7 @@ function makeRow(overrides: Record<string, unknown> = {}): Record<string, unknow
     startAt: new Date('2026-11-30T17:15:00.000Z'),
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
+    fixed: true,
     status: 'pending',
     details: [exerciseBlock(EVENT_PLAN)],
     // A column the display shape must never carry through.
@@ -110,6 +112,7 @@ describe('getSessionForEvent', () => {
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
+      fixed: events.fixed,
       details: events.details,
     })
   })
@@ -130,6 +133,7 @@ describe('getSessionForEvent', () => {
       startAt: new Date('2026-11-30T17:15:00.000Z'),
       endAt: new Date('2026-11-30T18:08:00.000Z'),
       allDay: false,
+      fixed: true,
       plan: EVENT_PLAN,
     })
   })

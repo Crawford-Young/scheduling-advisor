@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { Calendar as CalendarIcon } from 'lucide-react'
+import { Calendar as CalendarIcon, Lock, LockOpen } from 'lucide-react'
 import {
   Button,
   ColorSwatchPicker,
@@ -803,7 +803,18 @@ export function EventFormDialog({
             aria-labelledby={`${fixedId}-label`}
             aria-describedby={fixedSwitchDescribedBy}
           />
-          <Label id={`${fixedId}-label`} htmlFor={fixedId}>
+          {/* The calendar chip's lock glyph, closed while Fixed is on. Decoration
+          only: the label text stays the switch's whole accessible name. */}
+          <Label
+            id={`${fixedId}-label`}
+            htmlFor={fixedId}
+            className="inline-flex items-center gap-1.5"
+          >
+            {fixed ? (
+              <Lock className="size-4" aria-hidden="true" />
+            ) : (
+              <LockOpen className="text-muted-foreground size-4" aria-hidden="true" />
+            )}
             Fixed (can&apos;t be moved)
           </Label>
         </div>

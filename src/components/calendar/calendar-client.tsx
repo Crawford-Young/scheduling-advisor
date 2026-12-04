@@ -3,6 +3,7 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { Lock } from 'lucide-react'
 import {
   SleepToggle,
   Button,
@@ -153,6 +154,26 @@ interface CalendarClientProps {
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
+
+/**
+ * The popover's "Fixed" line (cybond-specs#9): the chip's lock glyph plus the
+ * word, sitting in the library's own detail list rhythm (icon + `text-xs`,
+ * 8px under the line above). The library's action row keeps the toggle.
+ * resyncToken interaction: it reads the LIBRARY event's `locked`, which the
+ * chip toggle and dialog save refresh through refreshAndResync(), so the line
+ * follows the chip with no extra bump.
+ */
+function FixedPopoverRow(): React.JSX.Element {
+  return (
+    <div
+      data-testid="popover-fixed"
+      className="text-muted-foreground flex items-center gap-2 px-3 pb-2"
+    >
+      <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+      <p className="text-xs">Fixed · can&apos;t be moved</p>
+    </div>
+  )
+}
 
 // resyncToken interaction: none needed. The popover reads summaries and detail
 // views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
@@ -509,6 +530,8 @@ export function CalendarClient({
             onEventCreate={handleEventCreate}
             onEventToggleComplete={handleEventToggleComplete}
             onEventToggleLock={handleToggleLock}
+            lockLabel="Mark fixed"
+            unlockLabel="Unmark fixed"
             createRequest={createRequest}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
@@ -521,9 +544,11 @@ export function CalendarClient({
             renderEventPopover={(e) => {
               const summary = sessionSummaries[e.id]
               const views = detailViews[e.id]
-              if (summary === undefined && views === undefined) return null
+              const fixed = e.locked === true
+              if (!fixed && summary === undefined && views === undefined) return null
               return (
                 <>
+                  {fixed && <FixedPopoverRow />}
                   {summary !== undefined && (
                     <SessionPopoverBlock eventId={e.id} summary={summary} />
                   )}

@@ -1666,6 +1666,19 @@ describe('fixed switch', () => {
     expect(screen.getByRole('switch', { name: FIXED_LABEL })).not.toBeChecked()
   })
 
+  it('shows the lock beside the Fixed label: open while off, closed while on', async () => {
+    render(<EventFormDialog {...makeProps({ mode: 'create' })} />)
+    const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+    const row = fixedSwitch.parentElement!
+    expect(row.querySelector('svg.lucide-lock-open')).toHaveAttribute('aria-hidden', 'true')
+    expect(row.querySelector('svg.lucide-lock')).toBeNull()
+    await userEvent.setup().click(fixedSwitch)
+    expect(row.querySelector('svg.lucide-lock')).toHaveAttribute('aria-hidden', 'true')
+    expect(row.querySelector('svg.lucide-lock-open')).toBeNull()
+    // The glyph is decoration: the switch keeps its label as its whole name.
+    expect(screen.getByRole('switch', { name: FIXED_LABEL })).toBeChecked()
+  })
+
   it('renders the switch in edit mode, seeded from initialValues.fixed', () => {
     render(<EventFormDialog {...editProps()} />)
     expect(screen.getByRole('switch', { name: FIXED_LABEL })).toBeChecked()

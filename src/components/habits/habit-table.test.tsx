@@ -160,6 +160,17 @@ describe('HabitTable', () => {
     expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
   })
 
+  it('marks a fixed habit with the lock, named "Fixed", beside its title', () => {
+    render(<HabitTable items={[makeSeriesHabit({ fixed: true })]} />)
+    const titleCell = screen.getByText('Stretch').closest('td')!
+    expect(within(titleCell).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('shows no lock on a habit that is not fixed', () => {
+    render(<HabitTable items={[makeSeriesHabit()]} />)
+    expect(screen.queryByRole('img', { name: 'Fixed' })).not.toBeInTheDocument()
+  })
+
   it('appends the "ends" suffix when a series habit has an until date', () => {
     render(<HabitTable items={[makeSeriesHabit({ until: '2026-12-31T18:00:00.000Z' })]} />)
     expect(screen.getByText(/ends 12\/31\/2026/)).toBeInTheDocument()
@@ -294,6 +305,17 @@ describe('OneOffEventsTable', () => {
     expect(screen.getByText('pending')).toBeInTheDocument()
   })
 
+  it('marks only the fixed event with the lock, beside its title', () => {
+    render(
+      <OneOffEventsTable
+        items={[makeEventRow({ fixed: true }), makeEventRow({ id: 'evt-2', title: 'Lunch' })]}
+      />,
+    )
+    const marks = screen.getAllByRole('img', { name: 'Fixed' })
+    expect(marks).toHaveLength(1)
+    expect(marks[0]!.closest('td')).toHaveTextContent('Dentist')
+  })
+
   it('formats when as 24-hour and shows completed status', () => {
     render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} use24h />)
     expect(screen.getByText(/Jul 2/)).toHaveTextContent('16:00')
@@ -377,6 +399,20 @@ describe('SeriesTable', () => {
     expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
     // 2026-07-06T13:00Z → 9:00 AM in America/New_York (EDT, UTC-4 in July).
     expect(screen.getByText(/Jul 6/)).toHaveTextContent('9:00 AM')
+  })
+
+  it('marks a fixed repeating event with the lock, and only that one', () => {
+    render(
+      <SeriesTable
+        items={[
+          makeStandaloneSeriesRow({ fixed: true }),
+          makeStandaloneSeriesRow({ id: 'series-2', title: 'Walk' }),
+        ]}
+      />,
+    )
+    const marks = screen.getAllByRole('img', { name: 'Fixed' })
+    expect(marks).toHaveLength(1)
+    expect(marks[0]!.closest('td')).toHaveTextContent('Stretch')
   })
 
   it('formats the next occurrence as 24-hour when use24h is set', () => {

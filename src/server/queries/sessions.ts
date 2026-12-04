@@ -19,6 +19,8 @@ export interface SessionView {
   readonly startAt: Date | null
   readonly endAt: Date | null
   readonly allDay: boolean
+  /** Fixed (cybond-specs#9): the owner's own flag, shown as the lock in the header. */
+  readonly fixed: boolean
   readonly plan: SessionPlan | null
 }
 
@@ -45,6 +47,7 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
+      fixed: events.fixed,
       details: events.details,
     })
     .from(events)
@@ -59,6 +62,7 @@ export async function getSessionForEvent(eventId: string): Promise<SessionView |
     startAt: row.startAt,
     endAt: row.endAt,
     allDay: row.allDay,
+    fixed: row.fixed,
     plan: resolveExerciseBlock(row.details)?.plan ?? null,
   }
 }
