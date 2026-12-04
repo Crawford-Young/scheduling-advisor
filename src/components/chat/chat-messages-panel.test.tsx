@@ -1,5 +1,6 @@
 import { render, screen, fireEvent } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
 import type { UIMessage } from 'ai'
 
@@ -227,6 +228,70 @@ describe('ChatMessagesPanel', () => {
     it('renders no carried cards for an empty array', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} carriedProposals={[]} />)
       expect(screen.queryByTestId('carried-proposal')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('accessibility and motion', () => {
+    let scrollSpy: ReturnType<typeof vi.fn>
+    const originalScrollIntoView = Element.prototype.scrollIntoView
+
+    function stubReducedMotion(reduce: boolean): void {
+      vi.stubGlobal('matchMedia', (query: string) => ({
+        matches: reduce && query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }))
+    }
+
+    beforeEach(() => {
+      scrollSpy = vi.fn()
+      Element.prototype.scrollIntoView = scrollSpy as unknown as Element['scrollIntoView']
+    })
+
+    afterEach(() => {
+      Element.prototype.scrollIntoView = originalScrollIntoView
+      vi.unstubAllGlobals()
+    })
+
+    it('names the composer "Message Cy" for screen readers', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      expect(screen.getByRole('textbox', { name: /message cy/i })).toBeInTheDocument()
+    })
+
+    it('scrolls new messages into view smoothly by default', () => {
+      stubReducedMotion(false)
+      render(<ChatMessagesPanel messages={[textMessage('1', 'user', 'hi')]} {...noopFns} />)
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'smooth' })
+    })
+
+    it('jumps instead of gliding when the user asks for reduced motion', () => {
+      stubReducedMotion(true)
+      render(<ChatMessagesPanel messages={[textMessage('1', 'user', 'hi')]} {...noopFns} />)
+      expect(scrollSpy).toHaveBeenLastCalledWith({ behavior: 'auto' })
+    })
+
+    it('only bounces the typing dots when motion is allowed', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
+      const dots = screen.getByTestId('loading-dots').querySelectorAll('span')
+      expect(dots).toHaveLength(3)
+      dots.forEach((dot) => {
+        expect(dot).toHaveClass('motion-safe:animate-bounce')
+        expect(dot).not.toHaveClass('animate-bounce')
+      })
+    })
+
+    it('has no axe violations with a conversation, typing dots and the composer', async () => {
+      render(
+        <main>
+          <ChatMessagesPanel
+            messages={[textMessage('1', 'user', 'hi'), textMessage('2', 'assistant', 'hello')]}
+            {...noopFns}
+            isLoading
+          />
+        </main>,
+      )
+      expect(await axe(document.body)).toHaveNoViolations()
     })
   })
 
