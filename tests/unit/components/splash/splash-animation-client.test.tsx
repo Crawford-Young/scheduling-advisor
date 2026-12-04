@@ -1,10 +1,16 @@
 import { render, screen } from '@testing-library/react'
-import { act } from 'react'
+import { StrictMode, act } from 'react'
 import { renderToString } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SplashProvider, useSplash } from '@/components/splash/splash-provider'
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
-import { INTRO_GATE_SCRIPT, INTRO_STORAGE_KEY, setIntroEnabled } from '@/lib/intro-preference'
+import { IntroWithdraw } from '@/components/splash/intro-withdraw'
+import {
+  INTRO_GATE_SCRIPT,
+  INTRO_STORAGE_KEY,
+  setIntroEnabled,
+  withdrawIntro,
+} from '@/lib/intro-preference'
 
 const { startBrandHandoffMock } = vi.hoisted(() => ({
   startBrandHandoffMock: vi.fn(async (update: () => void) => update()),
@@ -168,6 +174,84 @@ describe('SplashAnimationClient — play-once gate (#128)', () => {
     } as unknown as Storage)
     await renderClient()
     expect(screen.getByTestId('splash')).toBeInTheDocument()
+  })
+})
+
+describe('SplashAnimationClient — a 404 inside the app layout', () => {
+  // An app route that calls notFound() after the (app) layout has streamed
+  // (e.g. /u/no-such-user) renders the 404 inside the app shell; the 404 must
+  // neither sit under the intro nor use it up.
+  async function renderWith404(): Promise<void> {
+    await act(async () => {
+      render(
+        <SplashProvider>
+          <SplashAnimationClient />
+          <IntroWithdraw />
+          <SettledProbe />
+        </SplashProvider>,
+      )
+    })
+  }
+
+  it('does not play over a 404 that renders with the app layout, and leaves the intro unused', async () => {
+    loadPage()
+    await renderWith404()
+    expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+    expect(cover()).toBeNull()
+    expect(screen.getByTestId('settled')).toHaveTextContent('settled: yes')
+    expect(document.documentElement.getAttribute('data-intro')).toBeNull()
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBeNull()
+  })
+
+  it('puts back the value from before the intro under StrictMode’s effect replay', async () => {
+    loadPage()
+    await act(async () => {
+      render(
+        <StrictMode>
+          <SplashProvider>
+            <SplashAnimationClient />
+          </SplashProvider>
+        </StrictMode>,
+      )
+    })
+    // The replayed effect consumes a second time; the 404 then streams in.
+    await act(async () => {
+      withdrawIntro()
+    })
+    expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBeNull()
+  })
+
+  it('leaves a repeat visitor’s stored "off" alone', async () => {
+    localStorage.setItem(INTRO_STORAGE_KEY, 'off')
+    loadPage()
+    await renderWith404()
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('off')
+  })
+
+  it('ends a playing intro when the 404 streams in later, and puts back a Settings "on"', async () => {
+    localStorage.setItem(INTRO_STORAGE_KEY, 'on')
+    loadPage()
+    await renderClient()
+    expect(screen.getByTestId('splash')).toBeInTheDocument()
+    await act(async () => {
+      withdrawIntro()
+    })
+    expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+    expect(screen.getByTestId('settled')).toHaveTextContent('settled: yes')
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('on')
+  })
+
+  it('keeps the intro used up when the 404 arrives after it finished', async () => {
+    loadPage()
+    await renderClient()
+    await act(async () => {
+      screen.getByText('complete').click()
+    })
+    await act(async () => {
+      withdrawIntro()
+    })
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('off')
   })
 })
 

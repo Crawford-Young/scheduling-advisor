@@ -8,8 +8,11 @@ import {
   getIntroSnapshot,
   isIntroPending,
   markIntroPending,
+  restoreIntro,
   setIntroEnabled,
   subscribeIntro,
+  subscribeIntroWithdraw,
+  withdrawIntro,
 } from '@/lib/intro-preference'
 
 function stubReducedMotion(reduce: boolean): void {
@@ -151,6 +154,52 @@ describe('consumeIntro', () => {
   it('swallows a throwing storage write', () => {
     readOnlyStorage()
     expect(consumeIntro).not.toThrow()
+  })
+
+  it('returns what was stored before, so a withdrawn intro can be put back', () => {
+    expect(consumeIntro()).toBeNull()
+    localStorage.setItem(INTRO_STORAGE_KEY, 'on')
+    expect(consumeIntro()).toBe('on')
+  })
+
+  it('returns null, without throwing, when storage is blocked', () => {
+    blockStorage()
+    expect(consumeIntro()).toBeNull()
+  })
+})
+
+describe('restoreIntro', () => {
+  it('puts back a first visit (nothing stored)', () => {
+    restoreIntro(consumeIntro())
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBeNull()
+  })
+
+  it('puts back a Settings "on"', () => {
+    localStorage.setItem(INTRO_STORAGE_KEY, 'on')
+    restoreIntro(consumeIntro())
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('on')
+  })
+
+  it('swallows a throwing storage write', () => {
+    readOnlyStorage()
+    expect(() => restoreIntro('on')).not.toThrow()
+  })
+})
+
+describe('withdrawIntro + subscribeIntroWithdraw', () => {
+  it('tells subscribers this load rendered a 404, until they unsubscribe', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeIntroWithdraw(listener)
+    withdrawIntro()
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
+    withdrawIntro()
+    expect(listener).toHaveBeenCalledTimes(1)
+  })
+
+  it('is harmless with nobody listening (a 404 outside the app layout)', () => {
+    expect(withdrawIntro).not.toThrow()
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBeNull()
   })
 })
 

@@ -1,17 +1,25 @@
 'use client'
 import * as React from 'react'
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
 import { startBrandHandoff } from '@/lib/ui'
 import { IntroSplash } from '@/components/splash/intro-splash'
 import { useSplash } from '@/components/splash/splash-provider'
-import { clearIntroPending, consumeIntro, isIntroPending } from '@/lib/intro-preference'
+import {
+  clearIntroPending,
+  consumeIntro,
+  isIntroPending,
+  restoreIntro,
+  subscribeIntroWithdraw,
+} from '@/lib/intro-preference'
 
 /**
  * The intro splash, gated by `@/lib/intro-preference` (#128): it plays on a
  * browser's first app page load, and again only after Settings turns it back
- * on. It mounts in the `(app)` layout, so the public pages and the 404 (which
- * render in the root layout only) never show it (#117).
+ * on. It mounts in the `(app)` layout, so the public pages and an unmatched
+ * URL's 404 (which render in the root layout only) never show it (#117); an
+ * app page's notFound() renders inside this layout, and stands it down via
+ * `withdrawIntro`.
  *
  * Until the gate decides, it renders an opaque cover that is visible only
  * while the <head> script has marked `<html data-intro="pending">` — so a
@@ -22,15 +30,37 @@ import { clearIntroPending, consumeIntro, isIntroPending } from '@/lib/intro-pre
 export function SplashAnimationClient(): React.JSX.Element | null {
   const { splashActive, splashSettled, showSplash, endSplash, skipSplash } = useSplash()
 
+  // Listening for a 404 (`withdrawIntro`) only while this load's intro is still
+  // undecided or playing: once it has ended, it was seen and stays used up.
+  const stopWithdrawListener = useRef<() => void>(() => undefined)
+  // What storage held before this load used the intro up. A ref, so StrictMode's
+  // dev-only effect replay (which consumes a second time) keeps the first read.
+  const priorIntro = useRef<{ readonly value: string | null } | null>(null)
+
   useEffect(() => {
     if (!isIntroPending()) {
       clearIntroPending()
       skipSplash()
       return
     }
-    consumeIntro()
+    const stored = consumeIntro()
+    const prior = (priorIntro.current ??= { value: stored }).value
     showSplash()
-  }, [showSplash, skipSplash])
+    // Subscribed in the same effect, so a 404 committed with this first render
+    // (its effects run after this one) is still heard.
+    const stop = subscribeIntroWithdraw(() => {
+      stop()
+      restoreIntro(prior)
+      clearIntroPending()
+      endSplash()
+    })
+    stopWithdrawListener.current = stop
+    return stop
+  }, [showSplash, skipSplash, endSplash])
+
+  useEffect(() => {
+    if (splashSettled) stopWithdrawListener.current()
+  }, [splashSettled])
 
   // The mark goes only once the splash itself is on screen: dropping it before
   // that commit would hide the cover for a frame and flash the page under it.
