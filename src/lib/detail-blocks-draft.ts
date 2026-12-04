@@ -27,6 +27,9 @@ const KIND_NAMES: Readonly<Record<DetailBlockKind, string>> = {
 }
 const EMPTY = ''
 const FIRST_ORDINAL = 1
+// A new block is hidden from other people unless the caller seeds it shared
+// (the user's shareDetailsByDefault, cybond-specs#8).
+const DEFAULT_SHARED = false
 
 /**
  * Display name per block, index-aligned: each kind is numbered on its own
@@ -46,20 +49,20 @@ function newId(): string {
   return crypto.randomUUID()
 }
 
-export function newNoteBlock(): NoteBlock {
-  return { id: newId(), kind: 'note', text: EMPTY }
+export function newNoteBlock(shared: boolean = DEFAULT_SHARED): NoteBlock {
+  return { id: newId(), kind: 'note', text: EMPTY, shared }
 }
 
-export function newLinkBlock(): LinkBlock {
-  return { id: newId(), kind: 'link', label: EMPTY, url: EMPTY }
+export function newLinkBlock(shared: boolean = DEFAULT_SHARED): LinkBlock {
+  return { id: newId(), kind: 'link', label: EMPTY, url: EMPTY, shared }
 }
 
 export function newChecklistItem(): ChecklistItem {
   return { id: newId(), text: EMPTY, done: false }
 }
 
-export function newChecklistBlock(): ChecklistBlock {
-  return { id: newId(), kind: 'checklist', label: EMPTY, items: [newChecklistItem()] }
+export function newChecklistBlock(shared: boolean = DEFAULT_SHARED): ChecklistBlock {
+  return { id: newId(), kind: 'checklist', label: EMPTY, items: [newChecklistItem()], shared }
 }
 
 function isBlank(value: string): boolean {

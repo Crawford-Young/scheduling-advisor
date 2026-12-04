@@ -19,6 +19,8 @@ export interface NewHabitButtonProps {
   readonly use24h?: boolean
   /** Account default (`calendarPrefs.defaultVisibility`) for the Visibility select. */
   readonly defaultVisibility?: Visibility
+  /** Account default (`calendarPrefs.shareDetailsByDefault`) for the Shared toggles. */
+  readonly shareDetailsByDefault?: boolean
 }
 
 /**
@@ -29,6 +31,7 @@ export interface NewHabitButtonProps {
 export function NewHabitButton({
   use24h,
   defaultVisibility,
+  shareDetailsByDefault,
 }: NewHabitButtonProps): React.JSX.Element {
   const router = useRouter()
   // null = closed; a fresh seed per open (conditional mount — no stale draft).
@@ -66,6 +69,7 @@ export function NewHabitButton({
           isPending={isPending}
           use24h={use24h}
           defaultVisibility={defaultVisibility}
+          shareDetailsByDefault={shareDetailsByDefault}
           initialValues={seed}
         />
       )}

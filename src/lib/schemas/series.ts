@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { visibilitySchema } from '@/lib/schemas/visibility'
+import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 
@@ -57,6 +57,8 @@ const seriesBaseShape = z.object({
   location: z.string().nullable().optional(),
   color: z.string().nullable().optional(),
   visibility: visibilitySchema.optional(),
+  // Fill fields like visibility (cybond-specs#8).
+  ...detailVisibilityShape,
   ...trackingShape,
   // Fill field like title/visibility: stamped onto each generated occurrence.
   details: detailBlocksSchema.optional(),

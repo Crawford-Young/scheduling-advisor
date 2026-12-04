@@ -207,7 +207,7 @@ describe('deleteEventSchema', () => {
 })
 
 describe('event schemas — details', () => {
-  const details = [{ id: 'n1', kind: 'note', text: 'Bring the form' }]
+  const details = [{ id: 'n1', kind: 'note', text: 'Bring the form', shared: false }]
 
   it('createEventSchema accepts valid details and keeps them', () => {
     const r = createEventSchema.safeParse({ title: 'Visit', details })

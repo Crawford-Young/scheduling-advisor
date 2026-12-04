@@ -47,6 +47,9 @@ export interface GeneratedEventSeed {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  // Per-detail visibility (cybond-specs#8) — fill fields like visibility.
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
   readonly details: readonly DetailBlock[]
@@ -61,6 +64,9 @@ export interface GenerationSeries {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  // Per-detail visibility (cybond-specs#8) — fill fields like visibility.
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   // Tracking fill fields — stamped onto each occurrence like visibility.
   readonly tracked: boolean
   readonly weeklyTarget: number | null
@@ -286,6 +292,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           location: series.location,
           color: series.color,
           visibility: series.visibility,
+          locationVisible: series.locationVisible,
+          descriptionVisible: series.descriptionVisible,
           tracked: series.tracked,
           weeklyTarget: series.weeklyTarget,
           details: series.details,

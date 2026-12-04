@@ -47,6 +47,8 @@ export const updateWakeSleepSchema = z
     use24h: z.boolean().optional(),
     ttlDays: z.number().int().min(MIN_TTL_DAYS).max(MAX_TTL_DAYS).nullable().optional(),
     defaultVisibility: visibilitySchema.optional(),
+    // Seeds the Shared toggles in create flows (cybond-specs#8).
+    shareDetailsByDefault: z.boolean().optional(),
   })
   .refine((d) => d.workingHoursEnd > d.workingHoursStart, {
     message: 'workingHoursEnd must be after workingHoursStart',

@@ -54,6 +54,9 @@ export interface EventCreateInput {
   readonly visibility?: Visibility
   readonly location: string | null
   readonly description: string | null
+  /** Shared flags; absent lets the server apply shareDetailsByDefault. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
   /** The dialog's full block list; absent leaves the action's default (none). */
@@ -71,6 +74,8 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     visibility: values.visibility,
     location: values.location ?? null,
     description: values.description ?? null,
+    locationVisible: values.locationVisible,
+    descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,
@@ -83,6 +88,9 @@ export interface SeriesSubmitInput {
   readonly location: string | null
   readonly color: string | null
   readonly visibility?: Visibility
+  /** Fill fields, like visibility; absent lets the server apply shareDetailsByDefault. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
   /** A fill field: stamped onto each occurrence at generation. */
@@ -137,6 +145,8 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     location: values.location ?? null,
     color: values.color ?? null,
     visibility: values.visibility,
+    locationVisible: values.locationVisible,
+    descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,

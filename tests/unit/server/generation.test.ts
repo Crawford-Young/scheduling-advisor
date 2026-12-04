@@ -51,6 +51,8 @@ interface SeriesRow {
   location: string | null
   color: string | null
   readonly visibility: 'public' | 'busy' | 'private'
+  locationVisible: boolean
+  descriptionVisible: boolean
   tracked: boolean
   weeklyTarget: number | null
   details: readonly DetailBlock[]
@@ -78,6 +80,8 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     location: null,
     color: null,
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
     tracked: false,
     weeklyTarget: null,
     details: [],
@@ -153,7 +157,7 @@ describe('generateEventsForSeries', () => {
         },
       ],
     }
-    const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan }]
+    const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan, shared: false }]
     const series = makeSeriesRow({ id: 'series-1', tracked: true, weeklyTarget: 2, details })
 
     await generateEventsForSeries(series, now)

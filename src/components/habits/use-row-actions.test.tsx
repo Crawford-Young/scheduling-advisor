@@ -62,12 +62,22 @@ interface MockEventValues {
   readonly recurrence?: MockRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
 }
 
-const EVENT_DETAILS: readonly DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Bring ID' }]
+const EVENT_DETAILS: readonly DetailBlock[] = [
+  { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
+]
 const SERIES_DETAILS: readonly DetailBlock[] = [
-  { id: 'c1', kind: 'checklist', label: 'Pack', items: [{ id: 'i1', text: 'Mat', done: false }] },
+  {
+    id: 'c1',
+    kind: 'checklist',
+    label: 'Pack',
+    items: [{ id: 'i1', text: 'Mat', done: false }],
+    shared: false,
+  },
 ]
 
 const EVENT_SUBMIT: MockEventValues = {
@@ -81,7 +91,9 @@ const EVENT_SUBMIT: MockEventValues = {
   visibility: 'public',
   tracked: true,
   weeklyTarget: 2,
-  details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
+  locationVisible: false,
+  descriptionVisible: true,
+  details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
@@ -106,10 +118,14 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   location: 'Home',
   description: 'daily notes',
   visibility: 'busy',
+  locationVisible: true,
+  descriptionVisible: true,
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-12-31' },
   tracked: true,
   weeklyTarget: 3,
-  details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
+  details: [
+    { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+  ],
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -169,6 +185,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode,
     showRecurrence,
     showTracking,
+    shareDetailsByDefault,
   }: {
     open: boolean
     onOpenChange: (open: boolean) => void
@@ -178,6 +195,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode?: 'create' | 'edit'
     showRecurrence?: boolean
     showTracking?: boolean
+    shareDetailsByDefault?: boolean
   }) => {
     React.useEffect(() => {
       eventMountCount += 1
@@ -206,6 +224,13 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-recur-nth-weekday">{String(recurrence?.nthWeekday ?? '')}</span>
         <span data-testid="evt-recur-month">{String(recurrence?.month ?? '')}</span>
         <span data-testid="evt-recur-until">{recurrence?.until ?? ''}</span>
+        <span data-testid="evt-location-visible">
+          {String(initialValues?.locationVisible ?? '')}
+        </span>
+        <span data-testid="evt-description-visible">
+          {String(initialValues?.descriptionVisible ?? '')}
+        </span>
+        <span data-testid="evt-share-default">{String(shareDetailsByDefault ?? '')}</span>
         <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
@@ -248,13 +273,19 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    locationVisible: true,
+    descriptionVisible: false,
     details: EVENT_DETAILS,
     ...over,
   }
 }
 
 /** Host exposing the one-off-event hook's controls as buttons. */
-function EventHarness(props: { event: EventActionsRow; use24h?: boolean }): React.JSX.Element {
+function EventHarness(props: {
+  event: EventActionsRow
+  use24h?: boolean
+  shareDetailsByDefault?: boolean
+}): React.JSX.Element {
   const { isComplete, completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
     useEventActions(props)
   return (
@@ -275,6 +306,7 @@ function SeriesHarness(props: {
   series: SeriesActionsRow
   use24h?: boolean
   initialEditOpen?: boolean
+  shareDetailsByDefault?: boolean
 }): React.JSX.Element {
   const { isPending, openEdit, openDelete, dialogs } = useSeriesActions(props)
   return (
@@ -296,6 +328,8 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     location: 'Home',
     color: 'blue',
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
     tracked: true,
     weeklyTarget: 3,
     freq: 'weekly',
@@ -378,6 +412,15 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-description')).toHaveTextContent('')
   })
 
+  it('seeds the Shared flags from the row and threads shareDetailsByDefault (new blocks)', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('false')
+    expect(screen.getByTestId('evt-share-default')).toHaveTextContent('true')
+  })
+
   it('saves an event edit via updateEvent with the mapped payload', async () => {
     const user = userEvent.setup()
     render(<EventHarness event={makeEvent()} />)
@@ -394,7 +437,9 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
-        details: [{ id: 'n2', kind: 'note', text: 'Edited note' }],
+        locationVisible: false,
+        descriptionVisible: true,
+        details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -420,6 +465,9 @@ describe('useEventActions (one-off events)', () => {
     )
     // Unchanged details are not sent, so the stored list is left alone.
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
+    // No flags in the submit: none sent, so the stored ones are left alone.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('locationVisible')
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('descriptionVisible')
   })
 
   it('shows a toast and does not refresh when the event edit fails', async () => {
@@ -631,6 +679,15 @@ describe('useSeriesActions', () => {
     expect(eventMountCount).toBe(2)
   })
 
+  it('seeds the series Shared flags from the row and threads shareDetailsByDefault', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('false')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-share-default')).toHaveTextContent('true')
+  })
+
   it('saves a weekly edit via updateSeries with mapped startMinutes/durationMin/rule fields', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
@@ -646,11 +703,15 @@ describe('useSeriesActions', () => {
       location: 'Home',
       color: 'blue',
       visibility: 'busy',
+      locationVisible: true,
+      descriptionVisible: true,
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 540, // 9:00 AM local
       durationMin: 30,
-      details: [{ id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com' }],
+      details: [
+        { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+      ],
     })
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()
@@ -676,6 +737,8 @@ describe('useSeriesActions', () => {
     expect(payload).toMatchObject({ freq: 'daily', startMinutes: 540, durationMin: 15 })
     expect(payload.until).toBeNull()
     expect(payload.weekdays).toBeUndefined()
+    expect(payload).not.toHaveProperty('locationVisible')
+    expect(payload).not.toHaveProperty('descriptionVisible')
   })
 
   it('defaults durationMin to 0 when the submit carries no endAt', async () => {

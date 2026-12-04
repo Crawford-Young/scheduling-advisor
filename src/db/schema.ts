@@ -111,6 +111,11 @@ export const calendarPrefs = pgTable('calendar_prefs', {
   })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8): seeds the location, description
+  // and each new block's Shared toggle in create flows. Hidden by default.
+  shareDetailsByDefault: boolean('share_details_by_default').notNull().default(false),
+  // When the one-time sharing setup step was answered; null = never asked.
+  sharingSetupAt: timestamp('sharing_setup_at', { withTimezone: true, mode: 'date' }),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
 
@@ -186,6 +191,9 @@ export const eventSeries = pgTable('event_series', {
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8) — FILL fields like visibility.
+  locationVisible: boolean('location_visible').notNull().default(false),
+  descriptionVisible: boolean('description_visible').notNull().default(false),
   // Tracking (habits slice 1) — FILL fields like visibility: stamped onto each
   // generated occurrence, never retro-edited onto existing rows.
   tracked: boolean('tracked').notNull().default(false),
@@ -234,6 +242,10 @@ export const events = pgTable('events', {
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8): shown to a viewer who sees the
+  // full event only when on. Hidden by default.
+  locationVisible: boolean('location_visible').notNull().default(false),
+  descriptionVisible: boolean('description_visible').notNull().default(false),
   // Tracking (habits slice 1): a tracked event is a habit occurrence.
   tracked: boolean('tracked').notNull().default(false),
   weeklyTarget: integer('weekly_target'),

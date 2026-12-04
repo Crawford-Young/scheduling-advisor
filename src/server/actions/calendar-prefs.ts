@@ -43,6 +43,9 @@ export async function setCalendarWindow(input: unknown) {
       ...(parsed.data.defaultVisibility !== undefined && {
         defaultVisibility: parsed.data.defaultVisibility,
       }),
+      ...(parsed.data.shareDetailsByDefault !== undefined && {
+        shareDetailsByDefault: parsed.data.shareDetailsByDefault,
+      }),
     })
     .onConflictDoUpdate({
       target: calendarPrefs.userId,
@@ -54,6 +57,9 @@ export async function setCalendarWindow(input: unknown) {
         ...(parsed.data.ttlDays !== undefined && { ttlDays: parsed.data.ttlDays }),
         ...(parsed.data.defaultVisibility !== undefined && {
           defaultVisibility: parsed.data.defaultVisibility,
+        }),
+        ...(parsed.data.shareDetailsByDefault !== undefined && {
+          shareDetailsByDefault: parsed.data.shareDetailsByDefault,
         }),
         updatedAt: new Date(),
       },

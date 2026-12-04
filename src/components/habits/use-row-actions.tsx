@@ -64,6 +64,23 @@ function ConfirmDeleteDialog({
 }
 
 /**
+ * The location/description Shared flags of a submit, present only when the
+ * dialog emitted them (it always does) — so a save never clears them by
+ * omission (cybond-specs#8).
+ */
+function sharingFields(values: EventFormValues): {
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+} {
+  return {
+    ...(values.locationVisible !== undefined ? { locationVisible: values.locationVisible } : {}),
+    ...(values.descriptionVisible !== undefined
+      ? { descriptionVisible: values.descriptionVisible }
+      : {}),
+  }
+}
+
+/**
  * The tracking keys of a submit, present only when the dialog emitted them
  * (it does whenever it shows the tracking fields) — so an edit never clears a
  * row's tracking by omission.
@@ -91,6 +108,9 @@ export interface EventActionsRow {
   readonly status: EventStatus
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Per-detail sharing (cybond-specs#8); seeds the dialog's Shared toggles. */
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
   readonly details: readonly DetailBlock[]
 }
@@ -99,6 +119,8 @@ export interface UseEventActionsArgs {
   readonly event: EventActionsRow
   /** Display event times as 24-hour in the event dialog. */
   readonly use24h?: boolean
+  /** Account default for the Shared flag of blocks added in the edit dialog. */
+  readonly shareDetailsByDefault?: boolean
 }
 
 export interface UseEventActionsResult {
@@ -112,7 +134,11 @@ export interface UseEventActionsResult {
 }
 
 /** Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent) wiring for a one-off event. */
-export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEventActionsResult {
+export function useEventActions({
+  event,
+  use24h,
+  shareDetailsByDefault,
+}: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -145,6 +171,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        ...sharingFields(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
       })
@@ -179,6 +206,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
+          shareDetailsByDefault={shareDetailsByDefault}
           initialValues={{
             title: event.title,
             startAt: event.startAt ?? undefined,
@@ -188,6 +216,8 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
             visibility: event.visibility,
             location: event.location ?? undefined,
             description: event.description ?? undefined,
+            locationVisible: event.locationVisible,
+            descriptionVisible: event.descriptionVisible,
             details: event.details,
           }}
         />
@@ -245,6 +275,9 @@ export interface SeriesActionsRow {
   readonly color: string | null
   /** Who can see this series' occurrences when they surface on someone else's profile view. */
   readonly visibility: Visibility
+  /** Fill fields like visibility (cybond-specs#8); seed the dialog's Shared toggles. */
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   /** Tracked = a habit. A fill field: applies to occurrences generated after the edit. */
   readonly tracked: boolean
   readonly weeklyTarget: number | null
@@ -268,6 +301,8 @@ export interface UseSeriesActionsArgs {
   readonly use24h?: boolean
   /** Auto-open the edit dialog on mount — the `/habits?edit=<seriesId>` deep link. */
   readonly initialEditOpen?: boolean
+  /** Account default for the Shared flag of blocks added in the edit dialog. */
+  readonly shareDetailsByDefault?: boolean
 }
 
 export interface UseSeriesActionsResult {
@@ -393,6 +428,7 @@ export function useSeriesActions({
   series,
   use24h,
   initialEditOpen,
+  shareDetailsByDefault,
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
@@ -428,6 +464,7 @@ export function useSeriesActions({
         startMinutes,
         durationMin,
         until: untilStringToDate(recurrence.until),
+        ...sharingFields(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
         ...trackingFields(values),
@@ -463,6 +500,7 @@ export function useSeriesActions({
           isPending={isPending}
           use24h={use24h}
           showTracking
+          shareDetailsByDefault={shareDetailsByDefault}
           initialValues={{
             tracked: series.tracked,
             weeklyTarget: series.weeklyTarget,
@@ -473,6 +511,8 @@ export function useSeriesActions({
             visibility: series.visibility,
             location: series.location ?? undefined,
             description: series.description ?? undefined,
+            locationVisible: series.locationVisible,
+            descriptionVisible: series.descriptionVisible,
             recurrence: buildSeriesRecurrence(series),
             details: series.details,
           }}

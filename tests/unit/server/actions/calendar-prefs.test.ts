@@ -182,6 +182,41 @@ describe('setCalendarWindow', () => {
     )
   })
 
+  it.each([true, false])('persists shareDetailsByDefault=%s on both arms', async (value) => {
+    await setCalendarWindow({
+      workingHoursStart: 420,
+      workingHoursEnd: 1380,
+      shareDetailsByDefault: value,
+    })
+
+    expect(mockValuesInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ shareDetailsByDefault: value }),
+    )
+    expect(mockOnConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        set: expect.objectContaining({ shareDetailsByDefault: value }),
+      }),
+    )
+  })
+
+  it('omits shareDetailsByDefault when not provided (no silent reset to false)', async () => {
+    await setCalendarWindow({ workingHoursStart: 420, workingHoursEnd: 1380 })
+
+    const valuesArg = mockValuesInsert.mock.calls[0]![0] as Record<string, unknown>
+    const setArg = mockOnConflictDoUpdate.mock.calls[0]![0].set as Record<string, unknown>
+    expect('shareDetailsByDefault' in valuesArg).toBe(false)
+    expect('shareDetailsByDefault' in setArg).toBe(false)
+  })
+
+  it('returns error when shareDetailsByDefault is not a boolean', async () => {
+    const result = await setCalendarWindow({
+      workingHoursStart: 420,
+      workingHoursEnd: 1380,
+      shareDetailsByDefault: 'yes',
+    })
+    expect(result).toHaveProperty('error')
+  })
+
   it('returns error when defaultVisibility is invalid', async () => {
     const result = await setCalendarWindow({
       workingHoursStart: 7,

@@ -13,6 +13,7 @@ import { createEvents } from '@/server/actions/chat-mutations'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
 import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { getSharingDefaults } from '@/server/sharing-defaults'
 
 export const CHAT_TOOL_NAMES = [
   'getWeekSchedule',
@@ -109,7 +110,7 @@ const detailsInputSchema = z
     }),
   )
   .describe(
-    'Ordered detail blocks, each with an id unique in the event: note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one). No other keys.',
+    "Ordered detail blocks, each with an id unique in the event: note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one). Every block may also carry `shared` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys.",
   )
 
 const DETAILS_RULE =
@@ -132,10 +133,14 @@ interface ToolError {
 
 /**
  * Re-validates a tool input's model-written `details` and returns the input
- * with the cleaned list (or untouched when it had none), or a tool error.
+ * with the cleaned list (or untouched when it had none), or a tool error. A
+ * block the model left unflagged takes `sharedDefault`.
  */
-function withCleanDetails<T extends { readonly details?: unknown }>(input: T): T | ToolError {
-  const cleaned = cleanModelDetails(input.details)
+function withCleanDetails<T extends { readonly details?: unknown }>(
+  input: T,
+  sharedDefault: boolean,
+): T | ToolError {
+  const cleaned = cleanModelDetails(input.details, sharedDefault)
   if (!cleaned.ok) return { error: cleaned.error }
   return cleaned.details === undefined ? input : { ...input, details: cleaned.details }
 }
@@ -185,9 +190,18 @@ async function appendDetails(
 }
 
 /**
+ * The user's shareDetailsByDefault, read once per tool call and only when the
+ * model sent blocks (cybond-specs#8). `userId` is the route's session id.
+ */
+async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boolean> {
+  return hasBlocks ? (await getSharingDefaults(userId)).shareDetails : false
+}
+
+/**
  * Chat tool factory. `userId` is the route's already-authenticated session id
  * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
- * getHabits, and updateEvent's read of the stored details it appends to.
+ * getHabits, updateEvent's read of the stored details it appends to, and the
+ * user's sharing default for model-written blocks.
  * Every write goes through a 'use server' action that re-derives identity
  * from auth() itself. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows.
@@ -333,7 +347,8 @@ export function buildChatTools(userId: string): ChatToolSet {
       description: `Create a single standalone event on the calendar.${DETAILS_RULE}`,
       inputSchema: eventInputSchema,
       execute: async (props) => {
-        const input = withCleanDetails(props)
+        const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
+        const input = withCleanDetails(props, sharedDefault)
         return isToolError(input) ? input : toEventToolResult(await createEvent(input))
       },
     }),
@@ -341,9 +356,13 @@ export function buildChatTools(userId: string): ChatToolSet {
       description: `Create several independent events in one call (e.g. a workout on Mon/Wed/Fri). Each event is its own standalone row — there is no recurrence linkage between them.${DETAILS_RULE} One invalid list fails the whole batch.`,
       inputSchema: z.object({ events: z.array(eventInputSchema).min(1) }),
       execute: async (props) => {
+        const sharedDefault = await sharedDefaultFor(
+          userId,
+          props.events.some((event) => event.details !== undefined),
+        )
         const cleaned = []
         for (const [index, event] of props.events.entries()) {
-          const input = withCleanDetails(event)
+          const input = withCleanDetails(event, sharedDefault)
           if (isToolError(input)) return { error: `Event ${index + 1}: ${input.error}` }
           cleaned.push(input)
         }
@@ -369,7 +388,7 @@ export function buildChatTools(userId: string): ChatToolSet {
         }),
       execute: async ({ addDetails, ...fields }) => {
         if (addDetails === undefined) return toEventToolResult(await updateEvent(fields))
-        const cleaned = cleanModelDetails(addDetails)
+        const cleaned = cleanModelDetails(addDetails, await sharedDefaultFor(userId, true))
         if (!cleaned.ok) return { error: cleaned.error }
         // A present raw list always cleans to a present list.
         const details = await appendDetails(userId, fields.id, cleaned.details!)

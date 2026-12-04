@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ProfileWeekView } from './profile-week-view'
@@ -34,6 +34,13 @@ vi.mock('@/lib/ui', () => ({
       >
         trigger-week-change
       </button>
+      {/* Each chip's popover body, rendered from the LIBRARY event (which
+          carries no details), as the library does. */}
+      {((props.events ?? []) as { id: string }[]).map((e) => (
+        <div key={e.id} data-testid={`popover-${e.id}`}>
+          {(props.renderEventPopover as ((ev: unknown) => React.ReactNode) | undefined)?.(e)}
+        </div>
+      ))}
     </div>
   ),
 }))
@@ -49,6 +56,7 @@ const PUBLIC_EVENT: ProfileWeekEvent = {
   location: 'Room 4',
   description: 'daily sync',
   completed: false,
+  details: [],
 }
 
 const BUSY_EVENT: ProfileWeekEvent = {
@@ -172,5 +180,50 @@ describe('ProfileWeekView', () => {
     await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
 
     expect(replaceMock).toHaveBeenCalledWith('?tab=week&week=2026-07-26', { scroll: false })
+  })
+
+  // cybond-specs#8: the popover shows the blocks the owner shared, from the
+  // server-built shape keyed by event id.
+  describe('popover shared blocks', () => {
+    const SHARED: ProfileWeekEvent = {
+      ...PUBLIC_EVENT,
+      details: [
+        { id: 'n1', kind: 'note', text: 'Bring a laptop' },
+        { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://docs.example.com/a' },
+      ],
+    }
+
+    it('renders a public event’s shared blocks in its popover', () => {
+      render(<ProfileWeekView events={[SHARED]} weekStart="2026-07-19" />)
+      const popover = screen.getByTestId('popover-evt-1')
+      expect(within(popover).getByText('Bring a laptop')).toBeInTheDocument()
+      expect(within(popover).getByRole('link', { name: /Agenda/ })).toHaveAttribute(
+        'href',
+        'https://docs.example.com/a',
+      )
+    })
+
+    it('renders nothing extra for a public event with no shared blocks, or a busy one', () => {
+      render(<ProfileWeekView events={[PUBLIC_EVENT, BUSY_EVENT]} weekStart="2026-07-19" />)
+      expect(screen.getByTestId('popover-evt-1')).toBeEmptyDOMElement()
+      expect(screen.getByTestId('popover-evt-2')).toBeEmptyDOMElement()
+    })
+
+    it('reads fresh blocks from new props without a resync token change', () => {
+      const { rerender } = render(<ProfileWeekView events={[SHARED]} weekStart="2026-07-19" />)
+      rerender(
+        <ProfileWeekView
+          events={[{ ...SHARED, details: [{ id: 'n2', kind: 'note', text: 'Room moved' }] }]}
+          weekStart="2026-07-19"
+        />,
+      )
+      expect(screen.getByTestId('week-calendar-view')).toHaveAttribute(
+        'data-resync-token',
+        '2026-07-19',
+      )
+      const popover = screen.getByTestId('popover-evt-1')
+      expect(within(popover).getByText('Room moved')).toBeInTheDocument()
+      expect(within(popover).queryByText('Bring a laptop')).not.toBeInTheDocument()
+    })
   })
 })

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { z } from 'zod'
+import { toJSONSchema, type z } from 'zod'
 
 // getWeekSchedule reads events for a week via a userId-scoped db select; the
 // rest of the read/mutation surface delegates to auth-scoped queries/actions.
@@ -36,12 +36,14 @@ vi.mock('@/server/actions/events', () => ({
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+vi.mock('@/server/sharing-defaults', () => ({ getSharingDefaults: vi.fn() }))
 
 import { reportMessage } from '@/lib/report-error'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
+import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
 
 type ToolExecute = (params: unknown, options: unknown) => Promise<unknown>
@@ -72,7 +74,10 @@ const KILLED_TOOLS = [
 ] as const
 
 describe('buildChatTools (habits model)', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'private', shareDetails: false })
+  })
 
   it('exposes exactly the 11 tools, getHabits included and no habit create tool', () => {
     expect(Object.keys(buildChatTools('u1')).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
@@ -521,7 +526,10 @@ describe('buildChatTools (habits model)', () => {
     it('createEvent passes validated details to the action', async () => {
       vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
       await execute(buildChatTools('u1'), 'createEvent', { title: 'Swim', details: [NOTE] })
-      expect(createEvent).toHaveBeenCalledWith({ title: 'Swim', details: [NOTE] })
+      expect(createEvent).toHaveBeenCalledWith({
+        title: 'Swim',
+        details: [{ ...NOTE, shared: false }],
+      })
     })
 
     it('createEvent drops a malformed diagram, reports it, and still writes the plan', async () => {
@@ -553,7 +561,7 @@ describe('buildChatTools (habits model)', () => {
         events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
       })
       expect(createEvents).toHaveBeenCalledWith({
-        events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
+        events: [{ title: 'A', details: [{ ...NOTE, shared: false }] }, { title: 'B' }],
       })
     })
 
@@ -623,7 +631,10 @@ describe('buildChatTools (habits model)', () => {
       expect(updateEvent).toHaveBeenCalledWith({
         id: EVENT_ID,
         title: 'Renamed',
-        details: [LINK, NOTE],
+        details: [
+          { ...LINK, shared: false },
+          { ...NOTE, shared: false },
+        ],
       })
     })
 
@@ -631,7 +642,10 @@ describe('buildChatTools (habits model)', () => {
       vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
       storedDetails(null)
       await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, addDetails: [NOTE] })
-      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, details: [NOTE] })
+      expect(updateEvent).toHaveBeenCalledWith({
+        id: EVENT_ID,
+        details: [{ ...NOTE, shared: false }],
+      })
     })
 
     it('reads nothing and sends no details when addDetails is absent', async () => {
@@ -660,7 +674,10 @@ describe('buildChatTools (habits model)', () => {
         addDetails: [badDiagram],
       })
       const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
-      expect(sent.details).toEqual([NOTE, EXERCISE])
+      expect(sent.details).toEqual([
+        { ...NOTE, shared: false },
+        { ...EXERCISE, shared: false },
+      ])
       expect(reportMessage).toHaveBeenCalledTimes(1)
     })
 
@@ -723,6 +740,74 @@ describe('buildChatTools (habits model)', () => {
       expect(result).toEqual({ error: 'Not found' })
       expect(mockSelect).not.toHaveBeenCalled()
       expect(updateEvent).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("Cy's blocks follow the user's shareDetailsByDefault (cybond-specs#8)", () => {
+    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+
+    function sharing(shareDetails: boolean): void {
+      vi.mocked(getSharingDefaults).mockResolvedValue({ visibility: 'friends', shareDetails })
+    }
+
+    it('createEvent stamps the default on an unflagged block and keeps a model-set one', async () => {
+      sharing(true)
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', {
+        title: 'Swim',
+        details: [NOTE, { ...NOTE, id: 'n2', shared: false }],
+      })
+      expect(getSharingDefaults).toHaveBeenCalledTimes(1)
+      expect(getSharingDefaults).toHaveBeenCalledWith('u1')
+      const sent = vi.mocked(createEvent).mock.calls[0]![0] as { details: { shared: boolean }[] }
+      expect(sent.details.map((b) => b.shared)).toEqual([true, false])
+    })
+
+    it('createEvent reads no prefs when the model sent no details', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', { title: 'Swim' })
+      expect(getSharingDefaults).not.toHaveBeenCalled()
+    })
+
+    it('createEvents resolves the default once for the whole call', async () => {
+      sharing(true)
+      vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
+      await execute(buildChatTools('u1'), 'createEvents', {
+        events: [{ title: 'A', details: [NOTE] }, { title: 'B', details: [NOTE] }, { title: 'C' }],
+      })
+      expect(getSharingDefaults).toHaveBeenCalledTimes(1)
+      const sent = vi.mocked(createEvents).mock.calls[0]![0] as {
+        events: { details?: { shared: boolean }[] }[]
+      }
+      expect(sent.events.map((e) => e.details?.[0]?.shared)).toEqual([true, true, undefined])
+    })
+
+    it('createEvents reads no prefs when no event carries details', async () => {
+      vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
+      await execute(buildChatTools('u1'), 'createEvents', { events: [{ title: 'A' }] })
+      expect(getSharingDefaults).not.toHaveBeenCalled()
+    })
+
+    it('updateEvent stamps the default on appended blocks only, never on stored ones', async () => {
+      sharing(true)
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      mockLimit.mockResolvedValueOnce([{ details: [{ ...NOTE, id: 'old', shared: false }] }])
+      await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, addDetails: [NOTE] })
+      expect(getSharingDefaults).toHaveBeenCalledTimes(1)
+      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as {
+        details: { id: string; shared: boolean }[]
+      }
+      expect(sent.details.map((b) => [b.id, b.shared])).toEqual([
+        ['old', false],
+        ['n1', true],
+      ])
+    })
+
+    it("describes the optional shared flag in the tools' block shapes", () => {
+      const all = buildChatTools('u1')
+      const schema = all.createEvent.inputSchema as z.ZodTypeAny
+      expect(JSON.stringify(toJSONSchema(schema))).toMatch(/shared/)
     })
   })
 

@@ -25,10 +25,11 @@ const PLAN = {
   ],
 } as const
 
-const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water' }
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water', shared: false }
 const CHECKLIST: DetailBlock = {
   id: 'c1',
   kind: 'checklist',
+  shared: false,
   label: 'Bring',
   items: [
     { id: 'i1', text: 'Passport', done: true },
@@ -39,13 +40,14 @@ const CHECKLIST: DetailBlock = {
 const LINK: DetailBlock = {
   id: 'l1',
   kind: 'link',
+  shared: false,
   label: 'Agenda',
   url: 'https://docs.example.com/agenda?x=1#top',
 }
 const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN } as unknown as DetailBlock
 
 function note(text: string): DetailBlock {
-  return { id: 'n', kind: 'note', text }
+  return { id: 'n', kind: 'note', text, shared: false }
 }
 
 describe('summarizeDetailBlock', () => {

@@ -29,6 +29,8 @@ interface MockValues {
   readonly endAt?: string
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly recurrence?: { readonly freq: string; readonly weekdays?: readonly number[] }
 }
 
@@ -40,6 +42,8 @@ const SERIES_SUBMIT: MockValues = {
   endAt: END,
   tracked: true,
   weeklyTarget: 2,
+  locationVisible: true,
+  descriptionVisible: false,
   recurrence: { freq: 'weekly', weekdays: [1, 3] },
 }
 // With Repeat turned off the dialog clears tracking (a habit is a tracked series).
@@ -59,6 +63,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode?: string
     use24h?: boolean
     defaultVisibility?: string
+    shareDetailsByDefault?: boolean
     initialValues?: MockValues
     onOpenChange: (open: boolean) => void
     onSubmit: (values: MockValues) => void
@@ -73,6 +78,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-mode={props.mode}
         data-use24h={String(props.use24h)}
         data-default-visibility={props.defaultVisibility}
+        data-share-details-by-default={String(props.shareDetailsByDefault)}
         data-tracked={String(props.initialValues?.tracked)}
         data-freq={props.initialValues?.recurrence?.freq}
       >
@@ -114,6 +120,28 @@ describe('NewHabitButton', () => {
     expect(dialog).toHaveAttribute('data-default-visibility', 'friends')
     expect(dialog).toHaveAttribute('data-tracked', 'true')
     expect(dialog).toHaveAttribute('data-freq', 'weekly')
+  })
+
+  it('threads shareDetailsByDefault to the create dialog (seeds the Shared toggles)', async () => {
+    const user = userEvent.setup()
+    render(<NewHabitButton shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
+      'data-share-details-by-default',
+      'true',
+    )
+  })
+
+  it('carries the Shared flags into createSeries', async () => {
+    const user = userEvent.setup()
+    render(<NewHabitButton />)
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'save-series' }))
+    await waitFor(() =>
+      expect(createSeriesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ locationVisible: true, descriptionVisible: false }),
+      ),
+    )
   })
 
   it('creates a repeating habit through createSeries, then closes and refreshes', async () => {

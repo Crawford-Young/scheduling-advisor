@@ -9,6 +9,7 @@ import { TokenChipLive } from '@/components/layout/token-chip-live'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
@@ -52,7 +53,6 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     columns: { username: true },
     where: eq(users.id, session.user.id),
   })
-
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
       <Image
@@ -154,6 +154,9 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         </AppShell>
       </NavProgressProvider>
       <ChatPopup />
+      {/* The one-time sharing setup step (cybond-specs#8). Public pages never
+          reach this layout. */}
+      <SharingSetupGate />
       <Toaster />
     </>
   )

@@ -12,10 +12,37 @@ export type ModelDetailsResult =
   | { readonly ok: true; readonly details: DetailBlock[] | undefined }
   | { readonly ok: false; readonly error: string }
 
-/** Validates a model-written `details` list; absent stays absent. */
-export function cleanModelDetails(raw: unknown): ModelDetailsResult {
+// A block is hidden from other people unless shared (cybond-specs#8).
+const DEFAULT_SHARED = false
+
+function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Each block the model left without a `shared` key gets `sharedDefault` (the
+ * user's shareDetailsByDefault); a value the model set, valid or not, is left
+ * for the strict parse. Never mutates its input.
+ */
+function withSharedDefault(raw: unknown, sharedDefault: boolean): unknown {
+  if (!Array.isArray(raw)) return raw
+  return raw.map((block: unknown) =>
+    isRecord(block) && !Object.hasOwn(block, 'shared')
+      ? { ...block, shared: sharedDefault }
+      : block,
+  )
+}
+
+/**
+ * Validates a model-written `details` list; absent stays absent. A block the
+ * model did not flag takes `sharedDefault`.
+ */
+export function cleanModelDetails(
+  raw: unknown,
+  sharedDefault: boolean = DEFAULT_SHARED,
+): ModelDetailsResult {
   if (raw === undefined) return { ok: true, details: undefined }
-  const parsed = parseModelDetailBlocks(raw, (path) =>
+  const parsed = parseModelDetailBlocks(withSharedDefault(raw, sharedDefault), (path) =>
     reportMessage(`Dropped an invalid diagram from model-written details at ${path}`),
   )
   if (parsed.success) return { ok: true, details: parsed.data }

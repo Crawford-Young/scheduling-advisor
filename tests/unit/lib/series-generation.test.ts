@@ -24,6 +24,8 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     location: null,
     color: null,
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
     tracked: false,
     weeklyTarget: null,
     details: [],
@@ -91,6 +93,7 @@ describe('generateSeriesSeeds — seed shape', () => {
       location: 'Riverside Park',
       color: '#ff8800',
       visibility: 'public',
+      locationVisible: true,
       freq: 'daily',
       startMinutes: 6 * 60, // 06:00 UTC
       durationMin: 45,
@@ -106,6 +109,8 @@ describe('generateSeriesSeeds — seed shape', () => {
         location: 'Riverside Park',
         color: '#ff8800',
         visibility: 'public',
+        locationVisible: true,
+        descriptionVisible: false,
         tracked: false,
         weeklyTarget: null,
         details: [],
@@ -146,7 +151,7 @@ describe('generateSeriesSeeds — tracking fill fields', () => {
       },
     ],
   }
-  const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan }]
+  const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan, shared: false }]
   const window: GenerationWindow = {
     from: new Date('2026-01-07T00:00:00.000Z'),
     to: new Date('2026-01-10T00:00:00.000Z'),

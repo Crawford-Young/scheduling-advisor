@@ -52,12 +52,18 @@ export function isHttpsUrl(value: string): boolean {
 
 const blockIdSchema = boundedText(MAX_BLOCK_ID_LENGTH)
 
+// Per-detail visibility (cybond-specs#8): whether a viewer who sees the event
+// in full also sees this block. A block stored before the flag existed has no
+// key and reads as not shared, so no stored list is invalidated.
+const sharedSchema = z.boolean().default(false)
+
 // ── Blocks ────────────────────────────────────────────────────────────────────
 
 const noteBlockSchema = z.strictObject({
   id: blockIdSchema,
   kind: z.literal('note'),
   text: boundedText(MAX_NOTE_TEXT_LENGTH),
+  shared: sharedSchema,
 })
 
 const checklistItemSchema = z.strictObject({
@@ -76,6 +82,7 @@ const checklistBlockSchema = z.strictObject({
     .min(MIN_CHECKLIST_ITEMS)
     .max(MAX_CHECKLIST_ITEMS)
     .refine(hasUniqueIds, 'Item ids must be unique within a checklist'),
+  shared: sharedSchema,
 })
 
 const linkBlockSchema = z.strictObject({
@@ -83,12 +90,14 @@ const linkBlockSchema = z.strictObject({
   kind: z.literal('link'),
   label: boundedText(MAX_LINK_LABEL_LENGTH),
   url: z.string().max(MAX_LINK_URL_LENGTH).refine(isHttpsUrl, 'Links must be https:// addresses'),
+  shared: sharedSchema,
 })
 
 const exerciseBlockSchema = z.strictObject({
   id: blockIdSchema,
   kind: z.literal('exercise'),
   plan: sessionPlanSchema,
+  shared: sharedSchema,
 })
 
 export const detailBlockSchema = z.discriminatedUnion('kind', [

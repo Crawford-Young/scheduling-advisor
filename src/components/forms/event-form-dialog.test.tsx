@@ -1224,8 +1224,8 @@ describe('details', () => {
     endAt: '2025-06-15T10:00:00.000Z',
   }
   const SEEDED: EventFormValues['details'] = [
-    { id: 'n1', kind: 'note', text: 'Room 4' },
-    { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com' },
+    { id: 'n1', kind: 'note', text: 'Room 4', shared: false },
+    { id: 'l1', kind: 'link', label: 'Call', url: 'https://meet.example.com', shared: false },
   ]
 
   it('emits an empty details list when none were added', async () => {
@@ -1276,7 +1276,13 @@ describe('details', () => {
     await user.click(screen.getByRole('button', { name: /save/i }))
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect((onSubmit.mock.calls[0]![0] as EventFormValues).details).toEqual([
-      { id: expect.any(String), kind: 'link', label: 'Call', url: 'https://x.example' },
+      {
+        id: expect.any(String),
+        kind: 'link',
+        label: 'Call',
+        url: 'https://x.example',
+        shared: false,
+      },
     ])
   })
 
@@ -1307,6 +1313,7 @@ describe('details', () => {
         kind: 'checklist',
         label: 'To do',
         items: [{ id: expect.any(String), text: 'Milk', done: false }],
+        shared: false,
       },
     ])
   })
@@ -1426,6 +1433,7 @@ describe('details', () => {
       {
         id: 'c1',
         kind: 'checklist',
+        shared: false,
         label: 'Bring',
         items: [{ id: 'i1', text: 'Card', done: false }],
       },

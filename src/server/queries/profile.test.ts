@@ -253,6 +253,10 @@ describe('getProfileWeekEvents', () => {
       seriesId: 'ser-1',
       tracked: true,
       weeklyTarget: 3,
+      // Details shared (cybond-specs#8 matrix lives in profile-sharing.test.ts).
+      locationVisible: true,
+      descriptionVisible: true,
+      details: [],
       ...overrides,
     }
   }
@@ -276,6 +280,7 @@ describe('getProfileWeekEvents', () => {
         location: 'Room 4',
         description: 'daily sync',
         completed: true,
+        details: [],
       },
     ])
   })
@@ -299,6 +304,7 @@ describe('getProfileWeekEvents', () => {
         location: 'Room 4',
         description: 'daily sync',
         completed: false,
+        details: [],
       },
     ])
   })
@@ -411,6 +417,7 @@ describe('getProfileWeekEvents', () => {
         location: 'Room 4',
         description: 'daily sync',
         completed: false,
+        details: [],
       },
     ])
   })
