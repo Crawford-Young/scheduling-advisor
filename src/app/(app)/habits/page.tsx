@@ -150,8 +150,8 @@ export default async function HabitsPage({
 
           {habitRows.length === 0 ? (
             <div className="flex flex-col items-center gap-4">
-              <EmptyState message="No habits yet. Add one or ask the AI to plan your week." />
-              <OpenChatButton label="Plan with AI" />
+              <EmptyState message="No habits yet. Add one or ask Cy to plan your week." />
+              <OpenChatButton label="Plan with Cy" />
             </div>
           ) : (
             <div className="overflow-x-auto">
