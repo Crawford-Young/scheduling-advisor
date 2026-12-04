@@ -330,6 +330,46 @@ describe('CheckInSection — saving', () => {
     expect(screen.queryByText('Saved. No AI call.')).not.toBeInTheDocument()
   })
 
+  it('shows a server error even when the draft was edited while the save ran, until the next edit', async () => {
+    const user = userEvent.setup()
+    let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
+    vi.mocked(saveCheckIn).mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    render(<Harness route={SMALL} />)
+    await markAll(user)
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    await user.type(within(itemGroup('Goblet squat')).getByLabelText('Set 1'), '0')
+
+    await act(async () => resolve({ error: 'Event not found' }))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Event not found')
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+
+    await user.type(within(itemGroup('Walk')).getByLabelText('Note (optional)'), 'x')
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+  })
+
+  it('shows a thrown save failure even when the draft was edited while it ran', async () => {
+    const user = userEvent.setup()
+    let reject: (reason: unknown) => void = () => {}
+    vi.mocked(saveCheckIn).mockReturnValueOnce(
+      new Promise((_, r) => {
+        reject = r
+      }),
+    )
+    render(<Harness route={SMALL} />)
+    await markAll(user)
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    await user.type(within(itemGroup('Goblet squat')).getByLabelText('Set 1'), '0')
+
+    await act(async () => reject(new Error('offline')))
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save the check-in. Try again.')
+  })
+
   it('ignores a second press while a save is in flight, keeping focus on the button', async () => {
     const user = userEvent.setup()
     let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}

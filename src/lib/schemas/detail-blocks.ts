@@ -133,14 +133,23 @@ export function findExerciseBlock(blocks: readonly DetailBlock[]): ExerciseBlock
 /**
  * A stored `details` value, re-validated. Null/undefined (a row read before
  * the column exists) is no blocks; an invalid list is reported, naming its
- * source, and also reads as no blocks, never thrown.
+ * source, and also reads as no blocks, never thrown. Like a model-written
+ * list, each exercise plan first loses any diagram that fails today's
+ * diagram schema (each dropped path reported), so a plan stored under looser
+ * or older diagram caps still shows and can still be checked in.
  */
 export function parseStoredDetails(value: unknown, source: 'event' | 'series'): DetailBlock[] {
   if (value === null || value === undefined) return []
-  const result = detailBlocksSchema.safeParse(value)
-  if (result.success) return result.data
-  reportMessage(`Invalid details on ${source}; ignoring them`)
-  return []
+  const dropped: string[] = []
+  const result = parseModelDetailBlocks(value, (path) => dropped.push(path))
+  if (!result.success) {
+    reportMessage(`Invalid details on ${source}; ignoring them`)
+    return []
+  }
+  for (const path of dropped) {
+    reportMessage(`Dropped an invalid diagram from stored details on ${source} at ${path}`)
+  }
+  return result.data
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -148,9 +157,9 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 /**
- * Parses a model-written block list. Each exercise block's plan first goes
- * through `dropInvalidDiagrams`, so a malformed diagram costs only that
- * diagram rather than the whole list; `onDrop` receives each dropped path
+ * Parses a model-written block list (and, via `parseStoredDetails`, a stored
+ * one). Each exercise block's plan first goes through `dropInvalidDiagrams`,
+ * so a malformed diagram costs only that diagram rather than the whole list; `onDrop` receives each dropped path
  * (e.g. `[1].plan.routes[0].items[2].diagram`) for the caller to report.
  * Everything else is the strict `detailBlocksSchema` parse. Never mutates
  * its input.

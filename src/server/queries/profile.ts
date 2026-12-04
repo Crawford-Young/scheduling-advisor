@@ -4,6 +4,7 @@ import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
 import { reportMessage } from '@/lib/report-error'
 import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { dropInvalidDiagrams } from '@/lib/schemas/exercise-diagram'
 import { sessionPlanSchema, type SessionPlan } from '@/lib/schemas/session-plan'
 
 const SINGLE_ROW_LIMIT = 1
@@ -177,8 +178,10 @@ export type ProfileWeekEvent =
  * One block in the outgoing shape, FIELD BY FIELD per kind — never a spread,
  * so a key added to a block schema later is not forwarded by accident. The
  * exercise plan is re-parsed through the strict `sessionPlanSchema`, so only
- * known fields survive; a plan that fails the parse yields no block. An
- * unrecognised kind yields nothing.
+ * known fields survive; a plan that fails the parse yields no block. Before
+ * that parse it gets the same diagram repair as every stored read
+ * (`dropInvalidDiagrams`, as in `parseStoredDetails`), so a plan whose only
+ * flaw is a diagram is shared without it. An unrecognised kind yields nothing.
  */
 function toSharedBlock(block: DetailBlock): SharedDetailBlock | null {
   switch (block.kind) {
@@ -194,7 +197,10 @@ function toSharedBlock(block: DetailBlock): SharedDetailBlock | null {
     case 'link':
       return { id: block.id, kind: 'link', label: block.label, url: block.url }
     case 'exercise': {
-      const plan = sessionPlanSchema.safeParse(block.plan)
+      const repaired = dropInvalidDiagrams(block.plan, (path) =>
+        reportMessage(`Dropped an invalid diagram from a shared plan at ${path}`),
+      )
+      const plan = sessionPlanSchema.safeParse(repaired)
       if (plan.success) return { id: block.id, kind: 'exercise', plan: plan.data }
       reportMessage('Shared exercise plan failed the strict parse; dropping it')
       return null

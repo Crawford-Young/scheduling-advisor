@@ -265,6 +265,19 @@ describe('resolveExerciseBlock', () => {
     expect(resolveExerciseBlock([{ id: 'ex', kind: 'exercise', plan: { routes: [] } }])).toBeNull()
     expect(reportMessage).toHaveBeenCalledOnce()
   })
+
+  it('still resolves a plan whose only flaw is a diagram, without that diagram', () => {
+    const route = ONE_ROUTE_PLAN.routes[0]!
+    const items = route.items.map((item, i) =>
+      i === 0 ? { ...item, diagram: { shapes: [] } } : item,
+    )
+    const stored = [{ ...exercise(ONE_ROUTE_PLAN), plan: { routes: [{ ...route, items }] } }]
+    expect(resolveExerciseBlock(stored)).toEqual(exercise(ONE_ROUTE_PLAN))
+    expect(reportMessage).toHaveBeenCalledOnce()
+    expect(reportMessage).toHaveBeenCalledWith(
+      'Dropped an invalid diagram from stored details on event at [0].plan.routes[0].items[0].diagram',
+    )
+  })
 })
 
 describe('buildSessionSummaries', () => {
