@@ -51,6 +51,22 @@ describe('AppearanceSection — Show intro animation (#128)', () => {
     expect(introSwitch()).toHaveAccessibleDescription(/reduced motion/i)
   })
 
+  it('sets the label beside the switch and the help text under the label', () => {
+    render(<AppearanceSection />)
+    const row = introSwitch().parentElement as HTMLElement
+    const label = screen.getByText(SWITCH_NAME, { selector: 'label' })
+    const help = screen.getByText(/next time you open cybond/i)
+    // One two-column row: switch then label on a shared centre line; the help
+    // text takes the full width at phone size and sits under the label from sm.
+    expect(row.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['grid', 'grid-cols-[auto_1fr]', 'items-center']),
+    )
+    expect(Array.from(row.children)).toEqual([introSwitch(), label, help])
+    expect(help.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['col-span-full', 'sm:col-start-2', 'max-w-prose']),
+    )
+  })
+
   it('is disabled, with the reason, when the browser blocks storage', () => {
     vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
       throw new Error('SecurityError')

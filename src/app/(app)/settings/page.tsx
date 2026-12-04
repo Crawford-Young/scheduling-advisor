@@ -40,8 +40,10 @@ export default async function SettingsPage() {
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsNav />
         <StaggerReveal className="space-y-10 pt-6">
-          {/* Appearance sits under Profile, not in a tab of its own: by estimate
-              a fourth tab would not fit the sticky strip at phone width. */}
+          {/* Appearance sits under Profile, not in a tab of its own: at 390 px
+              the three tabs fill 272 of the strip's 310 px, so a fourth would
+              overflow it; and not in the Calendar card, whose fields wait for
+              Save while this switch applies at once. */}
           <section id="profile" className="scroll-mt-[var(--settings-nav-h)] space-y-4">
             <ProfileSection
               initialName={user?.name ?? ''}

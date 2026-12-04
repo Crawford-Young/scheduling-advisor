@@ -32,7 +32,9 @@ export function AppearanceSection(): React.JSX.Element {
         <CardDescription>Saved in this browser only.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-center gap-3">
+        {/* Switch and label share one centre line; the help text spans the
+            card at phone width and hangs under the label from sm up. */}
+        <div className="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-1">
           <Switch
             id={SWITCH_ID}
             aria-label="Show intro animation"
@@ -41,14 +43,15 @@ export function AppearanceSection(): React.JSX.Element {
             disabled={unavailable}
             onCheckedChange={(checked) => setSaveFailed(!setIntroEnabled(checked))}
           />
-          <div className="space-y-0.5">
-            <Label htmlFor={SWITCH_ID}>Show intro animation</Label>
-            <p id={HELP_ID} className="text-muted-foreground text-xs">
-              {unavailable
-                ? 'Your browser is blocking site storage, so this cannot be saved.'
-                : 'Plays once the next time you open Cybond, then turns itself off. Never plays when your device asks for reduced motion.'}
-            </p>
-          </div>
+          <Label htmlFor={SWITCH_ID}>Show intro animation</Label>
+          <p
+            id={HELP_ID}
+            className="text-muted-foreground col-span-full max-w-prose text-xs sm:col-start-2"
+          >
+            {unavailable
+              ? 'Your browser is blocking site storage, so this cannot be saved.'
+              : 'Plays once the next time you open Cybond, then turns itself off. Never plays when your device asks for reduced motion.'}
+          </p>
         </div>
         {saveFailed && (
           <p role="alert" className="text-xs text-[rgb(var(--destructive-text))]">
