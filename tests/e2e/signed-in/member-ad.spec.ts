@@ -41,25 +41,92 @@ for (const path of ['/feed', '/habits', '/reflections']) {
   })
 }
 
-test('a unit takes no space until filled, and the section gap comes with the ad', async ({
+// Pixel geometry read off the real layout once the page column is scrolled to
+// its end. Measured, not read from classes: the column is a fixed-height box
+// whose overflow scrolls, and only what is inside a box's border edge (never a
+// margin below it) reaches the end of that scroll.
+interface ScrollEndGeometry {
+  readonly contentBottom: number
+  readonly adTop: number
+  readonly adBottom: number
+  readonly unitHeight: number
+  readonly scrollerBottom: number
+  readonly viewportBottom: number
+  readonly cyButtonTop: number
+}
+
+const TALL_CONTENT_PX = 3000
+// A filled responsive unit is at least this tall; the spec stands in for Google.
+const FILLED_AD_PX = 90
+// The floating Cy button: 56 px tall, 24 px above the viewport's bottom edge.
+const CY_BUTTON_CLEARANCE_PX = 80
+const SECTION_GAP_PX = 40
+
+// Makes the page longer than the viewport (as a member with many habits would
+// see it), optionally stands in for AdSense's verdict, scrolls the page column
+// to its end and measures.
+async function measureAtScrollEnd(
+  page: Page,
+  adStatus: 'filled' | 'unfilled' | null,
+): Promise<ScrollEndGeometry> {
+  return page.evaluate(
+    ({ status, tallPx, adPx }) => {
+      const ins = document.querySelector<HTMLElement>('ins.adsbygoogle')
+      const unit = ins?.parentElement
+      const scroller = ins?.closest('main')
+      const cyButton = document.querySelector('button[aria-label="Open AI assistant"]')
+      if (!ins || !unit || !scroller || !cyButton) throw new Error('page shape changed')
+      const tall = document.createElement('div')
+      tall.style.height = `${tallPx}px`
+      unit.before(tall)
+      if (status) ins.setAttribute('data-ad-status', status)
+      if (status === 'filled') ins.style.height = `${adPx}px`
+      // globals.css scrolls smoothly; the measurement needs the end at once.
+      scroller.scrollTo({ top: scroller.scrollHeight, behavior: 'instant' })
+      const ad = ins.getBoundingClientRect()
+      return {
+        contentBottom: tall.getBoundingClientRect().bottom,
+        adTop: ad.top,
+        adBottom: ad.bottom,
+        unitHeight: unit.getBoundingClientRect().height,
+        scrollerBottom: scroller.getBoundingClientRect().bottom,
+        viewportBottom: window.innerHeight,
+        cyButtonTop: cyButton.getBoundingClientRect().top,
+      }
+    },
+    { status: adStatus, tallPx: TALL_CONTENT_PX, adPx: FILLED_AD_PX },
+  )
+}
+
+test('a unit the loader never reached leaves no space at the end of a long page', async ({
   page,
 }) => {
   await openPage(page, '/habits')
-  const slot = page.locator(AD_SLOT)
-  await expect(slot).toHaveCount(1)
-  const box = (): Promise<{ height: number; marginTop: string; marginBottom: string }> =>
-    slot.evaluate((ins) => ({
-      height: ins.getBoundingClientRect().height,
-      marginTop: getComputedStyle(ins).marginTop,
-      marginBottom: getComputedStyle(ins).marginBottom,
-    }))
+  await expect(page.locator(AD_SLOT)).toHaveCount(1)
   // The loader is blocked, as an ad blocker would: no dead space is left behind.
-  expect(await box()).toEqual({ height: 0, marginTop: '0px', marginBottom: '0px' })
-  await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
-  // 80 px below a filled ad keeps the floating Cy button (56 px + 24 px inset) off it.
-  const filled = await box()
-  expect(filled.marginTop).toBe('40px')
-  expect(filled.marginBottom).toBe('80px')
+  const end = await measureAtScrollEnd(page, null)
+  expect(end.unitHeight).toBe(0)
+  expect(end.scrollerBottom - end.contentBottom).toBeLessThanOrEqual(1)
+})
+
+test('a filled unit at the end of a long page scrolls clear of the Cy button', async ({ page }) => {
+  await openPage(page, '/habits')
+  await expect(page.locator(AD_SLOT)).toHaveCount(1)
+  const end = await measureAtScrollEnd(page, 'filled')
+  expect(end.adBottom - end.adTop).toBe(FILLED_AD_PX)
+  // The section gap arrives with the ad.
+  expect(end.adTop - end.contentBottom).toBe(SECTION_GAP_PX)
+  expect(end.viewportBottom - end.adBottom).toBeGreaterThanOrEqual(CY_BUTTON_CLEARANCE_PX)
+  expect(end.scrollerBottom - end.adBottom).toBeGreaterThanOrEqual(CY_BUTTON_CLEARANCE_PX)
+  expect(end.cyButtonTop).toBeGreaterThanOrEqual(end.adBottom)
+})
+
+test('an unfilled unit at the end of a long page leaves no space', async ({ page }) => {
+  await openPage(page, '/habits')
+  await expect(page.locator(AD_SLOT)).toHaveCount(1)
+  const end = await measureAtScrollEnd(page, 'unfilled')
+  expect(end.unitHeight).toBe(0)
+  expect(end.scrollerBottom - end.contentBottom).toBeLessThanOrEqual(1)
 })
 
 test('an unfilled unit collapses to nothing', async ({ page }) => {

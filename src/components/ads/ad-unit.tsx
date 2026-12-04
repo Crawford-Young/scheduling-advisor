@@ -25,9 +25,14 @@ interface AdUnitProps {
  * member's page. It takes no space until AdSense marks it filled: no reserved
  * height (it is the last thing in the column, so filling it shifts nothing,
  * and a reserve would stay behind as dead space whenever the loader is
- * blocked), and the 40 px section gap above it arrives with the ad, as does
- * an 80 px margin below it that keeps the floating Cy button (56 px plus its
- * 24 px inset) off the ad. An unfilled slot is hidden outright.
+ * blocked), and the 40 px section gap above it arrives with the ad. So does
+ * 80 px of bottom PADDING on a plain wrapper, turned on only while it holds a
+ * filled slot, which keeps the floating Cy button (56 px plus its 24 px inset)
+ * off the ad at the end of the scroll. Padding, not a margin on the slot: the
+ * page column is a fixed-height box whose content overflows into the scroller,
+ * and only what lies inside a box's border edge extends that scrollable
+ * overflow, so a bottom margin (and the column's own padding) is cut off. An
+ * unfilled slot is hidden outright, leaving the wrapper with no height.
  */
 export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
   const insRef = React.useRef<HTMLModElement>(null)
@@ -51,14 +56,16 @@ export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
         strategy="afterInteractive"
         crossOrigin="anonymous"
       />
-      <ins
-        ref={insRef}
-        className="adsbygoogle mx-auto block max-w-5xl data-[ad-status=filled]:mt-10 data-[ad-status=filled]:mb-20 data-[ad-status=unfilled]:hidden!"
-        data-ad-client={ADSENSE_CLIENT}
-        data-ad-slot={slot}
-        data-ad-format="auto"
-        data-full-width-responsive="true"
-      />
+      <div className="has-[ins[data-ad-status=filled]]:pb-20">
+        <ins
+          ref={insRef}
+          className="adsbygoogle mx-auto block max-w-5xl data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
+          data-ad-client={ADSENSE_CLIENT}
+          data-ad-slot={slot}
+          data-ad-format="auto"
+          data-full-width-responsive="true"
+        />
+      </div>
     </>
   )
 }

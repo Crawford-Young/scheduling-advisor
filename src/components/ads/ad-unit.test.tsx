@@ -79,11 +79,21 @@ describe('AdUnit', () => {
   it('takes no space until AdSense fills it: the section gap comes with the ad', () => {
     const { container } = render(<AdUnit slot="2520849293" />)
     const classes = adSlot(container).className.split(/\s+/)
-    expect(classes).toContain('data-[ad-status=filled]:mt-10')
-    // The floating Cy button (56 px plus its 24 px inset) must not cover the
-    // bottom-right of a filled ad, so an 80 px bottom margin comes with it too.
-    expect(classes).toContain('data-[ad-status=filled]:mb-20')
-    expect(classes.filter((c) => /^(m|mt|mb|my|p|pt|pb|py|min-h|h)-/.test(c))).toEqual([])
+    // A margin below the ad falls outside the scrollable overflow of the
+    // fixed-height page column, so no spacing but the top gap lives on the slot.
+    expect(classes.filter((c) => /(^|:)(m|mt|mb|my|p|pt|pb|py|min-h|h)-/.test(c))).toEqual([
+      'data-[ad-status=filled]:mt-10',
+    ])
+  })
+
+  it('clears the floating Cy button with wrapper padding that only a filled slot turns on', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    const wrapper = adSlot(container).parentElement
+    expect(wrapper).not.toBe(container)
+    expect(wrapper?.tagName).toBe('DIV')
+    const classes = (wrapper?.className ?? '').split(/\s+/).filter(Boolean)
+    // 80 px = the Cy button's 56 px plus its 24 px inset from the viewport.
+    expect(classes).toEqual(['has-[ins[data-ad-status=filled]]:pb-20'])
   })
 
   it('asks AdSense to fill the slot once per mount', () => {
