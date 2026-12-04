@@ -199,8 +199,13 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
       const panel = await screen.findByTestId('chat-popup-panel')
-      expect(panel).toHaveClass('w-[380px]')
-      expect(panel).toHaveClass('h-[560px]')
+      // 380x560 where it fits; on a phone it keeps the 24px open-edge gutter on
+      // both sides and stops 56px from the top (topbar + gap) above the 24px
+      // bottom gutter, so it never runs off-screen.
+      expect(panel).toHaveClass('w-[min(380px,calc(100vw-3rem))]')
+      expect(panel).toHaveClass('h-[min(560px,calc(100dvh-5rem))]')
+      expect(panel).not.toHaveClass('w-[380px]')
+      expect(panel).not.toHaveClass('h-[560px]')
 
       const title = screen.getByTestId('chat-popup-title')
       expect(title).toHaveClass('min-w-0')

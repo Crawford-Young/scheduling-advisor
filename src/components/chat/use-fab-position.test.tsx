@@ -487,6 +487,77 @@ describe('useFabPosition', () => {
     })
   })
 
+  describe('panel fits the viewport (phones and short windows)', () => {
+    const CORNERS: readonly FabCorner[] = ['top-left', 'top-right', 'bottom-left', 'bottom-right']
+
+    interface PanelBox {
+      readonly left: number
+      readonly top: number
+      readonly width: number
+      readonly height: number
+    }
+
+    function panelBox(): PanelBox {
+      const style = panelStyleNow()
+      return {
+        left: Number(style?.left),
+        top: Number(style?.top),
+        width: Number(style?.width),
+        height: Number(style?.height),
+      }
+    }
+
+    function expectInsideViewport(box: PanelBox, width: number, height: number): void {
+      expect(box.left).toBeGreaterThanOrEqual(0)
+      expect(box.top).toBeGreaterThanOrEqual(FAB_TOP_PADDING_PX)
+      expect(box.width).toBeGreaterThan(0)
+      expect(box.height).toBeGreaterThan(0)
+      expect(box.width).toBeLessThanOrEqual(width - 2 * BAR_GAP_PX)
+      expect(box.height).toBeLessThanOrEqual(height - FAB_TOP_PADDING_PX - BAR_GAP_PX)
+      expect(box.left + box.width).toBeLessThanOrEqual(width)
+      expect(box.top + box.height).toBeLessThanOrEqual(height)
+    }
+
+    it.each(CORNERS)('keeps a %s panel inside a 375x667 phone viewport', (corner) => {
+      setViewport(375, 667)
+      storeCorner(corner)
+      render(<Harness />)
+      expectInsideViewport(panelBox(), 375, 667)
+    })
+
+    it.each(CORNERS)('keeps a %s panel inside a 360x640 phone with the sidebar rail', (corner) => {
+      setViewport(360, 640)
+      mountSidebar(COLLAPSED_SIDEBAR_WIDTH)
+      storeCorner(corner)
+      render(<Harness />)
+      expectInsideViewport(panelBox(), 360, 640)
+    })
+
+    it.each(CORNERS)('keeps a %s panel inside a short 1024x480 window', (corner) => {
+      setViewport(1024, 480)
+      storeCorner(corner)
+      render(<Harness />)
+      expectInsideViewport(panelBox(), 1024, 480)
+    })
+
+    it('keeps the full 380x560 panel when the viewport has room', () => {
+      storeCorner('bottom-right')
+      render(<Harness />)
+      expect(panelStyleNow()).toMatchObject({ width: 380, height: 560 })
+    })
+
+    it('slides a left-corner panel over the sidebar rather than squeezing it on a phone', () => {
+      setViewport(375, 667)
+      mountSidebar(SIDEBAR_WIDTH)
+      storeCorner('bottom-left')
+      render(<Harness />)
+      const box = panelBox()
+      // Same width as a right-corner panel on this phone: the sidebar does not eat it.
+      expect(box.width).toBe(375 - 2 * FAB_PADDING_PX)
+      expectInsideViewport(box, 375, 667)
+    })
+  })
+
   describe('drag + snap to the nearest corner', () => {
     it('snaps to the top-left corner when released near it', () => {
       storeCorner('bottom-right')

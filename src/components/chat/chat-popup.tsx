@@ -156,7 +156,7 @@ export function ChatPopup(): React.JSX.Element | null {
       role="dialog"
       data-testid="chat-popup-panel"
       style={panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[560px] w-[380px] rounded-lg border shadow-xl"
+      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl"
       header={
         <h2
           data-testid="chat-popup-title"
