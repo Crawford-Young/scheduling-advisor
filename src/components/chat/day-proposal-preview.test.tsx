@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { localDayRange } from '@/lib/chat/day-range'
 import { DayProposalPreview, type DayEvent } from './day-proposal-preview'
@@ -27,6 +27,11 @@ const meeting = dayEvent(
   new Date(2026, 5, 2, 8, 0),
   new Date(2026, 5, 2, 9),
 )
+
+const work: DayEvent = {
+  ...dayEvent('e2', 'Work', new Date(2026, 5, 2, 10), new Date(2026, 5, 2, 12)),
+  fixed: true,
+}
 
 function renderPreview(
   state: 'ghost' | 'confirmed' | 'removed' = 'ghost',
@@ -108,6 +113,36 @@ describe('DayProposalPreview', () => {
     renderPreview('removed')
     expect(screen.getByText('Existing meeting')).toBeInTheDocument()
     expect(screen.queryByText('Standup')).not.toBeInTheDocument()
+  })
+
+  // cybond-specs#9: the user's fixed events are marked in Cy's day preview the
+  // same way as everywhere else outside the grid — the shared "Fixed" lock.
+  it('marks a fixed event with the shared Fixed lock, once', () => {
+    renderPreview('ghost', [meeting, work])
+
+    const fixedBlock = blockFor('Work')
+    expect(within(fixedBlock).getAllByRole('img', { name: 'Fixed' })).toHaveLength(1)
+    // Announced once: the lock's name is the only "fixed" in the block's text.
+    expect(fixedBlock.textContent).toBe('Work')
+  })
+
+  it('leaves non-fixed events and the proposal unmarked', () => {
+    renderPreview('ghost')
+
+    expect(screen.queryByRole('img', { name: 'Fixed' })).not.toBeInTheDocument()
+  })
+
+  // At narrow widths the title gives way (truncates) and the lock stays whole,
+  // in a row that keeps the block's single line.
+  it('keeps the lock whole and truncates the title in a narrow block', () => {
+    renderPreview('ghost', [work])
+
+    const lock = within(blockFor('Work')).getByRole('img', { name: 'Fixed' })
+    const title = screen.getByText('Work')
+    expect(lock).toHaveClass('shrink-0')
+    expect(title).toHaveClass('min-w-0', 'truncate')
+    expect(title.parentElement).toBe(lock.parentElement)
+    expect(lock.parentElement).toHaveClass('flex', 'items-center')
   })
 
   it('renders nothing when there are no events and the proposal is removed', () => {

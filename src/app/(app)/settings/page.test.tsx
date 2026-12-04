@@ -89,17 +89,16 @@ describe('SettingsPage', () => {
     }
   })
 
-  // #128: a browser-local choice, under Profile (a fourth tab would crowd
-  // the strip at phone width).
+  // #128: a browser-local choice, one row inside the Profile card — no card,
+  // heading or tab of its own.
   it('offers the Show intro animation switch in the Profile section', async () => {
     await renderPage()
     const profile = document.getElementById('profile') as HTMLElement
     expect(
-      within(profile).getByRole('heading', { level: 2, name: 'Appearance' }),
-    ).toBeInTheDocument()
-    expect(
       within(profile).getByRole('switch', { name: 'Show intro animation' }),
     ).toBeInTheDocument()
+    expect(within(profile).getAllByRole('heading')).toHaveLength(1)
+    expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull()
   })
 
   it('never skips a heading level', async () => {
