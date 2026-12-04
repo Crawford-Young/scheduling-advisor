@@ -41,7 +41,11 @@ function IncomingRequestRow({ request }: IncomingRequestRowProps): React.JSX.Ele
             Decline
           </Button>
         </div>
-        {hasError && <p className="text-destructive text-sm">{ERROR_MESSAGE}</p>}
+        {hasError && (
+          <p role="alert" className="text-destructive-text text-sm">
+            {ERROR_MESSAGE}
+          </p>
+        )}
       </div>
     </FriendRow>
   )
@@ -64,7 +68,11 @@ function OutgoingRequestRow({ request }: OutgoingRequestRowProps): React.JSX.Ele
         <Button type="button" variant="outline" onClick={handleCancel} disabled={isPending}>
           Cancel
         </Button>
-        {hasError && <p className="text-destructive text-sm">{ERROR_MESSAGE}</p>}
+        {hasError && (
+          <p role="alert" className="text-destructive-text text-sm">
+            {ERROR_MESSAGE}
+          </p>
+        )}
       </div>
     </FriendRow>
   )

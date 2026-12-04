@@ -33,6 +33,7 @@ import {
 const CELL = 'px-3 py-1'
 const HEAD = 'px-3'
 
+const UNTITLED = 'Untitled'
 const DELETE_TITLE = 'Delete this conversation?'
 const DELETE_DESCRIPTION = 'It will be removed from your reflections.'
 // Generic on purpose: the action's own error text never reaches the page.
@@ -44,19 +45,20 @@ interface ConversationTableProps {
   readonly filtered?: boolean
 }
 
+// Token tones, contrast-checked in both themes: check-ins carry the accent,
+// general chats stay neutral.
 function TypeBadge({ type }: { readonly type: 'check_in' | 'general' }) {
   if (type === 'check_in') {
     return (
-      <Badge variant="outline" className="border-blue-500/30 bg-blue-500/15 text-blue-400">
+      <Badge
+        variant="outline"
+        className="bg-accent-subtle text-accent-subtle-foreground border-transparent"
+      >
         Daily Check-in
       </Badge>
     )
   }
-  return (
-    <Badge variant="outline" className="border-purple-500/30 bg-purple-500/15 text-purple-400">
-      General
-    </Badge>
-  )
+  return <Badge variant="secondary">General</Badge>
 }
 
 function formatDate(date: Date): string {
@@ -147,7 +149,9 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
             <TableHead className={HEAD}>Title</TableHead>
             <TableHead className={HEAD}>Date</TableHead>
             <TableHead className={cn(HEAD, 'hidden md:table-cell')}>Preview</TableHead>
-            <TableHead className="w-px px-0" />
+            <TableHead className="w-px px-0">
+              <span className="sr-only">Actions</span>
+            </TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
@@ -168,7 +172,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   onClick={(e) => e.stopPropagation()}
                   className="hover:underline focus-visible:underline"
                 >
-                  {row.title ?? 'Untitled'}
+                  {row.title ?? UNTITLED}
                 </Link>
               </TableCell>
               <TableCell className={cn(CELL, 'whitespace-nowrap')}>
@@ -188,7 +192,7 @@ export function ConversationTable({ conversations, filtered = false }: Conversat
                   variant="ghost"
                   size="icon"
                   disabled={isPending}
-                  aria-label="Delete conversation"
+                  aria-label={`Delete conversation: ${row.title ?? UNTITLED}`}
                   onClick={(e) => {
                     e.stopPropagation()
                     setPendingDeleteId(row.id)

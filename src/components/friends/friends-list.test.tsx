@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { FriendsList } from './friends-list'
 import { removeFriend } from '@/server/actions/friends'
@@ -87,8 +88,25 @@ describe('FriendsList', () => {
     await user.click(screen.getByRole('button', { name: 'Options for Ada Lovelace' }))
     await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
 
-    expect(await screen.findByText(ERROR_MESSAGE)).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(ERROR_MESSAGE)
+    expect(alert).toHaveClass('text-destructive-text')
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('has no axe violations with a row showing its error', async () => {
+    const user = userEvent.setup()
+    vi.mocked(removeFriend).mockResolvedValue({ error: 'boom' })
+    render(
+      <main>
+        <FriendsList friends={[makeFriend()]} isFiltered={false} />
+      </main>,
+    )
+    await user.click(screen.getByRole('button', { name: 'Options for Ada Lovelace' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove friend' }))
+    await screen.findByRole('alert')
+
+    expect(await axe(document.body)).toHaveNoViolations()
   })
 
   it('disables the ⋯ trigger while the action is pending', async () => {

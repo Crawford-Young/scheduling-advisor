@@ -97,7 +97,9 @@ describe('IncomingRequestsList', () => {
 
     await user.click(screen.getByRole('button', { name: 'Accept' }))
 
-    expect(await screen.findByText(ERROR_MESSAGE)).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(ERROR_MESSAGE)
+    expect(alert).toHaveClass('text-destructive-text')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
@@ -173,7 +175,9 @@ describe('OutgoingRequestsList', () => {
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
 
-    expect(await screen.findByText(ERROR_MESSAGE)).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(ERROR_MESSAGE)
+    expect(alert).toHaveClass('text-destructive-text')
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
