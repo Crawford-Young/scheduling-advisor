@@ -5,6 +5,8 @@ import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
 import { BrandMark } from '@/components/layout/brand-mark'
+import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
+import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
@@ -124,7 +126,11 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   )
 
   return (
-    <>
+    <SplashProvider>
+      {/* First in the DOM so its pre-hydration cover arrives before the page
+          content in the stream; app routes only, never a public page or the
+          404 (#117). */}
+      <SplashAnimationClient />
       <NavProgressProvider>
         <AppShell
           sidebar={
@@ -180,6 +186,6 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
       <Toaster />
-    </>
+    </SplashProvider>
   )
 }

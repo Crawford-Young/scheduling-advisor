@@ -66,3 +66,22 @@
     scroll-behavior: smooth;
   }
 }
+
+/* Intro splash cover (#128). SplashAnimationClient server-renders it in the
+   (app) layout; the <head> gate script marks <html data-intro="pending"> on a
+   load that will play the intro, and only then is the cover visible, so app
+   content never flashes before the splash and a repeat load never sees it.
+   Value-scoped, never a presence selector. The delayed fade is a failsafe: if
+   the client never hydrates, the page is not left blank. */
+[data-intro-cover] {
+  display: none;
+}
+html[data-intro='pending'] [data-intro-cover] {
+  display: block;
+  animation: intro-cover-failsafe 0s linear 4s forwards;
+}
+@keyframes intro-cover-failsafe {
+  to {
+    visibility: hidden;
+  }
+}
