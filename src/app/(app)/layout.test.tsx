@@ -20,7 +20,10 @@ vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: async () => 42 }))
 vi.mock('@/db', () => ({
   db: { query: { users: { findFirst: async () => ({ username: 'ada' }) } } },
 }))
-vi.mock('@/components/layout/brand-mark', () => ({ BrandMark: () => <span>Cybond</span> }))
+vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/layout/brand-mark')>()),
+  BrandMark: () => <span>Cybond</span>,
+}))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
 vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))

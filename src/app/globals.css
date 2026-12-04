@@ -85,3 +85,56 @@ html[data-intro='pending'] [data-intro-cover] {
     visibility: hidden;
   }
 }
+
+/* Intro splash motion (#128, IntroSplash). Under 1.2 s end to end: the crest
+   strokes draw on over --motion-hero while the crest settles from a slight
+   scale, the heads and the wordmark fade up after it, the splash holds to
+   800 ms, then the wordmark morphs into the sidebar BrandMark over
+   --motion-slow. Motion-safe only; under reduced motion the splash never
+   mounts. Colours come from the token classes on the elements. */
+@media (prefers-reduced-motion: no-preference) {
+  .intro-crest {
+    animation: intro-settle var(--motion-slow) var(--ease-out) both;
+  }
+  .intro-crest [data-crest='stroke'] {
+    stroke-dasharray: 1;
+    stroke-dashoffset: 1;
+    animation: intro-draw var(--motion-hero) var(--ease-in-out) forwards;
+  }
+  .intro-crest [data-crest='head'],
+  .intro-wordmark {
+    animation: intro-rise var(--motion-slow) var(--ease-out) var(--motion-fast) both;
+  }
+}
+@keyframes intro-settle {
+  from {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes intro-draw {
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes intro-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@supports (view-transition-name: none) {
+  ::view-transition-group(brand-wordmark),
+  ::view-transition-old(brand-wordmark),
+  ::view-transition-new(brand-wordmark) {
+    animation-duration: var(--motion-slow);
+  }
+}

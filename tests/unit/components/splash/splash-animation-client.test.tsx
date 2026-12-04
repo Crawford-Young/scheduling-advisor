@@ -10,22 +10,16 @@ const { startBrandHandoffMock } = vi.hoisted(() => ({
   startBrandHandoffMock: vi.fn(async (update: () => void) => update()),
 }))
 
-vi.mock('@/lib/ui', () => ({
-  BrandSplash: ({
-    wordmark,
-    onComplete,
-    handoffName,
-  }: {
-    wordmark: string
-    onComplete: () => void
-    handoffName?: string
-  }): React.JSX.Element => (
-    <div data-testid="splash" data-handoff-name={handoffName}>
-      <span data-testid="wordmark">{wordmark}</span>
+vi.mock('@/lib/ui', () => ({ startBrandHandoff: startBrandHandoffMock }))
+
+// The real IntroSplash is covered in intro-splash.test.tsx; this stand-in
+// exposes its one contract here, the completion callback.
+vi.mock('@/components/splash/intro-splash', () => ({
+  IntroSplash: ({ onComplete }: { onComplete: () => void }): React.JSX.Element => (
+    <div data-testid="splash">
       <button onClick={onComplete}>complete</button>
     </div>
   ),
-  startBrandHandoff: startBrandHandoffMock,
 }))
 
 function stubReducedMotion(reduce: boolean): void {
@@ -177,8 +171,6 @@ describe('SplashAnimationClient — handoff', () => {
   it('hands the wordmark to the sidebar through startBrandHandoff and settles', async () => {
     loadPage()
     await renderClient()
-    expect(screen.getByTestId('wordmark')).toHaveTextContent('Cybond')
-    expect(screen.getByTestId('splash')).toHaveAttribute('data-handoff-name', 'brand-wordmark')
     expect(screen.getByTestId('settled')).toHaveTextContent('settled: no')
     await act(async () => {
       screen.getByText('complete').click()
