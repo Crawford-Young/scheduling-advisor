@@ -215,18 +215,31 @@ describe('EventProposalCard', () => {
     )
   })
 
-  it('fires onConfirmed with the anchor occurrence for a series', async () => {
+  // createSeries returns a SERIES id, not an event row: handing it on as a
+  // created event would plant a fake single-event chip keyed by the series id.
+  it('fires onConfirmed with no created event for a series (F-27)', async () => {
     const props = baseProps()
     render(<EventProposalCard {...props} recurrence="daily" recurrenceCount={4} />)
     fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
-    await waitFor(() =>
-      expect(props.onConfirmed).toHaveBeenCalledWith({
-        id: 'series-1',
-        title: 'Standup',
-        start: EXPECTED_START,
-        end: EXPECTED_END,
-      }),
-    )
+    await waitFor(() => expect(props.onConfirmed).toHaveBeenCalledTimes(1))
+    expect(props.onConfirmed).toHaveBeenCalledWith(undefined)
+  })
+
+  // Visibility is account-defaulted server-side (createSeries/createEvent read
+  // calendarPrefs.defaultVisibility when the payload omits it), so the card must
+  // never stamp its own value over the user's Settings default.
+  it('leaves visibility to the account default on a recurring confirm (F-27)', async () => {
+    render(<EventProposalCard {...baseProps()} recurrence="weekly" recurrenceDays={['Mon']} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
+    expect(createSeriesMock.mock.calls[0]![0]).not.toHaveProperty('visibility')
+  })
+
+  it('leaves visibility to the account default on a one-off confirm', async () => {
+    render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    expect(createEventMock.mock.calls[0]![0]).not.toHaveProperty('visibility')
   })
 
   it('passes the typed description through as-is on confirm', async () => {
