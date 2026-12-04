@@ -5,8 +5,11 @@ import {
   toEventCreateInput,
   toSeriesSubmitInput,
 } from './event-form-submit'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const ORIGINAL_TZ = process.env['TZ']
+
+const DETAILS: readonly DetailBlock[] = [{ id: 'n1', kind: 'note', text: 'Bring water' }]
 
 beforeAll(() => {
   process.env['TZ'] = 'America/New_York'
@@ -77,6 +80,7 @@ describe('toEventCreateInput', () => {
         description: 'Long one',
         tracked: true,
         weeklyTarget: 1,
+        details: DETAILS,
       }),
     ).toMatchObject({
       startAt: null,
@@ -87,6 +91,7 @@ describe('toEventCreateInput', () => {
       description: 'Long one',
       tracked: true,
       weeklyTarget: 1,
+      details: DETAILS,
     })
   })
 })
@@ -143,9 +148,11 @@ describe('toSeriesSubmitInput', () => {
       location: 'l',
       color: 'blue',
       recurrence: { freq: 'monthly', dayOfMonth: 7 },
+      details: DETAILS,
     })
 
     expect(input).toMatchObject({
+      details: DETAILS,
       description: 'd',
       location: 'l',
       color: 'blue',

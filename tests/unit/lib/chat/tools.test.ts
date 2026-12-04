@@ -4,13 +4,21 @@ import type { z } from 'zod'
 // getWeekSchedule reads events for a week via a userId-scoped db select; the
 // rest of the read/mutation surface delegates to auth-scoped queries/actions.
 const mockOrderBy = vi.hoisted(() => vi.fn())
-const mockWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
+const mockLimit = vi.hoisted(() => vi.fn())
+const mockWhere = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ orderBy: mockOrderBy, limit: mockLimit }),
+)
 const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
 vi.mock('@/db', () => ({ db: { select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
-  events: { userId: 'events.userId', startAt: 'events.startAt' },
+  events: {
+    id: 'events.id',
+    userId: 'events.userId',
+    startAt: 'events.startAt',
+    details: 'events.details',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -27,7 +35,9 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn(),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
+import { reportMessage } from '@/lib/report-error'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
@@ -107,14 +117,129 @@ describe('buildChatTools (habits model)', () => {
     expect(schema.safeParse({ action: 'x', entityType: 'event' }).success).toBe(true)
   })
 
-  it('getWeekSchedule returns the week-scoped events', async () => {
-    mockOrderBy.mockResolvedValueOnce([{ id: 'e1', title: 'Gym' }])
-    const all = buildChatTools('u1')
-    const result = (await execute(all, 'getWeekSchedule', { weekStart: '2026-06-03' })) as {
-      events: unknown
+  describe('getWeekSchedule', () => {
+    const START = new Date('2026-06-04T09:00:00.000Z')
+    const END = new Date('2026-06-04T10:00:00.000Z')
+    const DETAILS = [
+      { id: 'n1', kind: 'note', text: 'Ask about the crown\nand the invoice' },
+      {
+        id: 'c1',
+        kind: 'checklist',
+        label: 'Bring',
+        items: [{ id: 'i1', text: 'Insurance card', done: true }],
+      },
+      { id: 'l1', kind: 'link', label: 'Forms', url: 'https://clinic.example.com/secret-token' },
+      { id: 'n2', kind: 'note', text: 'Parking at the back' },
+    ]
+
+    function row(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+      return {
+        id: 'e1',
+        userId: 'u1',
+        seriesId: 's1',
+        title: 'Dentist',
+        description: 'Checkup',
+        location: 'Main St',
+        startAt: START,
+        endAt: END,
+        allDay: false,
+        status: 'pending',
+        color: 'blue',
+        visibility: 'private',
+        tracked: false,
+        weeklyTarget: null,
+        locked: true,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        details: DETAILS,
+        // Pre-migration jsonb column and a column added later: neither may leak.
+        plan: { routes: [{ id: 'leak-plan' }] },
+        futureSecretColumn: 'leak-column',
+        ...overrides,
+      }
     }
-    expect(mockSelect).toHaveBeenCalled()
-    expect(result).toEqual({ weekStart: expect.any(String), events: [{ id: 'e1', title: 'Gym' }] })
+
+    it('reads the week scoped to the session user', async () => {
+      mockOrderBy.mockResolvedValueOnce([])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+      expect(mockSelect).toHaveBeenCalled()
+      expect(mockWhere).toHaveBeenCalledWith(
+        expect.objectContaining({
+          args: expect.arrayContaining([{ op: 'eq', col: 'events.userId', val: 'u1' }]),
+        }),
+      )
+      expect(result).toEqual({ weekStart: expect.any(String), events: [] })
+    })
+
+    it('returns a shape built field by field, with capped one-line block summaries', async () => {
+      mockOrderBy.mockResolvedValueOnce([row()])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+
+      expect(result).toEqual({
+        weekStart: expect.any(String),
+        events: [
+          {
+            id: 'e1',
+            title: 'Dentist',
+            startAt: '2026-06-04T09:00:00.000Z',
+            endAt: '2026-06-04T10:00:00.000Z',
+            allDay: false,
+            status: 'pending',
+            location: 'Main St',
+            description: 'Checkup',
+            color: 'blue',
+            visibility: 'private',
+            tracked: false,
+            seriesId: 's1',
+            locked: true,
+            details: [
+              'Ask about the crown …',
+              'Bring: 1 of 1 done',
+              'Forms (clinic.example.com)',
+              '+1 more',
+            ],
+          },
+        ],
+      })
+    })
+
+    it('never forwards an unknown row field, the raw details jsonb, or a plan', async () => {
+      mockOrderBy.mockResolvedValueOnce([row()])
+      const result = await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+      const json = JSON.stringify(result)
+
+      for (const leak of [
+        'leak-plan',
+        'leak-column',
+        'futureSecretColumn',
+        'secret-token',
+        'userId',
+        'weeklyTarget',
+        'createdAt',
+        '"kind"',
+        '"plan"',
+      ]) {
+        expect(json).not.toContain(leak)
+      }
+    })
+
+    it('reports untimed rows as null instants and invalid stored details as none', async () => {
+      mockOrderBy.mockResolvedValueOnce([
+        row({ startAt: null, endAt: null, details: [{ id: 'x', kind: 'mystery' }] }),
+      ])
+      const result = (await execute(buildChatTools('u1'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })) as { events: Array<Record<string, unknown>> }
+
+      expect(result.events[0]).toMatchObject({ startAt: null, endAt: null, details: [] })
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('getHabits lists tracked series only, with pattern and this-week fit', async () => {
@@ -215,30 +340,390 @@ describe('buildChatTools (habits model)', () => {
     ])
   })
 
-  it('createEvent delegates to the events action', async () => {
-    vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-    const all = buildChatTools('u1')
-    const params = { title: 'Lunch', startAt: '2026-06-03T12:00:00.000Z' }
-    await expect(execute(all, 'createEvent', params)).resolves.toEqual({ data: { id: 'e1' } })
-    expect(createEvent).toHaveBeenCalledWith(params)
-  })
+  describe('mutation tool results', () => {
+    const START = new Date('2026-06-04T09:00:00.000Z')
+    const END = new Date('2026-06-04T10:00:00.000Z')
+    const LONG_CUE = 'secret-cue '.repeat(18)
+    const BIG_EXERCISE = {
+      id: 'x1',
+      kind: 'exercise',
+      plan: {
+        routes: [
+          {
+            id: 'main',
+            name: 'Main',
+            items: Array.from({ length: 12 }, (_, i) => ({
+              id: `it${i}`,
+              name: `Move ${i}`,
+              dose: { kind: 'duration', minutes: 5 },
+              cues: [LONG_CUE],
+            })),
+          },
+        ],
+      },
+    }
 
-  it('createEvents delegates to the bulk chat-mutation (N independent rows)', async () => {
-    vi.mocked(createEvents).mockResolvedValueOnce({ data: [{ id: 'e1' }, { id: 'e2' }] } as never)
-    const all = buildChatTools('u1')
-    const params = { events: [{ title: 'A' }, { title: 'B' }] }
-    await expect(execute(all, 'createEvents', params)).resolves.toEqual({
-      data: [{ id: 'e1' }, { id: 'e2' }],
+    // A raw action row: a large exercise block, the pre-migration `plan`
+    // column and a column added later. None of them may reach the model.
+    function actionRow(id: string): Record<string, unknown> {
+      return {
+        id,
+        userId: 'u1',
+        seriesId: null,
+        title: 'Workout',
+        description: null,
+        location: null,
+        startAt: START,
+        endAt: END,
+        allDay: false,
+        status: 'pending',
+        color: null,
+        visibility: 'private',
+        tracked: false,
+        weeklyTarget: null,
+        locked: false,
+        createdAt: START,
+        updatedAt: START,
+        details: [BIG_EXERCISE],
+        plan: { routes: [{ id: 'leak-plan' }] },
+        futureSecretColumn: 'leak-column',
+      }
+    }
+
+    function builtEvent(id: string): Record<string, unknown> {
+      return {
+        id,
+        title: 'Workout',
+        startAt: '2026-06-04T09:00:00.000Z',
+        endAt: '2026-06-04T10:00:00.000Z',
+        allDay: false,
+        status: 'pending',
+        location: null,
+        description: null,
+        color: null,
+        visibility: 'private',
+        tracked: false,
+        seriesId: null,
+        locked: false,
+        details: [expect.any(String)],
+      }
+    }
+
+    function expectNoLeak(result: unknown): void {
+      const json = JSON.stringify(result)
+      for (const leak of [
+        'leak-plan',
+        'leak-column',
+        'futureSecretColumn',
+        'secret-cue',
+        'userId',
+        'weeklyTarget',
+        'createdAt',
+        '"kind"',
+        '"plan"',
+        '"routes"',
+      ]) {
+        expect(json).not.toContain(leak)
+      }
+    }
+
+    it('createEvent returns the built shape, never the raw row', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
+      const params = { title: 'Lunch', startAt: '2026-06-03T12:00:00.000Z' }
+      const result = await execute(buildChatTools('u1'), 'createEvent', params)
+      expect(createEvent).toHaveBeenCalledWith(params)
+      expect(result).toEqual({ data: builtEvent('e1') })
+      expectNoLeak(result)
     })
-    expect(createEvents).toHaveBeenCalledWith(params)
+
+    it('createEvents returns each inserted row as the built shape', async () => {
+      vi.mocked(createEvents).mockResolvedValueOnce({
+        data: [actionRow('e1'), actionRow('e2')],
+      } as never)
+      const params = { events: [{ title: 'A' }, { title: 'B' }] }
+      const result = await execute(buildChatTools('u1'), 'createEvents', params)
+      expect(createEvents).toHaveBeenCalledWith(params)
+      expect(result).toEqual({ data: [builtEvent('e1'), builtEvent('e2')] })
+      expectNoLeak(result)
+    })
+
+    it('updateEvent returns the built shape, never the raw row', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: actionRow('e1') } as never)
+      const params = { id: 'e1', title: 'Renamed' }
+      const result = await execute(buildChatTools('u1'), 'updateEvent', params)
+      expect(updateEvent).toHaveBeenCalledWith(params)
+      expect(result).toEqual({ data: builtEvent('e1') })
+      expectNoLeak(result)
+    })
+
+    it.each(['createEvent', 'updateEvent'] as const)(
+      '%s passes an action error through unchanged',
+      async (name) => {
+        const error = { error: { fieldErrors: { title: ['Required'] } } }
+        vi.mocked(name === 'createEvent' ? createEvent : updateEvent).mockResolvedValueOnce(
+          error as never,
+        )
+        await expect(execute(buildChatTools('u1'), name, { id: 'e1', title: '' })).resolves.toBe(
+          error,
+        )
+      },
+    )
+
+    it('createEvents passes an action error through unchanged', async () => {
+      const error = { error: 'Too many requests' }
+      vi.mocked(createEvents).mockResolvedValueOnce(error as never)
+      await expect(
+        execute(buildChatTools('u1'), 'createEvents', { events: [{ title: 'A' }] }),
+      ).resolves.toBe(error)
+    })
   })
 
-  it('updateEvent delegates to the events action', async () => {
-    vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
-    const all = buildChatTools('u1')
-    const params = { id: 'e1', title: 'Renamed' }
-    await expect(execute(all, 'updateEvent', params)).resolves.toEqual({ data: { id: 'e1' } })
-    expect(updateEvent).toHaveBeenCalledWith(params)
+  describe('details on the write tools', () => {
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+    const BAD_KIND = { id: 'z1', kind: 'poll' }
+    const EXERCISE_BAD_DIAGRAM = {
+      id: 'x1',
+      kind: 'exercise',
+      plan: {
+        routes: [
+          {
+            id: 'main',
+            name: 'Main',
+            items: [
+              {
+                id: 'sq',
+                name: 'Squat',
+                dose: { kind: 'duration', minutes: 5 },
+                cues: [],
+                diagram: { shapes: [{ kind: 'blob' }] },
+              },
+            ],
+          },
+        ],
+      },
+    }
+
+    it.each(['createEvent', 'createEvents'] as const)(
+      "%s's input schema accepts an optional details list and says it is validated",
+      (name) => {
+        const all = buildChatTools('u1')
+        const schema = all[name].inputSchema as z.ZodTypeAny
+        const base =
+          name === 'createEvents'
+            ? { events: [{ title: 'A', details: [NOTE] }] }
+            : { title: 'A', details: [NOTE] }
+        expect(schema.safeParse(base).success).toBe(true)
+        expect(all[name].description).toMatch(/details/i)
+        expect(all[name].description).toMatch(/nothing is written/i)
+      },
+    )
+
+    it('createEvent passes validated details to the action', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', { title: 'Swim', details: [NOTE] })
+      expect(createEvent).toHaveBeenCalledWith({ title: 'Swim', details: [NOTE] })
+    })
+
+    it('createEvent drops a malformed diagram, reports it, and still writes the plan', async () => {
+      vi.mocked(createEvent).mockResolvedValueOnce({ data: { id: 'e1' } } as never)
+      await execute(buildChatTools('u1'), 'createEvent', {
+        title: 'Legs',
+        details: [EXERCISE_BAD_DIAGRAM],
+      })
+      const sent = vi.mocked(createEvent).mock.calls[0]![0] as { details: unknown[] }
+      expect(sent.details).toHaveLength(1)
+      expect(JSON.stringify(sent.details)).not.toContain('diagram')
+      expect(vi.mocked(reportMessage).mock.calls[0]![0]).toContain(
+        '[0].plan.routes[0].items[0].diagram',
+      )
+    })
+
+    it('createEvent returns a tool error and writes nothing for an invalid list', async () => {
+      const result = await execute(buildChatTools('u1'), 'createEvent', {
+        title: 'Swim',
+        details: [NOTE, BAD_KIND],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+      expect(createEvent).not.toHaveBeenCalled()
+    })
+
+    it('createEvents passes each validated list through, leaving others absent', async () => {
+      vi.mocked(createEvents).mockResolvedValueOnce({ data: [] } as never)
+      await execute(buildChatTools('u1'), 'createEvents', {
+        events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
+      })
+      expect(createEvents).toHaveBeenCalledWith({
+        events: [{ title: 'A', details: [NOTE] }, { title: 'B' }],
+      })
+    })
+
+    it('createEvents fails the whole batch when any one list is invalid', async () => {
+      const result = await execute(buildChatTools('u1'), 'createEvents', {
+        events: [
+          { title: 'A', details: [NOTE] },
+          { title: 'B', details: [BAD_KIND] },
+        ],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Event 2: Invalid details/) })
+      expect(createEvents).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('updateEvent appends details, never replaces them', () => {
+    const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+    const NOTE = { id: 'n1', kind: 'note', text: 'Bring water' }
+    const LINK = { id: 'l1', kind: 'link', label: 'Agenda', url: 'https://example.com/a' }
+    const PLAN = {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [{ id: 'sq', name: 'Squat', dose: { kind: 'duration', minutes: 5 }, cues: [] }],
+        },
+      ],
+    }
+    const EXERCISE = { id: 'x1', kind: 'exercise', plan: PLAN }
+
+    function storedDetails(details: unknown): void {
+      mockLimit.mockResolvedValueOnce([{ details }])
+    }
+
+    it('takes addDetails, and has no details field that could replace the list', () => {
+      const tool = buildChatTools('u1').updateEvent
+      const schema = tool.inputSchema as z.ZodTypeAny
+      expect(schema.safeParse({ id: EVENT_ID, addDetails: [NOTE] }).success).toBe(true)
+      const parsed = schema.parse({ id: EVENT_ID, details: [NOTE] }) as Record<string, unknown>
+      expect(parsed).not.toHaveProperty('details')
+      expect(tool.description).toMatch(/addDetails/)
+      expect(tool.description).toMatch(/append/i)
+      expect(tool.description).toMatch(/never removes or replaces/i)
+      expect(tool.description).toMatch(/nothing is written/i)
+    })
+
+    it("appends after the event's stored list, read scoped to the caller", async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([LINK])
+
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        title: 'Renamed',
+        addDetails: [NOTE],
+      })
+
+      expect(result).toMatchObject({ data: { id: EVENT_ID } })
+      expect(mockSelect).toHaveBeenCalledWith({ details: 'events.details' })
+      expect(mockWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.id', val: EVENT_ID },
+          { op: 'eq', col: 'events.userId', val: 'u1' },
+        ],
+      })
+      expect(mockLimit).toHaveBeenCalledWith(1)
+      expect(updateEvent).toHaveBeenCalledWith({
+        id: EVENT_ID,
+        title: 'Renamed',
+        details: [LINK, NOTE],
+      })
+    })
+
+    it('treats a row with no details yet (null) as an empty list', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails(null)
+      await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, addDetails: [NOTE] })
+      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, details: [NOTE] })
+    })
+
+    it('reads nothing and sends no details when addDetails is absent', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      await execute(buildChatTools('u1'), 'updateEvent', { id: EVENT_ID, title: 'Renamed' })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateEvent).toHaveBeenCalledWith({ id: EVENT_ID, title: 'Renamed' })
+    })
+
+    it('drops a malformed diagram from an addition, reports it, and still appends', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([NOTE])
+      const badDiagram = {
+        ...EXERCISE,
+        plan: {
+          routes: [
+            {
+              ...PLAN.routes[0]!,
+              items: [{ ...PLAN.routes[0]!.items[0]!, diagram: { shapes: [{ kind: 'blob' }] } }],
+            },
+          ],
+        },
+      }
+      await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [badDiagram],
+      })
+      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
+      expect(sent.details).toEqual([NOTE, EXERCISE])
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('returns a tool error and reads and writes nothing for an invalid addition', async () => {
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [{ ...NOTE, extra: true }],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['an id already in the stored list', [NOTE], [{ ...LINK, id: 'n1' }]],
+      ['a second exercise block', [EXERCISE], [{ ...EXERCISE, id: 'x2' }]],
+      [
+        'more blocks than the cap',
+        Array.from({ length: 20 }, (_, i) => ({ ...NOTE, id: `n${i}` })),
+        [LINK],
+      ],
+    ])(
+      're-validates the merged list: %s is a tool error with no write',
+      async (_c, stored, added) => {
+        storedDetails(stored)
+        const result = await execute(buildChatTools('u1'), 'updateEvent', {
+          id: EVENT_ID,
+          addDetails: added,
+        })
+        expect(result).toEqual({ error: expect.stringMatching(/^Invalid details/) })
+        expect(updateEvent).not.toHaveBeenCalled()
+      },
+    )
+
+    it('refuses to add to an event whose stored list is invalid, rather than overwrite it', async () => {
+      storedDetails([{ id: 'z', kind: 'video' }])
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it("returns Not found for an event that isn't the caller's, writing nothing", async () => {
+      mockLimit.mockResolvedValueOnce([])
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: 'Not found' })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
+    it('rejects a malformed id before the database', async () => {
+      const result = await execute(buildChatTools('u1'), 'updateEvent', {
+        id: 'e1',
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: 'Not found' })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
   })
 
   it('deleteEvent delegates to the events action', async () => {

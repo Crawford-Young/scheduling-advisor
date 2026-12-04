@@ -65,6 +65,7 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
       visibility,
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
+      details: data.details ?? [],
     })
     .returning()
 
@@ -138,6 +139,8 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (fields.locked !== undefined) updateValues.locked = fields.locked
   if (fields.tracked !== undefined) updateValues.tracked = fields.tracked
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
+  // A details payload replaces the whole list; it was validated as a whole above.
+  if (fields.details !== undefined) updateValues.details = fields.details
 
   const [updated] = await db
     .update(events)

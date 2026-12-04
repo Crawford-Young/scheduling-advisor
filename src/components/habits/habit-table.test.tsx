@@ -86,6 +86,7 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
     startMinutes: 540,
     durationMin: 30,
     until: null,
+    details: [],
     ...over,
   }
 }
@@ -115,6 +116,7 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    details: [],
     ...over,
   }
 }

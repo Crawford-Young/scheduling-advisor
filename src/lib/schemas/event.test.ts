@@ -205,3 +205,37 @@ describe('deleteEventSchema', () => {
     expect(r.success).toBe(false)
   })
 })
+
+describe('event schemas — details', () => {
+  const details = [{ id: 'n1', kind: 'note', text: 'Bring the form' }]
+
+  it('createEventSchema accepts valid details and keeps them', () => {
+    const r = createEventSchema.safeParse({ title: 'Visit', details })
+    expect(r.success).toBe(true)
+    expect(r.success && r.data.details).toEqual(details)
+  })
+
+  it('createEventSchema leaves details optional', () => {
+    const r = createEventSchema.safeParse({ title: 'Visit' })
+    expect(r.success).toBe(true)
+  })
+
+  it('createEventSchema rejects an invalid details list', () => {
+    expect(
+      createEventSchema.safeParse({ title: 'Visit', details: [{ id: 'x', kind: 'mystery' }] })
+        .success,
+    ).toBe(false)
+    expect(
+      createEventSchema.safeParse({
+        title: 'Visit',
+        details: [{ id: 'l', kind: 'link', label: 'Site', url: 'http://example.com' }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('updateEventSchema accepts valid details and rejects an invalid list', () => {
+    const id = crypto.randomUUID()
+    expect(updateEventSchema.safeParse({ id, details }).success).toBe(true)
+    expect(updateEventSchema.safeParse({ id, details: 'nope' }).success).toBe(false)
+  })
+})

@@ -23,6 +23,9 @@ import {
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { DetailsEditor, type DetailsEditorError } from './details-editor'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -71,6 +74,15 @@ export interface EventFormValues {
    */
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  /**
+   * The event's or series' detail blocks, in order, as the full list (validated
+   * with `detailBlocksSchema` first); a seeded exercise block passes through
+   * untouched unless removed. Create mode always emits it; edit mode emits it
+   * only when the saved list differs from `initialValues.details`, so an
+   * untouched save never overwrites the stored list (which may have changed
+   * since the dialog was seeded, or not have reached the seed yet).
+   */
+  readonly details?: readonly DetailBlock[]
 }
 
 export interface EventFormDialogProps {
@@ -283,6 +295,19 @@ export function EventFormDialog({
   const trackable = showTracking && freq !== 'none'
   const isTracked = trackable && tracked
 
+  // ── Details ─────────────────────────────────────────────────────────────
+  const [details, setDetails] = React.useState<readonly DetailBlock[]>(
+    () => initialValues?.details ?? [],
+  )
+  const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
+  const errorCountRef = React.useRef(0)
+
+  function handleDetailsChange(next: DetailBlock[]): void {
+    setDetails(next)
+    // Any edit hides a stale error: it named the list as it was at the failed save.
+    setDetailsError(null)
+  }
+
   function handleTargetChange(value: number | undefined): void {
     setTargetTyped(true)
     setTypedTarget(value)
@@ -375,6 +400,15 @@ export function EventFormDialog({
     // instants of the picked local day so the library can place them.
     if (!taskDate) return
 
+    // Blank checklist items (a template seeds empty ones) are dropped, not errors.
+    const savedDetails = dropBlankChecklistItems(details)
+    const problem = findDetailsProblem(savedDetails)
+    if (problem !== null) {
+      errorCountRef.current += 1
+      setDetailsError({ ...problem, id: errorCountRef.current })
+      return
+    }
+
     const recurrence = showRecurrence ? buildRecurrence() : undefined
     const tracking = showTracking
       ? { tracked: isTracked, weeklyTarget: isTracked ? (weeklyTarget ?? null) : null }
@@ -391,6 +425,9 @@ export function EventFormDialog({
       description: description.trim() || null,
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...tracking,
+      ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
+        ? {}
+        : { details: savedDetails }),
     })
   }
 
@@ -625,6 +662,8 @@ export function EventFormDialog({
           className="min-h-16"
         />
       </div>
+
+      <DetailsEditor blocks={details} onChange={handleDetailsChange} error={detailsError} />
     </FormDialog>
   )
 }

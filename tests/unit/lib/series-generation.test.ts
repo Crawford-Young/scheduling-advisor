@@ -8,6 +8,7 @@ import {
   type GenerationWindow,
 } from '@/lib/series-generation'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000
 const NY = 'America/New_York'
@@ -25,7 +26,7 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     visibility: 'private',
     tracked: false,
     weeklyTarget: null,
-    plan: null,
+    details: [],
     freq: 'daily',
     weekdays: null,
     dayOfMonth: null,
@@ -107,7 +108,7 @@ describe('generateSeriesSeeds — seed shape', () => {
         visibility: 'public',
         tracked: false,
         weeklyTarget: null,
-        plan: null,
+        details: [],
         startAt: new Date('2026-01-07T06:00:00.000Z'),
         endAt: new Date('2026-01-07T06:45:00.000Z'),
       },
@@ -145,24 +146,25 @@ describe('generateSeriesSeeds — tracking fill fields', () => {
       },
     ],
   }
+  const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan }]
   const window: GenerationWindow = {
     from: new Date('2026-01-07T00:00:00.000Z'),
     to: new Date('2026-01-10T00:00:00.000Z'),
   }
 
-  it('stamps tracked, weeklyTarget and plan onto every seed', () => {
-    const series = makeSeries({ freq: 'daily', tracked: true, weeklyTarget: 3, plan })
+  it('stamps tracked, weeklyTarget and details onto every seed', () => {
+    const series = makeSeries({ freq: 'daily', tracked: true, weeklyTarget: 3, details })
     const seeds = generateSeriesSeeds({ series, window })
     expect(seeds).toHaveLength(3)
     for (const seed of seeds) {
-      expect(seed).toMatchObject({ tracked: true, weeklyTarget: 3, plan })
+      expect(seed).toMatchObject({ tracked: true, weeklyTarget: 3, details })
     }
   })
 
   it('stamps the untracked defaults when the series is not tracked', () => {
     const series = makeSeries({ freq: 'daily' })
     const [seed] = generateSeriesSeeds({ series, window })
-    expect(seed).toMatchObject({ tracked: false, weeklyTarget: null, plan: null })
+    expect(seed).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
   })
 })
 

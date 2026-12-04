@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
+import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
@@ -57,6 +58,8 @@ const seriesBaseShape = z.object({
   color: z.string().nullable().optional(),
   visibility: visibilitySchema.optional(),
   ...trackingShape,
+  // Fill field like title/visibility: stamped onto each generated occurrence.
+  details: detailBlocksSchema.optional(),
   freq: seriesFreqSchema,
   weekdays: z.array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)).nonempty().optional(),
   dayOfMonth: z.number().int().min(MIN_DAY_OF_MONTH).max(MAX_DAY_OF_MONTH).optional(),

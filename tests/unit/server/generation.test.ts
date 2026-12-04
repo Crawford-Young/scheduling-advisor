@@ -34,11 +34,14 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { generateEventsForSeries, generateEvents } from '@/server/generation'
+import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 interface SeriesRow {
   id: string
@@ -50,7 +53,7 @@ interface SeriesRow {
   readonly visibility: 'public' | 'busy' | 'private'
   tracked: boolean
   weeklyTarget: number | null
-  plan: SessionPlan | null
+  details: readonly DetailBlock[]
   freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   weekdays: readonly number[] | null
   dayOfMonth: number | null
@@ -77,7 +80,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     visibility: 'private',
     tracked: false,
     weeklyTarget: null,
-    plan: null,
+    details: [],
     freq: 'weekly',
     weekdays: [1], // Monday
     dayOfMonth: null,
@@ -137,7 +140,7 @@ describe('generateEventsForSeries', () => {
     },
   )
 
-  it('stamps every inserted seed with the series tracked/weeklyTarget/plan fill fields', async () => {
+  it('stamps every inserted seed with the series tracked/weeklyTarget/details fill fields', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z') // Monday
     const plan: SessionPlan = {
       routes: [
@@ -150,15 +153,41 @@ describe('generateEventsForSeries', () => {
         },
       ],
     }
-    const series = makeSeriesRow({ id: 'series-1', tracked: true, weeklyTarget: 2, plan })
+    const details: DetailBlock[] = [{ id: 'ex1', kind: 'exercise', plan }]
+    const series = makeSeriesRow({ id: 'series-1', tracked: true, weeklyTarget: 2, details })
 
     await generateEventsForSeries(series, now)
 
     const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
     expect(insertedRows.length).toBeGreaterThan(0)
     for (const row of insertedRows) {
-      expect(row).toMatchObject({ tracked: true, weeklyTarget: 2, plan })
+      expect(row).toMatchObject({ tracked: true, weeklyTarget: 2, details })
     }
+  })
+
+  it('stamps [] for invalid stored series details, reporting once per series, not per seed', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const invalid = [{ id: 'x', kind: 'mystery' }] as unknown as DetailBlock[]
+    const series = makeSeriesRow({ id: 'series-1', details: invalid })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows.length).toBeGreaterThan(1)
+    for (const row of insertedRows) expect(row.details).toEqual([])
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('series'))
+  })
+
+  it('stamps [] for a pre-migration series with null details, reporting nothing', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const series = makeSeriesRow({ details: null as unknown as DetailBlock[] })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    for (const row of insertedRows) expect(row.details).toEqual([])
+    expect(reportMessage).not.toHaveBeenCalled()
   })
 
   it('stamps untracked defaults when the series is not tracked', async () => {
@@ -168,7 +197,7 @@ describe('generateEventsForSeries', () => {
     await generateEventsForSeries(series, now)
 
     const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
-    expect(insertedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, plan: null })
+    expect(insertedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
   })
 
   it('advances the mark even when zero seeds are due', async () => {

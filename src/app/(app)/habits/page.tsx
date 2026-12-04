@@ -21,6 +21,7 @@ import {
 } from '@/components/habits/habit-table'
 import type { SeriesActionsRow } from '@/components/habits/use-row-actions'
 import { listHabits, nextSeriesStart, type Habit } from '@/lib/habits'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 const editParamSchema = z.uuid()
 
@@ -40,6 +41,7 @@ function toEventRow(event: EventRowDb): OneOffEventRow {
     description: event.description,
     status: event.status,
     visibility: event.visibility,
+    details: parseStoredDetails(event.details, 'event'),
   }
 }
 
@@ -64,6 +66,7 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     startMinutes: series.startMinutes,
     durationMin: series.durationMin,
     until: toIso(series.until),
+    details: parseStoredDetails(series.details, 'series'),
   }
 }
 

@@ -65,11 +65,13 @@ vi.mock('@/server/queries/series', () => ({
 }))
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+import { reportMessage } from '@/lib/report-error'
 
 interface MockClientEvent {
   readonly id: string
   readonly status: string
   readonly locked?: boolean
+  readonly details?: readonly unknown[]
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -77,15 +79,19 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     weekStart,
     events,
     sessionSummaries,
+    detailViews,
     ...rest
   }: {
     weekStart?: string
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
+    detailViews?: Readonly<Record<string, readonly unknown[]>>
   }) => (
     <div
       data-testid="calendar-client"
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
+      data-detail-views={JSON.stringify(detailViews ?? null)}
+      data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
       data-week-start={weekStart ?? 'client-decides'}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
@@ -205,7 +211,7 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-has-activities-prop', 'false')
   })
 
-  it('builds session summaries from event plans, falling back to the series plan', async () => {
+  it("builds session summaries from each event's own exercise block, never the series'", async () => {
     const plan = (names: readonly string[]) => ({
       routes: [
         {
@@ -220,22 +226,42 @@ describe('CalendarPage', () => {
         },
       ],
     })
+    const exercise = (names: readonly string[]) => [
+      { id: 'ex', kind: 'exercise', plan: plan(names) },
+    ]
     getUserEventsMock.mockResolvedValueOnce([
-      makeEvent({ id: 'own', seriesId: null, plan: plan(['Squat', 'Row']) }),
-      makeEvent({ id: 'from-series', seriesId: 'ser-1', plan: null }),
-      makeEvent({ id: 'none', seriesId: null, plan: null }),
+      makeEvent({ id: 'own', seriesId: null, details: exercise(['Squat', 'Row']) }),
+      makeEvent({ id: 'from-series', seriesId: 'ser-1', details: [] }),
+      makeEvent({ id: 'none', seriesId: null, details: [] }),
     ])
-    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', plan: plan(['Pigeon']) }])
+    getSeriesForUserMock.mockResolvedValue([{ id: 'ser-1', details: exercise(['Pigeon']) }])
 
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
 
-    expect(getSeriesForUserMock).toHaveBeenCalledWith('user-1')
+    // An occurrence whose block was removed stays without one: no series read at all.
+    expect(getSeriesForUserMock).not.toHaveBeenCalled()
     expect(
       JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
-    ).toEqual({
-      own: '2 items · Squat, Row',
-      'from-series': '1 item · Pigeon',
-    })
+    ).toEqual({ own: '2 items · Squat, Row' })
+  })
+
+  it('threads each event’s validated details and builds the popover detail views', async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring chalk' }
+    vi.mocked(reportMessage).mockClear()
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ id: 'noted', details: [note] }),
+      makeEvent({ id: 'corrupt', details: [{ id: 'x', kind: 'video' }] }),
+      makeEvent({ id: 'unmigrated' }),
+    ])
+
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+
+    expect(JSON.parse(client.getAttribute('data-event-details')!)).toEqual([[note], [], []])
+    expect(JSON.parse(client.getAttribute('data-detail-views')!)).toEqual({ noted: [note] })
+    // A corrupt list is reported once, not again by the session-summary pass.
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
 
   it('wraps the page in a reveal ViewTransition (no StaggerReveal)', async () => {

@@ -460,3 +460,31 @@ describe('deleteSeriesSchema', () => {
     expect(r.success).toBe(false)
   })
 })
+
+describe('series schemas — details', () => {
+  const details = [
+    { id: 'c1', kind: 'checklist', label: 'Bring', items: [{ id: 'i1', text: 'ID', done: false }] },
+  ]
+
+  it('createSeriesSchema accepts valid details and keeps them', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', details })
+    expect(r.success).toBe(true)
+    expect(r.success && r.data.details).toEqual(details)
+  })
+
+  it('createSeriesSchema rejects an invalid details list', () => {
+    expect(
+      createSeriesSchema.safeParse({ ...base, freq: 'daily', details: [{ id: 'x', kind: 'nope' }] })
+        .success,
+    ).toBe(false)
+  })
+
+  it('updateSeriesSchema accepts valid details and rejects an invalid list', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, details }).success).toBe(true)
+    expect(
+      updateSeriesSchema.safeParse({ id, details: [{ id: 'a', kind: 'note', text: '   ' }] })
+        .success,
+    ).toBe(false)
+  })
+})

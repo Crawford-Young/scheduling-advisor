@@ -204,6 +204,13 @@
       "when": 1796255934396,
       "tag": "0028_green_chamber",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796305613964,
+      "tag": "0029_certain_red_ghost",
+      "breakpoints": true
     }
   ]
 }

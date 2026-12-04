@@ -150,6 +150,27 @@ describe('createEvents (mass tool)', () => {
     expect(valuesArg[1]).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
+  it('writes each row its own validated details, an empty list when none is sent', async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring water' }
+    await createEvents({ events: [{ title: 'Swim', details: [note] }, { title: 'Lunch' }] })
+
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(valuesArg[0]!.details).toEqual([note])
+    expect(valuesArg[1]!.details).toEqual([])
+  })
+
+  it('rejects the whole batch when one details list is invalid, inserting nothing', async () => {
+    const result = await createEvents({
+      events: [
+        { title: 'Swim', details: [{ id: 'n1', kind: 'note', text: 'ok' }] },
+        { title: 'Read', details: [{ id: 'l1', kind: 'link', label: 'x', url: 'http://a.b' }] },
+      ],
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
   it('never reads or writes an activity link (activities retired, migration 0028)', async () => {
     await createEvents({ events: [{ title: 'Gym A', activityId: crypto.randomUUID() }] })
 

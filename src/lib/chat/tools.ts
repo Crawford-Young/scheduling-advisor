@@ -10,6 +10,9 @@ import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
+import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
+import { cleanModelDetails } from '@/lib/chat/model-details'
+import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
 
 export const CHAT_TOOL_NAMES = [
   'getWeekSchedule',
@@ -52,6 +55,66 @@ function toHabitToolSummary(habit: Habit<SeriesRowDb>): HabitToolSummary {
   }
 }
 
+type EventRow = (typeof events)['$inferSelect']
+
+/**
+ * One event as getWeekSchedule and the event mutation tools report it: built
+ * field by field, never a row spread.
+ */
+export interface WeekScheduleEvent {
+  readonly id: string
+  readonly title: string
+  readonly startAt: string | null
+  readonly endAt: string | null
+  readonly allDay: boolean
+  readonly status: string
+  readonly location: string | null
+  readonly description: string | null
+  readonly color: string | null
+  readonly visibility: string
+  readonly tracked: boolean
+  readonly seriesId: string | null
+  readonly locked: boolean
+  /** One-line block summaries, capped, never the raw blocks. */
+  readonly details: readonly string[]
+}
+
+function toWeekScheduleEvent(row: EventRow): WeekScheduleEvent {
+  return {
+    id: row.id,
+    title: row.title,
+    startAt: row.startAt?.toISOString() ?? null,
+    endAt: row.endAt?.toISOString() ?? null,
+    allDay: row.allDay,
+    status: row.status,
+    location: row.location,
+    description: row.description,
+    color: row.color,
+    visibility: row.visibility,
+    tracked: row.tracked,
+    seriesId: row.seriesId,
+    locked: row.locked,
+    details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT),
+  }
+}
+
+// Loose on purpose: the tool layer hands the list to cleanModelDetails, which
+// drops bad diagrams before the strict parse. A strict schema here would fail
+// the whole call on one bad diagram before that pass could run.
+const detailsInputSchema = z
+  .array(
+    z.looseObject({
+      id: z.string(),
+      kind: z.enum(['note', 'checklist', 'link', 'exercise']),
+    }),
+  )
+  .describe(
+    'Ordered detail blocks, each with an id unique in the event: note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one). No other keys.',
+  )
+
+const DETAILS_RULE =
+  ' `details` is validated as a whole: an invalid list fails the call and nothing is written.'
+
 const eventInputSchema = z.object({
   title: z.string(),
   startAt: z.string().optional().describe('ISO 8601 start instant'),
@@ -60,14 +123,74 @@ const eventInputSchema = z.object({
   color: z.string().optional(),
   location: z.string().optional(),
   description: z.string().optional(),
+  details: detailsInputSchema.optional(),
 })
+
+interface ToolError {
+  readonly error: string
+}
+
+/**
+ * Re-validates a tool input's model-written `details` and returns the input
+ * with the cleaned list (or untouched when it had none), or a tool error.
+ */
+function withCleanDetails<T extends { readonly details?: unknown }>(input: T): T | ToolError {
+  const cleaned = cleanModelDetails(input.details)
+  if (!cleaned.ok) return { error: cleaned.error }
+  return cleaned.details === undefined ? input : { ...input, details: cleaned.details }
+}
+
+function isToolError(value: object): value is ToolError {
+  return 'error' in value
+}
+
+type EventActionResult = Awaited<ReturnType<typeof createEvent>>
+
+/** An event action's result with its row replaced by the built shape; an error passes through. */
+function toEventToolResult(
+  result: EventActionResult,
+): { readonly data: WeekScheduleEvent } | Exclude<EventActionResult, { data: unknown }> {
+  return 'data' in result ? { data: toWeekScheduleEvent(result.data) } : result
+}
+
+const NOT_FOUND: ToolError = { error: 'Not found' }
+const eventIdSchema = z.guid()
+
+/**
+ * The caller's stored list with `added` appended, re-validated whole (caps,
+ * unique ids, one exercise block), or a tool error. Cy sees only summaries,
+ * so it may only append: a stored list that no longer parses is refused
+ * rather than overwritten. Read and write are two requests (neon-http has no
+ * transactions), so a concurrent edit between them can be overwritten.
+ */
+async function appendDetails(
+  userId: string,
+  eventId: string,
+  added: readonly DetailBlock[],
+): Promise<DetailBlock[] | ToolError> {
+  if (!eventIdSchema.safeParse(eventId).success) return NOT_FOUND
+  const [row] = await db
+    .select({ details: events.details })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (row === undefined) return NOT_FOUND
+  const stored = detailBlocksSchema.safeParse(row.details ?? [])
+  if (!stored.success) {
+    return { error: "This event's stored details are invalid, so nothing can be added to them" }
+  }
+  const merged = detailBlocksSchema.safeParse([...stored.data, ...added])
+  if (!merged.success) return { error: `Invalid details: ${z.prettifyError(merged.error)}` }
+  return merged.data
+}
 
 /**
  * Chat tool factory. `userId` is the route's already-authenticated session id
- * (never client-supplied) and is used ONLY to scope the getWeekSchedule and
- * getHabits reads;
- * every mutation tool delegates to a 'use server' action that re-derives
- * identity from auth() itself.
+ * (never client-supplied) and is used ONLY to scope reads: getWeekSchedule,
+ * getHabits, and updateEvent's read of the stored details it appends to.
+ * Every write goes through a 'use server' action that re-derives identity
+ * from auth() itself. Event mutation tools return the built
+ * `WeekScheduleEvent` shape, never the action's raw rows.
  */
 export function buildChatTools(userId: string): ChatToolSet {
   return {
@@ -87,7 +210,7 @@ export function buildChatTools(userId: string): ChatToolSet {
             and(eq(events.userId, userId), gte(events.startAt, start), lt(events.startAt, end)),
           )
           .orderBy(asc(events.startAt))
-        return { weekStart: start.toISOString(), events: weekEvents }
+        return { weekStart: start.toISOString(), events: weekEvents.map(toWeekScheduleEvent) }
       },
     }),
     getHabits: tool({
@@ -207,25 +330,53 @@ export function buildChatTools(userId: string): ChatToolSet {
     }),
     // ── Mutation tools (only after [CONFIRM]) ───────────────────────────────
     createEvent: tool({
-      description: 'Create a single standalone event on the calendar.',
+      description: `Create a single standalone event on the calendar.${DETAILS_RULE}`,
       inputSchema: eventInputSchema,
-      execute: async (props) => createEvent(props),
+      execute: async (props) => {
+        const input = withCleanDetails(props)
+        return isToolError(input) ? input : toEventToolResult(await createEvent(input))
+      },
     }),
     createEvents: tool({
-      description:
-        'Create several independent events in one call (e.g. a workout on Mon/Wed/Fri). Each event is its own standalone row — there is no recurrence linkage between them.',
+      description: `Create several independent events in one call (e.g. a workout on Mon/Wed/Fri). Each event is its own standalone row — there is no recurrence linkage between them.${DETAILS_RULE} One invalid list fails the whole batch.`,
       inputSchema: z.object({ events: z.array(eventInputSchema).min(1) }),
-      execute: async (props) => createEvents(props),
+      execute: async (props) => {
+        const cleaned = []
+        for (const [index, event] of props.events.entries()) {
+          const input = withCleanDetails(event)
+          if (isToolError(input)) return { error: `Event ${index + 1}: ${input.error}` }
+          cleaned.push(input)
+        }
+        const result = await createEvents({ ...props, events: cleaned })
+        return 'data' in result ? { data: result.data.map(toWeekScheduleEvent) } : result
+      },
     }),
     updateEvent: tool({
       description:
-        'Edit a single event. Only the provided fields change; siblings are never touched.',
-      inputSchema: eventInputSchema.partial().extend({
-        id: z.string(),
-        status: z.enum(['pending', 'completed']).optional(),
-        locked: z.boolean().optional(),
-      }),
-      execute: async (props) => updateEvent(props),
+        "Edit a single event. Only the provided fields change; siblings are never touched. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
+      inputSchema: eventInputSchema
+        .omit({ details: true })
+        .partial()
+        .extend({
+          id: z.string(),
+          status: z.enum(['pending', 'completed']).optional(),
+          locked: z.boolean().optional(),
+          addDetails: detailsInputSchema
+            .optional()
+            .describe(
+              "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
+            ),
+        }),
+      execute: async ({ addDetails, ...fields }) => {
+        if (addDetails === undefined) return toEventToolResult(await updateEvent(fields))
+        const cleaned = cleanModelDetails(addDetails)
+        if (!cleaned.ok) return { error: cleaned.error }
+        // A present raw list always cleans to a present list.
+        const details = await appendDetails(userId, fields.id, cleaned.details!)
+        return isToolError(details)
+          ? details
+          : toEventToolResult(await updateEvent({ ...fields, details }))
+      },
     }),
     deleteEvent: tool({
       description: 'Delete a single event.',

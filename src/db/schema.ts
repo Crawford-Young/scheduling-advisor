@@ -13,7 +13,8 @@ import {
   boolean,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
-import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { CheckInResults } from '@/lib/schemas/session-plan'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
 
@@ -189,7 +190,9 @@ export const eventSeries = pgTable('event_series', {
   // generated occurrence, never retro-edited onto existing rows.
   tracked: boolean('tracked').notNull().default(false),
   weeklyTarget: integer('weekly_target'),
-  plan: jsonb('plan').$type<SessionPlan>(),
+  // Typed detail blocks (detail-blocks.ts). On a series, a fill field like the
+  // others: stamped onto each generated occurrence, never retro-edited.
+  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -234,7 +237,8 @@ export const events = pgTable('events', {
   // Tracking (habits slice 1): a tracked event is a habit occurrence.
   tracked: boolean('tracked').notNull().default(false),
   weeklyTarget: integer('weekly_target'),
-  plan: jsonb('plan').$type<SessionPlan>(),
+  // Typed detail blocks (detail-blocks.ts); the exercise block holds the session plan.
+  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
