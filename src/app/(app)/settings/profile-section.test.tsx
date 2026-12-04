@@ -1,6 +1,8 @@
 import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { axe } from 'jest-axe'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { ProfileSection } from './profile-section'
 import * as profileActions from '@/server/actions/profile'
 
@@ -474,6 +476,108 @@ describe('ProfileSection', () => {
       render(<ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="" />)
       expect(screen.getByText('Set a username to get your profile page.')).toBeInTheDocument()
       expect(screen.queryByRole('link', { name: 'View public profile' })).not.toBeInTheDocument()
+    })
+  })
+
+  // #128: a browser-local choice, folded into the Profile card as one plain
+  // row rather than a card of its own. localStorage, so it applies at once.
+  describe('Show intro animation', () => {
+    const SWITCH_NAME = 'Show intro animation'
+
+    function introSwitch(): HTMLElement {
+      return screen.getByRole('switch', { name: SWITCH_NAME })
+    }
+
+    function renderSection(): ReturnType<typeof render> {
+      return render(
+        <ProfileSection initialName="Crawford Young" initialBio="Hello" initialUsername="cy" />,
+      )
+    }
+
+    beforeEach(() => localStorage.clear())
+    afterEach(() => {
+      vi.restoreAllMocks()
+      localStorage.clear()
+    })
+
+    it('is off once the intro has played', () => {
+      localStorage.setItem(INTRO_STORAGE_KEY, 'off')
+      renderSection()
+      expect(introSwitch()).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('is on while the intro is still due to play', () => {
+      renderSection()
+      expect(introSwitch()).toHaveAttribute('aria-checked', 'true')
+    })
+
+    it('turning it on saves the choice, so the intro plays on the next load', async () => {
+      localStorage.setItem(INTRO_STORAGE_KEY, 'off')
+      renderSection()
+      await userEvent.click(introSwitch())
+      expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('on')
+      expect(introSwitch()).toHaveAttribute('aria-checked', 'true')
+    })
+
+    it('turning it off saves that too', async () => {
+      localStorage.setItem(INTRO_STORAGE_KEY, 'on')
+      renderSection()
+      await userEvent.click(introSwitch())
+      expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBe('off')
+      expect(introSwitch()).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('explains in one short line that it plays once', () => {
+      renderSection()
+      expect(introSwitch()).toHaveAccessibleDescription('Plays once on your next visit.')
+    })
+
+    it('is a plain row at the end of the Profile card, with no heading of its own', () => {
+      renderSection()
+      expect(screen.getAllByRole('heading')).toHaveLength(1)
+      const link = screen.getByRole('link', { name: 'View public profile' })
+      expect(link.compareDocumentPosition(introSwitch()) & Node.DOCUMENT_POSITION_FOLLOWING).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      )
+    })
+
+    // Same row shape as Calendar's "24-hour time": switch beside a column
+    // holding the label over its help line.
+    it('sets the label and its help line in one column beside the switch', () => {
+      renderSection()
+      const row = introSwitch().parentElement as HTMLElement
+      const label = screen.getByText(SWITCH_NAME, { selector: 'label' })
+      const help = screen.getByText('Plays once on your next visit.')
+      expect(row).toHaveClass('flex', 'items-center', 'gap-3')
+      expect(label.parentElement).toBe(help.parentElement)
+      expect(label.parentElement?.parentElement).toBe(row)
+    })
+
+    it('is disabled, with the reason, when the browser blocks storage', () => {
+      vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+        throw new Error('SecurityError')
+      })
+      renderSection()
+      expect(introSwitch()).toBeDisabled()
+      expect(introSwitch()).toHaveAccessibleDescription(/browser is blocking site storage/i)
+    })
+
+    it('says so, and keeps the old state, when the browser refuses the write', async () => {
+      vi.spyOn(window, 'localStorage', 'get').mockReturnValue({
+        getItem: () => 'off',
+        setItem: () => {
+          throw new Error('QuotaExceededError')
+        },
+      } as unknown as Storage)
+      renderSection()
+      await userEvent.click(introSwitch())
+      expect(screen.getByRole('alert')).toHaveTextContent(/could not save/i)
+      expect(introSwitch()).toHaveAttribute('aria-checked', 'false')
+    })
+
+    it('has no axe violations', async () => {
+      const { container } = renderSection()
+      expect(await axe(container)).toHaveNoViolations()
     })
   })
 })

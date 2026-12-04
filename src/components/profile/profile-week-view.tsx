@@ -68,10 +68,29 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
   }, [events])
 
   return (
-    <div data-testid="profile-week-calendar" className="relative">
+    <div data-testid="profile-week-calendar" className="relative isolate">
+      {/* Neutral on purpose: `events` holds only what this viewer may see, so
+          it says nothing about what else might be on the week. First in the
+          DOM so a screen reader reaches it before the empty grid; laid over
+          the grid a third of the way down this wrapper (no pixel offset that
+          assumes the library header's height), outside the scroller so it
+          stays centred on a phone. z-10 lifts it over the grid, whose own
+          layers the isolated scroller contains; this wrapper is isolated too,
+          so the lift stops here. pointer-events-none leaves the grid usable. */}
+      {events.length === 0 && (
+        <div className="pointer-events-none absolute inset-x-0 top-1/6 z-10 flex justify-center px-4">
+          <EmptyPanel
+            testId="profile-week-empty"
+            icon={CalendarX2}
+            title="Nothing shared this week"
+            description="Use the arrows above to see another week."
+            className="bg-card border-border rounded-xl border py-6 shadow"
+          />
+        </div>
+      )}
       {/* Same 640px floor as the calendar page: scroll sideways on phones
           rather than squeezing seven day columns. */}
-      <div className="overflow-x-auto">
+      <div className="isolate overflow-x-auto">
         <div className="min-w-[640px]">
           {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
           calendar mounted once on the client — never remounted, so the
@@ -109,22 +128,6 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
           />
         </div>
       </div>
-      {/* Neutral on purpose: `events` holds only what this viewer may see, so
-          it says nothing about what else might be on the week. Centred over
-          the read-only grid, below its nav and day headers (top-32), outside
-          the scroller so it stays centred on a phone; pointer-events-none
-          leaves everything under it usable. */}
-      {events.length === 0 && (
-        <div className="pointer-events-none absolute inset-x-0 top-32 flex justify-center px-4">
-          <EmptyPanel
-            testId="profile-week-empty"
-            icon={CalendarX2}
-            title="Nothing shared this week"
-            description="Use the arrows above to see another week."
-            className="bg-card border-border rounded-xl border py-6 shadow"
-          />
-        </div>
-      )}
     </div>
   )
 }

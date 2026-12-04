@@ -101,6 +101,34 @@ describe('ProfileWeekView', () => {
     expect(overlay).toHaveClass('pointer-events-none', 'absolute', 'justify-center')
     expect(overlay.closest('.overflow-x-auto')).toBeNull()
     expect(screen.getByTestId('profile-week-calendar')).toContainElement(overlay)
+    // Placed by a fraction of the grid wrapper, not a pixel offset that
+    // assumes the library header's height.
+    expect(overlay.className).not.toMatch(/(^|\s)top-(\d+|\[[^\]]*\])(\s|$)/)
+    expect(overlay.parentElement).toHaveClass('relative')
+  })
+
+  // A screen reader reaches the message before the empty grid, not after it.
+  it('puts the empty state before the grid in reading order', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const cue = screen.getByTestId('profile-week-empty')
+    const grid = screen.getByTestId('week-calendar-view')
+    expect(cue.compareDocumentPosition(grid) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  // Earlier in the DOM paints beneath the grid's positioned lines unless the
+  // overlay is lifted, and the grid's own z-indexed layers (now line, labels)
+  // are kept in their own stacking context so they can't cover the card; the
+  // wrapper is isolated too, so the lift never reaches the page's chrome.
+  it('stacks the empty state above the grid without lifting it over the page', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const overlay = screen.getByTestId('profile-week-empty').parentElement!
+    expect(overlay).toHaveClass('z-10')
+    expect(screen.getByTestId('week-calendar-view').closest('.overflow-x-auto')).toHaveClass(
+      'isolate',
+    )
+    expect(screen.getByTestId('profile-week-calendar')).toHaveClass('relative', 'isolate')
   })
 
   it('shows no empty cue when a busy block is visible', () => {
