@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
 import type { RecurrenceFrequency } from '@/components/chat/event-proposal-card'
+import { FixedMark } from '@/components/common/fixed-mark'
 import type { DayRange } from '@/lib/chat/day-range'
 
 /**
@@ -51,6 +52,8 @@ interface Block {
   readonly startMinutes: number
   readonly endMinutes: number
   readonly variant: BlockVariant
+  /** The user's fixed event (cybond-specs#9); the proposal itself never is. */
+  readonly fixed: boolean
 }
 
 /**
@@ -98,6 +101,7 @@ export function DayProposalPreview({
     startMinutes: isoToDayMinutes(e.start, range),
     endMinutes: isoToDayMinutes(e.end, range),
     variant: 'solid',
+    fixed: e.fixed,
   }))
 
   if (state !== 'removed') {
@@ -107,6 +111,7 @@ export function DayProposalPreview({
       startMinutes: timeToMinutes(proposal.start),
       endMinutes: timeToMinutes(proposal.end),
       variant: state === 'confirmed' ? 'confirmed' : 'ghost',
+      fixed: false,
     })
   }
 
@@ -146,7 +151,12 @@ export function DayProposalPreview({
             className={`absolute right-1 left-1 overflow-hidden rounded border px-1.5 text-[10px] leading-tight ${VARIANT_CLASS[block.variant]}`}
             style={{ top, height }}
           >
-            <span className="block truncate">{block.title}</span>
+            {/* One line: the title truncates and the lock (sized to the 10px
+                text, so it fits the minimum block height) stays whole. */}
+            <span className="flex items-center gap-1">
+              <span className="min-w-0 truncate">{block.title}</span>
+              {block.fixed && <FixedMark className="[&>svg]:size-3" />}
+            </span>
           </div>
         )
       })}
