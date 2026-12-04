@@ -116,9 +116,9 @@ describe('PrivacyPage', () => {
     ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
   })
 
-  it('is effective November 30, 2026', () => {
+  it('is effective December 4, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective November 30, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 4, 2026/)).toBeInTheDocument()
   })
 
   it('passes axe accessibility check', async () => {
