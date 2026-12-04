@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { ProfileSection } from './profile-section'
 import { IntegrationsSection } from './integrations-section'
+import { AppearanceSection } from './appearance-section'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import {
@@ -39,12 +40,17 @@ export default async function SettingsPage() {
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsNav />
         <StaggerReveal className="space-y-10 pt-6">
-          <section id="profile" className="scroll-mt-[var(--settings-nav-h)]">
+          {/* Appearance sits under Profile, not in a tab of its own: at 390 px
+              the three tabs fill 272 of the strip's 310 px, so a fourth would
+              overflow it; and not in the Calendar card, whose fields wait for
+              Save while this switch applies at once. */}
+          <section id="profile" className="scroll-mt-[var(--settings-nav-h)] space-y-4">
             <ProfileSection
               initialName={user?.name ?? ''}
               initialBio={user?.bio ?? ''}
               initialUsername={user?.username ?? ''}
             />
+            <AppearanceSection />
           </section>
           <section id="calendar" className="scroll-mt-[var(--settings-nav-h)]">
             <SettingsForm

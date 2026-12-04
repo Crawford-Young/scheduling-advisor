@@ -1,7 +1,8 @@
 import { render, screen } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
+import { subscribeIntroWithdraw } from '@/lib/intro-preference'
 import NotFound, { metadata } from './not-found'
 
 describe('NotFound', () => {
@@ -14,6 +15,14 @@ describe('NotFound', () => {
   it('links back to the home page', () => {
     render(<NotFound />)
     expect(screen.getByRole('link', { name: 'Back to Cybond' })).toHaveAttribute('href', '/')
+  })
+
+  it('withdraws the intro splash, which must not play over or be used up by a 404', () => {
+    const listener = vi.fn()
+    const unsubscribe = subscribeIntroWithdraw(listener)
+    render(<NotFound />)
+    expect(listener).toHaveBeenCalledTimes(1)
+    unsubscribe()
   })
 
   it('renders inside a main landmark', () => {

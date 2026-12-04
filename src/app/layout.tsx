@@ -5,8 +5,7 @@ import { ThemeProvider } from '@/components/providers/theme-provider'
 import { BrowserErrorReporter } from '@/components/providers/browser-error-reporter'
 import { Analytics } from '@vercel/analytics/next'
 import { SpeedInsights } from '@vercel/speed-insights/next'
-import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
-import { SplashProvider } from '@/components/splash/splash-provider'
+import { INTRO_GATE_SCRIPT } from '@/lib/intro-preference'
 import { SITE_URL } from '@/lib/site-routes'
 import { ADSENSE_ACCOUNT_META } from '@/lib/adsense'
 
@@ -44,13 +43,15 @@ export default async function RootLayout({
       suppressHydrationWarning
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
     >
+      <head>
+        {/* Decides the intro splash before first paint (#128); the splash
+            itself mounts in the (app) layout only. */}
+        <script dangerouslySetInnerHTML={{ __html: INTRO_GATE_SCRIPT }} />
+      </head>
       <body className="bg-background text-foreground flex min-h-full flex-col">
         <BrowserErrorReporter />
         <ThemeProvider attribute="class" defaultTheme="dark" enableSystem disableTransitionOnChange>
-          <SplashProvider>
-            <SplashAnimationClient />
-            {children}
-          </SplashProvider>
+          {children}
         </ThemeProvider>
         <Analytics />
         <SpeedInsights />

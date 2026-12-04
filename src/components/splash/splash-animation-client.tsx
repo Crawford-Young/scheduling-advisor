@@ -1,96 +1,85 @@
 'use client'
 import * as React from 'react'
-import { startTransition, useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { flushSync } from 'react-dom'
-import { usePathname } from 'next/navigation'
-import { BrandSplash, startBrandHandoff } from '@/lib/ui'
-import type { SplashQuote } from '@/lib/ui'
+import { startBrandHandoff } from '@/lib/ui'
+import { IntroSplash } from '@/components/splash/intro-splash'
 import { useSplash } from '@/components/splash/splash-provider'
-import { STATIC_ROUTES } from '@/lib/site-routes'
-
-const QUOTES: readonly SplashQuote[] = [
-  { text: 'Either you run the day, or the day runs you.', attribution: 'Jim Rohn' },
-  {
-    text: "You don't rise to the level of your goals. You fall to the level of your systems.",
-    attribution: 'James Clear',
-  },
-  {
-    text: "The key is not to prioritize what's on your schedule, but to schedule your priorities.",
-    attribution: 'Stephen Covey',
-  },
-  { text: 'Focus is the art of knowing what to ignore.', attribution: null },
-  {
-    text: 'Small daily improvements are the key to staggering long-term results.',
-    attribution: null,
-  },
-  {
-    text: 'Discipline is choosing between what you want now and what you want most.',
-    attribution: 'Abraham Lincoln',
-  },
-  { text: 'Please actually use the app this time.', attribution: 'Crawford Young, Creator' },
-  { text: 'I built this instead of doing my habits.', attribution: 'Crawford Young, Creator' },
-  {
-    text: 'My therapist said I needed better routines. This seemed easier.',
-    attribution: 'Crawford Young, Creator',
-  },
-  {
-    text: "If you're reading this, the app loaded successfully.",
-    attribution: 'Crawford Young, Creator',
-  },
-  {
-    text: 'Technically, opening the app counts as a habit.',
-    attribution: 'Crawford Young, Creator',
-  },
-]
-
-const SPLASH_KEY = 'cybond-splash-v1'
-const WORDMARK = 'Cybond'
-const SPLIT_INDEX = 2
+import {
+  clearIntroPending,
+  consumeIntro,
+  isIntroPending,
+  restoreIntro,
+  subscribeIntroWithdraw,
+} from '@/lib/intro-preference'
 
 /**
- * The splash is a full-screen opaque overlay, so it plays on the app's own
- * routes only. On the public pages (`STATIC_ROUTES`) it would hide the page's
- * content for its first seconds from every cold visitor, and from any crawler
- * or review tool that renders the page and reads what is visible at load. The
- * session key stays unset there, so the splash still plays once, on the first
- * app route the visitor reaches.
+ * The intro splash, gated by `@/lib/intro-preference` (#128): it plays on a
+ * browser's first app page load, and again only after Settings turns it back
+ * on. It mounts in the `(app)` layout, so the public pages and an unmatched
+ * URL's 404 (which render in the root layout only) never show it (#117); an
+ * app page's notFound() renders inside this layout, and stands it down via
+ * `withdrawIntro`.
+ *
+ * Until the gate decides, it renders an opaque cover that is visible only
+ * while the <head> script has marked `<html data-intro="pending">` — so a
+ * first load never flashes app content before the splash, and a repeat load
+ * never flashes the cover. The server and the first client render agree (the
+ * cover in both), so there is no hydration mismatch.
  */
 export function SplashAnimationClient(): React.JSX.Element | null {
-  const pathname = usePathname()
-  const isPublicPage = STATIC_ROUTES.includes(pathname)
-  const { splashActive, showSplash, endSplash, skipSplash } = useSplash()
-  const [quote] = React.useState<SplashQuote>(
-    () => QUOTES[Math.floor(Math.random() * QUOTES.length)]!,
-  )
+  const { splashActive, splashSettled, showSplash, endSplash, skipSplash } = useSplash()
+
+  // Listening for a 404 (`withdrawIntro`) only while this load's intro is still
+  // undecided or playing: once it has ended, it was seen and stays used up.
+  const stopWithdrawListener = useRef<() => void>(() => undefined)
+  // What storage held before this load used the intro up. A ref, so StrictMode's
+  // dev-only effect replay (which consumes a second time) keeps the first read.
+  const priorIntro = useRef<{ readonly value: string | null } | null>(null)
 
   useEffect(() => {
-    if (isPublicPage) return
-    if (sessionStorage.getItem(SPLASH_KEY)) {
-      // Already played this session: nothing will cover the page.
+    if (!isIntroPending()) {
+      clearIntroPending()
       skipSplash()
       return
     }
-    sessionStorage.setItem(SPLASH_KEY, '1')
-    startTransition(() => showSplash())
-  }, [isPublicPage, showSplash, skipSplash])
-
-  if (!splashActive) return null
-
-  function handleComplete(): void {
-    void startBrandHandoff(() => {
-      flushSync(() => endSplash())
+    const stored = consumeIntro()
+    const prior = (priorIntro.current ??= { value: stored }).value
+    showSplash()
+    // Subscribed in the same effect, so a 404 committed with this first render
+    // (its effects run after this one) is still heard.
+    const stop = subscribeIntroWithdraw(() => {
+      stop()
+      restoreIntro(prior)
+      clearIntroPending()
+      endSplash()
     })
+    stopWithdrawListener.current = stop
+    return stop
+  }, [showSplash, skipSplash, endSplash])
+
+  useEffect(() => {
+    if (splashSettled) stopWithdrawListener.current()
+  }, [splashSettled])
+
+  // The mark goes only once the splash itself is on screen: dropping it before
+  // that commit would hide the cover for a frame and flash the page under it.
+  // Gone, it keeps a remount of the app layout in this page load from replaying.
+  useEffect(() => {
+    if (splashActive) clearIntroPending()
+  }, [splashActive])
+
+  if (splashActive) {
+    const handleComplete = (): void => {
+      void startBrandHandoff(() => {
+        flushSync(() => endSplash())
+      })
+    }
+    return <IntroSplash onComplete={handleComplete} />
   }
 
+  if (splashSettled) return null
   return (
-    <BrandSplash
-      wordmark={WORDMARK}
-      splitIndex={SPLIT_INDEX}
-      signal="glow"
-      quote={quote}
-      onComplete={handleComplete}
-      handoffName="brand-wordmark"
-      exit="external"
-    />
+    <div data-intro-cover="" aria-hidden="true" className="bg-background fixed inset-0 z-100" />
   )
 }

@@ -89,6 +89,19 @@ describe('SettingsPage', () => {
     }
   })
 
+  // #128: a browser-local choice, under Profile (a fourth tab would crowd
+  // the strip at phone width).
+  it('offers the Show intro animation switch in the Profile section', async () => {
+    await renderPage()
+    const profile = document.getElementById('profile') as HTMLElement
+    expect(
+      within(profile).getByRole('heading', { level: 2, name: 'Appearance' }),
+    ).toBeInTheDocument()
+    expect(
+      within(profile).getByRole('switch', { name: 'Show intro animation' }),
+    ).toBeInTheDocument()
+  })
+
   it('never skips a heading level', async () => {
     await renderPage()
     const levels = headingLevels()

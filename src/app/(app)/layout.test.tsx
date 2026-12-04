@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
+import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import { PAGE_INDEX } from '@/lib/search-pages'
@@ -19,7 +20,10 @@ vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: async () => 42 }))
 vi.mock('@/db', () => ({
   db: { query: { users: { findFirst: async () => ({ username: 'ada' }) } } },
 }))
-vi.mock('@/components/layout/brand-mark', () => ({ BrandMark: () => <span>Cybond</span> }))
+vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/components/layout/brand-mark')>()),
+  BrandMark: () => <span>Cybond</span>,
+}))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
 vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
@@ -55,6 +59,7 @@ async function renderLayout(): Promise<void> {
 }
 
 beforeEach(() => {
+  document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
   stubPhone(true)
@@ -120,5 +125,25 @@ describe('/feed becomes People', () => {
     expect(link?.textContent).toBe('People')
     expect(PAGE_INDEX.find((p) => p.route === '/feed')?.label).toBe('People')
     expect(within(sidebar).queryByText('Feed')).not.toBeInTheDocument()
+  })
+})
+
+describe('AppLayout intro splash (#128)', () => {
+  it('plays the intro on an app page when the <head> gate marked this load', async () => {
+    document.documentElement.setAttribute('data-intro', 'pending')
+    await act(async () => {
+      await renderLayout()
+    })
+
+    expect(screen.getByRole('status', { name: /cybond/i })).toBeInTheDocument()
+  })
+
+  it('shows no intro when this load is not marked', async () => {
+    await act(async () => {
+      await renderLayout()
+    })
+
+    expect(screen.queryByRole('status', { name: /cybond/i })).not.toBeInTheDocument()
+    expect(document.querySelector('[data-intro-cover]')).toBeNull()
   })
 })
