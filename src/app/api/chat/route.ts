@@ -14,6 +14,7 @@ import { extractText } from '@/lib/chat/message-content'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 
 const MIN_CREDITS = 1
 
@@ -117,13 +118,16 @@ export async function POST(req: NextRequest): Promise<Response> {
     turns.shift()
   }
 
-  const [stableSystem, contextBlock] = [mode.buildSystem(), await mode.buildContext(user.timezone)]
+  // The viewer's zone (tz cookie, UTC fallback) dates the context block and
+  // sets the week getHabits/getWeekSchedule count in (#85).
+  const timeZone = await getViewerTimeZone()
+  const [stableSystem, contextBlock] = [mode.buildSystem(), await mode.buildContext(timeZone)]
 
   const result = streamText({
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
     stopWhen: isStepCount(mode.maxSteps),
-    tools: pickTools(buildChatTools(userId), mode.toolNames),
+    tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
     // Stable prefix (cached) + volatile context block as two system messages.
     // Keeping the volatile block OUT of the cached prefix preserves the cache
     // key across turns; the prefix carries the ephemeral cacheControl flag.

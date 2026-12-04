@@ -53,6 +53,10 @@ function seededNoon(now: Date = new Date()): Date {
 /** One user with a username, and three events today (10:00, 12:00, 14:00 UTC). */
 export async function seedBaseline(): Promise<void> {
   await db.insert(schema.users).values(SEEDED_USER)
+  // The one-time sharing setup dialog is answered, so it never covers the page.
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId: SEEDED_USER.id, sharingSetupAt: new Date() })
   const noon = seededNoon()
   const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
   await db.insert(schema.events).values([

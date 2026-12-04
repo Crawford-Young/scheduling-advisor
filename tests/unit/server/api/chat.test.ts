@@ -66,6 +66,14 @@ vi.mock('@/server/queries/tokens', () => ({
 vi.mock('@/lib/chat/context-builder', () => ({
   buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
 }))
+// #85: the viewer's zone comes from the tz cookie, never the users row.
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: vi.fn().mockResolvedValue('Asia/Tokyo'),
+}))
+vi.mock('@/lib/chat/tools', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/chat/tools')>()
+  return { ...actual, buildChatTools: vi.fn(actual.buildChatTools) }
+})
 vi.mock('@/lib/chat/system-prompt', () => ({
   buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
 }))
@@ -81,6 +89,8 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
 import { auth } from '@/auth'
+import { buildContextBlock } from '@/lib/chat/context-builder'
+import { buildChatTools } from '@/lib/chat/tools'
 import { ratelimit } from '@/lib/redis'
 import { streamText } from 'ai'
 import { logger } from '@/lib/logger'
@@ -190,6 +200,15 @@ describe('POST /api/chat', () => {
     expect(sys[0]!.content + sys[1]!.content).toBe('test-system-prompttest-context-block')
     // maxSteps 5 translates to a stopWhen step-count condition.
     expect(args.stopWhen).toEqual({ __stepCount: 5 })
+  })
+
+  it("builds the context block and the tools in the viewer's cookie zone", async () => {
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    expect(buildContextBlock).toHaveBeenCalledWith('Asia/Tokyo')
+    expect(buildChatTools).toHaveBeenCalledWith('u1', 'Asia/Tokyo')
   })
 
   it('400 on body without conversationId', async () => {

@@ -74,6 +74,18 @@ describe('GlobalSearch', () => {
     expect(screen.queryByText('Calendar')).not.toBeInTheDocument()
   })
 
+  it('hides the ⌘K hint below sm and only reserves its input padding from sm up', () => {
+    render(<GlobalSearch username="crawford" />)
+
+    const hint = screen.getByText('⌘K')
+    const hintTokens = hint.className.split(/\s+/)
+    expect(hintTokens).toContain('hidden')
+    expect(hintTokens.some((t) => /^sm:(inline|inline-flex|block|flex)$/.test(t))).toBe(true)
+    const inputTokens = getInput().className.split(/\s+/)
+    expect(inputTokens).not.toContain('pr-12')
+    expect(inputTokens).toContain('sm:pr-12')
+  })
+
   it('opens the dropdown on focus and shows the pages list at empty query', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
@@ -119,12 +131,9 @@ describe('GlobalSearch', () => {
     fireEvent.input(getInput(), { target: { value: 'c' } })
     await act(async () => {})
     expect(screen.getByText('Calendar')).toBeInTheDocument()
-    // Deviation: brief's fixture asserted 'Feed' absent at query 'c', but Feed's own
-    // keyword 'social' contains the letter 'c' (real PAGE_INDEX data, out of this
-    // task's scope) so it legitimately matches too — 'Home' is the only PAGE_INDEX
-    // entry with no 'c' anywhere in its label or keywords, so it's the one that
-    // actually demonstrates the filter excluding a non-match.
-    expect(screen.queryByText('Home')).not.toBeInTheDocument()
+    // 'Friends' is the PAGE_INDEX entry with no 'c' anywhere in its label or
+    // keywords, so it demonstrates the filter excluding a non-match.
+    expect(screen.queryByText('Friends')).not.toBeInTheDocument()
     expect(globalSearchMock).not.toHaveBeenCalled()
   })
 

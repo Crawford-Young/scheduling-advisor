@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'November 30, 2026'
+const EFFECTIVE_DATE = 'December 4, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://www.google.com/settings/ads'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -200,6 +200,12 @@ export default function PrivacyPage(): React.JSX.Element {
               scripts.
             </li>
             <li>Advertising cookies are set by Google as described above.</li>
+            <li>
+              <strong className="text-foreground">Time zone cookie.</strong> Once you are signed in,
+              a cookie named tz holds your device&apos;s time zone (for example America/New_York) so
+              dates and your weekly habit counts follow your own clock. It holds nothing else and is
+              not a tracking cookie.
+            </li>
             <li>
               <strong className="text-foreground">Preference storage.</strong> Your light/dark theme
               choice is stored locally in your browser. It never leaves your device and is not a

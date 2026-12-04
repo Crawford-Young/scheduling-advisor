@@ -71,6 +71,14 @@ function makeRequest(overrides: Partial<FriendRequestEntry> = {}): FriendRequest
 }
 
 describe('FriendsTabs', () => {
+  it('wraps the tabs row and Add friend button instead of overflowing at 390px', () => {
+    render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
+
+    const row = screen.getByRole('button', { name: /add friend/i }).parentElement as HTMLElement
+    expect(row).toContainElement(screen.getByRole('tablist'))
+    expect(row).toHaveClass('flex-wrap')
+  })
+
   it('defaults to the Friends tab', () => {
     render(<FriendsTabs friends={[makeUser()]} incoming={[]} outgoing={[]} />)
     expect(screen.getByTestId('friends-list')).toBeInTheDocument()

@@ -229,7 +229,10 @@ export function SettingsForm({
               const override = dayOverrides[key] ?? null
               const overrideSwitchId = `override-${key}`
               return (
-                <div key={key} className="grid grid-cols-[auto_9rem_1fr] items-center gap-4">
+                <div
+                  key={key}
+                  className="grid grid-cols-[auto_1fr] items-center gap-x-4 gap-y-2 sm:grid-cols-[auto_9rem_1fr] sm:gap-4"
+                >
                   <Switch
                     id={overrideSwitchId}
                     aria-label={`Override ${label}`}
@@ -246,7 +249,7 @@ export function SettingsForm({
                     {label}
                   </Label>
                   {override !== null && (
-                    <div className="flex flex-wrap gap-4">
+                    <div className="col-span-full flex flex-wrap gap-4 sm:col-span-1">
                       <TimeInput
                         id={`day-${key}-wake`}
                         label={`${label} wake`}

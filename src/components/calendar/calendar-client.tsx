@@ -439,8 +439,8 @@ export function CalendarClient({
 
   return (
     <>
-      <div className="mb-2 flex items-center justify-end gap-4">
-        <div className="flex items-center gap-3">
+      <div className="mb-2 flex flex-wrap items-center justify-end gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <Button
             type="button"
             variant="secondary"
@@ -475,8 +475,11 @@ export function CalendarClient({
         </p>
       )}
 
-      <div data-testid="week-calendar">
-        {/* resyncToken (habits slice 2): dropping the activity picker
+      {/* Below 640px the seven day columns would squeeze to ~34px each; the
+          week view keeps a 640px floor and scrolls sideways instead. */}
+      <div data-testid="week-calendar" className="overflow-x-auto">
+        <div className="min-w-[640px]">
+          {/* resyncToken (habits slice 2): dropping the activity picker
             (createActivityOptions), the "Edit activity" action
             (onEventEditActivity) and the chip activityId mapping changes only
             props and the shape of each library event — no new path writes to
@@ -484,47 +487,52 @@ export function CalendarClient({
             bump is added or removed. ClientWeekCalendar (issue #98) mounts
             the library once, on the client, and never remounts it, so this
             token remains the only re-seed path. */}
-        <ClientWeekCalendar
-          defaultWeekStart={weekStart}
-          resyncToken={resyncToken}
-          events={events.map(toLibraryEvent)}
-          onWeekChange={(week) => {
-            const params = new URLSearchParams(window.location.search)
-            params.set('week', week)
-            // Programmatic nav under experimental.viewTransition must run inside a
-            // React transition or the browser aborts it (InvalidStateError) — see
-            // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
-            React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
-          }}
-          onEventMove={handleTimeChange}
-          onEventResize={handleTimeChange}
-          onEventDelete={(e) => setDeleteTarget(e)}
-          onEventEdit={(e) => setEditTarget(e)}
-          onEventDuplicate={handleEventDuplicate}
-          onEventCreate={handleEventCreate}
-          onEventToggleComplete={handleEventToggleComplete}
-          onEventToggleLock={handleToggleLock}
-          createRequest={createRequest}
-          onCreateRequestDismiss={handleCreateRequestDismiss}
-          hourStart={hourStart}
-          hourCount={hourCount}
-          sleepEnabled={sleepEnabled}
-          sleepStart={sleepStart}
-          sleepEnd={sleepEnd}
-          dayWindows={dayWindows}
-          use24h={use24h}
-          renderEventPopover={(e) => {
-            const summary = sessionSummaries[e.id]
-            const views = detailViews[e.id]
-            if (summary === undefined && views === undefined) return null
-            return (
-              <>
-                {summary !== undefined && <SessionPopoverBlock eventId={e.id} summary={summary} />}
-                {views !== undefined && <EventDetailsView views={views} />}
-              </>
-            )
-          }}
-        />
+          <ClientWeekCalendar
+            defaultWeekStart={weekStart}
+            resyncToken={resyncToken}
+            events={events.map(toLibraryEvent)}
+            onWeekChange={(week) => {
+              const params = new URLSearchParams(window.location.search)
+              params.set('week', week)
+              // Programmatic nav under experimental.viewTransition must run inside a
+              // React transition or the browser aborts it (InvalidStateError) — see
+              // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
+              React.startTransition(() =>
+                router.replace(`?${params.toString()}`, { scroll: false }),
+              )
+            }}
+            onEventMove={handleTimeChange}
+            onEventResize={handleTimeChange}
+            onEventDelete={(e) => setDeleteTarget(e)}
+            onEventEdit={(e) => setEditTarget(e)}
+            onEventDuplicate={handleEventDuplicate}
+            onEventCreate={handleEventCreate}
+            onEventToggleComplete={handleEventToggleComplete}
+            onEventToggleLock={handleToggleLock}
+            createRequest={createRequest}
+            onCreateRequestDismiss={handleCreateRequestDismiss}
+            hourStart={hourStart}
+            hourCount={hourCount}
+            sleepEnabled={sleepEnabled}
+            sleepStart={sleepStart}
+            sleepEnd={sleepEnd}
+            dayWindows={dayWindows}
+            use24h={use24h}
+            renderEventPopover={(e) => {
+              const summary = sessionSummaries[e.id]
+              const views = detailViews[e.id]
+              if (summary === undefined && views === undefined) return null
+              return (
+                <>
+                  {summary !== undefined && (
+                    <SessionPopoverBlock eventId={e.id} summary={summary} />
+                  )}
+                  {views !== undefined && <EventDetailsView views={views} />}
+                </>
+              )
+            }}
+          />
+        </div>
       </div>
 
       {editTarget !== null && (

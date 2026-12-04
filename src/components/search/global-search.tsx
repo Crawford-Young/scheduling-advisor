@@ -199,9 +199,9 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
             onKeyDown={handleInputKeyDown}
             placeholder="Search events, habits, people…"
             aria-label="Global search"
-            className="pr-12"
+            className="sm:pr-12"
           />
-          <Kbd className="text-foreground pointer-events-none absolute top-1/2 right-3 -translate-y-1/2">
+          <Kbd className="text-foreground pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 sm:inline-flex">
             ⌘K
           </Kbd>
         </div>

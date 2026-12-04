@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { describe, expect, it } from 'vitest'
 
@@ -30,6 +30,14 @@ describe('PrivacyPage', () => {
     render(<PrivacyPage />)
     expect(screen.getAllByText(/session cookie/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/Google account/i).length).toBeGreaterThan(0)
+  })
+
+  it('lists the time zone cookie among the cookies it sets', () => {
+    render(<PrivacyPage />)
+    const cookies = screen.getByRole('heading', { name: 'Cookies' }).parentElement!
+    expect(within(cookies).getByText('Time zone cookie.')).toBeInTheDocument()
+    expect(cookies.textContent).toMatch(/your device's time zone/i)
+    expect(cookies.textContent).toMatch(/not a tracking cookie/i)
   })
 
   it('covers GDPR, CCPA, and data deletion', () => {
@@ -108,9 +116,9 @@ describe('PrivacyPage', () => {
     ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
   })
 
-  it('is effective November 30, 2026', () => {
+  it('is effective December 4, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective November 30, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 4, 2026/)).toBeInTheDocument()
   })
 
   it('passes axe accessibility check', async () => {

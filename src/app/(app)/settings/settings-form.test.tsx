@@ -83,6 +83,24 @@ describe('SettingsForm', () => {
     expect(mockRefresh).not.toHaveBeenCalled()
   })
 
+  describe('per-day overrides at phone width', () => {
+    it('does not force a fixed three-column grid on every viewport', () => {
+      render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+
+      const toggle = screen.getAllByRole('switch', { name: /^Override /i })[0] as HTMLElement
+      // Start from the parent: closest() matches the element itself, and the
+      // library Switch root carries `items-center` too.
+      const row = toggle.parentElement?.closest('[class*="items-center"]') as HTMLElement
+      expect(row).not.toBeNull()
+      const tokens = row.className.split(/\s+/)
+      // Either the row wraps, or the 3-column template only applies from sm up.
+      expect(tokens).not.toContain('grid-cols-[auto_9rem_1fr]')
+      expect(tokens.includes('flex-wrap') || tokens.some((t) => /^sm:grid-cols-/.test(t))).toBe(
+        true,
+      )
+    })
+  })
+
   describe('Calendar section', () => {
     it('renders Wake as hour:minute seeded from 540 (09:00) in 12-hour mode', () => {
       render(<SettingsForm {...CALENDAR_DEFAULTS} />)

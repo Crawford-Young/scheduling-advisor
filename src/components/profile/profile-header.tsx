@@ -60,7 +60,7 @@ export function ProfileHeader({ identity, action }: ProfileHeaderProps): React.J
   if (action === undefined) return content
 
   return (
-    <div className="flex items-start justify-between gap-4">
+    <div className="flex flex-wrap items-start justify-between gap-4">
       {content}
       {action}
     </div>
