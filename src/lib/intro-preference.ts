@@ -19,6 +19,8 @@
 
 export const INTRO_STORAGE_KEY = 'cybond-intro'
 export const INTRO_ATTR = 'data-intro'
+/** Marks the app layout's pre-hydration cover (SplashAnimationClient). */
+const INTRO_COVER_ATTR = 'data-intro-cover'
 const INTRO_PENDING = 'pending'
 const INTRO_OFF = 'off'
 const INTRO_ON = 'on'
@@ -55,10 +57,22 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia(REDUCED_MOTION_QUERY).matches
 }
 
+/**
+ * True once the cover's CSS failsafe (globals.css) has hidden it: hydration
+ * came so late that the visitor is already looking at the page, and an intro
+ * now would play over content they are reading.
+ */
+function introFailsafeFired(): boolean {
+  const cover = document.querySelector(`[${INTRO_COVER_ATTR}]`)
+  return cover !== null && window.getComputedStyle(cover).visibility === 'hidden'
+}
+
 /** True when this page load should play the intro. */
 export function isIntroPending(): boolean {
   return (
-    document.documentElement.getAttribute(INTRO_ATTR) === INTRO_PENDING && !prefersReducedMotion()
+    document.documentElement.getAttribute(INTRO_ATTR) === INTRO_PENDING &&
+    !prefersReducedMotion() &&
+    !introFailsafeFired()
   )
 }
 

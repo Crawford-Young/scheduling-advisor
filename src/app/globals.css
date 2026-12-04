@@ -72,7 +72,8 @@
    load that will play the intro, and only then is the cover visible, so app
    content never flashes before the splash and a repeat load never sees it.
    Value-scoped, never a presence selector. The delayed fade is a failsafe: if
-   the client never hydrates, the page is not left blank. */
+   the client never hydrates, the page is not left blank; and once it has
+   fired, a late hydration skips the intro (isIntroPending reads it). */
 [data-intro-cover] {
   display: none;
 }

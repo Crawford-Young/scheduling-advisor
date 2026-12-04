@@ -129,6 +129,25 @@ describe('SplashAnimationClient — play-once gate (#128)', () => {
     expect(screen.getByTestId('settled')).toHaveTextContent('settled: yes')
   })
 
+  it('stays out of the way once the cover failsafe has already shown the page', async () => {
+    loadPage()
+    // Hydration arrived after the 4 s CSS failsafe hid the cover: the visitor
+    // is already reading the page, so the intro must not play over it.
+    const realComputedStyle = window.getComputedStyle.bind(window)
+    vi.spyOn(window, 'getComputedStyle').mockImplementation((element) =>
+      element instanceof Element && element.hasAttribute('data-intro-cover')
+        ? ({ visibility: 'hidden' } as CSSStyleDeclaration)
+        : realComputedStyle(element),
+    )
+    await renderClient()
+    expect(screen.queryByTestId('splash')).not.toBeInTheDocument()
+    expect(cover()).toBeNull()
+    expect(screen.getByTestId('settled')).toHaveTextContent('settled: yes')
+    expect(document.documentElement.getAttribute('data-intro')).toBeNull()
+    // Not used up: it plays on the next load that hydrates in time.
+    expect(localStorage.getItem(INTRO_STORAGE_KEY)).toBeNull()
+  })
+
   it('renders the page normally when storage is blocked', async () => {
     vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
       throw new Error('SecurityError')

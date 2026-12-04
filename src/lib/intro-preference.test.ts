@@ -122,6 +122,18 @@ describe('isIntroPending / clearIntroPending', () => {
     expect(isIntroPending()).toBe(false)
   })
 
+  it('is no longer pending once the cover failsafe has shown the page (slow hydration)', () => {
+    document.documentElement.setAttribute('data-intro', 'pending')
+    const cover = document.createElement('div')
+    cover.setAttribute('data-intro-cover', '')
+    document.body.append(cover)
+    expect(isIntroPending()).toBe(true)
+    // What the 4 s CSS failsafe animation leaves behind.
+    cover.style.visibility = 'hidden'
+    expect(isIntroPending()).toBe(false)
+    cover.remove()
+  })
+
   it('clears the mark so the intro plays at most once per page load', () => {
     document.documentElement.setAttribute('data-intro', 'pending')
     clearIntroPending()
