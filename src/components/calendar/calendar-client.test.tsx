@@ -651,8 +651,32 @@ describe('CalendarClient — create', () => {
       color: 'violet',
       location: 'Gym',
       description: 'leg day',
+      visibility: 'busy',
     })
     expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('stamps the account default visibility on a drag-created event (F-10)', async () => {
+    const user = userEvent.setup()
+    render(
+      <CalendarClient
+        weekStart={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="friends"
+      />,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-min' }))
+
+    await waitFor(() =>
+      expect(createEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({ title: 'y', visibility: 'friends' }),
+      ),
+    )
   })
 
   it('maps missing optional create fields to null / allDay:false', async () => {

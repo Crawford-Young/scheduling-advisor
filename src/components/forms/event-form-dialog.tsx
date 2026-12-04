@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { Calendar as CalendarIcon } from 'lucide-react'
 import {
+  Button,
   ColorSwatchPicker,
   DatePicker,
   FormDialog,
@@ -232,6 +233,35 @@ function sessionsPerWeek(freq: SeriesFreq | 'none', weekdays: readonly number[])
   if (freq === 'daily') return DAILY_SESSIONS_PER_WEEK
   if (freq === 'weekly') return Math.max(SINGLE_SESSION_PER_WEEK, weekdays.length)
   return SINGLE_SESSION_PER_WEEK
+}
+
+// ─── Save-blocking reasons ──────────────────────────────────────────────────
+
+const TIME_ORDER_ERROR = 'End time must be after the start time.'
+const BLOCKED_REASON = {
+  title: 'Add a title to save.',
+  date: 'Pick a date to save.',
+  timeOrder: 'Fix the end time to save.',
+  weekdays: 'Pick at least one repeat day.',
+  weeklyTarget: `Set a weekly target from ${MIN_WEEKLY_TARGET} to ${MAX_WEEKLY_TARGET}.`,
+} as const
+
+interface SaveBlockers {
+  readonly titleMissing: boolean
+  readonly dateMissing: boolean
+  readonly timeOrderInvalid: boolean
+  readonly weekdaysMissing: boolean
+  readonly weeklyTargetInvalid: boolean
+}
+
+/** The first reason Save is blocked, in on-screen field order — null when it can submit. */
+function saveBlockedReason(blockers: SaveBlockers): string | null {
+  if (blockers.titleMissing) return BLOCKED_REASON.title
+  if (blockers.dateMissing) return BLOCKED_REASON.date
+  if (blockers.timeOrderInvalid) return BLOCKED_REASON.timeOrder
+  if (blockers.weekdaysMissing) return BLOCKED_REASON.weekdays
+  if (blockers.weeklyTargetInvalid) return BLOCKED_REASON.weeklyTarget
+  return null
 }
 
 function isValidWeeklyTarget(value: number | undefined): value is number {
@@ -591,6 +621,19 @@ export function EventFormDialog({
     setUntilDate(seeded.untilDate)
     setTimeRestored(true)
   }
+  const colorLabelId = React.useId()
+  const blockedReasonId = React.useId()
+
+  // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
+  // form has one date, so an end at or before the start can never be valid.
+  const timeOrderInvalid = !allDay && endTime <= startTime
+  const blockedReason = saveBlockedReason({
+    titleMissing: title.trim() === '',
+    dateMissing: !taskDate,
+    timeOrderInvalid,
+    weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
+    weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
+  })
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -706,12 +749,31 @@ export function EventFormDialog({
           : 'Create or edit an event.'
       }
       isPending={isPending}
-      submitDisabled={
-        title.trim() === '' ||
-        !taskDate ||
-        (freq === 'weekly' && weekdays.length === 0) ||
-        (isTracked && !isValidWeeklyTarget(weeklyTarget))
-      }
+      // Own footer (same Cancel/Save pair as FormDialog's default) so a disabled
+      // Save can name its reason via aria-describedby.
+      footer={({ formId: dialogFormId, isPending: pending, close }) => (
+        <>
+          {blockedReason !== null && (
+            <p
+              id={blockedReasonId}
+              className="text-muted-foreground text-sm max-sm:order-last max-sm:mb-2 sm:mr-auto sm:self-center"
+            >
+              {blockedReason}
+            </p>
+          )}
+          <Button type="button" variant="outline" onClick={close}>
+            Cancel
+          </Button>
+          <Button
+            type="submit"
+            form={dialogFormId}
+            disabled={blockedReason !== null || pending}
+            aria-describedby={blockedReason !== null ? blockedReasonId : undefined}
+          >
+            {pending ? 'Saving…' : 'Save'}
+          </Button>
+        </>
+      )}
     >
       {/* Title */}
       <div className="flex flex-col gap-1.5">
@@ -801,16 +863,19 @@ export function EventFormDialog({
           onValueChange={setTaskDate}
         />
       ) : (
-        <TaskTimeFields
-          date={taskDate}
-          onDateChange={setTaskDate}
-          startTime={startTime}
-          onStartTimeChange={setStartTime}
-          endTime={endTime}
-          onEndTimeChange={setEndTime}
-          showDate
-          use24h={use24h}
-        />
+        <>
+          <TaskTimeFields
+            date={taskDate}
+            onDateChange={setTaskDate}
+            startTime={startTime}
+            onStartTimeChange={setStartTime}
+            endTime={endTime}
+            onEndTimeChange={setEndTime}
+            showDate
+            use24h={use24h}
+          />
+          {timeOrderInvalid && <p className="text-destructive text-sm">{TIME_ORDER_ERROR}</p>}
+        </>
       )}
 
       {/* Repeat — composes with all-day (all-day series emit real day-boundary instants).
@@ -963,12 +1028,13 @@ export function EventFormDialog({
         </div>
       )}
 
-      {/* Color */}
-      <div className="flex flex-col gap-1.5">
-        <p className="text-sm leading-none font-medium" aria-hidden="true">
+      {/* Color — the visible caption names the group. ColorSwatchPicker can't take
+          aria-labelledby, so its own inner group gets a distinct name. */}
+      <div className="flex flex-col gap-1.5" role="group" aria-labelledby={colorLabelId}>
+        <span id={colorLabelId} className="text-sm leading-none font-medium">
           Color
-        </p>
-        <ColorSwatchPicker value={color} onChange={setColor} />
+        </span>
+        <ColorSwatchPicker value={color} onChange={setColor} label="Color swatches" />
       </div>
 
       {/* Visibility — who can see this event/series on a profile view. */}

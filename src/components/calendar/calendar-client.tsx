@@ -362,7 +362,9 @@ export function CalendarClient({
   // The library fans a multi-day drag for DISPLAY only; the submit payload
   // carries a single slot with no span, so exactly one original event is
   // persisted (a transient fan-out collapse on resync is accepted). No activity
-  // picker is wired, so drag-create always makes a plain, untracked event.
+  // picker is wired, so drag-create always makes a plain, untracked event. It
+  // carries the account default visibility explicitly, like the "New event"
+  // dialog's seeded Visibility select does.
   function handleEventCreate(payload: EventCreateSubmitPayload): void {
     startTransition(async () => {
       const result = await createEvent({
@@ -373,6 +375,7 @@ export function CalendarClient({
         color: payload.color ?? null,
         location: payload.location ?? null,
         description: payload.description ?? null,
+        visibility: defaultVisibility,
       })
       if ('error' in result) {
         toast.error('Could not create event — calendar restored')

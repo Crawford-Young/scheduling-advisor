@@ -1209,6 +1209,156 @@ describe('visibility', () => {
   })
 })
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Labels, time-order validation and the disabled-Save reason (F-17)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('labels + validation feedback', () => {
+  // Local wall-clock instants so the seeded times read the same in any host TZ.
+  const localIso = (hour: number): string => new Date(2025, 5, 15, hour, 0).toISOString()
+
+  it('associates the all-day "Date" label with its date picker', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { allDay: true, title: 'X' } })} />)
+    const picker = screen.getByLabelText('Date')
+    expect(picker.tagName).toBe('BUTTON')
+    expect(picker).toHaveAccessibleName(/pick a date/i)
+  })
+
+  it('associates the "Ends on" label with the until date picker', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'daily' },
+          },
+        })}
+      />,
+    )
+    // The picker's own aria-label is its "Ends on" placeholder, so getByLabelText
+    // alone can't prove the <label> association — follow htmlFor explicitly.
+    const label = screen.getByText('Ends on', { selector: 'label' }) as HTMLLabelElement
+    const picker = document.getElementById(label.htmlFor)
+    expect(picker?.tagName).toBe('BUTTON')
+    expect(picker).toBe(screen.getByRole('button', { name: 'Ends on' }))
+  })
+
+  it('names the color swatch group by its visible, non-hidden "Color" caption', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    const caption = screen.getByText('Color')
+    expect(caption.closest('[aria-hidden="true"]')).toBeNull()
+    const group = screen.getByRole('group', { name: 'Color' })
+    expect(group).toHaveAttribute('aria-labelledby', caption.id)
+    expect(within(group).getByRole('button', { name: 'Color: blue' })).toBeInTheDocument()
+  })
+
+  it('flags an end time before the start time and disables Save with the reason', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAccessibleDescription('Fix the end time to save.')
+  })
+
+  it('treats an end time equal to the start time as invalid', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+      />,
+    )
+    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+  })
+
+  it('drops the time-order error once the event is all-day', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: 'All day' }))
+    expect(screen.queryByText('End time must be after the start time.')).not.toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).not.toBeDisabled()
+    expect(save).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('explains a disabled Save when the title is missing', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { startAt: localIso(9) } })} />)
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAccessibleDescription('Add a title to save.')
+    expect(screen.getByText('Add a title to save.')).toBeVisible()
+  })
+
+  it('explains a disabled Save when the date is missing', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { title: 'Run' } })} />)
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Pick a date to save.',
+    )
+  })
+
+  it('explains a disabled Save when a weekly repeat has no days', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'weekly', weekdays: [0] },
+          },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Sunday' }))
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Pick at least one repeat day.',
+    )
+  })
+
+  it('explains a disabled Save when the weekly target is out of range', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'daily' },
+            tracked: true,
+            weeklyTarget: 0,
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Set a weekly target from 1 to 50.',
+    )
+  })
+
+  it('shows no reason while Save is only pending', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          isPending: true,
+          initialValues: { title: 'Run', startAt: localIso(9), endAt: localIso(10) },
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: /saving/i })).not.toHaveAttribute('aria-describedby')
+  })
+})
+
 // ─── displayName ────────────────────────────────────────────────────────────
 
 describe('displayName', () => {
