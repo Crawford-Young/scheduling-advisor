@@ -1,5 +1,6 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { axe } from 'jest-axe'
 
 // ── react mock ────────────────────────────────────────────────────────────────
 vi.mock('react', async (importOriginal) => {
@@ -69,7 +70,10 @@ vi.mock('@/server/queries/token-ledger', () => ({
 }))
 
 // ── component mocks ───────────────────────────────────────────────────────────
-vi.mock('@/lib/ui', () => ({
+// The ledger's Table primitives stay real: its markup and scroll container
+// are what the a11y and overflow checks read.
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
   Card: ({ children, ...rest }: React.HTMLAttributes<HTMLDivElement>) => (
     <div data-testid="card" {...rest}>
       {children}
@@ -107,7 +111,13 @@ vi.mock('./purchase-buttons', () => ({
     label: string
     payload: { type: string; tier?: string; pack?: string }
   }) => (
-    <button data-testid="checkout-button" data-payload={JSON.stringify(payload)}>
+    // Flat attributes, not JSON: axe builds selectors from attribute values and
+    // happy-dom rejects one holding quotes.
+    <button
+      data-testid="checkout-button"
+      data-payload-type={payload.type}
+      data-payload-item={payload.tier ?? payload.pack}
+    >
       {label}
     </button>
   ),
@@ -205,17 +215,37 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
 
+    // The library Table's own wrapper is the scroller; a second one around it
+    // would never overflow.
     const table = screen.getByRole('table')
-    expect(table.closest('.overflow-x-auto')).not.toBeNull()
+    expect(table.parentElement).toHaveClass('overflow-auto')
   })
 
-  it('renders ledger rows', async () => {
+  it('renders ledger rows, naming chat spend after Cy', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByText(/monthly grant/i)).toBeInTheDocument()
-    expect(screen.getByText(/ai usage/i)).toBeInTheDocument()
-    expect(screen.getByText('+100')).toBeInTheDocument()
-    expect(screen.getByText('-5')).toBeInTheDocument()
+    const table = screen.getByRole('table')
+    expect(within(table).getByRole('columnheader', { name: 'Amount' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: 'Monthly grant' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: 'Cy chat' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: '+100' })).toBeInTheDocument()
+    expect(within(table).getByRole('cell', { name: '-5' })).toBeInTheDocument()
+    expect(screen.queryByText(/\bAI\b/)).not.toBeInTheDocument()
+  })
+
+  // The tone-as-text shades clear 4.5:1 in both themes; the base tones and the
+  // raw palette (green-500 measured 2.2:1 on the light card) do not.
+  it('colours credits and debits with the tone-as-text tokens', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByRole('cell', { name: '+100' })).toHaveClass('text-success-text')
+    expect(screen.getByRole('cell', { name: '-5' })).toHaveClass('text-destructive-text')
+  })
+
+  it('has no axe violations with a ledger', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(<main>{await TokensPage({ searchParams: Promise.resolve({}) })}</main>)
+    expect(await axe(document.body)).toHaveNoViolations()
   })
 
   it('passes success=true to TokenBanners when ?success=1', async () => {

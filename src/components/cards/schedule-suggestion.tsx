@@ -81,7 +81,7 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
             </Button>
           </div>
         ) : accepted ? (
-          <p className="text-sm text-green-600 dark:text-green-400">
+          <p role="status" className="text-success-text text-sm">
             Scheduled! Added to your calendar.
           </p>
         ) : activeSlots.length === 0 ? (
@@ -91,7 +91,7 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
         ) : (
           <>
             {failed && (
-              <p role="alert" className="text-destructive text-sm">
+              <p role="alert" className="text-destructive-text text-sm">
                 {SLOT_ERROR}
               </p>
             )}
