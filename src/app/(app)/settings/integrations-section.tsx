@@ -1,11 +1,15 @@
 'use client'
 import * as React from 'react'
 import { useTransition } from 'react'
-import { useRouter } from 'next/navigation'
-import { Card, CardHeader, CardContent, Button } from '@/lib/ui'
+import { unstable_rethrow, useRouter } from 'next/navigation'
+import { Card, CardHeader, CardContent, Button, toast } from '@/lib/ui'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
+
+// Generic on purpose: an action's own error text never reaches the page.
+const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
+const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
 
 interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
@@ -18,13 +22,25 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
 
   function handleConnect(): void {
     startTransition(async () => {
-      await connectGoogleCalendar('/settings')
+      try {
+        await connectGoogleCalendar('/settings')
+      } catch (err) {
+        // Success is a redirect to Google, which arrives as a rejection that
+        // Next must handle; only a real failure reaches the toast.
+        unstable_rethrow(err)
+        toast.error(CONNECT_ERROR)
+      }
     })
   }
 
   function handleDisconnect(): void {
     startTransition(async () => {
-      await disconnectGoogleCalendar()
+      try {
+        await disconnectGoogleCalendar()
+      } catch {
+        toast.error(DISCONNECT_ERROR)
+      }
+      // Refresh either way: a failure can land after the tokens were cleared.
       router.refresh()
     })
   }
