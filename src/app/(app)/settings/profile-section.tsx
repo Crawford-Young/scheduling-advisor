@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useState, useTransition } from 'react'
+import { useState, useSyncExternalStore, useTransition } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import {
@@ -12,9 +12,16 @@ import {
   CardHeader,
   Input,
   Label,
+  Switch,
   Textarea,
 } from '@/lib/ui'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
+import {
+  getIntroServerSnapshot,
+  getIntroSnapshot,
+  setIntroEnabled,
+  subscribeIntro,
+} from '@/lib/intro-preference'
 import { setUsername, updateProfile } from '@/server/actions/profile'
 import { PROFILE_NAME_MAX, PROFILE_BIO_MAX } from '@/lib/schemas/profile'
 import { sanitizeUsernameInput, USERNAME_MAX, USERNAME_MIN } from '@/lib/schemas/username'
@@ -178,7 +185,53 @@ export function ProfileSection({
         ) : (
           <p className="text-muted-foreground text-xs">Set a username to get your profile page.</p>
         )}
+
+        <IntroRow />
       </CardContent>
     </Card>
+  )
+}
+
+const INTRO_SWITCH_ID = 'show-intro'
+const INTRO_HELP_ID = 'show-intro-help'
+
+/**
+ * Show intro animation (#128): browser-local, so it reads and writes
+ * localStorage, applies at once with no Save, and covers this browser only.
+ * Read through `useSyncExternalStore`, never a `useState` initializer, so the
+ * server render and hydration agree. Same row shape as Calendar's "24-hour
+ * time". Its own `mt-6` (the Calendar card's 24 px group gap) sets it apart:
+ * `space-y-4` would put its margin on the link above, an inline `<a>`, where a
+ * vertical margin does nothing.
+ */
+function IntroRow(): React.JSX.Element {
+  const intro = useSyncExternalStore(subscribeIntro, getIntroSnapshot, getIntroServerSnapshot)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const unavailable = intro === 'unavailable'
+
+  return (
+    <div className="mt-6 flex items-center gap-3">
+      <Switch
+        id={INTRO_SWITCH_ID}
+        aria-label="Show intro animation"
+        aria-describedby={INTRO_HELP_ID}
+        checked={intro === 'on'}
+        disabled={unavailable}
+        onCheckedChange={(checked) => setSaveFailed(!setIntroEnabled(checked))}
+      />
+      <div className="space-y-0.5">
+        <Label htmlFor={INTRO_SWITCH_ID}>Show intro animation</Label>
+        <p id={INTRO_HELP_ID} className="text-muted-foreground text-xs">
+          {unavailable
+            ? 'Your browser is blocking site storage, so this cannot be saved.'
+            : 'Plays once on your next visit.'}
+        </p>
+        {saveFailed && (
+          <p role="alert" className="text-xs text-[rgb(var(--destructive-text))]">
+            Could not save this choice in your browser.
+          </p>
+        )}
+      </div>
+    </div>
   )
 }
