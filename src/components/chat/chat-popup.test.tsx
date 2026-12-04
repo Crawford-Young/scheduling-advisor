@@ -25,6 +25,7 @@ interface MockChatSurfaceProps {
   readonly onEventProposed?: (proposal: MockProposal) => void
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly inlineDayPreview?: boolean
+  readonly onTitleGenerated?: (title: string) => void
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -54,6 +55,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventProposed,
     onEventResolved,
     inlineDayPreview,
+    onTitleGenerated,
   }: MockChatSurfaceProps) => {
     React.useEffect(() => {
       chatSurfaceMountCount += 1
@@ -61,6 +63,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     return (
       <div data-testid="chat-surface">
         <span data-testid="cs-conversation-id">{conversation?.id ?? 'none'}</span>
+        <span data-testid="cs-conversation-title">{conversation?.title ?? 'none'}</span>
         <span data-testid="cs-message-count">{initialMessages.length}</span>
         <span data-testid="cs-token-balance">{initialTokenBalance}</span>
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
@@ -69,6 +72,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
         <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
+        <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
         {/* Mirrors the real surface: the composer only exists with tokens left. */}
         {initialTokenBalance > 0 && <textarea aria-label="Message Cy" />}
       </div>
@@ -288,6 +292,40 @@ describe('ChatPopup', () => {
       await waitFor(() => {
         expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('lazy-1')
       })
+    })
+  })
+
+  describe('generated title', () => {
+    it('shows the generated title in the header instead of "Untitled"', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+      createConversationMock.mockResolvedValue({ id: 'lazy-1' })
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+
+      fireEvent.click(screen.getByRole('button', { name: 'ensure' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('lazy-1')
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'generate-title' }))
+
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Plan my week')
+      // The surface sees the title too, so it does not title the conversation again.
+      expect(screen.getByTestId('cs-conversation-title')).toHaveTextContent('Plan my week')
+    })
+
+    it('ignores a title reported before any conversation exists', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      fireEvent.click(screen.getByRole('button', { name: 'generate-title' }))
+
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
     })
   })
 

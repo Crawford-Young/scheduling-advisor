@@ -53,6 +53,7 @@ let capturedOnEventResolved:
   | ((toolCallId: string, outcome: 'confirmed' | 'denied', created?: CreatedEvent) => void)
   | undefined
 let capturedCarriedProposals: readonly EventProposal[] | undefined
+let capturedOnTitleGenerated: ((title: string) => void) | undefined
 
 vi.mock('@/components/chat/chat-surface', () => ({
   ChatSurface: ({
@@ -65,6 +66,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventResolved,
     carriedProposals,
     inlineDayPreview,
+    onTitleGenerated,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -84,7 +86,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
     ) => void
     carriedProposals?: readonly EventProposal[]
     inlineDayPreview?: boolean
+    onTitleGenerated?: (title: string) => void
   }) => {
+    capturedOnTitleGenerated = onTitleGenerated
     capturedInitialBalance = initialTokenBalance
     capturedInitialMessages = initialMessages
     capturedOnScheduleUpdate = onScheduleUpdate
@@ -197,6 +201,7 @@ describe('FullPageChatLayout', () => {
     capturedOnEventProposed = undefined
     capturedOnEventResolved = undefined
     capturedCarriedProposals = undefined
+    capturedOnTitleGenerated = undefined
     capturedScheduleState = undefined
     capturedResyncToken = undefined
     window.sessionStorage.clear()
@@ -511,6 +516,28 @@ describe('FullPageChatLayout', () => {
       vi.useRealTimers()
       process.env.TZ = originalTz
     }
+  })
+
+  describe('generated title', () => {
+    it('shows the generated title in the header instead of "Untitled"', () => {
+      render(
+        <FullPageChatLayout
+          conversation={{ ...conversation, title: null }}
+          initialMessages={initialMessages}
+          tokenBalance={42}
+        />,
+      )
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-title', 'null')
+
+      act(() => capturedOnTitleGenerated?.('Plan my week'))
+
+      expect(screen.getByTestId('chat-header')).toHaveTextContent('Plan my week')
+      // The surface sees the title too, so it does not title the conversation again.
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute(
+        'data-conversation-title',
+        'Plan my week',
+      )
+    })
   })
 
   describe('inline day preview on phones (schedule panel hidden below md)', () => {

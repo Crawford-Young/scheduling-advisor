@@ -116,6 +116,12 @@ export function ChatPopup(): React.JSX.Element | null {
     return created
   }, [model])
 
+  // A title only exists for a created conversation; the surface reports it
+  // after the first exchange, so the header and the surface both see it.
+  const handleTitleGenerated = React.useCallback((title: string) => {
+    setConversation((current) => (current ? { ...current, title } : current))
+  }, [])
+
   function handleNewChat(): void {
     setConversation(null)
     setMessages([])
@@ -221,6 +227,7 @@ export function ChatPopup(): React.JSX.Element | null {
           onEnsureConversation={ensureConversation}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
+          onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
         />
       )}

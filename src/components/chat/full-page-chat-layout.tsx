@@ -109,6 +109,9 @@ export function FullPageChatLayout({
     isPhoneWidthOnServer,
   )
   const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
+  // Seeded from the row; ChatSurface reports the auto-generated title after the
+  // first exchange so the header stops reading "Untitled" without a reload.
+  const [title, setTitle] = React.useState<string | null>(conversation.title)
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
   // day near midnight away from UTC — issue #98's class).
@@ -238,7 +241,7 @@ export function FullPageChatLayout({
   return (
     <div className="flex h-full flex-col">
       <ChatHeader
-        title={conversation.title}
+        title={title}
         onBack={() => router.push('/reflections')}
         model={model}
         onModelChange={handleModelChange}
@@ -247,7 +250,7 @@ export function FullPageChatLayout({
         <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
           <div className="flex h-full flex-col overflow-hidden">
             <ChatSurface
-              conversation={{ id: conversation.id, title: conversation.title }}
+              conversation={{ id: conversation.id, title }}
               initialMessages={initialMessages}
               initialTokenBalance={initialBalance}
               onScheduleUpdate={handleScheduleUpdate}
@@ -256,6 +259,7 @@ export function FullPageChatLayout({
               onEventResolved={handleEventResolved}
               carriedProposals={carriedProposals}
               inlineDayPreview={isPhone}
+              onTitleGenerated={setTitle}
             />
           </div>
         </Panel>

@@ -40,6 +40,9 @@ export interface ChatSurfaceProps {
   // actionable cards below the (text-only) message history.
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
+  // Fired with the auto-generated title so the host header can show it at once
+  // instead of "Untitled" (the title otherwise only arrives on the next load).
+  readonly onTitleGenerated?: (title: string) => void
 }
 
 export function ChatSurface({
@@ -54,6 +57,7 @@ export function ChatSurface({
   onEnsureConversation,
   carriedProposals,
   inlineDayPreview,
+  onTitleGenerated,
 }: ChatSurfaceProps): React.JSX.Element {
   const [tokenBalance, setTokenBalance] = React.useState(initialTokenBalance)
   const [conversationId, setConversationId] = React.useState<string | null>(
@@ -131,7 +135,8 @@ export function ChatSurface({
     if (!firstUser) return
     const title = extractText(firstUser.parts).slice(0, TITLE_MAX_LENGTH)
     void setConversationTitle(activeConversationId, title)
-  }, [messages, activeConversationId, activeConversationTitle])
+    onTitleGenerated?.(title)
+  }, [messages, activeConversationId, activeConversationTitle, onTitleGenerated])
 
   React.useEffect(() => {
     if (prefill === undefined) return
