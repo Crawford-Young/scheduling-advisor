@@ -45,7 +45,7 @@ just check        # full CI suite: lint, typecheck, test, e2e
 
 Copy `.env.example` to `.env.local` and fill in all values — `t3-env` validates at startup. `TOKEN_ENC_KEY` is the OAuth-token encryption key: 32 random bytes, base64-encoded (`node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`). Rotating it invalidates every stored calendar connection (users just re-connect).
 
-Ads need no env: the AdSense publisher id and the Cybond unit's slot id are constants in `src/lib/adsense.ts`. Two optional variables adjust them: `NEXT_PUBLIC_ADSENSE_SLOT_CYBOND` (digits) points the unit at another slot, and `NEXT_PUBLIC_ADSENSE_DISABLED=1` turns ads off everywhere, so no unit renders and no ad script loads.
+Ads need no env: the AdSense publisher id and the Cybond unit's slot id are constants in `src/lib/adsense.ts`. Two optional variables adjust them: `NEXT_PUBLIC_ADSENSE_SLOT_CYBOND` (digits) points the unit at another slot, and `NEXT_PUBLIC_ADSENSE_DISABLED=1` turns ads off everywhere, so no unit renders and no ad script loads. Both are `NEXT_PUBLIC_*` values, inlined into the bundle at build time, so changing either takes effect only after a redeploy. In AdSense, keep **Auto ads OFF** for this site: with Auto ads on, Google can place ads on any page that loads the script, bypassing the three placements and the paid-plan gating.
 
 ## Applying migrations
 

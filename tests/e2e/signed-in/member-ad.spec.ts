@@ -47,15 +47,19 @@ test('a unit takes no space until filled, and the section gap comes with the ad'
   await openPage(page, '/habits')
   const slot = page.locator(AD_SLOT)
   await expect(slot).toHaveCount(1)
-  const box = (): Promise<{ height: number; marginTop: string }> =>
+  const box = (): Promise<{ height: number; marginTop: string; marginBottom: string }> =>
     slot.evaluate((ins) => ({
       height: ins.getBoundingClientRect().height,
       marginTop: getComputedStyle(ins).marginTop,
+      marginBottom: getComputedStyle(ins).marginBottom,
     }))
   // The loader is blocked, as an ad blocker would: no dead space is left behind.
-  expect(await box()).toEqual({ height: 0, marginTop: '0px' })
+  expect(await box()).toEqual({ height: 0, marginTop: '0px', marginBottom: '0px' })
   await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
-  expect((await box()).marginTop).toBe('40px')
+  // 80 px below a filled ad keeps the floating Cy button (56 px + 24 px inset) off it.
+  const filled = await box()
+  expect(filled.marginTop).toBe('40px')
+  expect(filled.marginBottom).toBe('80px')
 })
 
 test('an unfilled unit collapses to nothing', async ({ page }) => {

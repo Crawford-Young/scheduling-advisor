@@ -80,7 +80,10 @@ describe('AdUnit', () => {
     const { container } = render(<AdUnit slot="2520849293" />)
     const classes = adSlot(container).className.split(/\s+/)
     expect(classes).toContain('data-[ad-status=filled]:mt-10')
-    expect(classes.filter((c) => /^(m|mt|my|p|pt|py|min-h|h)-/.test(c))).toEqual([])
+    // The floating Cy button (56 px plus its 24 px inset) must not cover the
+    // bottom-right of a filled ad, so an 80 px bottom margin comes with it too.
+    expect(classes).toContain('data-[ad-status=filled]:mb-20')
+    expect(classes.filter((c) => /^(m|mt|mb|my|p|pt|pb|py|min-h|h)-/.test(c))).toEqual([])
   })
 
   it('asks AdSense to fill the slot once per mount', () => {

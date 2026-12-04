@@ -13,15 +13,17 @@ const securityHeaders = [
   },
   {
     key: 'Content-Security-Policy',
-    // AdSense hosts (#129): one header serves every route, but the loader only
-    // renders for free members (src/components/ads/member-ad.tsx). frame-src and
-    // connect-src keep 'self', the default-src they used to fall back to; ad
-    // images ride the existing https: in img-src.
+    // AdSense hosts (#129), from Google's published AdSense and consent-message
+    // CSP guidance; not yet exercised against a live fill. One header serves
+    // every route, but the loader only renders for free members
+    // (src/components/ads/member-ad.tsx). frame-src and connect-src keep
+    // 'self', the default-src they used to fall back to; ad images ride the
+    // existing https: in img-src.
     value: [
       "default-src 'self'",
-      "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://pagead2.googlesyndication.com https://www.googletagservices.com https://fundingchoicesmessages.google.com",
-      "frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://*.safeframe.googlesyndication.com",
-      "connect-src 'self' https://pagead2.googlesyndication.com https://*.g.doubleclick.net https://fundingchoicesmessages.google.com",
+      "script-src 'self' 'unsafe-eval' 'unsafe-inline' https://pagead2.googlesyndication.com https://partner.googleadservices.com https://tpc.googlesyndication.com https://www.googletagservices.com https://fundingchoicesmessages.google.com https://*.adtrafficquality.google https://ep2.adtrafficquality.google",
+      "frame-src 'self' https://googleads.g.doubleclick.net https://tpc.googlesyndication.com https://*.safeframe.googlesyndication.com https://www.google.com https://*.adtrafficquality.google",
+      "connect-src 'self' https://pagead2.googlesyndication.com https://*.g.doubleclick.net https://fundingchoicesmessages.google.com https://*.adtrafficquality.google https://ep1.adtrafficquality.google https://adservice.google.com",
       "style-src 'self' 'unsafe-inline'",
       "img-src 'self' blob: data: https:",
       "font-src 'self'",
