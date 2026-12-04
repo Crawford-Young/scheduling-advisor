@@ -10,6 +10,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { EmptyState, StaggerReveal } from '@/lib/ui'
+import { MemberAd } from '@/components/ads/member-ad'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import { NewHabitButton } from '@/components/habits/new-habit-button'
 import {
@@ -136,61 +137,65 @@ export default async function HabitsPage({
   const oneOffRows = oneOffEvents.map(toEventRow)
 
   return (
-    <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-5xl space-y-10">
-        <section className="space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="flex-1 text-lg font-semibold">Habits</h1>
-            <NewHabitButton
-              use24h={use24h}
-              defaultVisibility={prefs?.defaultVisibility ?? 'private'}
-              shareDetailsByDefault={shareDetailsByDefault}
-            />
-          </div>
-
-          {habitRows.length === 0 ? (
-            <div className="flex flex-col items-center gap-4">
-              <EmptyState message="No habits yet. Add one or ask the AI to plan your week." />
-              <OpenChatButton label="Plan with AI" />
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <HabitTable
-                items={habitRows}
+    <>
+      <ViewTransition enter="reveal-enter" default="none">
+        <StaggerReveal className="mx-auto max-w-5xl space-y-10">
+          <section className="space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="flex-1 text-lg font-semibold">Habits</h1>
+              <NewHabitButton
                 use24h={use24h}
-                initialEditId={initialEditId}
+                defaultVisibility={prefs?.defaultVisibility ?? 'private'}
                 shareDetailsByDefault={shareDetailsByDefault}
               />
             </div>
+
+            {habitRows.length === 0 ? (
+              <div className="flex flex-col items-center gap-4">
+                <EmptyState message="No habits yet. Add one or ask the AI to plan your week." />
+                <OpenChatButton label="Plan with AI" />
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <HabitTable
+                  items={habitRows}
+                  use24h={use24h}
+                  initialEditId={initialEditId}
+                  shareDetailsByDefault={shareDetailsByDefault}
+                />
+              </div>
+            )}
+          </section>
+
+          {repeatingRows.length > 0 && (
+            <section className="space-y-4">
+              <h2 className="text-lg font-semibold">Repeating events</h2>
+              <div className="overflow-x-auto">
+                <SeriesTable
+                  items={repeatingRows}
+                  use24h={use24h}
+                  shareDetailsByDefault={shareDetailsByDefault}
+                />
+              </div>
+            </section>
           )}
-        </section>
 
-        {repeatingRows.length > 0 && (
-          <section className="space-y-4">
-            <h2 className="text-lg font-semibold">Repeating events</h2>
-            <div className="overflow-x-auto">
-              <SeriesTable
-                items={repeatingRows}
-                use24h={use24h}
-                shareDetailsByDefault={shareDetailsByDefault}
-              />
-            </div>
-          </section>
-        )}
-
-        {oneOffRows.length > 0 && (
-          <section className="space-y-4">
-            <h2 className="text-lg font-semibold">One-off events</h2>
-            <div className="overflow-x-auto">
-              <OneOffEventsTable
-                items={oneOffRows}
-                use24h={use24h}
-                shareDetailsByDefault={shareDetailsByDefault}
-              />
-            </div>
-          </section>
-        )}
-      </StaggerReveal>
-    </ViewTransition>
+          {oneOffRows.length > 0 && (
+            <section className="space-y-4">
+              <h2 className="text-lg font-semibold">One-off events</h2>
+              <div className="overflow-x-auto">
+                <OneOffEventsTable
+                  items={oneOffRows}
+                  use24h={use24h}
+                  shareDetailsByDefault={shareDetailsByDefault}
+                />
+              </div>
+            </section>
+          )}
+        </StaggerReveal>
+      </ViewTransition>
+      {/* Free members only (#129); outside the stagger so no-ad leaves no gap. */}
+      <MemberAd />
+    </>
   )
 }

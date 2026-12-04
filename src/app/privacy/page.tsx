@@ -19,7 +19,7 @@ export const metadata: Metadata = publicPageMetadata({
  */
 const EFFECTIVE_DATE = 'December 4, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
-const ADS_SETTINGS_URL = 'https://www.google.com/settings/ads'
+const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
 const GOOGLE_AD_POLICIES_URL = 'https://policies.google.com/technologies/ads'
 const GOOGLE_API_USER_DATA_POLICY_URL =
@@ -161,7 +161,10 @@ export default function PrivacyPage(): React.JSX.Element {
 
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Advertising</h2>
-          <p>This site may display advertising served by Google.</p>
+          <p>
+            Cybond shows ads served by Google to signed-in members without a paid plan. Members on a
+            paid plan see no ads, and signed-out visitors see no ads.
+          </p>
           <p className="mt-3">
             Advertising runs on Google&apos;s own cookies, described below. Ads never receive or use
             information from your Google account or your Google Calendar.
@@ -172,6 +175,11 @@ export default function PrivacyPage(): React.JSX.Element {
               Google&apos;s use of advertising cookies — including the DoubleClick cookie — enables
               it and its partners to serve ads to you based on your visit to this site and other
               sites on the internet.
+            </li>
+            <li>
+              If you are in the European Economic Area, the United Kingdom or Switzerland, Google
+              asks for your consent through its own message before it uses cookies to personalize
+              ads. Until you answer, Google serves no personalized ads.
             </li>
             <li>
               You may opt out of personalized advertising by visiting{' '}

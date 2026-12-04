@@ -11,3 +11,66 @@ describe('next.config redirects', () => {
     })
   })
 })
+
+async function cspDirectives(): Promise<Map<string, readonly string[]>> {
+  const rules = await nextConfig.headers!()
+  const everyRoute = rules.find((rule) => rule.source === '/(.*)')
+  const csp = everyRoute?.headers.find((h) => h.key === 'Content-Security-Policy')?.value ?? ''
+  const directives = new Map<string, readonly string[]>()
+  for (const part of csp.split(';')) {
+    const [name, ...sources] = part.trim().split(/\s+/)
+    if (name) directives.set(name, sources)
+  }
+  return directives
+}
+
+// Hosts from Google's published AdSense + Funding Choices CSP guidance (#129).
+// Pinned exactly, so a removed host and a stray widening both fail here.
+describe('next.config Content-Security-Policy (AdSense, #129)', () => {
+  it('allows the AdSense loader, its tag hosts, ad-quality checks and the consent message', async () => {
+    const scriptSrc = (await cspDirectives()).get('script-src')
+    expect(scriptSrc).toEqual([
+      "'self'",
+      "'unsafe-eval'",
+      "'unsafe-inline'",
+      'https://pagead2.googlesyndication.com',
+      'https://partner.googleadservices.com',
+      'https://tpc.googlesyndication.com',
+      'https://www.googletagservices.com',
+      'https://fundingchoicesmessages.google.com',
+      'https://*.adtrafficquality.google',
+      'https://ep2.adtrafficquality.google',
+    ])
+  })
+
+  it('allows the ad, safeframe, consent and ad-quality frames, and keeps same-origin frames', async () => {
+    const frameSrc = (await cspDirectives()).get('frame-src')
+    expect(frameSrc).toEqual([
+      "'self'",
+      'https://googleads.g.doubleclick.net',
+      'https://tpc.googlesyndication.com',
+      'https://*.safeframe.googlesyndication.com',
+      'https://www.google.com',
+      'https://*.adtrafficquality.google',
+    ])
+  })
+
+  it('allows the ad, consent and ad-quality requests, and keeps same-origin fetches', async () => {
+    const connectSrc = (await cspDirectives()).get('connect-src')
+    expect(connectSrc).toEqual([
+      "'self'",
+      'https://pagead2.googlesyndication.com',
+      'https://*.g.doubleclick.net',
+      'https://fundingchoicesmessages.google.com',
+      'https://*.adtrafficquality.google',
+      'https://ep1.adtrafficquality.google',
+      'https://adservice.google.com',
+    ])
+  })
+
+  it('keeps the same-origin default and the https image allowance', async () => {
+    const directives = await cspDirectives()
+    expect(directives.get('default-src')).toEqual(["'self'"])
+    expect(directives.get('img-src')).toEqual(expect.arrayContaining(['https:']))
+  })
+})
