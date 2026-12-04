@@ -375,6 +375,28 @@ describe('ChatSurface', () => {
       })
     })
 
+    it('reports the generated title so the host header can show it at once', async () => {
+      useChatMessages = [
+        uiMessage('1', 'user', 'Tell me about scheduling'),
+        uiMessage('2', 'assistant', 'Sure!'),
+      ]
+      const onTitleGenerated = vi.fn()
+      renderSurface({ conversation: { id: 'c1', title: null }, onTitleGenerated })
+      await vi.waitFor(() => {
+        expect(onTitleGenerated).toHaveBeenCalledWith('Tell me about scheduling')
+      })
+    })
+
+    it('reports no title when the conversation already has one', () => {
+      useChatMessages = [
+        uiMessage('1', 'user', 'Tell me about scheduling'),
+        uiMessage('2', 'assistant', 'Sure!'),
+      ]
+      const onTitleGenerated = vi.fn()
+      renderSurface({ onTitleGenerated })
+      expect(onTitleGenerated).not.toHaveBeenCalled()
+    })
+
     it('does not set the title when the conversation already has one', () => {
       useChatMessages = [
         uiMessage('1', 'user', 'Tell me about scheduling'),
