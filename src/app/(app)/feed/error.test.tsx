@@ -18,7 +18,7 @@ describe('FeedError', () => {
   it('renders fallback', () => {
     const error = makeError()
     render(<FeedError error={error} reset={() => {}} />)
-    expect(screen.getByText('Failed to load feed')).toBeInTheDocument()
+    expect(screen.getByText('Failed to load people search')).toBeInTheDocument()
   })
 
   it('reports the caught error', () => {

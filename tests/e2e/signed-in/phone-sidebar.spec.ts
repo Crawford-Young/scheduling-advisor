@@ -71,6 +71,7 @@ test('a stored expanded choice wins over the phone-width default', async ({ page
 // WP1 (F-05, F-08, F-22): at 390x844 the collapsed sidebar keeps Sign out
 // reachable and no primary route grows a horizontal page scrollbar.
 const MIN_TAP_TARGET_PX = 40
+const CLICK_TIMEOUT_MS = 5000
 const OVERFLOW_ROUTES = ['/calendar', '/habits', '/friends', '/settings', '/tokens']
 
 test('collapsed sidebar: Sign out is visible, clickable and at least 40px square', async ({
@@ -96,7 +97,7 @@ test('collapsed sidebar: Sign out is visible, clickable and at least 40px square
   // sits over the bottom-left corner of the viewport, exactly where the collapsed Sign out is;
   // it does not exist in a production build, so take it out of the hit test.
   await page.addStyleTag({ content: 'nextjs-portal { display: none !important; }' })
-  await signOut.click({ timeout: 5_000 })
+  await signOut.click({ timeout: CLICK_TIMEOUT_MS })
   await expect(page).toHaveURL(/\/login/)
 })
 

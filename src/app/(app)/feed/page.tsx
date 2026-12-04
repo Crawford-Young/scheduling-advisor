@@ -26,7 +26,7 @@ export default async function FeedPage({
       {/* The h1 sits outside StaggerReveal, which would wrap it in an in-flow box and open a
           space-y gap for it. */}
       <div>
-        <h1 className="text-foreground mx-auto mb-6 max-w-5xl text-2xl font-semibold tracking-tight">
+        <h1 className="text-foreground mx-auto mb-6 max-w-5xl text-2xl font-bold tracking-tight">
           People
         </h1>
         <StaggerReveal className="mx-auto max-w-5xl space-y-6">

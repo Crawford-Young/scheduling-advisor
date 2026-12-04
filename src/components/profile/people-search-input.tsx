@@ -7,7 +7,7 @@ import { Input } from '@/lib/ui'
 const SEARCH_DEBOUNCE_MS = 300
 
 /**
- * Buffered, debounced people-search input for the Feed surface. Syncs its
+ * Buffered, debounced people-search input for the People page. Syncs its
  * value to `?q=` via `router.replace` (preserving other params, no scroll
  * jump) — `feed/page.tsx` reads `q` server-side and runs the actual search.
  */
