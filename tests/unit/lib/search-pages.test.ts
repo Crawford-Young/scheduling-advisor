@@ -2,16 +2,31 @@ import { describe, it, expect } from 'vitest'
 import { PAGE_INDEX, filterPages } from '@/lib/search-pages'
 
 describe('PAGE_INDEX', () => {
-  it('carries the seven static routes', () => {
-    expect(PAGE_INDEX.map((p) => p.route)).toEqual([
+  it('indexes every primary sidebar destination, including /friends', () => {
+    const routes = PAGE_INDEX.map((p) => p.route)
+    for (const route of [
       '/calendar',
       '/habits',
       '/feed',
       '/reflections',
+      '/friends',
       '/tokens',
       '/settings',
-      '/',
-    ])
+    ]) {
+      expect(routes).toContain(route)
+    }
+  })
+
+  it('does not index "/", which redirects signed-in users back to /calendar', () => {
+    expect(PAGE_INDEX.map((p) => p.route)).not.toContain('/')
+  })
+
+  it('labels /feed "People" to match the sidebar and the page heading', () => {
+    expect(PAGE_INDEX.find((p) => p.route === '/feed')?.label).toBe('People')
+  })
+
+  it('finds Friends by its label', () => {
+    expect(filterPages('friend', PAGE_INDEX).map((p) => p.route)).toContain('/friends')
   })
 })
 

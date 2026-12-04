@@ -1,0 +1,122 @@
+import { render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
+import { PAGE_INDEX } from '@/lib/search-pages'
+import AppLayout from './layout'
+
+vi.mock('@/auth', () => ({
+  auth: async () => ({ user: { id: 'user-1', name: 'Ada Lovelace', image: null } }),
+  signOut: vi.fn(),
+}))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+  usePathname: () => '/calendar',
+}))
+vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: async () => 42 }))
+vi.mock('@/db', () => ({
+  db: { query: { users: { findFirst: async () => ({ username: 'ada' }) } } },
+}))
+vi.mock('@/components/layout/brand-mark', () => ({ BrandMark: () => <span>Cybond</span> }))
+vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
+vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
+vi.mock('@/components/search/global-search', () => ({
+  GlobalSearch: () => <input aria-label="Global search" />,
+}))
+vi.mock('@/components/layout/active-sidebar-item', () => ({
+  ActiveSidebarItem: ({ label, href }: { label: string; href: string }) => (
+    <a href={href}>{label}</a>
+  ),
+}))
+
+function stubPhone(matches: boolean): void {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === '(max-width: 767px)' ? matches : false,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })) as unknown as typeof window.matchMedia
+}
+
+// A tap target of at least 40px on both axes: h-10/w-10 (2.5rem) or larger,
+// min-h/min-w of the same, or an explicit size-10+.
+const MIN_TARGET_UTILITY = String.raw`(?:10|11|12|14|16)`
+function hasMinTarget(className: string): boolean {
+  const height = new RegExp(String.raw`(?:^|\s)(?:min-)?(?:h|size)-${MIN_TARGET_UTILITY}(?:\s|$)`)
+  const width = new RegExp(String.raw`(?:^|\s)(?:min-)?(?:w|size)-${MIN_TARGET_UTILITY}(?:\s|$)`)
+  return height.test(className) && width.test(className)
+}
+
+async function renderLayout(): Promise<void> {
+  render(await AppLayout({ children: <p>page body</p> }))
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  resetResponsiveSidebarForTests()
+  stubPhone(true)
+})
+afterEach(() => vi.restoreAllMocks())
+
+describe('AppLayout sidebar footer', () => {
+  it('keeps a reachable Sign out control when the sidebar is collapsed', async () => {
+    await renderLayout()
+
+    expect(screen.getByLabelText('Main sidebar').className).toContain('w-14')
+    const signOut = screen.getByRole('button', { name: 'Sign out' })
+    expect(signOut).toBeVisible()
+    expect(signOut.getAttribute('type')).toBe('submit')
+  })
+
+  it('gives the collapsed Sign out button a hit target of at least 40x40px', async () => {
+    await renderLayout()
+
+    const signOut = screen.getByRole('button', { name: 'Sign out' })
+    expect(hasMinTarget(signOut.className)).toBe(true)
+  })
+
+  it('keeps avatar, name and Sign out in the expanded sidebar', async () => {
+    stubPhone(false)
+    await renderLayout()
+
+    const sidebar = screen.getByLabelText('Main sidebar')
+    expect(sidebar.className).toContain('w-64')
+    expect(within(sidebar).getByText('Ada Lovelace')).toBeInTheDocument()
+    expect(within(sidebar).getByText('A')).toBeInTheDocument()
+    expect(within(sidebar).getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
+  })
+})
+
+describe('AppLayout topbar and shell', () => {
+  it('does not reserve symmetric 1fr flanks around search on every viewport', async () => {
+    await renderLayout()
+
+    const header = screen.getByRole('banner')
+    const tokens = header.className.split(/\s+/)
+    expect(tokens).not.toContain('grid-cols-[1fr_minmax(0,28rem)_1fr]')
+  })
+
+  it('pads the shell p-3 on phones and sm:p-6 from sm up', async () => {
+    await renderLayout()
+
+    const body = screen.getByText('page body').parentElement as HTMLElement
+    const tokens = body.className.split(/\s+/)
+    expect(tokens).toContain('p-3')
+    expect(tokens).toContain('sm:p-6')
+    expect(tokens).not.toContain('p-6')
+  })
+})
+
+describe('/feed becomes People', () => {
+  it('labels the sidebar entry People, matching the PAGE_INDEX entry', async () => {
+    await renderLayout()
+
+    const sidebar = screen.getByLabelText('Main sidebar')
+    const link = sidebar.querySelector('a[href="/feed"]')
+    expect(link).not.toBeNull()
+    expect(link?.textContent).toBe('People')
+    expect(PAGE_INDEX.find((p) => p.route === '/feed')?.label).toBe('People')
+    expect(within(sidebar).queryByText('Feed')).not.toBeInTheDocument()
+  })
+})

@@ -57,6 +57,41 @@ describe('ResponsiveSidebar', () => {
     expect(isCollapsed()).toBe(true)
   })
 
+  describe('collapsedFooter', () => {
+    function footerUi(): React.JSX.Element {
+      return (
+        <ResponsiveSidebar footer={<p>wide footer</p>} collapsedFooter={<p>rail footer</p>}>
+          {null}
+        </ResponsiveSidebar>
+      )
+    }
+
+    it('renders the collapsed footer on the collapsed rail', () => {
+      mobile = true
+      render(footerUi())
+      expect(screen.getByText('rail footer')).toBeInTheDocument()
+      expect(screen.queryByText('wide footer')).not.toBeInTheDocument()
+    })
+
+    it('renders the regular footer when expanded', () => {
+      render(footerUi())
+      expect(screen.getByText('wide footer')).toBeInTheDocument()
+      expect(screen.queryByText('rail footer')).not.toBeInTheDocument()
+    })
+
+    it('swaps footers when the user toggles the sidebar', () => {
+      render(footerUi())
+      fireEvent.click(screen.getByRole('button', { name: 'Collapse sidebar' }))
+      expect(screen.getByText('rail footer')).toBeInTheDocument()
+    })
+
+    it('keeps the regular footer collapsed when no collapsed footer is given', () => {
+      mobile = true
+      render(<ResponsiveSidebar footer={<p>wide footer</p>}>{null}</ResponsiveSidebar>)
+      expect(screen.getByText('wide footer')).toBeInTheDocument()
+    })
+  })
+
   it('writes the key on toggle', () => {
     mobile = true
     render(ui())

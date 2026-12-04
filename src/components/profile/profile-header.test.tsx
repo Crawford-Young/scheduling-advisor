@@ -30,6 +30,14 @@ function makeIdentity(overrides: Partial<ProfileIdentity> = {}): ProfileIdentity
 }
 
 describe('ProfileHeader', () => {
+  it('lets the header row wrap its action button below the identity on narrow screens', () => {
+    render(<ProfileHeader identity={makeIdentity()} action={<button type="button">Add</button>} />)
+
+    const row = screen.getByRole('button', { name: 'Add' }).parentElement as HTMLElement
+    expect(row).toContainElement(screen.getByRole('heading', { name: 'Ada Lovelace' }))
+    expect(row).toHaveClass('flex-wrap')
+  })
+
   it('renders initials from the first two words of the name, uppercased', () => {
     render(<ProfileHeader identity={makeIdentity({ name: 'Ada Lovelace' })} />)
 

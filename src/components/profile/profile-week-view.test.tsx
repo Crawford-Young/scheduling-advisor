@@ -81,6 +81,17 @@ describe('ProfileWeekView', () => {
     )
   })
 
+  it('wraps the week view in an overflow-x-auto scroller with a min-w guard', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const view = screen.getByTestId('week-calendar-view')
+    const scroller = view.closest('.overflow-x-auto')
+    expect(scroller).not.toBeNull()
+    const guard = view.closest('[class*="min-w-"]')
+    expect(guard).not.toBeNull()
+    expect(scroller?.contains(guard)).toBe(true)
+  })
+
   it('does not thread use24h (viewer default)', () => {
     render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
 

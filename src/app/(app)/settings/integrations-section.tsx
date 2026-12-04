@@ -35,7 +35,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
         <h2 className={CARD_TITLE_CLASS}>Integrations</h2>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="font-medium">Google Calendar</p>
             <p className="text-muted-foreground text-sm">

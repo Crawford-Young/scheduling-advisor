@@ -201,6 +201,14 @@ describe('TokensPage', () => {
     expect(screen.getByRole('heading', { name: /large pack/i })).toBeInTheDocument()
   })
 
+  it('scrolls the ledger table horizontally instead of overflowing the page', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+
+    const table = screen.getByRole('table')
+    expect(table.closest('.overflow-x-auto')).not.toBeNull()
+  })
+
   it('renders ledger rows', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))

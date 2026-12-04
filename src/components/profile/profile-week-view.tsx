@@ -52,33 +52,37 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
   const router = useRouter()
 
   return (
-    <div data-testid="profile-week-calendar">
-      {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
+    <div data-testid="profile-week-calendar" className="overflow-x-auto">
+      {/* Same 640px floor as the calendar page: scroll sideways on phones
+          rather than squeezing seven day columns. */}
+      <div className="min-w-[640px]">
+        {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
           calendar mounted once on the client — never remounted, so the
           resyncToken below stays the only re-seed path. */}
-      <ClientWeekCalendar
-        defaultWeekStart={weekStart}
-        events={events.map(toLibraryEvent)}
-        // The library never re-derives from props on its own — it seeds
-        // `localEvents` once and only re-seeds in place on a `resyncToken`
-        // identity change (see the AGENTS.md resyncToken entry). This view
-        // is fully server-driven (week nav -> router.replace -> RSC refetch
-        // brings new `events` + `weekStart` together), so bumping the token
-        // on `weekStart` is exactly the re-seed trigger; without it,
-        // week-windowed events would render an empty grid on in-view nav.
-        resyncToken={weekStart}
-        hourStart={HOUR_START}
-        hourCount={HOUR_COUNT}
-        onWeekChange={(week) => {
-          const params = new URLSearchParams(window.location.search)
-          params.set('week', week)
-          // Programmatic nav under experimental.viewTransition must run inside
-          // a React transition or the browser aborts it (InvalidStateError) —
-          // see the AGENTS.md live-QA-only entry; same fix as
-          // calendar-client.tsx's onWeekChange handler.
-          React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
-        }}
-      />
+        <ClientWeekCalendar
+          defaultWeekStart={weekStart}
+          events={events.map(toLibraryEvent)}
+          // The library never re-derives from props on its own — it seeds
+          // `localEvents` once and only re-seeds in place on a `resyncToken`
+          // identity change (see the AGENTS.md resyncToken entry). This view
+          // is fully server-driven (week nav -> router.replace -> RSC refetch
+          // brings new `events` + `weekStart` together), so bumping the token
+          // on `weekStart` is exactly the re-seed trigger; without it,
+          // week-windowed events would render an empty grid on in-view nav.
+          resyncToken={weekStart}
+          hourStart={HOUR_START}
+          hourCount={HOUR_COUNT}
+          onWeekChange={(week) => {
+            const params = new URLSearchParams(window.location.search)
+            params.set('week', week)
+            // Programmatic nav under experimental.viewTransition must run inside
+            // a React transition or the browser aborts it (InvalidStateError) —
+            // see the AGENTS.md live-QA-only entry; same fix as
+            // calendar-client.tsx's onWeekChange handler.
+            React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
+          }}
+        />
+      </div>
     </div>
   )
 }

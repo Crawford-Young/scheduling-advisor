@@ -67,3 +67,49 @@ test('a stored expanded choice wins over the phone-width default', async ({ page
     await page.waitForTimeout(STABLE_SAMPLE_GAP_MS)
   }
 })
+
+// WP1 (F-05, F-08, F-22): at 390x844 the collapsed sidebar keeps Sign out
+// reachable and no primary route grows a horizontal page scrollbar.
+const MIN_TAP_TARGET_PX = 40
+const OVERFLOW_ROUTES = ['/calendar', '/habits', '/friends', '/settings', '/tokens']
+
+test('collapsed sidebar: Sign out is visible, clickable and at least 40px square', async ({
+  page,
+}) => {
+  await page.goto('/calendar')
+  await waitForHydration(page)
+  await expect
+    .poll(async () => (await page.locator(SIDEBAR).boundingBox())?.width ?? 0)
+    .toBeLessThan(EXPANDED_SIDEBAR_WIDTH_PX)
+
+  const signOut = page.locator(SIDEBAR).getByRole('button', { name: 'Sign out' })
+  await expect(signOut).toBeVisible()
+  const box = await signOut.boundingBox()
+  expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+  expect(box?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+  // It lies fully inside the sidebar (not clipped by overflow-hidden).
+  const sidebarBox = await page.locator(SIDEBAR).boundingBox()
+  expect((box?.x ?? 0) + (box?.width ?? 0)).toBeLessThanOrEqual(
+    (sidebarBox?.x ?? 0) + (sidebarBox?.width ?? 0),
+  )
+  // Clickable: a real click lands on it and signs the user out.
+  await signOut.click({ timeout: 5_000 })
+  await expect(page).toHaveURL(/\/login/)
+})
+
+for (const path of OVERFLOW_ROUTES) {
+  test(`${path}: no horizontal page overflow at 390px`, async ({ page }) => {
+    await page.goto(path)
+    await expect(page.locator('main')).toBeVisible()
+    await waitForHydration(page)
+    const { scrollWidth, innerWidth } = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }))
+    expect(scrollWidth).toBeLessThanOrEqual(innerWidth)
+    const mainOverflow = await page
+      .locator('main')
+      .evaluate((el) => el.scrollWidth - el.clientWidth)
+    expect(mainOverflow).toBeLessThanOrEqual(0)
+  })
+}
