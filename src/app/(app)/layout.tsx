@@ -20,9 +20,9 @@ import {
   ListChecks,
   LogOut,
   MessageSquare,
-  Rss,
   Settings,
   User,
+  UserSearch,
   Users,
 } from 'lucide-react'
 import Image from 'next/image'
@@ -32,7 +32,7 @@ const NAV_ITEMS_BEFORE_PROFILE = [
   { label: 'Calendar', href: '/calendar', icon: <Calendar className="h-4 w-4" /> },
   { label: 'Habits', href: '/habits', icon: <ListChecks className="h-4 w-4" /> },
   { label: 'Reflections', href: '/reflections', icon: <MessageSquare className="h-4 w-4" /> },
-  { label: 'Feed', href: '/feed', icon: <Rss className="h-4 w-4" /> },
+  { label: 'People', href: '/feed', icon: <UserSearch className="h-4 w-4" /> },
   { label: 'Friends', href: '/friends', icon: <Users className="h-4 w-4" /> },
 ] as const
 
@@ -79,29 +79,47 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     </div>
   )
 
+  const userAvatar = (
+    <Avatar size="sm">
+      <AvatarImage src={session.user.image ?? undefined} alt={session.user.name ?? 'User'} />
+      <AvatarFallback>{(session.user.name ?? 'U')[0]}</AvatarFallback>
+    </Avatar>
+  )
+
+  // h-10 w-10: a 40px tap target. On the collapsed w-14 rail (minus its border-r and the
+  // footer's p-2) the content box is 39px; the extra pixel lands in the footer's padding,
+  // which its overflow-hidden does not clip.
+  const signOutForm = (
+    <form
+      action={async () => {
+        'use server'
+        await signOut({ redirectTo: '/login' })
+      }}
+    >
+      <button
+        type="submit"
+        aria-label="Sign out"
+        className="text-muted-foreground hover:text-foreground hover:bg-muted flex h-10 w-10 shrink-0 items-center justify-center rounded-md transition-colors"
+      >
+        <LogOut className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </form>
+  )
+
   const sidebarFooter = (
     <div className="flex w-full items-center gap-2.5">
-      <Avatar size="sm">
-        <AvatarImage src={session.user.image ?? undefined} alt={session.user.name ?? 'User'} />
-        <AvatarFallback>{(session.user.name ?? 'U')[0]}</AvatarFallback>
-      </Avatar>
-      <p className="text-foreground flex-1 truncate text-xs font-medium">
+      {userAvatar}
+      <p className="text-foreground min-w-0 flex-1 truncate text-xs font-medium">
         {session.user.name ?? 'User'}
       </p>
-      <form
-        action={async () => {
-          'use server'
-          await signOut({ redirectTo: '/login' })
-        }}
-      >
-        <button
-          type="submit"
-          aria-label="Sign out"
-          className="text-muted-foreground hover:text-foreground transition-colors"
-        >
-          <LogOut className="h-4 w-4" aria-hidden="true" />
-        </button>
-      </form>
+      {signOutForm}
+    </div>
+  )
+
+  const sidebarCollapsedFooter = (
+    <div className="flex w-full flex-col items-center gap-2">
+      {userAvatar}
+      {signOutForm}
     </div>
   )
 
@@ -114,6 +132,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               header={sidebarHeader}
               collapsedHeader={sidebarCollapsedHeader}
               footer={sidebarFooter}
+              collapsedFooter={sidebarCollapsedFooter}
             >
               {NAV_ITEMS_BEFORE_PROFILE.map((item) => (
                 <ActiveSidebarItem
@@ -142,8 +161,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </ResponsiveSidebar>
           }
           topbar={
-            <header className="border-border grid h-12 grid-cols-[1fr_minmax(0,28rem)_1fr] items-center gap-4 border-b px-4">
-              <div />
+            <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4 sm:px-4">
+              <div className="hidden sm:block" />
               <GlobalSearch username={profileUser?.username ?? null} />
               <div className="flex items-center justify-end gap-4">
                 <TokenChipLive initialBalance={tokenBalance} />
@@ -151,7 +170,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </header>
           }
         >
-          <div className="h-full p-6">{children}</div>
+          <div className="h-full p-3 sm:p-6">{children}</div>
         </AppShell>
       </NavProgressProvider>
       <ChatPopup />

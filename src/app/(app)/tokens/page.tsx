@@ -159,42 +159,44 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
             ) : (
               <Card>
                 <CardContent className="p-0">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-border border-b">
-                        <th className="text-muted-foreground px-4 py-3 text-left font-medium">
-                          Type
-                        </th>
-                        <th className="text-muted-foreground px-4 py-3 text-right font-medium">
-                          Amount
-                        </th>
-                        <th className="text-muted-foreground px-4 py-3 text-right font-medium">
-                          Date
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {ledger.map((entry) => (
-                        <tr key={entry.id} className="border-border border-b last:border-0">
-                          <td className="px-4 py-3">{LEDGER_TYPE_LABELS[entry.type]}</td>
-                          <td
-                            className={`px-4 py-3 text-right font-mono ${
-                              entry.amount >= 0 ? 'text-green-500' : 'text-red-400'
-                            }`}
-                          >
-                            {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
-                          </td>
-                          <td className="text-muted-foreground px-4 py-3 text-right">
-                            {new Date(entry.createdAt).toLocaleDateString(undefined, {
-                              month: 'short',
-                              day: 'numeric',
-                              year: 'numeric',
-                            })}
-                          </td>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead>
+                        <tr className="border-border border-b">
+                          <th className="text-muted-foreground px-4 py-3 text-left font-medium">
+                            Type
+                          </th>
+                          <th className="text-muted-foreground px-4 py-3 text-right font-medium">
+                            Amount
+                          </th>
+                          <th className="text-muted-foreground px-4 py-3 text-right font-medium">
+                            Date
+                          </th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody>
+                        {ledger.map((entry) => (
+                          <tr key={entry.id} className="border-border border-b last:border-0">
+                            <td className="px-4 py-3">{LEDGER_TYPE_LABELS[entry.type]}</td>
+                            <td
+                              className={`px-4 py-3 text-right font-mono ${
+                                entry.amount >= 0 ? 'text-green-500' : 'text-red-400'
+                              }`}
+                            >
+                              {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                            </td>
+                            <td className="text-muted-foreground px-4 py-3 text-right whitespace-nowrap">
+                              {new Date(entry.createdAt).toLocaleDateString(undefined, {
+                                month: 'short',
+                                day: 'numeric',
+                                year: 'numeric',
+                              })}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </CardContent>
               </Card>
             )}

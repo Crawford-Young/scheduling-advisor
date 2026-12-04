@@ -10,7 +10,7 @@ import { SESSION_COOKIE, SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from './supp
 
 // Signed-in routes the specs visit. Requesting each once here compiles it in
 // the dev server, so no spec spends its own timeout on a cold compile.
-const WARM_ROUTES = ['/calendar', '/habits']
+const WARM_ROUTES = ['/calendar', '/habits', '/friends', '/settings', '/tokens']
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200
 

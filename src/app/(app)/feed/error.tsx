@@ -11,5 +11,5 @@ export default function FeedError({
   reset: () => void
 }) {
   useReportBoundaryError(error)
-  return <RouteErrorFallback error={error} reset={reset} title="Failed to load feed" />
+  return <RouteErrorFallback error={error} reset={reset} title="Failed to load people search" />
 }

@@ -38,6 +38,13 @@ describe('IntegrationsSection', () => {
     expect(mockRefresh).toHaveBeenCalled()
   })
 
+  it('lets the connect row wrap on narrow screens', () => {
+    render(<IntegrationsSection status="not_connected" />)
+
+    const row = screen.getByRole('button', { name: 'Connect' }).parentElement as HTMLElement
+    expect(row).toHaveClass('flex-wrap')
+  })
+
   it('axe clean', async () => {
     const { container } = render(<IntegrationsSection status="connected" />)
     const { axe } = await import('jest-axe')

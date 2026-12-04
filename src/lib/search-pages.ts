@@ -7,11 +7,11 @@ export interface PageSearchEntry {
 export const PAGE_INDEX: readonly PageSearchEntry[] = [
   { label: 'Calendar', route: '/calendar', keywords: ['week', 'schedule', 'events'] },
   { label: 'Habits', route: '/habits', keywords: ['tracking', 'sessions', 'activities'] },
-  { label: 'Feed', route: '/feed', keywords: ['people', 'social'] },
   { label: 'Reflections', route: '/reflections', keywords: ['chat', 'conversations', 'cy'] },
+  { label: 'People', route: '/feed', keywords: ['people', 'search', 'users', 'social'] },
+  { label: 'Friends', route: '/friends', keywords: ['requests', 'friendships'] },
   { label: 'Tokens', route: '/tokens', keywords: ['balance', 'billing', 'plan'] },
   { label: 'Settings', route: '/settings', keywords: ['preferences', 'account', 'calendar'] },
-  { label: 'Home', route: '/', keywords: ['dashboard', 'start'] },
 ]
 
 export function filterPages(

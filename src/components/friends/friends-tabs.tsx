@@ -33,7 +33,7 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
 
   return (
     <Tabs defaultValue="friends" className="space-y-4">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <TabsList>
           <TabsTrigger value="friends">
             Friends

@@ -135,6 +135,15 @@ describe('FeedPage', () => {
     expect(screen.getByText('No people found.')).toBeInTheDocument()
   })
 
+  it('exposes a visible "People" heading, matching the sidebar label and search index', async () => {
+    authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+
+    render(await FeedPage(pageArgs()))
+
+    expect(screen.getByRole('heading', { name: 'People' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'People' })).not.toHaveClass('sr-only')
+  })
+
   it('always renders the people search input', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
 
@@ -144,17 +153,17 @@ describe('FeedPage', () => {
   })
 
   // axe page-has-heading-one (#104). Outside the stagger: StaggerReveal wraps
-  // each child in an in-flow box, so a hidden heading inside would still open
+  // each child in an in-flow box, so a heading inside would still open
   // a space-y gap above the search input.
-  it('names the page with one visually hidden h1 outside the stagger', async () => {
+  it('titles the page with one visible h1 named People outside the stagger', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
 
     render(await FeedPage(pageArgs()))
 
     // getByRole throws unless exactly one h1 matches.
     const heading = screen.getByRole('heading', { level: 1 })
-    expect(heading).toHaveTextContent('Feed')
-    expect(heading).toHaveClass('sr-only')
+    expect(heading).toHaveTextContent('People')
+    expect(heading).not.toHaveClass('sr-only')
     expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
   })
 

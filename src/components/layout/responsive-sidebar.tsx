@@ -59,15 +59,27 @@ export function resetResponsiveSidebarForTests(): void {
   memoryChoice = null
 }
 
+export interface ResponsiveSidebarProps extends Omit<SidebarProps, 'collapsed'> {
+  /**
+   * Footer for the collapsed (`w-14`) rail. The library Sidebar has no collapsed footer
+   * slot, so this component swaps it in, the way the library swaps `collapsedHeader`.
+   */
+  readonly collapsedFooter?: React.ReactNode
+}
+
 /**
  * The library Sidebar, controlled: a stored choice wins, otherwise collapsed below `md`.
  * Browser state is read through useSyncExternalStore so SSR/hydration stay expanded.
  */
-export function ResponsiveSidebar(props: Omit<SidebarProps, 'collapsed'>): React.JSX.Element {
+export function ResponsiveSidebar({
+  collapsedFooter,
+  ...props
+}: ResponsiveSidebarProps): React.JSX.Element {
   const collapsed = React.useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot)
   return (
     <Sidebar
       {...props}
+      footer={collapsed && collapsedFooter !== undefined ? collapsedFooter : props.footer}
       collapsed={collapsed}
       onCollapsedChange={(next) => {
         persistChoice(next)
