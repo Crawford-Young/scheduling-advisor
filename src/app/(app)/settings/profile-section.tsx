@@ -3,6 +3,7 @@
 import * as React from 'react'
 import { useState, useTransition } from 'react'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import {
   Button,
   Card,
@@ -32,6 +33,7 @@ export function ProfileSection({
   initialBio,
   initialUsername,
 }: ProfileSectionProps): React.JSX.Element {
+  const router = useRouter()
   const [name, setName] = useState(initialName)
   const [bio, setBio] = useState(initialBio)
   const [profileStatus, setProfileStatus] = useState<SaveStatus>('idle')
@@ -44,11 +46,20 @@ export function ProfileSection({
 
   const profileDirty = name !== initialName || bio !== initialBio
 
+  // Re-render the server props after a save: the saved values become the new
+  // initial ones (Save is no longer dirty) and the sidebar Profile and "View
+  // public profile" links pick up a new username. A refresh is a programmatic
+  // navigation, so it runs inside a transition (experimental.viewTransition).
+  function refreshSaved(): void {
+    React.startTransition(() => router.refresh())
+  }
+
   function handleProfileSave(): void {
     startProfileTransition(async () => {
       try {
         await updateProfile({ name, bio })
         setProfileStatus('saved')
+        refreshSaved()
       } catch {
         setProfileStatus('error')
       }
@@ -66,6 +77,7 @@ export function ProfileSection({
         }
         setUsernameError(null)
         setUsernameStatus('saved')
+        refreshSaved()
       } catch {
         setUsernameError(USERNAME_ERROR_FALLBACK)
         setUsernameStatus('error')

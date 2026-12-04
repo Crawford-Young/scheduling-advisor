@@ -25,6 +25,11 @@ const HOUR_HEIGHT_PX = 56
 const DEFAULT_HOUR_COUNT = 8
 
 describe('CalendarLoading', () => {
+  it('keeps the toolbar 16px over the grid, as the page does (mb-4)', () => {
+    const { container } = render(<CalendarLoading />)
+    expect(container.querySelector('.h-10.justify-end')).toHaveClass('mb-4')
+  })
+
   it('wraps the skeleton in an exit ViewTransition', () => {
     render(<CalendarLoading />)
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')

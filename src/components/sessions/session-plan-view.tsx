@@ -2,9 +2,12 @@
 
 import * as React from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
-import { Play, Volume2, VolumeX } from 'lucide-react'
+import Link from 'next/link'
+import { ClipboardList, Play, Volume2, VolumeX } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
-import { formatItemCount } from '@/lib/session-plan-format'
+import { formatDay, formatItemCount } from '@/lib/session-plan-format'
+import { useIsClient } from '@/hooks/use-is-client'
 import {
   buildTimerSegments,
   describeSegment,
@@ -21,6 +24,7 @@ import {
   type SavedCheckIn,
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
+import { OpenChatButton } from '@/components/chat/open-chat-button'
 import { CheckInSection } from './check-in-section'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
 import { PlanItem } from './plan-item'
@@ -31,6 +35,10 @@ const ICON_CLASS = 'size-4'
 
 interface SessionPlanViewProps {
   readonly eventId: string
+  /** The event's title; it reaches Cy only as composer text, never as markup. */
+  readonly title: string
+  /** ISO instant, or null for an unscheduled event. */
+  readonly startAt: string | null
   readonly plan: SessionPlan | null
   /** The session's saved check-in, or null before the first one. */
   readonly checkIn: SavedCheckIn | null
@@ -54,6 +62,15 @@ interface ItemTimerSlots {
 interface Announcement {
   readonly text: string
   readonly id: number
+}
+
+/**
+ * The "Ask Cy for a plan" composer text, naming the session so Cy knows which
+ * one. The day is LOCAL, so it is added only in the browser.
+ */
+function planRequest(title: string, startAt: string | null, isClient: boolean): string {
+  const day = isClient && startAt !== null ? ` on ${formatDay(new Date(startAt))}` : ''
+  return `Can you write a session plan for "${title}"${day}?`
 }
 
 /** The open timer: which item, and a run number so reopening it restarts it. */
@@ -92,12 +109,15 @@ function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): s
  */
 export function SessionPlanView({
   eventId,
+  title,
+  startAt,
   plan,
   checkIn,
   canCheckIn,
   durationMin,
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
+  const isClient = useIsClient()
   const savedRoute = savedRouteOf(plan, checkIn)
   // Open on the saved check-in's route; else the first (sessionPlanSchema
   // guarantees at least one route, so routes[0] always exists).
@@ -235,7 +255,9 @@ export function SessionPlanView({
       {(durationMin !== null || route !== null) && (
         <p
           data-testid="session-stats"
-          className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
+          // Header meta: the page's 24px rhythm less 16 puts it 8px under the
+          // title block, the same step as the when line above the title.
+          className="text-muted-foreground -mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
         >
           {durationMin !== null && <span>{durationMin} min</span>}
           {route !== null && <span>{formatItemCount(route.items.length)}</span>}
@@ -284,12 +306,28 @@ export function SessionPlanView({
       )}
 
       {route === null ? (
-        <div className="border-border space-y-1 rounded-xl border border-dashed p-6 text-center">
-          <h2 className="font-semibold">No session plan yet</h2>
-          <p className="text-muted-foreground text-sm">
-            Cy or you can add one later, with the exercises and how much of each.
-          </p>
-        </div>
+        <EmptyPanel
+          testId="session-no-plan"
+          icon={ClipboardList}
+          headingLevel={2}
+          title="No session plan yet"
+          description="Cy or you can add one later, with the exercises and how much of each."
+          className="border-border rounded-xl border border-dashed"
+          action={
+            <>
+              <OpenChatButton
+                label="Ask Cy for a plan"
+                prefill={planRequest(title, startAt, isClient)}
+              />
+              <Link
+                href="/calendar"
+                className="text-foreground text-sm font-medium underline underline-offset-4"
+              >
+                Back to calendar
+              </Link>
+            </>
+          }
+        />
       ) : (
         <section aria-labelledby={`${baseId}-plan`} className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

@@ -23,8 +23,16 @@ vi.mock('@/server/queries/conversations', () => ({
   listConversations: () => listConversationsMock(),
 }))
 vi.mock('@/components/reflections/conversation-table', () => ({
-  ConversationTable: ({ conversations }: { readonly conversations: readonly unknown[] }) => (
-    <p>{conversations.length} conversations</p>
+  ConversationTable: ({
+    conversations,
+    filtered,
+  }: {
+    readonly conversations: readonly unknown[]
+    readonly filtered?: boolean
+  }) => (
+    <p>
+      {conversations.length} conversations, filtered: {String(filtered)}
+    </p>
   ),
 }))
 vi.mock('@/components/reflections/conversation-filters', () => ({
@@ -68,6 +76,34 @@ describe('ReflectionsPage', () => {
     expect(heading).toHaveTextContent('Reflections')
     expect(heading).toHaveClass('sr-only')
     expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
-    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl')
+  })
+
+  // Data surface: the filter row sits 16px over the table it filters.
+  it('keeps the filter row tight to the table (space-y-4)', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('space-y-4')
+    expect(screen.getByTestId('stagger-reveal')).not.toHaveClass('space-y-6')
+  })
+
+  // F-02: the table tells "nothing yet" apart from "nothing matches".
+  it('marks the table unfiltered with no type or query', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByText('0 conversations, filtered: false')).toBeInTheDocument()
+  })
+
+  it('treats an unknown type as unfiltered', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({ type: 'bogus' }) }))
+    expect(screen.getByText('0 conversations, filtered: false')).toBeInTheDocument()
+  })
+
+  it('marks the table filtered when a type is chosen', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({ type: 'check_in' }) }))
+    expect(screen.getByText('0 conversations, filtered: true')).toBeInTheDocument()
+  })
+
+  it('marks the table filtered when a query is set', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({ q: 'walk' }) }))
+    expect(screen.getByText('0 conversations, filtered: true')).toBeInTheDocument()
   })
 })

@@ -19,18 +19,29 @@ export const scheduleSuggestionPropsSchema = z.object({
 
 export type ScheduleSuggestionProps = z.infer<typeof scheduleSuggestionPropsSchema>
 
+// Generic on purpose: the route's own error text never reaches the page.
+const SLOT_ERROR = "Couldn't add that slot to your calendar. Try again."
+
 export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps) {
   const pathname = usePathname()
   const [accepted, setAccepted] = useState<string | null>(null)
   const [rejected, setRejected] = useState<Set<string>>(new Set())
   const [needsConnect, setNeedsConnect] = useState(false)
+  const [failed, setFailed] = useState(false)
 
   async function acceptSlot(start: string, end: string) {
-    const res = await fetch('/api/calendar/events', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: taskTitle, start, end }),
-    })
+    setFailed(false)
+    let res: Response
+    try {
+      res = await fetch('/api/calendar/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: taskTitle, start, end }),
+      })
+    } catch {
+      setFailed(true)
+      return
+    }
     if (res.ok) {
       setAccepted(start)
       return
@@ -46,6 +57,7 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
         return
       }
     }
+    setFailed(true)
   }
 
   function rejectSlot(start: string) {
@@ -77,22 +89,29 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
             All slots skipped — ask me for more options.
           </p>
         ) : (
-          activeSlots.map((slot) => (
-            <div
-              key={slot.start}
-              className="flex items-center justify-between rounded-md border p-3"
-            >
-              <span className="text-sm">{slot.label}</span>
-              <div className="flex gap-2">
-                <Button size="sm" onClick={() => void acceptSlot(slot.start, slot.end)}>
-                  Accept
-                </Button>
-                <Button size="sm" variant="outline" onClick={() => rejectSlot(slot.start)}>
-                  Skip
-                </Button>
+          <>
+            {failed && (
+              <p role="alert" className="text-destructive text-sm">
+                {SLOT_ERROR}
+              </p>
+            )}
+            {activeSlots.map((slot) => (
+              <div
+                key={slot.start}
+                className="flex items-center justify-between rounded-md border p-3"
+              >
+                <span className="text-sm">{slot.label}</span>
+                <div className="flex gap-2">
+                  <Button size="sm" onClick={() => void acceptSlot(slot.start, slot.end)}>
+                    Accept
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => rejectSlot(slot.start)}>
+                    Skip
+                  </Button>
+                </div>
               </div>
-            </div>
-          ))
+            ))}
+          </>
         )}
       </CardContent>
     </Card>

@@ -104,14 +104,23 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).not.toContain('grid-cols-[1fr_minmax(0,28rem)_1fr]')
   })
 
-  it('pads the shell p-3 on phones and sm:p-6 from sm up', async () => {
+  it('pads the shell p-4 (16px gutters) on phones and sm:p-6 from sm up', async () => {
     await renderLayout()
 
     const body = screen.getByText('page body').parentElement as HTMLElement
     const tokens = body.className.split(/\s+/)
-    expect(tokens).toContain('p-3')
+    expect(tokens).toContain('p-4')
     expect(tokens).toContain('sm:p-6')
+    expect(tokens).not.toContain('p-3')
     expect(tokens).not.toContain('p-6')
+  })
+
+  it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
+    await renderLayout()
+
+    const tokens = screen.getByRole('banner').className.split(/\s+/)
+    expect(tokens).toContain('px-4')
+    expect(tokens).not.toContain('px-3')
   })
 })
 

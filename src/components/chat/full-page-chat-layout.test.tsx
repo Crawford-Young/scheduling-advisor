@@ -602,7 +602,9 @@ describe('FullPageChatLayout', () => {
       expect(capturedResyncToken).not.toBe(tokenAfterPropose)
     })
 
-    it('drops the ghost when confirmed without a created payload (defensive)', () => {
+    // A confirmed recurring proposal resolves with no created row (the card never
+    // hands on a series id), so no single-event chip may appear.
+    it('drops the ghost and adds no chip when confirmed without a created row (series)', () => {
       renderLayout()
       act(() => {
         capturedOnEventProposed?.(proposal)

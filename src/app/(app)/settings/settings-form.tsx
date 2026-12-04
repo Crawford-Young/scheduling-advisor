@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
 import {
   Button,
   Card,
@@ -90,6 +91,7 @@ export function SettingsForm({
   initialDefaultVisibility,
   initialShareDetailsByDefault,
 }: SettingsFormProps): React.JSX.Element {
+  const router = useRouter()
   const [wakeMinutes, setWakeMinutes] = useState(initialWakeMinutes)
   const [sleepMinutes, setSleepMinutes] = useState(initialSleepMinutes)
   const [use24h, setUse24h] = useState(initialUse24h)
@@ -146,6 +148,10 @@ export function SettingsForm({
       })
       if ('data' in result) {
         setCalStatus('saved')
+        // Re-render the server props so the saved values become the new
+        // initial ones and Save is no longer dirty. A refresh is a programmatic
+        // navigation, so it runs inside a transition (experimental.viewTransition).
+        React.startTransition(() => router.refresh())
       } else {
         setCalStatus('error')
       }

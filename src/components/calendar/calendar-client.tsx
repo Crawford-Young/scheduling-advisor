@@ -3,6 +3,7 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
+import { CalendarPlus, Lock } from 'lucide-react'
 import {
   SleepToggle,
   Button,
@@ -22,6 +23,7 @@ import {
 } from '@/lib/ui'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
   newHabitDefaults,
@@ -153,6 +155,26 @@ interface CalendarClientProps {
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
+
+/**
+ * The popover's "Fixed" line (cybond-specs#9): the chip's lock glyph plus the
+ * word, sitting in the library's own detail list rhythm (icon + `text-xs`,
+ * 8px under the line above). The library's action row keeps the toggle.
+ * resyncToken interaction: it reads the LIBRARY event's `locked`, which the
+ * chip toggle and dialog save refresh through refreshAndResync(), so the line
+ * follows the chip with no extra bump.
+ */
+function FixedPopoverRow(): React.JSX.Element {
+  return (
+    <div
+      data-testid="popover-fixed"
+      className="text-muted-foreground flex items-center gap-2 px-3 pb-2"
+    >
+      <Lock className="size-3.5 shrink-0" aria-hidden="true" />
+      <p className="text-xs">Fixed · can&apos;t be moved</p>
+    </div>
+  )
+}
 
 // resyncToken interaction: none needed. The popover reads summaries and detail
 // views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
@@ -362,7 +384,9 @@ export function CalendarClient({
   // The library fans a multi-day drag for DISPLAY only; the submit payload
   // carries a single slot with no span, so exactly one original event is
   // persisted (a transient fan-out collapse on resync is accepted). No activity
-  // picker is wired, so drag-create always makes a plain, untracked event.
+  // picker is wired, so drag-create always makes a plain, untracked event. It
+  // carries the account default visibility explicitly, like the "New event"
+  // dialog's seeded Visibility select does.
   function handleEventCreate(payload: EventCreateSubmitPayload): void {
     startTransition(async () => {
       const result = await createEvent({
@@ -373,6 +397,7 @@ export function CalendarClient({
         color: payload.color ?? null,
         location: payload.location ?? null,
         description: payload.description ?? null,
+        visibility: defaultVisibility,
       })
       if ('error' in result) {
         toast.error('Could not create event — calendar restored')
@@ -436,23 +461,51 @@ export function CalendarClient({
 
   return (
     <>
-      <div className="mb-2 flex flex-wrap items-center justify-end gap-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => setNewEventDefaults(newHabitDefaults())}
+      {/* Toolbar, 16px over the grid (data-surface rhythm). The first-run cue
+          takes the row's otherwise empty left side, so the grid stays where a
+          populated week has it; on phones it takes a full row above the
+          buttons. It reads the persisted `events` prop, so an optimistic
+          drag-create keeps it until the refresh lands. */}
+      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+        {events.length === 0 && (
+          <p
+            data-testid="calendar-empty-cue"
+            className="text-muted-foreground flex basis-full items-start gap-2 text-sm sm:flex-1 sm:basis-0"
           >
-            New habit
-          </Button>
-          <Button
-            type="button"
-            onClick={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
-          >
-            New event
-          </Button>
+            <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span>
+              {/* Short enough for one desktop line beside the buttons. */}
+              Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
+              <Link
+                href="/settings#integrations"
+                className="text-foreground font-medium underline underline-offset-4"
+              >
+                Settings
+              </Link>
+              .
+            </span>
+          </p>
+        )}
+        {/* Actions cluster, right-aligned: on phones the sleep toggle wraps
+            under the buttons and keeps the same right edge. */}
+        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setNewEventDefaults(newHabitDefaults())}
+            >
+              New habit
+            </Button>
+            <Button
+              type="button"
+              onClick={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
+            >
+              New event
+            </Button>
+          </div>
+          <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
         </div>
-        <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
       </div>
 
       {/* Below 640px the seven day columns would squeeze to ~34px each; the
@@ -489,6 +542,8 @@ export function CalendarClient({
             onEventCreate={handleEventCreate}
             onEventToggleComplete={handleEventToggleComplete}
             onEventToggleLock={handleToggleLock}
+            lockLabel="Mark fixed"
+            unlockLabel="Unmark fixed"
             createRequest={createRequest}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
@@ -501,9 +556,11 @@ export function CalendarClient({
             renderEventPopover={(e) => {
               const summary = sessionSummaries[e.id]
               const views = detailViews[e.id]
-              if (summary === undefined && views === undefined) return null
+              const fixed = e.locked === true
+              if (!fixed && summary === undefined && views === undefined) return null
               return (
                 <>
+                  {fixed && <FixedPopoverRow />}
                   {summary !== undefined && (
                     <SessionPopoverBlock eventId={e.id} summary={summary} />
                   )}
@@ -548,7 +605,7 @@ export function CalendarClient({
       )}
 
       <AlertDialog open={deleteTarget !== null} onOpenChange={handleDeleteOpenChange}>
-        <AlertDialogContent>
+        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete event</AlertDialogTitle>
             <AlertDialogDescription>

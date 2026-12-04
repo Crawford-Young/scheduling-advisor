@@ -24,4 +24,29 @@ describe('OpenChatButton', () => {
     expect(listener).toHaveBeenCalled()
     window.removeEventListener('open-chat', listener)
   })
+
+  it('hands its prefill to the chat in the event detail', () => {
+    const details: unknown[] = []
+    const listener = (event: Event): void => {
+      details.push((event as CustomEvent<unknown>).detail)
+    }
+    window.addEventListener('open-chat', listener)
+    render(<OpenChatButton label="Ask Cy" prefill="Plan my run" />)
+    fireEvent.click(screen.getByRole('button'))
+    window.removeEventListener('open-chat', listener)
+    expect(details).toEqual([{ prefill: 'Plan my run' }])
+  })
+
+  it('sends no prefill when none is given', () => {
+    const details: unknown[] = []
+    const listener = (event: Event): void => {
+      details.push((event as CustomEvent<unknown>).detail)
+    }
+    window.addEventListener('open-chat', listener)
+    render(<OpenChatButton label="Ask Cy" />)
+    fireEvent.click(screen.getByRole('button'))
+    window.removeEventListener('open-chat', listener)
+    expect(details).toHaveLength(1)
+    expect((details[0] as { prefill?: unknown } | null)?.prefill).toBeUndefined()
+  })
 })

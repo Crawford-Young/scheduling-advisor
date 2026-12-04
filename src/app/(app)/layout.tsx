@@ -167,7 +167,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </ResponsiveSidebar>
           }
           topbar={
-            <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-3 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4 sm:px-4">
+            <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
               <div className="hidden sm:block" />
               <GlobalSearch username={profileUser?.username ?? null} />
               <div className="flex items-center justify-end gap-4">
@@ -176,7 +176,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </header>
           }
         >
-          <div className="h-full p-3 sm:p-6">{children}</div>
+          <div className="h-full p-4 sm:p-6">{children}</div>
         </AppShell>
       </NavProgressProvider>
       <ChatPopup />

@@ -72,6 +72,72 @@ describe('ScheduleSuggestion', () => {
     expect(mockConnect).toHaveBeenCalledWith('/chat/abc')
   })
 
+  it('shows an inline error, not the server text, when accepting fails with a 500', async () => {
+    server.use(
+      http.post('/api/calendar/events', () =>
+        HttpResponse.json({ error: 'Failed to create event' }, { status: 500 }),
+      ),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't add that slot to your calendar. Try again.",
+    )
+    expect(screen.queryByText(/Failed to create event/)).not.toBeInTheDocument()
+    // The slots stay so the person can retry.
+    expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(2)
+  })
+
+  it('shows the inline error on a 403 that is not calendar_not_connected', async () => {
+    server.use(
+      http.post('/api/calendar/events', () =>
+        HttpResponse.json({ error: 'rate_limited' }, { status: 403 }),
+      ),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't add that slot to your calendar. Try again.",
+    )
+  })
+
+  it('shows the inline error when the request itself fails', async () => {
+    server.use(http.post('/api/calendar/events', () => HttpResponse.error()))
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't add that slot to your calendar. Try again.",
+    )
+  })
+
+  it('clears the inline error once a retry succeeds', async () => {
+    server.use(
+      http.post(
+        '/api/calendar/events',
+        () => HttpResponse.json({ error: 'Failed to create event' }, { status: 500 }),
+        { once: true },
+      ),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Couldn't add that slot/)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByText(/Scheduled/)).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't add that slot/)).not.toBeInTheDocument()
+  })
+
+  it('does not show the inline error on the calendar_not_connected 403', async () => {
+    server.use(
+      http.post('/api/calendar/events', () =>
+        HttpResponse.json({ error: 'calendar_not_connected' }, { status: 403 }),
+      ),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByText('Connect Google Calendar to add events.')).toBeInTheDocument()
+    expect(screen.queryByText(/Couldn't add that slot/)).not.toBeInTheDocument()
+  })
+
   it('does NOT show connect prompt on generic 500', async () => {
     server.use(
       http.post('/api/calendar/events', () =>

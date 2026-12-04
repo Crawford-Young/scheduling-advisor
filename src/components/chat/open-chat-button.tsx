@@ -5,11 +5,17 @@ import { Button } from '@/lib/ui'
 interface OpenChatButtonProps {
   readonly label: string
   readonly className?: string
+  /** Text placed in Cy's composer when the chat opens (`ChatPopup` reads `detail.prefill`). */
+  readonly prefill?: string
 }
 
-export function OpenChatButton({ label, className }: OpenChatButtonProps): React.JSX.Element {
+export function OpenChatButton({
+  label,
+  className,
+  prefill,
+}: OpenChatButtonProps): React.JSX.Element {
   function handleClick() {
-    window.dispatchEvent(new CustomEvent('open-chat'))
+    window.dispatchEvent(new CustomEvent('open-chat', { detail: { prefill } }))
   }
 
   return (

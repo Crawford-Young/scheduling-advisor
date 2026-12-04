@@ -1,6 +1,8 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
+import { CalendarX2 } from 'lucide-react'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
@@ -66,43 +68,63 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
   }, [events])
 
   return (
-    <div data-testid="profile-week-calendar" className="overflow-x-auto">
+    <div data-testid="profile-week-calendar" className="relative">
       {/* Same 640px floor as the calendar page: scroll sideways on phones
           rather than squeezing seven day columns. */}
-      <div className="min-w-[640px]">
-        {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
+      <div className="overflow-x-auto">
+        <div className="min-w-[640px]">
+          {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the
           calendar mounted once on the client — never remounted, so the
           resyncToken below stays the only re-seed path. */}
-        <ClientWeekCalendar
-          defaultWeekStart={weekStart}
-          events={events.map(toLibraryEvent)}
-          // The library never re-derives from props on its own — it seeds
-          // `localEvents` once and only re-seeds in place on a `resyncToken`
-          // identity change (see the AGENTS.md resyncToken entry). This view
-          // is fully server-driven (week nav -> router.replace -> RSC refetch
-          // brings new `events` + `weekStart` together), so bumping the token
-          // on `weekStart` is exactly the re-seed trigger; without it,
-          // week-windowed events would render an empty grid on in-view nav.
-          resyncToken={weekStart}
-          hourStart={HOUR_START}
-          hourCount={HOUR_COUNT}
-          // The library popover already shows the location and description
-          // (present only when shared); this adds the shared blocks.
-          renderEventPopover={(e) => {
-            const blocks = sharedBlocks.get(e.id)
-            return blocks === undefined ? null : <SharedDetailsView blocks={blocks} />
-          }}
-          onWeekChange={(week) => {
-            const params = new URLSearchParams(window.location.search)
-            params.set('week', week)
-            // Programmatic nav under experimental.viewTransition must run inside
-            // a React transition or the browser aborts it (InvalidStateError) —
-            // see the AGENTS.md live-QA-only entry; same fix as
-            // calendar-client.tsx's onWeekChange handler.
-            React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
-          }}
-        />
+          <ClientWeekCalendar
+            defaultWeekStart={weekStart}
+            events={events.map(toLibraryEvent)}
+            // The library never re-derives from props on its own — it seeds
+            // `localEvents` once and only re-seeds in place on a `resyncToken`
+            // identity change (see the AGENTS.md resyncToken entry). This view
+            // is fully server-driven (week nav -> router.replace -> RSC refetch
+            // brings new `events` + `weekStart` together), so bumping the token
+            // on `weekStart` is exactly the re-seed trigger; without it,
+            // week-windowed events would render an empty grid on in-view nav.
+            resyncToken={weekStart}
+            hourStart={HOUR_START}
+            hourCount={HOUR_COUNT}
+            // The library popover already shows the location and description
+            // (present only when shared); this adds the shared blocks.
+            renderEventPopover={(e) => {
+              const blocks = sharedBlocks.get(e.id)
+              return blocks === undefined ? null : <SharedDetailsView blocks={blocks} />
+            }}
+            onWeekChange={(week) => {
+              const params = new URLSearchParams(window.location.search)
+              params.set('week', week)
+              // Programmatic nav under experimental.viewTransition must run inside
+              // a React transition or the browser aborts it (InvalidStateError) —
+              // see the AGENTS.md live-QA-only entry; same fix as
+              // calendar-client.tsx's onWeekChange handler.
+              React.startTransition(() =>
+                router.replace(`?${params.toString()}`, { scroll: false }),
+              )
+            }}
+          />
+        </div>
       </div>
+      {/* Neutral on purpose: `events` holds only what this viewer may see, so
+          it says nothing about what else might be on the week. Centred over
+          the read-only grid, below its nav and day headers (top-32), outside
+          the scroller so it stays centred on a phone; pointer-events-none
+          leaves everything under it usable. */}
+      {events.length === 0 && (
+        <div className="pointer-events-none absolute inset-x-0 top-32 flex justify-center px-4">
+          <EmptyPanel
+            testId="profile-week-empty"
+            icon={CalendarX2}
+            title="Nothing shared this week"
+            description="Use the arrows above to see another week."
+            className="bg-card border-border rounded-xl border py-6 shadow"
+          />
+        </div>
+      )}
     </div>
   )
 }

@@ -9,6 +9,7 @@ import {
   type SeriesActionsRow,
 } from '@/components/habits/use-row-actions'
 import { formatSeriesLabel, type SeriesLabelInput } from '@/lib/pattern-label'
+import { FixedMark } from '@/components/common/fixed-mark'
 
 const PERCENT_MAX = 100
 const NO_NEXT_EVENT = '—'
@@ -86,6 +87,23 @@ function ColorDot({ color }: ColorDotProps): React.JSX.Element | null {
   )
 }
 
+interface TitleCellProps {
+  readonly title: string
+  readonly color: string | null
+  readonly fixed: boolean
+}
+
+/** Color dot, title and, on a fixed row, the lock — one tight `gap-2` group. */
+function TitleCell({ title, color, fixed }: TitleCellProps): React.JSX.Element {
+  return (
+    <span className="flex min-w-[12rem] items-center gap-2">
+      <ColorDot color={color} />
+      <span className="max-w-[16rem] min-w-0 truncate">{title}</span>
+      {fixed && <FixedMark />}
+    </span>
+  )
+}
+
 // ── Habits table ─────────────────────────────────────────────────────────────
 
 interface WeeklyFitCellProps {
@@ -148,10 +166,11 @@ function buildHabitColumns(
       accessorFn: (row) => row.series.title,
       header: 'Title',
       cell: ({ row }) => (
-        <span className="flex min-w-[12rem] items-center gap-2">
-          <ColorDot color={row.original.series.color} />
-          <span className="max-w-[16rem] min-w-0 truncate">{row.original.series.title}</span>
-        </span>
+        <TitleCell
+          title={row.original.series.title}
+          color={row.original.series.color}
+          fixed={row.original.series.fixed}
+        />
       ),
     },
     {
@@ -285,10 +304,11 @@ function buildEventColumns(
       accessorKey: 'title',
       header: 'Title',
       cell: ({ row }) => (
-        <span className="flex min-w-[12rem] items-center gap-2">
-          <ColorDot color={row.original.color} />
-          <span className="max-w-[16rem] min-w-0 truncate">{row.original.title}</span>
-        </span>
+        <TitleCell
+          title={row.original.title}
+          color={row.original.color}
+          fixed={row.original.fixed}
+        />
       ),
     },
     {
@@ -393,10 +413,11 @@ function buildSeriesColumns(
       accessorKey: 'title',
       header: 'Title',
       cell: ({ row }) => (
-        <span className="flex min-w-[12rem] items-center gap-2">
-          <ColorDot color={row.original.color} />
-          <span className="max-w-[16rem] min-w-0 truncate">{row.original.title}</span>
-        </span>
+        <TitleCell
+          title={row.original.title}
+          color={row.original.color}
+          fixed={row.original.fixed}
+        />
       ),
     },
     {

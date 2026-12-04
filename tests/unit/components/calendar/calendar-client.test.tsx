@@ -145,6 +145,22 @@ describe('CalendarClient (unit tree)', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 
+  it('passes axe with no events, while the first-run cue shows', async () => {
+    const { container } = render(
+      <CalendarClient
+        weekStart="2026-05-25"
+        events={[]}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="private"
+      />,
+    )
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
   it('maps status/lock onto library events, with no activityId', () => {
     renderClient()
     const libEvents = capturedProps.events as ReadonlyArray<{

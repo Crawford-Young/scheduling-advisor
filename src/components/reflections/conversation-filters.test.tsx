@@ -54,6 +54,14 @@ describe('ConversationFilters', () => {
     vi.useRealTimers()
   })
 
+  // The page's toolbar lays the controls out with New conversation: search
+  // takes a full row on phones and the free width from sm up.
+  it("renders its controls straight into the caller's row, search full-width on phones", () => {
+    const { container } = render(<ConversationFilters />)
+    expect(container.firstElementChild).toBe(searchInput())
+    expect(searchInput()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
+  })
+
   it('debounces the search input and replaces ?q= once after the delay', () => {
     vi.useFakeTimers()
     render(<ConversationFilters />)

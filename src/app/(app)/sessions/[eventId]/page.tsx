@@ -8,6 +8,7 @@ import { getCheckInForEvent } from '@/server/queries/check-ins'
 import { SessionBreadcrumb } from '@/components/sessions/session-breadcrumb'
 import { SessionWhen } from '@/components/sessions/session-when'
 import { SessionPlanView } from '@/components/sessions/session-plan-view'
+import { FixedMark } from '@/components/common/fixed-mark'
 import { StaggerReveal } from '@/lib/ui'
 import { sessionDurationMinutes } from '@/lib/session-plan-format'
 
@@ -50,13 +51,20 @@ export default async function SessionPage({
             allDay={view.allDay}
             use24h={prefs?.use24h ?? false}
           />
-          <h1 className="text-2xl font-semibold tracking-tight break-words">{view.title}</h1>
+          <div className="flex items-center gap-2">
+            <h1 className="min-w-0 text-2xl font-semibold tracking-tight break-words">
+              {view.title}
+            </h1>
+            {view.fixed && <FixedMark className="[&>svg]:size-5" />}
+          </div>
           {view.description !== null && (
             <p className="text-muted-foreground break-words">{view.description}</p>
           )}
         </div>
         <SessionPlanView
           eventId={view.id}
+          title={view.title}
+          startAt={startAt}
           plan={view.plan}
           checkIn={checkIn}
           canCheckIn={view.startAt !== null}

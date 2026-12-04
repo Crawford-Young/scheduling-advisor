@@ -199,7 +199,16 @@ export interface EventProposalCardProps {
   readonly recurrence?: RecurrenceFrequency
   readonly recurrenceDays?: readonly DayOfWeek[]
   readonly recurrenceCount?: number
-  readonly onConfirmed: (created: { id: string; title: string; start: string; end: string }) => void
+  /**
+   * `created` is the new calendar row for a one-off proposal. A recurring confirm
+   * passes nothing: createSeries returns a SERIES id, never an event row.
+   */
+  readonly onConfirmed: (created?: {
+    id: string
+    title: string
+    start: string
+    end: string
+  }) => void
   readonly onDenied: (reason: string) => void
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
@@ -264,7 +273,9 @@ export function EventProposalCard({
     // No recurrence → the plain single-event path (createEvent), byte-unchanged.
     // A recurrence proposal now creates a REAL event series (createSeries) —
     // the sliding-window generation sweep materialises its occurrences server-
-    // side; there is no more client-side occurrence fan-out.
+    // side; there is no more client-side occurrence fan-out. Neither payload
+    // carries `visibility`: both actions fall back to the account default
+    // (calendarPrefs.defaultVisibility) when it is omitted.
     const result = recurrence
       ? await createSeries(
           buildSeriesInput(
@@ -298,12 +309,16 @@ export function EventProposalCard({
       role: 'user',
       content: `[CONFIRMED] ${title} — ${date} ${start}–${end}${recurringNote}`,
     })
-    onConfirmed({
-      id: result.data.id,
-      title,
-      start: anchorStart.toISOString(),
-      end: anchorEnd.toISOString(),
-    })
+    onConfirmed(
+      recurrence
+        ? undefined
+        : {
+            id: result.data.id,
+            title,
+            start: anchorStart.toISOString(),
+            end: anchorEnd.toISOString(),
+          },
+    )
   }
 
   function handleDenyClick(): void {

@@ -80,6 +80,41 @@ describe('ProfileWeekView', () => {
     expect(view).toHaveAttribute('data-hour-count', '24')
   })
 
+  it('with nothing visible, says only that nothing is shared this week', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const cue = screen.getByTestId('profile-week-empty')
+    expect(within(cue).getByText('Nothing shared this week')).toBeInTheDocument()
+    // Neutral: it must not hint that hidden events exist.
+    expect(cue.textContent).not.toMatch(/private|hidden|busy/i)
+    // The week grid stays, so the viewer can still move between weeks.
+    expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
+  })
+
+  // Centred over the (read-only) grid instead of a muted line above it; it
+  // sits outside the sideways scroller so it stays centred on a phone, and
+  // lets pointer events through so nothing under it is blocked.
+  it('centres the empty state over the grid without blocking it', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+
+    const overlay = screen.getByTestId('profile-week-empty').parentElement!
+    expect(overlay).toHaveClass('pointer-events-none', 'absolute', 'justify-center')
+    expect(overlay.closest('.overflow-x-auto')).toBeNull()
+    expect(screen.getByTestId('profile-week-calendar')).toContainElement(overlay)
+  })
+
+  it('shows no empty cue when a busy block is visible', () => {
+    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" />)
+
+    expect(screen.queryByTestId('profile-week-empty')).not.toBeInTheDocument()
+  })
+
+  it('shows no empty cue when a public event is visible', () => {
+    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" />)
+
+    expect(screen.queryByTestId('profile-week-empty')).not.toBeInTheDocument()
+  })
+
   it('threads resyncToken as weekStart, so a server-refetched week re-seeds localEvents', () => {
     render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
 

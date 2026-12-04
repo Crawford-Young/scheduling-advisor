@@ -2,7 +2,10 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 
+const toastErrorMock = vi.hoisted(() => vi.fn())
+
 vi.mock('@/lib/ui', () => ({
+  toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({
     children,
     onClick,
@@ -25,6 +28,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  toastErrorMock.mockReset()
   Object.defineProperty(window, 'location', {
     value: originalLocation,
     writable: true,
@@ -105,6 +109,54 @@ describe('CheckoutButton', () => {
     expect(window.location.href).toBe('')
   })
 
+  it('toasts a generic error, never the server text, when checkout returns no url', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 400,
+        json: () => Promise.resolve({ error: 'Invalid request' }),
+      }),
+    )
+
+    render(<CheckoutButton payload={{ type: 'pack', pack: 'small' }} label="Small pack" />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not start checkout. Try again.')
+    })
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    expect(window.location.href).toBe('')
+  })
+
+  it('toasts and re-enables the button when the checkout request throws', async () => {
+    vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+
+    render(<CheckoutButton payload={{ type: 'pack', pack: 'small' }} label="Small pack" />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not start checkout. Try again.')
+    })
+    expect(screen.getByRole('button', { name: /small pack/i })).not.toBeDisabled()
+  })
+
+  it('does not toast when checkout returns a url', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ url: 'https://checkout.stripe.com/pay/cs_test' }),
+      }),
+    )
+
+    render(<CheckoutButton payload={{ type: 'pack', pack: 'small' }} label="Small pack" />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => {
+      expect(window.location.href).toBe('https://checkout.stripe.com/pay/cs_test')
+    })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
   it('shows loading state while fetching', async () => {
     let resolveJson!: (v: unknown) => void
     vi.stubGlobal('fetch', () =>
@@ -178,6 +230,43 @@ describe('ManageSubscriptionButton', () => {
     await vi.waitFor(() => {
       expect(window.location.href).toBe('https://billing.stripe.com/portal/test')
     })
+    expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('toasts a generic error, never the server text, when the portal returns no url', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 400,
+        json: () => Promise.resolve({ error: 'No subscription found' }),
+      }),
+    )
+
+    render(<ManageSubscriptionButton />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not open billing. Try again.')
+    })
+    expect(window.location.href).toBe('')
+  })
+
+  it('toasts and re-enables the button when the portal response is not JSON', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 502,
+        json: () => Promise.reject(new SyntaxError('Unexpected token <')),
+      }),
+    )
+
+    render(<ManageSubscriptionButton />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not open billing. Try again.')
+    })
+    expect(screen.getByRole('button', { name: /manage subscription/i })).not.toBeDisabled()
   })
 
   it('shows loading state while fetching', async () => {

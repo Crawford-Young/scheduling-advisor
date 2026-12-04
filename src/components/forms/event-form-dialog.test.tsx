@@ -6,6 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
 import { editTimeFields } from './event-form-submit'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
 // Radix Select relies on pointer-capture + scrollIntoView DOM APIs happy-dom
 // does not implement; stub them so the Repeat select can be driven in tests.
@@ -1209,6 +1210,199 @@ describe('visibility', () => {
   })
 })
 
+// ═══════════════════════════════════════════════════════════════════════════════
+// Labels, time-order validation and the disabled-Save reason (F-17)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('labels + validation feedback', () => {
+  // Local wall-clock instants so the seeded times read the same in any host TZ.
+  const localIso = (hour: number): string => new Date(2025, 5, 15, hour, 0).toISOString()
+
+  it('associates the all-day "Date" label with its date picker', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { allDay: true, title: 'X' } })} />)
+    const picker = screen.getByLabelText('Date')
+    expect(picker.tagName).toBe('BUTTON')
+    expect(picker).toHaveAccessibleName(/pick a date/i)
+  })
+
+  it('associates the "Ends on" label with the until date picker', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'daily' },
+          },
+        })}
+      />,
+    )
+    // Follow htmlFor explicitly: the trigger is named "<label> <date>" by
+    // aria-labelledby, which alone would not prove the <label for> association.
+    const label = screen.getByText('Ends on', { selector: 'label' }) as HTMLLabelElement
+    const picker = document.getElementById(label.htmlFor)
+    expect(picker?.tagName).toBe('BUTTON')
+    expect(picker).toBe(screen.getByRole('button', { name: 'Ends on No end date' }))
+  })
+
+  it('names the color swatch group by its visible, non-hidden "Color" caption', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    const caption = screen.getByText('Color')
+    expect(caption.closest('[aria-hidden="true"]')).toBeNull()
+    const group = screen.getByRole('group', { name: 'Color' })
+    expect(group).toHaveAttribute('aria-labelledby', caption.id)
+    expect(within(group).getByRole('button', { name: 'Color: blue' })).toBeInTheDocument()
+  })
+
+  it('flags an end time before the start time and disables Save with the reason', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAccessibleDescription('Fix the end time to save.')
+  })
+
+  it('keeps the time error right under the time fields it explains', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    const error = screen.getByText('End time must be after the start time.')
+    const group = error.parentElement!
+    expect(group).toContainElement(screen.getByRole('spinbutton', { name: 'End time hour' }))
+    expect(group).toHaveClass('gap-1.5')
+  })
+
+  it('stacks Save over Cancel with a gap on phones, the reason beside them from sm up', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    const save = screen.getByRole('button', { name: /save/i })
+    const cancel = screen.getByRole('button', { name: /cancel/i })
+    const buttons = save.parentElement!
+    expect(buttons).toBe(cancel.parentElement)
+    expect(buttons).toHaveClass('flex-col-reverse', 'gap-2', 'sm:flex-row')
+    const row = buttons.parentElement!
+    expect(row).toContainElement(screen.getByText('Fix the end time to save.'))
+    expect(row).toHaveClass('gap-3', 'sm:flex-row', 'sm:items-center')
+  })
+
+  it('keeps the 16px phone gutter around the dialog', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    expect(screen.getByRole('dialog')).toHaveClass(...DIALOG_GUTTER_CLASS.split(' '))
+  })
+
+  it('spaces fields 16px apart and keeps the Fixed and All day switches one tight set', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    const fields = screen.getByLabelText('Title').parentElement!.parentElement!
+    expect(fields).toHaveClass('flex', 'flex-col', 'gap-4')
+    const switches = screen.getByTestId('time-switches')
+    expect(switches).toHaveClass('gap-3')
+    expect(switches).toContainElement(screen.getByRole('switch', { name: /fixed/i }))
+    expect(switches).toContainElement(screen.getByRole('switch', { name: /all day/i }))
+  })
+
+  it('treats an end time equal to the start time as invalid', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(9) } })}
+      />,
+    )
+    expect(screen.getByText('End time must be after the start time.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /save/i })).toBeDisabled()
+  })
+
+  it('drops the time-order error once the event is all-day', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: 'All day' }))
+    expect(screen.queryByText('End time must be after the start time.')).not.toBeInTheDocument()
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).not.toBeDisabled()
+    expect(save).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('explains a disabled Save when the title is missing', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { startAt: localIso(9) } })} />)
+    const save = screen.getByRole('button', { name: /save/i })
+    expect(save).toBeDisabled()
+    expect(save).toHaveAccessibleDescription('Add a title to save.')
+    expect(screen.getByText('Add a title to save.')).toBeVisible()
+  })
+
+  it('explains a disabled Save when the date is missing', () => {
+    render(<EventFormDialog {...makeProps({ initialValues: { title: 'Run' } })} />)
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Pick a date to save.',
+    )
+  })
+
+  it('explains a disabled Save when a weekly repeat has no days', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'weekly', weekdays: [0] },
+          },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Sunday' }))
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Pick at least one repeat day.',
+    )
+  })
+
+  it('explains a disabled Save when the weekly target is out of range', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          initialValues: {
+            title: 'X',
+            startAt: localIso(9),
+            endAt: localIso(10),
+            recurrence: { freq: 'daily' },
+            tracked: true,
+            weeklyTarget: 0,
+          },
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: /save/i })).toHaveAccessibleDescription(
+      'Set a weekly target from 1 to 50.',
+    )
+  })
+
+  it('shows no reason while Save is only pending', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          isPending: true,
+          initialValues: { title: 'Run', startAt: localIso(9), endAt: localIso(10) },
+        })}
+      />,
+    )
+    expect(screen.getByRole('button', { name: /saving/i })).not.toHaveAttribute('aria-describedby')
+  })
+})
+
 // ─── displayName ────────────────────────────────────────────────────────────
 
 describe('displayName', () => {
@@ -1514,6 +1708,19 @@ describe('fixed switch', () => {
   it('renders an off "Fixed (can\'t be moved)" switch in create mode', () => {
     render(<EventFormDialog {...makeProps({ mode: 'create' })} />)
     expect(screen.getByRole('switch', { name: FIXED_LABEL })).not.toBeChecked()
+  })
+
+  it('shows the lock beside the Fixed label: open while off, closed while on', async () => {
+    render(<EventFormDialog {...makeProps({ mode: 'create' })} />)
+    const fixedSwitch = screen.getByRole('switch', { name: FIXED_LABEL })
+    const row = fixedSwitch.parentElement!
+    expect(row.querySelector('svg.lucide-lock-open')).toHaveAttribute('aria-hidden', 'true')
+    expect(row.querySelector('svg.lucide-lock')).toBeNull()
+    await userEvent.setup().click(fixedSwitch)
+    expect(row.querySelector('svg.lucide-lock')).toHaveAttribute('aria-hidden', 'true')
+    expect(row.querySelector('svg.lucide-lock-open')).toBeNull()
+    // The glyph is decoration: the switch keeps its label as its whole name.
+    expect(screen.getByRole('switch', { name: FIXED_LABEL })).toBeChecked()
   })
 
   it('renders the switch in edit mode, seeded from initialValues.fixed', () => {
@@ -2063,10 +2270,70 @@ describe('fixed switch', () => {
     await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
     const hour = screen.getByRole('spinbutton', { name: 'Start time hour' })
     await user.clear(hour)
-    await user.type(hour, '11')
+    // 1 PM keeps the start before the seeded 3 PM end (an end at or before the
+    // start blocks Save).
+    await user.type(hour, '1')
     const payload = await save(onSubmit)
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(payload.fixed).toBe(false)
-    expect(payload.startAt).not.toBe(START_AT)
+    expect(payload.startAt).toBe('2025-06-18T13:00:00.000Z')
+  })
+
+  it('does not block Save on the time order while Fixed holds the time read-only', async () => {
+    const onSubmit = vi.fn()
+    // A stored-fixed overnight row: its minute fields read end (02:00) before start (22:00).
+    render(
+      <EventFormDialog
+        {...editProps({
+          onSubmit,
+          initialValues: {
+            title: 'Night shift',
+            startAt: '2025-06-18T22:00:00.000Z',
+            endAt: '2025-06-19T02:00:00.000Z',
+            fixed: true,
+          },
+        })}
+      />,
+    )
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).not.toBeDisabled()
+    expect(saveButton).not.toHaveAttribute('aria-describedby')
+    expect(screen.queryByText('End time must be after the start time.')).toBeNull()
+    const payload = await save(onSubmit)
+    expect(payload.fixed).toBe(true)
+  })
+
+  // Only a row stored fixed that stays fixed sends no time; anything else with
+  // Fixed on sends the time it shows, so an end at or before the start still blocks.
+  it('still blocks Save on the time order for a new event with Fixed switched on', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          onSubmit,
+          initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT },
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).toBeDisabled()
+    expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('still blocks Save on the time order for a non-fixed row switched to Fixed', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...editProps({ initialValues: { title: 'Shift', startAt: END_AT, endAt: START_AT } })}
+      />,
+    )
+    await user.click(screen.getByRole('switch', { name: FIXED_LABEL }))
+    const saveButton = screen.getByRole('button', { name: /save/i })
+    expect(saveButton).toBeDisabled()
+    expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
   })
 })

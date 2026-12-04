@@ -103,12 +103,16 @@ vi.mock('@/components/sessions/session-when', () => ({
 vi.mock('@/components/sessions/session-plan-view', () => ({
   SessionPlanView: ({
     eventId,
+    title,
+    startAt,
     plan,
     checkIn,
     canCheckIn,
     durationMin,
   }: {
     eventId: string
+    title: string
+    startAt: string | null
     canCheckIn: boolean
     plan: SessionPlan | null
     checkIn: { routeId: string | null; results: { itemId: string }[] } | null
@@ -117,6 +121,8 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
     <div
       data-testid="plan-view"
       data-event-id={eventId}
+      data-title={title}
+      data-start-at={startAt ?? ''}
       data-can-check-in={String(canCheckIn)}
       data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
       data-check-in={
@@ -149,6 +155,7 @@ function makeView(overrides: Record<string, unknown> = {}): Record<string, unkno
     startAt: new Date('2026-11-30T17:15:00.000Z'),
     endAt: new Date('2026-11-30T18:08:00.000Z'),
     allDay: false,
+    fixed: false,
     plan: PLAN,
     ...overrides,
   }
@@ -188,6 +195,18 @@ describe('SessionPage', () => {
     expect(screen.getByText('Full body, easy day')).toBeInTheDocument()
   })
 
+  it('marks a fixed session with the lock, named "Fixed", beside the title', async () => {
+    getSessionForEventMock.mockResolvedValueOnce(makeView({ fixed: true }))
+    render(await renderPage())
+    const heading = screen.getByRole('heading', { level: 1, name: 'Strength' })
+    expect(within(heading.parentElement!).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('shows no lock when the session is not fixed', async () => {
+    render(await renderPage())
+    expect(screen.queryByRole('img', { name: 'Fixed' })).not.toBeInTheDocument()
+  })
+
   it('omits the description paragraph when there is none', async () => {
     getSessionForEventMock.mockResolvedValueOnce(makeView({ description: null }))
     render(await renderPage())
@@ -220,6 +239,7 @@ describe('SessionPage', () => {
     expect(screen.getByTestId('when')).toHaveAttribute('data-start-at', '')
     expect(screen.getByTestId('when')).toHaveAttribute('data-end-at', '')
     expect(screen.getByTestId('plan-view')).toHaveAttribute('data-duration', 'none')
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-start-at', '')
     // No start time, no week to count it in: the view shows no check-in form.
     expect(screen.getByTestId('plan-view')).toHaveAttribute('data-can-check-in', 'false')
   })
@@ -227,6 +247,9 @@ describe('SessionPage', () => {
   it('passes the plan and duration to the plan view', async () => {
     render(await renderPage())
     const view = screen.getByTestId('plan-view')
+    // The title and start let the view's "Ask Cy for a plan" name the session.
+    expect(view).toHaveAttribute('data-title', 'Strength')
+    expect(view).toHaveAttribute('data-start-at', '2026-11-30T17:15:00.000Z')
     expect(view).toHaveAttribute('data-route-ids', 'main')
     expect(view).toHaveAttribute('data-duration', '53')
   })
