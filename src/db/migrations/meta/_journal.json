@@ -204,6 +204,34 @@
       "when": 1796255934396,
       "tag": "0028_green_chamber",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796305613964,
+      "tag": "0029_certain_red_ghost",
+      "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796310414646,
+      "tag": "0030_married_venom",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796314309452,
+      "tag": "0031_harsh_vengeance",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796317968802,
+      "tag": "0032_drop_plan_and_locked",
+      "breakpoints": true
     }
   ]
 }

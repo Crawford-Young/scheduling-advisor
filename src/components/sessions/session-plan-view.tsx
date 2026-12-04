@@ -3,8 +3,8 @@
 import * as React from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
 import { Play, Volume2, VolumeX } from 'lucide-react'
-import { Badge, Button, Card, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
-import { formatDose, formatItemCount } from '@/lib/session-plan-format'
+import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import { formatItemCount } from '@/lib/session-plan-format'
 import {
   buildTimerSegments,
   describeSegment,
@@ -16,15 +16,15 @@ import { useTimerMute } from '@/hooks/use-timer-mute'
 import {
   initialItemDraft,
   markDoneIfUnset,
+  matchesSavedResults,
   type ItemDraft,
   type SavedCheckIn,
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import { CheckInSection } from './check-in-section'
-import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
+import { PlanItem } from './plan-item'
 
-const INDEX_PAD_WIDTH = 2
 const MEDICAL_LINE = 'This plan is not medical advice.'
 const DONE_ANNOUNCEMENT = 'Done'
 const ICON_CLASS = 'size-4'
@@ -38,99 +38,6 @@ interface SessionPlanViewProps {
   readonly canCheckIn: boolean
   /** Planned length in whole minutes, or null when the event has no timed range. */
   readonly durationMin: number | null
-}
-
-type CircuitPart = Extract<SessionItem['dose'], { kind: 'circuit' }>['parts'][number]
-
-function CueList({ cues }: { readonly cues: readonly string[] }): React.JSX.Element | null {
-  if (cues.length === 0) return null
-  return (
-    <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-      {cues.map((cue, index) => (
-        // Cues need not be unique, so the position keeps keys distinct.
-        <li key={`${index}-${cue}`} className="break-words">
-          {cue}
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-function CircuitParts({
-  itemName,
-  parts,
-}: {
-  readonly itemName: string
-  readonly parts: readonly CircuitPart[]
-}): React.JSX.Element {
-  return (
-    <ul aria-label={`${itemName} parts`} className="border-border space-y-3 border-l-2 pl-4">
-      {parts.map((part) => (
-        // Stacked on phones: beside a 40 px picture the text column falls to ~70 px.
-        <li key={part.id} className="flex flex-col gap-2 sm:flex-row sm:gap-3">
-          {part.diagram !== undefined && (
-            <ExerciseDiagramView diagram={part.diagram} itemName={part.name} size="part" />
-          )}
-          <div className="min-w-0 flex-1 space-y-1">
-            <p className="font-medium break-words">{part.name}</p>
-            <p className="text-sm break-words">{formatDose(part.dose)}</p>
-            <CueList cues={part.cues ?? []} />
-          </div>
-        </li>
-      ))}
-    </ul>
-  )
-}
-
-function PlanItem({
-  item,
-  index,
-  headingId,
-  launcher,
-  panel,
-}: {
-  readonly item: SessionItem
-  readonly index: number
-  readonly headingId: string
-  /** The compact Start control, when the item has a timer that is not open. */
-  readonly launcher: React.ReactNode
-  /** The open timer panel, if this item's timer is the one running. */
-  readonly panel: React.ReactNode
-}): React.JSX.Element {
-  return (
-    <li aria-labelledby={headingId}>
-      <Card className="flex gap-4 p-4 shadow-none">
-        <span aria-hidden="true" className="text-muted-foreground font-mono text-sm tabular-nums">
-          {String(index + 1).padStart(INDEX_PAD_WIDTH, '0')}
-        </span>
-        {/* Stacked on phones, so the text keeps the card's full width. */}
-        <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:gap-4">
-          {item.diagram !== undefined && (
-            <ExerciseDiagramView diagram={item.diagram} itemName={item.name} size="thumbnail" />
-          )}
-          <div className="min-w-0 flex-1 space-y-2">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h3 id={headingId} className="font-semibold break-words">
-                  {item.name}
-                </h3>
-                {item.variant !== undefined && (
-                  <p className="text-muted-foreground text-sm break-words">{item.variant}</p>
-                )}
-              </div>
-              {launcher}
-            </div>
-            <p className="text-sm break-words">{formatDose(item.dose)}</p>
-            <CueList cues={item.cues} />
-            {item.dose.kind === 'circuit' && (
-              <CircuitParts itemName={item.name} parts={item.dose.parts} />
-            )}
-            {panel}
-          </div>
-        </div>
-      </Card>
-    </li>
-  )
 }
 
 /** What renders in an item's timer slots: the compact launcher, or the open panel. */
@@ -160,11 +67,14 @@ type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
 
 const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 
-/** True when the saved check-in has a result for every item of the route. */
+/**
+ * True when the saved check-in has a result for every item of the route, each
+ * still in the item's current kind and value count (see `matchesSavedResults`).
+ */
 function coversRoute(plan: SessionPlan, routeId: string, checkIn: SavedCheckIn): boolean {
   const route = plan.routes.find((r) => r.id === routeId)
   if (route === undefined) return false
-  return route.items.every((item) => checkIn.results.some((r) => r.itemId === item.id))
+  return matchesSavedResults(route.items, checkIn.results)
 }
 
 /** The route a saved check-in belongs to: its own, else (stored without one) the first. */
@@ -211,9 +121,9 @@ export function SessionPlanView({
 
   // Check-in drafts live here, not in the section, so a finished timer can mark
   // its item done. `cleanRoute` is the route whose drafts match the saved
-  // check-in — only when that check-in covers every item, since a partial one
-  // can't be what a save of this form would send; any edit on it makes it
-  // unsaved. `editCount` versions the drafts: a save lands as clean only when
+  // check-in — only when that check-in covers every item in the plan's current
+  // kinds and value counts, since anything else can't be what a save of this
+  // form would send; any edit on it makes it unsaved. `editCount` versions the drafts: a save lands as clean only when
   // no edit happened while it was in flight (the ref is read after the await).
   const [edits, setEdits] = useState<DraftEdits>({})
   const [cleanRoute, setCleanRoute] = useState(() =>

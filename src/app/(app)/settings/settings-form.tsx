@@ -77,6 +77,8 @@ interface SettingsFormProps {
   readonly initialDayOverrides: CalendarDayOverrides
   readonly initialTtlDays: number | null
   readonly initialDefaultVisibility: Visibility
+  /** Seeds the Shared toggles of new events and blocks (cybond-specs#8). */
+  readonly initialShareDetailsByDefault: boolean
 }
 
 export function SettingsForm({
@@ -86,6 +88,7 @@ export function SettingsForm({
   initialDayOverrides,
   initialTtlDays,
   initialDefaultVisibility,
+  initialShareDetailsByDefault,
 }: SettingsFormProps): React.JSX.Element {
   const [wakeMinutes, setWakeMinutes] = useState(initialWakeMinutes)
   const [sleepMinutes, setSleepMinutes] = useState(initialSleepMinutes)
@@ -96,6 +99,7 @@ export function SettingsForm({
   const [ttlEnabled, setTtlEnabled] = useState(initialTtlDays !== null)
   const [ttlDays, setTtlDays] = useState(initialTtlDays ?? DEFAULT_TTL_DAYS)
   const [defaultVisibility, setDefaultVisibility] = useState<Visibility>(initialDefaultVisibility)
+  const [shareDetailsByDefault, setShareDetailsByDefault] = useState(initialShareDetailsByDefault)
   const [calStatus, setCalStatus] = useState<'idle' | 'saved' | 'error'>('idle')
   const [isCalPending, startCalTransition] = useTransition()
 
@@ -113,6 +117,7 @@ export function SettingsForm({
     use24h !== initialUse24h ||
     effectiveTtlDays !== initialTtlDays ||
     defaultVisibility !== initialDefaultVisibility ||
+    shareDetailsByDefault !== initialShareDetailsByDefault ||
     dayOverridesDirty
 
   function clearCalStatus(): void {
@@ -137,6 +142,7 @@ export function SettingsForm({
         dayOverrides: activeDayOverrides,
         ttlDays: effectiveTtlDays,
         defaultVisibility,
+        shareDetailsByDefault,
       })
       if ('data' in result) {
         setCalStatus('saved')
@@ -330,6 +336,28 @@ export function SettingsForm({
             </SelectContent>
           </Select>
           <p className="text-muted-foreground text-xs">New events start with this visibility</p>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <Switch
+            id="share-details-by-default"
+            aria-label="Share event details with people who can see the event"
+            aria-describedby="share-details-by-default-help"
+            checked={shareDetailsByDefault}
+            onCheckedChange={(checked) => {
+              setShareDetailsByDefault(checked)
+              clearCalStatus()
+            }}
+          />
+          <div className="space-y-0.5">
+            <Label htmlFor="share-details-by-default">
+              Share event details with people who can see the event
+            </Label>
+            <p id="share-details-by-default-help" className="text-muted-foreground text-xs">
+              Location, description and detail blocks start hidden from other people unless this is
+              on.
+            </p>
+          </div>
         </div>
 
         <div className="flex items-center gap-3">

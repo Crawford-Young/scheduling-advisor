@@ -26,6 +26,7 @@ const CALENDAR_DEFAULTS = {
   initialDayOverrides: {},
   initialTtlDays: null,
   initialDefaultVisibility: 'private',
+  initialShareDetailsByDefault: false,
 } as const
 
 function timeInputRoot(hourInput: HTMLElement): HTMLElement {
@@ -101,6 +102,7 @@ describe('SettingsForm', () => {
           initialDayOverrides={{}}
           initialTtlDays={null}
           initialDefaultVisibility="private"
+          initialShareDetailsByDefault={false}
         />,
       )
       expect(screen.getByLabelText('Sleep hour')).toHaveValue('23')
@@ -118,6 +120,7 @@ describe('SettingsForm', () => {
           initialDayOverrides={{ '1': { wake: 360, sleep: 1440 } }}
           initialTtlDays={null}
           initialDefaultVisibility="private"
+          initialShareDetailsByDefault={false}
         />,
       )
       expect(screen.getByLabelText('Mon sleep hour')).toHaveValue('23')
@@ -154,6 +157,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -192,6 +196,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -229,6 +234,7 @@ describe('SettingsForm', () => {
         dayOverrides: { '1': { wake: 360, sleep: 1020 } },
         ttlDays: null,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -243,6 +249,7 @@ describe('SettingsForm', () => {
           initialDayOverrides={{ '2': { wake: 420, sleep: 960 } }}
           initialTtlDays={null}
           initialDefaultVisibility="private"
+          initialShareDetailsByDefault={false}
         />,
       )
       // 420 = 07:00 → 7 AM
@@ -259,6 +266,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
   })
@@ -279,6 +287,7 @@ describe('SettingsForm', () => {
           initialDayOverrides={{}}
           initialTtlDays={45}
           initialDefaultVisibility="private"
+          initialShareDetailsByDefault={false}
         />,
       )
       expect(screen.getByLabelText('Auto-delete events')).toBeChecked()
@@ -301,6 +310,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: 30,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -322,6 +332,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: 31,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -336,6 +347,7 @@ describe('SettingsForm', () => {
           initialDayOverrides={{}}
           initialTtlDays={45}
           initialDefaultVisibility="private"
+          initialShareDetailsByDefault={false}
         />,
       )
       await user.click(screen.getByLabelText('Auto-delete events'))
@@ -350,6 +362,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'private',
+        shareDetailsByDefault: false,
       })
     })
   })
@@ -397,6 +410,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'public',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -415,6 +429,7 @@ describe('SettingsForm', () => {
         dayOverrides: {},
         ttlDays: null,
         defaultVisibility: 'friends',
+        shareDetailsByDefault: false,
       })
     })
 
@@ -424,6 +439,60 @@ describe('SettingsForm', () => {
       expect(screen.getByRole('button', { name: 'Save calendar settings' })).toBeDisabled()
       await selectComboboxOption(user, 'Default visibility', 'Busy (time only)')
       expect(screen.getByRole('button', { name: 'Save calendar settings' })).toBeEnabled()
+    })
+  })
+
+  describe('Share event details switch', () => {
+    const SWITCH_NAME = 'Share event details with people who can see the event'
+
+    it('renders the switch off from initialShareDetailsByDefault=false, with helper text', () => {
+      render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+      expect(screen.getByRole('switch', { name: SWITCH_NAME })).not.toBeChecked()
+      expect(
+        screen.getByText(
+          'Location, description and detail blocks start hidden from other people unless this is on.',
+        ),
+      ).toBeInTheDocument()
+    })
+
+    it('renders the switch on from initialShareDetailsByDefault=true', () => {
+      render(<SettingsForm {...CALENDAR_DEFAULTS} initialShareDetailsByDefault />)
+      expect(screen.getByRole('switch', { name: SWITCH_NAME })).toBeChecked()
+    })
+
+    it('turning it on enables Save and sends shareDetailsByDefault: true', async () => {
+      const user = userEvent.setup()
+      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+      render(<SettingsForm {...CALENDAR_DEFAULTS} />)
+      const save = screen.getByRole('button', { name: 'Save calendar settings' })
+      expect(save).toBeDisabled()
+      await user.click(screen.getByRole('switch', { name: SWITCH_NAME }))
+      expect(save).toBeEnabled()
+      await act(async () => {
+        await user.click(save)
+      })
+      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
+        workingHoursStart: 540,
+        workingHoursEnd: 1020,
+        use24h: false,
+        dayOverrides: {},
+        ttlDays: null,
+        defaultVisibility: 'private',
+        shareDetailsByDefault: true,
+      })
+    })
+
+    it('turning it off from on sends shareDetailsByDefault: false', async () => {
+      const user = userEvent.setup()
+      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+      render(<SettingsForm {...CALENDAR_DEFAULTS} initialShareDetailsByDefault />)
+      await user.click(screen.getByRole('switch', { name: SWITCH_NAME }))
+      await act(async () => {
+        await user.click(screen.getByRole('button', { name: 'Save calendar settings' }))
+      })
+      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith(
+        expect.objectContaining({ shareDetailsByDefault: false }),
+      )
     })
   })
 })

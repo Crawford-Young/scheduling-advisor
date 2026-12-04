@@ -65,11 +65,15 @@ vi.mock('@/server/queries/series', () => ({
 }))
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+import { reportMessage } from '@/lib/report-error'
 
 interface MockClientEvent {
   readonly id: string
   readonly status: string
-  readonly locked?: boolean
+  readonly fixed?: boolean
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+  readonly details?: readonly unknown[]
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -77,22 +81,31 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     weekStart,
     events,
     sessionSummaries,
+    detailViews,
+    shareDetailsByDefault,
     ...rest
   }: {
     weekStart?: string
+    shareDetailsByDefault?: boolean
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
+    detailViews?: Readonly<Record<string, readonly unknown[]>>
   }) => (
     <div
       data-testid="calendar-client"
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
+      data-detail-views={JSON.stringify(detailViews ?? null)}
+      data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
       data-week-start={weekStart ?? 'client-decides'}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
       data-evt0-has-activity-id={String('activityId' in (events[0] ?? {}))}
       data-has-activities-prop={String('activities' in rest)}
       data-evt0-status={events[0]?.status ?? ''}
-      data-evt0-locked={String(events[0]?.locked ?? '')}
+      data-evt0-fixed={String(events[0]?.fixed ?? '')}
+      data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
+      data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
+      data-share-details-by-default={String(shareDetailsByDefault ?? '')}
     />
   ),
 }))
@@ -114,7 +127,7 @@ function makeEvent(overrides: Record<string, unknown> = {}) {
     endAt: new Date('2026-06-01T10:00:00.000Z'),
     allDay: false,
     status: 'pending',
-    locked: false,
+    fixed: false,
     color: null,
     createdAt: new Date('2026-06-01T00:00:00.000Z'),
     updatedAt: new Date('2026-06-01T00:00:00.000Z'),
@@ -177,15 +190,34 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
   })
 
-  it('maps events to client props, threading status/locked and no activityId', async () => {
-    getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', locked: true })])
+  it('maps events to client props, threading status/fixed and no activityId', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ status: 'completed', fixed: true })])
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
     const client = getByTestId('calendar-client')
     expect(client).toHaveAttribute('data-event-count', '1')
     expect(client).toHaveAttribute('data-evt0-id', 'evt-1')
     expect(client).toHaveAttribute('data-evt0-has-activity-id', 'false')
     expect(client).toHaveAttribute('data-evt0-status', 'completed')
-    expect(client).toHaveAttribute('data-evt0-locked', 'true')
+    expect(client).toHaveAttribute('data-evt0-fixed', 'true')
+  })
+
+  // cybond-specs#8: the row's Shared flags seed the edit dialog, and the
+  // account's shareDetailsByDefault seeds the create dialogs.
+  it('threads each event’s Shared flags and the shareDetailsByDefault pref', async () => {
+    getCalendarPrefsMock.mockResolvedValueOnce({ shareDetailsByDefault: true })
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ locationVisible: true, descriptionVisible: false }),
+    ])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+    expect(client).toHaveAttribute('data-evt0-location-visible', 'true')
+    expect(client).toHaveAttribute('data-evt0-description-visible', 'false')
+    expect(client).toHaveAttribute('data-share-details-by-default', 'true')
+  })
+
+  it('defaults shareDetailsByDefault to false with no prefs row', async () => {
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-share-details-by-default', 'false')
   })
 
   it('filters out events without a start/end time (unschedulable)', async () => {
@@ -205,7 +237,7 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-has-activities-prop', 'false')
   })
 
-  it('builds session summaries from event plans, falling back to the series plan', async () => {
+  it("builds session summaries from each event's own exercise block, never the series'", async () => {
     const plan = (names: readonly string[]) => ({
       routes: [
         {
@@ -220,22 +252,46 @@ describe('CalendarPage', () => {
         },
       ],
     })
+    const exercise = (names: readonly string[]) => [
+      { id: 'ex', kind: 'exercise', plan: plan(names) },
+    ]
     getUserEventsMock.mockResolvedValueOnce([
-      makeEvent({ id: 'own', seriesId: null, plan: plan(['Squat', 'Row']) }),
-      makeEvent({ id: 'from-series', seriesId: 'ser-1', plan: null }),
-      makeEvent({ id: 'none', seriesId: null, plan: null }),
+      makeEvent({ id: 'own', seriesId: null, details: exercise(['Squat', 'Row']) }),
+      makeEvent({ id: 'from-series', seriesId: 'ser-1', details: [] }),
+      makeEvent({ id: 'none', seriesId: null, details: [] }),
     ])
-    getSeriesForUserMock.mockResolvedValueOnce([{ id: 'ser-1', plan: plan(['Pigeon']) }])
+    getSeriesForUserMock.mockResolvedValue([{ id: 'ser-1', details: exercise(['Pigeon']) }])
 
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
 
-    expect(getSeriesForUserMock).toHaveBeenCalledWith('user-1')
+    // An occurrence whose block was removed stays without one: no series read at all.
+    expect(getSeriesForUserMock).not.toHaveBeenCalled()
     expect(
       JSON.parse(getByTestId('calendar-client').getAttribute('data-session-summaries')!),
-    ).toEqual({
-      own: '2 items · Squat, Row',
-      'from-series': '1 item · Pigeon',
-    })
+    ).toEqual({ own: '2 items · Squat, Row' })
+  })
+
+  it('threads each event’s validated details and builds the popover detail views', async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring chalk' }
+    vi.mocked(reportMessage).mockClear()
+    getUserEventsMock.mockResolvedValueOnce([
+      makeEvent({ id: 'noted', details: [note] }),
+      makeEvent({ id: 'corrupt', details: [{ id: 'x', kind: 'video' }] }),
+      makeEvent({ id: 'unmigrated' }),
+    ])
+
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+
+    expect(JSON.parse(client.getAttribute('data-event-details')!)).toEqual([
+      [{ ...note, shared: false }],
+      [],
+      [],
+    ])
+    expect(JSON.parse(client.getAttribute('data-detail-views')!)).toEqual({ noted: [note] })
+    // A corrupt list is reported once, not again by the session-summary pass.
+    expect(reportMessage).toHaveBeenCalledTimes(1)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
 
   it('wraps the page in a reveal ViewTransition (no StaggerReveal)', async () => {

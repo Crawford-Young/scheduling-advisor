@@ -5,7 +5,10 @@ vi.mock('@/auth', () => ({ auth: vi.fn().mockResolvedValue({ user: { id: 'user-1
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
 vi.mock('@/server/queries/tokens', () => ({ getTokenBalance: vi.fn().mockResolvedValue(847) }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
+import { reportMessage } from '@/lib/report-error'
+import { MAX_DETAIL_LINES, MAX_DETAIL_LINES_PER_EVENT } from '@/lib/chat/detail-summary'
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -57,6 +60,20 @@ describe('buildContextBlock (habits model)', () => {
     vi.mocked(getUserEvents).mockResolvedValue([] as never)
     vi.mocked(getTokenBalance).mockResolvedValue(847)
     vi.mocked(getSeriesForUser).mockResolvedValue([] as never)
+  })
+
+  it('marks fixed events with [fixed] on their own line only (cybond-specs#9)', async () => {
+    vi.mocked(getUserEvents).mockResolvedValueOnce([
+      event({ id: 'work', title: 'Work shift', fixed: true }),
+      event({ id: 'flex', title: 'Dentist', fixed: false }),
+    ] as never)
+    const ctx = await buildContextBlock('UTC', NOW)
+    const lines = ctx.split('\n')
+    const work = lines.find((l) => l.includes('[work]'))
+    const flex = lines.find((l) => l.includes('[flex]'))
+    expect(work).toContain('[fixed]')
+    expect(flex).toBeDefined()
+    expect(flex).not.toContain('[fixed]')
   })
 
   it('includes date, timezone, and credit balance', async () => {
@@ -176,6 +193,83 @@ describe('buildContextBlock (habits model)', () => {
     expect(ctx).toContain("This week's events")
     expect(ctx).toContain('Repeating series')
     expect((ctx.match(/\(none\)/g) ?? []).length).toBe(3)
+  })
+
+  describe('detail block summaries', () => {
+    function notes(count: number, prefix = 'note'): Record<string, unknown>[] {
+      return Array.from({ length: count }, (_, i) => ({
+        id: `${prefix}-${i}`,
+        kind: 'note',
+        text: `${prefix} ${i}`,
+      }))
+    }
+
+    function blockLines(ctx: string): string[] {
+      return ctx.split('\n').filter((line) => line.startsWith('    · '))
+    }
+
+    it('lists each block summary on its own line under the event, never the raw blocks', async () => {
+      vi.mocked(getUserEvents).mockResolvedValueOnce([
+        event({
+          id: 'dent',
+          details: [
+            {
+              id: 'c1',
+              kind: 'checklist',
+              label: 'Bring',
+              items: [{ id: 'i', text: 'Card', done: false }],
+            },
+            { id: 'l1', kind: 'link', label: 'Forms', url: 'https://clinic.example.com/t0k3n' },
+          ],
+        }),
+      ] as never)
+      const ctx = await buildContextBlock('UTC', NOW)
+      expect(ctx).toMatch(
+        /\[dent\] Dentist[^\n]*\n {4}· Bring: 0 of 1 done\n {4}· Forms \(clinic\.example\.com\)/,
+      )
+      expect(ctx).not.toContain('t0k3n')
+      expect(ctx).not.toContain('"kind"')
+    })
+
+    it('caps each event at the per-event limit and says how many were left out', async () => {
+      const count = MAX_DETAIL_LINES_PER_EVENT + 2
+      vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: notes(count) })] as never)
+      const lines = blockLines(await buildContextBlock('UTC', NOW))
+      expect(lines).toHaveLength(MAX_DETAIL_LINES_PER_EVENT + 1)
+      expect(lines.at(-1)).toBe('    · +2 more')
+    })
+
+    it('caps the summaries across the whole block, then shows only "+N more"', async () => {
+      const eventCount = Math.ceil(MAX_DETAIL_LINES / MAX_DETAIL_LINES_PER_EVENT) + 2
+      vi.mocked(getUserEvents).mockResolvedValueOnce(
+        Array.from({ length: eventCount }, (_, i) =>
+          event({
+            id: `e-${i}`,
+            startAt: new Date(IN_WEEK.getTime() + i * 60_000),
+            details: notes(MAX_DETAIL_LINES_PER_EVENT, `e${i}`),
+          }),
+        ) as never,
+      )
+      const lines = blockLines(await buildContextBlock('UTC', NOW))
+      const summaries = lines.filter((line) => !/^ {4}· \+\d+ more$/.test(line))
+      expect(summaries).toHaveLength(MAX_DETAIL_LINES)
+      expect(lines.at(-1)).toBe(`    · +${MAX_DETAIL_LINES_PER_EVENT} more`)
+    })
+
+    it('leaves out an invalid stored list and reports it', async () => {
+      vi.mocked(getUserEvents).mockResolvedValueOnce([
+        event({ details: [{ id: 'x', kind: 'mystery' }] }),
+      ] as never)
+      const ctx = await buildContextBlock('UTC', NOW)
+      expect(blockLines(ctx)).toEqual([])
+      expect(ctx).toContain('[evt-1] Dentist')
+      expect(reportMessage).toHaveBeenCalledTimes(1)
+    })
+
+    it('adds no lines for an event without blocks', async () => {
+      vi.mocked(getUserEvents).mockResolvedValueOnce([event({ details: [] })] as never)
+      expect(blockLines(await buildContextBlock('UTC', NOW))).toEqual([])
+    })
   })
 
   it('uses an empty userId when unauthenticated and still renders the header', async () => {

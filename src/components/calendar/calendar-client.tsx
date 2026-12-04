@@ -23,6 +23,7 @@ import {
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import {
+  editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
   toEventCreateInput,
@@ -31,6 +32,9 @@ import {
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { DetailView } from '@/lib/detail-views'
+import { EventDetailsView } from '@/components/calendar/event-details-view'
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -45,12 +49,18 @@ interface AppCalendarEvent {
   readonly description?: string | null
   readonly status: 'pending' | 'completed'
   /**
-   * Persisted move/resize gate (`events.locked`). Seeds the library chip's lock
-   * state; the lock toggle flips this and persists it via updateEvent.
+   * Fixed (`events.fixed`, cybond-specs#9). Maps onto the library's `locked`,
+   * which blocks drag/resize client-side; the chip's lock toggle flips it via
+   * updateEvent, and updateEvent refuses a time change on a fixed row.
    */
-  readonly locked?: boolean
+  readonly fixed?: boolean
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Per-detail sharing (cybond-specs#8); seeds the edit dialog's Shared toggles. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+  /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
+  readonly details?: readonly DetailBlock[]
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -74,17 +84,25 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     // fires onEventToggleComplete.
     completed: e.status === 'completed',
     completable: true,
-    // Lock state: drives the chip's lock affordance; the library gates
-    // move/resize on locked rows client-side.
-    locked: e.locked ?? undefined,
+    // Fixed → the library's `locked`: drives the chip's lock affordance, and
+    // the library gates move/resize on locked rows client-side. This is the
+    // ONLY place the app speaks `locked`.
+    locked: e.fixed ?? undefined,
   }
 }
 
 // Seeds the app-owned EventFormDialog from the library event the popover's Edit
-// action delivered (start/end are already real UTC instants). `visibility` is
-// NOT part of the library's CalendarEvent contract, so the caller looks it up
-// from the app's own persisted `events` state and passes it in here.
-function toEventFormValues(e: LibraryCalendarEvent, visibility?: Visibility): EventFormValues {
+// action delivered (start/end are already real UTC instants). `visibility`, the
+// Shared flags and `details` are NOT part of the library's CalendarEvent
+// contract, so the caller looks the row up in the app's own persisted `events`
+// state and passes it in. An event not in that state yet (optimistic create)
+// seeds `[]` and no flags (the dialog falls back to shareDetailsByDefault, as
+// the server did on create); the dialog sends `details` only when the list
+// changed, so an untouched save writes none.
+function toEventFormValues(
+  e: LibraryCalendarEvent,
+  persisted: AppCalendarEvent | undefined,
+): EventFormValues {
   return {
     title: e.title,
     startAt: e.start,
@@ -93,7 +111,11 @@ function toEventFormValues(e: LibraryCalendarEvent, visibility?: Visibility): Ev
     color: e.color ?? null,
     location: e.location ?? null,
     description: e.description ?? null,
-    visibility,
+    visibility: persisted?.visibility,
+    locationVisible: persisted?.locationVisible,
+    descriptionVisible: persisted?.descriptionVisible,
+    fixed: persisted?.fixed,
+    details: persisted?.details ?? [],
   }
 }
 
@@ -112,19 +134,31 @@ interface CalendarClientProps {
   /** Account default (`calendarPrefs.defaultVisibility`) — seeds the "New event" dialog's Visibility select. */
   readonly defaultVisibility: Visibility
   /**
+   * Account default (`calendarPrefs.shareDetailsByDefault`) — seeds the "New
+   * event" dialog's Shared toggles and the Shared flag of blocks added in any
+   * dialog here.
+   */
+  readonly shareDetailsByDefault?: boolean
+  /**
    * Event id → one-line session-plan summary, for events whose own or series
    * plan resolves (built server-side). Feeds the chip popover's session block.
    */
   readonly sessionSummaries?: Readonly<Record<string, string>>
+  /**
+   * Event id → read-only views of the event's note, checklist and link blocks
+   * (built server-side, field by field). Feeds the chip popover's details.
+   */
+  readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
 }
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
+const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
 
-// resyncToken interaction: none needed. The popover reads summaries from the
-// `sessionSummaries` PROP keyed by event id, not from the library's internal
-// `localEvents`, so every router.refresh() delivers fresh plans without a
-// token bump. An optimistically created event has no summary until the
-// refresh lands.
+// resyncToken interaction: none needed. The popover reads summaries and detail
+// views from the `sessionSummaries` / `detailViews` PROPS keyed by event id,
+// not from the library's internal `localEvents`, so every router.refresh()
+// delivers fresh plans and blocks without a token bump. An optimistically
+// created event has neither until the refresh lands.
 function SessionPopoverBlock({
   eventId,
   summary,
@@ -153,7 +187,9 @@ export function CalendarClient({
   dayWindows,
   use24h,
   defaultVisibility,
+  shareDetailsByDefault = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
+  detailViews = NO_DETAIL_VIEWS,
 }: CalendarClientProps): React.JSX.Element {
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
@@ -220,17 +256,29 @@ export function CalendarClient({
   // EventFormDialog seeded from the event, and this persists the finished edit.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     setEditTarget(null)
+    // Server truth: the PERSISTED row's flag, not the library's optimistic event.
+    const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
     startTransition(async () => {
       const result = await updateEvent({
         id: target.id,
         title: values.title,
-        startAt: values.startAt ?? null,
-        endAt: values.endAt ?? null,
-        allDay: values.allDay ?? false,
+        // No time while the event stays fixed; the new time with fixed:false otherwise.
+        ...editTimeFields(values, storedFixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        ...(values.locationVisible !== undefined
+          ? { locationVisible: values.locationVisible }
+          : {}),
+        ...(values.descriptionVisible !== undefined
+          ? { descriptionVisible: values.descriptionVisible }
+          : {}),
+        // Turning Fixed off and moving the event saves both in this ONE call,
+        // so updateEvent's fixed guard accepts the time change.
+        ...(values.fixed !== undefined ? { fixed: values.fixed } : {}),
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save event — calendar restored')
@@ -296,15 +344,16 @@ export function CalendarClient({
     })
   }
 
-  // The chip's lock affordance bubbles up as onEventToggleLock. Flip the row's
-  // PERSISTED locked state (server truth, not the library's optimistic event)
-  // and persist it via updateEvent with only { id, locked }.
+  // The chip's lock affordance (library-owned) bubbles up as onEventToggleLock
+  // and toggles Fixed. Flip the row's PERSISTED fixed state (server truth, not
+  // the library's optimistic event) via updateEvent with only { id, fixed };
+  // refreshAndResync then re-seeds the chip from the fresh row.
   function handleToggleLock(libEvent: LibraryCalendarEvent): void {
-    const currentlyLocked = events.find((e) => e.id === libEvent.id)?.locked ?? false
+    const currentlyFixed = events.find((e) => e.id === libEvent.id)?.fixed ?? false
     startTransition(async () => {
-      const result = await updateEvent({ id: libEvent.id, locked: !currentlyLocked })
+      const result = await updateEvent({ id: libEvent.id, fixed: !currentlyFixed })
       if ('error' in result) {
-        toast.error('Could not update lock — calendar restored')
+        toast.error('Could not update Fixed — calendar restored')
       }
       refreshAndResync()
     })
@@ -451,8 +500,15 @@ export function CalendarClient({
             use24h={use24h}
             renderEventPopover={(e) => {
               const summary = sessionSummaries[e.id]
-              return summary === undefined ? null : (
-                <SessionPopoverBlock eventId={e.id} summary={summary} />
+              const views = detailViews[e.id]
+              if (summary === undefined && views === undefined) return null
+              return (
+                <>
+                  {summary !== undefined && (
+                    <SessionPopoverBlock eventId={e.id} summary={summary} />
+                  )}
+                  {views !== undefined && <EventDetailsView views={views} />}
+                </>
               )
             }}
           />
@@ -466,13 +522,14 @@ export function CalendarClient({
           onOpenChange={handleEditOpenChange}
           initialValues={toEventFormValues(
             editTarget,
-            events.find((e) => e.id === editTarget.id)?.visibility,
+            events.find((e) => e.id === editTarget.id),
           )}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
           defaultVisibility={defaultVisibility}
+          shareDetailsByDefault={shareDetailsByDefault}
         />
       )}
 
@@ -486,6 +543,7 @@ export function CalendarClient({
           isPending={isPending}
           use24h={use24h}
           defaultVisibility={defaultVisibility}
+          shareDetailsByDefault={shareDetailsByDefault}
         />
       )}
 

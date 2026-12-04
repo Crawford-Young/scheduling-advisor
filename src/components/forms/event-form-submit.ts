@@ -4,6 +4,7 @@
 // LOCAL Date getters, per the local-wall-clock invariant.
 import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const ONE_HOUR_MS = 60 * 60 * 1000
 const MINUTES_PER_HOUR = 60
@@ -44,6 +45,33 @@ export function newHabitDefaults(): Partial<EventFormValues> {
   }
 }
 
+/** The time fields of an edit save; empty when the save must not touch the time. */
+export interface EditTimeFields {
+  readonly startAt?: string | null
+  readonly endAt?: string | null
+  readonly allDay?: boolean
+}
+
+/**
+ * The time part of an edit save (cybond-specs#9). While a stored fixed event
+ * STAYS fixed its time fields are read-only, so there is nothing to send — and
+ * sending them would be refused: the dialog re-builds the time from minute
+ * fields (seconds dropped; all-day as local 00:00–23:59), which need not equal
+ * the stored instants. Sending nothing is safe because `EventFormDialog`
+ * restores the seeded time when Fixed is switched back on, so a time edited
+ * while Fixed was off can never be shown read-only and then dropped. Turning
+ * Fixed off (or an event stored not fixed) sends the time, so a move and the
+ * `fixed` change go out in ONE call.
+ */
+export function editTimeFields(values: EventFormValues, storedFixed: boolean): EditTimeFields {
+  if (storedFixed && values.fixed === true) return {}
+  return {
+    startAt: values.startAt ?? null,
+    endAt: values.endAt ?? null,
+    allDay: values.allDay ?? false,
+  }
+}
+
 export interface EventCreateInput {
   readonly title: string
   readonly startAt: string | null
@@ -53,8 +81,14 @@ export interface EventCreateInput {
   readonly visibility?: Visibility
   readonly location: string | null
   readonly description: string | null
+  /** Shared flags; absent lets the server apply shareDetailsByDefault. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  readonly fixed: boolean
+  /** The dialog's full block list; absent leaves the action's default (none). */
+  readonly details?: readonly DetailBlock[]
 }
 
 /** A one-off (no recurrence) create submit → createEvent's input. */
@@ -68,8 +102,12 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     visibility: values.visibility,
     location: values.location ?? null,
     description: values.description ?? null,
+    locationVisible: values.locationVisible,
+    descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
+    fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
+    details: values.details,
   }
 }
 
@@ -79,8 +117,15 @@ export interface SeriesSubmitInput {
   readonly location: string | null
   readonly color: string | null
   readonly visibility?: Visibility
+  /** Fill fields, like visibility; absent lets the server apply shareDetailsByDefault. */
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** Fixed (cybond-specs#9) — a fill field like tracking. */
+  readonly fixed: boolean
+  /** A fill field: stamped onto each occurrence at generation. */
+  readonly details?: readonly DetailBlock[]
   readonly freq: EventFormRecurrence['freq']
   readonly weekdays?: readonly number[]
   readonly dayOfMonth?: number
@@ -131,8 +176,12 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     location: values.location ?? null,
     color: values.color ?? null,
     visibility: values.visibility,
+    locationVisible: values.locationVisible,
+    descriptionVisible: values.descriptionVisible,
     tracked: values.tracked ?? false,
+    fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
+    details: values.details,
     freq: recurrence.freq,
     weekdays: recurrence.weekdays,
     dayOfMonth: recurrence.dayOfMonth,

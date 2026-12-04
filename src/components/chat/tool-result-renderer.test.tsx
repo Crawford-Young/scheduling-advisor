@@ -1,7 +1,14 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { getEventsForDay } from '@/server/actions/day-events'
+import { localDayRange } from '@/lib/chat/day-range'
 import { ToolResultRenderer } from './tool-result-renderer'
+
+// ProposeEventResult looks the proposal's local day up ONCE and passes the
+// result to both the card and the slotted preview (cybond-specs#9).
+vi.mock('@/server/actions/day-events', () => ({ getEventsForDay: vi.fn() }))
+const getEventsForDayMock = vi.mocked(getEventsForDay)
 
 vi.mock('@/lib/ui', () => ({
   WeekCalendarView: () => <div data-testid="week-cal" />,
@@ -50,14 +57,21 @@ vi.mock('@/components/chat/event-proposal-card', () => ({
     onConfirmed,
     onDenied,
     preview,
+    dayRange,
+    dayLookup,
   }: {
     title: string
     onConfirmed: (created: { id: string; title: string; start: string; end: string }) => void
     onDenied: (reason: string) => void
     preview?: React.ReactNode
+    dayRange: unknown
+    dayLookup: unknown
   }) => (
     <div>
       <span>{title}</span>
+      <span data-testid="card-day" data-range={JSON.stringify(dayRange)}>
+        {JSON.stringify(dayLookup)}
+      </span>
       <button
         onClick={() =>
           onConfirmed({
@@ -77,20 +91,24 @@ vi.mock('@/components/chat/event-proposal-card', () => ({
 }))
 vi.mock('@/components/chat/day-proposal-preview', () => ({
   DayProposalPreview: ({
-    date,
+    range,
+    events,
     state,
     recurrence,
   }: {
-    date: string
+    range: unknown
+    events: readonly { title: string }[]
     state: string
     recurrence?: string
   }) => (
     <div
       data-testid="day-preview"
-      data-date={date}
+      data-range={JSON.stringify(range)}
       data-state={state}
       data-recurrence={recurrence}
-    />
+    >
+      {events.map((e) => e.title).join(',')}
+    </div>
   ),
 }))
 
@@ -349,6 +367,61 @@ describe('ToolResultRenderer', () => {
       start: '09:00',
       end: '10:00',
     }
+    const RANGE = JSON.stringify(localDayRange('2026-06-02'))
+    const workEvent = {
+      id: 'w',
+      title: 'Work',
+      start: new Date(2026, 5, 2, 9).toISOString(),
+      end: new Date(2026, 5, 2, 17).toISOString(),
+      fixed: true,
+      allDay: false,
+    }
+
+    beforeEach(() => {
+      getEventsForDayMock.mockReset()
+      getEventsForDayMock.mockResolvedValue([workEvent])
+    })
+
+    it('looks the local day up once and shares the events with the card and the preview', async () => {
+      render(
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('proposeEvent', proposal)}
+          inlineDayPreview
+        />,
+      )
+      expect(screen.getByTestId('card-day')).toHaveTextContent('{"status":"loading"}')
+      expect(screen.getByTestId('card-day')).toHaveAttribute('data-range', RANGE)
+      const preview = await screen.findByTestId('day-preview')
+      expect(preview).toHaveTextContent('Work')
+      expect(preview).toHaveAttribute('data-range', RANGE)
+      expect(screen.getByTestId('card-day')).toHaveTextContent('"status":"ready"')
+      expect(screen.getByTestId('card-day')).toHaveTextContent('"title":"Work"')
+      expect(getEventsForDayMock).toHaveBeenCalledTimes(1)
+      expect(getEventsForDayMock).toHaveBeenCalledWith(localDayRange('2026-06-02'))
+    })
+
+    it('looks the day up for the card even without the inline preview', async () => {
+      render(<ToolResultRenderer toolInvocation={makeInvocation('proposeEvent', proposal)} />)
+      await waitFor(() =>
+        expect(screen.getByTestId('card-day')).toHaveTextContent('"status":"ready"'),
+      )
+      expect(getEventsForDayMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('slots no preview while the lookup is pending or after it fails', async () => {
+      getEventsForDayMock.mockRejectedValue(new Error('offline'))
+      render(
+        <ToolResultRenderer
+          toolInvocation={makeInvocation('proposeEvent', proposal)}
+          inlineDayPreview
+        />,
+      )
+      expect(screen.queryByTestId('day-preview')).not.toBeInTheDocument()
+      await waitFor(() =>
+        expect(screen.getByTestId('card-day')).toHaveTextContent('{"status":"failed"}'),
+      )
+      expect(screen.queryByTestId('day-preview')).not.toBeInTheDocument()
+    })
 
     it('fires onEventProposed exactly once on mount with the tool-call proposal', () => {
       const onEventProposed = vi.fn()
@@ -410,15 +483,14 @@ describe('ToolResultRenderer', () => {
       expect(screen.queryByTestId('day-preview')).not.toBeInTheDocument()
     })
 
-    it('slots the day preview in ghost state when inlineDayPreview is set', () => {
+    it('slots the day preview in ghost state when inlineDayPreview is set', async () => {
       render(
         <ToolResultRenderer
           toolInvocation={makeInvocation('proposeEvent', proposal)}
           inlineDayPreview
         />,
       )
-      const preview = screen.getByTestId('day-preview')
-      expect(preview).toHaveAttribute('data-date', '2026-06-02')
+      const preview = await screen.findByTestId('day-preview')
       expect(preview).toHaveAttribute('data-state', 'ghost')
     })
 
@@ -430,6 +502,7 @@ describe('ToolResultRenderer', () => {
           inlineDayPreview
         />,
       )
+      await screen.findByTestId('day-preview')
       await user.click(screen.getByText('proposal-confirm'))
       expect(screen.getByTestId('day-preview')).toHaveAttribute('data-state', 'confirmed')
     })
@@ -442,6 +515,7 @@ describe('ToolResultRenderer', () => {
           inlineDayPreview
         />,
       )
+      await screen.findByTestId('day-preview')
       await user.click(screen.getByText('proposal-deny'))
       expect(screen.getByTestId('day-preview')).toHaveAttribute('data-state', 'removed')
     })
@@ -480,14 +554,14 @@ describe('ToolResultRenderer', () => {
       )
     })
 
-    it('threads the recurrence frequency into the slotted day preview', () => {
+    it('threads the recurrence frequency into the slotted day preview', async () => {
       render(
         <ToolResultRenderer
           toolInvocation={makeInvocation('proposeEvent', recurringProposal)}
           inlineDayPreview
         />,
       )
-      expect(screen.getByTestId('day-preview')).toHaveAttribute('data-recurrence', 'weekly')
+      expect(await screen.findByTestId('day-preview')).toHaveAttribute('data-recurrence', 'weekly')
     })
   })
 })

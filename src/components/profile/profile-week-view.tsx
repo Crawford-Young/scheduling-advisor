@@ -3,7 +3,8 @@ import * as React from 'react'
 import { useRouter } from 'next/navigation'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
-import type { ProfileWeekEvent } from '@/server/queries/profile'
+import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
+import { SharedDetailsView } from './shared-details-view'
 
 const BUSY_TITLE = 'Busy'
 const HOUR_START = 0
@@ -50,6 +51,19 @@ function toLibraryEvent(event: ProfileWeekEvent): CalendarEvent {
  */
 export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): React.JSX.Element {
   const router = useRouter()
+  // Event id → the blocks the owner shared (cybond-specs#8), from the
+  // server-built shape: hidden blocks never reached this component. A busy
+  // event has none. resyncToken interaction: none — the popover reads this
+  // map, built from the `events` PROP keyed by event id, not the library's
+  // `localEvents`, so fresh props bring fresh blocks with no bump;
+  // `resyncToken={weekStart}` below is unchanged.
+  const sharedBlocks = React.useMemo(() => {
+    const byId = new Map<string, readonly SharedDetailBlock[]>()
+    for (const event of events) {
+      if (event.kind === 'public' && event.details.length > 0) byId.set(event.id, event.details)
+    }
+    return byId
+  }, [events])
 
   return (
     <div data-testid="profile-week-calendar" className="overflow-x-auto">
@@ -72,6 +86,12 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
           resyncToken={weekStart}
           hourStart={HOUR_START}
           hourCount={HOUR_COUNT}
+          // The library popover already shows the location and description
+          // (present only when shared); this adds the shared blocks.
+          renderEventPopover={(e) => {
+            const blocks = sharedBlocks.get(e.id)
+            return blocks === undefined ? null : <SharedDetailsView blocks={blocks} />
+          }}
           onWeekChange={(week) => {
             const params = new URLSearchParams(window.location.search)
             params.set('week', week)

@@ -4,7 +4,6 @@ import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
-import { getSeriesForUser } from '@/server/queries/series'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -15,6 +14,8 @@ import {
 } from '@/lib/calendar-windows'
 import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
+import { buildDetailViews } from '@/lib/detail-views'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 const MINUTES_PER_HOUR = 60
 
@@ -51,13 +52,20 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  const [dbEvents, series] = await Promise.all([getUserEvents(), getSeriesForUser(session.user.id)])
+  const dbEvents = await getUserEvents()
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
-  const timedEvents = dbEvents.filter((e) => e.startAt !== null && e.endAt !== null)
-  // Event id → one-line plan summary for the chip popover's session block
-  // (event plan wins, else its series' plan).
-  const sessionSummaries = buildSessionSummaries(timedEvents, series)
+  // Each event's details are validated once here (an invalid list is reported
+  // and reads as empty), then feed the summaries, the popover views and the
+  // edit dialog's seed.
+  const timedEvents = dbEvents
+    .filter((e) => e.startAt !== null && e.endAt !== null)
+    .map((e) => ({ ...e, details: parseStoredDetails(e.details, 'event') }))
+  // Event id → one-line plan summary for the chip popover's session block,
+  // from the event's own exercise block only (no series fallback).
+  const sessionSummaries = buildSessionSummaries(timedEvents)
+  // Event id → read-only note/checklist/link views for the chip popover.
+  const detailViews = buildDetailViews(timedEvents)
   const events = timedEvents.map((e) => ({
     id: e.id,
     title: e.title,
@@ -68,8 +76,11 @@ export default async function CalendarPage({
     location: e.location ?? null,
     description: e.description ?? null,
     status: e.status,
-    locked: e.locked,
+    fixed: e.fixed,
     visibility: e.visibility,
+    locationVisible: e.locationVisible,
+    descriptionVisible: e.descriptionVisible,
+    details: e.details,
   }))
 
   return (
@@ -84,7 +95,9 @@ export default async function CalendarPage({
           dayWindows={dayWindows}
           use24h={prefs?.use24h ?? false}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
+          shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
           sessionSummaries={sessionSummaries}
+          detailViews={detailViews}
         />
       </div>
     </ViewTransition>

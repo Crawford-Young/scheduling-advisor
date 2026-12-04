@@ -1,6 +1,7 @@
 import { z } from 'zod'
-import { visibilitySchema } from '@/lib/schemas/visibility'
+import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
+import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 
 const MAX_TITLE_LENGTH = 200
 const MAX_COLOR_LENGTH = 32
@@ -18,7 +19,12 @@ const eventBaseShape = z.object({
   visibility: visibilitySchema.optional(),
   location: z.string().max(MAX_LOCATION_LENGTH).nullable().optional(),
   description: z.string().max(MAX_DESCRIPTION_LENGTH).nullable().optional(),
+  ...detailVisibilityShape,
   ...trackingShape,
+  // Fixed (cybond-specs#9): can't be moved or resized. `updateEvent` refuses a
+  // time change on a fixed row unless the same call sets `fixed: false`.
+  fixed: z.boolean().optional(),
+  details: detailBlocksSchema.optional(),
 })
 
 // An event's end must land strictly after its start. Either side missing
@@ -48,9 +54,6 @@ export type CreateEvent = z.infer<typeof createEventSchema>
 export const updateEventSchema = eventBaseShape.partial().extend({
   id: z.uuid(),
   status: eventStatusSchema.optional(),
-  // Manual move/resize gate (mirrors tasks.locked) — UI-only, no server-side
-  // startAt/endAt guard by design.
-  locked: z.boolean().optional(),
 })
 
 export type UpdateEvent = z.infer<typeof updateEventSchema>

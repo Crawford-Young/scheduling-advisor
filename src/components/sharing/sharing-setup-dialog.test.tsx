@@ -1,0 +1,183 @@
+import { act, cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
+import { SharingSetupDialog } from './sharing-setup-dialog'
+import { answerSharingSetup } from '@/server/actions/sharing-setup'
+
+vi.mock('@/server/actions/sharing-setup', () => ({ answerSharingSetup: vi.fn() }))
+
+// The splash context is driven per test: the step must wait until the splash
+// is settled (ended, or not playing this session) and not active.
+const splash = vi.hoisted(() => ({ splashActive: false, splashSettled: true }))
+vi.mock('@/components/splash/splash-provider', () => ({
+  useSplash: () => ({
+    splashActive: splash.splashActive,
+    splashSettled: splash.splashSettled,
+    showSplash: vi.fn(),
+    endSplash: vi.fn(),
+    skipSplash: vi.fn(),
+  }),
+}))
+
+const TITLE = 'Share with friends?'
+const BODY =
+  'Show your events and their details to friends. You can change this any time in Settings.'
+const THEMES = ['dark', 'light'] as const
+// Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design (the
+// focus trap); the same disable every dialog axe test in this repo documents.
+const DIALOG_AXE_OPTIONS = { rules: { 'aria-hidden-focus': { enabled: false } } }
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined
+  const promise = new Promise<T>((r) => {
+    resolve = r
+  })
+  return { promise, resolve }
+}
+
+describe('SharingSetupDialog', () => {
+  beforeEach(() => {
+    splash.splashActive = false
+    splash.splashSettled = true
+    vi.mocked(answerSharingSetup).mockReset()
+  })
+
+  afterEach(() => {
+    document.documentElement.className = ''
+    cleanup()
+  })
+
+  it('asks the question with both answers once the splash is settled', () => {
+    render(<SharingSetupDialog />)
+    const dialog = screen.getByRole('dialog', { name: TITLE })
+    expect(dialog).toHaveAccessibleDescription(BODY)
+    expect(screen.getByRole('button', { name: 'Share with friends' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Keep private' })).toBeInTheDocument()
+  })
+
+  it('stays closed while the splash is unsettled (before it decides to play)', () => {
+    splash.splashSettled = false
+    render(<SharingSetupDialog />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('stays closed while the splash is playing, and opens once it ends', () => {
+    splash.splashSettled = false
+    splash.splashActive = true
+    const { rerender } = render(<SharingSetupDialog />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    splash.splashActive = false
+    splash.splashSettled = true
+    rerender(<SharingSetupDialog />)
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+  })
+
+  it('accepting sends { accept: true } and closes on success', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      data: { accepted: true, sharingSetupAt: new Date() },
+    })
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Share with friends' }))
+    expect(answerSharingSetup).toHaveBeenCalledWith({ accept: true })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('declining sends { accept: false } and closes on success', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      data: { accepted: false, sharingSetupAt: new Date() },
+    })
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(answerSharingSetup).toHaveBeenCalledWith({ accept: false })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('a failed answer stays open with an inline alert, announced again on a repeat', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValue({ error: 'Failed to save your answer' })
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Share with friends' }))
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent("Couldn't save your answer. Try again.")
+    const first = alert.firstElementChild
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+    // A new node for the same text, so screen readers announce it again.
+    expect(screen.getByRole('alert').firstElementChild).not.toBe(first)
+  })
+
+  it('a thrown action counts as a failed answer, not a crash', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockRejectedValueOnce(new Error('network'))
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+  })
+
+  it('marks both answers aria-disabled while one is saving (never natively disabled)', async () => {
+    const user = userEvent.setup()
+    const pending = deferred<Awaited<ReturnType<typeof answerSharingSetup>>>()
+    vi.mocked(answerSharingSetup).mockReturnValueOnce(pending.promise)
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Share with friends' }))
+    const accept = screen.getByRole('button', { name: 'Share with friends' })
+    const decline = screen.getByRole('button', { name: 'Keep private' })
+    expect(accept).toHaveAttribute('aria-disabled', 'true')
+    expect(decline).toHaveAttribute('aria-disabled', 'true')
+    expect(accept).not.toBeDisabled()
+    // A second click while saving sends nothing more.
+    await user.click(decline)
+    expect(answerSharingSetup).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      pending.resolve({ data: { accepted: true, sharingSetupAt: new Date() } })
+    })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('Escape closes it without an answer', async () => {
+    const user = userEvent.setup()
+    render(<SharingSetupDialog />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(answerSharingSetup).not.toHaveBeenCalled()
+  })
+
+  it('close then reopen (the next visit) starts fresh, with no stale error', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    const first = render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    first.unmount()
+
+    render(<SharingSetupDialog />)
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    expect(screen.getByRole('button', { name: 'Share with friends' })).not.toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
+  })
+
+  it('has no axe violations in either theme, with and without the error', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    render(<SharingSetupDialog />)
+    for (const theme of THEMES) {
+      document.documentElement.className = theme
+      expect(await axe(document.body, DIALOG_AXE_OPTIONS)).toHaveNoViolations()
+    }
+    await user.click(screen.getByRole('button', { name: 'Share with friends' }))
+    expect(screen.getByRole('alert')).not.toBeEmptyDOMElement()
+    for (const theme of THEMES) {
+      document.documentElement.className = theme
+      expect(await axe(document.body, DIALOG_AXE_OPTIONS)).toHaveNoViolations()
+    }
+  })
+})

@@ -5,7 +5,7 @@
 // generate a series' upcoming events. Replaces `event-generation.ts` (the
 // activity-schedule core, retired at A3) with day-iteration over any of the
 // four recurrence frequencies instead of week-anchor iteration over slots.
-import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { Visibility } from '@/lib/schemas/visibility'
 
 const DAYS_PER_WEEK = 7
@@ -47,9 +47,14 @@ export interface GeneratedEventSeed {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  // Per-detail visibility (cybond-specs#8) — fill fields like visibility.
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   readonly tracked: boolean
   readonly weeklyTarget: number | null
-  readonly plan: SessionPlan | null
+  // Fixed (cybond-specs#9) — a fill field like tracking.
+  readonly fixed: boolean
+  readonly details: readonly DetailBlock[]
   readonly startAt: Date
   readonly endAt: Date
 }
@@ -61,10 +66,15 @@ export interface GenerationSeries {
   readonly location: string | null
   readonly color: string | null
   readonly visibility: Visibility
+  // Per-detail visibility (cybond-specs#8) — fill fields like visibility.
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   // Tracking fill fields — stamped onto each occurrence like visibility.
   readonly tracked: boolean
   readonly weeklyTarget: number | null
-  readonly plan: SessionPlan | null
+  // Fixed (cybond-specs#9) — a fill field, never generation-affecting.
+  readonly fixed: boolean
+  readonly details: readonly DetailBlock[]
   readonly freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   readonly weekdays: readonly number[] | null
   readonly dayOfMonth: number | null
@@ -286,9 +296,12 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           location: series.location,
           color: series.color,
           visibility: series.visibility,
+          locationVisible: series.locationVisible,
+          descriptionVisible: series.descriptionVisible,
           tracked: series.tracked,
           weeklyTarget: series.weeklyTarget,
-          plan: series.plan,
+          fixed: series.fixed,
+          details: series.details,
           startAt: slotStart,
           endAt: new Date(t + series.durationMin * MS_PER_MINUTE),
         })

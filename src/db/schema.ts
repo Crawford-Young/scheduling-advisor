@@ -13,7 +13,8 @@ import {
   boolean,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
-import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { CheckInResults } from '@/lib/schemas/session-plan'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
 
@@ -110,6 +111,11 @@ export const calendarPrefs = pgTable('calendar_prefs', {
   })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8): seeds the location, description
+  // and each new block's Shared toggle in create flows. Hidden by default.
+  shareDetailsByDefault: boolean('share_details_by_default').notNull().default(false),
+  // When the one-time sharing setup step was answered; null = never asked.
+  sharingSetupAt: timestamp('sharing_setup_at', { withTimezone: true, mode: 'date' }),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
 
@@ -185,11 +191,19 @@ export const eventSeries = pgTable('event_series', {
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8) — FILL fields like visibility.
+  locationVisible: boolean('location_visible').notNull().default(false),
+  descriptionVisible: boolean('description_visible').notNull().default(false),
   // Tracking (habits slice 1) — FILL fields like visibility: stamped onto each
   // generated occurrence, never retro-edited onto existing rows.
   tracked: boolean('tracked').notNull().default(false),
   weeklyTarget: integer('weekly_target'),
-  plan: jsonb('plan').$type<SessionPlan>(),
+  // Typed detail blocks (detail-blocks.ts). On a series, a fill field like the
+  // others: stamped onto each generated occurrence, never retro-edited.
+  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+  // Fixed (cybond-specs#9) — a FILL field: stamped onto each generated
+  // occurrence, never retro-edited, not generation-affecting.
+  fixed: boolean('fixed').notNull().default(false),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -226,15 +240,23 @@ export const events = pgTable('events', {
   status: text('status', { enum: ['pending', 'completed'] })
     .notNull()
     .default('pending'),
-  locked: boolean('locked').notNull().default(false),
+  // Fixed (cybond-specs#9): can't be moved or resized; updateEvent refuses a
+  // time change unless the same call sets fixed:false. Replaces the UI-only
+  // `locked` column, dropped (with `plan`) by migration 0032.
+  fixed: boolean('fixed').notNull().default(false),
   color: text('color'),
   visibility: text('visibility', { enum: ['public', 'friends', 'busy', 'private'] })
     .notNull()
     .default('private'),
+  // Per-detail visibility (cybond-specs#8): shown to a viewer who sees the
+  // full event only when on. Hidden by default.
+  locationVisible: boolean('location_visible').notNull().default(false),
+  descriptionVisible: boolean('description_visible').notNull().default(false),
   // Tracking (habits slice 1): a tracked event is a habit occurrence.
   tracked: boolean('tracked').notNull().default(false),
   weeklyTarget: integer('weekly_target'),
-  plan: jsonb('plan').$type<SessionPlan>(),
+  // Typed detail blocks (detail-blocks.ts); the exercise block holds the session plan.
+  details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })

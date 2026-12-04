@@ -4,10 +4,10 @@ import { z } from 'zod'
 import { and, eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events, eventSeries } from '@/db/schema'
+import { checkIns, events } from '@/db/schema'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
-import { resolveSessionPlan } from '@/lib/session-plan-format'
+import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import {
   checkInResultsSchema,
   sessionRouteSchema,
@@ -48,15 +48,25 @@ function expectedValueCount(count: number, perSide: boolean | undefined): number
   return perSide === true ? count * PER_SIDE_FACTOR : count
 }
 
-/** A sets or hold actual must record exactly one value per planned set or hold (per side). */
-function countMismatch(name: string, dose: Dose, actual: CheckInActual): string | null {
+/**
+ * A sets or hold actual must record exactly one value per planned set or hold,
+ * two when per side. `perSide` is the dose's own flag, or — for a circuit
+ * part — the part's flag OR its circuit's, since a per-side circuit runs every
+ * part on each side.
+ */
+function countMismatch(
+  name: string,
+  dose: Dose,
+  actual: CheckInActual,
+  perSide: boolean | undefined = dose.perSide,
+): string | null {
   let expected: number
   let actualCount: number
   if (dose.kind === 'sets' && actual.kind === 'sets') {
-    expected = expectedValueCount(dose.sets, dose.perSide)
+    expected = expectedValueCount(dose.sets, perSide)
     actualCount = actual.reps.length
   } else if (dose.kind === 'hold' && actual.kind === 'hold') {
-    expected = expectedValueCount(dose.holds, dose.perSide)
+    expected = expectedValueCount(dose.holds, perSide)
     actualCount = actual.holdSec.length
   } else {
     return null
@@ -73,7 +83,8 @@ function actualMismatch(name: string, dose: Dose, actual: CheckInActual): string
     const part = dose.parts.find((p) => p.id === partId)
     if (part === undefined) return `Unknown part: ${partId}`
     if (partActual.kind !== part.dose.kind) return `${part.name} is measured as ${part.dose.kind}`
-    const count = countMismatch(part.name, part.dose, partActual)
+    const partPerSide = part.dose.perSide === true || dose.perSide === true
+    const count = countMismatch(part.name, part.dose, partActual, partPerSide)
     if (count !== null) return count
   }
   return null
@@ -117,18 +128,16 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
       id: events.id,
       seriesId: events.seriesId,
       startAt: events.startAt,
-      eventPlan: events.plan,
-      seriesPlan: eventSeries.plan,
+      details: events.details,
     })
     .from(events)
-    .leftJoin(eventSeries, and(eq(events.seriesId, eventSeries.id), eq(eventSeries.userId, userId)))
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (event === undefined) return { error: 'Event not found' }
   // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
   if (event.startAt === null) return { error: 'This session has no time' }
 
-  const plan = resolveSessionPlan(event.eventPlan, event.seriesPlan)
+  const plan = resolveExerciseBlock(event.details)?.plan ?? null
   if (plan === null) return { error: 'This session has no plan' }
   const route = resolveRoute(plan, parsed.data.routeId)
   if (typeof route === 'string') return { error: route }

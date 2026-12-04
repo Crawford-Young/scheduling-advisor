@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import {
   buildSessionSummaries,
@@ -6,7 +7,7 @@ import {
   formatItemCount,
   formatSeconds,
   formatSessionWhen,
-  resolveSessionPlan,
+  resolveExerciseBlock,
   sessionDurationMinutes,
   summarizeSessionPlan,
 } from './session-plan-format'
@@ -231,61 +232,66 @@ describe('summarizeSessionPlan', () => {
   })
 })
 
-describe('resolveSessionPlan', () => {
-  it('prefers a valid event plan over the series plan', () => {
-    expect(resolveSessionPlan(ONE_ROUTE_PLAN, TWO_ROUTE_PLAN)).toEqual(ONE_ROUTE_PLAN)
+function exercise(plan: SessionPlan, id = 'ex'): DetailBlock {
+  return { id, kind: 'exercise', plan, shared: false }
+}
+
+const NOTE: DetailBlock = { id: 'n1', kind: 'note', text: 'Bring water', shared: false }
+
+describe('resolveExerciseBlock', () => {
+  it("returns the event's own exercise block", () => {
+    expect(resolveExerciseBlock([exercise(ONE_ROUTE_PLAN)])).toEqual(exercise(ONE_ROUTE_PLAN))
   })
 
-  it('falls back to the series plan when the event has none', () => {
-    expect(resolveSessionPlan(null, TWO_ROUTE_PLAN)).toEqual(TWO_ROUTE_PLAN)
-    expect(resolveSessionPlan(undefined, TWO_ROUTE_PLAN)).toEqual(TWO_ROUTE_PLAN)
+  it('finds the exercise block among other blocks', () => {
+    expect(resolveExerciseBlock([NOTE, exercise(ONE_ROUTE_PLAN)])).toEqual(exercise(ONE_ROUTE_PLAN))
   })
 
-  it('returns null when neither has a plan, reporting nothing', () => {
-    expect(resolveSessionPlan(null, null)).toBeNull()
+  it('returns null for an event with no exercise block, reporting nothing', () => {
+    expect(resolveExerciseBlock([])).toBeNull()
+    expect(resolveExerciseBlock([NOTE])).toBeNull()
+    expect(resolveExerciseBlock(null)).toBeNull()
+    expect(resolveExerciseBlock(undefined)).toBeNull()
     expect(reportMessage).not.toHaveBeenCalled()
   })
 
-  it('reports an invalid event plan and falls back to the series plan', () => {
-    expect(resolveSessionPlan({ routes: [] }, TWO_ROUTE_PLAN)).toEqual(TWO_ROUTE_PLAN)
+  it('reports an invalid event list as the event and treats it as absent', () => {
+    expect(resolveExerciseBlock('garbage')).toBeNull()
     expect(reportMessage).toHaveBeenCalledOnce()
-    expect(vi.mocked(reportMessage).mock.calls[0]![0]).toMatch(/event/)
+    expect(reportMessage).toHaveBeenCalledWith('Invalid details on event; ignoring them')
   })
 
-  it('reports an invalid series plan and treats it as absent', () => {
-    expect(resolveSessionPlan(null, 'garbage')).toBeNull()
+  it('treats a list with a malformed exercise plan as invalid', () => {
+    expect(resolveExerciseBlock([{ id: 'ex', kind: 'exercise', plan: { routes: [] } }])).toBeNull()
     expect(reportMessage).toHaveBeenCalledOnce()
-    expect(vi.mocked(reportMessage).mock.calls[0]![0]).toMatch(/series/)
+  })
+
+  it('still resolves a plan whose only flaw is a diagram, without that diagram', () => {
+    const route = ONE_ROUTE_PLAN.routes[0]!
+    const items = route.items.map((item, i) =>
+      i === 0 ? { ...item, diagram: { shapes: [] } } : item,
+    )
+    const stored = [{ ...exercise(ONE_ROUTE_PLAN), plan: { routes: [{ ...route, items }] } }]
+    expect(resolveExerciseBlock(stored)).toEqual(exercise(ONE_ROUTE_PLAN))
+    expect(reportMessage).toHaveBeenCalledOnce()
+    expect(reportMessage).toHaveBeenCalledWith(
+      'Dropped an invalid diagram from stored details on event at [0].plan.routes[0].items[0].diagram',
+    )
   })
 })
 
 describe('buildSessionSummaries', () => {
-  it('maps each event with a resolvable plan to its summary', () => {
-    const summaries = buildSessionSummaries(
-      [
-        { id: 'e1', seriesId: null, plan: ONE_ROUTE_PLAN },
-        { id: 'e2', seriesId: 's1', plan: null },
-        { id: 'e3', seriesId: null, plan: null },
-        { id: 'e4', seriesId: 'missing', plan: null },
-      ],
-      [{ id: 's1', plan: TWO_ROUTE_PLAN }],
-    )
+  it("maps each event with its own exercise block to that block's summary", () => {
+    const summaries = buildSessionSummaries([
+      { id: 'e1', details: [exercise(ONE_ROUTE_PLAN)] },
+      { id: 'e2', details: [NOTE, exercise(TWO_ROUTE_PLAN)] },
+      { id: 'e3', details: [] },
+      { id: 'e4', details: [NOTE] },
+    ])
     expect(summaries).toEqual({
       e1: '4 items · Squat, Push-up, Row …',
       e2: '1 item · Squat',
     })
-  })
-
-  it('reports an invalid series plan once, not once per occurrence', () => {
-    const summaries = buildSessionSummaries(
-      [
-        { id: 'e1', seriesId: 's1', plan: null },
-        { id: 'e2', seriesId: 's1', plan: null },
-      ],
-      [{ id: 's1', plan: { routes: 'nope' } }],
-    )
-    expect(summaries).toEqual({})
-    expect(reportMessage).toHaveBeenCalledOnce()
   })
 })
 

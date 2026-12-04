@@ -18,8 +18,10 @@ import {
   type EventFormRecurrence,
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
+import { editTimeFields } from '@/components/forms/event-form-submit'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
@@ -63,6 +65,23 @@ function ConfirmDeleteDialog({
 }
 
 /**
+ * The location/description Shared flags of a submit, present only when the
+ * dialog emitted them (it always does) — so a save never clears them by
+ * omission (cybond-specs#8).
+ */
+function sharingFields(values: EventFormValues): {
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+} {
+  return {
+    ...(values.locationVisible !== undefined ? { locationVisible: values.locationVisible } : {}),
+    ...(values.descriptionVisible !== undefined
+      ? { descriptionVisible: values.descriptionVisible }
+      : {}),
+  }
+}
+
+/**
  * The tracking keys of a submit, present only when the dialog emitted them
  * (it does whenever it shows the tracking fields) — so an edit never clears a
  * row's tracking by omission.
@@ -73,6 +92,14 @@ function trackingFields(
   return values.tracked === undefined
     ? {}
     : { tracked: values.tracked, weeklyTarget: values.weeklyTarget ?? null }
+}
+
+/**
+ * The Fixed flag of a submit, present only when the dialog emitted it (it
+ * always does) — so a save never clears it by omission (cybond-specs#9).
+ */
+function fixedField(values: EventFormValues): { readonly fixed?: boolean } {
+  return values.fixed !== undefined ? { fixed: values.fixed } : {}
 }
 
 // ── Event rows (one-off events — never habits) ────────────────────────────────────────────────────────
@@ -90,12 +117,21 @@ export interface EventActionsRow {
   readonly status: EventStatus
   /** Who can see this event when it surfaces on someone else's profile view. */
   readonly visibility: Visibility
+  /** Per-detail sharing (cybond-specs#8); seeds the dialog's Shared toggles. */
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
+  /** Fixed (cybond-specs#9); seeds the dialog's Fixed switch. */
+  readonly fixed: boolean
+  /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
+  readonly details: readonly DetailBlock[]
 }
 
 export interface UseEventActionsArgs {
   readonly event: EventActionsRow
   /** Display event times as 24-hour in the event dialog. */
   readonly use24h?: boolean
+  /** Account default for the Shared flag of blocks added in the edit dialog. */
+  readonly shareDetailsByDefault?: boolean
 }
 
 export interface UseEventActionsResult {
@@ -109,7 +145,11 @@ export interface UseEventActionsResult {
 }
 
 /** Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent) wiring for a one-off event. */
-export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEventActionsResult {
+export function useEventActions({
+  event,
+  use24h,
+  shareDetailsByDefault,
+}: UseEventActionsArgs): UseEventActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
@@ -135,13 +175,18 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
       const result = await updateEvent({
         id: event.id,
         title: values.title,
-        startAt: values.startAt ?? null,
-        endAt: values.endAt ?? null,
-        allDay: values.allDay ?? false,
+        // No time while the event stays fixed; the new time with fixed:false otherwise.
+        ...editTimeFields(values, event.fixed),
         color: values.color ?? null,
         visibility: values.visibility,
         location: values.location ?? null,
         description: values.description ?? null,
+        ...sharingFields(values),
+        // Turning Fixed off and moving the event saves both in this ONE call,
+        // which is what lets updateEvent's fixed guard accept the time change.
+        ...fixedField(values),
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -174,6 +219,7 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
+          shareDetailsByDefault={shareDetailsByDefault}
           initialValues={{
             title: event.title,
             startAt: event.startAt ?? undefined,
@@ -183,6 +229,10 @@ export function useEventActions({ event, use24h }: UseEventActionsArgs): UseEven
             visibility: event.visibility,
             location: event.location ?? undefined,
             description: event.description ?? undefined,
+            locationVisible: event.locationVisible,
+            descriptionVisible: event.descriptionVisible,
+            fixed: event.fixed,
+            details: event.details,
           }}
         />
       )}
@@ -239,9 +289,14 @@ export interface SeriesActionsRow {
   readonly color: string | null
   /** Who can see this series' occurrences when they surface on someone else's profile view. */
   readonly visibility: Visibility
+  /** Fill fields like visibility (cybond-specs#8); seed the dialog's Shared toggles. */
+  readonly locationVisible: boolean
+  readonly descriptionVisible: boolean
   /** Tracked = a habit. A fill field: applies to occurrences generated after the edit. */
   readonly tracked: boolean
   readonly weeklyTarget: number | null
+  /** Fixed (cybond-specs#9). A fill field: applies to occurrences generated after the edit. */
+  readonly fixed: boolean
   readonly freq: SeriesFreq
   readonly weekdays: readonly number[] | null
   readonly dayOfMonth: number | null
@@ -252,6 +307,8 @@ export interface SeriesActionsRow {
   readonly durationMin: number
   /** ISO instant, or null for no end date. */
   readonly until: string | null
+  /** A fill field: an edit applies to occurrences generated afterwards only. */
+  readonly details: readonly DetailBlock[]
 }
 
 export interface UseSeriesActionsArgs {
@@ -260,6 +317,8 @@ export interface UseSeriesActionsArgs {
   readonly use24h?: boolean
   /** Auto-open the edit dialog on mount — the `/habits?edit=<seriesId>` deep link. */
   readonly initialEditOpen?: boolean
+  /** Account default for the Shared flag of blocks added in the edit dialog. */
+  readonly shareDetailsByDefault?: boolean
 }
 
 export interface UseSeriesActionsResult {
@@ -385,6 +444,7 @@ export function useSeriesActions({
   series,
   use24h,
   initialEditOpen,
+  shareDetailsByDefault,
 }: UseSeriesActionsArgs): UseSeriesActionsResult {
   const router = useRouter()
   const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
@@ -402,6 +462,25 @@ export function useSeriesActions({
     const end = values.endAt ? new Date(values.endAt) : start
     const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
     const durationMin = Math.round((end.getTime() - start.getTime()) / MS_PER_MINUTE)
+    // While a fixed series STAYS fixed its Repeat and time are read-only, so the
+    // rule is not sent (updateSeries refuses a rule change on a fixed series) —
+    // and nothing is lost: switching Fixed back on in the dialog restores the
+    // seeded rule and time. Turning Fixed off sends it with fixed:false in this
+    // one call (cybond-specs#9).
+    const rule =
+      series.fixed && values.fixed === true
+        ? {}
+        : {
+            freq: recurrence.freq,
+            weekdays: recurrence.weekdays,
+            dayOfMonth: recurrence.dayOfMonth,
+            nthOrdinal: recurrence.nthOrdinal,
+            nthWeekday: recurrence.nthWeekday,
+            month: recurrence.month,
+            startMinutes,
+            durationMin,
+            until: untilStringToDate(recurrence.until),
+          }
 
     startTransition(async () => {
       const result = await updateSeries({
@@ -411,16 +490,12 @@ export function useSeriesActions({
         location: values.location ?? null,
         color: values.color ?? null,
         visibility: values.visibility,
-        freq: recurrence.freq,
-        weekdays: recurrence.weekdays,
-        dayOfMonth: recurrence.dayOfMonth,
-        nthOrdinal: recurrence.nthOrdinal,
-        nthWeekday: recurrence.nthWeekday,
-        month: recurrence.month,
-        startMinutes,
-        durationMin,
-        until: untilStringToDate(recurrence.until),
+        ...rule,
+        ...sharingFields(values),
+        // Present only when the dialog's list changed; absent leaves it stored.
+        ...(values.details !== undefined ? { details: values.details } : {}),
         ...trackingFields(values),
+        ...fixedField(values),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -453,6 +528,7 @@ export function useSeriesActions({
           isPending={isPending}
           use24h={use24h}
           showTracking
+          shareDetailsByDefault={shareDetailsByDefault}
           initialValues={{
             tracked: series.tracked,
             weeklyTarget: series.weeklyTarget,
@@ -463,7 +539,11 @@ export function useSeriesActions({
             visibility: series.visibility,
             location: series.location ?? undefined,
             description: series.description ?? undefined,
+            locationVisible: series.locationVisible,
+            descriptionVisible: series.descriptionVisible,
+            fixed: series.fixed,
             recurrence: buildSeriesRecurrence(series),
+            details: series.details,
           }}
         />
       )}

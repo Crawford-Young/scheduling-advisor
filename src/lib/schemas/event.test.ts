@@ -1,6 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 
+describe('createEventSchema — fixed', () => {
+  it('accepts and passes through fixed', () => {
+    const r = createEventSchema.safeParse({ title: 'Work', fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('leaves fixed undefined when omitted (DB default false)', () => {
+    const r = createEventSchema.safeParse({ title: 'Work' })
+    expect(r.success && r.data.fixed).toBeUndefined()
+  })
+})
+
 describe('createEventSchema', () => {
   it('accepts a minimal payload', () => {
     const r = createEventSchema.safeParse({ title: 'Standalone dentist visit' })
@@ -150,9 +162,19 @@ describe('updateEventSchema', () => {
     expect(r.success).toBe(false)
   })
 
-  it('accepts a locked flag', () => {
+  it('accepts a fixed flag and passes it through', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('rejects a non-boolean fixed', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), fixed: 'yes' })
+    expect(r.success).toBe(false)
+  })
+
+  it('no longer carries locked (replaced by fixed)', () => {
     const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), locked: true })
-    expect(r.success).toBe(true)
+    expect(r.success && 'locked' in r.data).toBe(false)
   })
 
   it('accepts a tracking update', () => {
@@ -203,5 +225,39 @@ describe('deleteEventSchema', () => {
   it('rejects a non-uuid id', () => {
     const r = deleteEventSchema.safeParse({ id: 'nope' })
     expect(r.success).toBe(false)
+  })
+})
+
+describe('event schemas — details', () => {
+  const details = [{ id: 'n1', kind: 'note', text: 'Bring the form', shared: false }]
+
+  it('createEventSchema accepts valid details and keeps them', () => {
+    const r = createEventSchema.safeParse({ title: 'Visit', details })
+    expect(r.success).toBe(true)
+    expect(r.success && r.data.details).toEqual(details)
+  })
+
+  it('createEventSchema leaves details optional', () => {
+    const r = createEventSchema.safeParse({ title: 'Visit' })
+    expect(r.success).toBe(true)
+  })
+
+  it('createEventSchema rejects an invalid details list', () => {
+    expect(
+      createEventSchema.safeParse({ title: 'Visit', details: [{ id: 'x', kind: 'mystery' }] })
+        .success,
+    ).toBe(false)
+    expect(
+      createEventSchema.safeParse({
+        title: 'Visit',
+        details: [{ id: 'l', kind: 'link', label: 'Site', url: 'http://example.com' }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('updateEventSchema accepts valid details and rejects an invalid list', () => {
+    const id = crypto.randomUUID()
+    expect(updateEventSchema.safeParse({ id, details }).success).toBe(true)
+    expect(updateEventSchema.safeParse({ id, details: 'nope' }).success).toBe(false)
   })
 })

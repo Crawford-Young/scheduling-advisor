@@ -19,6 +19,14 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { insert: mockInsert, select: mockSelect } }))
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId' },
+  calendarPrefs: {
+    userId: 'calendarPrefs.userId',
+    defaultVisibility: 'calendarPrefs.defaultVisibility',
+    shareDetailsByDefault: 'calendarPrefs.shareDetailsByDefault',
+  },
+}))
+vi.mock('drizzle-orm', () => ({
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
 
 import { createEvents } from '@/server/actions/chat-mutations'
@@ -50,6 +58,10 @@ describe('createEvents (mass tool)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mockInsertReturning.mockResolvedValue([insertedRow('e1')])
+    // The default-visibility lookup (cybond-specs#8) finds no prefs row.
+    mockSelect.mockReturnValue({
+      from: () => ({ where: () => ({ limit: () => Promise.resolve([]) }) }),
+    })
   })
 
   it('returns Unauthorized when no session', async () => {
@@ -150,10 +162,45 @@ describe('createEvents (mass tool)', () => {
     expect(valuesArg[1]).toMatchObject({ tracked: false, weeklyTarget: null })
   })
 
+  it('carries per-row fixed, defaulting to false (cybond-specs#9)', async () => {
+    await createEvents({ events: [{ title: 'Work', fixed: true }, { title: 'Lunch' }] })
+
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(valuesArg[0]).toMatchObject({ fixed: true })
+    expect(valuesArg[1]).toMatchObject({ fixed: false })
+  })
+
+  it('writes each row its own validated details, an empty list when none is sent', async () => {
+    const note = { id: 'n1', kind: 'note', text: 'Bring water' }
+    await createEvents({ events: [{ title: 'Swim', details: [note] }, { title: 'Lunch' }] })
+
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    // A block written without a `shared` key is stored hidden (cybond-specs#8).
+    expect(valuesArg[0]!.details).toEqual([{ ...note, shared: false }])
+    expect(valuesArg[1]!.details).toEqual([])
+  })
+
+  it('rejects the whole batch when one details list is invalid, inserting nothing', async () => {
+    const result = await createEvents({
+      events: [
+        { title: 'Swim', details: [{ id: 'n1', kind: 'note', text: 'ok' }] },
+        { title: 'Read', details: [{ id: 'l1', kind: 'link', label: 'x', url: 'http://a.b' }] },
+      ],
+    })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
   it('never reads or writes an activity link (activities retired, migration 0028)', async () => {
     await createEvents({ events: [{ title: 'Gym A', activityId: crypto.randomUUID() }] })
 
-    expect(mockSelect).not.toHaveBeenCalled()
+    // The only read is the sharing-defaults prefs lookup (cybond-specs#8).
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(Object.keys(mockSelect.mock.calls[0]![0] as object).sort()).toEqual([
+      'defaultVisibility',
+      'shareDetailsByDefault',
+    ])
     const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
     expect(valuesArg[0]).not.toHaveProperty('activityId')
   })

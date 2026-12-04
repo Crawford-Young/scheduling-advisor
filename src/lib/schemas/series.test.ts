@@ -122,6 +122,23 @@ describe('createSeriesSchema — habit tracking', () => {
   })
 })
 
+describe('createSeriesSchema — fixed', () => {
+  it('accepts and passes through fixed', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', fixed: true })
+    expect(r.success && r.data.fixed).toBe(true)
+  })
+
+  it('rejects a non-boolean fixed', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', fixed: 1 })
+    expect(r.success).toBe(false)
+  })
+
+  it('updateSeriesSchema accepts fixed on a partial payload', () => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), fixed: false })
+    expect(r.success && r.data.fixed).toBe(false)
+  })
+})
+
 describe('createSeriesSchema — visibility', () => {
   it.each(['public', 'friends', 'busy', 'private'] as const)(
     'accepts visibility "%s"',
@@ -458,5 +475,39 @@ describe('deleteSeriesSchema', () => {
   it('rejects a non-uuid id', () => {
     const r = deleteSeriesSchema.safeParse({ id: 'nope', mode: 'keep' })
     expect(r.success).toBe(false)
+  })
+})
+
+describe('series schemas — details', () => {
+  const details = [
+    {
+      id: 'c1',
+      kind: 'checklist',
+      label: 'Bring',
+      items: [{ id: 'i1', text: 'ID', done: false }],
+      shared: false,
+    },
+  ]
+
+  it('createSeriesSchema accepts valid details and keeps them', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', details })
+    expect(r.success).toBe(true)
+    expect(r.success && r.data.details).toEqual(details)
+  })
+
+  it('createSeriesSchema rejects an invalid details list', () => {
+    expect(
+      createSeriesSchema.safeParse({ ...base, freq: 'daily', details: [{ id: 'x', kind: 'nope' }] })
+        .success,
+    ).toBe(false)
+  })
+
+  it('updateSeriesSchema accepts valid details and rejects an invalid list', () => {
+    const id = crypto.randomUUID()
+    expect(updateSeriesSchema.safeParse({ id, details }).success).toBe(true)
+    expect(
+      updateSeriesSchema.safeParse({ id, details: [{ id: 'a', kind: 'note', text: '   ' }] })
+        .success,
+    ).toBe(false)
   })
 })

@@ -8,6 +8,7 @@ import {
   type EventActionsRow,
   type SeriesActionsRow,
 } from './use-row-actions'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const refreshMock = vi.fn()
 const updateEventMock = vi.fn().mockResolvedValue({ data: {} })
@@ -61,7 +62,24 @@ interface MockEventValues {
   readonly recurrence?: MockRecurrence | null
   readonly tracked?: boolean
   readonly weeklyTarget?: number | null
+  readonly fixed?: boolean
+  readonly locationVisible?: boolean
+  readonly descriptionVisible?: boolean
+  readonly details?: readonly unknown[]
 }
+
+const EVENT_DETAILS: readonly DetailBlock[] = [
+  { id: 'n1', kind: 'note', text: 'Bring ID', shared: false },
+]
+const SERIES_DETAILS: readonly DetailBlock[] = [
+  {
+    id: 'c1',
+    kind: 'checklist',
+    label: 'Pack',
+    items: [{ id: 'i1', text: 'Mat', done: false }],
+    shared: false,
+  },
+]
 
 const EVENT_SUBMIT: MockEventValues = {
   title: 'Edited event',
@@ -74,6 +92,35 @@ const EVENT_SUBMIT: MockEventValues = {
   visibility: 'public',
   tracked: true,
   weeklyTarget: 2,
+  locationVisible: false,
+  descriptionVisible: true,
+  details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
+}
+
+// cybond-specs#9: the user turned Fixed off AND moved the event in one save.
+const EVENT_SUBMIT_UNFIXED_MOVED: MockEventValues = {
+  title: 'Dentist',
+  startAt: '2026-07-02T11:00:00.000Z',
+  endAt: '2026-07-02T12:00:00.000Z',
+  allDay: false,
+  fixed: false,
+}
+
+const SERIES_SUBMIT_FIXED: MockEventValues = {
+  title: 'Work',
+  startAt: '2026-07-06T13:00:00.000Z',
+  endAt: '2026-07-06T21:00:00.000Z',
+  recurrence: { freq: 'weekly', weekdays: [1, 2, 3, 4, 5] },
+  fixed: true,
+}
+
+// cybond-specs#9: Fixed turned off on a fixed series, saved with its rule.
+const SERIES_SUBMIT_UNFIXED: MockEventValues = {
+  title: 'Work',
+  startAt: '2026-07-06T14:00:00.000Z',
+  endAt: '2026-07-06T22:00:00.000Z',
+  recurrence: { freq: 'weekly', weekdays: [1, 2] },
+  fixed: false,
 }
 
 // Minimal edit (all optional fields omitted) → exercises the ?? null fallbacks.
@@ -98,9 +145,14 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   location: 'Home',
   description: 'daily notes',
   visibility: 'busy',
+  locationVisible: true,
+  descriptionVisible: true,
   recurrence: { freq: 'weekly', weekdays: [1, 3, 5], until: '2026-12-31' },
   tracked: true,
   weeklyTarget: 3,
+  details: [
+    { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+  ],
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -145,6 +197,25 @@ vi.mock('@/lib/ui', () => ({
   ),
 }))
 
+/**
+ * What the real dialog emits on an UNTOUCHED save: its date/time fields hold
+ * minutes, so a timed value is re-built without seconds, and an all-day value
+ * is re-built as local 00:00–23:59 (cybond-specs#9). Neither need equal the
+ * stored instants.
+ */
+function untouchedSubmit(initial: Partial<MockEventValues> | undefined): MockEventValues {
+  const start = new Date(initial!.startAt!)
+  const end = new Date(initial!.endAt!)
+  const day = (d: Date, h: number, m: number): string =>
+    new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).toISOString()
+  return {
+    ...initial,
+    title: initial!.title!,
+    startAt: initial!.allDay ? day(start, 0, 0) : day(start, start.getHours(), start.getMinutes()),
+    endAt: initial!.allDay ? day(end, 23, 59) : day(end, end.getHours(), end.getMinutes()),
+  }
+}
+
 // Module-level mount counters — a persistent (broken) mount fires the mount
 // effect once; a conditional (fixed) render remounts fresh on every reopen.
 let eventMountCount = 0
@@ -160,6 +231,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode,
     showRecurrence,
     showTracking,
+    shareDetailsByDefault,
   }: {
     open: boolean
     onOpenChange: (open: boolean) => void
@@ -169,6 +241,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     mode?: 'create' | 'edit'
     showRecurrence?: boolean
     showTracking?: boolean
+    shareDetailsByDefault?: boolean
   }) => {
     React.useEffect(() => {
       eventMountCount += 1
@@ -197,8 +270,29 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-recur-nth-weekday">{String(recurrence?.nthWeekday ?? '')}</span>
         <span data-testid="evt-recur-month">{String(recurrence?.month ?? '')}</span>
         <span data-testid="evt-recur-until">{recurrence?.until ?? ''}</span>
+        <span data-testid="evt-location-visible">
+          {String(initialValues?.locationVisible ?? '')}
+        </span>
+        <span data-testid="evt-description-visible">
+          {String(initialValues?.descriptionVisible ?? '')}
+        </span>
+        <span data-testid="evt-share-default">{String(shareDetailsByDefault ?? '')}</span>
+        <span data-testid="evt-fixed">{String(initialValues?.fixed ?? '')}</span>
+        <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
+        </button>
+        <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_UNFIXED_MOVED)}>
+          event-save-unfixed-moved
+        </button>
+        <button type="button" onClick={() => onSubmit(untouchedSubmit(initialValues))}>
+          event-save-untouched
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_FIXED)}>
+          series-save-fixed
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_UNFIXED)}>
+          series-save-unfixed
         </button>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT_MIN)}>
           event-save-min
@@ -238,12 +332,20 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     description: 'checkup',
     status: 'pending',
     visibility: 'private',
+    locationVisible: true,
+    descriptionVisible: false,
+    fixed: false,
+    details: EVENT_DETAILS,
     ...over,
   }
 }
 
 /** Host exposing the one-off-event hook's controls as buttons. */
-function EventHarness(props: { event: EventActionsRow; use24h?: boolean }): React.JSX.Element {
+function EventHarness(props: {
+  event: EventActionsRow
+  use24h?: boolean
+  shareDetailsByDefault?: boolean
+}): React.JSX.Element {
   const { isComplete, completeLabel, isPending, handleComplete, openEdit, openDelete, dialogs } =
     useEventActions(props)
   return (
@@ -264,6 +366,7 @@ function SeriesHarness(props: {
   series: SeriesActionsRow
   use24h?: boolean
   initialEditOpen?: boolean
+  shareDetailsByDefault?: boolean
 }): React.JSX.Element {
   const { isPending, openEdit, openDelete, dialogs } = useSeriesActions(props)
   return (
@@ -285,7 +388,10 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     location: 'Home',
     color: 'blue',
     visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: true,
     tracked: true,
+    fixed: false,
     weeklyTarget: 3,
     freq: 'weekly',
     weekdays: [1, 3, 5],
@@ -296,6 +402,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     startMinutes: 540,
     durationMin: 30,
     until: null,
+    details: SERIES_DETAILS,
     ...over,
   }
 }
@@ -329,6 +436,7 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-visibility')).toHaveTextContent('private')
     expect(screen.getByTestId('evt-use24h')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-mode')).toHaveTextContent('edit')
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(EVENT_DETAILS)
     // One-off event edit site: submit path (updateEvent) discards recurrence.
     expect(screen.getByTestId('evt-show-recurrence')).toHaveTextContent('false')
   })
@@ -365,6 +473,15 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-description')).toHaveTextContent('')
   })
 
+  it('seeds the Shared flags from the row and threads shareDetailsByDefault (new blocks)', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent()} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('false')
+    expect(screen.getByTestId('evt-share-default')).toHaveTextContent('true')
+  })
+
   it('saves an event edit via updateEvent with the mapped payload', async () => {
     const user = userEvent.setup()
     render(<EventHarness event={makeEvent()} />)
@@ -381,6 +498,9 @@ describe('useEventActions (one-off events)', () => {
         visibility: 'public',
         location: 'Office',
         description: 'notes',
+        locationVisible: false,
+        descriptionVisible: true,
+        details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -404,6 +524,11 @@ describe('useEventActions (one-off events)', () => {
         description: null,
       }),
     )
+    // Unchanged details are not sent, so the stored list is left alone.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
+    // No flags in the submit: none sent, so the stored ones are left alone.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('locationVisible')
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('descriptionVisible')
   })
 
   it('shows a toast and does not refresh when the event edit fails', async () => {
@@ -468,6 +593,163 @@ describe('useEventActions (one-off events)', () => {
 
 const DELETE_SERIES_TITLE = 'Delete this series?'
 const DELETE_SERIES_DESCRIPTION = 'Past and completed events are always kept.'
+
+describe('useEventActions — fixed (cybond-specs#9)', () => {
+  beforeEach(() => {
+    updateEventMock.mockClear()
+    refreshMock.mockClear()
+  })
+
+  it('seeds the dialog with the row fixed flag', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    expect(screen.getByTestId('evt-fixed')).toHaveTextContent('true')
+  })
+
+  it('turning Fixed off and moving the event is ONE updateEvent call carrying both', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-unfixed-moved' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
+      id: 'evt-1',
+      startAt: '2026-07-02T11:00:00.000Z',
+      endAt: '2026-07-02T12:00:00.000Z',
+      fixed: false,
+    })
+  })
+
+  it('an untouched save of a fixed event with seconds in its stored time sends no time', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventHarness
+        event={makeEvent({
+          fixed: true,
+          startAt: '2026-07-02T09:00:30.000Z',
+          endAt: '2026-07-02T10:00:45.000Z',
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0]
+    expect(payload).toMatchObject({ id: 'evt-1', title: 'Dentist', fixed: true })
+    expect(payload).not.toHaveProperty('startAt')
+    expect(payload).not.toHaveProperty('endAt')
+    expect(payload).not.toHaveProperty('allDay')
+  })
+
+  it('an untouched save of a fixed UTC-midnight all-day event sends no time', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventHarness
+        event={makeEvent({
+          fixed: true,
+          allDay: true,
+          startAt: '2026-07-02T00:00:00.000Z',
+          endAt: '2026-07-02T23:59:00.000Z',
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    const payload = updateEventMock.mock.calls[0]![0]
+    expect(payload).toMatchObject({ id: 'evt-1', fixed: true })
+    expect(payload).not.toHaveProperty('startAt')
+    expect(payload).not.toHaveProperty('endAt')
+    expect(payload).not.toHaveProperty('allDay')
+  })
+
+  it('an untouched save of an event that is not fixed still sends its time', async () => {
+    const user = userEvent.setup()
+    render(<EventHarness event={makeEvent({ fixed: false })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-event' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(updateEventMock.mock.calls[0]![0]).toMatchObject({
+      startAt: '2026-07-02T09:00:00.000Z',
+      endAt: '2026-07-02T10:00:00.000Z',
+      allDay: false,
+    })
+  })
+})
+
+describe('useSeriesActions — fixed (cybond-specs#9)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear()
+  })
+
+  it('seeds the series edit dialog with the series fixed flag', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-fixed')).toHaveTextContent('true')
+  })
+
+  const RULE_KEYS = [
+    'freq',
+    'weekdays',
+    'dayOfMonth',
+    'nthOrdinal',
+    'nthWeekday',
+    'month',
+    'startMinutes',
+    'durationMin',
+    'until',
+  ] as const
+
+  it('an untouched save of a fixed series sends no rule (read-only, nothing to send)', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    const payload = updateSeriesMock.mock.calls[0]![0]
+    expect(payload).toMatchObject({ id: 'series-1', title: 'Stretch', fixed: true })
+    for (const key of RULE_KEYS) expect(payload).not.toHaveProperty(key)
+  })
+
+  it('turning Fixed off sends the rule with fixed:false in one call', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ fixed: true })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-unfixed' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      freq: 'weekly',
+      weekdays: [1, 2],
+      durationMin: 480,
+      fixed: false,
+    })
+  })
+
+  it('an untouched save of a series that is not fixed still sends its rule', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({
+      freq: 'weekly',
+      weekdays: [1, 3, 5],
+      startMinutes: 540,
+      durationMin: 30,
+    })
+  })
+
+  it('passes fixed through to updateSeries', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-fixed' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ id: 'series-1', fixed: true })
+  })
+})
 
 describe('useSeriesActions', () => {
   beforeEach(() => {
@@ -615,6 +897,15 @@ describe('useSeriesActions', () => {
     expect(eventMountCount).toBe(2)
   })
 
+  it('seeds the series Shared flags from the row and threads shareDetailsByDefault', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} shareDetailsByDefault />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    expect(screen.getByTestId('evt-location-visible')).toHaveTextContent('false')
+    expect(screen.getByTestId('evt-description-visible')).toHaveTextContent('true')
+    expect(screen.getByTestId('evt-share-default')).toHaveTextContent('true')
+  })
+
   it('saves a weekly edit via updateSeries with mapped startMinutes/durationMin/rule fields', async () => {
     const user = userEvent.setup()
     render(<SeriesHarness series={makeSeries()} />)
@@ -630,10 +921,15 @@ describe('useSeriesActions', () => {
       location: 'Home',
       color: 'blue',
       visibility: 'busy',
+      locationVisible: true,
+      descriptionVisible: true,
       freq: 'weekly',
       weekdays: [1, 3, 5],
       startMinutes: 540, // 9:00 AM local
       durationMin: 30,
+      details: [
+        { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
+      ],
     })
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()
@@ -659,6 +955,8 @@ describe('useSeriesActions', () => {
     expect(payload).toMatchObject({ freq: 'daily', startMinutes: 540, durationMin: 15 })
     expect(payload.until).toBeNull()
     expect(payload.weekdays).toBeUndefined()
+    expect(payload).not.toHaveProperty('locationVisible')
+    expect(payload).not.toHaveProperty('descriptionVisible')
   })
 
   it('defaults durationMin to 0 when the submit carries no endAt', async () => {
@@ -707,6 +1005,7 @@ describe('useSeriesActions', () => {
     expect(screen.getByTestId('evt-show-tracking')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-tracked')).toHaveTextContent('false')
     expect(screen.getByTestId('evt-weekly-target')).toHaveTextContent('')
+    expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(SERIES_DETAILS)
   })
 
   it('passes tracking through to updateSeries, and omits it when the submit has none', async () => {
@@ -726,6 +1025,15 @@ describe('useSeriesActions', () => {
     const second = updateSeriesMock.mock.calls[1]![0] as Record<string, unknown>
     expect(second).not.toHaveProperty('tracked')
     expect(second).not.toHaveProperty('weeklyTarget')
+  })
+
+  it('sends no details key on a series save whose submit has none', async () => {
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries()} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-daily' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    expect(updateSeriesMock.mock.calls[0]![0]).not.toHaveProperty('details')
   })
 
   it('switching a habit series to untracked clears its weekly target', async () => {

@@ -1,11 +1,16 @@
 'use client'
 import * as React from 'react'
-import { Check, X } from 'lucide-react'
+import { Check, TriangleAlert, X } from 'lucide-react'
 import { Badge, Button, Card, CardContent, Input } from '@/lib/ui'
 import { createEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
+import type { DayEvent } from '@/components/chat/day-proposal-preview'
+import type { DayLookup } from '@/components/chat/use-day-events'
+import type { DayRange } from '@/lib/chat/day-range'
 import { computeUntilFromCount } from '@/lib/chat/proposal-until'
+import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
+import { cn } from '@/lib/utils'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -198,9 +203,24 @@ export interface EventProposalCardProps {
   readonly onDenied: (reason: string) => void
   readonly append?: (message: ChatAppendMessage) => void
   readonly preview?: React.ReactNode // Task 8 slots DayProposalPreview here (popup only)
+  /** The proposal day's local range — the one `dayLookup` was fetched with. */
+  readonly dayRange: DayRange
+  /** That day's events, looked up ONCE by the parent (`useDayEvents`, cybond-specs#9). */
+  readonly dayLookup: DayLookup
 }
 
 type CardState = 'pending' | 'denying' | 'confirmed' | 'denied' | 'error'
+
+const NO_OVERLAPS: readonly DayEvent[] = []
+const CHECKING_DAY_TEXT = 'Checking your day…'
+
+/** `This overlaps a fixed event: Work.` — names every overlapped fixed event. */
+function fixedWarning(overlaps: readonly DayEvent[]): string {
+  const names = overlaps.map((event) => event.title).join(', ')
+  return overlaps.length === 1
+    ? `This overlaps a fixed event: ${names}.`
+    : `This overlaps fixed events: ${names}.`
+}
 
 export function EventProposalCard({
   title,
@@ -215,10 +235,27 @@ export function EventProposalCard({
   onDenied,
   append,
   preview,
+  dayRange,
+  dayLookup,
 }: EventProposalCardProps): React.JSX.Element {
   const [state, setState] = React.useState<CardState>('pending')
   const [reason, setReason] = React.useState('')
   const [submitting, setSubmitting] = React.useState(false)
+  const [overlapDismissed, setOverlapDismissed] = React.useState(false)
+  const confirmRef = React.useRef<HTMLButtonElement>(null)
+
+  // cybond-specs#9: warn before approval when the proposal overlaps a fixed
+  // event. v1 checks the ANCHOR day only, also for a recurring proposal (its
+  // later occurrences are not checked). While the lookup is pending there is
+  // no ✓ (so nothing can be added unchecked); a failed lookup shows ✓ and no
+  // warning, so approval is never blocked.
+  const fixedOverlaps = React.useMemo(
+    () =>
+      dayLookup.status === 'ready'
+        ? overlapsFixed({ date, start, end }, dayLookup.events, dayRange)
+        : NO_OVERLAPS,
+    [dayLookup, dayRange, date, start, end],
+  )
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
@@ -289,6 +326,27 @@ export function EventProposalCard({
     ? buildRecurrenceSummary(recurrence, recurrenceDays, recurrenceCount)
     : null
   const showActions = state === 'pending' || state === 'denying'
+  const warnFixed = showActions && fixedOverlaps.length > 0 && !overlapDismissed
+  const checkingDay = dayLookup.status === 'loading'
+  // The first render reads false, so the status region mounts EMPTY and the
+  // "Checking your day…" text is a later insertion into it: a live region
+  // mounted with its text already in it is not announced.
+  const checkingAnnounced = React.useDeferredValue(checkingDay, false)
+  const warning = warnFixed ? fixedWarning(fixedOverlaps) : null
+  const statusText =
+    warning ?? (showActions && checkingDay && checkingAnnounced ? CHECKING_DAY_TEXT : null)
+
+  // Focus is deliberately NOT moved when the warning arrives. ✓ is never on
+  // screen before it (loading shows no ✓, the lookup runs once, a failed lookup
+  // never warns), so the only action that can hold focus is ✗ Deny, which stays
+  // mounted: nothing is lost, and moving focus would turn an Enter meant for
+  // Deny into "Add anyway". The status region announces the warning, and "Add
+  // anyway" is the next Tab stop after Deny.
+
+  // "Add anyway" unmounts itself; hand focus to the Confirm button it reveals.
+  React.useEffect(() => {
+    if (overlapDismissed) confirmRef.current?.focus()
+  }, [overlapDismissed])
 
   return (
     <Card className="shadow-sm">
@@ -305,16 +363,19 @@ export function EventProposalCard({
 
           {showActions ? (
             <div className="flex shrink-0 items-center gap-1">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Confirm"
-                onClick={handleConfirm}
-                disabled={submitting}
-                className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
-              >
-                <Check className="h-4 w-4" />
-              </Button>
+              {!checkingDay && !warnFixed && (
+                <Button
+                  ref={confirmRef}
+                  variant="ghost"
+                  size="icon"
+                  aria-label="Confirm"
+                  onClick={handleConfirm}
+                  disabled={submitting}
+                  className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                >
+                  <Check className="h-4 w-4" />
+                </Button>
+              )}
               <Button
                 variant="ghost"
                 size="icon"
@@ -350,6 +411,35 @@ export function EventProposalCard({
               className="shrink-0"
             >
               Retry
+            </Button>
+          )}
+        </div>
+
+        {/* The card's ONE status region ("Checking your day…", then the warning).
+            Always mounted (and never display:none) so it is a live region before
+            any text arrives; the text sits in a span keyed by it, so each new
+            message is a new node and is announced. Empty, it has no height. */}
+        <div className={cn('flex flex-wrap items-center gap-2', statusText !== null && 'mt-3')}>
+          {warning !== null && (
+            <TriangleAlert className="text-foreground h-4 w-4 shrink-0" aria-hidden="true" />
+          )}
+          <p
+            role="status"
+            data-testid="fixed-warning"
+            className="text-foreground min-w-0 flex-1 text-xs"
+          >
+            {statusText !== null && (
+              <span
+                key={statusText}
+                className={warning === null ? 'text-muted-foreground' : undefined}
+              >
+                {statusText}
+              </span>
+            )}
+          </p>
+          {warning !== null && (
+            <Button variant="outline" size="sm" onClick={() => setOverlapDismissed(true)}>
+              Add anyway
             </Button>
           )}
         </div>

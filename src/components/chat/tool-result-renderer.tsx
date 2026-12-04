@@ -10,6 +10,7 @@ import {
   type RecurrenceFrequency,
 } from '@/components/chat/event-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
+import { useDayEvents } from '@/components/chat/use-day-events'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
@@ -165,7 +166,10 @@ interface ProposeEventResultProps {
  * fires once on mount (never during render — unlike the legacy `onScheduleUpdate`
  * render-time call below, which is not the pattern to copy). Local `previewState`
  * mirrors the card's internal resolution (ghost → confirmed on confirm, ghost →
- * removed on deny) to drive the slotted `DayProposalPreview`.
+ * removed on deny) to drive the slotted `DayProposalPreview`. The proposal's
+ * local day is looked up ONCE here (`useDayEvents`) and shared by the card's
+ * fixed-event check and the preview (cybond-specs#9); the preview shows only
+ * once that lookup succeeded.
  */
 export function ProposeEventResult({
   toolCallId,
@@ -178,6 +182,7 @@ export function ProposeEventResult({
   const { title, date, start, end, description, recurrence, recurrenceDays, recurrenceCount } =
     result
   const [previewState, setPreviewState] = React.useState<'ghost' | 'confirmed' | 'removed'>('ghost')
+  const { range: dayRange, lookup: dayLookup } = useDayEvents(date)
   React.useEffect(() => {
     onEventProposed?.({
       toolCallId,
@@ -204,6 +209,8 @@ export function ProposeEventResult({
       recurrenceDays={recurrenceDays}
       recurrenceCount={recurrenceCount}
       append={append}
+      dayRange={dayRange}
+      dayLookup={dayLookup}
       onConfirmed={(created) => {
         setPreviewState('confirmed')
         onEventResolved?.(toolCallId, 'confirmed', created)
@@ -213,9 +220,10 @@ export function ProposeEventResult({
         onEventResolved?.(toolCallId, 'denied')
       }}
       preview={
-        inlineDayPreview ? (
+        inlineDayPreview && dayLookup.status === 'ready' ? (
           <DayProposalPreview
-            date={date}
+            range={dayRange}
+            events={dayLookup.events}
             proposal={{ title, start, end }}
             state={previewState}
             recurrence={recurrence}

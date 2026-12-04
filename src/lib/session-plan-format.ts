@@ -3,8 +3,13 @@
 // Times are LOCAL wall clock (local Date getters only, never ISO substrings),
 // per the repo's local-wall-clock invariant.
 
-import { reportMessage } from '@/lib/report-error'
-import { sessionPlanSchema, type Dose, type SessionPlan } from '@/lib/schemas/session-plan'
+import {
+  findExerciseBlock,
+  parseStoredDetails,
+  type DetailBlock,
+  type ExerciseBlock,
+} from '@/lib/schemas/detail-blocks'
+import type { Dose, SessionPlan } from '@/lib/schemas/session-plan'
 
 const SECONDS_PER_MINUTE = 60
 // Rests and interval segments read as seconds ("rest 90 s") until they reach
@@ -105,48 +110,30 @@ export function summarizeSessionPlan(plan: SessionPlan, routeIndex = 0): string 
   return `${formatItemCount(route.items.length)}${SUMMARY_SEPARATOR}${names.join(', ')}${more}`
 }
 
-function parsePlan(value: unknown, source: 'event' | 'series'): SessionPlan | null {
-  if (value === null || value === undefined) return null
-  const result = sessionPlanSchema.safeParse(value)
-  if (result.success) return result.data
-  reportMessage(`Invalid session plan on ${source}; ignoring it`)
-  return null
-}
-
 /**
- * The plan a session shows: the event's own plan wins, else its series' plan.
- * An invalid stored value is reported and treated as absent.
+ * The exercise block a session shows: the event's OWN block only. A series'
+ * details are stamped onto every occurrence at generation (a fill field), so
+ * there is no series fallback: one would only bring back a block the person
+ * removed from this occurrence. An invalid stored `details` value is reported
+ * and treated as absent.
  */
-export function resolveSessionPlan(eventPlan: unknown, seriesPlan: unknown): SessionPlan | null {
-  return parsePlan(eventPlan, 'event') ?? parsePlan(seriesPlan, 'series')
+export function resolveExerciseBlock(eventDetails: unknown): ExerciseBlock | null {
+  return findExerciseBlock(parseStoredDetails(eventDetails, 'event'))
 }
 
 export interface SummaryEventInput {
   readonly id: string
-  readonly seriesId: string | null
-  readonly plan: unknown
+  readonly details: readonly DetailBlock[]
 }
 
-export interface SummarySeriesInput {
-  readonly id: string
-  readonly plan: unknown
-}
-
-/**
- * Event id → popover summary, for every event with a resolvable plan. Each
- * series plan is validated once and reused for every occurrence, so a corrupt
- * series reports once rather than once per occurrence.
- */
+/** Event id → popover summary, for every event with its own exercise block. */
 export function buildSessionSummaries(
   events: readonly SummaryEventInput[],
-  series: readonly SummarySeriesInput[],
 ): Record<string, string> {
-  const seriesPlans = new Map(series.map((s) => [s.id, resolveSessionPlan(null, s.plan)]))
   const summaries: Record<string, string> = {}
   for (const event of events) {
-    const seriesPlan = event.seriesId !== null ? (seriesPlans.get(event.seriesId) ?? null) : null
-    const plan = resolveSessionPlan(event.plan, null) ?? seriesPlan
-    if (plan !== null) summaries[event.id] = summarizeSessionPlan(plan)
+    const block = findExerciseBlock(event.details)
+    if (block !== null) summaries[event.id] = summarizeSessionPlan(block.plan)
   }
   return summaries
 }

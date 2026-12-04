@@ -2,6 +2,10 @@ import { db } from '@/db'
 import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
+import { reportMessage } from '@/lib/report-error'
+import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { dropInvalidDiagrams } from '@/lib/schemas/exercise-diagram'
+import { sessionPlanSchema, type SessionPlan } from '@/lib/schemas/session-plan'
 
 const SINGLE_ROW_LIMIT = 1
 const WEEK_DAYS = 7
@@ -40,6 +44,11 @@ export interface ProfileIdentity {
  * friendship status. A `friends`-visibility row is only shown in full to a
  * viewer with an ACCEPTED friendship with the profile owner — `pending`
  * counts as non-friend.
+ *
+ * Per-detail visibility (cybond-specs#8) applies only inside the `full`
+ * cells for a non-owner: the location and description appear only when their
+ * `*Visible` flag is on, and only blocks with `shared === true` appear. The
+ * owner always sees every detail.
  */
 export async function getProfileByUsername(
   viewerId: string,
@@ -128,6 +137,27 @@ export async function searchUsers(
 
 type EventRowDb = typeof events.$inferSelect
 
+/** A checklist item as another viewer sees it: no item id. */
+export interface SharedChecklistItem {
+  readonly text: string
+  readonly done: boolean
+}
+
+/**
+ * A detail block as it leaves the server on the profile week view: built
+ * field by field per kind, with no `shared` flag and no checklist item ids.
+ */
+export type SharedDetailBlock =
+  | { readonly id: string; readonly kind: 'note'; readonly text: string }
+  | {
+      readonly id: string
+      readonly kind: 'checklist'
+      readonly label: string
+      readonly items: readonly SharedChecklistItem[]
+    }
+  | { readonly id: string; readonly kind: 'link'; readonly label: string; readonly url: string }
+  | { readonly id: string; readonly kind: 'exercise'; readonly plan: SessionPlan }
+
 export type ProfileWeekEvent =
   | {
       readonly kind: 'public'
@@ -140,15 +170,62 @@ export type ProfileWeekEvent =
       readonly location: string | null
       readonly description: string | null
       readonly completed: boolean
+      readonly details: readonly SharedDetailBlock[]
     }
   | { readonly kind: 'busy'; readonly id: string; readonly startAt: Date; readonly endAt: Date }
 
 /**
+ * One block in the outgoing shape, FIELD BY FIELD per kind — never a spread,
+ * so a key added to a block schema later is not forwarded by accident. The
+ * exercise plan is re-parsed through the strict `sessionPlanSchema`, so only
+ * known fields survive; a plan that fails the parse yields no block. Before
+ * that parse it gets the same diagram repair as every stored read
+ * (`dropInvalidDiagrams`, as in `parseStoredDetails`), so a plan whose only
+ * flaw is a diagram is shared without it. An unrecognised kind yields nothing.
+ */
+function toSharedBlock(block: DetailBlock): SharedDetailBlock | null {
+  switch (block.kind) {
+    case 'note':
+      return { id: block.id, kind: 'note', text: block.text }
+    case 'checklist':
+      return {
+        id: block.id,
+        kind: 'checklist',
+        label: block.label,
+        items: block.items.map((item) => ({ text: item.text, done: item.done })),
+      }
+    case 'link':
+      return { id: block.id, kind: 'link', label: block.label, url: block.url }
+    case 'exercise': {
+      const repaired = dropInvalidDiagrams(block.plan, (path) =>
+        reportMessage(`Dropped an invalid diagram from a shared plan at ${path}`),
+      )
+      const plan = sessionPlanSchema.safeParse(repaired)
+      if (plan.success) return { id: block.id, kind: 'exercise', plan: plan.data }
+      reportMessage('Shared exercise plan failed the strict parse; dropping it')
+      return null
+    }
+    default:
+      return null
+  }
+}
+
+function toSharedBlocks(blocks: readonly DetailBlock[]): SharedDetailBlock[] {
+  return blocks.flatMap((block) => {
+    const shared = toSharedBlock(block)
+    return shared === null ? [] : [shared]
+  })
+}
+
+/**
  * Builds the full public shape FIELD-BY-FIELD — never spread from the db
  * row — per the V6 threat model: this module is the single enforcement
- * point for data about another user's events leaving the server.
+ * point for data about another user's events leaving the server. For a
+ * non-owner, a hidden location/description is null and only blocks with
+ * `shared === true` are kept (cybond-specs#8); the owner sees every detail.
  */
-function toPublicWeekEvent(row: EventRowDb): ProfileWeekEvent {
+function toPublicWeekEvent(row: EventRowDb, isOwner: boolean): ProfileWeekEvent {
+  const blocks = parseStoredDetails(row.details, 'event')
   return {
     kind: 'public',
     id: row.id,
@@ -158,9 +235,10 @@ function toPublicWeekEvent(row: EventRowDb): ProfileWeekEvent {
     endAt: row.endAt as Date,
     allDay: row.allDay,
     color: row.color,
-    location: row.location,
-    description: row.description,
+    location: isOwner || row.locationVisible ? row.location : null,
+    description: isOwner || row.descriptionVisible ? row.description : null,
     completed: row.status === 'completed',
+    details: toSharedBlocks(isOwner ? blocks : blocks.filter((b) => b.shared === true)),
   }
 }
 
@@ -220,7 +298,7 @@ export async function getProfileWeekEvents(
 
   return rows.map((row) =>
     isOwner || row.visibility === 'public' || (isFriend && row.visibility === 'friends')
-      ? toPublicWeekEvent(row)
+      ? toPublicWeekEvent(row, isOwner)
       : toBusyWeekEvent(row),
   )
 }

@@ -15,15 +15,30 @@ it('events and eventSeries carry the habit tracking fill fields', () => {
     expect(table.tracked.notNull).toBe(true)
     expect(table.tracked.default).toBe(false)
     expect(table.weeklyTarget.notNull).toBe(false)
-    expect(table.plan.notNull).toBe(false)
+  }
+})
+
+it('events and eventSeries carry a non-null details list defaulting to empty, and no plan', () => {
+  for (const table of [events, eventSeries]) {
+    expect(table.details.notNull).toBe(true)
+    expect(table.details.default).toEqual([])
+    expect('plan' in table).toBe(false)
   }
 })
 
 it('events has the independent-original columns', () => {
   expect(events.status).toBeDefined()
-  expect(events.locked).toBeDefined()
+  expect(events.fixed).toBeDefined()
+  expect('locked' in events).toBe(false)
   expect(events.startAt).toBeDefined()
   expect(events.endAt).toBeDefined()
+})
+
+it('events and eventSeries carry a non-null fixed flag defaulting to false', () => {
+  for (const table of [events, eventSeries]) {
+    expect(table.fixed.notNull).toBe(true)
+    expect(table.fixed.default).toBe(false)
+  }
 })
 
 it('conversations carries the model column', () => {

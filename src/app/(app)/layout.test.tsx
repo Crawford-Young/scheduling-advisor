@@ -21,6 +21,7 @@ vi.mock('@/db', () => ({
 vi.mock('@/components/layout/brand-mark', () => ({ BrandMark: () => <span>Cybond</span> }))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
 vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
+vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
 vi.mock('@/components/search/global-search', () => ({
   GlobalSearch: () => <input aria-label="Global search" />,
 }))

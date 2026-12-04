@@ -21,6 +21,7 @@ import {
 } from '@/components/habits/habit-table'
 import type { SeriesActionsRow } from '@/components/habits/use-row-actions'
 import { listHabits, nextSeriesStart, type Habit } from '@/lib/habits'
+import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 
 const editParamSchema = z.uuid()
 
@@ -40,6 +41,10 @@ function toEventRow(event: EventRowDb): OneOffEventRow {
     description: event.description,
     status: event.status,
     visibility: event.visibility,
+    locationVisible: event.locationVisible,
+    descriptionVisible: event.descriptionVisible,
+    fixed: event.fixed,
+    details: parseStoredDetails(event.details, 'event'),
   }
 }
 
@@ -51,8 +56,11 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     location: series.location,
     color: series.color,
     visibility: series.visibility,
+    locationVisible: series.locationVisible,
+    descriptionVisible: series.descriptionVisible,
     tracked: series.tracked,
     weeklyTarget: series.weeklyTarget,
+    fixed: series.fixed,
     // DB `freq` is a plain string but zod-validated at write time; the dialog
     // contract narrows it to the 4-value literal union.
     freq: series.freq as SeriesActionsRow['freq'],
@@ -64,6 +72,7 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     startMinutes: series.startMinutes,
     durationMin: series.durationMin,
     until: toIso(series.until),
+    details: parseStoredDetails(series.details, 'series'),
   }
 }
 
@@ -94,6 +103,8 @@ export default async function HabitsPage({
 
   const prefs = await getCalendarPrefs()
   const use24h = prefs?.use24h ?? false
+  // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
+  const shareDetailsByDefault = prefs?.shareDetailsByDefault ?? false
 
   const [events, oneOffEvents, seriesRows] = await Promise.all([
     getUserEvents(),
@@ -130,6 +141,7 @@ export default async function HabitsPage({
             <NewHabitButton
               use24h={use24h}
               defaultVisibility={prefs?.defaultVisibility ?? 'private'}
+              shareDetailsByDefault={shareDetailsByDefault}
             />
           </div>
 
@@ -140,7 +152,12 @@ export default async function HabitsPage({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <HabitTable items={habitRows} use24h={use24h} initialEditId={initialEditId} />
+              <HabitTable
+                items={habitRows}
+                use24h={use24h}
+                initialEditId={initialEditId}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             </div>
           )}
         </section>
@@ -149,7 +166,11 @@ export default async function HabitsPage({
           <section className="space-y-4">
             <h2 className="text-lg font-semibold">Repeating events</h2>
             <div className="overflow-x-auto">
-              <SeriesTable items={repeatingRows} use24h={use24h} />
+              <SeriesTable
+                items={repeatingRows}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             </div>
           </section>
         )}
@@ -158,7 +179,11 @@ export default async function HabitsPage({
           <section className="space-y-4">
             <h2 className="text-lg font-semibold">One-off events</h2>
             <div className="overflow-x-auto">
-              <OneOffEventsTable items={oneOffRows} use24h={use24h} />
+              <OneOffEventsTable
+                items={oneOffRows}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             </div>
           </section>
         )}

@@ -1,0 +1,52 @@
+'use client'
+import * as React from 'react'
+import { getEventsForDay } from '@/server/actions/day-events'
+import { localDayRange, type DayRange } from '@/lib/chat/day-range'
+import type { DayEvent } from '@/components/chat/day-proposal-preview'
+
+/** The state of one day lookup: pending, failed, or the day's events. */
+export type DayLookup =
+  | { readonly status: 'loading' }
+  | { readonly status: 'failed' }
+  | { readonly status: 'ready'; readonly events: readonly DayEvent[] }
+
+export interface DayEvents {
+  /** The browser's local day for `date`, the range the lookup was sent. */
+  readonly range: DayRange
+  readonly lookup: DayLookup
+}
+
+interface Settled {
+  readonly range: DayRange
+  readonly lookup: DayLookup
+}
+
+const LOADING: DayLookup = { status: 'loading' }
+
+/**
+ * Looks up the caller's events on the browser's local day `date` (`YYYY-MM-DD`)
+ * ONCE per date (cybond-specs#9). The range is computed here, in the browser,
+ * because only the browser knows the viewer's zone; the proposal card and the
+ * day preview both read this one result. A settled result belongs to the range
+ * it was fetched for, so a new date reads as loading until its own lookup lands.
+ */
+export function useDayEvents(date: string): DayEvents {
+  const range = React.useMemo(() => localDayRange(date), [date])
+  const [settled, setSettled] = React.useState<Settled | null>(null)
+
+  React.useEffect(() => {
+    let active = true
+    getEventsForDay(range)
+      .then((events) => {
+        if (active) setSettled({ range, lookup: { status: 'ready', events } })
+      })
+      .catch(() => {
+        if (active) setSettled({ range, lookup: { status: 'failed' } })
+      })
+    return () => {
+      active = false
+    }
+  }, [range])
+
+  return { range, lookup: settled?.range === range ? settled.lookup : LOADING }
+}

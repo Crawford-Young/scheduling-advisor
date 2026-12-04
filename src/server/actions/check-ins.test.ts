@@ -5,8 +5,7 @@ import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 
 const mockLimit = vi.hoisted(() => vi.fn())
 const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockLimit }))
-const mockLeftJoin = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
-const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ leftJoin: mockLeftJoin }))
+const mockFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
 const mockReturning = vi.hoisted(() => vi.fn())
@@ -35,10 +34,9 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     startAt: 'events.startAt',
     status: 'events.status',
-    plan: 'events.plan',
+    details: 'events.details',
     updatedAt: 'events.updatedAt',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', plan: 'eventSeries.plan' },
   checkIns: {
     id: 'checkIns.id',
     userId: 'checkIns.userId',
@@ -54,7 +52,7 @@ import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
-import { checkIns, events, eventSeries } from '@/db/schema'
+import { checkIns, events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
 import { saveCheckIn } from './check-ins'
 
@@ -157,13 +155,16 @@ const DONE_RESULTS: CheckInResults = [
   { itemId: 'fin', status: 'partial', actual: { kind: 'circuit', rounds: 2 } },
 ]
 
+function exerciseBlock(plan: SessionPlan): Record<string, unknown> {
+  return { id: 'ex-block', kind: 'exercise', plan }
+}
+
 function eventRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: EVENT_ID,
     seriesId: SERIES_ID,
     startAt: START_AT,
-    eventPlan: null,
-    seriesPlan: ONE_ROUTE,
+    details: [exerciseBlock(ONE_ROUTE)],
     ...overrides,
   }
 }
@@ -219,16 +220,15 @@ describe('saveCheckIn — gates, in order', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('loads the event scoped to the caller, with a user-scoped series join', async () => {
+  it("loads only the caller's own event row, with no series join", async () => {
     await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
-    expect(mockFrom).toHaveBeenCalledWith(events)
-    expect(mockLeftJoin).toHaveBeenCalledWith(eventSeries, {
-      op: 'and',
-      args: [
-        { op: 'eq', col: events.seriesId, val: eventSeries.id },
-        { op: 'eq', col: eventSeries.userId, val: USER_ID },
-      ],
+    expect(mockSelect).toHaveBeenCalledWith({
+      id: events.id,
+      seriesId: events.seriesId,
+      startAt: events.startAt,
+      details: events.details,
     })
+    expect(mockFrom).toHaveBeenCalledWith(events)
     expect(mockSelectWhere).toHaveBeenCalledWith({
       op: 'and',
       args: [
@@ -265,17 +265,18 @@ describe('saveCheckIn — matching the plan', () => {
   }
 
   it('rejects a check-in for a session with no plan', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: null })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [] })])
     await expectRejected({ results: DONE_RESULTS }, 'This session has no plan')
   })
 
-  it("prefers the event's own plan over its series'", async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ eventPlan: TWO_ROUTES })])
-    await expectRejected({ results: DONE_RESULTS }, 'Choose a route')
+  it("rejects a check-in once the event's own exercise block was removed", async () => {
+    // No series fallback: a removed block must not come back from the series.
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [{ id: 'n', kind: 'note', text: 'x' }] })])
+    await expectRejected({ results: DONE_RESULTS }, 'This session has no plan')
   })
 
   it('requires a route when the plan offers more than one', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(TWO_ROUTES)] })])
     await expectRejected({ results: [{ itemId: 'squat', status: 'done' }] }, 'Choose a route')
   })
 
@@ -284,7 +285,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it("rejects an item that isn't on the chosen route", async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(TWO_ROUTES)] })])
     await expectRejected(
       { routeId: 'wt', results: [{ itemId: 'squat', status: 'done' }] },
       'Unknown item: squat',
@@ -350,7 +351,7 @@ describe('saveCheckIn — matching the plan', () => {
       },
       'Goblet squat needs 2 values',
     )
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(PER_SIDE)] })])
     await expectRejected(
       { results: [{ itemId: 'lunge', status: 'done', actual: { kind: 'sets', reps: [6, 6] } }] },
       'Lunge needs 4 values',
@@ -358,7 +359,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it('requires one seconds value per hold, doubled per side', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(PER_SIDE)] })])
     await expectRejected(
       { results: [{ itemId: 'side', status: 'done', actual: { kind: 'hold', holdSec: [30] } }] },
       'Side plank needs 2 values',
@@ -366,7 +367,7 @@ describe('saveCheckIn — matching the plan', () => {
   })
 
   it('accepts exact per-side counts, and checks counts on circuit parts too', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(PER_SIDE)] })])
     expect(
       await saveCheckIn({
         eventId: EVENT_ID,
@@ -389,7 +390,7 @@ describe('saveCheckIn — matching the plan', () => {
         ],
       }),
     ).toEqual({ data: { savedAt: NOW.toISOString() } })
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesPlan: PER_SIDE })])
+    mockLimit.mockResolvedValueOnce([eventRow({ details: [exerciseBlock(PER_SIDE)] })])
     mockInsert.mockClear()
     mockUpdate.mockClear()
     await expectRejected(
@@ -430,6 +431,109 @@ describe('saveCheckIn — matching the plan', () => {
   })
 })
 
+describe('saveCheckIn — per-side circuit parts', () => {
+  // The rule: a part records two values per set or hold when EITHER the part
+  // OR its circuit is per side (a per-side circuit runs every part on each side).
+  const COMBOS = [
+    { circuitPerSide: false, partPerSide: false, expected: 2, other: 4 },
+    { circuitPerSide: false, partPerSide: true, expected: 4, other: 2 },
+    { circuitPerSide: true, partPerSide: false, expected: 4, other: 2 },
+    { circuitPerSide: true, partPerSide: true, expected: 4, other: 2 },
+  ] as const
+
+  function circuitPlan(circuitPerSide: boolean, partPerSide: boolean): SessionPlan {
+    return {
+      routes: [
+        {
+          id: 'main',
+          name: 'Main',
+          items: [
+            {
+              id: 'circ',
+              name: 'Circuit',
+              dose: {
+                kind: 'circuit',
+                rounds: 2,
+                perSide: circuitPerSide,
+                parts: [
+                  {
+                    id: 'row',
+                    name: 'Row',
+                    dose: {
+                      kind: 'sets',
+                      sets: 2,
+                      repsMin: 8,
+                      repsMax: 8,
+                      restSec: 0,
+                      perSide: partPerSide,
+                    },
+                  },
+                  {
+                    id: 'hang',
+                    name: 'Hang',
+                    dose: { kind: 'hold', holds: 2, holdSec: 20, perSide: partPerSide },
+                  },
+                ],
+              },
+              cues: [],
+            },
+          ],
+        },
+      ],
+    }
+  }
+
+  function partsInput(count: number, which: 'row' | 'hang'): Record<string, unknown> {
+    const values = Array<number>(count).fill(5)
+    const actual =
+      which === 'row' ? { kind: 'sets', reps: values } : { kind: 'hold', holdSec: values }
+    return {
+      eventId: EVENT_ID,
+      results: [
+        {
+          itemId: 'circ',
+          status: 'done',
+          actual: { kind: 'circuit', rounds: 2, parts: [{ partId: which, actual }] },
+        },
+      ],
+    }
+  }
+
+  it.each(COMBOS)(
+    'circuit perSide $circuitPerSide, part perSide $partPerSide: needs $expected values',
+    async ({ circuitPerSide, partPerSide, expected, other }) => {
+      for (const which of ['row', 'hang'] as const) {
+        const details = [exerciseBlock(circuitPlan(circuitPerSide, partPerSide))]
+        mockLimit.mockResolvedValueOnce([eventRow({ details })])
+        expect(await saveCheckIn(partsInput(expected, which))).toEqual({
+          data: { savedAt: NOW.toISOString() },
+        })
+        mockLimit.mockResolvedValueOnce([eventRow({ details })])
+        const name = which === 'row' ? 'Row' : 'Hang'
+        expect(await saveCheckIn(partsInput(other, which))).toEqual({
+          error: `${name} needs ${expected} values`,
+        })
+      }
+    },
+  )
+})
+
+describe('saveCheckIn — a stored plan with a bad diagram', () => {
+  it('still resolves the plan (minus the diagram) and saves the check-in', async () => {
+    const plan = structuredClone(ONE_ROUTE) as unknown as {
+      routes: { items: Record<string, unknown>[] }[]
+    }
+    plan.routes[0]!.items[0]!.diagram = { shapes: [{ kind: 'blob' }] }
+    mockLimit.mockResolvedValueOnce([
+      eventRow({ details: [{ ...exerciseBlock(ONE_ROUTE), plan }] }),
+    ])
+    expect(await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })).toEqual({
+      data: { savedAt: NOW.toISOString() },
+    })
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('saveCheckIn — the write', () => {
   it('upserts one row per event, copying the series and start time, keeping createdAt', async () => {
     const result = await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
@@ -462,7 +566,9 @@ describe('saveCheckIn — the write', () => {
   })
 
   it('stores the chosen route of a two-route plan, and a one-off with no series', async () => {
-    mockLimit.mockResolvedValueOnce([eventRow({ seriesId: null, eventPlan: TWO_ROUTES })])
+    mockLimit.mockResolvedValueOnce([
+      eventRow({ seriesId: null, details: [exerciseBlock(TWO_ROUTES)] }),
+    ])
     await saveCheckIn({
       eventId: EVENT_ID,
       routeId: 'wt',

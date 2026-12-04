@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
-import { getEventsForDay } from '@/server/actions/day-events'
 import type { RecurrenceFrequency } from '@/components/chat/event-proposal-card'
+import type { DayRange } from '@/lib/chat/day-range'
 
 /**
  * A scheduled task on a given day, as returned by `getEventsForDay`. Lives here
@@ -13,12 +13,18 @@ export interface DayEvent {
   readonly title: string
   readonly start: string
   readonly end: string
+  /** Fixed (cybond-specs#9): the proposal card warns when a proposal overlaps one. */
+  readonly fixed: boolean
+  readonly allDay: boolean
 }
 
 type PreviewState = 'ghost' | 'confirmed' | 'removed'
 
 export interface DayProposalPreviewProps {
-  readonly date: string
+  /** The proposal day's local range, as looked up by the parent (`useDayEvents`). */
+  readonly range: DayRange
+  /** That day's events, fetched ONCE by the parent and shared with the card. */
+  readonly events: readonly DayEvent[]
   readonly proposal: {
     readonly title: string
     readonly start: string
@@ -32,6 +38,8 @@ export interface DayProposalPreviewProps {
 }
 
 const MINUTES_PER_HOUR = 60
+const HOURS_PER_DAY = 24
+const MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
 const HOUR_HEIGHT_PX = 28
 const MIN_BLOCK_HEIGHT_PX = 14
 
@@ -45,9 +53,16 @@ interface Block {
   readonly variant: BlockVariant
 }
 
-/** Local-wall-clock minutes-since-midnight from a persisted UTC instant. */
-function isoToMinutes(iso: string): number {
-  const d = new Date(iso)
+/**
+ * Local-wall-clock minutes-since-midnight from a persisted UTC instant, clipped
+ * to the day: an event that began the previous evening starts at 0, one running
+ * past midnight ends at 24:00.
+ */
+function isoToDayMinutes(iso: string, range: DayRange): number {
+  const time = Date.parse(iso)
+  if (time <= Date.parse(range.dayStart)) return 0
+  if (time >= Date.parse(range.dayEnd)) return MINUTES_PER_DAY
+  const d = new Date(time)
   return d.getHours() * MINUTES_PER_HOUR + d.getMinutes()
 }
 
@@ -67,39 +82,21 @@ const VARIANT_CLASS: Record<BlockVariant, string> = {
  * Compact single-day column showing the day's existing events (solid) alongside
  * a proposed event (dashed ghost → solid once confirmed, hidden once removed).
  * Slotted under the chat popup's `EventProposalCard` so the user sees the
- * proposal in the context of their day. Fetches on mount; a fetch failure
- * renders nothing so approval is never blocked.
+ * proposal in the context of their day. The parent renders it only once its
+ * day lookup succeeded, so a failed lookup never blocks approval.
  */
 export function DayProposalPreview({
-  date,
+  range,
+  events,
   proposal,
   state,
   recurrence,
 }: DayProposalPreviewProps): React.JSX.Element | null {
-  const [events, setEvents] = React.useState<readonly DayEvent[] | null>(null)
-  const [failed, setFailed] = React.useState(false)
-
-  React.useEffect(() => {
-    let active = true
-    getEventsForDay(date)
-      .then((fetched) => {
-        if (active) setEvents(fetched)
-      })
-      .catch(() => {
-        if (active) setFailed(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [date])
-
-  if (failed || events === null) return null
-
   const blocks: Block[] = events.map((e) => ({
     key: e.id,
     title: e.title,
-    startMinutes: isoToMinutes(e.start),
-    endMinutes: isoToMinutes(e.end),
+    startMinutes: isoToDayMinutes(e.start, range),
+    endMinutes: isoToDayMinutes(e.end, range),
     variant: 'solid',
   }))
 
