@@ -1,6 +1,7 @@
 import { render, screen, fireEvent } from '@testing-library/react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ConversationTable } from '@/components/reflections/conversation-table'
+import { deleteConversation } from '@/server/actions/conversations'
 
 const pushMock = vi.fn()
 
@@ -8,31 +9,86 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: pushMock }),
 }))
 
+vi.mock('next/link', () => ({
+  default: ({ href, children, onClick, className }: React.ComponentProps<'a'>) => (
+    <a href={href} onClick={onClick} className={className}>
+      {children}
+    </a>
+  ),
+}))
+
 vi.mock('@/server/actions/conversations', () => ({
   deleteConversation: vi.fn().mockResolvedValue(undefined),
 }))
 
-vi.mock('@/lib/ui', () => ({
-  Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
-  Button: ({
-    children,
-    onClick,
-    disabled,
-    ...p
-  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button onClick={onClick} disabled={disabled} {...p}>
-      {children}
-    </button>
-  ),
-  Table: ({ children }: { children: React.ReactNode }) => <table>{children}</table>,
-  TableBody: ({ children }: { children: React.ReactNode }) => <tbody>{children}</tbody>,
-  TableCell: ({ children }: { children: React.ReactNode }) => <td>{children}</td>,
-  TableHead: ({ children }: { children: React.ReactNode }) => <th>{children}</th>,
-  TableHeader: ({ children }: { children: React.ReactNode }) => <thead>{children}</thead>,
-  TableRow: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
-    <tr onClick={onClick}>{children}</tr>
-  ),
-}))
+// The AlertDialog mock mirrors Radix: Cancel and Action both close the dialog
+// through the root's onOpenChange, and Action also runs its own onClick.
+vi.mock('@/lib/ui', async () => {
+  const React = await import('react')
+  const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
+  return {
+    Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
+    Button: ({
+      children,
+      onClick,
+      disabled,
+      ...p
+    }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+      <button onClick={onClick} disabled={disabled} {...p}>
+        {children}
+      </button>
+    ),
+    Table: ({ children }: { children: React.ReactNode }) => <table>{children}</table>,
+    TableBody: ({ children }: { children: React.ReactNode }) => <tbody>{children}</tbody>,
+    TableCell: ({ children }: { children: React.ReactNode }) => <td>{children}</td>,
+    TableHead: ({ children }: { children: React.ReactNode }) => <th>{children}</th>,
+    TableHeader: ({ children }: { children: React.ReactNode }) => <thead>{children}</thead>,
+    TableRow: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
+      <tr onClick={onClick}>{children}</tr>
+    ),
+    AlertDialog: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open: boolean
+      onOpenChange: (open: boolean) => void
+      children: React.ReactNode
+    }) =>
+      open ? (
+        <CloseContext.Provider value={onOpenChange}>
+          <div role="alertdialog">{children}</div>
+        </CloseContext.Provider>
+      ) : null,
+    AlertDialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
+    AlertDialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
+    AlertDialogCancel: function Cancel({ children }: { children: React.ReactNode }) {
+      const close = React.useContext(CloseContext)
+      return <button onClick={() => close(false)}>{children}</button>
+    },
+    AlertDialogAction: function Action({
+      children,
+      onClick,
+      ...p
+    }: React.ComponentProps<'button'>) {
+      const close = React.useContext(CloseContext)
+      return (
+        <button
+          {...p}
+          onClick={(e) => {
+            onClick?.(e)
+            close(false)
+          }}
+        >
+          {children}
+        </button>
+      )
+    },
+  }
+})
 
 const conversations = [
   {
@@ -58,16 +114,37 @@ const conversations = [
 describe('ConversationTable', () => {
   beforeEach(() => {
     pushMock.mockClear()
+    vi.mocked(deleteConversation).mockClear()
   })
 
   it('shows empty state when no conversations', () => {
     render(<ConversationTable conversations={[]} />)
     expect(screen.getByText(/no conversations yet/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no matching conversations/i)).not.toBeInTheDocument()
+  })
+
+  it('shows a no-match state when a filter yields nothing', () => {
+    render(<ConversationTable conversations={[]} filtered />)
+    expect(screen.getByText('No matching conversations.')).toBeInTheDocument()
+    expect(screen.queryByText(/no conversations yet/i)).not.toBeInTheDocument()
   })
 
   it('renders conversation rows', () => {
     render(<ConversationTable conversations={conversations} />)
     expect(screen.getByText('My first chat')).toBeInTheDocument()
+  })
+
+  it('re-renders rows when the conversations prop changes', () => {
+    const { rerender } = render(<ConversationTable conversations={conversations} />)
+    expect(screen.getByText('Untitled')).toBeInTheDocument()
+
+    rerender(<ConversationTable conversations={[conversations[0]!]} filtered />)
+    expect(screen.getByText('My first chat')).toBeInTheDocument()
+    expect(screen.queryByText('Untitled')).not.toBeInTheDocument()
+
+    rerender(<ConversationTable conversations={[]} filtered />)
+    expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
+    expect(screen.getByText('No matching conversations.')).toBeInTheDocument()
   })
 
   it('shows "Untitled" for null title', () => {
@@ -90,6 +167,22 @@ describe('ConversationTable', () => {
     expect(screen.getByText('General')).toBeInTheDocument()
   })
 
+  it('opens each conversation through a focusable link in the title cell', () => {
+    render(<ConversationTable conversations={conversations} />)
+    const first = screen.getByRole('link', { name: 'My first chat' })
+    expect(first).toHaveAttribute('href', '/chat/conv-1')
+    expect(first.closest('td')).not.toBeNull()
+    expect(screen.getByRole('link', { name: 'Untitled' })).toHaveAttribute('href', '/chat/conv-2')
+    first.focus()
+    expect(first).toHaveFocus()
+  })
+
+  it('does not also push the route when the title link is clicked', () => {
+    render(<ConversationTable conversations={[conversations[0]!]} />)
+    fireEvent.click(screen.getByRole('link', { name: 'My first chat' }))
+    expect(pushMock).not.toHaveBeenCalled()
+  })
+
   it('navigates to conversation on row click', () => {
     render(<ConversationTable conversations={[conversations[0]!]} />)
     const row = screen.getAllByRole('row')[1]!
@@ -97,11 +190,47 @@ describe('ConversationTable', () => {
     expect(pushMock).toHaveBeenCalledWith('/chat/conv-1')
   })
 
-  it('removes row on delete click', async () => {
+  it('asks for confirmation before deleting, without navigating', () => {
     render(<ConversationTable conversations={[conversations[0]!]} />)
     fireEvent.click(screen.getByRole('button', { name: /delete conversation/i }))
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    expect(screen.getByText('Delete this conversation?')).toBeInTheDocument()
+    expect(deleteConversation).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('link', { name: 'My first chat' })).toBeInTheDocument()
+  })
+
+  it('keeps the conversation when the dialog is cancelled', () => {
+    render(<ConversationTable conversations={[conversations[0]!]} />)
+    fireEvent.click(screen.getByRole('button', { name: /delete conversation/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(deleteConversation).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('link', { name: 'My first chat' })).toBeInTheDocument()
+  })
+
+  it('deletes and removes the row when the dialog is confirmed', async () => {
+    render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(pushMock).not.toHaveBeenCalled()
+    await vi.waitFor(() => {
+      expect(deleteConversation).toHaveBeenCalledWith('conv-1')
+      expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
+    })
+    expect(screen.getByText('Untitled')).toBeInTheDocument()
+  })
+
+  it('keeps a deleted row hidden when a stale prop still carries it', async () => {
+    const { rerender } = render(<ConversationTable conversations={conversations} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /delete conversation/i })[0]!)
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
     await vi.waitFor(() => {
       expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
     })
+    rerender(<ConversationTable conversations={[...conversations]} />)
+    expect(screen.queryByText('My first chat')).not.toBeInTheDocument()
   })
 })

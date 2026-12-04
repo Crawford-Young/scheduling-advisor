@@ -47,7 +47,7 @@ export default async function ReflectionsPage({
             </div>
             <NewConversationButton />
           </div>
-          <ConversationTable conversations={conversations} />
+          <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
         </StaggerReveal>
       </div>
     </ViewTransition>
