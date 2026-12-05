@@ -1267,6 +1267,51 @@ describe('labels + validation feedback', () => {
     expect(within(group).getByRole('button', { name: 'Color: blue' })).toBeInTheDocument()
   })
 
+  it('wraps the swatches in that one named group, with no second group inside it', () => {
+    render(<EventFormDialog {...makeProps()} />)
+    const group = screen.getByRole('group', { name: 'Color' })
+    const swatch = screen.getByRole('button', { name: 'Color: blue' })
+    expect(swatch.closest('[role="group"]')).toBe(group)
+    expect(screen.queryByRole('group', { name: 'Color swatches' })).toBeNull()
+  })
+
+  it('ties the time-order error to the end time it explains', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    for (const part of ['hour', 'minute']) {
+      const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
+      expect(field).toHaveAttribute('aria-invalid', 'true')
+      expect(field).toHaveAccessibleDescription('End time must be after the start time.')
+    }
+  })
+
+  it('has no axe violations with the time-order error showing', async () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(10), endAt: localIso(9) } })}
+      />,
+    )
+    // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+    const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
+    expect(await axe(document.body, options)).toHaveNoViolations()
+  })
+
+  it('marks no time field invalid while the end is after the start', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ initialValues: { title: 'X', startAt: localIso(9), endAt: localIso(10) } })}
+      />,
+    )
+    for (const part of ['hour', 'minute']) {
+      const field = screen.getByRole('spinbutton', { name: `End time ${part}` })
+      expect(field).not.toHaveAttribute('aria-invalid')
+      expect(field).not.toHaveAttribute('aria-describedby')
+    }
+  })
+
   it('flags an end time before the start time and disables Save with the reason', () => {
     render(
       <EventFormDialog

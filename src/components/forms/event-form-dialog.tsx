@@ -625,6 +625,7 @@ export function EventFormDialog({
   }
   const colorLabelId = React.useId()
   const blockedReasonId = React.useId()
+  const timeOrderErrorId = React.useId()
 
   // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
   // form has one date, so an end at or before the start can never be valid. Not
@@ -904,9 +905,13 @@ export function EventFormDialog({
               onEndTimeChange={setEndTime}
               showDate
               use24h={use24h}
+              aria-invalid={timeOrderInvalid || undefined}
+              aria-describedby={timeOrderInvalid ? timeOrderErrorId : undefined}
             />
             {timeOrderInvalid && (
-              <p className="text-destructive-text text-sm">{TIME_ORDER_ERROR}</p>
+              <p id={timeOrderErrorId} className="text-destructive-text text-sm">
+                {TIME_ORDER_ERROR}
+              </p>
             )}
           </div>
         )}
@@ -1068,13 +1073,12 @@ export function EventFormDialog({
           </div>
         )}
 
-        {/* Color — the visible caption names the group. ColorSwatchPicker can't take
-          aria-labelledby, so its own inner group gets a distinct name. */}
-        <div className="flex flex-col gap-1.5" role="group" aria-labelledby={colorLabelId}>
+        {/* Color — the visible caption names the picker's own swatch group. */}
+        <div className="flex flex-col gap-1.5">
           <span id={colorLabelId} className="text-sm leading-none font-medium">
             Color
           </span>
-          <ColorSwatchPicker value={color} onChange={setColor} label="Color swatches" />
+          <ColorSwatchPicker value={color} onChange={setColor} aria-labelledby={colorLabelId} />
         </div>
 
         {/* Visibility — who can see this event/series on a profile view. */}
