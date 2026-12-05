@@ -54,7 +54,11 @@ function FriendRowItem({ friend }: FriendRowItemProps): React.JSX.Element {
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        {hasError && <p className="text-destructive text-sm">{ERROR_MESSAGE}</p>}
+        {hasError && (
+          <p role="alert" className="text-destructive-text text-sm">
+            {ERROR_MESSAGE}
+          </p>
+        )}
       </div>
     </FriendRow>
   )

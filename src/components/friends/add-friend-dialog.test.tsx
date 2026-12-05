@@ -146,7 +146,9 @@ describe('AddFriendDialog', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Add' })[0] as HTMLElement)
     await act(async () => {})
 
-    expect(screen.getByText('Something went wrong. Try again.')).toBeInTheDocument()
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('Something went wrong. Try again.')
+    expect(alert).toHaveClass('text-destructive-text')
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getAllByRole('button', { name: 'Add' })).toHaveLength(2)
   })

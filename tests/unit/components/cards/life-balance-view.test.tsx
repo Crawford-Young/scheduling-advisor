@@ -17,9 +17,19 @@ vi.mock('recharts', () => ({
     React.createElement('div', null, children),
   Pie: ({ children }: { children: React.ReactNode }) => React.createElement('div', null, children),
   Cell: () => null,
-  Tooltip: ({ formatter }: { formatter?: (v: number) => string }) => {
+  Tooltip: ({
+    formatter,
+    contentStyle,
+  }: {
+    formatter?: (v: number) => string
+    contentStyle?: React.CSSProperties
+  }) => {
     formatter?.(300)
-    return null
+    return React.createElement('div', {
+      'data-testid': 'tooltip',
+      'data-background': contentStyle?.backgroundColor,
+      'data-border': contentStyle?.border,
+    })
   },
   Legend: () => null,
 }))
@@ -43,6 +53,15 @@ describe('LifeBalanceView', () => {
   it('renders hours from minutes', () => {
     render(<LifeBalanceView {...baseProps} />)
     expect(screen.getByText('5.0h')).toBeInTheDocument()
+  })
+
+  // The tokens are RGB channel triplets, so only rgb() reads them; the old
+  // hsl(var(--card)) named a token that does not exist and painted nothing.
+  it('paints the tooltip with the surface and border tokens', () => {
+    render(<LifeBalanceView {...baseProps} />)
+    const tooltip = screen.getByTestId('tooltip')
+    expect(tooltip).toHaveAttribute('data-background', 'rgb(var(--surface))')
+    expect(tooltip).toHaveAttribute('data-border', '1px solid rgb(var(--border))')
   })
 
   it('passes axe accessibility check', async () => {

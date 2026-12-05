@@ -135,10 +135,15 @@ export function ProfileSection({
           >
             {isProfilePending ? 'Saving…' : 'Save'}
           </Button>
-          {profileStatus === 'saved' && <p className="text-xs text-emerald-400">Profile saved.</p>}
           {profileStatus === 'error' && (
-            <p className="text-xs text-red-400">Could not save profile — try again.</p>
+            <p role="alert" className="text-destructive-text text-xs">
+              Could not save profile — try again.
+            </p>
           )}
+          {/* Always mounted, so "saved" is an insertion a screen reader announces. */}
+          <p role="status" className="text-success-text text-xs">
+            {profileStatus === 'saved' && 'Profile saved.'}
+          </p>
         </div>
 
         <div className="space-y-2">
@@ -166,13 +171,22 @@ export function ProfileSection({
               {isUsernamePending ? 'Saving…' : 'Save'}
             </Button>
           </div>
-          <p className="text-muted-foreground text-xs">
-            Friends find you by username. 3–20 characters, lowercase letters, numbers, underscores.
-          </p>
-          {usernameStatus === 'saved' && (
-            <p className="text-xs text-emerald-400">Username saved.</p>
+          {/* A polite region that is already mounted (the help line is in it, so
+              an empty one adds no gap): "Username saved." is announced on insertion. */}
+          <div aria-live="polite" className="space-y-2">
+            <p className="text-muted-foreground text-xs">
+              Friends find you by username. 3–20 characters, lowercase letters, numbers,
+              underscores.
+            </p>
+            {usernameStatus === 'saved' && (
+              <p className="text-success-text text-xs">Username saved.</p>
+            )}
+          </div>
+          {usernameStatus === 'error' && (
+            <p role="alert" className="text-destructive-text text-xs">
+              {usernameError}
+            </p>
           )}
-          {usernameStatus === 'error' && <p className="text-xs text-red-400">{usernameError}</p>}
         </div>
 
         {initialUsername !== '' ? (
@@ -227,7 +241,7 @@ function IntroRow(): React.JSX.Element {
             : 'Plays once on your next visit.'}
         </p>
         {saveFailed && (
-          <p role="alert" className="text-xs text-[rgb(var(--destructive-text))]">
+          <p role="alert" className="text-destructive-text text-xs">
             Could not save this choice in your browser.
           </p>
         )}

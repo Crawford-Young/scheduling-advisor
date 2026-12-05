@@ -166,7 +166,9 @@ export function ChatMessagesPanel({
         {error ? (
           <div className="flex justify-start">
             <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
-              <p className="text-destructive text-sm">{CHAT_ERROR_MESSAGE}</p>
+              <p role="alert" className="text-destructive-text text-sm">
+                {CHAT_ERROR_MESSAGE}
+              </p>
               <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
                 {RETRY_LABEL}
               </Button>

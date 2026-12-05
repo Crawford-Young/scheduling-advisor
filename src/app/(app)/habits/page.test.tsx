@@ -424,8 +424,11 @@ describe('HabitsPage', () => {
 
   it('shows the empty state with a chat entry point when there are no habits', async () => {
     await renderPage()
-    expect(screen.getByText(/No habits yet/)).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Plan with AI' })).toBeInTheDocument()
+    // The assistant is named Cy everywhere, never "the AI".
+    expect(
+      screen.getByText('No habits yet. Add one or ask Cy to plan your week.'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Plan with Cy' })).toBeInTheDocument()
     expect(screen.queryByTestId('habit-table')).not.toBeInTheDocument()
   })
 

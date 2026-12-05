@@ -1,6 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
+import { axe } from 'jest-axe'
 import { ActionConfirmCard } from '@/components/chat/action-confirm-card'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
 
 describe('ActionConfirmCard', () => {
   const baseProps = {
@@ -122,6 +124,63 @@ describe('ActionConfirmCard', () => {
     const badge = screen.getByText('activity')
     expect(badge.className).not.toMatch(/\bundefined\b/)
     expect(badge.className.length).toBeGreaterThan(0)
+  })
+
+  // Legacy cards can stack in one thread: each icon button names its action.
+  it('names Confirm and Deny for the action', () => {
+    render(<ActionConfirmCard {...baseProps} />)
+    expect(
+      screen.getByRole('button', { name: "Confirm: Mark 'Morning Run' complete" }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: "Deny: Mark 'Morning Run' complete" }),
+    ).toBeInTheDocument()
+  })
+
+  it('gives Confirm and Deny a 40px hit area on their 32px circles, 8px apart', () => {
+    render(<ActionConfirmCard {...baseProps} />)
+    const confirm = screen.getByRole('button', { name: /^confirm/i })
+    const deny = screen.getByRole('button', { name: /^deny/i })
+    expect(confirm).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+    expect(deny).toHaveClass('h-8', 'w-8', ...HIT_AREA_CLASS.split(' '))
+    expect(confirm.parentElement).toHaveClass('gap-2')
+  })
+
+  it.each(['habit', 'goal', 'event', 'activity'] as const)(
+    'shows the %s type as a neutral span badge inside its text line',
+    (entityType) => {
+      render(<ActionConfirmCard {...baseProps} entityType={entityType} />)
+      const badge = screen.getByText(entityType)
+      // A span: the badge sits inside a <p>, where a div is invalid markup.
+      expect(badge.tagName).toBe('SPAN')
+      expect(badge).toHaveClass('bg-secondary', 'text-secondary-foreground')
+    },
+  )
+
+  it('marks a confirmed action in the accent-subtle tone and a declined one in the destructive text tone', () => {
+    const { unmount } = render(<ActionConfirmCard {...baseProps} />)
+    fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+    expect(screen.getByText('Confirmed')).toHaveClass(
+      'bg-accent-subtle',
+      'text-accent-subtle-foreground',
+    )
+    unmount()
+
+    render(<ActionConfirmCard {...baseProps} />)
+    fireEvent.click(screen.getByRole('button', { name: /^deny/i }))
+    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    expect(screen.getByText('Declined')).toHaveClass('text-destructive-text')
+  })
+
+  it('has no axe violations while pending and once confirmed', async () => {
+    render(
+      <main>
+        <ActionConfirmCard {...baseProps} />
+      </main>,
+    )
+    expect(await axe(document.body)).toHaveNoViolations()
+    fireEvent.click(screen.getByRole('button', { name: /^confirm/i }))
+    expect(await axe(document.body)).toHaveNoViolations()
   })
 
   it('renders detail when provided', () => {
