@@ -4,14 +4,33 @@ import { describe, expect, it } from 'vitest'
 import tailwindConfig from '../../tailwind.config'
 
 const ROOT = path.resolve(__dirname, '../..')
-const APP_SOURCE_DIRS = ['src/components', 'src/app'] as const
+const APP_SOURCE_DIRS = ['src/components', 'src/app', 'src/lib'] as const
 
-// A raw Tailwind palette class for one of the status hues (text-green-500,
-// bg-emerald-500/15, dark:text-red-400, border-blue-500/30, ...). Status and
-// feedback colour comes from the library's semantic tokens instead, whose
-// -text shades are tuned to clear 4.5:1 in both themes.
-const RAW_STATUS_PALETTE =
-  /\b(?:text|bg|border|ring|fill|stroke|outline|divide|from|via|to)-(?:emerald|green|red|blue|purple|amber)-\d{2,3}\b/
+// Every Tailwind utility that takes a colour (ring-offset- is covered by ring-).
+const COLOUR_PREFIX =
+  '(?:text|bg|border|ring|fill|stroke|outline|divide|from|via|to|shadow|decoration|placeholder|caret|accent)'
+
+// A raw Tailwind palette class (text-green-500, bg-emerald-500/15,
+// dark:text-red-400, shadow-blue-500/30, ...). Colour comes from the
+// library's semantic tokens instead, whose -text shades are tuned to clear
+// 4.5:1 in both themes.
+const RAW_PALETTE = new RegExp(
+  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3}\\b`,
+)
+
+// An arbitrary colour value (text-[#dc2626], bg-[rgb(...)], shadow-[0_0_0_1px_hsl(...)]),
+// which bypasses the tokens, and their tuned -text shades, entirely.
+const ARBITRARY_COLOUR = new RegExp(
+  `\\b${COLOUR_PREFIX}(?:-[a-z]+)?-\\[[^\\]\\s]*(?:#[0-9a-fA-F]{3,8}|rgba?\\(|hsla?\\(|oklch\\()`,
+)
+
+// The base destructive tone as a text colour: 3.7:1 on the dark card. Text uses
+// text-destructive-text; the base tone stays for fills (bg-destructive).
+const BASE_DESTRUCTIVE_TEXT = /\btext-destructive(?![-\w])/
+
+// Allowed: the delete icon's hover tint on /reflections. It colours an icon, not
+// text, so it needs 3:1 (non-text contrast), which the base tone clears.
+const BASE_DESTRUCTIVE_TEXT_ALLOWED = ['src/components/reflections/conversation-table.tsx'] as const
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(path.join(ROOT, dir), { withFileTypes: true, recursive: true })
@@ -20,16 +39,71 @@ function sourceFiles(dir: string): string[] {
     .map((entry) => path.join(entry.parentPath, entry.name))
 }
 
-describe('design tokens', () => {
-  it('app components use no raw status palette classes', () => {
-    const offenders = APP_SOURCE_DIRS.flatMap(sourceFiles).flatMap((file) =>
+function offendingLines(pattern: RegExp, allowed: readonly string[] = []): string[] {
+  return APP_SOURCE_DIRS.flatMap(sourceFiles)
+    .filter((file) => !allowed.includes(path.relative(ROOT, file)))
+    .flatMap((file) =>
       readFileSync(file, 'utf8')
         .split('\n')
         .flatMap((line, index) =>
-          RAW_STATUS_PALETTE.test(line) ? [`${path.relative(ROOT, file)}:${index + 1}`] : [],
+          pattern.test(line) ? [`${path.relative(ROOT, file)}:${index + 1}`] : [],
         ),
     )
-    expect(offenders).toEqual([])
+}
+
+describe('design tokens', () => {
+  it.each([
+    ['text-green-500', true],
+    ['dark:bg-emerald-500/15', true],
+    ['shadow-blue-500/30', true],
+    ['decoration-rose-400', true],
+    ['placeholder-slate-400', true],
+    ['caret-amber-500', true],
+    ['accent-violet-600', true],
+    ['ring-offset-zinc-900', true],
+    ['text-success-text', false],
+    ['bg-accent-subtle', false],
+  ])('treats %s as a raw palette class: %s', (className, flagged) => {
+    expect(RAW_PALETTE.test(className)).toBe(flagged)
+  })
+
+  it.each([
+    ['text-[#dc2626]', true],
+    ['bg-[rgb(var(--accent))]', true],
+    ['border-[rgba(0,0,0,0.1)]', true],
+    ['shadow-[0_0_0_1px_hsl(0_0%_0%)]', true],
+    ['scroll-mt-[var(--settings-nav-h)]', false],
+    ['text-[13px]', false],
+  ])('treats %s as an arbitrary colour value: %s', (className, flagged) => {
+    expect(ARBITRARY_COLOUR.test(className)).toBe(flagged)
+  })
+
+  it.each([
+    ['text-destructive text-sm', true],
+    ['hover:text-destructive', true],
+    ['text-destructive-text', false],
+    ['text-destructive-foreground', false],
+    ['bg-destructive', false],
+  ])('treats %s as base destructive text: %s', (className, flagged) => {
+    expect(BASE_DESTRUCTIVE_TEXT.test(className)).toBe(flagged)
+  })
+
+  it('app source uses no raw palette classes', () => {
+    expect(offendingLines(RAW_PALETTE)).toEqual([])
+  })
+
+  it('app source uses no arbitrary colour values', () => {
+    expect(offendingLines(ARBITRARY_COLOUR)).toEqual([])
+  })
+
+  it('app text never uses the base destructive tone', () => {
+    expect(offendingLines(BASE_DESTRUCTIVE_TEXT, BASE_DESTRUCTIVE_TEXT_ALLOWED)).toEqual([])
+  })
+
+  it('still needs each allowed exception', () => {
+    for (const file of BASE_DESTRUCTIVE_TEXT_ALLOWED) {
+      expect(BASE_DESTRUCTIVE_TEXT.test(readFileSync(path.join(ROOT, file), 'utf8'))).toBe(true)
+    }
   })
 
   // The library's components (TokenChip's low/zero states among them) and this
