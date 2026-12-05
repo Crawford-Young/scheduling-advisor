@@ -49,7 +49,7 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
           </DialogDescription>
         </DialogHeader>
         {/* Always mounted so it is a live region before text arrives. */}
-        <p role="alert" className="text-destructive text-sm empty:hidden">
+        <p role="alert" className="text-destructive-text text-sm empty:hidden">
           {error !== null && <span key={error.id}>{ERROR_TEXT}</span>}
         </p>
         <DialogFooter className="gap-2">

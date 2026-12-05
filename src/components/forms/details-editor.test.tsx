@@ -373,6 +373,8 @@ describe('DetailsEditor — error', () => {
     )
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Link 1: enter an https:// address')
+    // The destructive TEXT tone: the base tone measures 3.7:1 on the dark card.
+    expect(alert).toHaveClass('text-destructive-text')
     expect(screen.getByRole('group', { name: 'Link 1' })).toHaveAccessibleDescription(
       'Link 1: enter an https:// address',
     )

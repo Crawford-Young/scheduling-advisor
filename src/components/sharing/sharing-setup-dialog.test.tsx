@@ -103,6 +103,8 @@ describe('SharingSetupDialog', () => {
     expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent("Couldn't save your answer. Try again.")
+    // The destructive TEXT tone: the base tone measures 3.7:1 on the dark card.
+    expect(alert).toHaveClass('text-destructive-text')
     const first = alert.firstElementChild
     await user.click(screen.getByRole('button', { name: 'Keep private' }))
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
