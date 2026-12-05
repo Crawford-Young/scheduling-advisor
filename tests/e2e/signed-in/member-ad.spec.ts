@@ -74,7 +74,7 @@ async function measureAtScrollEnd(
       const ins = document.querySelector<HTMLElement>('ins.adsbygoogle')
       const unit = ins?.parentElement
       const scroller = ins?.closest('main')
-      const cyButton = document.querySelector('button[aria-label="Open AI assistant"]')
+      const cyButton = document.querySelector('button[aria-label="Open Cy"]')
       if (!ins || !unit || !scroller || !cyButton) throw new Error('page shape changed')
       const tall = document.createElement('div')
       tall.style.height = `${tallPx}px`

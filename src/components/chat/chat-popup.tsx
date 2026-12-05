@@ -170,7 +170,11 @@ export function ChatPopup(): React.JSX.Element | null {
         onPointerMove={fabHandlers.onPointerMove}
         onPointerUp={fabHandlers.onPointerUp}
       >
-        <ChatFab position={fabStyle ? 'static' : 'fixed'} onClick={handleFabClick} />
+        <ChatFab
+          label="Open Cy"
+          position={fabStyle ? 'static' : 'fixed'}
+          onClick={handleFabClick}
+        />
       </div>
     )
   }

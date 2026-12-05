@@ -170,7 +170,7 @@ function SaveStatus({
   return (
     <span className="inline-flex items-center gap-1.5 font-medium">
       <CircleCheck aria-hidden="true" className={`${ICON_CLASS} text-success`} />
-      Saved. No AI call.
+      Saved.
     </span>
   )
 }
