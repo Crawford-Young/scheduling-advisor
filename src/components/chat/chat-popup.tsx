@@ -21,6 +21,7 @@ import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
+const PANEL_ID = 'cy-chat-panel'
 
 interface PopupConversation {
   readonly id: string
@@ -47,6 +48,26 @@ export function ChatPopup(): React.JSX.Element | null {
   // only at expand time to hand off to /chat via sessionStorage).
   const pendingProposalsRef = React.useRef<Map<string, EventProposal>>(new Map())
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
+  const fabWrapperRef = React.useRef<HTMLDivElement>(null)
+  const wasOpenRef = React.useRef(false)
+
+  // The lib ChatPanel only marks itself inert while closed and closes on
+  // Escape; it moves no focus. The fab unmounts while the panel is open, so
+  // focus goes into the panel once its content has loaded (the composer, or
+  // the first header control when there is none) and back to the fab on close.
+  React.useEffect(() => {
+    if (isOpen) {
+      wasOpenRef.current = true
+      if (isLoading) return
+      const panel = document.getElementById(PANEL_ID)
+      const target = panel?.querySelector('textarea') ?? panel?.querySelector('button')
+      target?.focus()
+      return
+    }
+    if (!wasOpenRef.current) return
+    wasOpenRef.current = false
+    fabWrapperRef.current?.querySelector('button')?.focus()
+  }, [isOpen, isLoading])
 
   const loadLatest = React.useCallback(async () => {
     setIsLoading(true)
@@ -95,6 +116,12 @@ export function ChatPopup(): React.JSX.Element | null {
     return created
   }, [model])
 
+  // A title only exists for a created conversation; the surface reports it
+  // after the first exchange, so the header and the surface both see it.
+  const handleTitleGenerated = React.useCallback((title: string) => {
+    setConversation((current) => (current ? { ...current, title } : current))
+  }, [])
+
   function handleNewChat(): void {
     setConversation(null)
     setMessages([])
@@ -136,6 +163,7 @@ export function ChatPopup(): React.JSX.Element | null {
   if (!isOpen) {
     return (
       <div
+        ref={fabWrapperRef}
         data-testid="chat-fab-wrapper"
         style={fabStyle}
         onPointerDown={fabHandlers.onPointerDown}
@@ -154,9 +182,10 @@ export function ChatPopup(): React.JSX.Element | null {
       title="Cy assistant"
       modal={false}
       role="dialog"
+      id={PANEL_ID}
       data-testid="chat-popup-panel"
       style={panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[560px] w-[380px] rounded-lg border shadow-xl"
+      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl"
       header={
         <h2
           data-testid="chat-popup-title"
@@ -169,7 +198,8 @@ export function ChatPopup(): React.JSX.Element | null {
         <>
           <Button type="button" variant="ghost" size="sm" onClick={handleNewChat}>
             <Plus className="h-4 w-4" aria-hidden="true" />
-            New chat
+            {/* Icon-only below sm, so the header controls fit a phone-width panel. */}
+            <span className="sr-only sm:not-sr-only">New chat</span>
           </Button>
           <ModelTierSelect value={model} onChange={handleModelChange} />
           <Button
@@ -198,6 +228,7 @@ export function ChatPopup(): React.JSX.Element | null {
           onEnsureConversation={ensureConversation}
           onEventProposed={handleEventProposed}
           onEventResolved={handleEventResolved}
+          onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
         />
       )}

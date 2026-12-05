@@ -225,6 +225,10 @@ vi.mock('@/components/chat/open-chat-button', () => ({
   OpenChatButton: ({ label }: { label: string }) => <button>{label}</button>,
 }))
 
+vi.mock('@/components/ads/member-ad', () => ({
+  MemberAd: () => <div data-testid="member-ad" />,
+}))
+
 vi.mock('@/lib/ui', () => ({
   EmptyState: ({ message }: { message: string }) => <p>{message}</p>,
   StaggerReveal: ({
@@ -601,5 +605,14 @@ describe('HabitsPage', () => {
     const staggerReveal = screen.getByTestId('stagger-reveal')
     expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-10')
     expect(within(viewTransition).getByTestId('stagger-reveal')).toBe(staggerReveal)
+  })
+
+  // #129: the ad unit ends the page, outside the stagger, so a member who sees
+  // no ad gets no empty stagger box (and no space-y gap) in its place.
+  it('ends the page with the member ad, outside the stagger', async () => {
+    const { container } = await renderPage()
+    const ad = screen.getByTestId('member-ad')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(ad)
+    expect(container.lastElementChild).toBe(ad)
   })
 })

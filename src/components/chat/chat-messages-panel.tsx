@@ -28,6 +28,13 @@ function toToolResultPart(part: UIMessage['parts'][number]): ToolResultPart | nu
 }
 
 const CHAT_ERROR_MESSAGE = "Cy couldn't respond. Try again."
+const COMPOSER_LABEL = 'Message Cy'
+const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
+
+// Read in the effect only (never during render), so SSR and hydration agree.
+function scrollBehavior(): ScrollBehavior {
+  return window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth'
+}
 const RETRY_LABEL = 'Retry'
 
 export interface ChatMessagesPanelProps {
@@ -79,7 +86,7 @@ export function ChatMessagesPanel({
   const bottomRef = React.useRef<HTMLDivElement>(null)
 
   React.useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    bottomRef.current?.scrollIntoView({ behavior: scrollBehavior() })
   }, [messages])
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
@@ -172,11 +179,11 @@ export function ChatMessagesPanel({
             <div className="flex justify-start">
               <div className="bg-surface-raised rounded-lg px-3 py-2" data-testid="loading-dots">
                 <div className="flex gap-1">
-                  <span className="text-muted-foreground animate-bounce">•</span>
-                  <span className="text-muted-foreground animate-bounce [animation-delay:0.1s]">
+                  <span className="text-muted-foreground motion-safe:animate-bounce">•</span>
+                  <span className="text-muted-foreground [animation-delay:0.1s] motion-safe:animate-bounce">
                     •
                   </span>
-                  <span className="text-muted-foreground animate-bounce [animation-delay:0.2s]">
+                  <span className="text-muted-foreground [animation-delay:0.2s] motion-safe:animate-bounce">
                     •
                   </span>
                 </div>
@@ -194,6 +201,7 @@ export function ChatMessagesPanel({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
+              aria-label={COMPOSER_LABEL}
               placeholder="Ask about your schedule..."
               rows={1}
               className="max-h-32 flex-1 resize-none"

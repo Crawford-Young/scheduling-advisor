@@ -7,6 +7,7 @@ import { ConversationTable } from '@/components/reflections/conversation-table'
 import { ConversationFilters } from '@/components/reflections/conversation-filters'
 import { NewConversationButton } from '@/components/reflections/new-conversation-button'
 import { StaggerReveal } from '@/lib/ui'
+import { MemberAd } from '@/components/ads/member-ad'
 
 type ConversationType = ConversationRow['type']
 
@@ -35,20 +36,24 @@ export default async function ReflectionsPage({
     .filter((c) => !q || (c.title ?? '').toLowerCase().includes(q.toLowerCase()))
 
   return (
-    <ViewTransition enter="reveal-enter" default="none">
-      {/* The hidden h1 sits outside StaggerReveal, which would wrap it in an
-          in-flow box and open a space-y gap for it. */}
-      <div>
-        <h1 className="sr-only">Reflections</h1>
-        {/* Data surface: the control row sits 16px over the table it filters. */}
-        <StaggerReveal className="mx-auto max-w-5xl space-y-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <ConversationFilters />
-            <NewConversationButton />
-          </div>
-          <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
-        </StaggerReveal>
-      </div>
-    </ViewTransition>
+    <>
+      <ViewTransition enter="reveal-enter" default="none">
+        {/* The hidden h1 sits outside StaggerReveal, which would wrap it in an
+            in-flow box and open a space-y gap for it. */}
+        <div>
+          <h1 className="sr-only">Reflections</h1>
+          {/* Data surface: the control row sits 16px over the table it filters. */}
+          <StaggerReveal className="mx-auto max-w-5xl space-y-4">
+            <div className="flex flex-wrap items-center gap-3">
+              <ConversationFilters />
+              <NewConversationButton />
+            </div>
+            <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
+          </StaggerReveal>
+        </div>
+      </ViewTransition>
+      {/* Free members only (#129); outside the stagger so no-ad leaves no gap. */}
+      <MemberAd />
+    </>
   )
 }

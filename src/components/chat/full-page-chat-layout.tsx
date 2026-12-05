@@ -42,6 +42,26 @@ const DEFAULT_PANEL_LAYOUT: Record<string, number> = {
   [SCHEDULE_PANEL_ID]: SCHEDULE_FLEX_GROW,
 }
 
+// Below Tailwind's md the schedule panel is hidden (`hidden md:flex`), so the
+// proposal cards carry their own day preview there instead.
+const PHONE_QUERY = '(max-width: 767px)'
+
+function subscribeToPhoneWidth(onChange: () => void): () => void {
+  const mql = window.matchMedia(PHONE_QUERY)
+  mql.addEventListener('change', onChange)
+  return () => mql.removeEventListener('change', onChange)
+}
+
+function isPhoneWidth(): boolean {
+  return window.matchMedia(PHONE_QUERY).matches
+}
+
+// The server cannot know the width: it (and the hydration pass) renders the
+// desktop shape, then the client snapshot takes over without a mismatch.
+function isPhoneWidthOnServer(): boolean {
+  return false
+}
+
 function buildIsoDateTime(date?: string, time?: string): string {
   // Today in the viewer's own zone: a UTC date string is tomorrow in the evening west of UTC.
   const d = date ?? weekParamFromDate(new Date())
@@ -83,7 +103,15 @@ export function FullPageChatLayout({
   tokenBalance: initialBalance,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
+  const isPhone = React.useSyncExternalStore(
+    subscribeToPhoneWidth,
+    isPhoneWidth,
+    isPhoneWidthOnServer,
+  )
   const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
+  // Seeded from the row; ChatSurface reports the auto-generated title after the
+  // first exchange so the header stops reading "Untitled" without a reload.
+  const [title, setTitle] = React.useState<string | null>(conversation.title)
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
   // day near midnight away from UTC — issue #98's class).
@@ -213,7 +241,7 @@ export function FullPageChatLayout({
   return (
     <div className="flex h-full flex-col">
       <ChatHeader
-        title={conversation.title}
+        title={title}
         onBack={() => router.push('/reflections')}
         model={model}
         onModelChange={handleModelChange}
@@ -222,7 +250,7 @@ export function FullPageChatLayout({
         <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
           <div className="flex h-full flex-col overflow-hidden">
             <ChatSurface
-              conversation={{ id: conversation.id, title: conversation.title }}
+              conversation={{ id: conversation.id, title }}
               initialMessages={initialMessages}
               initialTokenBalance={initialBalance}
               onScheduleUpdate={handleScheduleUpdate}
@@ -230,18 +258,28 @@ export function FullPageChatLayout({
               onEventProposed={handleEventProposed}
               onEventResolved={handleEventResolved}
               carriedProposals={carriedProposals}
+              inlineDayPreview={isPhone}
+              onTitleGenerated={setTitle}
             />
           </div>
         </Panel>
-        <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
-        <Panel
-          id={SCHEDULE_PANEL_ID}
-          defaultSize={SCHEDULE_DEFAULT_SIZE}
-          minSize={SCHEDULE_MIN_SIZE}
-          className="hidden md:flex"
-        >
-          <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
-        </Panel>
+        {/* Phones drop the schedule column outright: Panel puts className on an
+            inner div, so `hidden` alone left an empty 40% column. The chat
+            Panel stays first, so the live ChatSurface never remounts. The
+            classes still cover the server render, which is the desktop shape. */}
+        {!isPhone && (
+          <>
+            <Separator className="bg-border hover:bg-border/80 hidden w-1 cursor-col-resize transition-colors hover:w-1 md:block" />
+            <Panel
+              id={SCHEDULE_PANEL_ID}
+              defaultSize={SCHEDULE_DEFAULT_SIZE}
+              minSize={SCHEDULE_MIN_SIZE}
+              className="hidden md:flex"
+            >
+              <SchedulePanel state={scheduleState} resyncToken={resyncToken} />
+            </Panel>
+          </>
+        )}
       </Group>
     </div>
   )

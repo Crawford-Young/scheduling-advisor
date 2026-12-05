@@ -60,6 +60,10 @@ vi.mock('@/components/profile/person-card', () => ({
   ),
 }))
 
+vi.mock('@/components/ads/member-ad', () => ({
+  MemberAd: () => <div data-testid="member-ad" />,
+}))
+
 vi.mock('@/lib/ui', () => ({
   EmptyState: ({ message }: { message: string }) => <p>{message}</p>,
   StaggerReveal: ({
@@ -177,5 +181,15 @@ describe('FeedPage', () => {
     expect(viewTransition).toHaveAttribute('data-default', 'none')
     const staggerReveal = screen.getByTestId('stagger-reveal')
     expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+  })
+
+  // #129: the ad unit ends the page, outside the stagger, so a member who sees
+  // no ad gets no empty stagger box (and no space-y gap) in its place.
+  it('ends the page with the member ad, outside the stagger', async () => {
+    authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+    const { container } = render(await FeedPage(pageArgs()))
+    const ad = screen.getByTestId('member-ad')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(ad)
+    expect(container.lastElementChild).toBe(ad)
   })
 })

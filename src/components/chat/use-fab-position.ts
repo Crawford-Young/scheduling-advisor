@@ -223,21 +223,29 @@ function nearestCorner(
   ).corner
 }
 
+// The panel shrinks to the viewport (phones, short windows) and never starts
+// off-screen: width keeps the open-edge padding on both sides, height spans at
+// most the room between the topbar clearance and the bottom padding. A
+// left-corner panel stays clear of the sidebar while there is room, and slides
+// over it on a phone rather than squeezing to a sliver.
 function panelStyleFromCorner(
   corner: FabCorner,
   viewportWidth: number,
   viewportHeight: number,
   sidebarWidth: number,
 ): React.CSSProperties {
+  const width = clamp(viewportWidth - 2 * FAB_PADDING_PX, 0, PANEL_WIDTH_PX)
+  const height = clamp(viewportHeight - FAB_TOP_PADDING_PX - FAB_PADDING_PX, 0, PANEL_HEIGHT_PX)
+  const rightAlignedLeft = Math.max(viewportWidth - width - FAB_PADDING_PX, 0)
   const left =
     corner === 'top-left' || corner === 'bottom-left'
-      ? leftBoundary(sidebarWidth)
-      : viewportWidth - PANEL_WIDTH_PX - FAB_PADDING_PX
+      ? Math.min(leftBoundary(sidebarWidth), rightAlignedLeft)
+      : rightAlignedLeft
   const top =
     corner === 'top-left' || corner === 'top-right'
       ? FAB_TOP_PADDING_PX
-      : viewportHeight - PANEL_HEIGHT_PX - FAB_PADDING_PX
-  return { position: 'fixed', left, top }
+      : Math.max(viewportHeight - height - FAB_PADDING_PX, FAB_TOP_PADDING_PX)
+  return { position: 'fixed', left, top, width, height }
 }
 
 function computeDragPixel(

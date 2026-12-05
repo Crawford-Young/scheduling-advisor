@@ -25,6 +25,7 @@ interface MockChatSurfaceProps {
   readonly onEventProposed?: (proposal: MockProposal) => void
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly inlineDayPreview?: boolean
+  readonly onTitleGenerated?: (title: string) => void
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -54,6 +55,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventProposed,
     onEventResolved,
     inlineDayPreview,
+    onTitleGenerated,
   }: MockChatSurfaceProps) => {
     React.useEffect(() => {
       chatSurfaceMountCount += 1
@@ -61,6 +63,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     return (
       <div data-testid="chat-surface">
         <span data-testid="cs-conversation-id">{conversation?.id ?? 'none'}</span>
+        <span data-testid="cs-conversation-title">{conversation?.title ?? 'none'}</span>
         <span data-testid="cs-message-count">{initialMessages.length}</span>
         <span data-testid="cs-token-balance">{initialTokenBalance}</span>
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
@@ -69,6 +72,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
         <button onClick={() => onEventResolved?.('call-a', 'confirmed')}>resolve-a</button>
+        <button onClick={() => onTitleGenerated?.('Plan my week')}>generate-title</button>
+        {/* Mirrors the real surface: the composer only exists with tokens left. */}
+        {initialTokenBalance > 0 && <textarea aria-label="Message Cy" />}
       </div>
     )
   },
@@ -199,8 +205,13 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
       const panel = await screen.findByTestId('chat-popup-panel')
-      expect(panel).toHaveClass('w-[380px]')
-      expect(panel).toHaveClass('h-[560px]')
+      // 380x560 where it fits; on a phone it keeps the 24px open-edge gutter on
+      // both sides and stops 56px from the top (topbar + gap) above the 24px
+      // bottom gutter, so it never runs off-screen.
+      expect(panel).toHaveClass('w-[min(380px,calc(100vw-3rem))]')
+      expect(panel).toHaveClass('h-[min(560px,calc(100dvh-5rem))]')
+      expect(panel).not.toHaveClass('w-[380px]')
+      expect(panel).not.toHaveClass('h-[560px]')
 
       const title = screen.getByTestId('chat-popup-title')
       expect(title).toHaveClass('min-w-0')
@@ -211,6 +222,17 @@ describe('ChatPopup', () => {
       expect(screen.getByRole('button', { name: 'Close panel' })).toBeInTheDocument()
 
       await screen.findByTestId('chat-surface')
+    })
+
+    it('keeps the "New chat" name but shows only its icon below sm, so the header fits a phone', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      const label = screen.getByText('New chat')
+      expect(newChat).toContainElement(label)
+      expect(label).toHaveClass('sr-only')
+      expect(label).toHaveClass('sm:not-sr-only')
     })
 
     it('renders non-modal, with no backdrop, so the rest of the page stays interactive', async () => {
@@ -281,6 +303,40 @@ describe('ChatPopup', () => {
       await waitFor(() => {
         expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('lazy-1')
       })
+    })
+  })
+
+  describe('generated title', () => {
+    it('shows the generated title in the header instead of "Untitled"', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+      createConversationMock.mockResolvedValue({ id: 'lazy-1' })
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+
+      fireEvent.click(screen.getByRole('button', { name: 'ensure' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('lazy-1')
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'generate-title' }))
+
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Plan my week')
+      // The surface sees the title too, so it does not title the conversation again.
+      expect(screen.getByTestId('cs-conversation-title')).toHaveTextContent('Plan my week')
+    })
+
+    it('ignores a title reported before any conversation exists', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      fireEvent.click(screen.getByRole('button', { name: 'generate-title' }))
+
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
     })
   })
 
@@ -478,6 +534,70 @@ describe('ChatPopup', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Open AI assistant' })).toBeInTheDocument()
+    })
+  })
+
+  describe('focus', () => {
+    function composer(): HTMLElement {
+      return screen.getByRole('textbox', { name: 'Message Cy' })
+    }
+
+    function fab(): HTMLElement {
+      return screen.getByRole('button', { name: 'Open AI assistant' })
+    }
+
+    it('moves focus into the composer once the panel has loaded', async () => {
+      render(<ChatPopup />)
+      fab().focus()
+      openFab()
+      await screen.findByTestId('chat-surface')
+      await waitFor(() => expect(composer()).toHaveFocus())
+    })
+
+    it('moves focus into the composer when opened by an open-chat event', async () => {
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      await waitFor(() => expect(composer()).toHaveFocus())
+    })
+
+    it('focuses a control inside the panel when there is no composer (no tokens left)', async () => {
+      getTokenBalanceActionMock.mockResolvedValue(0)
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.queryByRole('textbox', { name: 'Message Cy' })).not.toBeInTheDocument()
+      const panel = screen.getByTestId('chat-popup-panel')
+      await waitFor(() => expect(panel).toContainElement(document.activeElement as HTMLElement))
+    })
+
+    it('returns focus to the fab when the panel is closed with its close button', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      expect(fab()).toHaveFocus()
+    })
+
+    it('returns focus to the fab when the panel is closed with Escape', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      await waitFor(() => expect(composer()).toHaveFocus())
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
+      expect(fab()).toHaveFocus()
+    })
+
+    it('does not take focus on mount while the panel has never been opened', () => {
+      const outside = document.createElement('input')
+      document.body.appendChild(outside)
+      outside.focus()
+      render(<ChatPopup />)
+      expect(outside).toHaveFocus()
+      outside.remove()
     })
   })
 
