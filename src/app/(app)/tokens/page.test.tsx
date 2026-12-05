@@ -1,5 +1,5 @@
 import { render, screen, within } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeAll, beforeEach } from 'vitest'
 import { axe } from 'jest-axe'
 
 // ── react mock ────────────────────────────────────────────────────────────────
@@ -172,6 +172,12 @@ beforeEach(() => {
 })
 
 describe('TokensPage', () => {
+  // The page pulls in the library table and cards; a cold import in a clean CI worker can take
+  // longer than a test's 5 s default, so pay for it once here instead of in whichever test is first.
+  beforeAll(async () => {
+    await import('./page')
+  }, 30_000)
+
   // axe page-has-heading-one and heading-order (#104): one hidden h1 outside
   // the stagger (which would open a space-y gap for it), then no skipped level.
   it('names the page with one visually hidden h1 and skips no heading level', async () => {
