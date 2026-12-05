@@ -64,7 +64,9 @@ describe('FriendButton', () => {
 
       await user.click(screen.getByRole('button', { name: 'Add friend' }))
 
-      expect(await screen.findByText(ERROR_MESSAGE)).toBeInTheDocument()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent(ERROR_MESSAGE)
+      expect(alert).toHaveClass('text-destructive-text')
       expect(refreshMock).not.toHaveBeenCalled()
     })
 

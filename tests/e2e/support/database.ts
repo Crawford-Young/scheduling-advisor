@@ -117,3 +117,65 @@ export async function createSession(): Promise<string> {
 export async function deleteSession(sessionToken: string): Promise<void> {
   await db.delete(schema.sessions).where(eq(schema.sessions.sessionToken, sessionToken))
 }
+
+/** Fixed ids, so every worker's beforeAll can insert them and only one lands. */
+const A11Y_FIXTURE_IDS = {
+  grant: '00000000-0000-4000-8000-00000000a001',
+  usage: '00000000-0000-4000-8000-00000000a002',
+  completedEvent: '00000000-0000-4000-8000-00000000a003',
+  checkIn: '00000000-0000-4000-8000-00000000a004',
+  general: '00000000-0000-4000-8000-00000000a005',
+} as const
+const DAY_MS = 24 * 60 * 60 * 1000
+const GRANT_CREDITS = 100
+const USAGE_CREDITS = -5
+
+/**
+ * The tinted states the light/dark contrast sweep must see: a credit and a
+ * debit in the token ledger, a completed one-off event (tomorrow, so the
+ * seeded day the calendar specs read is untouched), and a check-in and a
+ * general conversation for the reflections badges. Idempotent.
+ */
+export async function seedAccessibilityFixtures(): Promise<void> {
+  const noon = seededNoon()
+  await db
+    .insert(schema.tokenLedger)
+    .values([
+      {
+        id: A11Y_FIXTURE_IDS.grant,
+        userId: SEEDED_USER.id,
+        type: 'monthly_grant',
+        amount: GRANT_CREDITS,
+      },
+      { id: A11Y_FIXTURE_IDS.usage, userId: SEEDED_USER.id, type: 'usage', amount: USAGE_CREDITS },
+    ])
+    .onConflictDoNothing()
+  await db
+    .insert(schema.events)
+    .values({
+      id: A11Y_FIXTURE_IDS.completedEvent,
+      userId: SEEDED_USER.id,
+      title: 'E2E completed errand',
+      startAt: new Date(noon.getTime() + DAY_MS),
+      endAt: new Date(noon.getTime() + DAY_MS + HALF_HOUR_MS),
+      status: 'completed',
+    })
+    .onConflictDoNothing()
+  await db
+    .insert(schema.conversations)
+    .values([
+      {
+        id: A11Y_FIXTURE_IDS.checkIn,
+        userId: SEEDED_USER.id,
+        type: 'check_in',
+        title: 'Evening check-in',
+      },
+      {
+        id: A11Y_FIXTURE_IDS.general,
+        userId: SEEDED_USER.id,
+        type: 'general',
+        title: 'Planning the week',
+      },
+    ])
+    .onConflictDoNothing()
+}

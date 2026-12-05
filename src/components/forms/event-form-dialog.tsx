@@ -30,6 +30,7 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 
@@ -748,9 +749,11 @@ export function EventFormDialog({
       onSubmit={handleSubmit}
       title={dialogTitle}
       description={
-        dialogTitle === 'New habit'
-          ? 'A repeating event with a weekly target.'
-          : 'Create or edit an event.'
+        isEdit
+          ? 'Edit event details.'
+          : dialogTitle === 'New habit'
+            ? 'A repeating event with a weekly target.'
+            : 'Create an event.'
       }
       isPending={isPending}
       className={DIALOG_GUTTER_CLASS}
@@ -902,7 +905,9 @@ export function EventFormDialog({
               showDate
               use24h={use24h}
             />
-            {timeOrderInvalid && <p className="text-destructive text-sm">{TIME_ORDER_ERROR}</p>}
+            {timeOrderInvalid && (
+              <p className="text-destructive-text text-sm">{TIME_ORDER_ERROR}</p>
+            )}
           </div>
         )}
 
@@ -933,7 +938,8 @@ export function EventFormDialog({
             </div>
 
             {freq === 'weekly' && (
-              <div className="flex gap-1.5" role="group" aria-label="Repeat days">
+              // 32px pills with a 40px hit area: gap-2 lets the overhangs meet.
+              <div className="flex gap-2" role="group" aria-label="Repeat days">
                 {WEEKDAYS.map((day) => (
                   <button
                     key={day}
@@ -942,11 +948,13 @@ export function EventFormDialog({
                     aria-pressed={weekdays.includes(day)}
                     disabled={fixed}
                     onClick={() => toggleWeekday(day)}
-                    className={
+                    className={cn(
+                      'focus-visible:ring-ring h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+                      HIT_AREA_CLASS,
                       weekdays.includes(day)
-                        ? 'focus-visible:ring-ring bg-primary text-primary-foreground h-8 w-8 rounded-full text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
-                        : 'focus-visible:ring-ring border-input bg-background text-muted-foreground hover:text-foreground h-8 w-8 rounded-full border text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50'
-                    }
+                        ? 'bg-primary text-primary-foreground'
+                        : 'border-input bg-background text-muted-foreground hover:text-foreground border',
+                    )}
                   >
                     {DAY_ABBR[day]}
                   </button>

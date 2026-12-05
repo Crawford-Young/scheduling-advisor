@@ -13,6 +13,12 @@ import {
   Badge,
   Separator,
   StaggerReveal,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
 } from '@/lib/ui'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger } from '@/server/queries/token-ledger'
@@ -35,8 +41,13 @@ const PACKS = [
 const LEDGER_TYPE_LABELS: Record<'monthly_grant' | 'purchase' | 'usage', string> = {
   monthly_grant: 'Monthly grant',
   purchase: 'Purchase',
-  usage: 'AI usage',
+  usage: 'Cy chat',
 }
+
+// Dense data rows (design system: rows h-12, cells px-3); the library's
+// default is p-4.
+const ROW = 'h-12'
+const CELL = 'px-3 py-0'
 
 interface TokensPageProps {
   readonly searchParams: Promise<{ success?: string; canceled?: string }>
@@ -79,7 +90,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 </p>
               )}
               <p className="text-muted-foreground text-sm">
-                Tokens power AI features — Cy chat and AI reflections. The app is free to use.
+                Tokens pay for chats with Cy. The rest of the app is free to use.
               </p>
             </CardContent>
           </Card>
@@ -159,44 +170,38 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
             ) : (
               <Card>
                 <CardContent className="p-0">
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead>
-                        <tr className="border-border border-b">
-                          <th className="text-muted-foreground px-4 py-3 text-left font-medium">
-                            Type
-                          </th>
-                          <th className="text-muted-foreground px-4 py-3 text-right font-medium">
-                            Amount
-                          </th>
-                          <th className="text-muted-foreground px-4 py-3 text-right font-medium">
-                            Date
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {ledger.map((entry) => (
-                          <tr key={entry.id} className="border-border border-b last:border-0">
-                            <td className="px-4 py-3">{LEDGER_TYPE_LABELS[entry.type]}</td>
-                            <td
-                              className={`px-4 py-3 text-right font-mono ${
-                                entry.amount >= 0 ? 'text-green-500' : 'text-red-400'
-                              }`}
-                            >
-                              {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
-                            </td>
-                            <td className="text-muted-foreground px-4 py-3 text-right whitespace-nowrap">
-                              {new Date(entry.createdAt).toLocaleDateString(undefined, {
-                                month: 'short',
-                                day: 'numeric',
-                                year: 'numeric',
-                              })}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead className="px-3">Type</TableHead>
+                        <TableHead className="px-3 text-right">Amount</TableHead>
+                        <TableHead className="px-3 text-right">Date</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {ledger.map((entry) => (
+                        <TableRow key={entry.id} className={ROW}>
+                          <TableCell className={CELL}>{LEDGER_TYPE_LABELS[entry.type]}</TableCell>
+                          <TableCell
+                            className={`${CELL} text-right font-mono ${
+                              entry.amount >= 0 ? 'text-success-text' : 'text-destructive-text'
+                            }`}
+                          >
+                            {entry.amount >= 0 ? `+${entry.amount}` : entry.amount}
+                          </TableCell>
+                          <TableCell
+                            className={`${CELL} text-muted-foreground text-right whitespace-nowrap`}
+                          >
+                            {new Date(entry.createdAt).toLocaleDateString(undefined, {
+                              month: 'short',
+                              day: 'numeric',
+                              year: 'numeric',
+                            })}
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
                 </CardContent>
               </Card>
             )}

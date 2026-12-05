@@ -374,10 +374,15 @@ export function SettingsForm({
           >
             {isCalPending ? 'Saving…' : 'Save'}
           </Button>
-          {calStatus === 'saved' && <p className="text-xs text-emerald-400">Calendar saved.</p>}
           {calStatus === 'error' && (
-            <p className="text-xs text-red-400">Could not save calendar settings — try again.</p>
+            <p role="alert" className="text-destructive-text text-xs">
+              Could not save calendar settings — try again.
+            </p>
           )}
+          {/* Always mounted, so "saved" is an insertion a screen reader announces. */}
+          <p role="status" className="text-success-text text-xs">
+            {calStatus === 'saved' && 'Calendar saved.'}
+          </p>
         </div>
       </CardContent>
     </Card>

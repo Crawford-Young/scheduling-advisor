@@ -33,7 +33,19 @@ vi.mock('@/lib/ui', async () => {
   const CloseContext = React.createContext<(open: boolean) => void>(() => undefined)
   return {
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
-    Badge: ({ children }: { children: React.ReactNode }) => <span>{children}</span>,
+    Badge: ({
+      children,
+      variant,
+      className,
+    }: {
+      children: React.ReactNode
+      variant?: string
+      className?: string
+    }) => (
+      <span data-variant={variant} className={className}>
+        {children}
+      </span>
+    ),
     Button: ({
       children,
       onClick,
@@ -178,7 +190,7 @@ describe('ConversationTable', () => {
 
   it('lets Preview take the free width and shrinks the delete column to its button', () => {
     render(<ConversationTable conversations={conversations} />)
-    const deleteCell = screen.getAllByRole('button', { name: 'Delete conversation' })[0]!
+    const deleteCell = screen.getByRole('button', { name: 'Delete conversation: My first chat' })
     // No side padding: the 40px button's own box is the gutter, so phone rows fit.
     expect(deleteCell.closest('td')).toHaveClass('w-px', 'px-0')
     expect(screen.getByText('—').closest('td')).toHaveClass('w-full')
@@ -212,14 +224,29 @@ describe('ConversationTable', () => {
     expect(screen.getByText('—')).toBeInTheDocument()
   })
 
-  it('shows check_in badge for check_in type', () => {
+  // Token tones (contrast-checked in both themes), not raw blue/purple palette
+  // classes, which measured under 4.5:1 on the light theme.
+  it('shows check_in badge for check_in type in the accent-subtle tone', () => {
     render(<ConversationTable conversations={conversations} />)
-    expect(screen.getByText('Daily Check-in')).toBeInTheDocument()
+    expect(screen.getByText('Daily Check-in')).toHaveClass(
+      'bg-accent-subtle',
+      'text-accent-subtle-foreground',
+    )
   })
 
-  it('shows General badge for general type', () => {
+  it('shows General badge for general type as a neutral secondary badge', () => {
     render(<ConversationTable conversations={conversations} />)
-    expect(screen.getByText('General')).toBeInTheDocument()
+    expect(screen.getByText('General')).toHaveAttribute('data-variant', 'secondary')
+  })
+
+  it('names each delete button for its conversation, Untitled included', () => {
+    render(<ConversationTable conversations={conversations} />)
+    expect(
+      screen.getByRole('button', { name: 'Delete conversation: My first chat' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Delete conversation: Untitled' }),
+    ).toBeInTheDocument()
   })
 
   it('opens each conversation through a focusable link in the title cell', () => {

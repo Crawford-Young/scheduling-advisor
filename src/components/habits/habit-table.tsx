@@ -250,7 +250,7 @@ export function HabitTable({
 
 const STATUS_BADGE_CLASS: Record<OneOffEventRow['status'], string | undefined> = {
   pending: undefined,
-  completed: 'border-transparent bg-emerald-500/15 text-emerald-400',
+  completed: 'border-transparent bg-accent-subtle text-accent-subtle-foreground',
 }
 
 interface ActionLabels {
@@ -258,7 +258,10 @@ interface ActionLabels {
   readonly delete: string
 }
 
-const SERIES_LABELS: ActionLabels = { edit: 'Edit series', delete: 'Delete series' }
+/** Row icon buttons name their item, so each is distinguishable out of context. */
+function seriesLabels(title: string): ActionLabels {
+  return { edit: `Edit series: ${title}`, delete: `Delete series: ${title}` }
+}
 
 interface EventRowActionsProps {
   readonly row: OneOffEventRow
@@ -278,16 +281,26 @@ function EventRowActions({
       <Button
         variant="ghost"
         size="icon"
-        aria-label={completeLabel}
+        aria-label={`${completeLabel}: ${row.title}`}
         onClick={handleComplete}
         disabled={isPending}
       >
         <Check className="h-3.5 w-3.5" aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon" aria-label="Edit event" onClick={openEdit}>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Edit event: ${row.title}`}
+        onClick={openEdit}
+      >
         <Pencil className="h-3.5 w-3.5" aria-hidden />
       </Button>
-      <Button variant="ghost" size="icon" aria-label="Delete event" onClick={openDelete}>
+      <Button
+        variant="ghost"
+        size="icon"
+        aria-label={`Delete event: ${row.title}`}
+        onClick={openDelete}
+      >
         <Trash2 className="h-3.5 w-3.5" aria-hidden />
       </Button>
       {dialogs}
@@ -383,7 +396,7 @@ function SeriesRowActions({
   use24h,
   shareDetailsByDefault,
   autoOpenEdit,
-  labels = SERIES_LABELS,
+  labels = seriesLabels(series.title),
 }: SeriesRowActionsProps): React.JSX.Element {
   const { openEdit, openDelete, dialogs } = useSeriesActions({
     series,

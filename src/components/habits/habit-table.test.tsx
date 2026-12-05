@@ -327,20 +327,30 @@ describe('OneOffEventsTable', () => {
     expect(screen.getByText('No time set')).toBeInTheDocument()
   })
 
-  it('labels the complete toggle "Mark complete" for a pending event', () => {
+  // Every row's icon buttons name their event, so a screen reader moving by
+  // button hears which row each one acts on (as the habit rows already do).
+  it('labels the complete toggle "Mark complete" with the event title for a pending event', () => {
     render(<OneOffEventsTable items={[makeEventRow({ status: 'pending' })]} />)
-    expect(screen.getByRole('button', { name: 'Mark complete' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mark complete: Dentist' })).toBeInTheDocument()
   })
 
-  it('labels the complete toggle "Mark pending" for a completed event', () => {
+  it('labels the complete toggle "Mark pending" with the event title for a completed event', () => {
     render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} />)
-    expect(screen.getByRole('button', { name: 'Mark pending' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeInTheDocument()
   })
 
-  it('renders edit and delete controls per event row', () => {
+  it('renders edit and delete controls per event row, named for the event', () => {
     render(<OneOffEventsTable items={[makeEventRow()]} />)
-    expect(screen.getByRole('button', { name: 'Edit event' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete event' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit event: Dentist' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete event: Dentist' })).toBeInTheDocument()
+  })
+
+  it('shows the completed status in the accent-subtle tone, not a raw palette colour', () => {
+    render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} />)
+    expect(screen.getByText('completed')).toHaveClass(
+      'bg-accent-subtle',
+      'text-accent-subtle-foreground',
+    )
   })
 
   it('renders one row per event', () => {
@@ -352,8 +362,8 @@ describe('OneOffEventsTable', () => {
         ]}
       />,
     )
-    const rows = screen.getAllByRole('button', { name: 'Edit event' })
-    expect(rows).toHaveLength(2)
+    expect(screen.getByRole('button', { name: 'Edit event: Dentist' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit event: Haircut' })).toBeInTheDocument()
     expect(screen.getByText('Dentist')).toBeInTheDocument()
     expect(screen.getByText('Haircut')).toBeInTheDocument()
   })
@@ -435,10 +445,10 @@ describe('SeriesTable', () => {
     expect(document.querySelector('[data-color]')).toBeNull()
   })
 
-  it('renders edit and delete controls per series row', () => {
+  it('renders edit and delete controls per series row, named for the series', () => {
     render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
-    expect(screen.getByRole('button', { name: 'Edit series' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Delete series' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Edit series: Stretch' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete series: Stretch' })).toBeInTheDocument()
   })
 
   it('renders one row per series', () => {
@@ -457,7 +467,7 @@ describe('SeriesTable', () => {
   it('opens the edit dialog for a series row', async () => {
     const user = userEvent.setup()
     render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
-    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series: Stretch' }))
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog).toBeInTheDocument()
     // Series edit site — showRecurrence is left at its default (Repeat stays on).
@@ -467,7 +477,7 @@ describe('SeriesTable', () => {
   it('opens the two-mode delete confirm and calls deleteSeries with the picked mode', async () => {
     const user = userEvent.setup()
     render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
-    await user.click(screen.getByRole('button', { name: 'Delete series' }))
+    await user.click(screen.getByRole('button', { name: 'Delete series: Stretch' }))
     await user.click(screen.getByRole('button', { name: 'Delete future events too' }))
     expect(deleteSeriesMock).toHaveBeenCalledWith({ id: 'series-1', mode: 'deleteFuture' })
   })
@@ -505,7 +515,7 @@ describe('shareDetailsByDefault threading', () => {
   it('reaches the one-off event edit dialog', async () => {
     const user = userEvent.setup()
     render(<OneOffEventsTable items={[makeEventRow()]} shareDetailsByDefault />)
-    await user.click(screen.getByRole('button', { name: 'Edit event' }))
+    await user.click(screen.getByRole('button', { name: 'Edit event: Dentist' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
       'true',
@@ -519,7 +529,7 @@ describe('shareDetailsByDefault threading', () => {
       nextOccurrenceIso: null,
     }
     render(<SeriesTable items={[row]} shareDetailsByDefault />)
-    await user.click(screen.getByRole('button', { name: 'Edit series' }))
+    await user.click(screen.getByRole('button', { name: 'Edit series: Stretch' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
       'true',

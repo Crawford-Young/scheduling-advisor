@@ -48,8 +48,8 @@ export function LifeBalanceView({ categories }: LifeBalanceViewProps) {
               <Tooltip
                 formatter={(value) => minutesToHours(value as number)}
                 contentStyle={{
-                  backgroundColor: 'hsl(var(--card))',
-                  border: '1px solid hsl(var(--border))',
+                  backgroundColor: 'rgb(var(--surface))',
+                  border: '1px solid rgb(var(--border))',
                 }}
               />
               <Legend />

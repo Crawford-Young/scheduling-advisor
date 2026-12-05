@@ -191,12 +191,16 @@ describe('ProfileSection', () => {
         initialUsername="crawford_young"
       />,
     )
+    // Mounted empty before the save, so "Profile saved." is an announced insertion.
+    const status = screen.getByRole('status')
+    expect(status).toBeEmptyDOMElement()
     const name = screen.getByLabelText('Name')
     await user.type(name, ' Jr')
     await act(async () => {
       await user.click(screen.getByRole('button', { name: 'Save profile' }))
     })
-    expect(await screen.findByText('Profile saved.')).toBeInTheDocument()
+    expect(status).toHaveTextContent('Profile saved.')
+    expect(status).toHaveClass('text-success-text')
   })
 
   it('shows "Could not save profile — try again." when updateProfile rejects', async () => {
@@ -214,7 +218,9 @@ describe('ProfileSection', () => {
     await act(async () => {
       await user.click(screen.getByRole('button', { name: 'Save profile' }))
     })
-    expect(await screen.findByText('Could not save profile — try again.')).toBeInTheDocument()
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not save profile — try again.')
+    expect(alert).toHaveClass('text-destructive-text')
   })
 
   it('calls updateProfile with bio: "" when bio is cleared', async () => {
@@ -297,13 +303,20 @@ describe('ProfileSection', () => {
           initialUsername="old_name"
         />,
       )
+      // A polite live region already on the page receives the confirmation.
+      const region = screen
+        .getByText(/Friends find you by username/)
+        .closest('[aria-live="polite"]') as HTMLElement
+      expect(region).not.toBeNull()
       const usernameInput = screen.getByDisplayValue('old_name')
       await user.clear(usernameInput)
       await user.type(usernameInput, 'new_name')
       await act(async () => {
         await user.click(screen.getByRole('button', { name: 'Save username' }))
       })
-      expect(await screen.findByText('Username saved.')).toBeInTheDocument()
+      const saved = await screen.findByText('Username saved.')
+      expect(region).toContainElement(saved)
+      expect(saved).toHaveClass('text-success-text')
     })
 
     it('shows the unavailable copy for a taken or reserved name', async () => {
@@ -322,9 +335,9 @@ describe('ProfileSection', () => {
       await act(async () => {
         await user.click(screen.getByRole('button', { name: 'Save username' }))
       })
-      expect(
-        await screen.findByText("That username isn't available. Try another."),
-      ).toBeInTheDocument()
+      const alert = await screen.findByRole('alert')
+      expect(alert).toHaveTextContent("That username isn't available. Try another.")
+      expect(alert).toHaveClass('text-destructive-text')
     })
 
     it('shows the rate-limit copy', async () => {

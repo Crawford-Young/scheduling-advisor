@@ -11,6 +11,12 @@ import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
+import {
+  ACCEPTED_BADGE_CLASS,
+  CONFIRM_BUTTON_CLASS,
+  DECLINED_BADGE_CLASS,
+  DENY_BUTTON_CLASS,
+} from '@/components/chat/decision-styles'
 
 // Re-exported so existing importers (tool-result-renderer, day-proposal-preview)
 // keep pulling the recurrence type from the card.
@@ -377,16 +383,16 @@ export function EventProposalCard({
           </div>
 
           {showActions ? (
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-2">
               {!checkingDay && !warnFixed && (
                 <Button
                   ref={confirmRef}
                   variant="ghost"
                   size="icon"
-                  aria-label="Confirm"
+                  aria-label={`Confirm: ${title}`}
                   onClick={handleConfirm}
                   disabled={submitting}
-                  className="h-8 w-8 rounded-full bg-green-500/10 text-green-500 hover:bg-green-500/20"
+                  className={CONFIRM_BUTTON_CLASS}
                 >
                   <Check className="h-4 w-4" />
                 </Button>
@@ -394,26 +400,20 @@ export function EventProposalCard({
               <Button
                 variant="ghost"
                 size="icon"
-                aria-label="Deny"
+                aria-label={`Deny: ${title}`}
                 onClick={handleDenyClick}
                 disabled={submitting}
-                className="h-8 w-8 rounded-full bg-red-500/10 text-red-500 hover:bg-red-500/20"
+                className={DENY_BUTTON_CLASS}
               >
                 <X className="h-4 w-4" />
               </Button>
             </div>
           ) : state === 'confirmed' ? (
-            <Badge
-              variant="outline"
-              className="shrink-0 rounded-full border-green-500/30 bg-green-500/10 text-green-500"
-            >
+            <Badge variant="outline" className={ACCEPTED_BADGE_CLASS}>
               Added
             </Badge>
           ) : state === 'denied' ? (
-            <Badge
-              variant="outline"
-              className="shrink-0 rounded-full border-red-500/30 bg-red-500/10 text-red-500"
-            >
+            <Badge variant="outline" className={DECLINED_BADGE_CLASS}>
               Declined
             </Badge>
           ) : (
@@ -462,7 +462,7 @@ export function EventProposalCard({
         {preview && <div className="mt-3">{preview}</div>}
 
         {state === 'error' && (
-          <p className="text-destructive mt-2 text-xs">
+          <p role="alert" className="text-destructive-text mt-2 text-xs">
             Couldn&apos;t create the event. Try again.
           </p>
         )}

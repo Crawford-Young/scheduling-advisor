@@ -5,6 +5,9 @@ const config: Config = {
   content: ['./src/**/*.{ts,tsx}', './node_modules/@crawfordyoung/ui/src/**/*.{ts,tsx}'],
   theme: {
     extend: {
+      // Mirrors the library preset's colours: its components (TokenChip's
+      // low/zero states) and this app's status text use the tone-as-text
+      // shades (`text-success-text`), tuned to clear 4.5:1 in both themes.
       colors: {
         background: 'rgb(var(--background) / <alpha-value>)',
         foreground: 'rgb(var(--foreground) / <alpha-value>)',
@@ -22,6 +25,7 @@ const config: Config = {
         accent: {
           DEFAULT: 'rgb(var(--accent) / <alpha-value>)',
           foreground: 'rgb(var(--accent-foreground) / <alpha-value>)',
+          text: 'rgb(var(--accent-text) / <alpha-value>)',
           hover: 'rgb(var(--accent-hover) / <alpha-value>)',
           'hover-foreground': 'rgb(var(--accent-hover-foreground) / <alpha-value>)',
           subtle: 'rgb(var(--accent-subtle) / <alpha-value>)',
@@ -32,18 +36,22 @@ const config: Config = {
         destructive: {
           DEFAULT: 'rgb(var(--destructive) / <alpha-value>)',
           foreground: 'rgb(var(--destructive-foreground) / <alpha-value>)',
+          text: 'rgb(var(--destructive-text) / <alpha-value>)',
         },
         success: {
           DEFAULT: 'rgb(var(--success) / <alpha-value>)',
           foreground: 'rgb(var(--success-foreground) / <alpha-value>)',
+          text: 'rgb(var(--success-text) / <alpha-value>)',
         },
         warning: {
           DEFAULT: 'rgb(var(--warning) / <alpha-value>)',
           foreground: 'rgb(var(--warning-foreground) / <alpha-value>)',
+          text: 'rgb(var(--warning-text) / <alpha-value>)',
         },
         info: {
           DEFAULT: 'rgb(var(--info) / <alpha-value>)',
           foreground: 'rgb(var(--info-foreground) / <alpha-value>)',
+          text: 'rgb(var(--info-text) / <alpha-value>)',
         },
         'item-hover': 'rgb(var(--item-hover) / <alpha-value>)',
         card: {
