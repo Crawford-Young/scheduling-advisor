@@ -134,7 +134,7 @@ vi.mock('@/server/actions/tokens', () => ({
 }))
 
 function openFab(): void {
-  fireEvent.click(screen.getByRole('button', { name: 'Open AI assistant' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 }
 
 describe('ChatPopup', () => {
@@ -167,14 +167,14 @@ describe('ChatPopup', () => {
     it('renders normally on other routes', () => {
       mockPathname = '/calendar'
       render(<ChatPopup />)
-      expect(screen.getByRole('button', { name: 'Open AI assistant' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Open Cy' })).toBeInTheDocument()
     })
   })
 
   describe('closed state', () => {
     it('renders only the ChatFab', () => {
       render(<ChatPopup />)
-      expect(screen.getByRole('button', { name: 'Open AI assistant' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Open Cy' })).toBeInTheDocument()
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
     })
 
@@ -182,7 +182,7 @@ describe('ChatPopup', () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
-      expect(screen.queryByRole('button', { name: 'Open AI assistant' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Open Cy' })).not.toBeInTheDocument()
     })
   })
 
@@ -533,7 +533,7 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
       fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Open AI assistant' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Open Cy' })).toBeInTheDocument()
     })
   })
 
@@ -543,7 +543,7 @@ describe('ChatPopup', () => {
     }
 
     function fab(): HTMLElement {
-      return screen.getByRole('button', { name: 'Open AI assistant' })
+      return screen.getByRole('button', { name: 'Open Cy' })
     }
 
     it('moves focus into the composer once the panel has loaded', async () => {
@@ -788,7 +788,7 @@ describe('ChatPopup', () => {
       })
       // Real browsers always fire a trailing `click` after pointerup; jsdom/happy-dom do not
       // synthesize it automatically, so the test dispatches it explicitly.
-      fireEvent.click(screen.getByRole('button', { name: 'Open AI assistant' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 
       await screen.findByTestId('chat-surface')
     })
@@ -810,7 +810,7 @@ describe('ChatPopup', () => {
         clientY: PAST_THRESHOLD_Y,
         pointerId: 1,
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Open AI assistant' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open Cy' }))
 
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
     })
@@ -823,7 +823,7 @@ describe('ChatPopup', () => {
 
     it('gives the fab a fixed position class when no position is stored', () => {
       render(<ChatPopup />)
-      const fab = screen.getByRole('button', { name: 'Open AI assistant' })
+      const fab = screen.getByRole('button', { name: 'Open Cy' })
       expect(fab).toHaveClass('fixed')
       expect(fab).not.toHaveClass('static')
     })
@@ -831,7 +831,7 @@ describe('ChatPopup', () => {
     it('gives the fab a static position class when a fab position is persisted', () => {
       window.localStorage.setItem('chat-fab-position', JSON.stringify({ edge: 'left', offset: 0 }))
       render(<ChatPopup />)
-      const fab = screen.getByRole('button', { name: 'Open AI assistant' })
+      const fab = screen.getByRole('button', { name: 'Open Cy' })
       expect(fab).toHaveClass('static')
       expect(fab).not.toHaveClass('fixed')
     })

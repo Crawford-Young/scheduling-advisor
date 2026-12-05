@@ -203,7 +203,7 @@ describe('CheckInSection — saving', () => {
         { itemId: 'walk', status: 'skipped', note: 'Rain' },
       ],
     })
-    expect(await screen.findByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
     expect(screen.queryByText('Not saved yet.')).not.toBeInTheDocument()
   })
 
@@ -212,7 +212,7 @@ describe('CheckInSection — saving', () => {
     render(<Harness route={SMALL} />)
     await markAll(user)
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
-    await screen.findByText('Saved. No AI call.')
+    await screen.findByText('Saved.')
 
     await user.type(within(itemGroup('Goblet squat')).getByLabelText('Set 1'), '0')
 
@@ -263,7 +263,7 @@ describe('CheckInSection — saving', () => {
 
     // A good save clears the message.
     await user.click(save)
-    await screen.findByText('Saved. No AI call.')
+    await screen.findByText('Saved.')
     expect(saveCheckIn).toHaveBeenCalledTimes(4)
     expect(screen.getByRole('alert')).toBeEmptyDOMElement()
   })
@@ -329,7 +329,7 @@ describe('CheckInSection — saving', () => {
     await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
 
     expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
-    expect(screen.queryByText('Saved. No AI call.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Saved.')).not.toBeInTheDocument()
   })
 
   it('shows a server error even when the draft was edited while the save ran, until the next edit', async () => {
@@ -393,6 +393,6 @@ describe('CheckInSection — saving', () => {
     await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
     expect(save).toHaveAttribute('aria-disabled', 'false')
     expect(save).toHaveFocus()
-    expect(screen.getByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(screen.getByText('Saved.')).toBeInTheDocument()
   })
 })

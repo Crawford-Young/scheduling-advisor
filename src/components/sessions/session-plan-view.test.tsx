@@ -1094,7 +1094,7 @@ describe('SessionPlanView — check-in', () => {
         { itemId: 'rdl', status: 'skipped' },
       ],
     })
-    expect(await within(checkIn()).findByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(await within(checkIn()).findByText('Saved.')).toBeInTheDocument()
     expect(within(stats()).getByText('Checked in')).toBeInTheDocument()
   })
 
@@ -1153,7 +1153,7 @@ describe('SessionPlanView — check-in', () => {
     expect(
       within(checkInItem('Air squat')).getByRole('radio', { name: 'Skipped' }),
     ).toHaveAttribute('aria-checked', 'true')
-    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(within(checkIn()).getByText('Saved.')).toBeInTheDocument()
   })
 
   it('opens on the first route when the saved route is gone from the plan', () => {
@@ -1197,7 +1197,7 @@ describe('SessionPlanView — check-in', () => {
     await user.click(within(checkInItem('Goblet squat')).getByRole('radio', { name: 'Partly' }))
 
     await user.click(screen.getByRole('radio', { name: 'Bodyweight' }))
-    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(within(checkIn()).getByText('Saved.')).toBeInTheDocument()
     await user.click(within(checkInItem('Air squat')).getByRole('radio', { name: 'Partly' }))
     expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
 
@@ -1262,7 +1262,7 @@ describe('SessionPlanView — check-in', () => {
         durationMin={30}
       />,
     )
-    expect(within(checkIn()).getByText('Saved. No AI call.')).toBeInTheDocument()
+    expect(within(checkIn()).getByText('Saved.')).toBeInTheDocument()
   })
 
   it('opens unsaved when the plan changed since the save (more sets, or another kind)', () => {
