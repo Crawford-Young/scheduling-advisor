@@ -41,6 +41,10 @@ vi.mock('@/components/reflections/conversation-filters', () => ({
 vi.mock('@/components/reflections/new-conversation-button', () => ({
   NewConversationButton: () => <button type="button">New conversation</button>,
 }))
+vi.mock('@/components/ads/member-ad', () => ({
+  MemberAd: () => <div data-testid="member-ad" />,
+}))
+
 vi.mock('@/lib/ui', () => ({
   StaggerReveal: ({
     children,
@@ -105,5 +109,14 @@ describe('ReflectionsPage', () => {
   it('marks the table filtered when a query is set', async () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({ q: 'walk' }) }))
     expect(screen.getByText('0 conversations, filtered: true')).toBeInTheDocument()
+  })
+
+  // #129: the ad unit ends the page, outside the stagger, so a member who sees
+  // no ad gets no empty stagger box (and no space-y gap) in its place.
+  it('ends the page with the member ad, outside the stagger', async () => {
+    const { container } = render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    const ad = screen.getByTestId('member-ad')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(ad)
+    expect(container.lastElementChild).toBe(ad)
   })
 })

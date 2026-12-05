@@ -22,8 +22,32 @@ describe('PrivacyPage', () => {
     render(<PrivacyPage />)
     expect(screen.getByRole('link', { name: /ads settings/i })).toHaveAttribute(
       'href',
-      'https://www.google.com/settings/ads',
+      'https://adssettings.google.com',
     )
+  })
+
+  it('links to the industry opt-out at aboutads.info', () => {
+    render(<PrivacyPage />)
+    expect(screen.getByRole('link', { name: /aboutads\.info/i }).getAttribute('href')).toMatch(
+      /^https:\/\/www\.aboutads\.info/,
+    )
+  })
+
+  it('says who sees ads: signed-in members without a paid plan only', () => {
+    render(<PrivacyPage />)
+    const advertising = screen.getByRole('heading', { name: 'Advertising' }).parentElement!
+    expect(advertising.textContent).toMatch(/signed-in members without a paid plan/i)
+    expect(advertising.textContent).toMatch(/paid plan see no ads/i)
+    expect(advertising.textContent).toMatch(/signed-out visitors see no ads/i)
+  })
+
+  it("explains consent in the EEA, the UK and Switzerland through Google's message", () => {
+    render(<PrivacyPage />)
+    const advertising = screen.getByRole('heading', { name: 'Advertising' }).parentElement!
+    expect(advertising.textContent).toMatch(
+      /European Economic Area, the United Kingdom or Switzerland/,
+    )
+    expect(advertising.textContent).toMatch(/Google asks for your consent/i)
   })
 
   it('discloses account data and session cookies', () => {

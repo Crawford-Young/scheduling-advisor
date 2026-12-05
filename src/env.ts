@@ -30,6 +30,11 @@ export const env = createEnv({
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1),
     NEXT_PUBLIC_APP_URL: z.url(),
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().min(1),
+    // Ads (#129). Both optional: unset shows the Cybond unit to free members.
+    // Empty or digits; empty falls back to the Cybond unit (src/lib/adsense.ts).
+    NEXT_PUBLIC_ADSENSE_SLOT_CYBOND: z.string().regex(/^\d*$/).optional(),
+    // `1` renders no ad unit and loads no ad script anywhere.
+    NEXT_PUBLIC_ADSENSE_DISABLED: z.enum(['', '0', '1']).optional(),
   },
   runtimeEnv: {
     DATABASE_URL: process.env.DATABASE_URL,
@@ -57,5 +62,7 @@ export const env = createEnv({
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
+    NEXT_PUBLIC_ADSENSE_SLOT_CYBOND: process.env.NEXT_PUBLIC_ADSENSE_SLOT_CYBOND,
+    NEXT_PUBLIC_ADSENSE_DISABLED: process.env.NEXT_PUBLIC_ADSENSE_DISABLED,
   },
 })
