@@ -47,7 +47,7 @@ export function IntroSplash({ onComplete }: IntroSplashProps): React.JSX.Element
       onClick={complete}
       className="bg-background fixed inset-0 z-100 flex cursor-pointer flex-col items-center justify-center gap-6 select-none"
     >
-      <BrandCrest className="intro-crest size-28 text-[rgb(var(--accent-text))]" />
+      <BrandCrest className="intro-crest text-accent-text size-28" />
       <span
         className="intro-wordmark text-foreground text-4xl font-bold tracking-tight"
         style={{ viewTransitionName: 'brand-wordmark' }}

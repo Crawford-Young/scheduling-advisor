@@ -226,6 +226,8 @@ describe('CheckInSection — saving', () => {
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
 
     expect(screen.getByRole('alert')).toHaveTextContent('Choose Done, Partly or Skipped for Walk.')
+    // The destructive TEXT tone: the base tone measures 3.7:1 on the dark card.
+    expect(screen.getByRole('alert')).toHaveClass('text-destructive-text')
     expect(saveCheckIn).not.toHaveBeenCalled()
   })
 

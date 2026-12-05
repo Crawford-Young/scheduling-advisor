@@ -268,7 +268,7 @@ export function CheckInSection({
       </div>
       {/* Always mounted so it is a live region before text arrives; the text sits in a
           span keyed by a counter, so the same message twice is a new node, announced again. */}
-      <p id={errorId} role="alert" className="text-destructive text-sm empty:hidden">
+      <p id={errorId} role="alert" className="text-destructive-text text-sm empty:hidden">
         {shownError !== null && <span key={shownError.id}>{shownError.text}</span>}
       </p>
     </section>

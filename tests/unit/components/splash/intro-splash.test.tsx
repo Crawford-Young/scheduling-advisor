@@ -41,6 +41,8 @@ describe('IntroSplash', () => {
     const crest = overlay().querySelector('svg') as SVGSVGElement
     // A deliberate size: about three wordmark line heights (text-4xl, 40px).
     expect(crest.getAttribute('class')?.split(/\s+/)).toContain('size-28')
+    // The accent TEXT token's own utility, not an arbitrary value around it.
+    expect(crest.getAttribute('class')?.split(/\s+/)).toContain('text-accent-text')
     expect(crest.nextElementSibling).toBe(screen.getByText('Cybond'))
   })
 
