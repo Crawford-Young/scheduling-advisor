@@ -4,6 +4,7 @@ import {
   newHabitDefaults,
   nextFullHourRange,
   toEventCreateInput,
+  toRepeatOnCreateInputs,
   toSeriesSubmitInput,
 } from './event-form-submit'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -294,5 +295,45 @@ describe('editTimeFields (cybond-specs#9)', () => {
       endAt: null,
       allDay: false,
     })
+  })
+})
+
+describe('toRepeatOnCreateInputs (cybond-specs#19)', () => {
+  // Tue 6 Jan 2026 04:00–05:00 in the suite's New York zone.
+  const base = {
+    title: 'Stretch',
+    startAt: '2026-01-06T09:00:00.000Z',
+    endAt: '2026-01-06T10:00:00.000Z',
+    allDay: false,
+    fixed: true,
+    visibility: 'friends' as const,
+  }
+
+  it('returns the one event unchanged when no extra day is picked', () => {
+    expect(toRepeatOnCreateInputs(base)).toEqual([toEventCreateInput(base)])
+    expect(toRepeatOnCreateInputs({ ...base, repeatOn: [] })).toEqual([toEventCreateInput(base)])
+  })
+
+  it("adds one one-off copy per picked weekday of the event's Sunday-first week", () => {
+    const inputs = toRepeatOnCreateInputs({ ...base, repeatOn: [4, 0] })
+    expect(inputs.map((i) => [i.startAt, i.endAt])).toEqual([
+      ['2026-01-04T09:00:00.000Z', '2026-01-04T10:00:00.000Z'],
+      ['2026-01-06T09:00:00.000Z', '2026-01-06T10:00:00.000Z'],
+      ['2026-01-08T09:00:00.000Z', '2026-01-08T10:00:00.000Z'],
+    ])
+    // Every copy carries the same fields; none is a series.
+    for (const input of inputs) {
+      expect(input).toMatchObject({ title: 'Stretch', fixed: true, visibility: 'friends' })
+      expect(input).not.toHaveProperty('recurrence')
+    }
+  })
+
+  it('returns the one event when it has no time (nothing to repeat from)', () => {
+    const untimed = { ...base, startAt: null, endAt: null, repeatOn: [3] }
+    expect(toRepeatOnCreateInputs(untimed)).toEqual([toEventCreateInput(untimed)])
+  })
+
+  it("ignores the event's own weekday if it is listed", () => {
+    expect(toRepeatOnCreateInputs({ ...base, repeatOn: [2] })).toHaveLength(1)
   })
 })

@@ -30,6 +30,8 @@ import { EventFormDialog, type EventFormValues } from '@/components/forms/event-
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
+import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { useIsClient } from '@/hooks/use-is-client'
 import { VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
@@ -38,10 +40,12 @@ import {
   editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
-  toEventCreateInput,
+  toRepeatOnCreateInputs,
   toSeriesSubmitInput,
 } from '@/components/forms/event-form-submit'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
+import { createEvents } from '@/server/actions/chat-mutations'
+import { moveEvents } from '@/server/actions/event-bulk'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -102,8 +106,9 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     completed: e.status === 'completed',
     completable: true,
     // Fixed → the library's `locked`: drives the chip's lock affordance, and
-    // the library gates move/resize on locked rows client-side. This is the
-    // ONLY place the app speaks `locked`.
+    // the library gates move/resize/delete on locked rows client-side. This is
+    // the only place the app WRITES `locked`; the delete, move and toolbar
+    // paths read it back, since the library confirms on its own copy.
     locked: e.fixed ?? undefined,
   }
 }
@@ -177,6 +182,29 @@ interface CalendarClientProps {
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
 const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
+// Month is read-only: a controlled, always-empty selection turns its
+// Ctrl/Cmd+click and long-press toggle into a no-op.
+const NO_SELECTION: readonly string[] = []
+
+/**
+ * Collects the items one task hands over and flushes them together in a
+ * microtask. The library fires one callback per event in a single task (a
+ * Shift drag-create across days, a group drag of a selection), so each such
+ * gesture becomes ONE server call. `flush` is the one from the render that
+ * queued the first item.
+ */
+function useMicrotaskBatch<T>(flush: (items: readonly T[]) => void): (item: T) => void {
+  const queueRef = React.useRef<T[]>([])
+  return (item) => {
+    const queue = queueRef.current
+    queue.push(item)
+    if (queue.length > 1) return
+    queueMicrotask(() => {
+      queueRef.current = []
+      flush(queue)
+    })
+  }
+}
 
 /**
  * The popover's "Fixed" line (cybond-specs#9): the chip's lock glyph plus the
@@ -272,6 +300,9 @@ export function CalendarClient({
   const refreshQueuedRef = React.useRef(false)
   const confirmedRef = React.useRef(false)
   const isClient = useIsClient()
+  // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
+  // it before a drag, resize, popover edit or delete touches a fixed event.
+  const fixed = useFixedConfirm()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -345,9 +376,7 @@ export function CalendarClient({
     if (!open) setEditTarget(null)
   }
 
-  function handleConfirmDelete(target: LibraryCalendarEvent): void {
-    confirmedRef.current = true
-    setDeleteTarget(null)
+  function deleteNow(target: LibraryCalendarEvent): void {
     startTransition(async () => {
       const result = await deleteEvent({ id: target.id })
       if ('error' in result) {
@@ -355,6 +384,22 @@ export function CalendarClient({
       }
       refreshAndResync()
     })
+  }
+
+  function handleConfirmDelete(target: LibraryCalendarEvent): void {
+    confirmedRef.current = true
+    setDeleteTarget(null)
+    deleteNow(target)
+  }
+
+  // A locked event reaches here only after the library's "This is a fixed
+  // event" confirm (confirmLockedChange), so it is deleted at once rather than
+  // asked about a second time; any other event asks here. It branches on the
+  // LIBRARY event's `locked` — the flag the library confirmed on, toggled at
+  // once by the chip — not the stored row, which lags until the refresh lands.
+  function handleEventDelete(libEvent: LibraryCalendarEvent): void {
+    if (libEvent.locked === true) deleteNow(libEvent)
+    else setDeleteTarget(libEvent)
   }
 
   function handleDeleteOpenChange(open: boolean): void {
@@ -365,21 +410,29 @@ export function CalendarClient({
     }
   }
 
-  // Move and resize both land here: persist the new bounds via updateEvent.
-  // Events are independent originals — no grouped guard, no sibling lookup.
-  function handleTimeChange(libEvent: LibraryCalendarEvent): void {
+  // Move and resize both land here, batched per task: a group drag fires one
+  // onEventMove per selected event, and all of them persist in ONE moveEvents
+  // call (one move per id; a later callback for the same id wins). The library
+  // has already asked before touching a locked event (confirmLockedChange), so
+  // a library-locked event (the flag it confirmed on) sends allowFixed.
+  // resyncToken: refreshAndResync() once.
+  const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
+    const byId = new Map(moved.map((e) => [e.id, e]))
+    const latest = [...byId.values()]
+    const moves = latest.map((e) => ({
+      id: e.id,
+      startAt: new Date(e.start).toISOString(),
+      endAt: new Date(e.end).toISOString(),
+    }))
+    const anyFixed = latest.some((e) => e.locked === true)
     startTransition(async () => {
-      const result = await updateEvent({
-        id: libEvent.id,
-        startAt: new Date(libEvent.start).toISOString(),
-        endAt: new Date(libEvent.end).toISOString(),
-      })
+      const result = await moveEvents({ moves, ...(anyFixed ? { allowFixed: true } : {}) })
       if ('error' in result) {
         toast.error('Could not reschedule — calendar restored')
       }
       refreshAndResync()
     })
-  }
+  })
 
   // The chip's complete circle fires onEventToggleComplete with the TOGGLED
   // event (the library flips `completed` before calling back), so
@@ -413,35 +466,41 @@ export function CalendarClient({
     })
   }
 
-  // The library fans a multi-day drag for DISPLAY only; the submit payload
-  // carries a single slot with no span, so exactly one original event is
-  // persisted (a transient fan-out collapse on resync is accepted). No activity
-  // picker is wired, so drag-create always makes a plain, untracked event. It
-  // carries the account default visibility explicitly, like the "New event"
-  // dialog's seeded Visibility select does.
-  function handleEventCreate(payload: EventCreateSubmitPayload): void {
+  // A plain drag-create stays inside one day and fires one onEventCreate; a
+  // Shift drag across days fires one per day in the same task (independent
+  // one-offs, cybond-specs#19). Batched per task: one payload persists via
+  // createEvent, several via ONE createEvents call. No activity picker is
+  // wired, so every row is a plain, untracked event carrying the account
+  // default visibility, like the "New event" dialog's seeded Visibility
+  // select. resyncToken: refreshAndResync() once per batch.
+  const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
+    const inputs = payloads.map((payload) => ({
+      title: payload.title,
+      startAt: new Date(payload.start).toISOString(),
+      endAt: new Date(payload.end).toISOString(),
+      allDay: payload.allDay ?? false,
+      color: payload.color ?? null,
+      location: payload.location ?? null,
+      description: payload.description ?? null,
+      visibility: defaultVisibility,
+    }))
     startTransition(async () => {
-      const result = await createEvent({
-        title: payload.title,
-        startAt: new Date(payload.start).toISOString(),
-        endAt: new Date(payload.end).toISOString(),
-        allDay: payload.allDay ?? false,
-        color: payload.color ?? null,
-        location: payload.location ?? null,
-        description: payload.description ?? null,
-        visibility: defaultVisibility,
-      })
-      if ('error' in result) {
-        toast.error('Could not create event — calendar restored')
+      if (inputs.length > 1) {
+        const result = await createEvents({ events: inputs })
+        if ('error' in result) toast.error('Could not create events — calendar restored')
+      } else {
+        const result = await createEvent(inputs[0])
+        if ('error' in result) toast.error('Could not create event — calendar restored')
       }
       refreshAndResync()
     })
-  }
+  })
 
   // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
-  // along on either. resyncToken: both paths end in refreshAndResync(), so the
-  // new rows appear once the refresh lands and the token bumps.
+  // along on either. "Repeat on…" days (cybond-specs#19) make one independent
+  // event per day in ONE createEvents call. resyncToken: every path ends in
+  // refreshAndResync(), so the new rows appear once the refresh lands.
   function handleNewEventSubmit(values: EventFormValues): void {
     setNewEventDefaults(null)
     if (values.recurrence) {
@@ -454,10 +513,14 @@ export function CalendarClient({
       })
       return
     }
+    const inputs = toRepeatOnCreateInputs(values)
     startTransition(async () => {
-      const result = await createEvent(toEventCreateInput(values))
-      if ('error' in result) {
-        toast.error('Could not create event — calendar restored')
+      if (inputs.length > 1) {
+        const result = await createEvents({ events: inputs })
+        if ('error' in result) toast.error('Could not create events — calendar restored')
+      } else {
+        const result = await createEvent(inputs[0])
+        if ('error' in result) toast.error('Could not create event — calendar restored')
       }
       refreshAndResync()
     })
@@ -495,8 +558,9 @@ export function CalendarClient({
     })
   }
 
-  // Month is read-only here (no drag, selection or toolbar): a tap on a day or
-  // a pill opens that day in Day view, where the grid's own actions live.
+  // Month is read-only here (no drag or toolbar, selection held empty): a tap
+  // on a day or a pill opens that day in Day view, where the grid's own
+  // actions live.
   // resyncToken interaction: Month takes no token. It re-seeds from
   // `libraryEvents` whenever a refresh delivers new rows (memoized identity).
   // The column views keep the ONE WeekCalendarView mount across Day / 4 days /
@@ -510,6 +574,7 @@ export function CalendarClient({
           date={nav.anchor}
           events={libraryEvents}
           use24h={use24h}
+          selectedEventIds={NO_SELECTION}
           onDayClick={nav.openDay}
           onEventClick={(e) => nav.openDay(new Date(e.start))}
         />
@@ -531,7 +596,7 @@ export function CalendarClient({
             events={libraryEvents}
             onEventMove={handleTimeChange}
             onEventResize={handleTimeChange}
-            onEventDelete={(e) => setDeleteTarget(e)}
+            onEventDelete={handleEventDelete}
             onEventEdit={(e) => setEditTarget(e)}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
@@ -539,6 +604,16 @@ export function CalendarClient({
             onEventToggleLock={handleToggleLock}
             lockLabel="Mark fixed"
             unlockLabel="Unmark fixed"
+            confirmLockedChange={fixed.confirm}
+            // Multi-select (cybond-specs#19): Ctrl/Cmd+click or a long-press
+            // selects; the toolbar's bulk actions end in refreshAndResync.
+            selectionToolbar={(ctx) => (
+              <SelectionToolbar
+                ctx={ctx}
+                confirmFixed={fixed.confirm}
+                onChanged={refreshAndResync}
+              />
+            )}
             createRequest={createRequest}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
@@ -662,6 +737,7 @@ export function CalendarClient({
           onSubmit={handleNewEventSubmit}
           isPending={isPending}
           use24h={use24h}
+          showRepeatOn
           defaultVisibility={defaultVisibility}
           shareDetailsByDefault={shareDetailsByDefault}
         />
@@ -683,6 +759,8 @@ export function CalendarClient({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {fixed.dialog}
     </>
   )
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { toJSONSchema, type z } from 'zod'
 
@@ -1141,5 +1143,21 @@ describe('buildChatTools (habits model)', () => {
           .success,
       ).toBe(false)
     })
+  })
+})
+
+// cybond-specs#19: the calendar's bulk actions take `allowFixed` after a
+// person confirmed a fixed event. Cy must never reach them: its tools go
+// through updateEvent/deleteEvent behind refuseFixed.
+describe('chat tools module boundary', () => {
+  it('never imports the bulk event actions (static, re-export or dynamic)', () => {
+    const source = readFileSync(join(process.cwd(), 'src/lib/chat/tools.ts'), 'utf8')
+    const specifiers = [...source.matchAll(/(?:from\s*|import\s*\(\s*)['"]([^'"]+)['"]/g)].map(
+      (m) => m[1],
+    )
+    // The scan sees the imports that are there…
+    expect(specifiers).toContain('@/server/actions/events')
+    // …and none of them is event-bulk.
+    expect(specifiers.filter((s) => /event-bulk/.test(s ?? ''))).toEqual([])
   })
 })

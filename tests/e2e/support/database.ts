@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { neon, neonConfig } from '@neondatabase/serverless'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, asc, eq, like, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
@@ -542,6 +542,59 @@ export async function seedCalendarWeekChips(): Promise<void> {
       }),
     )
     .onConflictDoNothing()
+}
+
+/** One event a spec seeds for the seeded user (`seedUserEvents`). */
+export interface UserEventSeed {
+  readonly title: string
+  readonly startAt: Date
+  readonly endAt: Date
+  readonly fixed?: boolean
+}
+
+/** A stored event as `eventsTitled` reads it back. */
+export interface StoredUserEvent {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly color: string | null
+  readonly fixed: boolean
+}
+
+/**
+ * Deletes the seeded user's events whose title starts with `prefix`, so a
+ * retried test that creates or seeds rows under its own prefix starts clean.
+ */
+export async function deleteEventsTitled(prefix: string): Promise<void> {
+  await db
+    .delete(schema.events)
+    .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))
+}
+
+/** Inserts events for the seeded user and returns their ids, in order. */
+export async function seedUserEvents(rows: readonly UserEventSeed[]): Promise<string[]> {
+  const inserted = await db
+    .insert(schema.events)
+    .values(rows.map((row) => ({ ...row, userId: SEEDED_USER.id })))
+    .returning({ id: schema.events.id })
+  return inserted.map((row) => row.id)
+}
+
+/** The seeded user's events whose title starts with `prefix`, earliest first. */
+export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
+  return db
+    .select({
+      id: schema.events.id,
+      title: schema.events.title,
+      startAt: schema.events.startAt,
+      endAt: schema.events.endAt,
+      color: schema.events.color,
+      fixed: schema.events.fixed,
+    })
+    .from(schema.events)
+    .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))
+    .orderBy(asc(schema.events.startAt))
 }
 
 /** Titles seeded by `seedHabitsLayoutFixtures`. */
