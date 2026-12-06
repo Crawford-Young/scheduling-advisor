@@ -115,11 +115,20 @@ vi.mock('@/components/profile/friend-button', () => ({
 }))
 
 vi.mock('@/components/profile/profile-week-view', () => ({
-  ProfileWeekView: ({ events, weekStart }: { events: readonly unknown[]; weekStart: string }) => (
+  ProfileWeekView: ({
+    events,
+    weekStart,
+    timeZone,
+  }: {
+    events: readonly unknown[]
+    weekStart: string
+    timeZone: string
+  }) => (
     <div
       data-testid="profile-week-view"
       data-week-start={weekStart}
       data-event-count={events.length}
+      data-time-zone={timeZone}
     >
       week view
     </div>
@@ -192,7 +201,9 @@ describe('ProfilePage', () => {
     expect(screen.getByTestId('profile-header')).toHaveTextContent('Ada Lovelace')
   })
 
-  it('wraps the page in a reveal ViewTransition with a two-section space-y-10 container', async () => {
+  // Header to week view: 24px on phones, 32px from sm (the 4/8/12/16/24/32
+  // scale; the old 40px gap was off it and pushed the grid down on a phone).
+  it('wraps the page in a reveal ViewTransition with a 24px/32px two-section container', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
     getProfileByUsernameMock.mockResolvedValue(makeIdentity())
 
@@ -201,8 +212,9 @@ describe('ProfilePage', () => {
     const viewTransition = screen.getByTestId('view-transition')
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
-    const outer = container.querySelector('.mx-auto.max-w-5xl.space-y-10')
-    expect(outer).not.toBeNull()
+    const outer = container.querySelector('.mx-auto.max-w-5xl')
+    expect(outer).toHaveClass('space-y-6', 'sm:space-y-8')
+    expect(outer).not.toHaveClass('space-y-10')
   })
 
   it('resolves weekStart via resolveWeekStart from the ?week= search param', async () => {
@@ -229,7 +241,7 @@ describe('ProfilePage', () => {
     )
   })
 
-  it('renders ProfileWeekView with the fetched events and weekStart, outside StaggerReveal', async () => {
+  it('renders ProfileWeekView with the fetched events, weekStart and viewer zone, outside StaggerReveal', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
     getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1' }))
     resolveWeekStartMock.mockReturnValue('2026-07-19')
@@ -240,6 +252,7 @@ describe('ProfilePage', () => {
     const weekView = screen.getByTestId('profile-week-view')
     expect(weekView).toHaveAttribute('data-week-start', '2026-07-19')
     expect(weekView).toHaveAttribute('data-event-count', '1')
+    expect(weekView).toHaveAttribute('data-time-zone', 'America/Los_Angeles')
 
     const staggerReveal = screen.getByTestId('stagger-reveal')
     expect(within(staggerReveal).queryByTestId('profile-week-view')).toBeNull()

@@ -30,12 +30,58 @@ function makeIdentity(overrides: Partial<ProfileIdentity> = {}): ProfileIdentity
 }
 
 describe('ProfileHeader', () => {
-  it('lets the header row wrap its action button below the identity on narrow screens', () => {
-    render(<ProfileHeader identity={makeIdentity()} action={<button type="button">Add</button>} />)
+  // happy-dom does no layout: these pin the classes; the 375/1280 px e2e
+  // (profile-layout.spec.ts) measures the real boxes.
+  describe('layout', () => {
+    it('puts the avatar beside the name and @username, centred on that pair', () => {
+      render(<ProfileHeader identity={makeIdentity({ bio: 'I write algorithms.' })} />)
 
-    const row = screen.getByRole('button', { name: 'Add' }).parentElement as HTMLElement
-    expect(row).toContainElement(screen.getByRole('heading', { name: 'Ada Lovelace' }))
-    expect(row).toHaveClass('flex-wrap')
+      const row = screen.getByTestId('avatar').parentElement as HTMLElement
+      expect(row).toHaveClass('flex', 'items-center', 'gap-4')
+      expect(row).toContainElement(screen.getByRole('heading', { name: 'Ada Lovelace' }))
+      expect(row).toContainElement(screen.getByText('@ada'))
+    })
+
+    it('runs the bio and member-since lines under the avatar, not in a column beside it', () => {
+      render(<ProfileHeader identity={makeIdentity({ bio: 'I write algorithms.' })} />)
+
+      const row = screen.getByTestId('avatar').parentElement as HTMLElement
+      expect(row).not.toContainElement(screen.getByTestId('profile-bio'))
+      expect(row).not.toContainElement(screen.getByText('Member since January 2026'))
+    })
+
+    it('spaces the identity row, bio and member-since 12px apart', () => {
+      render(<ProfileHeader identity={makeIdentity({ bio: 'I write algorithms.' })} />)
+
+      const stack = screen.getByTestId('profile-bio').parentElement as HTMLElement
+      expect(stack).toHaveClass('space-y-3')
+      expect(stack).toContainElement(screen.getByTestId('avatar'))
+    })
+
+    it('lets a long unbroken name wrap inside the row instead of widening the page', () => {
+      render(<ProfileHeader identity={makeIdentity({ name: 'A'.repeat(80) })} />)
+
+      const heading = screen.getByRole('heading', { level: 1 })
+      expect(heading).toHaveClass('wrap-anywhere')
+      expect(heading.parentElement).toHaveClass('min-w-0')
+    })
+
+    it('stacks the action under the identity on phones and beside it from sm', () => {
+      render(
+        <ProfileHeader identity={makeIdentity()} action={<button type="button">Add</button>} />,
+      )
+
+      const header = screen.getByRole('button', { name: 'Add' }).parentElement as HTMLElement
+      expect(header).toContainElement(screen.getByRole('heading', { name: 'Ada Lovelace' }))
+      expect(header).toHaveClass(
+        'flex',
+        'flex-col',
+        'gap-4',
+        'sm:flex-row',
+        'sm:items-start',
+        'sm:justify-between',
+      )
+    })
   })
 
   it('renders initials from the first two words of the name, uppercased', () => {
@@ -97,15 +143,15 @@ describe('ProfileHeader', () => {
     expect(screen.getByTestId('avatar-image')).toHaveAttribute('src', 'https://example.com/ada.png')
   })
 
-  it('renders unchanged markup when no action is provided', () => {
+  it('renders the identity alone, with no action wrapper, when no action is provided', () => {
     const { container } = render(<ProfileHeader identity={makeIdentity()} />)
 
     expect(container.querySelector('.justify-between')).toBeNull()
-    expect(container.firstElementChild).toHaveClass('flex', 'items-start', 'gap-4')
+    expect(container.firstElementChild).toHaveClass('space-y-3')
   })
 
-  it('renders the action node right-aligned when provided', () => {
-    const { container } = render(
+  it('renders the action node when provided', () => {
+    render(
       <ProfileHeader
         identity={makeIdentity()}
         action={<div data-testid="header-action">Add friend</div>}
@@ -113,11 +159,5 @@ describe('ProfileHeader', () => {
     )
 
     expect(screen.getByTestId('header-action')).toBeInTheDocument()
-    expect(container.firstElementChild).toHaveClass(
-      'flex',
-      'items-start',
-      'justify-between',
-      'gap-4',
-    )
   })
 })

@@ -38,7 +38,8 @@ function deriveFriendshipView(
  * a friend-request control for non-owner viewers (cybond-friends wave).
  * `WeekCalendarView` must never render inside `StaggerReveal` (it renders
  * exclusively from internal `localEvents`), so only the header section is
- * staggered; the week view is a plain sibling in the space-y-10 container.
+ * staggered; the week view is a plain sibling. Header to week: 24px on
+ * phones, 32px from sm.
  */
 export default async function ProfilePage({
   params,
@@ -63,8 +64,8 @@ export default async function ProfilePage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <div className="mx-auto max-w-5xl space-y-10">
-        <StaggerReveal className="space-y-6">
+      <div className="mx-auto max-w-5xl space-y-6 sm:space-y-8">
+        <StaggerReveal>
           <ProfileHeader
             identity={identity}
             action={
@@ -74,7 +75,7 @@ export default async function ProfilePage({
             }
           />
         </StaggerReveal>
-        <ProfileWeekView events={events} weekStart={weekStart} />
+        <ProfileWeekView events={events} weekStart={weekStart} timeZone={timeZone} />
       </div>
     </ViewTransition>
   )

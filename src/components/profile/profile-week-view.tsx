@@ -6,15 +6,17 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
+import { useIsClient } from '@/hooks/use-is-client'
+import { browserTimeZone, profileHourWindow } from '@/lib/profile-hour-window'
 import { SharedDetailsView } from './shared-details-view'
 
 const BUSY_TITLE = 'Busy'
-const HOUR_START = 0
-const HOUR_COUNT = 24
 
 interface ProfileWeekViewProps {
   readonly events: readonly ProfileWeekEvent[]
   readonly weekStart: string
+  /** The `tz` cookie zone (the page's `getViewerTimeZone()`): the hour window for the server skeleton. */
+  readonly timeZone: string
 }
 
 // Never spread from `ProfileWeekEvent` — field-by-field mirrors the
@@ -51,8 +53,23 @@ function toLibraryEvent(event: ProfileWeekEvent): CalendarEvent {
  * affordances (edit/delete/complete/lock) render nothing per the
  * `@crawfordyoung/ui` >=0.29.1 zero-handler gating (V1 of this wave).
  */
-export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): React.JSX.Element {
+export function ProfileWeekView({
+  events,
+  weekStart,
+  timeZone,
+}: ProfileWeekViewProps): React.JSX.Element {
   const router = useRouter()
+  // The rows the week uses (8am-6pm, widened to fit), not 24 empty-night-first
+  // rows that put the first event below the fold. The skeleton (server and
+  // hydration) uses the cookie zone; once mounted the calendar draws chips in
+  // the BROWSER zone, so the window switches to it — a cookie zone that differs
+  // (or the UTC fallback) would otherwise clip an evening event.
+  const isClient = useIsClient()
+  const windowZone = isClient ? browserTimeZone() : timeZone
+  const { hourStart, hourCount } = React.useMemo(
+    () => profileHourWindow(events, windowZone),
+    [events, windowZone],
+  )
   // Event id → the blocks the owner shared (cybond-specs#8), from the
   // server-built shape: hidden blocks never reached this component. A busy
   // event has none. resyncToken interaction: none — the popover reads this
@@ -106,8 +123,8 @@ export function ProfileWeekView({ events, weekStart }: ProfileWeekViewProps): Re
             // on `weekStart` is exactly the re-seed trigger; without it,
             // week-windowed events would render an empty grid on in-view nav.
             resyncToken={weekStart}
-            hourStart={HOUR_START}
-            hourCount={HOUR_COUNT}
+            hourStart={hourStart}
+            hourCount={hourCount}
             // The library popover already shows the location and description
             // (present only when shared); this adds the shared blocks.
             renderEventPopover={(e) => {

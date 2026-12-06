@@ -180,6 +180,60 @@ export async function seedAccessibilityFixtures(): Promise<void> {
     .onConflictDoNothing()
 }
 
+/** A second person whose profile the seeded user visits: not a friend, so "Add friend" shows. */
+export const PROFILE_FIXTURE_USER = {
+  id: 'e2e-user-0002',
+  email: 'e2e-robin@example.test',
+  name: 'Robin Example',
+  username: 'e2e_robin',
+  bio: 'Early runs, long focus blocks, and a standing Friday review with the team.',
+} as const
+const PROFILE_FIXTURE_EVENT_IDS = [
+  '00000000-0000-4000-8000-00000000b001',
+  '00000000-0000-4000-8000-00000000b002',
+  '00000000-0000-4000-8000-00000000b003',
+] as const
+
+/**
+ * `PROFILE_FIXTURE_USER` with a bio and three events on the seeded day: a
+ * public one (full chip), a busy one ("Busy" chip) and a private one (never
+ * shown). Idempotent: fixed ids.
+ */
+export async function seedProfileFixtures(): Promise<void> {
+  const noon = seededNoon()
+  const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
+  await db.insert(schema.users).values(PROFILE_FIXTURE_USER).onConflictDoNothing()
+  await db
+    .insert(schema.events)
+    .values([
+      {
+        id: PROFILE_FIXTURE_EVENT_IDS[0],
+        userId: PROFILE_FIXTURE_USER.id,
+        title: 'E2E public run',
+        startAt: at(-TWO_HOURS_MS),
+        endAt: at(-TWO_HOURS_MS + HALF_HOUR_MS),
+        visibility: 'public',
+      },
+      {
+        id: PROFILE_FIXTURE_EVENT_IDS[1],
+        userId: PROFILE_FIXTURE_USER.id,
+        title: 'E2E busy meeting',
+        startAt: noon,
+        endAt: at(HALF_HOUR_MS),
+        visibility: 'busy',
+      },
+      {
+        id: PROFILE_FIXTURE_EVENT_IDS[2],
+        userId: PROFILE_FIXTURE_USER.id,
+        title: 'E2E private appointment',
+        startAt: at(TWO_HOURS_MS),
+        endAt: at(TWO_HOURS_MS + HALF_HOUR_MS),
+        visibility: 'private',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
 /** Title of the chip seeded on weekday `index` (0 = Sunday) by `seedCalendarWeekChips`. */
 export function weekChipTitle(index: number): string {
   return `E2E week chip ${index}`
