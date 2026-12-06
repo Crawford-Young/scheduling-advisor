@@ -82,11 +82,13 @@ test('at 375px the fab is hidden and the bar sits above the tab bar', async ({ p
   await expect(page.locator('[data-testid="chat-fab-wrapper"]')).toBeHidden()
   expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
   expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
-  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
   const tabBar = await boxOf(page, 'nav[aria-label="Main"]')
   // The bar's 1px top border makes it 65px tall, so allow a pixel either way.
   expect(Math.abs(tabBar.top - (PHONE.height - TAB_BAR_HEIGHT_PX))).toBeLessThanOrEqual(1)
-  expect(barBox.bottom).toBeLessThanOrEqual(tabBar.top + 1)
+  // The bar rides the page's reveal animation, so wait for it to settle above the tab bar.
+  await expect
+    .poll(async () => (await boxOf(page, '[role="group"][aria-label="Session actions"]')).bottom)
+    .toBeLessThanOrEqual(tabBar.top + 1)
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(scrollWidth).toBeLessThanOrEqual(PHONE.width)
 })

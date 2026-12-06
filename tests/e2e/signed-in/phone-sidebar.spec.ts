@@ -8,6 +8,8 @@ const PHONE_VIEWPORT = { width: 375, height: 812 }
 const MIN_MAIN_WIDTH_PX = 343
 const TAB_BAR_HEIGHT_PX = 64
 const MIN_TAP_TARGET_PX = 44
+// Layout rounds to fractions of a pixel (a 44px box can measure 43.99998).
+const SUBPIXEL_PX = 0.5
 const TAB_COUNT = 5
 const TAB_LABELS = ['Calendar', 'Habits', 'Cy', 'Friends', 'Me']
 // Each Ctrl+K attempt waits this long for focus before retrying.
@@ -79,8 +81,8 @@ test('five tabs, each at least 44px square', async ({ page }) => {
   await expect(links).toHaveText(TAB_LABELS)
   for (let index = 0; index < TAB_COUNT; index += 1) {
     const box = await links.nth(index).boundingBox()
-    expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
-    expect(box?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX - SUBPIXEL_PX)
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX - SUBPIXEL_PX)
   }
 })
 
@@ -149,6 +151,6 @@ test('/tokens: offers are compact rows with 44px buttons', async ({ page }) => {
     const box = await row.boundingBox()
     expect(box?.height ?? Infinity).toBeLessThanOrEqual(OFFER_ROW_MAX_HEIGHT_PX)
     const button = await row.getByRole('button').boundingBox()
-    expect(button?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    expect(button?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX - SUBPIXEL_PX)
   }
 })
