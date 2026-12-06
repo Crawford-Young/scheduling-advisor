@@ -330,16 +330,55 @@ describe('ChatPopup', () => {
       expect(await screen.findByRole('tooltip')).toHaveTextContent(longTitle)
     })
 
-    // The panel is at most 380px wide at every viewport, so the title gets the
-    // header: New chat and the model picker sit in one options menu.
-    it('folds New chat and the model picker into the options menu, leaving the title the row', async () => {
+    // The panel is at most 380px wide at every viewport, so the model picker
+    // sits in the options menu and the title keeps the row. From md, New chat
+    // is its own header button (owner call, cybond-specs#16); a phone keeps it
+    // in the menu (see the phone-width cases).
+    it('puts the model picker in the options menu, leaving the title the row', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
       const menu = screen.getByTestId('popup-options-menu')
-      expect(menu).toContainElement(screen.getByRole('button', { name: 'New chat' }))
       expect(menu).toContainElement(screen.getByTestId('popup-model-value'))
       expect(screen.queryByTestId('popup-model-select')).not.toBeInTheDocument()
+    })
+
+    it('gives New chat its own header button from md, and leaves it out of the menu', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      expect(screen.getByTestId('popup-options-menu')).not.toContainElement(newChat)
+      expect(screen.getAllByRole('button', { name: 'New chat' })).toHaveLength(1)
+      // Named for a pointer hover too; the icon itself is decorative.
+      expect(newChat).toHaveAttribute('title', 'New chat')
+      expect(newChat.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      // It comes before the options menu, so the header reads New chat, options, Expand, Close.
+      const order = newChat.compareDocumentPosition(screen.getByTestId('popup-options-menu'))
+      expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('draws New chat as a 32px button with a 40px tap, and a 44px box on a touch screen', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByRole('button', { name: 'New chat' })).toHaveClass(
+        'h-8',
+        'w-8',
+        'pointer-coarse:size-11',
+        ...HIT_AREA_CLASS.split(' '),
+      )
+    })
+
+    it('starts a fresh conversation from the New chat button', async () => {
+      getLatestConversationMock.mockResolvedValue({ id: 'c1', title: 'Trip planning' })
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Trip planning')
+      fireEvent.click(screen.getByRole('button', { name: 'New chat' }))
+      expect(screen.getByTestId('chat-popup-title')).toHaveTextContent('Untitled')
+      expect(screen.getByTestId('cs-conversation-id')).toHaveTextContent('none')
     })
 
     it('draws Expand as a 32px button with a 40px tap from md up, and 44px below md', async () => {
@@ -1028,6 +1067,18 @@ describe('ChatPopup', () => {
     it('hides the fab wrapper below md so only the tab bar opens chat', () => {
       render(<ChatPopup />)
       expect(screen.getByTestId('chat-fab-wrapper')).toHaveClass('max-md:hidden')
+    })
+
+    it('keeps New chat in the options menu, with no header button of its own', async () => {
+      stubPhone(true)
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      const newChat = screen.getByRole('button', { name: 'New chat' })
+      expect(screen.getAllByRole('button', { name: 'New chat' })).toHaveLength(1)
+      expect(screen.getByTestId('popup-options-menu')).toContainElement(newChat)
     })
 
     it('server-renders the desktop shape (fab present) whatever the width', () => {

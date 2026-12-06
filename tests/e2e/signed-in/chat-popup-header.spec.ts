@@ -1,10 +1,12 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
-// cybond-specs#12: the Cy popup's header holds the title and three controls (the
-// avatar too, above 420px); New chat and the model tier sit in the Chat options menu. From md the panel is at most 380px wide; below md
-// it spans the viewport less a 16px gutter each side. Widths are layout, which
-// only a real browser computes.
+// cybond-specs#12: the Cy popup's header holds the title and its controls (the
+// avatar too, above 420px); the model tier sits in the Chat options menu. From
+// md New chat is a header button of its own (cybond-specs#16); a phone keeps it
+// in the menu. From md the panel is at most 380px wide; below md it spans the
+// viewport less a 16px gutter each side. Widths are layout, which only a real
+// browser computes.
 const PHONE_GUTTERS_PX = 32
 const MAX_PANEL_PX = 380
 const VIEWPORTS = [
@@ -18,6 +20,12 @@ const MAX_TITLE_LINES = 2
 // Sub-pixel rounding between the box and the computed line height.
 const LAYOUT_SLACK_PX = 1
 const HEADER_CONTROLS = ['Chat options', 'Expand to full chat', 'Close panel'] as const
+const NEW_CHAT = 'New chat'
+
+/** The header's buttons at a width: New chat joins them from md. */
+function headerControls(phone: boolean): readonly string[] {
+  return phone ? HEADER_CONTROLS : [NEW_CHAT, ...HEADER_CONTROLS]
+}
 
 // How long one `open-chat` dispatch gets to open the panel before it is resent.
 const OPEN_ATTEMPT_MS = 1_000
@@ -77,12 +85,43 @@ for (const viewport of VIEWPORTS) {
       layout.lineHeight * MAX_TITLE_LINES + LAYOUT_SLACK_PX,
     )
 
-    for (const name of HEADER_CONTROLS) {
+    for (const name of headerControls(viewport.phone)) {
       const box = await panel.getByRole('button', { name, exact: true }).boundingBox()
       if (box === null) throw new Error(`${name} not laid out`)
       expect(box.x + box.width, `${name} stays inside the panel`).toBeLessThanOrEqual(
         panelBox.x + panelBox.width,
       )
+    }
+  })
+}
+
+for (const viewport of VIEWPORTS) {
+  test(`New chat sits where a ${viewport.name} has room for it`, async ({ page }) => {
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    await page.goto('/habits')
+    await openPopup(page, viewport.phone)
+    const panel = page.getByRole('dialog', { name: 'Cy assistant' })
+    const button = panel.getByRole('button', { name: NEW_CHAT, exact: true })
+    const options = panel.getByRole('button', { name: 'Chat options', exact: true })
+    const item = page.getByRole('menuitem', { name: NEW_CHAT })
+    // Loaded first, or the latest conversation lands after the click.
+    await expect(
+      panel
+        .getByRole('textbox', { name: 'Message Cy' })
+        .or(panel.getByRole('link', { name: 'Get tokens' })),
+    ).toBeVisible()
+    // A fresh chat creates no row until the first send, so neither path writes.
+    if (viewport.phone) {
+      await expect(button).toHaveCount(0)
+      await options.click()
+      await item.click()
+      await expect(panel.getByTestId('chat-popup-title')).toHaveText('Untitled')
+    } else {
+      await button.click()
+      await expect(panel.getByTestId('chat-popup-title')).toHaveText('Untitled')
+      await options.click()
+      await expect(page.getByRole('menuitemradio', { name: 'Sonnet' })).toBeVisible()
+      await expect(item).toHaveCount(0)
     }
   })
 }

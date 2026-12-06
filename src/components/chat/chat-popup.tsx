@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
-import { Maximize2 } from 'lucide-react'
+import { Maximize2, SquarePen } from 'lucide-react'
 import {
   Button,
   ChatFab,
@@ -39,6 +39,9 @@ const PANEL_ID = 'cy-chat-panel'
 // A 32px header icon button with a 40px tap area from md up, so the title
 // keeps the room; a full 44px box below md.
 const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11', HIT_AREA_CLASS)
+// New chat only shows from md, where a touch screen (a tablet) still gets a 44px box.
+const NEW_CHAT_BUTTON_CLASS = cn('h-8 w-8 pointer-coarse:size-11', HIT_AREA_CLASS)
+const NEW_CHAT_LABEL = 'New chat'
 
 interface PopupConversation {
   readonly id: string
@@ -263,12 +266,26 @@ export function ChatPopup(): React.JSX.Element | null {
       }
       actions={
         <>
-          {/* The panel is never wider than 380px, so New chat and the model
-              picker share one menu and the title keeps the header. */}
+          {/* The panel is never wider than 380px, so the model picker sits in
+              one menu and the title keeps the header. From md New chat is its
+              own button; a phone's header has no room, so it joins the menu. */}
+          {!isPhone && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={NEW_CHAT_LABEL}
+              title={NEW_CHAT_LABEL}
+              onClick={handleNewChat}
+              className={NEW_CHAT_BUTTON_CLASS}
+            >
+              <SquarePen className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          )}
           <ChatOptionsMenu
             model={model}
             onModelChange={handleModelChange}
-            onNewChat={handleNewChat}
+            onNewChat={isPhone ? handleNewChat : undefined}
           />
           <Button
             type="button"
