@@ -72,9 +72,8 @@ describe('IntegrationsSection', () => {
 
   it('not_connected: shows status + Connect button, fires connect action with /settings', async () => {
     render(<IntegrationsSection status="not_connected" />)
-    expect(screen.getByText('Not connected')).toBeInTheDocument()
     expect(
-      screen.getByText('Cy uses your Google Calendar to add events you accept.'),
+      screen.getByText('Not connected. Cy uses your Google Calendar to add events you accept.'),
     ).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/availability/i)
     await userEvent.click(screen.getByRole('button', { name: 'Connect' }))
@@ -84,17 +83,28 @@ describe('IntegrationsSection', () => {
   it('connected: shows status + Disconnect button, fires disconnect then refresh', async () => {
     mockDisconnect.mockResolvedValue(undefined)
     render(<IntegrationsSection status="connected" />)
-    expect(screen.getByText('Connected')).toBeInTheDocument()
+    expect(screen.getByText(/^Connected\. Cy uses/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
     expect(mockDisconnect).toHaveBeenCalled()
     expect(mockRefresh).toHaveBeenCalled()
   })
 
-  it('lets the connect row wrap on narrow screens', () => {
+  it('is a flat section titled Integrations, anchored at #integrations', () => {
     render(<IntegrationsSection status="not_connected" />)
+    const section = document.getElementById('integrations')
+    expect(screen.getByRole('region', { name: 'Integrations' })).toBe(section)
+    expect(section?.querySelector('.bg-card')).toBeNull()
+  })
 
-    const row = screen.getByRole('button', { name: 'Connect' }).parentElement as HTMLElement
-    expect(row).toHaveClass('flex-wrap')
+  // One row per integration in a hairline-divided list, so another row
+  // (e.g. installing the app) drops in after Google Calendar.
+  it('puts Google Calendar on one row of a divided list, its button trailing', () => {
+    render(<IntegrationsSection status="not_connected" />)
+    const button = screen.getByRole('button', { name: 'Connect' })
+    const row = button.parentElement as HTMLElement
+    expect(row).toHaveClass('min-h-12')
+    expect(row).toHaveTextContent('Google Calendar')
+    expect(row.parentElement).toHaveClass('divide-y')
   })
 
   it('axe clean', async () => {

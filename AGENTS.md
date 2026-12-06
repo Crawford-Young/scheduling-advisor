@@ -38,6 +38,6 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching `/u/[username]`, event visibility, detail sharing, usernames, friendships or `/friends`: read `docs/agents/profiles-visibility-friends.md`.
 - Before touching the schema, a migration, drizzle-kit, instant columns or a one-off DB script: read `docs/agents/database-and-migrations.md`.
 - Before touching writing tests, e2e (signed-in or not), or browser QA: read `docs/agents/testing-and-qa.md`.
-- Before touching page layout and spacing, the sidebar, global search, view transitions, splash, NavProgress or the settings nav: read `docs/agents/app-shell-and-motion.md`.
+- Before touching page layout and spacing, the sidebar, global search, view transitions, splash, NavProgress or the settings layout (sections, Rows, the one sticky Save): read `docs/agents/app-shell-and-motion.md`.
 - Before touching adding a route segment (error boundary), `src/proxy.ts`, the public pages, robots/sitemap, page metadata, ads or the CSP: read `docs/agents/routes-and-public-pages.md`.
 - Before touching Stripe redirects, error reporting, `/api/client-errors`, or hosting and the GCP move: read `docs/agents/hosting-and-errors.md`.

@@ -74,9 +74,10 @@ for (const theme of THEMES) {
     })
   }
 
-  // The Save confirmation only exists after a save: it was emerald-400 text,
-  // 1.8:1 on the light card.
-  test(`/settings "Profile saved." meets WCAG AA contrast in the ${theme} theme`, async ({
+  // The save bar and its "Settings saved." toast only exist around a save:
+  // the old inline confirmation was emerald-400 text, 1.8:1 on the light card.
+  // The bar is checked while it shows, the toast after the save.
+  test(`/settings save bar and "Settings saved." meet WCAG AA contrast in the ${theme} theme`, async ({
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -84,15 +85,19 @@ for (const theme of THEMES) {
     await page.goto('/settings')
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     const bio = page.getByLabel('Bio')
+    const save = page.getByRole('group', { name: 'Unsaved changes' }).getByRole('button', {
+      name: 'Save',
+    })
     // Retried: a fill before hydration is overwritten by the client render.
     await expect(async () => {
       await bio.fill(`Bio for the ${theme} contrast check`)
-      await expect(page.getByRole('button', { name: 'Save profile' })).toBeEnabled({
-        timeout: 1_000,
-      })
+      await expect(save).toBeEnabled({ timeout: 1_000 })
     }).toPass()
-    await page.getByRole('button', { name: 'Save profile' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Profile saved.' })).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    await save.click()
+    await expect(page.getByText('Settings saved.')).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })

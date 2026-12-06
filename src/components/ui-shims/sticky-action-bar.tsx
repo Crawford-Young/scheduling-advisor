@@ -1,0 +1,69 @@
+'use client'
+
+import * as React from 'react'
+import { useEffect, useRef } from 'react'
+import { cn } from '@/lib/utils'
+
+// App-side shim until the library ships a sticky action bar
+// (Crawford-Young/component-library#252); delete it when that lands.
+
+/**
+ * The bar's live height on `<html>`, so floating controls (the Cy fab,
+ * component-library#251) can lift above it. Unset while no bar is mounted.
+ */
+export const STICKY_ACTION_BAR_HEIGHT_VAR = '--sticky-action-bar-height'
+
+interface StickyActionBarProps {
+  /** The group's accessible name. */
+  readonly label: string
+  readonly children: React.ReactNode
+  readonly className?: string
+}
+
+/**
+ * A full-bleed bar pinned to the bottom of the page's scroller. It cancels the
+ * app's `p-4 sm:p-6` content padding sideways, so it must sit directly in a
+ * page's top-level container.
+ */
+export function StickyActionBar({
+  label,
+  children,
+  className,
+}: StickyActionBarProps): React.JSX.Element {
+  const ref = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const bar = ref.current!
+    const root = document.documentElement
+    const publish = (): void => {
+      root.style.setProperty(
+        STICKY_ACTION_BAR_HEIGHT_VAR,
+        `${bar.getBoundingClientRect().height}px`,
+      )
+    }
+    publish()
+    let observer: ResizeObserver | undefined
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(publish)
+      observer.observe(bar)
+    }
+    return () => {
+      observer?.disconnect()
+      root.style.removeProperty(STICKY_ACTION_BAR_HEIGHT_VAR)
+    }
+  }, [])
+
+  return (
+    <div
+      ref={ref}
+      role="group"
+      aria-label={label}
+      className={cn(
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-6 sm:px-6',
+        className,
+      )}
+    >
+      {children}
+    </div>
+  )
+}

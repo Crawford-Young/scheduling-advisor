@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import SettingsPage from './page'
@@ -72,14 +72,29 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
-  // The sticky section nav must not be inside the heading's block, and the
-  // heading comes first so the strip sits under the page title.
-  it('places the heading before the sticky section nav', async () => {
+  // Three short sections fit without a jump nav: the strip cost a row of
+  // chrome on every scroll and duplicated the headings.
+  it('has no section nav', async () => {
+    await renderPage()
+    expect(screen.queryByRole('navigation')).toBeNull()
+  })
+
+  it('sets the page in one form-width column', async () => {
     await renderPage()
     const heading = screen.getByRole('heading', { level: 1 })
-    const nav = screen.getByRole('navigation', { name: 'Settings sections' })
-    expect(heading.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    expect(within(nav).queryByRole('heading')).toBeNull()
+    expect(heading.parentElement).toHaveClass('mx-auto', 'max-w-2xl')
+  })
+
+  // The bar's sticky containing block must span the whole page, Integrations
+  // included, or it stops pinning before the end of the scroll.
+  it('shows the save bar after every section, Integrations included', async () => {
+    await renderPage()
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'Ada L' } })
+    const bar = screen.getByRole('group', { name: 'Unsaved changes' })
+    const integrations = document.getElementById('integrations') as HTMLElement
+    expect(
+      integrations.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 
   it('titles each section one level under the page heading', async () => {
