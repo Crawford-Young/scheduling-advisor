@@ -5,6 +5,7 @@ import {
   E2E_PG_URL,
   E2E_TIMEZONE,
   FAKE_UPSTASH_PORT,
+  FEEDBACK_SERVER_ENV,
   FAKE_UPSTASH_URL,
   NEON_E2E_ENDPOINT,
   NEON_SHIM_PORT,
@@ -36,6 +37,7 @@ const signedInServerEnv: Record<string, string> = SIGNED_IN_ENABLED
       E2E_NEON_SHIM_URL: NEON_SHIM_SQL_URL,
       NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import="${FETCH_REDIRECT}"`.trim(),
       TZ: E2E_TIMEZONE,
+      ...FEEDBACK_SERVER_ENV,
     }
   : {}
 // Say once, from the main process (workers re-load this file), why the

@@ -25,6 +25,15 @@ export const env = createEnv({
     STRIPE_PACK_PRICE_ID_MEDIUM: z.string().min(1),
     STRIPE_PACK_PRICE_ID_LARGE: z.string().min(1),
     COMPED_EMAILS: z.string().optional(),
+    // Admin feedback widget (company-ops#34). All optional: with any unset the
+    // widget is not rendered and /api/feedback answers 404 to everyone else.
+    FEEDBACK_GITHUB_APP_ID: z.string().optional(),
+    FEEDBACK_GITHUB_APP_PRIVATE_KEY: z.string().optional(),
+    FEEDBACK_GITHUB_INSTALLATION_ID: z.string().optional(),
+    FEEDBACK_REPO: z.string().optional(),
+    FEEDBACK_ADMIN_EMAILS: z.string().optional(),
+    // Set by Vercel; attached to feedback reports as the build SHA.
+    VERCEL_GIT_COMMIT_SHA: z.string().optional(),
   },
   client: {
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1),
@@ -59,6 +68,12 @@ export const env = createEnv({
     STRIPE_PACK_PRICE_ID_MEDIUM: process.env.STRIPE_PACK_PRICE_ID_MEDIUM,
     STRIPE_PACK_PRICE_ID_LARGE: process.env.STRIPE_PACK_PRICE_ID_LARGE,
     COMPED_EMAILS: process.env.COMPED_EMAILS,
+    FEEDBACK_GITHUB_APP_ID: process.env.FEEDBACK_GITHUB_APP_ID,
+    FEEDBACK_GITHUB_APP_PRIVATE_KEY: process.env.FEEDBACK_GITHUB_APP_PRIVATE_KEY,
+    FEEDBACK_GITHUB_INSTALLATION_ID: process.env.FEEDBACK_GITHUB_INSTALLATION_ID,
+    FEEDBACK_REPO: process.env.FEEDBACK_REPO,
+    FEEDBACK_ADMIN_EMAILS: process.env.FEEDBACK_ADMIN_EMAILS,
+    VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
     NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,

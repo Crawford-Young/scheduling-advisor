@@ -33,6 +33,7 @@ vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
 }))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
 vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
+vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
 vi.mock('@/components/layout/pwa-bootstrap', () => ({
   PwaBootstrap: () => <span data-testid="pwa-bootstrap" />,

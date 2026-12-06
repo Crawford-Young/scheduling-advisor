@@ -20,6 +20,7 @@ import type { Viewport } from 'next'
 import React from 'react'
 import { navItemsFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
+import { FeedbackSlot } from '@/components/feedback/feedback-slot'
 
 // Lets app pages run under the iOS home indicator, so the tab bar's
 // env(safe-area-inset-bottom) padding is non-zero there.
@@ -136,6 +137,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               <div className="hidden sm:block" />
               <GlobalSearch username={username} />
               <div className="flex items-center justify-end gap-4">
+                {/* Admins only, decided on the server (company-ops#34). */}
+                <FeedbackSlot />
                 <TokenChipLive initialBalance={tokenBalance} />
               </div>
             </header>

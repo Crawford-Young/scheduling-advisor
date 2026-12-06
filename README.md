@@ -49,6 +49,8 @@ Copy `.env.example` to `.env.local` and fill in all values — `t3-env` validate
 
 Ads need no env: the AdSense publisher id and the Cybond unit's slot id are constants in `src/lib/adsense.ts`. Two optional variables adjust them: `NEXT_PUBLIC_ADSENSE_SLOT_CYBOND` (digits) points the unit at another slot, and `NEXT_PUBLIC_ADSENSE_DISABLED=1` turns ads off everywhere, so no unit renders and no ad script loads. Both are `NEXT_PUBLIC_*` values, inlined into the bundle at build time, so changing either takes effect only after a redeploy. In AdSense, keep **Auto ads OFF** for this site: with Auto ads on, Google can place ads on any page that loads the script, bypassing the three placements and the paid-plan gating.
 
+Admin bug reports (the Report button in the top bar) need five optional server variables: `FEEDBACK_GITHUB_APP_ID`, `FEEDBACK_GITHUB_APP_PRIVATE_KEY` (raw PEM, PEM with literal `\n`, or base64 of the PEM), `FEEDBACK_GITHUB_INSTALLATION_ID`, `FEEDBACK_REPO` (`owner/name` of the private repo issues go to) and `FEEDBACK_ADMIN_EMAILS` (comma-separated). With any of them unset the button is not rendered, and `/api/feedback` answers 404 to any signed-in user not in the admin list. The GitHub App needs Issues and Contents read/write and Metadata read on that repo. `VERCEL_GIT_COMMIT_SHA` (set by Vercel) is attached as the build SHA.
+
 ## Applying migrations
 
 Migrations are applied by the **Run migrations** GitHub Actions workflow (`.github/workflows/migrate.yml`), which runs `scripts/db/migrate.mjs` through Drizzle's neon-http migrator, so it works from the GitHub mobile app.

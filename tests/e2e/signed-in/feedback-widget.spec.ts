@@ -1,0 +1,93 @@
+import { test as plain, expect as plainExpect } from '@playwright/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
+import { axeViolations } from '../support/axe'
+import { createSession, deleteSession, seedFeedbackAdmin } from '../support/database'
+import {
+  E2E_TIMEZONE,
+  FEEDBACK_ADMIN_USER,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from '../support/e2e-config'
+import { test, expect } from '../support/signed-in'
+
+// company-ops#34: the Report button is decided on the server from
+// FEEDBACK_ADMIN_EMAILS, which in signed-in mode names only FEEDBACK_ADMIN_USER
+// (playwright.config.ts). The placeholder GitHub key fails before any request
+// leaves the server, so a submit here files nothing.
+const CALENDAR = '/calendar?view=week'
+// A cold dev compile of /api/feedback can take a while on first use.
+const SUBMIT_TIMEOUT_MS = 60_000
+const SETTLE_TIMEOUT_MS = 10_000
+const VERCEL_SCRIPTS_HOST = 'va.vercel-scripts.com'
+const THEMES = ['light', 'dark'] as const
+
+test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
+  page,
+}) => {
+  await page.goto(CALENDAR)
+  await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Report', exact: true })).toHaveCount(0)
+
+  const res = await page.request.post('/api/feedback', { data: { title: 'x' } })
+  expect(res.status()).toBe(404)
+  expect(await res.text()).toBe('')
+})
+
+plain.use({ timezoneId: E2E_TIMEZONE })
+
+for (const theme of THEMES) {
+  plain(
+    `the admin captures the page under the CSP and sees a send failure (${theme})`,
+    async ({ page, context, baseURL }) => {
+      plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+      await seedFeedbackAdmin()
+      const token = await createSession(FEEDBACK_ADMIN_USER.id)
+      await context.addCookies([
+        { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+      ])
+      await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+        INTRO_STORAGE_KEY,
+      ] as const)
+      await context.addInitScript(([value]) => window.localStorage.setItem('theme', value), [
+        theme,
+      ] as const)
+      const cspErrors: string[] = []
+      page.on('console', (message) => {
+        const text = message.text()
+        // Vercel analytics scripts are not served in e2e and are unrelated to the widget.
+        if (text.includes('Content Security Policy') && !text.includes(VERCEL_SCRIPTS_HOST)) {
+          cspErrors.push(text)
+        }
+      })
+
+      try {
+        await page.goto(CALENDAR)
+        await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
+        const dialog = page.getByRole('dialog', { name: 'Report a problem' })
+        // Retried: a click before hydration opens nothing.
+        await plainExpect(async () => {
+          await page.getByRole('button', { name: 'Report', exact: true }).click()
+          await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
+        }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
+        await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+        await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+
+        await dialog.getByLabel('Title (required)').fill('E2E report')
+        const response = page.waitForResponse(
+          (r) => r.url().endsWith('/api/feedback') && r.request().method() === 'POST',
+          { timeout: SUBMIT_TIMEOUT_MS },
+        )
+        await dialog.getByRole('button', { name: 'Send report' }).click()
+        plainExpect((await response).status()).toBe(500)
+        await plainExpect(dialog.getByText(FEEDBACK_SEND_FAILED)).toBeVisible()
+        plainExpect(cspErrors).toEqual([])
+      } finally {
+        await deleteSession(token)
+      }
+    },
+  )
+}
