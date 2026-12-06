@@ -17,6 +17,7 @@ vi.mock('@/lib/redis', () => ({
 vi.mock('@/db', () => ({ db: { insert: mockInsert } }))
 vi.mock('@/db/schema', () => ({ calendarPrefs: { userId: 'calendarPrefs.userId' } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
 import { answerSharingSetup } from '@/server/actions/sharing-setup'
 import { calendarPrefs } from '@/db/schema'
@@ -61,6 +62,8 @@ describe('answerSharingSetup', () => {
     vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
     const result = await answerSharingSetup({ accept: true })
     expect(result).toEqual({ error: 'Failed to check the rate limit' })
+    const { reportError } = await import('@/lib/report-error')
+    expect(reportError).toHaveBeenCalledTimes(1)
     expect(mockInsert).not.toHaveBeenCalled()
   })
 

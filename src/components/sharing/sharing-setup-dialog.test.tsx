@@ -131,6 +131,7 @@ describe('SharingSetupDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Share with friends' }))
     await user.click(screen.getByRole('button', { name: 'Not now' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(answerSharingSetup).toHaveBeenCalledTimes(1)
   })
 
   it('a thrown action counts as a failed answer, not a crash', async () => {
