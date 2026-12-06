@@ -190,28 +190,33 @@ export function CalendarNavigator({
               <ChevronRight className="size-5" aria-hidden="true" />
             </Button>
           </div>
-          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                className="h-11 px-2 text-base font-semibold"
-                aria-label={`Choose date, ${title}`}
-              >
-                {title}
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="start" aria-label="Choose date" className="w-auto p-3">
-              {/* 44px day and month buttons: this picker is the phone's way in. */}
-              <MiniMonth
-                value={anchor}
-                onValueChange={pick}
-                highlightRange={range}
-                markedDates={markedDates}
-                className="w-[308px] [&_button]:size-11 [&_th]:size-11"
-              />
-            </PopoverContent>
-          </Popover>
+          {/* A zero-basis slot: a long title wraps inside its 44px button
+              instead of taking a row of its own, so the header keeps
+              CalendarHeaderSkeleton's height. */}
+          <div className="min-w-0 flex-1">
+            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  className="h-11 max-w-full justify-start px-2 text-left text-base leading-tight font-semibold whitespace-normal"
+                  aria-label={`Choose date, ${title}`}
+                >
+                  {title}
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="start" aria-label="Choose date" className="w-auto p-3">
+                {/* 44px day and month buttons: this picker is the phone's way in. */}
+                <MiniMonth
+                  value={anchor}
+                  onValueChange={pick}
+                  highlightRange={range}
+                  markedDates={markedDates}
+                  className="w-[308px] [&_button]:size-11 [&_th]:size-11"
+                />
+              </PopoverContent>
+            </Popover>
+          </div>
           <span className="sr-only" aria-live="polite">
             {title}
           </span>

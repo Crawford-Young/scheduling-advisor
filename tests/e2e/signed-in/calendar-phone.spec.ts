@@ -2,12 +2,7 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import { seedCalendarWeekChips, seededEventStart } from '../support/database'
-import {
-  E2E_TIMEZONE,
-  SEEDED_TODAY_EVENT_TITLE,
-  SESSION_COOKIE,
-  SIGNED_IN_ENABLED,
-} from '../support/e2e-config'
+import { SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // The calendar's Day / 4 days / Week / Month views (cybond-specs#18) and the
 // toolbar's one "+" Add menu (company-ops#31 track 1b). Happy-dom has no
@@ -195,7 +190,18 @@ async function swipeDayHeader(
   const y = box.y + box.height / 2
   const centre = box.x + box.width / 2
   const half = (direction === 'left' ? SWIPE_PX : -SWIPE_PX) / 2
-  await touchDrag(page, { x: centre + half, y }, { x: centre - half, y })
+  const from = { x: centre + half, y }
+  // Right after a navigation, hit testing can still pass through the page (a
+  // touch there lands on <html>); start the drag once a touch would reach the header.
+  await expect
+    .poll(() =>
+      header.evaluate(
+        (el, point) => el.contains(document.elementFromPoint(point.x, point.y)),
+        from,
+      ),
+    )
+    .toBe(true)
+  await touchDrag(page, from, { x: centre - half, y })
 }
 
 async function expectUrlAt(page: Page, view: View, date: string): Promise<void> {
@@ -234,33 +240,24 @@ test.describe('at 375px', () => {
   }
 
   // The server and hydration draw CalendarHeaderSkeleton; the real header must
-  // take the same height, or the grid jumps when the navigator mounts.
+  // take the same height, or the grid jumps when the navigator mounts. The
+  // skeleton is measured on a page whose script chunks never load, so React
+  // never hydrates; the inline streaming scripts still swap the page's own
+  // server render in (with scripts off entirely, both skeletons stay hidden).
   for (const view of VIEWS) {
     test(`the ${view} header keeps the skeleton's height, even with the longest title`, async ({
-      browser,
-      baseURL,
       page,
-      sessionToken,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const url = `/calendar?view=${view}&date=${LONGEST_TITLE_DATE}`
-      const serverOnly = await browser.newContext({
-        javaScriptEnabled: false,
-        viewport: PHONE_VIEWPORT,
-        timezoneId: E2E_TIMEZONE,
-      })
-      await serverOnly.addCookies([
-        {
-          name: SESSION_COOKIE,
-          value: sessionToken,
-          url: baseURL,
-          httpOnly: true,
-          sameSite: 'Lax',
-        },
-      ])
-      const skeletonPage = await serverOnly.newPage()
-      await skeletonPage.goto(url)
-      const skeleton = await skeletonPage.getByTestId('calendar-header-skeleton').boundingBox()
+      const serverOnly = await page.context().newPage()
+      await serverOnly.route('**/_next/static/**/*.js', (route) => route.abort())
+      await serverOnly.goto(url)
+      const visibleSkeleton = serverOnly
+        .getByTestId('calendar-header-skeleton')
+        .filter({ visible: true })
+      await expect(visibleSkeleton).toHaveCount(1)
+      const skeleton = await visibleSkeleton.boundingBox()
       await serverOnly.close()
       if (skeleton === null) throw new Error('the header skeleton has no box')
 
@@ -479,7 +476,7 @@ test.describe('at 1280px', () => {
 
   test('? opens the shortcut sheet, which has no axe violations', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openView(page, 'week')
+    const date = await openView(page, 'week')
 
     await page.keyboard.press('?')
 
@@ -487,11 +484,13 @@ test.describe('at 1280px', () => {
     await expect(sheet).toBeVisible()
     await expect(sheet).toContainText('Month view')
     await expectNoAxeViolations(page)
-    // A view key inside the open sheet is not a shortcut.
+    // A view key inside the open sheet is not a shortcut. (The modal sheet
+    // hides the page from the accessibility tree, so the view is read after.)
     await page.keyboard.press('m')
-    await expect(viewRegion(page, 'week')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
+    await expect(viewRegion(page, 'week')).toBeVisible()
+    await expectUrlAt(page, 'week', date)
   })
 
   test('/ opens the global search', async ({ page }) => {
