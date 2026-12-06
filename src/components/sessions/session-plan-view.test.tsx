@@ -1688,6 +1688,33 @@ describe('SessionPlanView — details column on wide screens', () => {
     expect(screen.queryByRole('group', { name: 'Details, Push-up' })).not.toBeInTheDocument()
   })
 
+  it('edits the check-in from the column like from the row', () => {
+    renderOneRoute()
+    setWide(true)
+    const details = screen.getByRole('group', { name: 'Details, Push-up' })
+    fireEvent.change(within(details).getByLabelText('Set 1'), { target: { value: '4' } })
+    expect(within(details).getByLabelText('Set 1')).toHaveValue(4)
+  })
+
+  it('shows cues but no check-in fields, in the row or the column, without a time', () => {
+    render(
+      <SessionPlanView
+        canCheckIn={false}
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={null}
+        checkIn={null}
+        plan={ONE_ROUTE}
+        durationMin={null}
+      />,
+    )
+    expect(within(openDetails('Push-up')).queryByRole('spinbutton')).not.toBeInTheDocument()
+    setWide(true)
+    const column = screen.getByRole('group', { name: 'Details, Push-up' })
+    expect(screen.getByRole('list', { name: 'Plan items' })).not.toContainElement(column)
+    expect(within(column).queryByRole('spinbutton')).not.toBeInTheDocument()
+  })
+
   it('says how to fill the column once its row is closed', () => {
     renderOneRoute()
     setWide(true)

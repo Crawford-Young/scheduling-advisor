@@ -183,4 +183,17 @@ describe('CheckInFields', () => {
     await user.click(within(walk).getByRole('radio', { name: 'Partly' }))
     expect(within(walk).getByLabelText('Minutes')).toHaveValue(1.5)
   })
+
+  it('shows an empty input for a value the draft does not hold yet', () => {
+    const item = ITEMS[0]!
+    render(
+      <CheckInFields
+        item={item}
+        draft={{ ...initialItemDraft(item, undefined), values: [] }}
+        fieldId="short"
+        onChange={() => undefined}
+      />,
+    )
+    expect(screen.getByLabelText('Set 1')).toHaveValue(null)
+  })
 })
