@@ -2,12 +2,16 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SharingSetupGate } from './sharing-setup-gate'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { getPendingFirstRun } from '@/server/queries/first-run'
 
 // cybond-specs#8: the `(app)` layout's one-time sharing step mounts only while
 // the session user's `sharingSetupAt` is null (server truth). The dialog is
 // replaced by a marker: this pins the gate, the dialog has its own tests.
 
 vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: vi.fn() }))
+vi.mock('@/server/queries/first-run', () => ({
+  getPendingFirstRun: vi.fn().mockResolvedValue(null),
+}))
 vi.mock('./sharing-setup-dialog', () => ({
   SharingSetupDialog: () => <div data-testid="sharing-setup-dialog" />,
 }))
@@ -35,9 +39,24 @@ describe('SharingSetupGate', () => {
     expect(screen.getByTestId('sharing-setup-dialog')).toBeInTheDocument()
   })
 
-  it('mounts nothing once the step was answered', async () => {
+  // cybond-specs#16: the sharing step waits until the first run is finished
+  // or skipped, so the two never stack.
+  it('mounts nothing while a first run is still pending', async () => {
+    vi.mocked(getPendingFirstRun).mockResolvedValueOnce({
+      name: 'Maya',
+      username: 'maya_4821',
+      image: null,
+      bio: null,
+      canRename: true,
+    })
+    await renderGate(null)
+    expect(screen.queryByTestId('sharing-setup-dialog')).not.toBeInTheDocument()
+  })
+
+  it('mounts nothing once the step was answered, without reading the first run', async () => {
     await renderGate({ sharingSetupAt: new Date('2026-11-01T10:00:00Z') } as Prefs)
     expect(screen.queryByTestId('sharing-setup-dialog')).not.toBeInTheDocument()
     expect(getCalendarPrefs).toHaveBeenCalledTimes(1)
+    expect(getPendingFirstRun).not.toHaveBeenCalled()
   })
 })

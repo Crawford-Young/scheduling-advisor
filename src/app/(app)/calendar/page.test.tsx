@@ -8,6 +8,8 @@ const safeDeleteExpiredEventsMock = vi.fn()
 const safeGenerateEventsMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
 const getSeriesForUserMock = vi.fn()
+const getPendingFirstRunMock = vi.fn()
+const getCalendarConnectionMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -62,6 +64,22 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
 
 vi.mock('@/server/queries/series', () => ({
   getSeriesForUser: (...args: unknown[]) => getSeriesForUserMock(...args),
+}))
+
+vi.mock('@/server/queries/first-run', () => ({
+  getPendingFirstRun: () => getPendingFirstRunMock(),
+}))
+
+vi.mock('@/server/queries/google-calendar-connection', () => ({
+  getCalendarConnection: (...args: unknown[]) => getCalendarConnectionMock(...args),
+}))
+
+vi.mock('@/components/first-run/first-run', () => ({
+  FirstRun: (props: Record<string, unknown>) => (
+    <div data-testid="first-run" data-props={JSON.stringify(props)}>
+      <h1>Welcome to Cybond</h1>
+    </div>
+  ),
 }))
 
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
@@ -150,6 +168,8 @@ describe('CalendarPage', () => {
     safeGenerateEventsMock.mockReset().mockResolvedValue(undefined)
     getCalendarPrefsMock.mockReset().mockResolvedValue(null)
     getSeriesForUserMock.mockReset().mockResolvedValue([])
+    getPendingFirstRunMock.mockReset().mockResolvedValue(null)
+    getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
   })
 
   it('sweeps TTL then generation before reading events', async () => {
@@ -342,5 +362,73 @@ describe('CalendarPage', () => {
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
     expect(within(viewTransition).getByTestId('calendar-client')).toBeInTheDocument()
+  })
+
+  // cybond-specs#16: a new user with no events sees the first run instead of
+  // an empty calendar; it carries its own h1.
+  describe('first run', () => {
+    const PROFILE = {
+      name: 'Maya',
+      username: 'maya_4821',
+      image: null,
+      bio: null,
+      canRename: true,
+    }
+
+    function firstRunProps(): Record<string, unknown> {
+      return JSON.parse(screen.getByTestId('first-run').getAttribute('data-props')!)
+    }
+
+    it('renders the first run instead of the calendar, without sweeping or reading events', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.queryByTestId('calendar-client')).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('Welcome to Cybond')
+      expect(getUserEventsMock).not.toHaveBeenCalled()
+      expect(safeGenerateEventsMock).not.toHaveBeenCalled()
+      expect(getCalendarConnectionMock).toHaveBeenCalledWith('user-1')
+    })
+
+    it('passes the default hours and settings when there is no prefs row', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(firstRunProps()).toEqual({
+        profile: PROFILE,
+        wakeMinutes: 420,
+        sleepMinutes: 1380,
+        use24h: false,
+        calendarConnected: false,
+        defaultVisibility: 'private',
+        shareDetailsByDefault: false,
+      })
+    })
+
+    it('passes the saved hours, clock, sharing defaults and a connected calendar', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getCalendarPrefsMock.mockResolvedValueOnce({
+        workingHoursStart: 360,
+        workingHoursEnd: 1320,
+        use24h: true,
+        defaultVisibility: 'friends',
+        shareDetailsByDefault: true,
+      })
+      getCalendarConnectionMock.mockResolvedValueOnce('connected')
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(firstRunProps()).toMatchObject({
+        wakeMinutes: 360,
+        sleepMinutes: 1320,
+        use24h: true,
+        calendarConnected: true,
+        defaultVisibility: 'friends',
+        shareDetailsByDefault: true,
+      })
+    })
+
+    it('shows the calendar once the first run is done', async () => {
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.queryByTestId('first-run')).not.toBeInTheDocument()
+      expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
+      expect(getCalendarConnectionMock).not.toHaveBeenCalled()
+    })
   })
 })

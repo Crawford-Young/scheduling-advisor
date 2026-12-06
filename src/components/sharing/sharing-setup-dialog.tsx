@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useState, useTransition } from 'react'
+import { useState, useSyncExternalStore, useTransition } from 'react'
 import {
   Button,
   Dialog,
@@ -13,6 +13,7 @@ import {
 } from '@/lib/ui'
 import { useSplash } from '@/components/splash/splash-provider'
 import { answerSharingSetup, type SharingSetupErrorCode } from '@/server/actions/sharing-setup'
+import { isChatOpen, isChatOpenOnServer, subscribeToChatOpen } from '@/lib/chat/chat-open'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
 const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
@@ -95,14 +96,17 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
 /**
  * The one-time sharing setup step (cybond-specs#8). The `(app)` layout mounts
  * it only while the session user's `sharingSetupAt` is null (server truth).
- * It waits until the splash is settled and gone, so it never opens under it;
- * an answer stamps `sharingSetupAt` server-side, and the revalidated layout
- * stops mounting it. The content is mounted only while open, so a later open
- * (the next visit) never shows a stale error.
+ * It waits until the splash is settled and gone, so it never opens under it,
+ * and while the chat popup is open, so it never covers that non-modal chat
+ * (the first run's "Ask Cy" ends by opening it); an answer stamps
+ * `sharingSetupAt` server-side, and the revalidated layout stops mounting it.
+ * The content is mounted only while open, so a later open (the next visit, or
+ * after the chat closes) never shows a stale error.
  */
 export function SharingSetupDialog(): React.JSX.Element | null {
   const { splashActive, splashSettled } = useSplash()
+  const chatOpen = useSyncExternalStore(subscribeToChatOpen, isChatOpen, isChatOpenOnServer)
   const [closed, setClosed] = useState(false)
-  if (!splashSettled || splashActive || closed) return null
+  if (!splashSettled || splashActive || chatOpen || closed) return null
   return <SharingSetupContent onClose={() => setClosed(true)} />
 }

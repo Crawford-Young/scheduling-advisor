@@ -1,0 +1,303 @@
+'use client'
+import * as React from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
+import { useRouter } from 'next/navigation'
+import { Avatar, AvatarFallback, AvatarImage, Button, Input, Label, TimeInput } from '@/lib/ui'
+import { setUsername, updateProfile } from '@/server/actions/profile'
+import { setCalendarWindow } from '@/server/actions/calendar-prefs'
+import { completeFirstRun } from '@/server/actions/first-run'
+import { FIRST_RUN_STEP_COUNT, isAwakeWindowValid } from '@/lib/first-run'
+import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
+import type { FirstRunProfile } from '@/server/queries/first-run'
+import type { Visibility } from '@/lib/schemas/visibility'
+import { FirstRunStartStep } from './first-run-start-step'
+
+const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
+const NAME_REQUIRED = 'Enter your name.'
+const NAME_ERROR = 'Could not save your name. Try again.'
+const HOURS_ORDER_ERROR = 'Pick a wind-down time after your wake-up time.'
+const HOURS_ERROR = 'Could not save your hours. Try again.'
+const FINISH_ERROR = "Couldn't finish setup. Try again."
+const HEADING_ID = 'first-run-step-heading'
+
+export interface FirstRunProps {
+  readonly profile: FirstRunProfile
+  readonly wakeMinutes: number
+  readonly sleepMinutes: number
+  readonly use24h: boolean
+  readonly calendarConnected: boolean
+  readonly defaultVisibility: Visibility
+  readonly shareDetailsByDefault: boolean
+}
+
+/** A failed save: its counter keys the alert text, so a repeat is announced again. */
+interface StepError {
+  readonly id: number
+  readonly text: string
+}
+
+/**
+ * The first run (cybond-specs#16): three skippable steps in place of a new
+ * user's empty calendar. Next saves the step through the existing actions;
+ * Back keeps its unsaved edits here as a draft, and Skip discards them.
+ * Finishing or skipping stamps `users.first_run_done_at` and refreshes into
+ * the calendar (Connect alone leaves the page to the Google redirect). Moving
+ * between steps focuses the new heading.
+ */
+export function FirstRun({
+  profile,
+  wakeMinutes,
+  sleepMinutes,
+  use24h,
+  calendarConnected,
+  defaultVisibility,
+  shareDetailsByDefault,
+}: FirstRunProps): React.JSX.Element {
+  const router = useRouter()
+  const [step, setStep] = useState(0)
+  const [savedUsername, setSavedUsername] = useState(profile.username ?? '')
+  // A rename here opens the rename window, which `profile` (read once) cannot know.
+  const [renamed, setRenamed] = useState(false)
+  const canRename = profile.canRename && !renamed
+  const [username, setUsernameDraft] = useState(profile.username ?? '')
+  const [savedName, setSavedName] = useState(profile.name ?? '')
+  const [name, setName] = useState(profile.name ?? '')
+  const [wake, setWake] = useState(minutesToTimeString(wakeMinutes))
+  const [sleep, setSleep] = useState(minutesToTimeString(sleepMinutes))
+  const [error, setError] = useState<StepError | null>(null)
+  const [isPending, startTransition] = useTransition()
+  const headingRef = useRef<HTMLHeadingElement>(null)
+  const movedRef = useRef(false)
+
+  useEffect(() => {
+    // Not on first render: the page opens at the top, focus moves only on a step change.
+    if (movedRef.current) headingRef.current?.focus()
+  }, [step])
+
+  function fail(text: string): void {
+    setError((current) => ({ id: (current?.id ?? 0) + 1, text }))
+  }
+
+  function goTo(next: number): void {
+    movedRef.current = true
+    setError(null)
+    setStep(next)
+  }
+
+  // The action revalidates nothing, so `refresh: false` really keeps this page
+  // mounted (Connect, until the redirect to Google).
+  async function finish(options: { readonly refresh?: boolean } = {}): Promise<boolean> {
+    const result = await completeFirstRun().catch(() => null)
+    if (result === null || 'error' in result) {
+      fail(FINISH_ERROR)
+      return false
+    }
+    if (options.refresh !== false) router.refresh()
+    return true
+  }
+
+  function saveIdentity(): void {
+    const trimmedName = name.trim()
+    if (trimmedName === '') {
+      fail(NAME_REQUIRED)
+      return
+    }
+    startTransition(async () => {
+      if (username !== savedUsername) {
+        const result = await setUsername(username).catch(() => null)
+        if (result === null) return fail(USERNAME_ERROR_FALLBACK)
+        if ('error' in result) return fail(mapUsernameError(result.error))
+        setSavedUsername(username)
+        setRenamed(true)
+      }
+      if (trimmedName !== savedName) {
+        try {
+          await updateProfile({ name: trimmedName, bio: profile.bio ?? '' })
+        } catch {
+          return fail(NAME_ERROR)
+        }
+        setSavedName(trimmedName)
+      }
+      goTo(1)
+    })
+  }
+
+  function saveHours(): void {
+    const workingHoursStart = timeStringToMinutes(wake)
+    const workingHoursEnd = timeStringToMinutes(sleep)
+    if (!isAwakeWindowValid(workingHoursStart, workingHoursEnd)) {
+      fail(HOURS_ORDER_ERROR)
+      return
+    }
+    startTransition(async () => {
+      const result = await setCalendarWindow({ workingHoursStart, workingHoursEnd }).catch(
+        () => null,
+      )
+      if (result === null || 'error' in result) return fail(HOURS_ERROR)
+      goTo(2)
+    })
+  }
+
+  function skip(): void {
+    startTransition(async () => {
+      await finish()
+    })
+  }
+
+  return (
+    <section aria-labelledby="first-run-title" className="mx-auto w-full max-w-md py-4">
+      <h1 id="first-run-title" className="text-foreground text-2xl font-semibold tracking-tight">
+        Welcome to Cybond
+      </h1>
+      <p className="text-muted-foreground mt-1 text-sm">
+        Step {step + 1} of {FIRST_RUN_STEP_COUNT}
+      </p>
+      <h2
+        id={HEADING_ID}
+        ref={headingRef}
+        tabIndex={-1}
+        className="text-foreground mt-6 text-lg font-semibold focus:outline-none"
+      >
+        {STEP_TITLES[step]}
+      </h2>
+
+      <div className="mt-4 flex flex-col gap-4">
+        {step === 0 && (
+          <>
+            <div className="flex items-center gap-3">
+              <Avatar>
+                <AvatarImage src={profile.image ?? undefined} alt="" />
+                <AvatarFallback>{(name || username || 'U')[0]!.toUpperCase()}</AvatarFallback>
+              </Avatar>
+              <p className="text-muted-foreground text-sm">Photo from your Google account</p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="first-run-username">Username</Label>
+              <Input
+                id="first-run-username"
+                value={username}
+                readOnly={!canRename}
+                aria-describedby="first-run-username-help"
+                autoCapitalize="none"
+                autoComplete="username"
+                className="min-h-11"
+                onChange={(e) => setUsernameDraft(e.target.value)}
+              />
+              <p id="first-run-username-help" className="text-muted-foreground text-sm">
+                {canRename
+                  ? `Your profile link is /u/${username}. After a change, the next one waits ${USERNAME_RENAME_WINDOW_DAYS} days.`
+                  : 'You changed it recently; you can change it again later in Settings.'}
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="first-run-name">Name</Label>
+              <Input
+                id="first-run-name"
+                value={name}
+                autoComplete="name"
+                className="min-h-11"
+                onChange={(e) => setName(e.target.value)}
+              />
+            </div>
+          </>
+        )}
+
+        {step === 1 && (
+          <>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="first-run-wake">I&apos;m usually up</Label>
+              <TimeInput
+                id="first-run-wake"
+                label="I'm usually up"
+                size="md"
+                use24h={use24h}
+                value={wake}
+                onChange={setWake}
+              />
+            </div>
+            <div className="flex flex-col gap-2">
+              <Label htmlFor="first-run-sleep">I wind down</Label>
+              <TimeInput
+                id="first-run-sleep"
+                label="I wind down"
+                size="md"
+                use24h={use24h}
+                value={sleep}
+                onChange={setSleep}
+              />
+            </div>
+            <p className="text-muted-foreground text-sm">
+              Used to plan; change anytime in Settings.
+            </p>
+          </>
+        )}
+
+        {step === 2 && (
+          <FirstRunStartStep
+            finish={finish}
+            calendarConnected={calendarConnected}
+            use24h={use24h}
+            defaultVisibility={defaultVisibility}
+            shareDetailsByDefault={shareDetailsByDefault}
+          />
+        )}
+
+        {/* Always mounted so it is a live region before text arrives. */}
+        <p role="alert" className="text-destructive-text text-sm empty:hidden">
+          {error !== null && <span key={error.id}>{error.text}</span>}
+        </p>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {step < 2 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-11"
+              onClick={skip}
+              disabled={isPending}
+            >
+              Skip setup
+            </Button>
+          ) : (
+            <span />
+          )}
+          <div className="flex gap-2">
+            {step > 0 && (
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => goTo(step - 1)}
+                disabled={isPending}
+              >
+                Back
+              </Button>
+            )}
+            {step === 0 && (
+              <Button
+                type="button"
+                className="min-h-11"
+                onClick={saveIdentity}
+                disabled={isPending}
+              >
+                Next
+              </Button>
+            )}
+            {step === 1 && (
+              <Button type="button" className="min-h-11" onClick={saveHours} disabled={isPending}>
+                Next
+              </Button>
+            )}
+            {step === 2 && (
+              <Button type="button" className="min-h-11" onClick={skip} disabled={isPending}>
+                Skip
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}

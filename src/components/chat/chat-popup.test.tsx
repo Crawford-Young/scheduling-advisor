@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { isChatOpen } from '@/lib/chat/chat-open'
 
 interface MockConversation {
   readonly id: string
@@ -218,6 +219,23 @@ describe('ChatPopup', () => {
       openFab()
       await screen.findByTestId('chat-surface')
       expect(screen.queryByRole('button', { name: 'Open Cy' })).not.toBeInTheDocument()
+    })
+
+    it('publishes whether the panel is open, so a layout modal can wait for it', async () => {
+      const { unmount } = render(<ChatPopup />)
+      expect(isChatOpen()).toBe(false)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      expect(isChatOpen()).toBe(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      expect(isChatOpen()).toBe(false)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(isChatOpen()).toBe(true)
+      unmount()
+      expect(isChatOpen()).toBe(false)
     })
   })
 

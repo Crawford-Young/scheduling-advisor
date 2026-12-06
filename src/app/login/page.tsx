@@ -1,8 +1,9 @@
 import type { Metadata } from 'next'
-import { CalendarDays } from 'lucide-react'
+import { Bell, CalendarClock, Users } from 'lucide-react'
 import Link from 'next/link'
 
 import { signIn } from '@/auth'
+import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { MagneticButton } from '@/lib/ui'
@@ -14,6 +15,18 @@ export const metadata: Metadata = publicPageMetadata({
     'Sign in to Cybond with your Google account. Signing in shares only your name, email address and profile image, never your calendar.',
 })
 
+// Each line must stay true to the code (cybond-specs#16): Cy plans around
+// fixed events, habits carry a weekly target (there are no streaks), event
+// visibility decides what friends see, and reminders arrive as push messages.
+const FEATURES = [
+  { icon: CalendarClock, text: 'Plans your week around your fixed events' },
+  { icon: Users, text: 'Habits with weekly targets; friends see only what you share' },
+  { icon: Bell, text: 'Reminders on your phone' },
+] as const
+
+// 44px tall, so each policy link is a full phone tap target.
+const POLICY_LINK_CLASS = 'inline-flex min-h-11 items-center underline-offset-4 hover:underline'
+
 /**
  * Plain markup, like `PublicHome`: no `StaggerReveal`/`SplitText`. Their
  * initial state is `opacity:0` in the served HTML, so without JavaScript (or
@@ -24,16 +37,27 @@ export default function LoginPage(): React.JSX.Element {
   return (
     <main className="bg-background relative flex min-h-screen flex-col items-center justify-center px-4">
       <LoginAmbient />
-      <div className="relative flex w-full max-w-sm flex-col items-center gap-8">
-        <div className="flex flex-col items-center gap-3">
-          <div className="bg-accent-subtle flex h-12 w-12 items-center justify-center rounded-full">
-            <CalendarDays className="text-accent h-6 w-6" aria-hidden="true" />
-          </div>
+      <div className="relative flex w-full max-w-sm flex-col items-center gap-8 py-12">
+        <div className="flex flex-col items-center gap-3 text-center">
+          <BrandCrest className="text-accent-text size-12" />
           <h1 className="text-foreground text-2xl font-semibold tracking-tight">Cybond</h1>
-          <p className="text-muted-foreground text-center text-sm">Bond to what matters.</p>
+          <p className="text-foreground text-lg font-medium">A calendar that plans around you.</p>
+          <p className="text-muted-foreground text-sm leading-relaxed">
+            Tell Cy your habits and goals, and Cy finds time for them in your week.
+          </p>
         </div>
 
+        <ul aria-label="What Cybond does" className="flex w-full flex-col gap-3">
+          {FEATURES.map(({ icon: Icon, text }) => (
+            <li key={text} className="text-foreground flex items-start gap-3 text-sm">
+              <Icon className="text-accent-text mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              {text}
+            </li>
+          ))}
+        </ul>
+
         <form
+          className="flex w-full flex-col items-center gap-3"
           action={async () => {
             'use server'
             await signIn('google', { redirectTo: '/' })
@@ -65,6 +89,13 @@ export default function LoginPage(): React.JSX.Element {
             </svg>
             Continue with Google
           </MagneticButton>
+          {/* True to the code: sign-in asks only for `openid email profile`;
+              calendar access is the separate connect flow
+              (docs/agents/auth-and-google.md). Change this when that changes. */}
+          <p className="text-muted-foreground text-center text-xs leading-relaxed">
+            Signing in shares your name, email address and profile photo. Google asks about your
+            calendar only if you connect it later.
+          </p>
         </form>
 
         {/*
@@ -74,10 +105,10 @@ export default function LoginPage(): React.JSX.Element {
           live site.
         */}
         <p className="text-muted-foreground flex items-center gap-4 text-sm">
-          <Link href="/privacy" className="underline-offset-4 hover:underline">
+          <Link href="/privacy" className={POLICY_LINK_CLASS}>
             Privacy
           </Link>
-          <Link href="/terms" className="underline-offset-4 hover:underline">
+          <Link href="/terms" className={POLICY_LINK_CLASS}>
             Terms
           </Link>
         </p>

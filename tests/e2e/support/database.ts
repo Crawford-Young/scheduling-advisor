@@ -188,8 +188,49 @@ export async function seededEventStart(title: string): Promise<Date> {
  */
 export async function seedUnansweredUser(idPrefix: string): Promise<string> {
   const id = `${idPrefix}-${randomUUID()}`
-  await db.insert(schema.users).values({ id, email: `${id}@example.test`, name: 'E2E Sharing' })
+  // First run done (cybond-specs#16): the sharing step waits while one is pending.
+  await db.insert(schema.users).values({
+    id,
+    email: `${id}@example.test`,
+    name: 'E2E Sharing',
+    firstRunDoneAt: new Date(),
+  })
   return id
+}
+
+/**
+ * A brand-new user (cybond-specs#16): a generated username, no events, no
+ * prefs row and no first-run stamp, so `/calendar` shows the first run. The
+ * id is unique per call, so each test starts fresh; delete it with `deleteUser`.
+ */
+export async function seedNewUser(): Promise<{ readonly id: string; readonly username: string }> {
+  const id = `e2e-new-${randomUUID()}`
+  const username = `maya_${id.slice(-8).replace(/-/g, '0')}`
+  await db.insert(schema.users).values({
+    id,
+    email: `${id}@example.test`,
+    name: 'Maya Rivera',
+    username,
+  })
+  return { id, username }
+}
+
+/** The fields the first run writes, read back for a spec's assertions. */
+export async function firstRunState(userId: string): Promise<{
+  readonly name: string | null
+  readonly username: string | null
+  readonly firstRunDoneAt: Date | null
+}> {
+  const [row] = await db
+    .select({
+      name: schema.users.name,
+      username: schema.users.username,
+      firstRunDoneAt: schema.users.firstRunDoneAt,
+    })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId))
+  if (!row) throw new Error(`No user ${userId}; did the spec seed it?`)
+  return row
 }
 
 /** Gives a user spendable credits, so a model route gets as far as its rate limit. */
@@ -234,22 +275,21 @@ export const LEGACY_USER = {
 } as const
 
 /**
- * Inserts LEGACY_USER with a null username and an answered sharing step (so
- * no dialog covers the page), or resets an existing row to that state, so a
- * retried spec starts over. Idempotent.
+ * Inserts LEGACY_USER with a null username, an answered sharing step and a
+ * finished first run (so neither covers the calendar), or resets an existing
+ * row to that state, so a retried spec starts over. Idempotent.
  */
 export async function seedLegacyUser(): Promise<void> {
+  const now = new Date()
+  const reset = { username: null, lastUsernameChangeAt: null, firstRunDoneAt: now }
   await db
     .insert(schema.users)
-    .values({ ...LEGACY_USER, username: null, lastUsernameChangeAt: null })
-    .onConflictDoUpdate({
-      target: schema.users.id,
-      set: { username: null, lastUsernameChangeAt: null },
-    })
+    .values({ ...LEGACY_USER, ...reset })
+    .onConflictDoUpdate({ target: schema.users.id, set: reset })
   await db
     .insert(schema.calendarPrefs)
-    .values({ userId: LEGACY_USER.id, sharingSetupAt: new Date() })
-    .onConflictDoNothing()
+    .values({ userId: LEGACY_USER.id, sharingSetupAt: now })
+    .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
 }
 
 interface UsernameState {
