@@ -13,6 +13,7 @@ import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import type { CalendarEvent } from '@/lib/ui'
+import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 
 const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> = {
   habit: 'green',
@@ -40,26 +41,6 @@ const SCHEDULE_FLEX_GROW = 40
 const DEFAULT_PANEL_LAYOUT: Record<string, number> = {
   [CHAT_PANEL_ID]: CHAT_FLEX_GROW,
   [SCHEDULE_PANEL_ID]: SCHEDULE_FLEX_GROW,
-}
-
-// Below Tailwind's md the schedule panel is hidden (`hidden md:flex`), so the
-// proposal cards carry their own day preview there instead.
-const PHONE_QUERY = '(max-width: 767px)'
-
-function subscribeToPhoneWidth(onChange: () => void): () => void {
-  const mql = window.matchMedia(PHONE_QUERY)
-  mql.addEventListener('change', onChange)
-  return () => mql.removeEventListener('change', onChange)
-}
-
-function isPhoneWidth(): boolean {
-  return window.matchMedia(PHONE_QUERY).matches
-}
-
-// The server cannot know the width: it (and the hydration pass) renders the
-// desktop shape, then the client snapshot takes over without a mismatch.
-function isPhoneWidthOnServer(): boolean {
-  return false
 }
 
 function buildIsoDateTime(date?: string, time?: string): string {

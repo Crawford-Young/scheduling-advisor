@@ -951,5 +951,29 @@ describe('ChatPopup', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
       expect(opener).toHaveFocus()
     })
+
+    it('does not pull focus back into the composer when the width crosses md while open', async () => {
+      const listeners: Array<() => void> = []
+      let phone = true
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return query === PHONE_QUERY ? phone : false
+        },
+        media: query,
+        addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      const close = screen.getByRole('button', { name: 'Close panel' })
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
+      close.focus()
+      phone = false
+      act(() => listeners.forEach((notify) => notify()))
+      expect(close).toHaveFocus()
+    })
   })
 })

@@ -17,28 +17,12 @@ import {
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
+import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
-// Below md the Cy tab in the tab bar replaces the fab (company-ops#31 track 1b).
-const PHONE_QUERY = '(max-width: 767px)'
-
-function subscribeToPhoneWidth(onChange: () => void): () => void {
-  const mql = window.matchMedia(PHONE_QUERY)
-  mql.addEventListener('change', onChange)
-  return () => mql.removeEventListener('change', onChange)
-}
-
-function isPhoneWidth(): boolean {
-  return window.matchMedia(PHONE_QUERY).matches
-}
-
-// The server cannot know the width: it and the hydration pass render the desktop shape.
-function isPhoneWidthOnServer(): boolean {
-  return false
-}
 
 interface PopupConversation {
   readonly id: string
@@ -78,6 +62,10 @@ export function ChatPopup(): React.JSX.Element | null {
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
   // focus goes into the panel once its content has loaded (the composer, or
   // the first header control when there is none) and back to the fab on close.
+  const isPhoneRef = React.useRef(isPhone)
+  React.useEffect(() => {
+    isPhoneRef.current = isPhone
+  }, [isPhone])
   React.useEffect(() => {
     if (isOpen) {
       wasOpenRef.current = true
@@ -92,9 +80,9 @@ export function ChatPopup(): React.JSX.Element | null {
     // On a phone the fab is hidden, so focus goes back to whatever opened the panel.
     const opener = openerRef.current
     openerRef.current = null
-    if (isPhone && opener?.isConnected) opener.focus()
+    if (isPhoneRef.current && opener?.isConnected) opener.focus()
     else fabWrapperRef.current?.querySelector('button')?.focus()
-  }, [isOpen, isLoading, isPhone])
+  }, [isOpen, isLoading])
 
   const loadLatest = React.useCallback(async () => {
     setIsLoading(true)

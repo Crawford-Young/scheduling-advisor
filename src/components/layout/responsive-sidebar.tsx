@@ -4,8 +4,6 @@ import { Sidebar, type SidebarProps } from '@/lib/ui'
 
 /** Same key the library's own (uncontrolled) persistence uses. */
 const STORAGE_KEY = 'sidebar-collapsed'
-/** Below Tailwind's `md` breakpoint (768 px). */
-const PHONE_QUERY = '(max-width: 767px)'
 
 /** The user's explicit choice when storage is unwritable (null = none made). */
 let memoryChoice: boolean | null = null
@@ -21,12 +19,8 @@ function readStoredChoice(): boolean | null {
   }
 }
 
-function isPhoneWidth(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia(PHONE_QUERY).matches
-}
-
 function getSnapshot(): boolean {
-  return readStoredChoice() ?? isPhoneWidth()
+  return readStoredChoice() ?? false
 }
 
 // Server render (and hydration pass) is expanded, as before this component existed.
@@ -36,11 +30,8 @@ function getServerSnapshot(): boolean {
 
 function subscribe(onChange: () => void): () => void {
   listeners.add(onChange)
-  const mql = typeof window.matchMedia === 'function' ? window.matchMedia(PHONE_QUERY) : null
-  mql?.addEventListener('change', onChange)
   return () => {
     listeners.delete(onChange)
-    mql?.removeEventListener('change', onChange)
   }
 }
 
@@ -68,7 +59,8 @@ export interface ResponsiveSidebarProps extends Omit<SidebarProps, 'collapsed'> 
 }
 
 /**
- * The library Sidebar, controlled: a stored choice wins, otherwise collapsed below `md`.
+ * The library Sidebar, controlled: a stored choice wins, otherwise expanded (phones hide the
+ * sidebar for the tab bar, so there is no phone default).
  * Browser state is read through useSyncExternalStore so SSR/hydration stay expanded.
  */
 export function ResponsiveSidebar({
