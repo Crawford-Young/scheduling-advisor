@@ -21,8 +21,8 @@ vi.mock('react', async (importOriginal) => {
 })
 
 const HOUR_HEIGHT_PX = 56
-// No prefs: the page's 09:00–17:00 default window, i.e. 8 rows.
-const DEFAULT_HOUR_COUNT = 8
+// No prefs: the page's 07:00–23:00 default window (cybond-specs#15), i.e. 16 rows.
+const DEFAULT_HOUR_COUNT = 16
 
 describe('CalendarLoading', () => {
   // One 44px row: the sleep toggle 16px from the 44px Add button, 172px wide

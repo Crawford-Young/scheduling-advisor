@@ -98,7 +98,9 @@ export const calendarPrefs = pgTable('calendar_prefs', {
     .notNull()
     .references(() => users.id, { onDelete: 'cascade' })
     .unique(),
-  // Minutes-since-midnight: 540 = 09:00, 1020 = 17:00.
+  // Minutes-since-midnight: 540 = 09:00, 1020 = 17:00. NOT the app default
+  // (07:00/23:00, DEFAULT_WAKE/SLEEP_MINUTES in src/lib/calendar-windows.ts):
+  // inserts that create a row pass those explicitly (cybond-specs#15).
   workingHoursStart: integer('working_hours_start').notNull().default(540),
   workingHoursEnd: integer('working_hours_end').notNull().default(1020),
   maxDailyTaskMinutes: integer('max_daily_task_minutes').notNull().default(120),
