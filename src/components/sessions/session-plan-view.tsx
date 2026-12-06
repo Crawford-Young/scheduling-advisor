@@ -234,6 +234,7 @@ export function SessionPlanView({
           key={openTimer.run}
           itemName={item.name}
           diagram={item.diagram}
+          diagramDecorative
           segments={segments}
           onStart={() => startRun(item)}
           onResume={unlockTimerAudio}
