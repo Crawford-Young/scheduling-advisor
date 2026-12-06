@@ -14,6 +14,7 @@ const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
 const createSeriesMock = vi.fn()
+const createEventsMock = vi.fn()
 const toastErrorMock = vi.fn()
 
 let capturedOnOpenChange: ((open: boolean) => void) | undefined
@@ -33,6 +34,10 @@ vi.mock('@/server/actions/events', () => ({
 
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
+}))
+
+vi.mock('@/server/actions/chat-mutations', () => ({
+  createEvents: (input: unknown) => createEventsMock(input),
 }))
 
 // ── CalendarNavigator mock: the grid under a chosen view ────────────────────
@@ -179,6 +184,7 @@ interface MockEventFormValues {
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
   readonly remindMinutesBefore?: number | null
+  readonly repeatOn?: readonly number[]
 }
 
 interface MockEventFormDialogProps {
@@ -190,6 +196,7 @@ interface MockEventFormDialogProps {
   readonly mode?: 'create' | 'edit'
   readonly defaultVisibility?: string
   readonly shareDetailsByDefault?: boolean
+  readonly showRepeatOn?: boolean
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -280,6 +287,16 @@ const STUB_TRACKED_VALUES: MockEventFormValues = {
   tracked: false,
   weeklyTarget: null,
   remindMinutesBefore: 0,
+}
+
+// A one-off "New event" on Tue 6 Jan, 9:30-10:15 local, with Repeat on Thu
+// and Sat picked (cybond-specs#19): three independent events, one per day.
+const STUB_REPEAT_ON_VALUES: MockEventFormValues = {
+  title: 'Lift',
+  startAt: new Date(2026, 0, 6, 9, 30).toISOString(),
+  endAt: new Date(2026, 0, 6, 10, 15).toISOString(),
+  allDay: false,
+  repeatOn: [6, 4],
 }
 
 // A tracked recurring "New habit" submit.
@@ -628,6 +645,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
+        data-show-repeat-on={String(props.showRepeatOn ?? '')}
       >
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES)}>
           event-form-save
@@ -646,6 +664,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_TRACKED_VALUES)}>
           event-form-save-tracked
+        </button>
+        <button type="button" onClick={() => props.onSubmit(STUB_REPEAT_ON_VALUES)}>
+          event-form-save-repeat-on
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_TRACKED_RECURRING_VALUES)}>
           event-form-save-tracked-recurring
@@ -732,6 +753,8 @@ function resetMocks(): void {
   deleteEventMock.mockResolvedValue({ data: { success: true } })
   createSeriesMock.mockClear()
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
+  createEventsMock.mockClear()
+  createEventsMock.mockResolvedValue({ data: [] })
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
   capturedOnOpenChange = undefined
@@ -1468,6 +1491,74 @@ describe('CalendarClient — Add menu Event', () => {
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(createEventMock).not.toHaveBeenCalled()
+  })
+})
+
+// ── Add menu: Event — Repeat on… (cybond-specs#19) ──────────────────────────
+
+describe('CalendarClient — Add menu Event Repeat on', () => {
+  beforeEach(resetMocks)
+
+  function repeatOnInput(day: number): Record<string, unknown> {
+    return {
+      title: 'Lift',
+      startAt: new Date(2026, 0, day, 9, 30).toISOString(),
+      endAt: new Date(2026, 0, day, 10, 15).toISOString(),
+      allDay: false,
+      color: null,
+      location: null,
+      description: null,
+      tracked: false,
+      fixed: false,
+      weeklyTarget: null,
+    }
+  }
+
+  it('offers Repeat on in the Add dialog but not in the edit dialog', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.showRepeatOn).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' }).dataset.showRepeatOn).toBe('')
+  })
+
+  it('creates one independent event per picked day in ONE createEvents call', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
+
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    expect(createEventsMock).toHaveBeenCalledWith({
+      events: [repeatOnInput(6), repeatOnInput(8), repeatOnInput(10)],
+    })
+    expect(createEventMock).not.toHaveBeenCalled()
+    expect(createSeriesMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+  })
+
+  it('toasts and still resyncs when the repeated events fail to save', async () => {
+    createEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-repeat-on' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not create events — calendar restored'),
+    )
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
   })
 })
 

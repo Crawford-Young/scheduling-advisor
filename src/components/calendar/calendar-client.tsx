@@ -38,10 +38,11 @@ import {
   editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
-  toEventCreateInput,
+  toRepeatOnCreateInputs,
   toSeriesSubmitInput,
 } from '@/components/forms/event-form-submit'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
+import { createEvents } from '@/server/actions/chat-mutations'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -440,8 +441,9 @@ export function CalendarClient({
 
   // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
-  // along on either. resyncToken: both paths end in refreshAndResync(), so the
-  // new rows appear once the refresh lands and the token bumps.
+  // along on either. "Repeat on…" days (cybond-specs#19) make one independent
+  // event per day in ONE createEvents call. resyncToken: every path ends in
+  // refreshAndResync(), so the new rows appear once the refresh lands.
   function handleNewEventSubmit(values: EventFormValues): void {
     setNewEventDefaults(null)
     if (values.recurrence) {
@@ -454,10 +456,14 @@ export function CalendarClient({
       })
       return
     }
+    const inputs = toRepeatOnCreateInputs(values)
     startTransition(async () => {
-      const result = await createEvent(toEventCreateInput(values))
-      if ('error' in result) {
-        toast.error('Could not create event — calendar restored')
+      if (inputs.length > 1) {
+        const result = await createEvents({ events: inputs })
+        if ('error' in result) toast.error('Could not create events — calendar restored')
+      } else {
+        const result = await createEvent(inputs[0])
+        if ('error' in result) toast.error('Could not create event — calendar restored')
       }
       refreshAndResync()
     })
@@ -662,6 +668,7 @@ export function CalendarClient({
           onSubmit={handleNewEventSubmit}
           isPending={isPending}
           use24h={use24h}
+          showRepeatOn
           defaultVisibility={defaultVisibility}
           shareDetailsByDefault={shareDetailsByDefault}
         />
