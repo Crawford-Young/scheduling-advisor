@@ -50,8 +50,24 @@ describe('FriendsLoading', () => {
     const { container } = render(<FriendsLoading />)
 
     const header = container.querySelector('[aria-busy="true"]')?.firstElementChild
-    expect(header).toHaveClass('flex', 'items-center', 'justify-between')
+    expect(header).toHaveClass(
+      'flex',
+      'min-h-11',
+      'items-center',
+      'justify-between',
+      'pb-4',
+      'border-b',
+      'border-border',
+    )
     expect(header?.children).toHaveLength(2)
+  })
+
+  it('draws the tab bar skeleton full width with a bottom border', () => {
+    const { container } = render(<FriendsLoading />)
+
+    const tabBar = container.querySelector('[aria-busy="true"]')?.children[1]
+    expect(tabBar).toHaveClass('w-full', 'border-b', 'border-border')
+    expect(tabBar).not.toHaveClass('w-72')
   })
 
   it('renders four row skeletons inside the row group', () => {

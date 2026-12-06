@@ -61,6 +61,13 @@ describe('FriendsList', () => {
     expect(screen.queryByRole('button', { name: 'Remove friend' })).not.toBeInTheDocument()
   })
 
+  it('gives the ⋯ trigger a 44px phone target', () => {
+    render(<FriendsList friends={[makeFriend()]} isFiltered={false} />)
+    const trigger = screen.getByRole('button', { name: 'Options for Ada Lovelace' })
+    expect(trigger).toHaveClass('size-11')
+    expect(trigger).not.toHaveClass('h-10')
+  })
+
   it('removes a friend via the ⋯ menu and refreshes on success', async () => {
     const user = userEvent.setup()
     vi.mocked(removeFriend).mockResolvedValue({ data: { success: true } })

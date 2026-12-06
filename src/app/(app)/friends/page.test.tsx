@@ -67,20 +67,6 @@ vi.mock('@/components/friends/friends-tabs', () => ({
   ),
 }))
 
-vi.mock('@/lib/ui', () => ({
-  StaggerReveal: ({
-    children,
-    className,
-  }: {
-    readonly children: React.ReactNode
-    readonly className?: string
-  }) => (
-    <div data-testid="stagger-reveal" className={className}>
-      {children}
-    </div>
-  ),
-}))
-
 describe('FriendsPage', () => {
   beforeEach(() => {
     authMock.mockReset()
@@ -127,7 +113,6 @@ describe('FriendsPage', () => {
     const viewTransition = screen.getByTestId('view-transition')
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
-    const staggerReveal = screen.getByTestId('stagger-reveal')
-    expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl')
+    expect(screen.getByTestId('friends-tabs').parentElement).toHaveClass('mx-auto', 'max-w-5xl')
   })
 })

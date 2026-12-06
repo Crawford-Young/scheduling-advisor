@@ -34,10 +34,16 @@ function IncomingRequestRow({ request }: IncomingRequestRowProps): React.JSX.Ele
     <FriendRow user={request}>
       <div className="flex flex-col items-end gap-1">
         <div className="flex gap-2">
-          <Button type="button" onClick={handleAccept} disabled={isPending}>
+          <Button type="button" className="min-h-11" onClick={handleAccept} disabled={isPending}>
             Accept
           </Button>
-          <Button type="button" variant="outline" onClick={handleDecline} disabled={isPending}>
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11"
+            onClick={handleDecline}
+            disabled={isPending}
+          >
             Decline
           </Button>
         </div>
@@ -65,7 +71,13 @@ function OutgoingRequestRow({ request }: OutgoingRequestRowProps): React.JSX.Ele
   return (
     <FriendRow user={request}>
       <div className="flex flex-col items-end gap-1">
-        <Button type="button" variant="outline" onClick={handleCancel} disabled={isPending}>
+        <Button
+          type="button"
+          variant="outline"
+          className="min-h-11"
+          onClick={handleCancel}
+          disabled={isPending}
+        >
           Cancel
         </Button>
         {hasError && (

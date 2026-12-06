@@ -1,7 +1,16 @@
 'use client'
 import * as React from 'react'
 import { UserPlus } from 'lucide-react'
-import { Button, Input, PageHeader, Tabs, TabsContent, TabsList, TabsTrigger } from '@/lib/ui'
+import {
+  Button,
+  Input,
+  PageHeader,
+  StaggerReveal,
+  Tabs,
+  TabsContent,
+  TabsList,
+  TabsTrigger,
+} from '@/lib/ui'
 import { AddFriendDialog, SEARCH_PLACEHOLDER } from './add-friend-dialog'
 import { FriendsList } from './friends-list'
 import { IncomingRequestsList, OutgoingRequestsList } from './request-lists'
@@ -29,8 +38,9 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
   const [query, setQuery] = React.useState('')
   const [addOpen, setAddOpen] = React.useState(false)
   const showFilter = friends.length + incoming.length + outgoing.length >= FILTER_MIN_TOTAL
-  // A query typed before the list shrank below the threshold must not keep
-  // filtering once its input is gone.
+  // Once the input is gone its query must not linger (invisible filter) nor
+  // return when the total climbs back; reset during render, not in an effect.
+  if (!showFilter && query !== '') setQuery('')
   const needle = showFilter ? query.trim().toLowerCase() : ''
   const isFiltered = needle !== ''
   const relations = React.useMemo(
@@ -39,62 +49,65 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
   )
 
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Friends"
-        action={
-          <Button type="button" className="min-h-11" onClick={() => setAddOpen(true)}>
-            <UserPlus className="h-4 w-4" />
-            Add friend
-          </Button>
-        }
-      />
+    <>
+      <StaggerReveal className="space-y-6">
+        <PageHeader
+          title="Friends"
+          action={
+            <Button type="button" className="min-h-11" onClick={() => setAddOpen(true)}>
+              <UserPlus className="h-4 w-4" />
+              Add friend
+            </Button>
+          }
+        />
+        <Tabs defaultValue="friends" className="space-y-4">
+          <TabsList className="h-auto min-h-11">
+            <TabsTrigger value="friends" className="min-h-11">
+              Friends
+              <span className="text-muted-foreground ml-1.5 text-xs">{friends.length}</span>
+            </TabsTrigger>
+            <TabsTrigger value="requests" className="min-h-11">
+              Requests
+              <span className="text-muted-foreground ml-1.5 text-xs">{incoming.length}</span>
+            </TabsTrigger>
+            <TabsTrigger value="sent" className="min-h-11">
+              Sent
+              <span className="text-muted-foreground ml-1.5 text-xs">{outgoing.length}</span>
+            </TabsTrigger>
+          </TabsList>
+          {showFilter && (
+            <Input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder={SEARCH_PLACEHOLDER}
+              aria-label="Search friends"
+              className="min-h-11"
+            />
+          )}
+          <TabsContent value="friends">
+            <FriendsList
+              friends={friends.filter((f) => matchesQuery(f, needle))}
+              isFiltered={isFiltered}
+            />
+          </TabsContent>
+          <TabsContent value="requests">
+            <IncomingRequestsList
+              requests={incoming.filter((r) => matchesQuery(r, needle))}
+              isFiltered={isFiltered}
+            />
+          </TabsContent>
+          <TabsContent value="sent">
+            <OutgoingRequestsList
+              requests={outgoing.filter((r) => matchesQuery(r, needle))}
+              isFiltered={isFiltered}
+            />
+          </TabsContent>
+        </Tabs>
+      </StaggerReveal>
       {/* Conditional mount per the repo's close→reopen-freshness idiom — a
           persistently rendered dialog would serve the abandoned search on reopen. */}
       {addOpen && <AddFriendDialog open onOpenChange={setAddOpen} relations={relations} />}
-      <Tabs defaultValue="friends" className="space-y-4">
-        <TabsList className="h-auto min-h-11">
-          <TabsTrigger value="friends" className="min-h-11">
-            Friends
-            <span className="text-muted-foreground ml-1.5 text-xs">{friends.length}</span>
-          </TabsTrigger>
-          <TabsTrigger value="requests" className="min-h-11">
-            Requests
-            <span className="text-muted-foreground ml-1.5 text-xs">{incoming.length}</span>
-          </TabsTrigger>
-          <TabsTrigger value="sent" className="min-h-11">
-            Sent
-            <span className="text-muted-foreground ml-1.5 text-xs">{outgoing.length}</span>
-          </TabsTrigger>
-        </TabsList>
-        {showFilter && (
-          <Input
-            type="search"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder={SEARCH_PLACEHOLDER}
-            aria-label="Search friends"
-          />
-        )}
-        <TabsContent value="friends">
-          <FriendsList
-            friends={friends.filter((f) => matchesQuery(f, needle))}
-            isFiltered={isFiltered}
-          />
-        </TabsContent>
-        <TabsContent value="requests">
-          <IncomingRequestsList
-            requests={incoming.filter((r) => matchesQuery(r, needle))}
-            isFiltered={isFiltered}
-          />
-        </TabsContent>
-        <TabsContent value="sent">
-          <OutgoingRequestsList
-            requests={outgoing.filter((r) => matchesQuery(r, needle))}
-            isFiltered={isFiltered}
-          />
-        </TabsContent>
-      </Tabs>
-    </div>
+    </>
   )
 }

@@ -4,6 +4,22 @@ import { describe, expect, it, vi } from 'vitest'
 import { FILTER_MIN_TOTAL, FriendsTabs } from './friends-tabs'
 import type { FriendRequestEntry, FriendUser } from '@/server/queries/friends'
 
+// The real StaggerReveal animates via element.animate, whose cancellation on
+// unmount rejects unhandled under happy-dom; a plain div keeps the layout contract.
+vi.mock('@/lib/ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ui')>()
+  return {
+    ...actual,
+    StaggerReveal: ({
+      children,
+      className,
+    }: {
+      readonly children: React.ReactNode
+      readonly className?: string
+    }) => <div className={className}>{children}</div>,
+  }
+})
+
 vi.mock('./friends-list', () => ({
   FriendsList: ({
     friends,
@@ -108,7 +124,10 @@ describe('FriendsTabs', () => {
 
   it('keeps the page rhythm (space-y-6) on its root', () => {
     const { container } = render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
-    expect(container.firstElementChild).toHaveClass('space-y-6')
+    const root = container.firstElementChild
+    expect(root).toHaveClass('space-y-6')
+    expect(root).toContainElement(screen.getByRole('heading', { name: 'Friends' }))
+    expect(root).toContainElement(screen.getByRole('tablist'))
   })
 
   it('gives Add friend and every tab trigger a 44px phone target', () => {
@@ -124,6 +143,26 @@ describe('FriendsTabs', () => {
   ])('with a total of %i the filter visibility is %s', (total, visible) => {
     render(<FriendsTabs friends={manyUsers(total)} incoming={[]} outgoing={[]} />)
     expect(!!screen.queryByRole('searchbox')).toBe(visible)
+  })
+
+  it('gives the filter input a 44px phone target', () => {
+    render(<FriendsTabs friends={FILLERS} incoming={[makeRequest()]} outgoing={[]} />)
+    expect(screen.getByRole('searchbox', { name: 'Search friends' })).toHaveClass('min-h-11')
+  })
+
+  it('does not resurrect a dismissed query when the total climbs back to the threshold', async () => {
+    const user = userEvent.setup()
+    const six = <FriendsTabs friends={FILLERS} incoming={[makeRequest()]} outgoing={[]} />
+    const five = <FriendsTabs friends={FILLERS} incoming={[]} outgoing={[]} />
+    const { rerender } = render(six)
+    await user.type(screen.getByRole('searchbox', { name: 'Search friends' }), 'zzz-no-match')
+
+    rerender(five)
+    rerender(six)
+
+    expect(screen.getByRole('searchbox', { name: 'Search friends' })).toHaveValue('')
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '5')
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-filtered', 'false')
   })
 
   it('drops an active query when the total falls below the threshold', async () => {
@@ -177,25 +216,6 @@ describe('FriendsTabs', () => {
 
     await user.click(screen.getByRole('tab', { name: 'Sent 1' }))
     expect(await screen.findByTestId('outgoing-list')).toBeInTheDocument()
-  })
-
-  it('has an accessible search input that filters by name or username', async () => {
-    const user = userEvent.setup()
-    render(
-      <FriendsTabs
-        friends={[
-          makeUser({ friendshipId: 'f-1', name: 'Ada Lovelace', username: 'ada' }),
-          ...FILLERS,
-        ]}
-        incoming={[]}
-        outgoing={[]}
-      />,
-    )
-
-    await user.type(screen.getByRole('searchbox', { name: 'Search friends' }), 'zzz-no-match')
-
-    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '0')
-    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-filtered', 'true')
   })
 
   it('keeps tab counts as totals even while a search query filters the visible list', async () => {
