@@ -27,6 +27,9 @@ import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
 // env(safe-area-inset-bottom) padding is non-zero there.
 export const viewport: Viewport = { viewportFit: 'cover' }
 
+// Clears the 64px phone tab bar, its safe-area inset and a small gap.
+const TOAST_MOBILE_BOTTOM = 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)'
+
 interface AppLayoutProps {
   readonly children: React.ReactNode
 }
@@ -120,7 +123,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
             min-height) on every ancestor of its slot (#152), never the insets. */}
         <AppShell
-          className="fixed inset-0 h-auto max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+          className="fixed inset-0 h-auto pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
           sidebar={
             <ResponsiveSidebar
               className="max-md:hidden"
@@ -167,7 +170,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <SharingSetupGate />
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
-      <Toaster />
+      <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
     </SplashProvider>
   )
 }

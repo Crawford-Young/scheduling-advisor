@@ -4,6 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
 import AppLayout from './layout'
 
+const toasterProps: { mobileOffset?: unknown } = {}
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  Toaster: (props: { mobileOffset?: unknown }) => {
+    toasterProps.mobileOffset = props.mobileOffset
+    return null
+  },
+}))
 vi.mock('@/auth', () => ({
   auth: async () => ({ user: { id: 'user-1', name: 'Ada Lovelace', image: null } }),
   signOut: vi.fn(),
@@ -197,6 +205,27 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     expect(root.className.split(/\s+/)).toContain(
       'max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]',
     )
+  })
+
+  it('keeps the shell out of the notch: top, left and right safe-area padding (landscape)', async () => {
+    await renderLayout()
+
+    const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
+    expect(root.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        'pt-[env(safe-area-inset-top)]',
+        'pl-[env(safe-area-inset-left)]',
+        'pr-[env(safe-area-inset-right)]',
+      ]),
+    )
+  })
+
+  it('lifts phone toasts above the tab bar and its safe-area inset', async () => {
+    await renderLayout()
+
+    expect(toasterProps.mobileOffset).toEqual({
+      bottom: 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)',
+    })
   })
 
   it('lets the page run under the iOS home indicator so the safe-area inset is real', async () => {
