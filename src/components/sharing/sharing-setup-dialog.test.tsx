@@ -97,7 +97,10 @@ describe('SharingSetupDialog', () => {
 
   it('a failed answer stays open with an inline alert, announced again on a repeat', async () => {
     const user = userEvent.setup()
-    vi.mocked(answerSharingSetup).mockResolvedValue({ error: 'Failed to save your answer' })
+    vi.mocked(answerSharingSetup).mockResolvedValue({
+      error: 'Failed to save your answer',
+      code: 'failed',
+    })
     render(<SharingSetupDialog />)
     await user.click(screen.getByRole('button', { name: 'Share with friends' }))
     expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
@@ -114,18 +117,38 @@ describe('SharingSetupDialog', () => {
 
   it('names a rate limit and a signed-out result apart from a failed save', async () => {
     const user = userEvent.setup()
-    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Too many requests' })
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Too many requests',
+      code: 'rate_limited',
+    })
     render(<SharingSetupDialog />)
     await user.click(screen.getByRole('button', { name: 'Keep private' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Too many requests. Wait a moment')
-    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Unauthorized' })
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Unauthorized',
+      code: 'unauthorized',
+    })
     await user.click(screen.getByRole('button', { name: 'Keep private' }))
     expect(screen.getByRole('alert')).toHaveTextContent('You are signed out')
   })
 
+  it('shows the generic copy for a failed or invalid answer', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Invalid answer',
+      code: 'invalid',
+    })
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
+  })
+
   it('offers "Not now" only after an error, and it closes the dialog unanswered', async () => {
     const user = userEvent.setup()
-    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Failed to save your answer',
+      code: 'failed',
+    })
     render(<SharingSetupDialog />)
     expect(screen.queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Share with friends' }))
@@ -172,7 +195,10 @@ describe('SharingSetupDialog', () => {
 
   it('close then reopen (the next visit) starts fresh, with no stale error', async () => {
     const user = userEvent.setup()
-    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Failed to save your answer',
+      code: 'failed',
+    })
     const first = render(<SharingSetupDialog />)
     await user.click(screen.getByRole('button', { name: 'Keep private' }))
     expect(screen.getByRole('alert')).toHaveTextContent("Couldn't save your answer. Try again.")
@@ -191,7 +217,10 @@ describe('SharingSetupDialog', () => {
 
   it('has no axe violations in either theme, with and without the error', async () => {
     const user = userEvent.setup()
-    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({
+      error: 'Failed to save your answer',
+      code: 'failed',
+    })
     render(<SharingSetupDialog />)
     for (const theme of THEMES) {
       document.documentElement.className = theme

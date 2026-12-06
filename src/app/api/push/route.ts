@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { auth } from '@/auth'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subscriptions'
 
 const subscribeBody = z.object({
@@ -22,8 +22,8 @@ export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
 
   const body: unknown = await req.json()
   const parsed = bodySchema.safeParse(body)

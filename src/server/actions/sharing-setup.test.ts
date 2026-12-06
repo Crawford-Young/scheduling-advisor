@@ -44,7 +44,7 @@ describe('answerSharingSetup', () => {
     const { auth } = await import('@/auth')
     vi.mocked(auth).mockResolvedValueOnce(null as never)
     const result = await answerSharingSetup({ accept: true })
-    expect(result).toEqual({ error: 'Unauthorized' })
+    expect(result).toEqual({ error: 'Unauthorized', code: 'unauthorized' })
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
@@ -52,19 +52,19 @@ describe('answerSharingSetup', () => {
     const { ratelimit } = await import('@/lib/redis')
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
     const result = await answerSharingSetup({ accept: true })
-    expect(result).toEqual({ error: 'Too many requests' })
+    expect(result).toEqual({ error: 'Too many requests', code: 'rate_limited' })
     expect(vi.mocked(ratelimit.limit)).toHaveBeenCalledWith('user-123')
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('returns an error result, never a throw, when the rate limiter is unreachable', async () => {
+  it('fails OPEN when the rate limiter is unreachable: reports it and still saves', async () => {
     const { ratelimit } = await import('@/lib/redis')
     vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
     const result = await answerSharingSetup({ accept: true })
-    expect(result).toEqual({ error: 'Failed to check the rate limit' })
+    expect(result).toHaveProperty('data')
     const { reportError } = await import('@/lib/report-error')
     expect(reportError).toHaveBeenCalledTimes(1)
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockInsert).toHaveBeenCalledTimes(1)
   })
 
   it('accept: friends + shared details + stamped, upserted for the session user', async () => {
@@ -131,7 +131,7 @@ describe('answerSharingSetup', () => {
 
   it('rejects an extra key such as userId (strict input) without writing', async () => {
     const result = await answerSharingSetup({ accept: true, userId: 'someone-else' })
-    expect(result).toHaveProperty('error')
+    expect(result).toMatchObject({ code: 'invalid' })
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
@@ -139,7 +139,7 @@ describe('answerSharingSetup', () => {
     'rejects invalid input %j without writing',
     async (input) => {
       const result = await answerSharingSetup(input)
-      expect(result).toHaveProperty('error')
+      expect(result).toMatchObject({ code: 'invalid' })
       expect(mockInsert).not.toHaveBeenCalled()
     },
   )
@@ -151,6 +151,9 @@ describe('answerSharingSetup', () => {
 
   it('returns an error (does not throw) when the database write fails', async () => {
     mockReturning.mockRejectedValueOnce(new Error('db down'))
-    await expect(answerSharingSetup({ accept: true })).resolves.toHaveProperty('error')
+    await expect(answerSharingSetup({ accept: true })).resolves.toEqual({
+      error: 'Failed to save your answer',
+      code: 'failed',
+    })
   })
 })

@@ -5,7 +5,7 @@ import { and, eq } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { resolveExerciseBlock } from '@/lib/session-plan-format'
 import {
@@ -116,8 +116,8 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   if (!session?.user?.id) return { error: 'Unauthorized' }
   const userId = session.user.id
 
-  const { success } = await ratelimit.limit(userId)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(userId)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = saveCheckInSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }

@@ -7,7 +7,7 @@ import { users } from '@/db/schema'
 import { and, eq, ne } from 'drizzle-orm'
 import { isUniqueViolation } from '@/lib/db-errors'
 import { logger } from '@/lib/logger'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { isReservedUsername, usernameSchema } from '@/lib/schemas/username'
 import { updateProfileSchema, type UpdateProfileInput } from '@/lib/schemas/profile'
 import { isRenameBlocked } from '@/lib/username-rename'
@@ -21,8 +21,8 @@ export async function setUsername(raw: string): Promise<SetUsernameResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = usernameSchema.safeParse(raw)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }

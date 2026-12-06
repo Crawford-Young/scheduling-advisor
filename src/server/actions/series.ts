@@ -6,7 +6,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gt } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
 import { createSeriesSchema, updateSeriesSchema, deleteSeriesSchema } from '@/lib/schemas/series'
@@ -62,8 +62,8 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = createSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -125,8 +125,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = updateSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -322,8 +322,8 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = deleteSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
