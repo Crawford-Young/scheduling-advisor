@@ -1,6 +1,6 @@
 // Pure mapping from an EventFormDialog create submit onto the createEvent /
-// createSeries action inputs. Shared by the calendar's "New event" / "New
-// habit" buttons and the Habits page's "New habit" button. All day math reads
+// createSeries action inputs. Shared by the calendar's Add menu (Event /
+// Habit) and the Habits page's "New habit" button. All day math reads
 // LOCAL Date getters, per the local-wall-clock invariant.
 import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { Visibility } from '@/lib/schemas/visibility'

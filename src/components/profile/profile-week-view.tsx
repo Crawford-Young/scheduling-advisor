@@ -105,8 +105,8 @@ export function ProfileWeekView({
           />
         </div>
       )}
-      {/* Same 640px floor as the calendar page: scroll sideways on phones
-          rather than squeezing seven day columns. */}
+      {/* A 640px floor: scroll sideways on phones rather than squeezing seven
+          day columns (the calendar page shows three days there instead). */}
       <div className="isolate overflow-x-auto">
         <div className="min-w-[640px]">
           {/* ClientWeekCalendar (issue #98): server-rendered as a skeleton, the

@@ -1263,9 +1263,9 @@ describe('CalendarClient — header Add menu', () => {
   })
 })
 
-// ── header "New event" button ───────────────────────────────────────────────
+// ── Add menu: Event ─────────────────────────────────────────────────────────
 
-describe('CalendarClient — header New event button', () => {
+describe('CalendarClient — Add menu Event', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
@@ -1377,9 +1377,9 @@ describe('CalendarClient — header New event button', () => {
   })
 })
 
-// ── header "New event" button — recurrence routing (A7) ────────────────────
+// ── Add menu: Event — recurrence routing (A7) ───────────────────────────────
 
-describe('CalendarClient — New event recurrence routing', () => {
+describe('CalendarClient — Add menu Event recurrence routing', () => {
   beforeEach(resetMocks)
 
   it('routes a recurring submit to createSeries with derived local minutes/duration and a local end-of-day until', async () => {
@@ -1520,11 +1520,11 @@ describe('CalendarClient — duplicate event', () => {
   })
 })
 
-// ── header "New habit" button ───────────────────────────────────────────────
+// ── Add menu: Habit ─────────────────────────────────────────────────────────
 // resyncToken: every New habit submit goes through refreshAndResync(), so the
 // assertion is the token bump after the refresh, never the events prop.
 
-describe('CalendarClient — header New habit button', () => {
+describe('CalendarClient — Add menu Habit', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())
 
