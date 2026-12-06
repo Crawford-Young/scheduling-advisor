@@ -1,6 +1,7 @@
 import { and, asc, count, eq, gt, isNull, lte, notExists, or, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { promotionGrants, promotions, tokenLedger } from '@/db/schema'
+import type { SignupDeal } from '@/lib/signup-deal'
 
 // A plain module (never 'use server'): the SQL behind the promotion service
 // (`@/server/promotions`). neon-http has no transactions, so every method is
@@ -32,6 +33,8 @@ export interface PromotionStore {
   activeSignupPromotionIds(): Promise<string[]>
   /** The code promotion whose code matches case-insensitively, active or not. */
   findCodePromotionId(code: string): Promise<string | null>
+  /** The soonest-ending signup promotion inside its window and under its cap, or null. */
+  activeSignupDeal(): Promise<SignupDeal | null>
 }
 
 const NOW = sql`now()`
@@ -161,5 +164,21 @@ export const dbPromotionStore: PromotionStore = {
       .where(and(eq(promotions.kind, 'code'), sql`lower(${promotions.code}) = lower(${code})`))
       .limit(1)
     return row?.id ?? null
+  },
+
+  async activeSignupDeal() {
+    const [row] = await db
+      .select({ label: promotions.label, tokens: promotions.tokens })
+      .from(promotions)
+      .where(
+        and(
+          eq(promotions.kind, 'signup'),
+          isActive,
+          or(isNull(promotions.maxGrants), sql`(${grantCount()}) < ${promotions.maxGrants}`),
+        ),
+      )
+      .orderBy(asc(promotions.endsAt))
+      .limit(1)
+    return row ?? null
   },
 }

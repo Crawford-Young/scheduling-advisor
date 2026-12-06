@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { reportError } from '@/lib/report-error'
+import type { SignupDeal } from '@/lib/signup-deal'
 import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
 
 // A plain module (never 'use server'): grants dated token deals
@@ -26,6 +27,8 @@ export interface PromotionService {
   healPromotionGrants(userId: string): Promise<void>
   /** A code typed on the Tokens page (already trimmed). */
   redeemPromotionCode(userId: string, code: string): Promise<GrantOutcome>
+  /** The signup deal to show (first run, chat top-up note), or null. Never throws. */
+  getActiveSignupDeal(): Promise<SignupDeal | null>
 }
 
 export function createPromotionService(
@@ -85,9 +88,29 @@ export function createPromotionService(
     return promotionId === null ? 'not_available' : grant(userId, promotionId)
   }
 
-  return { grant, grantSignupPromotions, healPromotionGrants, redeemPromotionCode }
+  async function getActiveSignupDeal(): Promise<SignupDeal | null> {
+    try {
+      return await store.activeSignupDeal()
+    } catch (error) {
+      reportError(error)
+      return null
+    }
+  }
+
+  return {
+    grant,
+    grantSignupPromotions,
+    healPromotionGrants,
+    redeemPromotionCode,
+    getActiveSignupDeal,
+  }
 }
 
 const service = createPromotionService(dbPromotionStore)
 
-export const { grantSignupPromotions, healPromotionGrants, redeemPromotionCode } = service
+export const {
+  grantSignupPromotions,
+  healPromotionGrants,
+  redeemPromotionCode,
+  getActiveSignupDeal,
+} = service

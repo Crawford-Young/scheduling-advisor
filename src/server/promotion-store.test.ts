@@ -70,6 +70,13 @@ describe('dbPromotionStore', () => {
     await expect(store.activeSignupPromotionIds()).resolves.toEqual(['p2', 'p3'])
   })
 
+  it('reads the active signup deal as its label and tokens, or null', async () => {
+    mock.results.push([{ label: 'Launch week', tokens: 50 }], [])
+    await expect(store.activeSignupDeal()).resolves.toEqual({ label: 'Launch week', tokens: 50 })
+    await expect(store.activeSignupDeal()).resolves.toBeNull()
+    expect(mock.calls).toEqual(expect.arrayContaining(['orderBy', 'limit']))
+  })
+
   it('finds a code promotion, or null', async () => {
     mock.results.push([{ id: 'p1' }], [])
     await expect(store.findCodePromotionId('LAUNCH')).resolves.toBe('p1')

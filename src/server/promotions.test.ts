@@ -16,6 +16,7 @@ interface FakePromotion {
   readonly id: string
   readonly kind: 'signup' | 'code'
   readonly code: string | null
+  readonly label: string
   readonly tokens: number
   readonly startsAt: number
   readonly endsAt: number
@@ -133,6 +134,15 @@ function fakeStore(promos: readonly FakePromotion[], options: FakeOptions = {}) 
       const lower = code.toLowerCase()
       return promos.find((p) => p.kind === 'code' && p.code?.toLowerCase() === lower)?.id ?? null
     },
+    async activeSignupDeal() {
+      await yieldTicks('activeSignupDeal')
+      const open = promos
+        .filter((p) => p.kind === 'signup' && active(p))
+        .filter((p) => p.maxGrants === null || countFor(p.id) < p.maxGrants)
+        .sort((a, b) => a.endsAt - b.endsAt)
+      const soonest = open[0]
+      return soonest ? { label: soonest.label, tokens: soonest.tokens } : null
+    },
   }
   return {
     store,
@@ -151,6 +161,7 @@ const deal = (overrides: Partial<FakePromotion> = {}): FakePromotion => ({
   id: 'p-signup',
   kind: 'signup',
   code: null,
+  label: 'Launch week',
   tokens: 50,
   startsAt: NOW - HOUR,
   endsAt: NOW + HOUR,
@@ -442,11 +453,45 @@ describe('redeemPromotionCode', () => {
   })
 })
 
+describe('getActiveSignupDeal', () => {
+  it('is the soonest-ending active signup deal with room under its cap', async () => {
+    const fake = fakeStore([
+      deal({ id: 'later', label: 'Spring', endsAt: NOW + 3 * HOUR }),
+      deal({ id: 'full', label: 'Full', endsAt: NOW + HOUR, maxGrants: 1 }),
+      deal({ id: 'soon', label: 'Launch week', tokens: 80, endsAt: NOW + 2 * HOUR }),
+      deal({ id: 'ended', label: 'Old', endsAt: NOW }),
+      deal({ id: 'code', kind: 'code', code: 'X', label: 'Code', endsAt: NOW + 1 }),
+    ])
+    const service = createPromotionService(fake.store, newId)
+    await service.grant('u1', 'full')
+
+    await expect(service.getActiveSignupDeal()).resolves.toEqual({
+      label: 'Launch week',
+      tokens: 80,
+    })
+  })
+
+  it('is null while no signup deal is active', async () => {
+    const service = createPromotionService(fakeStore([deal({ endsAt: NOW })]).store, newId)
+    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
+  })
+
+  it('never throws: a failing read is reported and shows no deal', async () => {
+    const fake = fakeStore([deal()])
+    const service = createPromotionService(fake.store, newId)
+    fake.failOnce('activeSignupDeal')
+
+    await expect(service.getActiveSignupDeal()).resolves.toBeNull()
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('the module exports', () => {
   it('binds the service to the database store', async () => {
     const mod = await import('@/server/promotions')
     expect(typeof mod.grantSignupPromotions).toBe('function')
     expect(typeof mod.healPromotionGrants).toBe('function')
     expect(typeof mod.redeemPromotionCode).toBe('function')
+    expect(typeof mod.getActiveSignupDeal).toBe('function')
   })
 })

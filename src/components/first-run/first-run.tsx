@@ -12,6 +12,7 @@ import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors
 import { USERNAME_RENAME_WINDOW_DAYS } from '@/lib/schemas/username'
 import type { FirstRunProfile } from '@/server/queries/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
+import type { SignupDeal } from '@/lib/signup-deal'
 import { FirstRunStartStep } from './first-run-start-step'
 
 const STEP_TITLES = ['Your name', 'Your day', 'Start'] as const
@@ -32,6 +33,8 @@ export interface FirstRunProps {
   readonly shareDetailsByDefault: boolean
   /** Whether the user has tokens left: Cy is offered on step 3 only then. */
   readonly hasTokens: boolean
+  /** The active signup deal (cybond-specs#21), named on step 3; null when none. */
+  readonly signupDeal: SignupDeal | null
 }
 
 /** A failed save: its counter keys the alert text, so a repeat is announced again. */
@@ -57,6 +60,7 @@ export function FirstRun({
   defaultVisibility,
   shareDetailsByDefault,
   hasTokens,
+  signupDeal,
 }: FirstRunProps): React.JSX.Element {
   const router = useRouter()
   const [step, setStep] = useState(0)
@@ -245,6 +249,7 @@ export function FirstRun({
             defaultVisibility={defaultVisibility}
             shareDetailsByDefault={shareDetailsByDefault}
             hasTokens={hasTokens}
+            signupDeal={signupDeal}
           />
         )}
 
