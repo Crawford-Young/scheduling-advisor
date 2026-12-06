@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
@@ -111,5 +111,36 @@ describe('IntegrationsSection', () => {
     const { container } = render(<IntegrationsSection status="connected" />)
     const { axe } = await import('jest-axe')
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  describe('Install Cybond row', () => {
+    const IPHONE =
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1'
+
+    beforeEach(() => {
+      Object.defineProperty(navigator, 'userAgent', { value: IPHONE, configurable: true })
+    })
+    afterEach(() => {
+      Reflect.deleteProperty(navigator, 'userAgent')
+    })
+
+    it('is the next row of the same divided list, after Google Calendar, with no heading of its own', () => {
+      const { container } = render(<IntegrationsSection status="not_connected" />)
+      expect(screen.getByText('Tap Share, then Add to Home Screen.')).toBeInTheDocument()
+      expect(container.querySelectorAll('h2')).toHaveLength(1)
+      const googleRow = screen.getByRole('button', { name: 'Connect' }).parentElement as HTMLElement
+      const list = googleRow.parentElement as HTMLElement
+      expect(list).toHaveClass('divide-y')
+      expect(Array.from(list.children)).toHaveLength(2)
+      const installRow = list.children[1] as HTMLElement
+      expect(installRow).toHaveClass('min-h-12')
+      expect(installRow).toHaveTextContent('Install Cybond')
+    })
+
+    it('axe clean with the row showing', async () => {
+      const { container } = render(<IntegrationsSection status="connected" />)
+      const { axe } = await import('jest-axe')
+      expect(await axe(container)).toHaveNoViolations()
+    })
   })
 })

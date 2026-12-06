@@ -4,6 +4,7 @@ import { useTransition } from 'react'
 import { unstable_rethrow, useRouter } from 'next/navigation'
 import { Button, toast } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
+import { InstallAppRow } from '@/components/install/install-app-row'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 import { SettingsSection } from './settings-section'
@@ -65,6 +66,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
             )
           }
         />
+        <InstallAppRow />
       </div>
     </SettingsSection>
   )

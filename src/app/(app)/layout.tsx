@@ -13,6 +13,7 @@ import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
+import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
@@ -157,6 +158,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <SharingSetupGate />
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
+      {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
+      <PwaBootstrap />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
     </SplashProvider>
   )
