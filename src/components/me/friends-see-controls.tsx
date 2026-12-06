@@ -5,7 +5,7 @@ import { useState, useTransition } from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { setSharingDefaults } from '@/server/actions/calendar-prefs'
-import type { Visibility } from '@/lib/schemas/visibility'
+import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
 import {
   DETAIL_SHARING_OPTIONS,
   VISIBILITY_OPTIONS,
@@ -25,15 +25,13 @@ interface SharingDefaults {
   readonly shareDetailsByDefault: boolean
 }
 
-type FriendsSeeControlsProps = SharingDefaults
-
 /**
  * "What friends see" on the Me tab (cybond-specs#17): the same two prefs
  * Settings' Calendar section holds, saved the moment one changes through
  * `setSharingDefaults` (one field per call). A failed save puts the old
  * value back and says so in a re-announced alert.
  */
-export function FriendsSeeControls(props: FriendsSeeControlsProps): React.JSX.Element {
+export function FriendsSeeControls(props: SharingDefaults): React.JSX.Element {
   const [values, setValues] = useState<SharingDefaults>({
     defaultVisibility: props.defaultVisibility,
     shareDetailsByDefault: props.shareDetailsByDefault,
@@ -56,7 +54,10 @@ export function FriendsSeeControls(props: FriendsSeeControlsProps): React.JSX.El
         failed = true
       }
       if (failed) {
-        setValues(previous)
+        const reverted = Object.fromEntries(
+          Object.keys(patch).map((key) => [key, previous[key as keyof SharingDefaults]]),
+        )
+        setValues((latest) => ({ ...latest, ...reverted }))
         setFailedAttempt(current)
       }
     })
@@ -73,7 +74,10 @@ export function FriendsSeeControls(props: FriendsSeeControlsProps): React.JSX.El
           trailing={
             <Select
               value={values.defaultVisibility}
-              onValueChange={(value) => save({ defaultVisibility: value as Visibility })}
+              onValueChange={(value) => {
+                const parsed = visibilitySchema.safeParse(value)
+                if (parsed.success) save({ defaultVisibility: parsed.data })
+              }}
             >
               <SelectTrigger
                 id={EVENTS_ID}

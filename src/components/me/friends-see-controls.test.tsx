@@ -87,6 +87,21 @@ describe('FriendsSeeControls', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
+  it('rolls back only its own field when an earlier save fails after a later one succeeded', async () => {
+    const user = userEvent.setup()
+    let failFirst: (value: unknown) => void = () => {}
+    setSharingDefaults
+      .mockImplementationOnce(() => new Promise((resolve) => (failFirst = resolve)))
+      .mockResolvedValueOnce({ data: {} })
+    render(<FriendsSeeControls defaultVisibility="busy" shareDetailsByDefault={false} />)
+    await choose(user, EVENTS, 'Public')
+    await choose(user, DETAILS, 'Shared')
+    failFirst({ error: 'x' })
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: EVENTS })).toHaveTextContent('Busy (time only)')
+    expect(screen.getByRole('combobox', { name: DETAILS })).toHaveTextContent('Shared')
+  })
+
   it('makes both triggers 44px tall', () => {
     render(<FriendsSeeControls defaultVisibility="busy" shareDetailsByDefault={false} />)
     for (const name of [EVENTS, DETAILS]) {
