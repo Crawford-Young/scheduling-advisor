@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { initialWindowStart, shownWeekSunday, stepWindow, windowLabel } from './three-day-window'
+import {
+  initialWindowStart,
+  shownWeekSunday,
+  stepWindow,
+  windowFirstDay,
+  windowForDate,
+  windowLabel,
+} from './three-day-window'
 
 // Local wall-clock dates (the library reads days through local getters).
 function day(iso: string, hour = 12): Date {
@@ -79,5 +86,24 @@ describe('windowLabel', () => {
   it('names both months when the window crosses one', () => {
     expect(windowLabel('2026-12-27', 3)).toBe('Dec 30 – Jan 1')
     expect(windowLabel('2026-11-29', 0)).toBe('Nov 29 – Dec 1')
+  })
+})
+
+describe('windowForDate', () => {
+  it("starts the window on the date, in the date's own week", () => {
+    expect(windowForDate(day('2026-12-15'))).toEqual({ sunday: '2026-12-13', start: 2 })
+    expect(windowForDate(day('2026-12-13', 0))).toEqual({ sunday: '2026-12-13', start: 0 })
+  })
+
+  it('clamps a late weekday so the window stays inside the week', () => {
+    expect(windowForDate(day('2026-12-18'))).toEqual({ sunday: '2026-12-13', start: 4 })
+    expect(windowForDate(day('2027-01-02', 23))).toEqual({ sunday: '2026-12-27', start: 4 })
+  })
+})
+
+describe('windowFirstDay', () => {
+  it("is the local midnight of the window's first day", () => {
+    expect(windowFirstDay('2026-12-27', 3)).toEqual(day('2026-12-30', 0))
+    expect(windowFirstDay('2026-12-06', 0)).toEqual(day('2026-12-06', 0))
   })
 })

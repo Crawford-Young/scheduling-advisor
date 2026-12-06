@@ -1,12 +1,15 @@
 'use client'
 
 import * as React from 'react'
+import { flushSync } from 'react-dom'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { Button, WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
+import { Button, DatePicker, WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
 import {
   initialWindowStart,
   shownWeekSunday,
   stepWindow,
+  windowFirstDay,
+  windowForDate,
   windowLabel,
   WINDOW_DAYS,
   type WindowDirection,
@@ -19,12 +22,29 @@ import {
 // wrapper's `data-day-range-start` (and hides the library's own week nav bar,
 // which this phone-only Days nav replaces). Crossing a week clicks that hidden
 // library button, so the library is never remounted (resyncToken semantics
-// unchanged) and its onWeekChange still drives `?week=`. Delete once the
+// unchanged) and its onWeekChange still drives `?week=`. The range label is
+// also the trigger of the library's DatePicker; a date in another week is
+// reached through the hidden bar's Year, Month and Day selects. Delete once the
 // library ships a day count.
 
 type LibraryNavLabel = 'Previous week' | 'Next week' | 'Today'
 
 const NAV_BUTTON_CLASS = 'h-11 w-11 shrink-0'
+// The library nav bar's date selects, set year first: each change keeps the
+// other parts (clamping the day), so the Day select, set last, lands exactly.
+const LIBRARY_DATE_SELECTS: readonly {
+  readonly label: 'Year' | 'Month' | 'Day'
+  readonly value: (date: Date) => number
+}[] = [
+  { label: 'Year', value: (date) => date.getFullYear() },
+  { label: 'Month', value: (date) => date.getMonth() },
+  { label: 'Day', value: (date) => date.getDate() },
+]
+// The library's Year select offers ten years either side of this one.
+const LIBRARY_YEAR_SPAN = 10
+// The library's Calendar fades outside days to 25% opacity, under AA
+// contrast; the muted text token passes (Crawford-Young/component-library).
+const PICKER_CLASS_NAMES = { outside: 'text-muted-foreground' } as const
 const DRAG_POINTER_EVENTS = ['pointermove', 'pointerup'] as const
 // The library hit-tests a day column as left <= x < right.
 const LAST_PIXEL_INSET = 1
@@ -58,6 +78,11 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
   // Set just before clicking a library nav button; the week change it fires
   // lands on this window instead of the week's default one.
   const pendingStartRef = React.useRef<number | null>(null)
+  // Non-null while a picked date drives the library's selects: collects the
+  // week the library lands on, so only the final week reaches onWeekChange.
+  const jumpRef = React.useRef<{ week: string } | null>(null)
+  const pickerHintId = React.useId()
+  const pickerLabelId = React.useId()
   // Mounted on the client only (ClientWeekCalendar), so `new Date()` is the
   // viewer's own day.
   const [weekSunday, setWeekSunday] = React.useState(() =>
@@ -83,14 +108,17 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
   const showsToday =
     weekSunday === todaySunday && todayIndex >= start && todayIndex < start + WINDOW_DAYS
 
+  // The library's nav bar is the region's first child. Only clicks reach
+  // here, so the wrapper is mounted.
+  function libraryNavBar(): Element {
+    return wrapperRef.current!.querySelector(':scope > [role="region"] > div:first-child')!
+  }
+
   function clickLibrary(label: LibraryNavLabel, nextStart: number): void {
     pendingStartRef.current = nextStart
-    // The library's nav bar is the region's first child. Previous and Next
-    // carry aria-labels; Today (0.43.0) has only its text, so match either.
-    // Only clicks call this, so the wrapper is mounted.
-    const buttons = wrapperRef.current!.querySelectorAll<HTMLButtonElement>(
-      ':scope > [role="region"] > div:first-child button',
-    )
+    // Previous and Next carry aria-labels; Today (0.43.0) has only its text,
+    // so match either.
+    const buttons = libraryNavBar().querySelectorAll<HTMLButtonElement>('button')
     Array.from(buttons)
       .find(
         (button) =>
@@ -112,7 +140,41 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
     else clickLibrary('Today', todayStart)
   }
 
+  function pickDate(date: Date | undefined): void {
+    // Picking the selected day again clears the picker's value: nothing to do.
+    if (date === undefined) return
+    const target = windowForDate(date)
+    if (target.sunday === weekSunday) {
+      setStart(target.start)
+      return
+    }
+    jumpRef.current = { week: weekSunday }
+    for (const { label, value } of LIBRARY_DATE_SELECTS) {
+      const select = libraryNavBar().querySelector<HTMLSelectElement>(
+        `select[aria-label="${label}"]`,
+      )!
+      select.value = String(value(date))
+      // Each change must render before the next reads the library's date.
+      flushSync(() => select.dispatchEvent(new Event('change', { bubbles: true })))
+    }
+    // A select change expands the picked day; collapse it to keep three days.
+    wrapperRef
+      .current!.querySelector<HTMLButtonElement>(
+        ':scope > [role="region"] > .grid > button[aria-pressed="true"]',
+      )!
+      .click()
+    const { week } = jumpRef.current
+    jumpRef.current = null
+    setWeekSunday(week)
+    setStart(target.start)
+    onWeekChange?.(week)
+  }
+
   function handleWeekChange(week: string): void {
+    if (jumpRef.current !== null) {
+      jumpRef.current.week = week
+      return
+    }
     setWeekSunday(week)
     // The library's own (desktop) nav resets the window for the new week.
     setStart(pendingStartRef.current ?? initialWindowStart(week, new Date()))
@@ -136,9 +198,30 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
         >
           <ChevronLeft className="size-5" aria-hidden="true" />
         </Button>
-        <p aria-live="polite" className="flex-1 text-center text-sm font-medium">
-          {windowLabel(weekSunday, start)}
-        </p>
+        <div className="flex flex-1 justify-center">
+          <DatePicker
+            value={windowFirstDay(weekSunday, start)}
+            onValueChange={pickDate}
+            fromYear={now.getFullYear() - LIBRARY_YEAR_SPAN}
+            toYear={now.getFullYear() + LIBRARY_YEAR_SPAN}
+            calendarClassNames={PICKER_CLASS_NAMES}
+            renderTrigger={() => (
+              <Button
+                type="button"
+                variant="ghost"
+                className="h-11 min-w-11 px-3 text-sm font-medium"
+                aria-labelledby={`${pickerHintId} ${pickerLabelId}`}
+              >
+                <span id={pickerHintId} className="sr-only">
+                  Choose date
+                </span>
+                <span id={pickerLabelId} aria-live="polite">
+                  {windowLabel(weekSunday, start)}
+                </span>
+              </Button>
+            )}
+          />
+        </div>
         <Button
           type="button"
           variant="ghost"

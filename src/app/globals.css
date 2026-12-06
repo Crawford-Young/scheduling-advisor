@@ -139,6 +139,14 @@
   [data-day-range-start='3'] > [role='region'] > .grid > :nth-child(7) {
     border-right-width: 0;
   }
+  /* A touch drag on a day's empty slots is the library's drag-create, not a
+     scroll: without this Chromium pans and cancels the pointer. Pinch zoom
+     stays. The day scrolls from the hour gutter, the headers and the chips,
+     which keep the default (Crawford-Young/component-library: long-press to
+     create would let a swipe anywhere scroll). */
+  [data-day-range-start] > [role='region'] > .grid [data-drag-cell] {
+    touch-action: pinch-zoom;
+  }
 }
 
 /* Intro splash cover (#128). SplashAnimationClient server-renders it in the

@@ -29,6 +29,12 @@ const MONTHS = [
 
 export type WindowDirection = 1 | -1
 
+export interface DayWindow {
+  /** `YYYY-MM-DD` of the week's Sunday. */
+  readonly sunday: string
+  readonly start: number
+}
+
 export interface WindowStep {
   readonly start: number
   /** -1/1 when the step crosses into the previous/next week, else 0. */
@@ -70,6 +76,19 @@ export function shownWeekSunday(weekParam: string | undefined, today: Date): str
   return weekParamFromDate(addDays(anchor, -anchor.getDay()))
 }
 
+/** The window a picked date lands on: its week, starting on it (late weekdays clamp). */
+export function windowForDate(date: Date): DayWindow {
+  return {
+    sunday: weekParamFromDate(addDays(date, -date.getDay())),
+    start: clampStart(date.getDay()),
+  }
+}
+
+/** Local midnight of a window's first day. */
+export function windowFirstDay(sundayIso: string, start: number): Date {
+  return addDays(localDate(sundayIso), start)
+}
+
 /**
  * Steps a window three days. Inside the week it stops at the first or last
  * full window; from that edge the next step moves to the neighbouring week.
@@ -87,7 +106,7 @@ export function stepWindow(start: number, direction: WindowDirection): WindowSte
 
 /** "Dec 6 – 8", or "Dec 30 – Jan 1" when the window crosses a month. */
 export function windowLabel(sundayIso: string, start: number): string {
-  const first = addDays(localDate(sundayIso), start)
+  const first = windowFirstDay(sundayIso, start)
   const last = addDays(first, WINDOW_DAYS - 1)
   const from = `${MONTHS[first.getMonth()]} ${first.getDate()}`
   const to =

@@ -426,6 +426,12 @@ vi.mock('@/lib/ui', () => {
     Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
       <button {...props}>{children}</button>
     ),
+    // The phone Days nav's range label is a DatePicker trigger.
+    DatePicker: ({
+      renderTrigger,
+    }: {
+      renderTrigger: (context: { label: string; open: boolean }) => React.ReactElement
+    }) => renderTrigger({ label: '', open: false }),
     toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
     AlertDialog: ({
       open,

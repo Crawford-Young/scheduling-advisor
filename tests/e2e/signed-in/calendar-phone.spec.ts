@@ -1,5 +1,6 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { axeViolations } from '../support/axe'
 import { seedCalendarWeekChips, seededEventStart } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
@@ -23,12 +24,23 @@ const DRAG_STEPS = 8
 const PAST_LAST_COLUMN_PX = 6
 // The library gives an expanded day 3fr beside 1fr neighbours.
 const EXPANDED_MIN_WIDTH_RATIO = 2
+const DAYS_PER_WEEK = 7
+const THEMES = ['light', 'dark'] as const
+const SETTLE_TIMEOUT_MS = 10_000
+// A touch drag down a day, and a swipe up the hour gutter, in px.
+const TOUCH_DRAG_PX = 96
+const GUTTER_SWIPE_PX = 200
+// Where the gutter swipe starts: three quarters down the viewport.
+const SWIPE_START_FRACTION = 0.75
 
 test.beforeAll(async () => {
   if (SIGNED_IN_ENABLED) await seedCalendarWeekChips()
 })
 
-async function openCalendar(page: Page): Promise<void> {
+async function openCalendar(page: Page, theme?: (typeof THEMES)[number]): Promise<void> {
+  if (theme !== undefined) {
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+  }
   const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
   const day = seeded.toISOString().slice(0, 10)
   await page.clock.setFixedTime(new Date(`${day}T12:20:00Z`))
@@ -98,6 +110,71 @@ async function dragCreateFromMiddleDay(
   await page.mouse.up()
 }
 
+/** The Days nav's range label, which opens the date picker. */
+function datePickerTrigger(page: Page): Locator {
+  return page
+    .getByRole('navigation', { name: 'Days' })
+    .getByRole('button', { name: /^Choose date / })
+}
+
+/**
+ * A day of the seeded day's month in another week: a week later, or a week
+ * earlier when that leaves the month (the picker opens on today's month).
+ */
+async function otherWeekInSeededMonth(): Promise<Date> {
+  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
+  const later = new Date(seeded)
+  later.setUTCDate(seeded.getUTCDate() + DAYS_PER_WEEK)
+  if (later.getUTCMonth() === seeded.getUTCMonth()) return later
+  const earlier = new Date(seeded)
+  earlier.setUTCDate(seeded.getUTCDate() - DAYS_PER_WEEK)
+  return earlier
+}
+
+/** The picker's button for a date, named like "Wednesday, December 16th, 2026". */
+function pickerDay(page: Page, date: Date): Locator {
+  const month = date.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
+  const name = new RegExp(`\\b${month} ${date.getUTCDate()}(st|nd|rd|th), ${date.getUTCFullYear()}`)
+  return page.getByRole('dialog').getByRole('button', { name })
+}
+
+/** `YYYY-MM-DD` of the Sunday starting a UTC date's week. */
+function sundayOf(date: Date): string {
+  const sunday = new Date(date)
+  sunday.setUTCDate(date.getUTCDate() - date.getUTCDay())
+  return sunday.toISOString().slice(0, 10)
+}
+
+/** Drags one touch point through CDP, so Chromium's own gesture handling sees it. */
+async function touchDrag(
+  page: Page,
+  from: { readonly x: number; readonly y: number },
+  to: { readonly x: number; readonly y: number },
+): Promise<void> {
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [from] })
+  for (let step = 1; step <= DRAG_STEPS; step++) {
+    const x = from.x + ((to.x - from.x) * step) / DRAG_STEPS
+    const y = from.y + ((to.y - from.y) * step) / DRAG_STEPS
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] })
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+}
+
+/** The app shell's scroller: the calendar page scrolls inside <main>. */
+async function mainScrollTop(page: Page): Promise<number> {
+  return page.locator('main').evaluate((main) => main.scrollTop)
+}
+
+/** Shows all 24 hours, so the day is taller than the viewport and scrolls. */
+async function showFullDay(page: Page): Promise<void> {
+  await page.getByRole('switch', { name: 'Sleep mode' }).click()
+  await expect(page.getByRole('switch', { name: 'Sleep mode' })).not.toBeChecked()
+  await expect
+    .poll(() => page.locator('main').evaluate((main) => main.scrollHeight - main.clientHeight))
+    .toBeGreaterThan(GUTTER_SWIPE_PX)
+}
+
 /** The day header's day buttons (the header grid's children after the gutter). */
 function dayHeaders(page: Page): Locator {
   return page
@@ -142,7 +219,7 @@ test.describe('at 375px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openCalendar(page)
     const days = page.getByRole('navigation', { name: 'Days' })
-    const label = days.getByRole('paragraph')
+    const label = datePickerTrigger(page)
     const before = await label.textContent()
     const firstBefore = await dayHeaders(page).first().textContent()
 
@@ -152,6 +229,40 @@ test.describe('at 375px', () => {
     await expect(dayHeaders(page)).toHaveCount(PHONE_DAYS)
     expect(await dayHeaders(page).first().textContent()).not.toBe(firstBefore)
   })
+
+  test('the date label opens a date picker from the keyboard', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+    const trigger = datePickerTrigger(page)
+    const box = await trigger.boundingBox()
+    if (box === null) throw new Error('the date label has no box')
+    expect(box.height).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    expect(box.width).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    const picker = page.getByRole('dialog')
+    await expect(picker.getByRole('grid')).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await expect(picker).toBeHidden()
+    await expect(trigger).toBeFocused()
+  })
+
+  for (const theme of THEMES) {
+    test(`the open date picker has no axe violations in the ${theme} theme`, async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await openCalendar(page, theme)
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+
+      await datePickerTrigger(page).click()
+
+      await expect(page.getByRole('dialog').getByRole('grid')).toBeVisible()
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+    })
+  }
 
   test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -230,6 +341,73 @@ test.describe('at 375px', () => {
 
     await expect(dialog).toBeHidden()
     await expect(add).toBeFocused()
+  })
+})
+
+test.describe('at 375px with touch', () => {
+  test.use({ viewport: PHONE_VIEWPORT, hasTouch: true, isMobile: true })
+
+  test('tapping the date label picks a date in another week', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+    const target = await otherWeekInSeededMonth()
+    const trigger = datePickerTrigger(page)
+
+    await trigger.tap()
+    await pickerDay(page, target).tap()
+
+    await expect(page.getByRole('dialog')).toBeHidden()
+    await expect(page).toHaveURL(new RegExp(`[?&]week=${sundayOf(target)}`))
+    await expect(dayHeaders(page)).toHaveCount(PHONE_DAYS)
+    await expect(
+      dayHeaders(page).filter({ hasText: new RegExp(`\\b${target.getUTCDate()}$`) }),
+    ).toHaveCount(1)
+    await expect(
+      page.getByRole('region', { name: 'Week calendar' }).getByRole('button', { pressed: true }),
+    ).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+  })
+
+  // Without touch-action on the drag cells, Chromium takes a vertical touch
+  // drag as a scroll and cancels the pointer, so the library never creates.
+  test('a touch drag down a day creates an event without scrolling', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+    await showFullDay(page)
+    const onePm = timeGrid(page)
+      .locator(':scope > div')
+      .first()
+      .getByText(/^(1pm|13:00)$/)
+    await onePm.scrollIntoViewIfNeeded()
+    const row = await onePm.boundingBox()
+    const middle = await timeGridColumns(page).nth(2).boundingBox()
+    if (row === null || middle === null) throw new Error('time grid has no box')
+    const before = await mainScrollTop(page)
+    const x = middle.x + middle.width / 2
+    const y = row.y + row.height / 2
+
+    await touchDrag(page, { x, y }, { x, y: y + TOUCH_DRAG_PX })
+
+    await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
+    expect(await mainScrollTop(page)).toBe(before)
+  })
+
+  test('a touch swipe up the hour gutter still scrolls the day', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+    await showFullDay(page)
+    await page.locator('main').evaluate((main) => main.scrollTo({ top: 0 }))
+    const gutter = await timeGridColumns(page).nth(0).boundingBox()
+    if (gutter === null) throw new Error('hour gutter has no box')
+    const x = gutter.x + gutter.width / 2
+    const y = PHONE_VIEWPORT.height * SWIPE_START_FRACTION
+    expect(y - GUTTER_SWIPE_PX).toBeGreaterThan(gutter.y)
+    expect(y).toBeLessThan(gutter.y + gutter.height)
+
+    await touchDrag(page, { x, y }, { x, y: y - GUTTER_SWIPE_PX })
+
+    await expect.poll(() => mainScrollTop(page)).toBeGreaterThan(0)
+    await expect(page.getByRole('dialog', { name: 'New event' })).toBeHidden()
   })
 })
 
