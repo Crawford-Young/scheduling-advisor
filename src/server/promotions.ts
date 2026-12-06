@@ -1,0 +1,93 @@
+import { randomUUID } from 'node:crypto'
+import { reportError } from '@/lib/report-error'
+import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
+
+// A plain module (never 'use server'): grants dated token deals
+// (cybond-specs#21). Callers pass an id from auth() or the Auth.js sign-in
+// events, never one a client sent. Order of a grant, one statement each
+// (neon-http has no transactions):
+//   1. claim: insert the grant row (unique per user and promotion) with the id
+//      its ledger credit will carry;
+//   2. verify: count the promotion's grants, this one included; over the cap,
+//      release (delete) the row and refuse;
+//   3. credit: insert the ledger row under the pre-chosen id.
+// A credited grant always passed a verify that counted itself, and the last
+// of those verifies saw every credited row, so credits never exceed the cap
+// (a race can only under-grant). A grant with no ledger row is a failed step
+// 2 or 3: the next sign-in (or redeeming the code again) re-runs 2 and 3.
+
+export type GrantOutcome = 'granted' | 'already_granted' | 'not_available' | 'failed'
+
+export interface PromotionService {
+  grant(userId: string, promotionId: string): Promise<GrantOutcome>
+  /** New accounts: every active signup deal, once. Never throws. */
+  grantSignupPromotions(userId: string): Promise<void>
+  /** Every sign-in: finishes grants left without their credit. Never throws. */
+  healPromotionGrants(userId: string): Promise<void>
+  /** A code typed on the Tokens page (already trimmed). */
+  redeemPromotionCode(userId: string, code: string): Promise<GrantOutcome>
+}
+
+export function createPromotionService(
+  store: PromotionStore,
+  newId: () => string = randomUUID,
+): PromotionService {
+  /** Steps 2 and 3 for a grant row that exists. */
+  async function settle(userId: string, promotionId: string): Promise<GrantOutcome> {
+    if (!(await store.withinCap(promotionId))) {
+      await store.release(userId, promotionId)
+      return 'not_available'
+    }
+    await store.credit(userId, promotionId)
+    return 'granted'
+  }
+
+  async function grantOrThrow(userId: string, promotionId: string): Promise<GrantOutcome> {
+    if (await store.claim(userId, promotionId, newId())) return settle(userId, promotionId)
+    const state = await store.grantState(userId, promotionId)
+    if (state === 'uncredited') return settle(userId, promotionId)
+    return state === 'credited' ? 'already_granted' : 'not_available'
+  }
+
+  async function grant(userId: string, promotionId: string): Promise<GrantOutcome> {
+    try {
+      return await grantOrThrow(userId, promotionId)
+    } catch (error) {
+      reportError(error)
+      return 'failed'
+    }
+  }
+
+  async function grantSignupPromotions(userId: string): Promise<void> {
+    try {
+      for (const id of await store.activeSignupPromotionIds()) await grant(userId, id)
+    } catch (error) {
+      reportError(error)
+    }
+  }
+
+  async function healPromotionGrants(userId: string): Promise<void> {
+    try {
+      for (const id of await store.uncreditedPromotionIds(userId)) await settle(userId, id)
+    } catch (error) {
+      reportError(error)
+    }
+  }
+
+  async function redeemPromotionCode(userId: string, code: string): Promise<GrantOutcome> {
+    let promotionId: string | null
+    try {
+      promotionId = await store.findCodePromotionId(code)
+    } catch (error) {
+      reportError(error)
+      return 'failed'
+    }
+    return promotionId === null ? 'not_available' : grant(userId, promotionId)
+  }
+
+  return { grant, grantSignupPromotions, healPromotionGrants, redeemPromotionCode }
+}
+
+const service = createPromotionService(dbPromotionStore)
+
+export const { grantSignupPromotions, healPromotionGrants, redeemPromotionCode } = service
