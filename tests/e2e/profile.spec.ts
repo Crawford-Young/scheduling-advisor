@@ -6,8 +6,8 @@ test.describe('Profile pages', () => {
     await expect(page).toHaveURL(/\/login/)
   })
 
-  test('unauthenticated user redirected to login from /feed', async ({ page }) => {
-    await page.goto('/feed')
+  test('unauthenticated user redirected to login from /friends', async ({ page }) => {
+    await page.goto('/friends')
     await expect(page).toHaveURL(/\/login/)
   })
 })

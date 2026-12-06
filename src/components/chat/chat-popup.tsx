@@ -17,6 +17,7 @@ import {
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
+import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -50,11 +51,21 @@ export function ChatPopup(): React.JSX.Element | null {
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
+  const openerRef = React.useRef<HTMLElement | null>(null)
+  const isPhone = React.useSyncExternalStore(
+    subscribeToPhoneWidth,
+    isPhoneWidth,
+    isPhoneWidthOnServer,
+  )
 
   // The lib ChatPanel only marks itself inert while closed and closes on
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
   // focus goes into the panel once its content has loaded (the composer, or
   // the first header control when there is none) and back to the fab on close.
+  const isPhoneRef = React.useRef(isPhone)
+  React.useEffect(() => {
+    isPhoneRef.current = isPhone
+  }, [isPhone])
   React.useEffect(() => {
     if (isOpen) {
       wasOpenRef.current = true
@@ -66,7 +77,11 @@ export function ChatPopup(): React.JSX.Element | null {
     }
     if (!wasOpenRef.current) return
     wasOpenRef.current = false
-    fabWrapperRef.current?.querySelector('button')?.focus()
+    // On a phone the fab is hidden, so focus goes back to whatever opened the panel.
+    const opener = openerRef.current
+    openerRef.current = null
+    if (isPhoneRef.current && opener?.isConnected) opener.focus()
+    else fabWrapperRef.current?.querySelector('button')?.focus()
   }, [isOpen, isLoading])
 
   const loadLatest = React.useCallback(async () => {
@@ -94,7 +109,11 @@ export function ChatPopup(): React.JSX.Element | null {
 
   const openPanel = React.useCallback(
     (detail?: OpenChatEventDetail) => {
-      if (!isOpen) void loadLatest()
+      if (!isOpen) {
+        openerRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null
+        void loadLatest()
+      }
       setIsOpen(true)
       setPrefill(detail?.prefill)
     },
@@ -165,6 +184,7 @@ export function ChatPopup(): React.JSX.Element | null {
       <div
         ref={fabWrapperRef}
         data-testid="chat-fab-wrapper"
+        className="max-md:hidden"
         style={fabStyle}
         onPointerDown={fabHandlers.onPointerDown}
         onPointerMove={fabHandlers.onPointerMove}
@@ -188,8 +208,8 @@ export function ChatPopup(): React.JSX.Element | null {
       role="dialog"
       id={PANEL_ID}
       data-testid="chat-popup-panel"
-      style={panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl"
+      style={isPhone ? undefined : panelStyle}
+      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)] max-md:h-[min(560px,calc(100dvh-9rem-env(safe-area-inset-bottom)))] max-md:w-[calc(100vw-2rem)]"
       header={
         <h2
           data-testid="chat-popup-title"

@@ -1,6 +1,7 @@
 import * as React from 'react'
+import { renderToString } from 'react-dom/server'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 
 interface MockConversation {
@@ -886,6 +887,93 @@ describe('ChatPopup', () => {
         expect(screen.queryByTestId('popup-spinner')).not.toBeInTheDocument()
       })
       expect(screen.getByTestId('chat-surface')).toBeInTheDocument()
+    })
+  })
+
+  describe('phone width (the Cy tab replaces the fab)', () => {
+    const PHONE_QUERY = '(max-width: 767px)'
+    const originalMatchMedia = window.matchMedia
+
+    function stubPhone(matches: boolean): void {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches: query === PHONE_QUERY ? matches : false,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia
+    }
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia
+    })
+
+    it('hides the fab wrapper below md so only the tab bar opens chat', () => {
+      render(<ChatPopup />)
+      expect(screen.getByTestId('chat-fab-wrapper')).toHaveClass('max-md:hidden')
+    })
+
+    it('server-renders the desktop shape (fab present) whatever the width', () => {
+      stubPhone(true)
+      expect(renderToString(<ChatPopup />)).toContain('Open Cy')
+    })
+
+    it('lifts the open panel above the 64px tab bar and its safe-area inset', async () => {
+      stubPhone(true)
+      window.localStorage.setItem('chat-fab-position', JSON.stringify({ corner: 'top-left' }))
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      const panel = await screen.findByTestId('chat-popup-panel')
+      expect(panel.className).toContain(
+        'max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)]',
+      )
+      // The stored desktop corner must not override the phone placement inline.
+      expect(panel.style.top).toBe('')
+      expect(panel.style.left).toBe('')
+    })
+
+    it('returns focus to the element that opened it when the fab is hidden', async () => {
+      stubPhone(true)
+      render(
+        <>
+          <button>tab opener</button>
+          <ChatPopup />
+        </>,
+      )
+      const opener = screen.getByRole('button', { name: 'tab opener' })
+      opener.focus()
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
+      fireEvent.click(screen.getByRole('button', { name: 'Close panel' }))
+      expect(opener).toHaveFocus()
+    })
+
+    it('does not pull focus back into the composer when the width crosses md while open', async () => {
+      const listeners: Array<() => void> = []
+      let phone = true
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return query === PHONE_QUERY ? phone : false
+        },
+        media: query,
+        addEventListener: (_: string, fn: () => void) => listeners.push(fn),
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia
+      render(<ChatPopup />)
+      act(() => {
+        window.dispatchEvent(new CustomEvent('open-chat'))
+      })
+      await screen.findByTestId('chat-surface')
+      const close = screen.getByRole('button', { name: 'Close panel' })
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Message Cy' })).toHaveFocus())
+      close.focus()
+      phone = false
+      act(() => listeners.forEach((notify) => notify()))
+      expect(close).toHaveFocus()
     })
   })
 })

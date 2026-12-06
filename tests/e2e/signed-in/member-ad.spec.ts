@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
-// #129: the seeded user has no plan, so People, Habits and Reflections end
+// #129: the seeded user has no plan, so Habits and Reflections end
 // with one AdSense unit and its loader; other pages carry neither. Google is
 // blocked here so the spec is hermetic: what it checks is our markup, the
 // one push per mount (dev runs StrictMode) and the unfilled collapse.
@@ -11,7 +11,6 @@ const CYBOND_SLOT = '2520849293'
 // Each page's h1: once it shows, the streamed page has replaced its loading
 // state (until then the content waits in a hidden streaming container).
 const HEADINGS: Readonly<Record<string, string>> = {
-  '/feed': 'People',
   '/habits': 'Habits',
   '/reflections': 'Reflections',
   '/calendar': 'Calendar',
@@ -28,7 +27,7 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-for (const path of ['/feed', '/habits', '/reflections']) {
+for (const path of ['/habits', '/reflections']) {
   test(`${path}: a free member gets one ad unit and the loader`, async ({ page }) => {
     await openPage(page, path)
     const slot = page.locator(AD_SLOT)
@@ -127,6 +126,80 @@ test('an unfilled unit at the end of a long page leaves no space', async ({ page
   const end = await measureAtScrollEnd(page, 'unfilled')
   expect(end.unitHeight).toBe(0)
   expect(end.scrollerBottom - end.contentBottom).toBeLessThanOrEqual(1)
+})
+
+// #152: once the loader runs, AdSense writes `height: auto !important` on every
+// fixed-height ancestor of its slot, and `min-height: 0px !important` on one
+// that has a min-height (measured live), which shrank the shell to its content
+// and stopped `main` being the scroller. The spec stands in for both writes.
+interface ShellGeometry {
+  readonly rootHeight: number
+  readonly mainBottom: number
+  readonly mainScrolls: boolean
+  readonly documentScrolls: boolean
+  readonly viewportHeight: number
+}
+
+async function measureShellAfterAdSenseRewrite(
+  page: Page,
+  extraPx: number,
+): Promise<ShellGeometry> {
+  await openPage(page, '/habits')
+  await expect(page.locator(AD_SLOT)).toHaveCount(1)
+  return page.evaluate((px) => {
+    const ins = document.querySelector<HTMLElement>('ins.adsbygoogle')
+    const main = ins?.closest('main')
+    const root = main?.parentElement?.parentElement
+    if (!ins || !main || !root) throw new Error('page shape changed')
+    for (let el = ins.parentElement; el && el !== document.body; el = el.parentElement) {
+      el.style.setProperty('height', 'auto', 'important')
+      el.style.setProperty('min-height', '0px', 'important')
+    }
+    const extra = document.createElement('div')
+    extra.style.height = `${px}px`
+    ins.parentElement?.before(extra)
+    return {
+      rootHeight: root.getBoundingClientRect().height,
+      mainBottom: main.getBoundingClientRect().bottom,
+      mainScrolls: main.scrollHeight > main.clientHeight,
+      documentScrolls: document.documentElement.scrollHeight > window.innerHeight,
+      viewportHeight: window.innerHeight,
+    }
+  }, extraPx)
+}
+
+test('the shell keeps the viewport height after AdSense rewrites its ancestors', async ({
+  page,
+}) => {
+  // The page as seeded: the shell shrank to its content here (698 of 800 px).
+  const shell = await measureShellAfterAdSenseRewrite(page, 0)
+  expect(shell.rootHeight).toBe(shell.viewportHeight)
+  expect(shell.mainBottom).toBe(shell.viewportHeight)
+  expect(shell.documentScrolls).toBe(false)
+})
+
+test('a long page still scrolls inside main after AdSense rewrites its ancestors', async ({
+  page,
+}) => {
+  const shell = await measureShellAfterAdSenseRewrite(page, TALL_CONTENT_PX)
+  expect(shell.rootHeight).toBe(shell.viewportHeight)
+  expect(shell.mainBottom).toBe(shell.viewportHeight)
+  expect(shell.mainScrolls).toBe(true)
+  expect(shell.documentScrolls).toBe(false)
+})
+
+// The blank box in #152: AdSense sizes the slot (inline height plus a white
+// iframe) about two seconds before it reports filled or unfilled.
+test('a pending unit AdSense has sized but not filled shows nothing', async ({ page }) => {
+  await openPage(page, '/habits')
+  const slot = page.locator(AD_SLOT)
+  await expect(slot).toHaveCount(1)
+  await slot.evaluate((ins) => {
+    ins.style.height = '280px'
+  })
+  await expect(slot).toHaveCSS('visibility', 'hidden')
+  await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'filled'))
+  await expect(slot).toHaveCSS('visibility', 'visible')
 })
 
 test('an unfilled unit collapses to nothing', async ({ page }) => {

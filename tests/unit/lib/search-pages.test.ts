@@ -2,27 +2,42 @@ import { describe, it, expect } from 'vitest'
 import { PAGE_INDEX, filterPages } from '@/lib/search-pages'
 
 describe('PAGE_INDEX', () => {
-  it('indexes every primary sidebar destination, including /friends', () => {
-    const routes = PAGE_INDEX.map((p) => p.route)
-    for (const route of [
-      '/calendar',
-      '/habits',
-      '/feed',
-      '/reflections',
-      '/friends',
-      '/tokens',
-      '/settings',
-    ]) {
-      expect(routes).toContain(route)
-    }
+  it('indexes the five nav destinations first, in nav order, then Tokens and Settings', () => {
+    expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
+      ['Calendar', '/calendar'],
+      ['Habits', '/habits'],
+      ['Cy', '/chat'],
+      ['Friends', '/friends'],
+      ['Me', '/me'],
+      ['Tokens', '/tokens'],
+      ['Settings', '/settings'],
+    ])
   })
 
   it('does not index "/", which redirects signed-in users back to /calendar', () => {
     expect(PAGE_INDEX.map((p) => p.route)).not.toContain('/')
   })
 
-  it('labels /feed "People" to match the sidebar and the page heading', () => {
-    expect(PAGE_INDEX.find((p) => p.route === '/feed')?.label).toBe('People')
+  it('no longer indexes /feed, which redirects to /friends', () => {
+    expect(PAGE_INDEX.map((p) => p.route)).not.toContain('/feed')
+  })
+
+  it('finds Friends by the old People words', () => {
+    for (const query of ['people', 'users', 'find']) {
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/friends')
+    }
+  })
+
+  it('finds Cy by reflections and chat', () => {
+    for (const query of ['reflections', 'chat', 'history']) {
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/chat')
+    }
+  })
+
+  it('finds Me by account and profile', () => {
+    for (const query of ['account', 'profile', 'sign out']) {
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/me')
+    }
   })
 
   it('finds Friends by its label', () => {
@@ -45,7 +60,7 @@ describe('filterPages', () => {
   })
 
   it('matches on keywords', () => {
-    expect(filterPages('conversations', PAGE_INDEX).map((p) => p.label)).toContain('Reflections')
+    expect(filterPages('conversations', PAGE_INDEX).map((p) => p.label)).toContain('Cy')
   })
 
   it('returns empty when nothing matches', () => {

@@ -44,6 +44,13 @@ describe('ChatHeader', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Untitled' })).toBeInTheDocument()
   })
 
+  it('shows a visible Reflections label on the way back to past conversations', () => {
+    render(<ChatHeader title="Chat" {...baseProps} />)
+    expect(screen.getByRole('button', { name: 'Back to reflections' })).toHaveTextContent(
+      'Reflections',
+    )
+  })
+
   it('calls onBack when back button clicked', async () => {
     const user = userEvent.setup()
     const onBack = vi.fn()

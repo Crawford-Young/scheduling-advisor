@@ -2,9 +2,16 @@ import { render, screen, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetResponsiveSidebarForTests } from '@/components/layout/responsive-sidebar'
-import { PAGE_INDEX } from '@/lib/search-pages'
 import AppLayout from './layout'
 
+const toasterProps: { mobileOffset?: unknown } = {}
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  Toaster: (props: { mobileOffset?: unknown }) => {
+    toasterProps.mobileOffset = props.mobileOffset
+    return null
+  },
+}))
 vi.mock('@/auth', () => ({
   auth: async () => ({ user: { id: 'user-1', name: 'Ada Lovelace', image: null } }),
   signOut: vi.fn(),
@@ -31,19 +38,20 @@ vi.mock('@/components/search/global-search', () => ({
   GlobalSearch: () => <input aria-label="Global search" />,
 }))
 vi.mock('@/components/layout/active-sidebar-item', () => ({
-  ActiveSidebarItem: ({ label, href }: { label: string; href: string }) => (
-    <a href={href}>{label}</a>
+  ActiveSidebarItem: ({
+    label,
+    href,
+    activePrefixes,
+  }: {
+    label: string
+    href: string
+    activePrefixes?: readonly string[]
+  }) => (
+    <a href={href} data-prefixes={activePrefixes?.join(' ')}>
+      {label}
+    </a>
   ),
 }))
-
-function stubPhone(matches: boolean): void {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === '(max-width: 767px)' ? matches : false,
-    media: query,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  })) as unknown as typeof window.matchMedia
-}
 
 // A tap target of at least 40px on both axes: h-10/w-10 (2.5rem) or larger,
 // min-h/min-w of the same, or an explicit size-10+.
@@ -62,12 +70,12 @@ beforeEach(() => {
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
-  stubPhone(true)
 })
 afterEach(() => vi.restoreAllMocks())
 
 describe('AppLayout sidebar footer', () => {
   it('keeps a reachable Sign out control when the sidebar is collapsed', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true')
     await renderLayout()
 
     expect(screen.getByLabelText('Main sidebar').className).toContain('w-14')
@@ -77,6 +85,7 @@ describe('AppLayout sidebar footer', () => {
   })
 
   it('gives the collapsed Sign out button a hit target of at least 40x40px', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true')
     await renderLayout()
 
     const signOut = screen.getByRole('button', { name: 'Sign out' })
@@ -84,7 +93,6 @@ describe('AppLayout sidebar footer', () => {
   })
 
   it('keeps avatar, name and Sign out in the expanded sidebar', async () => {
-    stubPhone(false)
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
@@ -115,6 +123,18 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).not.toContain('p-6')
   })
 
+  it('pins the shell to the viewport by its insets, which AdSense never rewrites (#152)', async () => {
+    await renderLayout()
+
+    // AdSense writes `height: auto !important` on every ancestor of its slot
+    // (and `min-height: 0px !important` on one with a min-height). A fixed box
+    // with all four insets at 0 resolves an auto height to the viewport.
+    const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
+    const tokens = root.className.split(/\s+/)
+    expect(tokens).toEqual(expect.arrayContaining(['fixed', 'inset-0', 'h-auto']))
+    expect(tokens).not.toContain('h-screen')
+  })
+
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
     await renderLayout()
 
@@ -124,16 +144,84 @@ describe('AppLayout topbar and shell', () => {
   })
 })
 
-describe('/feed becomes People', () => {
-  it('labels the sidebar entry People, matching the PAGE_INDEX entry', async () => {
+describe('AppLayout navigation (company-ops#31 track 1b)', () => {
+  const NAV = [
+    ['Calendar', '/calendar'],
+    ['Habits', '/habits'],
+    ['Cy', '/chat'],
+    ['Friends', '/friends'],
+    ['Me', '/me'],
+  ]
+
+  it('lists the five destinations in the sidebar, and nothing else', async () => {
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
-    const link = sidebar.querySelector('a[href="/feed"]')
-    expect(link).not.toBeNull()
-    expect(link?.textContent).toBe('People')
-    expect(PAGE_INDEX.find((p) => p.route === '/feed')?.label).toBe('People')
-    expect(within(sidebar).queryByText('Feed')).not.toBeInTheDocument()
+    const links = within(sidebar).getAllByRole('link')
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual(NAV)
+  })
+
+  it('keeps Me lit on Tokens, Settings and the member’s own profile', async () => {
+    await renderLayout()
+
+    const me = within(screen.getByLabelText('Main sidebar')).getByRole('link', { name: 'Me' })
+    expect(me).toHaveAttribute('data-prefixes', '/me /tokens /settings /u/ada')
+  })
+
+  it('shows the same five as a tab bar for phones', async () => {
+    await renderLayout()
+
+    const bar = screen.getByRole('navigation', { name: 'Main' })
+    expect(
+      within(bar)
+        .getAllByRole('link')
+        .map((link) => [link.textContent, link.getAttribute('href')]),
+    ).toEqual(NAV)
+    expect(within(bar).getByRole('link', { name: 'Calendar' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+  })
+
+  it('hides the sidebar on phones, where the tab bar takes over', async () => {
+    await renderLayout()
+
+    expect(screen.getByLabelText('Main sidebar').className.split(/\s+/)).toContain('max-md:hidden')
+  })
+
+  it('ends the shell above the tab bar on phones', async () => {
+    await renderLayout()
+
+    const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
+    expect(root.className.split(/\s+/)).toContain(
+      'max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]',
+    )
+  })
+
+  it('keeps the shell out of the notch: top, left and right safe-area padding (landscape)', async () => {
+    await renderLayout()
+
+    const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
+    expect(root.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([
+        'pt-[env(safe-area-inset-top)]',
+        'pl-[env(safe-area-inset-left)]',
+        'pr-[env(safe-area-inset-right)]',
+      ]),
+    )
+  })
+
+  it('lifts phone toasts above the tab bar and its safe-area inset', async () => {
+    await renderLayout()
+
+    expect(toasterProps.mobileOffset).toEqual({
+      bottom: 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)',
+    })
+  })
+
+  it('lets the page run under the iOS home indicator so the safe-area inset is real', async () => {
+    const { viewport } = await import('./layout')
+    expect(viewport).toEqual({ viewportFit: 'cover' })
   })
 })
 

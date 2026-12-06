@@ -23,12 +23,13 @@ export function ChatHeader({
     <header className="border-border flex h-12 shrink-0 items-center border-b px-4">
       <Button
         variant="ghost"
-        size="icon"
+        size="sm"
         aria-label="Back to reflections"
         onClick={onBack}
-        className="h-8 w-8"
+        className="h-8 w-auto gap-1 px-2"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+        <span className="text-xs">Reflections</span>
       </Button>
       <TooltipProvider>
         <Tooltip>

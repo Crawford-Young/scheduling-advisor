@@ -37,9 +37,11 @@ vi.mock('@/components/chat/chat-header', () => ({
 }))
 
 const setConversationModelMock = vi.fn()
+const createConversationMock = vi.fn()
 
 vi.mock('@/server/actions/conversations', () => ({
   setConversationModel: (id: string, model: string) => setConversationModelMock(id, model),
+  createConversation: (type: string, model?: string) => createConversationMock(type, model),
 }))
 
 let capturedInitialBalance: number | undefined
@@ -54,6 +56,7 @@ let capturedOnEventResolved:
   | undefined
 let capturedCarriedProposals: readonly EventProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
+let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
 let chatSurfaceMounts = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
@@ -68,6 +71,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     carriedProposals,
     inlineDayPreview,
     onTitleGenerated,
+    onEnsureConversation,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -88,8 +92,10 @@ vi.mock('@/components/chat/chat-surface', () => ({
     carriedProposals?: readonly EventProposal[]
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
+    onEnsureConversation?: () => Promise<{ id: string }>
   }) => {
     capturedOnTitleGenerated = onTitleGenerated
+    capturedOnEnsureConversation = onEnsureConversation
     React.useEffect(() => {
       chatSurfaceMounts += 1
     }, [])
@@ -198,6 +204,8 @@ describe('FullPageChatLayout', () => {
   beforeEach(() => {
     pushMock.mockClear()
     setConversationModelMock.mockClear()
+    createConversationMock.mockReset()
+    capturedOnEnsureConversation = undefined
     capturedInitialBalance = undefined
     capturedInitialMessages = undefined
     capturedOnScheduleUpdate = undefined
@@ -414,6 +422,55 @@ describe('FullPageChatLayout', () => {
         />,
       )
       expect(screen.getByTestId('chat-header')).toHaveAttribute('data-model', 'sonnet')
+    })
+  })
+
+  describe('a fresh chat (no conversation row yet)', () => {
+    function renderFresh(): void {
+      render(<FullPageChatLayout conversation={null} initialMessages={[]} tokenBalance={42} />)
+    }
+
+    it('hands ChatSurface no conversation, so nothing is created on render', () => {
+      renderFresh()
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'null')
+      expect(createConversationMock).not.toHaveBeenCalled()
+    })
+
+    it('creates the conversation lazily with the chosen tier and re-seeds the surface', async () => {
+      createConversationMock.mockResolvedValue({ id: 'new-1' })
+      renderFresh()
+      fireEvent.click(screen.getByRole('button', { name: 'change-model' }))
+      expect(setConversationModelMock).not.toHaveBeenCalled()
+
+      let created: { id: string } | undefined
+      await act(async () => {
+        created = await capturedOnEnsureConversation!()
+      })
+
+      expect(created).toEqual({ id: 'new-1' })
+      expect(createConversationMock).toHaveBeenCalledWith('general', 'opus')
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'new-1')
+    })
+
+    it('persists a later tier change against the created conversation', async () => {
+      createConversationMock.mockResolvedValue({ id: 'new-1' })
+      renderFresh()
+      await act(async () => {
+        await capturedOnEnsureConversation!()
+      })
+      fireEvent.click(screen.getByRole('button', { name: 'change-model' }))
+      expect(setConversationModelMock).toHaveBeenCalledWith('new-1', 'opus')
+    })
+
+    it('reads no carried-proposal handoff', () => {
+      renderFresh()
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-carried-count', '0')
+    })
+
+    it('still routes the header back button to Reflections', () => {
+      renderFresh()
+      fireEvent.click(screen.getByRole('button', { name: 'back' }))
+      expect(pushMock).toHaveBeenCalledWith('/reflections')
     })
   })
 

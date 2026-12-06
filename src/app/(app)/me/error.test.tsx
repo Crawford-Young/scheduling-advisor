@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
-import FeedError from './error'
+import MeError from './error'
 
 vi.mock('@/hooks/use-report-boundary-error', () => ({ useReportBoundaryError: vi.fn() }))
 
@@ -14,22 +14,21 @@ afterEach(() => {
   vi.mocked(useReportBoundaryError).mockClear()
 })
 
-describe('FeedError', () => {
+describe('MeError', () => {
   it('renders fallback', () => {
-    const error = makeError()
-    render(<FeedError error={error} reset={() => {}} />)
-    expect(screen.getByText('Failed to load people search')).toBeInTheDocument()
+    render(<MeError error={makeError()} reset={() => {}} />)
+    expect(screen.getByText('Failed to load your account')).toBeInTheDocument()
   })
 
   it('reports the caught error', () => {
     const error = makeError()
-    render(<FeedError error={error} reset={() => {}} />)
+    render(<MeError error={error} reset={() => {}} />)
     expect(vi.mocked(useReportBoundaryError).mock.lastCall?.[0]).toBe(error)
   })
 
   it('invokes reset on retry click', async () => {
     const reset = vi.fn()
-    render(<FeedError error={makeError()} reset={reset} />)
+    render(<MeError error={makeError()} reset={reset} />)
     await userEvent.setup().click(screen.getByRole('button', { name: 'Try again' }))
     expect(reset).toHaveBeenCalledOnce()
   })
