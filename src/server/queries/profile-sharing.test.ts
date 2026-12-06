@@ -130,7 +130,7 @@ async function run(
   mockWhereResolve.mockResolvedValue(rows)
   const { getProfileWeekEvents } = await import('./profile')
   const viewerId = viewer === 'owner' ? OWNER_ID : VIEWER_ID
-  return (await getProfileWeekEvents(viewerId, OWNER_ID, WEEK_START)) as never
+  return (await getProfileWeekEvents(viewerId, OWNER_ID, WEEK_START, 'UTC')) as never
 }
 
 beforeEach(() => {

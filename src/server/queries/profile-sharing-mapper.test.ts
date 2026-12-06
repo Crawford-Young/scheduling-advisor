@@ -80,7 +80,7 @@ async function details(raw: unknown): Promise<unknown[]> {
   vi.mocked(getFriendshipBetween).mockResolvedValue(null)
   mockWhereResolve.mockResolvedValue([makeRow(raw)])
   const { getProfileWeekEvents } = await import('./profile')
-  const result = await getProfileWeekEvents('viewer', 'owner', '2026-07-19')
+  const result = await getProfileWeekEvents('viewer', 'owner', '2026-07-19', 'UTC')
   return (result[0] as unknown as { details: unknown[] }).details
 }
 

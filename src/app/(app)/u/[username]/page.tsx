@@ -8,6 +8,7 @@ import { ProfileHeader } from '@/components/profile/profile-header'
 import { ProfileWeekView } from '@/components/profile/profile-week-view'
 import { FriendButton, type FriendshipView } from '@/components/profile/friend-button'
 import { StaggerReveal } from '@/lib/ui'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import { resolveWeekStart } from '@/lib/calendar-week-param'
 
 interface ProfilePageProps {
@@ -51,8 +52,9 @@ export default async function ProfilePage({
   if (identity === null) notFound()
 
   const { week } = await searchParams
-  const weekStart = resolveWeekStart(week)
-  const events = await getProfileWeekEvents(session.user.id, identity.id, weekStart)
+  const timeZone = await getViewerTimeZone()
+  const weekStart = resolveWeekStart(week, timeZone)
+  const events = await getProfileWeekEvents(session.user.id, identity.id, weekStart, timeZone)
 
   const friendship = identity.isOwner
     ? null
