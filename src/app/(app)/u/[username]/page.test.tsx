@@ -70,6 +70,10 @@ vi.mock('@/server/queries/friends', () => ({
   getFriendshipBetween: (...args: unknown[]) => getFriendshipBetweenMock(...args),
 }))
 
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: () => Promise.resolve('America/Los_Angeles'),
+}))
+
 vi.mock('@/lib/calendar-week-param', () => ({
   resolveWeekStart: (...args: unknown[]) => resolveWeekStartMock(...args),
 }))
@@ -207,7 +211,7 @@ describe('ProfilePage', () => {
 
     await ProfilePage(pageArgs('ada', '2026-07-12'))
 
-    expect(resolveWeekStartMock).toHaveBeenCalledWith('2026-07-12')
+    expect(resolveWeekStartMock).toHaveBeenCalledWith('2026-07-12', 'America/Los_Angeles')
   })
 
   it('fetches the viewer-scoped week of events for the profile owner', async () => {
@@ -217,7 +221,12 @@ describe('ProfilePage', () => {
 
     await ProfilePage(pageArgs('ada'))
 
-    expect(getProfileWeekEventsMock).toHaveBeenCalledWith('viewer-1', 'owner-1', '2026-07-19')
+    expect(getProfileWeekEventsMock).toHaveBeenCalledWith(
+      'viewer-1',
+      'owner-1',
+      '2026-07-19',
+      'America/Los_Angeles',
+    )
   })
 
   it('renders ProfileWeekView with the fetched events and weekStart, outside StaggerReveal', async () => {

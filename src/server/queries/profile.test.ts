@@ -266,7 +266,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([
       {
@@ -290,7 +290,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([
       {
@@ -314,7 +314,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([{ kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }])
     const busyRow = result[0] as Record<string, unknown>
@@ -335,7 +335,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(ne)).toHaveBeenCalledWith(events.visibility, 'private')
   })
@@ -345,7 +345,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(ne)).not.toHaveBeenCalled()
   })
@@ -356,21 +356,22 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(eq)).toHaveBeenCalledWith(events.userId, OWNER_ID)
   })
 
-  it('builds the week window via the local Date constructor from weekStart', async () => {
+  it('builds the week window in the viewer zone, which can differ from the UTC week', async () => {
     const { gte, lt } = await import('drizzle-orm')
     const { events } = await import('@/db/schema')
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'America/Los_Angeles')
 
-    expect(vi.mocked(gte)).toHaveBeenCalledWith(events.startAt, new Date(2026, 6, 19))
-    expect(vi.mocked(lt)).toHaveBeenCalledWith(events.startAt, new Date(2026, 6, 26))
+    // Sun 19 Jul 00:00 PDT (UTC-7) is 07:00 UTC, not the server's midnight.
+    expect(vi.mocked(gte)).toHaveBeenCalledWith(events.startAt, new Date('2026-07-19T07:00:00Z'))
+    expect(vi.mocked(lt)).toHaveBeenCalledWith(events.startAt, new Date('2026-07-26T07:00:00Z'))
   })
 
   it('requires startAt and endAt to be non-null', async () => {
@@ -379,7 +380,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(isNotNull)).toHaveBeenCalledWith(events.startAt)
     expect(vi.mocked(isNotNull)).toHaveBeenCalledWith(events.endAt)
@@ -389,7 +390,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([])
   })
@@ -403,7 +404,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([
       {
@@ -429,7 +430,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([{ kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }])
     const busyRow = result[0] as Record<string, unknown>
@@ -445,7 +446,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    const result = await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(result).toEqual([{ kind: 'busy', id: 'evt-1', startAt: row.startAt, endAt: row.endAt }])
   })
@@ -456,7 +457,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([row])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(OWNER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(getFriendshipBetween)).not.toHaveBeenCalled()
   })
@@ -466,7 +467,7 @@ describe('getProfileWeekEvents', () => {
     mockWhereResolve.mockResolvedValueOnce([])
     const { getProfileWeekEvents } = await import('./profile')
 
-    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START)
+    await getProfileWeekEvents(VIEWER_ID, OWNER_ID, WEEK_START, 'UTC')
 
     expect(vi.mocked(getFriendshipBetween)).toHaveBeenCalledWith(VIEWER_ID, OWNER_ID)
   })

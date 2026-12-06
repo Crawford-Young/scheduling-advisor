@@ -4,11 +4,11 @@ import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
 import { reportMessage } from '@/lib/report-error'
 import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import { zonedWeekBoundsForDay } from '@/lib/weekly-fit'
 import { dropInvalidDiagrams } from '@/lib/schemas/exercise-diagram'
 import { sessionPlanSchema, type SessionPlan } from '@/lib/schemas/session-plan'
 
 const SINGLE_ROW_LIMIT = 1
-const WEEK_DAYS = 7
 
 export interface ProfileIdentity {
   readonly id: string
@@ -272,12 +272,16 @@ export async function getProfileWeekEvents(
   viewerId: string,
   profileUserId: string,
   weekStart: string,
+  timeZone: string,
 ): Promise<readonly ProfileWeekEvent[]> {
-  // Local Date constructor per the local-wall-clock invariant — never a UTC
-  // ISO slice. `weekStart` is a validated 'YYYY-MM-DD' from resolveWeekStart.
+  // The viewer's Sunday–Saturday in their own zone (#114), never the server's.
+  // `weekStart` is a validated 'YYYY-MM-DD' from resolveWeekStart.
   const [year, month, day] = weekStart.split('-').map(Number)
-  const from = new Date(year!, month! - 1, day!)
-  const to = new Date(year!, month! - 1, day! + WEEK_DAYS)
+  const { start: from, end: to } = zonedWeekBoundsForDay(timeZone, {
+    year: year!,
+    month: month! - 1,
+    day: day!,
+  })
   const isOwner = viewerId === profileUserId
   const friendship = isOwner ? null : await getFriendshipBetween(viewerId, profileUserId)
   const isFriend = friendship?.status === 'accepted'

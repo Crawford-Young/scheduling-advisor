@@ -1,16 +1,8 @@
-const WEEK_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/
+import type { CalendarDay } from '@/lib/weekly-fit'
+import { addCalendarDays, localWeekday, zonedWallClock } from '@/lib/series-generation'
 
-/**
- * The Sunday that starts the current week — Sunday-first like the calendar
- * library's own week, read with local getters. Local means the zone of
- * whatever runs it: on the server that is the SERVER's zone, so a page that
- * can leave the default week to the browser should (see `parseWeekParam`).
- */
-function getCurrentWeekStart(): string {
-  const sunday = new Date()
-  sunday.setDate(sunday.getDate() - sunday.getDay())
-  return weekParamFromDate(sunday)
-}
+const DATE_PAD_WIDTH = 2
+const WEEK_PARAM_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /**
  * Validates the `?week=` URL param: a valid `YYYY-MM-DD` date passes through
@@ -27,15 +19,40 @@ export function parseWeekParam(week: string | undefined): string | undefined {
   return week
 }
 
-/**
- * `parseWeekParam`, falling back to the current week computed HERE — for a
- * server that must know the week to fetch it (the profile week view).
- */
-export function resolveWeekStart(week: string | undefined): string {
-  return parseWeekParam(week) ?? getCurrentWeekStart()
+function pad(n: number): string {
+  return String(n).padStart(DATE_PAD_WIDTH, '0')
 }
 
-const DATE_PAD_WIDTH = 2
+/** `YYYY-MM-DD` of the Sunday that starts the Sunday–Saturday week holding a calendar day. */
+function sundayOf(day: CalendarDay): string {
+  const sunday = addCalendarDays(
+    day.year,
+    day.month,
+    day.day,
+    -localWeekday(day.year, day.month, day.day),
+  )
+  return `${sunday.year}-${pad(sunday.month + 1)}-${pad(sunday.day)}`
+}
+
+/**
+ * The week start (a Sunday, `YYYY-MM-DD`) a server must know to fetch a week,
+ * in the VIEWER's `timeZone` (the `tz` cookie, #85; the server's own zone is
+ * UTC on Vercel and nobody's wall clock). A valid `?week=` date is normalised
+ * to its week's Sunday; anything missing or malformed falls back to the week
+ * holding `now` in that zone. Used by the profile week view.
+ */
+export function resolveWeekStart(
+  week: string | undefined,
+  timeZone: string,
+  now: Date = new Date(),
+): string {
+  const valid = parseWeekParam(week)
+  if (valid !== undefined) {
+    const [year, month, day] = valid.split('-').map(Number)
+    return sundayOf({ year: year!, month: month! - 1, day: day! })
+  }
+  return sundayOf(zonedWallClock(timeZone, now))
+}
 
 /**
  * Formats a Date as the local-wall-clock YYYY-MM-DD string the calendar's
@@ -44,7 +61,5 @@ const DATE_PAD_WIDTH = 2
  * Local getters per the local-wall-clock invariant — never ISO substrings.
  */
 export function weekParamFromDate(date: Date): string {
-  const month = String(date.getMonth() + 1).padStart(DATE_PAD_WIDTH, '0')
-  const day = String(date.getDate()).padStart(DATE_PAD_WIDTH, '0')
-  return `${date.getFullYear()}-${month}-${day}`
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
 }
