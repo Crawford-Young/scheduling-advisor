@@ -5,6 +5,7 @@ import { unstable_rethrow, useRouter } from 'next/navigation'
 import { Button, toast } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
+import { RemindersRow } from '@/components/reminders/reminders-row'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 import { SettingsSection } from './settings-section'
@@ -15,9 +16,15 @@ const DISCONNECT_ERROR = 'Could not disconnect Google Calendar. Try again.'
 
 interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
+  readonly remindersEnabled: boolean
+  readonly vapidPublicKey: string
 }
 
-export function IntegrationsSection({ status }: IntegrationsSectionProps): React.JSX.Element {
+export function IntegrationsSection({
+  status,
+  remindersEnabled,
+  vapidPublicKey,
+}: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
   const connected = status === 'connected'
@@ -67,6 +74,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
           }
         />
         <InstallAppRow />
+        <RemindersRow initialEnabled={remindersEnabled} vapidPublicKey={vapidPublicKey} />
       </div>
     </SettingsSection>
   )

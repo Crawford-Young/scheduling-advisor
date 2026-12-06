@@ -2397,3 +2397,255 @@ describe('fixed switch', () => {
     expect(saveButton).toHaveAccessibleDescription('Fix the end time to save.')
   })
 })
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Remind me (cybond-specs#5)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('remind me', () => {
+  const START_AT = '2025-06-18T14:00:00.000Z'
+  const END_AT = '2025-06-18T15:00:00.000Z'
+  const TIMED = { title: 'Lift', startAt: START_AT, endAt: END_AT }
+  const EXERCISE = {
+    id: 'e1',
+    kind: 'exercise',
+    plan: {
+      routes: [
+        {
+          id: 'r',
+          name: 'Main',
+          items: [{ id: 'a', name: 'Squat', dose: { kind: 'duration', minutes: 1 }, cues: [] }],
+        },
+      ],
+    },
+    shared: false,
+  } as unknown as NonNullable<EventFormValues['details']>[number]
+  const ORIGINAL_TZ = process.env['TZ']
+
+  beforeEach(() => {
+    process.env['TZ'] = 'UTC'
+  })
+
+  afterEach(() => {
+    if (ORIGINAL_TZ === undefined) {
+      delete process.env['TZ']
+    } else {
+      process.env['TZ'] = ORIGINAL_TZ
+    }
+  })
+
+  function remindSelect(): HTMLElement | null {
+    return screen.queryByRole('combobox', { name: 'Remind me' })
+  }
+
+  async function save(onSubmit: ReturnType<typeof vi.fn>): Promise<EventFormValues> {
+    await userEvent.setup().click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    return onSubmit.mock.calls[0]![0] as EventFormValues
+  }
+
+  it('is not offered for a plain event, and the payload carries no lead time', async () => {
+    const onSubmit = vi.fn()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('is offered, Off by default, once the event repeats and is tracked', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    expect(remindSelect()).not.toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    expect(remindSelect()).toHaveTextContent(/^off$/i)
+    expect((await save(onSubmit)).remindMinutesBefore).toBeNull()
+  })
+
+  it('emits the chosen lead time for a new habit', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { ...TIMED, tracked: true, recurrence: { freq: 'daily' } },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Remind me', '10 min before')
+    expect(remindSelect()).toHaveTextContent('10 min before')
+    expect((await save(onSubmit)).remindMinutesBefore).toBe(10)
+  })
+
+  it('offers every lead time from the shared constants', async () => {
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'edit', initialValues: { ...TIMED, details: [EXERCISE] } })}
+      />,
+    )
+    await user.click(remindSelect()!)
+    const listbox = await screen.findByRole('listbox')
+    expect(
+      within(listbox)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Off', 'At start', '10 min before', '30 min before', '60 min before'])
+  })
+
+  it('is offered for an event with an exercise block, seeded from the stored value', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'edit',
+          initialValues: { ...TIMED, details: [EXERCISE], remindMinutesBefore: 30 },
+        })}
+      />,
+    )
+    expect(remindSelect()).toHaveTextContent('30 min before')
+    await selectComboboxOption(user, 'Remind me', 'At start')
+    expect((await save(onSubmit)).remindMinutesBefore).toBe(0)
+  })
+
+  it('goes away when the exercise block is removed', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'edit',
+          initialValues: { ...TIMED, details: [EXERCISE] },
+        })}
+      />,
+    )
+    expect(remindSelect()).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('button', { name: /remove exercise/i }))
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('stays offered for a stored reminder, so it can be turned off', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'edit',
+          initialValues: { ...TIMED, remindMinutesBefore: 60 },
+        })}
+      />,
+    )
+    expect(remindSelect()).toHaveTextContent('60 min before')
+    await selectComboboxOption(user, 'Remind me', 'Off')
+    expect((await save(onSubmit)).remindMinutesBefore).toBeNull()
+  })
+
+  it('a stored at-start reminder counts as stored, not as off', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'edit', initialValues: { ...TIMED, remindMinutesBefore: 0 } })}
+      />,
+    )
+    expect(remindSelect()).toHaveTextContent('At start')
+  })
+
+  it('is offered for a tracked occurrence edited where tracking is hidden', async () => {
+    const onSubmit = vi.fn()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'edit',
+          showRecurrence: false,
+          initialValues: { ...TIMED, tracked: true },
+        })}
+      />,
+    )
+    expect(remindSelect()).toHaveTextContent(/^off$/i)
+    const values = await save(onSubmit)
+    expect(values.remindMinutesBefore).toBeNull()
+    expect(values).not.toHaveProperty('tracked')
+  })
+
+  it('untracking a new series hides it again and drops the lead time', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(<EventFormDialog {...makeProps({ onSubmit, mode: 'create', initialValues: TIMED })} />)
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    await selectComboboxOption(user, 'Remind me', '30 min before')
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('a new habit hides it and drops the lead time once tracking is switched off', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { ...TIMED, tracked: true, recurrence: { freq: 'daily' } },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Remind me', '30 min before')
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('a new habit hides it and drops the lead time once Repeat is "Does not repeat"', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { ...TIMED, tracked: true, recurrence: { freq: 'daily' } },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Remind me', '30 min before')
+    await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('wires its visible label to the select', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'edit', initialValues: { ...TIMED, remindMinutesBefore: 10 } })}
+      />,
+    )
+    const label = screen.getByText('Remind me', { selector: 'label' })
+    expect(label).toHaveAttribute('for', remindSelect()!.id)
+  })
+
+  it('has no axe violations with the select shown, in either theme', async () => {
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'edit',
+          initialValues: { ...TIMED, details: [EXERCISE], remindMinutesBefore: 10 },
+        })}
+      />,
+    )
+    // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+    const options = { rules: { 'aria-hidden-focus': { enabled: false } } }
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body, options)).toHaveNoViolations()
+    }
+    document.documentElement.className = ''
+  })
+})

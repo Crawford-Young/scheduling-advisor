@@ -1,9 +1,20 @@
 'use server'
+import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs } from '@/db/schema'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
+import { reportError } from '@/lib/report-error'
 import { updateCalendarPrefsSchema, updateWakeSleepSchema } from '@/lib/schemas/calendar-prefs'
+
+// Threat model: every export of a 'use server' file is a client-callable POST
+// endpoint. Identity comes ONLY from auth() inside each function; inputs are
+// strictly parsed, so a client can never name a user.
+
+const remindersEnabledSchema = z.strictObject({ enabled: z.boolean() })
+
+type RemindersEnabledResult = { data: { remindersEnabled: boolean } } | { error: string }
 
 export async function upsertCalendarPrefs(input: unknown) {
   const session = await auth()
@@ -67,4 +78,39 @@ export async function setCalendarWindow(input: unknown) {
     .returning()
 
   return { data: prefs }
+}
+
+/**
+ * The reminders master switch (cybond-specs#5). Only the server flag: the
+ * Settings switch subscribes the device to push BEFORE turning it on, and
+ * unsubscribes the device itself AFTER turning it off. Upserts, since a user
+ * who never saved Settings has no prefs row.
+ */
+export async function setRemindersEnabled(input: unknown): Promise<RemindersEnabledResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
+
+  // The shared guard fails OPEN (saving your own flag is not AI or money work).
+  if ((await checkRateLimit(userId)) === 'limited') return { error: 'Too many requests' }
+
+  const parsed = remindersEnabledSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Invalid input' }
+  const remindersEnabled = parsed.data.enabled
+
+  try {
+    await db
+      .insert(calendarPrefs)
+      .values({ userId, remindersEnabled })
+      .onConflictDoUpdate({
+        target: calendarPrefs.userId,
+        set: { remindersEnabled, updatedAt: new Date() },
+      })
+  } catch (error) {
+    reportError(error)
+    return { error: 'Failed to save reminders' }
+  }
+
+  revalidatePath('/settings')
+  return { data: { remindersEnabled } }
 }

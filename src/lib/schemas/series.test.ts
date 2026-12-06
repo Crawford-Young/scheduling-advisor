@@ -139,6 +139,23 @@ describe('createSeriesSchema — fixed', () => {
   })
 })
 
+describe('createSeriesSchema — reminders', () => {
+  it('accepts an offered lead time and passes it through', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', remindMinutesBefore: 30 })
+    expect(r.success && r.data.remindMinutesBefore).toBe(30)
+  })
+
+  it('rejects a lead time that is not offered', () => {
+    const r = createSeriesSchema.safeParse({ ...base, freq: 'daily', remindMinutesBefore: 20 })
+    expect(r.success).toBe(false)
+  })
+
+  it('updateSeriesSchema accepts null (reminder off) on a partial payload', () => {
+    const r = updateSeriesSchema.safeParse({ id: crypto.randomUUID(), remindMinutesBefore: null })
+    expect(r.success && r.data.remindMinutesBefore).toBeNull()
+  })
+})
+
 describe('createSeriesSchema — visibility', () => {
   it.each(['public', 'friends', 'busy', 'private'] as const)(
     'accepts visibility "%s"',

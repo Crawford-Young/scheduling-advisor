@@ -232,6 +232,13 @@
       "when": 1796317968802,
       "tag": "0032_drop_plan_and_locked",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796522686082,
+      "tag": "0033_thin_dragon_lord",
+      "breakpoints": true
     }
   ]
 }

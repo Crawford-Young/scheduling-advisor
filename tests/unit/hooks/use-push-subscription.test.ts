@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { usePushSubscription } from '@/hooks/use-push-subscription'
+import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
 
 const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
   mockSubscribeToPush: vi
@@ -13,6 +13,11 @@ vi.mock('@/server/actions/push-subscriptions', () => ({
   subscribeToPush: mockSubscribeToPush,
   unsubscribeFromPush: mockUnsubscribeFromPush,
 }))
+
+// base64url (no padding) of the bytes 0x04 0x01 0x02 0xfe 0xff — a stand-in
+// for the 65-byte P-256 public key in NEXT_PUBLIC_VAPID_PUBLIC_KEY.
+const VAPID_KEY = 'BAEC_v8'
+const VAPID_KEY_BYTES = new Uint8Array([0x04, 0x01, 0x02, 0xfe, 0xff])
 
 function makePushSubscription(endpoint = 'https://push.example.com') {
   return {
@@ -29,8 +34,10 @@ function setupPushManager(opts: {
   supported?: boolean
   permission?: NotificationPermission
   subscription?: PushSubscription | null
+  /** A worker that never becomes ready (none registered, e.g. outside production). */
+  neverReady?: boolean
 }) {
-  const { supported = true, permission = 'granted', subscription = null } = opts
+  const { supported = true, permission = 'granted', subscription = null, neverReady } = opts
 
   if (!supported) {
     Object.defineProperty(window, 'PushManager', { value: undefined, configurable: true })
@@ -49,9 +56,11 @@ function setupPushManager(opts: {
 
   Object.defineProperty(navigator, 'serviceWorker', {
     value: {
-      ready: Promise.resolve({
-        pushManager: { subscribe: mockSubscribe, getSubscription: mockGetSubscription },
-      }),
+      ready: neverReady
+        ? new Promise(() => {})
+        : Promise.resolve({
+            pushManager: { subscribe: mockSubscribe, getSubscription: mockGetSubscription },
+          }),
     },
     configurable: true,
   })
@@ -78,22 +87,79 @@ describe('usePushSubscription', () => {
     expect(result.current.isSupported).toBe(true)
   })
 
-  it('subscribe requests permission and calls subscribeToPush', async () => {
+  it('subscribe requests permission, passes the VAPID key as bytes, and saves it', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('subscribed')
+    expect(mocks.mockSubscribe).toHaveBeenCalledWith({
+      userVisibleOnly: true,
+      applicationServerKey: VAPID_KEY_BYTES,
+    })
+    expect(mockSubscribeToPush).toHaveBeenCalledWith({
+      endpoint: 'https://push.example.com',
+      p256dh: 'key123',
+      auth: 'auth456',
+    })
+  })
+
+  it('decodes the base64url alphabet and missing padding', async () => {
     const mocks = setupPushManager({ permission: 'granted' })!
     const { result } = renderHook(() => usePushSubscription())
 
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      // '-_8' is base64url for 0xfb 0xff (base64 '+/8='), unpadded.
+      await result.current.subscribe('-_8')
     })
 
-    expect(mocks.mockSubscribe).toHaveBeenCalledWith({
-      userVisibleOnly: true,
-      applicationServerKey: 'vapid-key',
-    })
-    expect(mockSubscribeToPush).toHaveBeenCalled()
+    const [{ applicationServerKey }] = mocks.mockSubscribe.mock.calls[0]!
+    expect(applicationServerKey).toEqual(new Uint8Array([0xfb, 0xff]))
   })
 
-  it('subscribe does nothing when permission denied', async () => {
+  it('reports failed when the browser refuses to subscribe', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    mocks.mockSubscribe.mockRejectedValueOnce(new Error('AbortError'))
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('failed')
+    expect(mockSubscribeToPush).not.toHaveBeenCalled()
+  })
+
+  it('reports failed when the server does not save the subscription', async () => {
+    setupPushManager({ permission: 'granted' })
+    mockSubscribeToPush.mockResolvedValueOnce({ error: 'Unauthorized' })
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('failed')
+  })
+
+  it('returns isSupported=false when the Notification API is missing', () => {
+    setupPushManager({})
+    Object.defineProperty(window, 'Notification', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    })
+    const { result } = renderHook(() => usePushSubscription())
+    expect(result.current.isSupported).toBe(false)
+  })
+
+  it('subscribe reports denied and saves nothing when permission is denied', async () => {
     setupPushManager({ permission: 'denied' })
     Object.defineProperty(window, 'Notification', {
       value: { permission: 'default', requestPermission: vi.fn().mockResolvedValue('denied') },
@@ -102,10 +168,12 @@ describe('usePushSubscription', () => {
     })
     const { result } = renderHook(() => usePushSubscription())
 
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      outcome = await result.current.subscribe(VAPID_KEY)
     })
 
+    expect(outcome).toBe('denied')
     expect(mockSubscribeToPush).not.toHaveBeenCalled()
   })
 
@@ -132,14 +200,16 @@ describe('usePushSubscription', () => {
     expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
   })
 
-  it('subscribe is no-op when not supported', async () => {
+  it('subscribe reports unsupported and does nothing when not supported', async () => {
     setupPushManager({ supported: false })
     const { result } = renderHook(() => usePushSubscription())
 
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      outcome = await result.current.subscribe(VAPID_KEY)
     })
 
+    expect(outcome).toBe('unsupported')
     expect(mockSubscribeToPush).not.toHaveBeenCalled()
   })
 
@@ -154,6 +224,24 @@ describe('usePushSubscription', () => {
     expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['unsupported', { supported: false }],
+    ['denied', { permission: 'denied' as const, subscription: makePushSubscription() }],
+    ['inactive', { permission: 'granted' as const, subscription: null }],
+    ['inactive', { permission: 'default' as const, subscription: makePushSubscription() }],
+    ['active', { permission: 'granted' as const, subscription: makePushSubscription() }],
+  ])('deviceState reports %s for this device', async (expected, setup) => {
+    setupPushManager(setup)
+    const { result } = renderHook(() => usePushSubscription())
+
+    let state: string | undefined
+    await act(async () => {
+      state = await result.current.deviceState()
+    })
+
+    expect(state).toBe(expected)
+  })
+
   it('subscribe uses empty string fallback when subscription keys absent', async () => {
     setupPushManager({ permission: 'granted' })
     const subWithNoKeys = {
@@ -166,7 +254,7 @@ describe('usePushSubscription', () => {
 
     const { result } = renderHook(() => usePushSubscription())
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      await result.current.subscribe(VAPID_KEY)
     })
 
     expect(mockSubscribeToPush).toHaveBeenCalledWith({
@@ -174,5 +262,68 @@ describe('usePushSubscription', () => {
       p256dh: '',
       auth: '',
     })
+  })
+
+  describe('when the service worker never becomes ready', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('waits five seconds', () => {
+      expect(SERVICE_WORKER_READY_TIMEOUT_MS).toBe(5_000)
+    })
+
+    it('deviceState reports unavailable once the wait runs out, not before', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let state: string | undefined
+      void result.current.deviceState().then((value) => {
+        state = value
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS - 1)
+      expect(state).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(state).toBe('unavailable')
+    })
+
+    it('subscribe reports unavailable and saves nothing', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let outcome: string | undefined
+      void result.current.subscribe(VAPID_KEY).then((value) => {
+        outcome = value
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS)
+      expect(outcome).toBe('unavailable')
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+    })
+
+    it('unsubscribe settles with nothing to remove', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let settled = false
+      void result.current.unsubscribe().then(() => {
+        settled = true
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS)
+      expect(settled).toBe(true)
+      expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+    })
+  })
+
+  it('clears the wait once the service worker is ready', async () => {
+    vi.useFakeTimers()
+    setupPushManager({ permission: 'granted', subscription: makePushSubscription() })
+    const { result } = renderHook(() => usePushSubscription())
+
+    expect(await result.current.deviceState()).toBe('active')
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
   })
 })

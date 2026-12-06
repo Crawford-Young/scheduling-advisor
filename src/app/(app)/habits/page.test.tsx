@@ -99,6 +99,7 @@ interface MockHabitRow {
     locationVisible: boolean
     descriptionVisible: boolean
     details: readonly unknown[]
+    remindMinutesBefore: number | null
   }
   readonly completedThisWeek: number
   readonly weeklyTarget: number | null
@@ -137,6 +138,7 @@ vi.mock('@/components/habits/habit-list', () => ({
             data-details={JSON.stringify(source.details)}
             data-location-visible={String(source.locationVisible)}
             data-description-visible={String(source.descriptionVisible)}
+            data-remind={String(source.remindMinutesBefore)}
           >
             <span>{source.title}</span>
           </div>
@@ -156,6 +158,7 @@ vi.mock('@/components/habits/habit-list', () => ({
       locationVisible: boolean
       descriptionVisible: boolean
       details: readonly unknown[]
+      remindMinutesBefore: number | null
     }[]
     use24h?: boolean
     shareDetailsByDefault?: boolean
@@ -174,6 +177,7 @@ vi.mock('@/components/habits/habit-list', () => ({
           data-details={JSON.stringify(row.details)}
           data-location-visible={String(row.locationVisible)}
           data-description-visible={String(row.descriptionVisible)}
+          data-remind={String(row.remindMinutesBefore)}
         >
           <span>{row.title}</span>
         </div>
@@ -192,6 +196,7 @@ vi.mock('@/components/habits/habit-list', () => ({
       locationVisible: boolean
       descriptionVisible: boolean
       details: readonly unknown[]
+      remindMinutesBefore: number | null
     }[]
     use24h?: boolean
     shareDetailsByDefault?: boolean
@@ -210,6 +215,7 @@ vi.mock('@/components/habits/habit-list', () => ({
           data-details={JSON.stringify(row.details)}
           data-location-visible={String(row.locationVisible)}
           data-description-visible={String(row.descriptionVisible)}
+          data-remind={String(row.remindMinutesBefore)}
         >
           <span>{row.title}</span>
         </div>
@@ -272,6 +278,8 @@ function makeEventBase() {
     tracked: false,
     weeklyTarget: null as number | null,
     details: [],
+    remindMinutesBefore: null as number | null,
+    reminderSentAt: null as Date | null,
     createdAt: new Date('2026-06-01T00:00:00.000Z'),
     updatedAt: new Date('2026-06-01T00:00:00.000Z'),
   }
@@ -297,6 +305,7 @@ function makeSeriesBase() {
     tracked: true,
     weeklyTarget: 3 as number | null,
     details: [],
+    remindMinutesBefore: null as number | null,
     freq: 'weekly' as 'daily' | 'weekly' | 'monthly' | 'yearly',
     weekdays: [1, 3, 5] as readonly number[] | null,
     dayOfMonth: null,
@@ -492,6 +501,19 @@ describe('HabitsPage', () => {
     const oneOff = screen.getByTestId('one-off-row')
     expect(oneOff).toHaveAttribute('data-location-visible', 'true')
     expect(oneOff).toHaveAttribute('data-description-visible', 'true')
+  })
+
+  // cybond-specs#5: each row's lead time seeds its edit dialog's Remind me.
+  it('carries each row’s reminder lead time', async () => {
+    getSeriesForUserMock.mockResolvedValue([
+      makeSeries({ remindMinutesBefore: 10 }),
+      makeSeries({ id: 'series-2', tracked: false, remindMinutesBefore: null }),
+    ])
+    getStandaloneEventsMock.mockResolvedValue([makeEvent({ remindMinutesBefore: 0 })])
+    await renderPage({ all: '1' })
+    expect(screen.getByTestId('habit-row')).toHaveAttribute('data-remind', '10')
+    expect(screen.getByTestId('series-row')).toHaveAttribute('data-remind', 'null')
+    expect(screen.getByTestId('one-off-row')).toHaveAttribute('data-remind', '0')
   })
 
   it('defaults use24h to false and visibility to private with no prefs row', async () => {

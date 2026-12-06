@@ -74,6 +74,8 @@ interface MockClientEvent {
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
+  readonly tracked?: boolean
+  readonly remindMinutesBefore?: number | null
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -103,6 +105,8 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-has-activities-prop={String('activities' in rest)}
       data-evt0-status={events[0]?.status ?? ''}
       data-evt0-fixed={String(events[0]?.fixed ?? '')}
+      data-evt0-tracked={String(events[0]?.tracked ?? '')}
+      data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
       data-share-details-by-default={String(shareDetailsByDefault ?? '')}
@@ -213,6 +217,15 @@ describe('CalendarPage', () => {
     expect(client).toHaveAttribute('data-evt0-location-visible', 'true')
     expect(client).toHaveAttribute('data-evt0-description-visible', 'false')
     expect(client).toHaveAttribute('data-share-details-by-default', 'true')
+  })
+
+  // cybond-specs#5: tracking and the lead time seed the edit dialog's Remind me.
+  it('threads each event’s tracking and reminder lead time', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ tracked: true, remindMinutesBefore: 0 })])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const client = getByTestId('calendar-client')
+    expect(client).toHaveAttribute('data-evt0-tracked', 'true')
+    expect(client).toHaveAttribute('data-evt0-remind', '0')
   })
 
   it('defaults shareDetailsByDefault to false with no prefs row', async () => {

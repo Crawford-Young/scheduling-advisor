@@ -27,6 +27,11 @@ import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_WEEKLY_TARGET, MIN_WEEKLY_TARGET } from '@/lib/schemas/tracking'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import {
+  REMIND_AT_START,
+  REMIND_MINUTES_OPTIONS,
+  type RemindMinutesBefore,
+} from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
@@ -103,6 +108,13 @@ export interface EventFormValues {
    * since the dialog was seeded, or not have reached the seed yet).
    */
   readonly details?: readonly DetailBlock[]
+  /**
+   * Reminder lead time in minutes (cybond-specs#5); null = Off. Emitted only
+   * while the "Remind me" select is shown — a tracked event or series, one with
+   * an exercise block, or one seeded with a stored reminder — so a save where
+   * it is hidden never touches the stored value.
+   */
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
 export interface EventFormDialogProps {
@@ -273,6 +285,19 @@ function isValidWeeklyTarget(value: number | undefined): value is number {
     value >= MIN_WEEKLY_TARGET &&
     value <= MAX_WEEKLY_TARGET
   )
+}
+
+// ─── Remind me ──────────────────────────────────────────────────────────────
+
+/** The "Remind me" select's value for "no reminder". */
+const REMIND_OFF = 'off'
+
+function remindLabel(minutes: RemindMinutesBefore): string {
+  return minutes === REMIND_AT_START ? 'At start' : `${minutes} min before`
+}
+
+function parseRemindValue(value: string): RemindMinutesBefore | null {
+  return value === REMIND_OFF ? null : (Number(value) as RemindMinutesBefore)
 }
 
 // ─── Fixed: the seeded time ─────────────────────────────────────────────────
@@ -543,6 +568,20 @@ export function EventFormDialog({
   const [detailsError, setDetailsError] = React.useState<DetailsEditorError | null>(null)
   const errorCountRef = React.useRef(0)
 
+  // ── Remind me (cybond-specs#5) ──────────────────────────────────────────
+  const [remindMinutesBefore, setRemindMinutesBefore] = React.useState<RemindMinutesBefore | null>(
+    initialValues?.remindMinutesBefore ?? null,
+  )
+  // Offered for tracked events and exercise sessions, and wherever a reminder
+  // is already stored (so it can be turned off). A seeded-tracked event counts
+  // only where the form hides tracking (a tracked occurrence); elsewhere the
+  // live toggle and Repeat decide, so a new habit loses it when untracked.
+  const showReminder =
+    isTracked ||
+    (!showTracking && initialValues?.tracked === true) ||
+    details.some((block) => block.kind === 'exercise') ||
+    initialValues?.remindMinutesBefore != null
+
   function handleDetailsChange(next: DetailBlock[]): void {
     setDetails(next)
     // Any edit hides a stale error: it named the list as it was at the failed save.
@@ -575,6 +614,7 @@ export function EventFormDialog({
   const fixedHintId = React.useId()
   const seriesFixedHintId = React.useId()
   const targetId = React.useId()
+  const remindId = React.useId()
   const sharingHintId = React.useId()
   // While Busy or Private nothing is shown to anyone, so the toggles are
   // aria-disabled with one hint; their values are kept and still submitted.
@@ -737,6 +777,7 @@ export function EventFormDialog({
       descriptionVisible,
       ...(recurrence !== undefined ? { recurrence } : {}),
       ...tracking,
+      ...(showReminder ? { remindMinutesBefore } : {}),
       ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
         ? {}
         : { details: savedDetails }),
@@ -1070,6 +1111,29 @@ export function EventFormDialog({
                 />
               </div>
             )}
+          </div>
+        )}
+
+        {/* Remind me (cybond-specs#5) — habits and exercise sessions only. */}
+        {showReminder && (
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor={remindId}>Remind me</Label>
+            <Select
+              value={remindMinutesBefore === null ? REMIND_OFF : String(remindMinutesBefore)}
+              onValueChange={(v) => setRemindMinutesBefore(parseRemindValue(v))}
+            >
+              <SelectTrigger id={remindId} aria-label="Remind me">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={REMIND_OFF}>Off</SelectItem>
+                {REMIND_MINUTES_OPTIONS.map((minutes) => (
+                  <SelectItem key={minutes} value={String(minutes)}>
+                    {remindLabel(minutes)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         )}
 

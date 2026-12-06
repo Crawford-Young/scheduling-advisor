@@ -24,9 +24,18 @@ vi.mock('@/lib/redis', () => ({
 }))
 
 vi.mock('@/db', () => ({ db: { insert: mockInsert } }))
-vi.mock('@/db/schema', () => ({ calendarPrefs: {} }))
+vi.mock('@/db/schema', () => ({ calendarPrefs: { userId: 'calendarPrefs.userId' } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
 
-import { upsertCalendarPrefs, setCalendarWindow } from '@/server/actions/calendar-prefs'
+import {
+  upsertCalendarPrefs,
+  setCalendarWindow,
+  setRemindersEnabled,
+} from '@/server/actions/calendar-prefs'
+import { ratelimit } from '@/lib/redis'
+import { reportError } from '@/lib/report-error'
+import { revalidatePath } from 'next/cache'
 
 describe('upsertCalendarPrefs', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -233,5 +242,90 @@ describe('setCalendarWindow', () => {
       dayOverrides: { '1': { wake: 22, sleep: 6 } },
     })
     expect(result).toHaveProperty('error')
+  })
+})
+
+// Threat model: a 'use server' export is a client-callable POST endpoint, so
+// the user comes only from auth() and the input is the flag alone.
+describe('setRemindersEnabled', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it.each([true, false])(
+    'upserts remindersEnabled=%s for the session user only',
+    async (enabled) => {
+      const result = await setRemindersEnabled({ enabled })
+
+      expect(result).toEqual({ data: { remindersEnabled: enabled } })
+      expect(mockValuesInsert).toHaveBeenCalledWith({
+        userId: 'user-123',
+        remindersEnabled: enabled,
+      })
+      expect(mockOnConflictDoUpdate).toHaveBeenCalledWith({
+        target: 'calendarPrefs.userId',
+        set: { remindersEnabled: enabled, updatedAt: expect.any(Date) },
+      })
+      expect(revalidatePath).toHaveBeenCalledWith('/settings')
+    },
+  )
+
+  it('returns Unauthorized without a session and writes nothing', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+
+    expect(await setRemindersEnabled({ enabled: true })).toEqual({ error: 'Unauthorized' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('returns Too many requests when rate-limited, before parsing or writing', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+
+    expect(await setRemindersEnabled({ enabled: true })).toEqual({ error: 'Too many requests' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  // Saving your own flag is not AI or money work, so the shared guard fails
+  // OPEN: an unreachable limiter is reported and the save still happens.
+  it('reports an unreachable limiter and still saves the flag', async () => {
+    const down = new Error('upstash down')
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(down)
+
+    expect(await setRemindersEnabled({ enabled: true })).toEqual({
+      data: { remindersEnabled: true },
+    })
+    expect(reportError).toHaveBeenCalledWith(down)
+    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: true })
+  })
+
+  it('reports a timed-out limiter and still saves the flag', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({
+      success: true,
+      reason: 'timeout',
+    } as never)
+
+    expect(await setRemindersEnabled({ enabled: false })).toEqual({
+      data: { remindersEnabled: false },
+    })
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error))
+    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: false })
+  })
+
+  it.each([
+    ['a non-boolean flag', { enabled: 'yes' }],
+    ['a missing flag', {}],
+    ['a caller-named user', { enabled: true, userId: 'someone-else' }],
+  ])('rejects %s without writing', async (_name, input) => {
+    expect(await setRemindersEnabled(input)).toEqual({ error: 'Invalid input' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed write as an error result', async () => {
+    const dbError = new Error('db down')
+    mockOnConflictDoUpdate.mockRejectedValueOnce(dbError)
+
+    expect(await setRemindersEnabled({ enabled: true })).toEqual({
+      error: 'Failed to save reminders',
+    })
+    expect(reportError).toHaveBeenCalledWith(dbError)
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

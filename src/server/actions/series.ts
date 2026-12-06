@@ -15,6 +15,7 @@ import { resolveSharingFor } from '@/server/sharing-defaults'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type SeriesInsert = (typeof eventSeries)['$inferInsert']
+type EventInsert = (typeof events)['$inferInsert']
 type SeriesActionResult = { data: SeriesRow } | { error: unknown }
 type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 
@@ -23,7 +24,8 @@ type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 
-const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
 
 /** This series' occurrences that have not happened yet and are not completed. */
 function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL | undefined {
@@ -96,6 +98,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
       tracked: data.tracked ?? false,
       weeklyTarget: data.weeklyTarget ?? null,
       fixed: data.fixed ?? false,
+      remindMinutesBefore: data.remindMinutesBefore ?? null,
       details: data.details ?? [],
       freq: data.freq,
       weekdays: data.weekdays ?? null,
@@ -176,6 +179,10 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     tracked: fields.tracked !== undefined ? fields.tracked : current.tracked,
     weeklyTarget: fields.weeklyTarget !== undefined ? fields.weeklyTarget : current.weeklyTarget,
     fixed: fields.fixed !== undefined ? fields.fixed : current.fixed,
+    remindMinutesBefore:
+      fields.remindMinutesBefore !== undefined
+        ? fields.remindMinutesBefore
+        : current.remindMinutesBefore,
     ...(fields.details !== undefined ? { details: fields.details } : {}),
     freq: fields.freq !== undefined ? fields.freq : current.freq,
     weekdays:
@@ -221,8 +228,9 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   // invalidates future not-yet-occurred pending occurrences; a fill-field-only
   // edit (title/description/location/color/visibility/locationVisible/
   // descriptionVisible/tracked/weeklyTarget/details) never retro-edits existing
-  // rows — fill fields apply at generation time only. `fixed` is the one
-  // exception: a change also reaches future pending occurrences (below).
+  // rows — fill fields apply at generation time only. `fixed` and
+  // `remindMinutesBefore` are the exceptions: a change also reaches future
+  // pending occurrences (below).
   const ruleChanged =
     merged.freq !== current.freq ||
     !weekdaysEqual(merged.weekdays, current.weekdays) ||
@@ -242,6 +250,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     return { error: 'This series is fixed' }
   }
   const fixedChanged = merged.fixed !== current.fixed
+  const reminderChanged =
+    (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
 
   const now = new Date()
   const updateValues: Partial<SeriesInsert> = {
@@ -255,6 +265,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     tracked: merged.tracked,
     weeklyTarget: merged.weeklyTarget ?? null,
     fixed: merged.fixed,
+    remindMinutesBefore: merged.remindMinutesBefore ?? null,
     ...(merged.details !== undefined ? { details: merged.details } : {}),
     freq: merged.freq,
     weekdays: merged.weekdays ?? null,
@@ -281,40 +292,55 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
   if (ruleChanged) {
     // Only this series' FUTURE PENDING occurrences are invalidated — past and
     // completed rows, and any other series' rows, are untouched. The rebuilt
-    // rows carry the series' new fill fields, `fixed` included.
+    // rows carry the series' new fill fields, `fixed` and the reminder included.
     await db.delete(events).where(futurePendingOccurrences(id, userId, now))
     await generateEventsForSeries(updated, now)
-  } else if (fixedChanged) {
+  } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
-    // already on the calendar too (and un-fixing frees them). The one
-    // exception to the fill-field rule; past and completed rows are untouched.
-    // No transactions on neon-http, so the series row is written first; if
-    // this second write fails, the series flag is put back so a re-save sees
-    // the change again and retries it.
+    // already on the calendar too (and un-fixing frees them); a new reminder
+    // lead time reaches them the same way and re-arms each one
+    // (cybond-specs#5). The only exceptions to the fill-field rule; past and
+    // completed rows are untouched. No transactions on neon-http, so the
+    // series row is written first; if this second write fails, the changed
+    // series fields are put back so a re-save sees the change and retries.
+    const carried: Partial<EventInsert> = { updatedAt: now }
+    const revert: Partial<SeriesInsert> = {}
+    if (fixedChanged) {
+      carried.fixed = updated.fixed
+      revert.fixed = current.fixed
+    }
+    if (reminderChanged) {
+      carried.remindMinutesBefore = updated.remindMinutesBefore
+      carried.reminderSentAt = null
+      revert.remindMinutesBefore = current.remindMinutesBefore
+    }
     try {
       await db
         .update(events)
-        .set({ fixed: updated.fixed, updatedAt: now })
+        .set(carried)
         .where(futurePendingOccurrences(id, userId, now))
     } catch (err) {
       reportError(err)
       try {
         await db
           .update(eventSeries)
-          .set({ fixed: current.fixed })
+          .set(revert)
           .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
       } catch (revertErr) {
         reportError(revertErr)
       }
       revalidatePath('/calendar')
       revalidatePath('/habits')
-      return { error: FIXED_OCCURRENCES_ERROR }
+      return { error: OCCURRENCES_UPDATE_ERROR }
     }
   }
 
   revalidatePath('/calendar')
   revalidatePath('/habits')
-  logger.info({ userId, seriesId: id, ruleChanged, fixedChanged }, 'Series updated')
+  logger.info(
+    { userId, seriesId: id, ruleChanged, fixedChanged, reminderChanged },
+    'Series updated',
+  )
   return { data: updated }
 }
 

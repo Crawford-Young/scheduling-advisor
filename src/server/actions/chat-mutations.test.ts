@@ -184,6 +184,16 @@ describe('createEvents (mass tool)', () => {
     expect(valuesArg[1]).toMatchObject({ fixed: false })
   })
 
+  it('carries per-row remindMinutesBefore, null when none is sent (cybond-specs#5)', async () => {
+    await createEvents({
+      events: [{ title: 'Gym', remindMinutesBefore: 10 }, { title: 'Lunch' }],
+    })
+
+    const valuesArg = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(valuesArg[0]).toMatchObject({ remindMinutesBefore: 10 })
+    expect(valuesArg[1]).toMatchObject({ remindMinutesBefore: null })
+  })
+
   it('writes each row its own validated details, an empty list when none is sent', async () => {
     const note = { id: 'n1', kind: 'note', text: 'Bring water' }
     await createEvents({ events: [{ title: 'Swim', details: [note] }, { title: 'Lunch' }] })

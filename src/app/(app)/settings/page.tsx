@@ -6,6 +6,7 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
+import { env } from '@/env'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import {
@@ -41,7 +42,11 @@ export default async function SettingsPage() {
           initialDefaultVisibility={prefs?.defaultVisibility ?? 'private'}
           initialShareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
         >
-          <IntegrationsSection status={calendarStatus} />
+          <IntegrationsSection
+            status={calendarStatus}
+            remindersEnabled={prefs?.remindersEnabled ?? false}
+            vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
+          />
         </SettingsForm>
       </div>
     </ViewTransition>

@@ -66,6 +66,7 @@ interface MockEventValues {
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
+  readonly remindMinutesBefore?: number | null
 }
 
 const EVENT_DETAILS: readonly DetailBlock[] = [
@@ -95,6 +96,7 @@ const EVENT_SUBMIT: MockEventValues = {
   locationVisible: false,
   descriptionVisible: true,
   details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
+  remindMinutesBefore: 10,
 }
 
 // cybond-specs#9: the user turned Fixed off AND moved the event in one save.
@@ -153,6 +155,7 @@ const SERIES_SUBMIT_WEEKLY: MockEventValues = {
   details: [
     { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
   ],
+  remindMinutesBefore: 0,
 }
 
 const SERIES_SUBMIT_DAILY_NO_UNTIL: MockEventValues = {
@@ -279,6 +282,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         <span data-testid="evt-share-default">{String(shareDetailsByDefault ?? '')}</span>
         <span data-testid="evt-fixed">{String(initialValues?.fixed ?? '')}</span>
         <span data-testid="evt-details">{JSON.stringify(initialValues?.details ?? null)}</span>
+        <span data-testid="evt-remind">{String(initialValues?.remindMinutesBefore ?? '')}</span>
         <button type="button" onClick={() => onSubmit(EVENT_SUBMIT)}>
           event-save
         </button>
@@ -336,6 +340,7 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     descriptionVisible: false,
     fixed: false,
     details: EVENT_DETAILS,
+    remindMinutesBefore: 30,
     ...over,
   }
 }
@@ -403,6 +408,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     durationMin: 30,
     until: null,
     details: SERIES_DETAILS,
+    remindMinutesBefore: 60,
     ...over,
   }
 }
@@ -437,6 +443,7 @@ describe('useEventActions (one-off events)', () => {
     expect(screen.getByTestId('evt-use24h')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-mode')).toHaveTextContent('edit')
     expect(JSON.parse(screen.getByTestId('evt-details').textContent!)).toEqual(EVENT_DETAILS)
+    expect(screen.getByTestId('evt-remind')).toHaveTextContent('30')
     // One-off event edit site: submit path (updateEvent) discards recurrence.
     expect(screen.getByTestId('evt-show-recurrence')).toHaveTextContent('false')
   })
@@ -501,6 +508,7 @@ describe('useEventActions (one-off events)', () => {
         locationVisible: false,
         descriptionVisible: true,
         details: [{ id: 'n2', kind: 'note', text: 'Edited note', shared: false }],
+        remindMinutesBefore: 10,
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -529,6 +537,8 @@ describe('useEventActions (one-off events)', () => {
     // No flags in the submit: none sent, so the stored ones are left alone.
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('locationVisible')
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('descriptionVisible')
+    // Remind me not shown: no lead time sent, so the stored one is left alone.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('remindMinutesBefore')
   })
 
   it('shows a toast and does not refresh when the event edit fails', async () => {
@@ -775,6 +785,7 @@ describe('useSeriesActions', () => {
     expect(screen.getByTestId('evt-use24h')).toHaveTextContent('true')
     expect(screen.getByTestId('evt-recur-freq')).toHaveTextContent('weekly')
     expect(screen.getByTestId('evt-recur-weekdays')).toHaveTextContent('1,3,5')
+    expect(screen.getByTestId('evt-remind')).toHaveTextContent('60')
     // Series edit site: submit path (updateSeries) reads recurrence, so the
     // Repeat section stays on — showRecurrence is left at its default.
     expect(screen.getByTestId('evt-show-recurrence')).toHaveTextContent('default')
@@ -930,6 +941,7 @@ describe('useSeriesActions', () => {
       details: [
         { id: 'l1', kind: 'link', label: 'Video', url: 'https://v.example.com', shared: false },
       ],
+      remindMinutesBefore: 0,
     })
     expect(payload.dayOfMonth).toBeUndefined()
     expect(payload.nthOrdinal).toBeUndefined()
@@ -957,6 +969,7 @@ describe('useSeriesActions', () => {
     expect(payload.weekdays).toBeUndefined()
     expect(payload).not.toHaveProperty('locationVisible')
     expect(payload).not.toHaveProperty('descriptionVisible')
+    expect(payload).not.toHaveProperty('remindMinutesBefore')
   })
 
   it('defaults durationMin to 0 when the submit carries no endAt', async () => {

@@ -13,6 +13,23 @@ describe('createEventSchema — fixed', () => {
   })
 })
 
+describe('event schemas — reminders', () => {
+  it('createEventSchema accepts an offered lead time and passes it through', () => {
+    const r = createEventSchema.safeParse({ title: 'Run', remindMinutesBefore: 0 })
+    expect(r.success && r.data.remindMinutesBefore).toBe(0)
+  })
+
+  it('createEventSchema rejects a lead time that is not offered', () => {
+    const r = createEventSchema.safeParse({ title: 'Run', remindMinutesBefore: 15 })
+    expect(r.success).toBe(false)
+  })
+
+  it('updateEventSchema accepts null (reminder off)', () => {
+    const r = updateEventSchema.safeParse({ id: crypto.randomUUID(), remindMinutesBefore: null })
+    expect(r.success && r.data.remindMinutesBefore).toBeNull()
+  })
+})
+
 describe('createEventSchema', () => {
   it('accepts a minimal payload', () => {
     const r = createEventSchema.safeParse({ title: 'Standalone dentist visit' })

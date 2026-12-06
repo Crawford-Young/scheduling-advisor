@@ -25,6 +25,7 @@ function makeSeries(overrides: Record<string, unknown> = {}): GenerationSeries {
     tracked: false,
     weeklyTarget: null,
     fixed: false,
+    remindMinutesBefore: null,
     details: [],
     freq: 'daily',
     weekdays: null,

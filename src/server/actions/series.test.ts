@@ -78,7 +78,8 @@ import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, gt } from 'drizzle-orm'
 
-const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
 const OTHER_SERIES_ID = '770e8400-e29b-41d4-a716-446655440002'
 
@@ -266,6 +267,25 @@ describe('createSeries', () => {
 
     await createSeries(VALID_WEEKLY_CREATE)
     expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ fixed: false }))
+  })
+
+  it('inserts the reminder lead time from the payload, defaulting to null (no reminder)', async () => {
+    await createSeries({ ...VALID_WEEKLY_CREATE, remindMinutesBefore: 10 })
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ remindMinutesBefore: 10 }),
+    )
+
+    await createSeries(VALID_WEEKLY_CREATE)
+    expect(mockInsertValues).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remindMinutesBefore: null }),
+    )
+  })
+
+  it('rejects a lead time that is not one of the offered choices, without inserting', async () => {
+    const result = await createSeries({ ...VALID_WEEKLY_CREATE, remindMinutesBefore: 15 })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('generates occurrences from the inserted fixed series (generation stamps its fixed flag)', async () => {
@@ -556,7 +576,7 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, fixed: true })
 
-      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(reportError).toHaveBeenCalledWith(dbError)
       expect(mockUpdate).toHaveBeenCalledTimes(3)
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
@@ -581,10 +601,129 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, fixed: false })
 
-      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(reportError).toHaveBeenCalledWith(first)
       expect(reportError).toHaveBeenCalledWith(second)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: true })
+    })
+  })
+
+  // Owner-delegated decision (cybond-specs#5): a series' reminder change carries
+  // to its future pending occurrences the way `fixed` does, and re-arms them.
+  describe('reminder propagation to upcoming occurrences', () => {
+    afterEach(() => {
+      mockUpdateWhere.mockReset()
+      mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    })
+
+    it.each([
+      ['set', null, 30],
+      ['changed', 10, 60],
+      ['cleared', 30, null],
+    ])(
+      'a %s lead time is written to the future pending occurrences and re-arms them',
+      async (_name, stored, next) => {
+        mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: stored })])
+        mockUpdateReturning.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: next })])
+
+        const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: next })
+
+        expect(result).toEqual({ data: seriesRow({ remindMinutesBefore: next }) })
+        expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+          expect.objectContaining({ remindMinutesBefore: next }),
+        )
+        expect(mockUpdate).toHaveBeenCalledTimes(2)
+        expect(mockUpdate.mock.calls[1]![0]).toBe(events)
+        expect(mockUpdateSet.mock.calls[1]![0]).toEqual({
+          remindMinutesBefore: next,
+          reminderSentAt: null,
+          updatedAt: expect.any(Date),
+        })
+        const clause = mockUpdateWhere.mock.calls[1]![0] as { args: unknown[] }
+        expect(clause.args).toContainEqual({ op: 'eq', col: events.seriesId, val: VALID_ID })
+        expect(clause.args).toContainEqual({ op: 'eq', col: events.userId, val: 'user-123' })
+        expect(clause.args).toContainEqual({ op: 'eq', col: events.status, val: 'pending' })
+        expect(mockDelete).not.toHaveBeenCalled()
+        expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+      },
+    )
+
+    it('carries fixed and the lead time together in ONE occurrence write', async () => {
+      mockSelectLimit.mockResolvedValueOnce([
+        seriesRow({ fixed: false, remindMinutesBefore: null }),
+      ])
+      mockUpdateReturning.mockResolvedValueOnce([
+        seriesRow({ fixed: true, remindMinutesBefore: 0 }),
+      ])
+
+      await updateSeries({ id: VALID_ID, fixed: true, remindMinutesBefore: 0 })
+
+      expect(mockUpdate).toHaveBeenCalledTimes(2)
+      expect(mockUpdateSet.mock.calls[1]![0]).toEqual({
+        fixed: true,
+        remindMinutesBefore: 0,
+        reminderSentAt: null,
+        updatedAt: expect.any(Date),
+      })
+    })
+
+    it.each([
+      ['unchanged', 30, { remindMinutesBefore: 30, title: 'Run' }],
+      ['unchanged null (stored row predates the column)', undefined, { remindMinutesBefore: null }],
+      ['omitted', 30, { title: 'Run' }],
+    ])('leaves occurrences untouched when the lead time is %s', async (_name, stored, change) => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: stored })])
+
+      const result = await updateSeries({ id: VALID_ID, ...change })
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    })
+
+    it('keeps the stored lead time when the payload omits it', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 30 })])
+
+      await updateSeries({ id: VALID_ID, title: 'Run' })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ remindMinutesBefore: 30 }),
+      )
+    })
+
+    it('a rule edit that also changes the lead time rebuilds occurrences with no separate write', async () => {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: null })])
+      const updatedRow = seriesRow({ remindMinutesBefore: 10, startMinutes: 600 })
+      mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+
+      await updateSeries({ id: VALID_ID, startMinutes: 600, remindMinutesBefore: 10 })
+
+      expect(mockDelete).toHaveBeenCalledWith(events)
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockUpdate).toHaveBeenCalledTimes(1)
+    })
+
+    it('reverts only the changed series fields when the occurrence write fails', async () => {
+      const dbError = new Error('db down')
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 10 })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ remindMinutesBefore: 60 })])
+      mockUpdateWhere
+        .mockReturnValueOnce({ returning: mockUpdateReturning })
+        .mockRejectedValueOnce(dbError)
+
+      const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
+
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+      expect(reportError).toHaveBeenCalledWith(dbError)
+      expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ remindMinutesBefore: 10 })
+    })
+
+    it('rejects a lead time that is not one of the offered choices before writing', async () => {
+      const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 5 })
+
+      expect(result).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
     })
   })
 
