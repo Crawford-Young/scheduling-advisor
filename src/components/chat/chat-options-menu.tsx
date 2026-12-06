@@ -18,14 +18,14 @@ import type { ModelTier } from '@/lib/chat/model-tier-core'
 export interface ChatOptionsMenuProps {
   readonly model: ModelTier
   readonly onModelChange: (tier: ModelTier) => void
-  /** The popup folds its New chat button in here on phones; the full page has none. */
+  /** The popup folds its New chat button in here; the full page has none. */
   readonly onNewChat?: () => void
 }
 
 /**
- * The phone form of the chat header controls: one 44px "⋯" button whose menu
- * holds the model tier (and New chat in the popup), so the conversation title
- * keeps the header's width. From `md` up the hosts show `ModelTierSelect`.
+ * The chat header's options control at every width: one 44px "⋯" button whose
+ * menu holds the model tier (and New chat in the popup), so the conversation
+ * title keeps the header's width.
  */
 export function ChatOptionsMenu({
   model,

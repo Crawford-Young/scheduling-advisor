@@ -394,7 +394,7 @@ export const CHAT_FIXTURE_ID = '00000000-0000-4000-8000-00000000c001'
 export const CHAT_FIXTURE_TITLE = 'Planning my calmer week'
 
 /**
- * A general conversation with a long title and one exchange, plus a token
+ * A general conversation with a short, fixed title and one exchange, plus a token
  * grant so the composer shows (an empty balance swaps it for a top-up card),
  * for the chat layout specs. Idempotent: fixed ids.
  */

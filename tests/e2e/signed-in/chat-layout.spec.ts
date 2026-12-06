@@ -16,6 +16,8 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const THEMES = ['light', 'dark'] as const
 // The schedule column should open near its 40% default, never as a sliver.
+/** With no schedule column the chat spans the full main width; 60% is a loose floor that a column squeezing it to 40% or less would miss. */
+const MIN_CHAT_SHARE_WITHOUT_SCHEDULE = 0.6
 const MIN_SCHEDULE_SHARE = 0.3
 const MAX_SCHEDULE_SHARE = 0.5
 const DAY_MS = 24 * 60 * 60 * 1000
@@ -118,7 +120,7 @@ test.describe('desktop', () => {
     await expect(page.getByRole('combobox', { name: 'Model' })).toBeVisible()
     const main = (await page.locator('main').boundingBox())?.width ?? 0
     const chat = (await composer(page).boundingBox())?.width ?? 0
-    expect(chat).toBeGreaterThan(main * 0.6)
+    expect(chat).toBeGreaterThan(main * MIN_CHAT_SHARE_WITHOUT_SCHEDULE)
   })
 
   test('the schedule column opens near 40% once Cy shows a week', async ({ page }) => {
