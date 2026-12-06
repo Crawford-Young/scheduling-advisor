@@ -34,12 +34,12 @@ describe('CalendarLoading', () => {
     expect(toolbar?.firstElementChild).toHaveClass('h-11', 'w-43')
   })
 
-  it("matches the phone three-day view's Days nav, above the bordered calendar", () => {
+  it("holds the view header's place above a nav-less grid, as CalendarClient does before hydration", () => {
     render(<CalendarLoading />)
-    expect(screen.getByTestId('week-calendar-skeleton-days-nav')).toHaveClass('h-[60px]')
-    expect(screen.getByTestId('week-calendar-skeleton-days-nav').nextElementSibling).toBe(
-      screen.getByTestId('week-calendar-skeleton'),
-    )
+    const header = screen.getByTestId('calendar-header-skeleton')
+    expect(header).toHaveClass('mb-4', 'h-11')
+    expect(header.nextElementSibling).toBe(screen.getByTestId('week-calendar-skeleton'))
+    expect(screen.queryByTestId('week-calendar-skeleton-nav')).not.toBeInTheDocument()
   })
 
   it('wraps the skeleton in an exit ViewTransition', () => {

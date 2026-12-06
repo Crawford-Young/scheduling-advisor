@@ -1,4 +1,4 @@
-import type { CalendarViewKind } from '@crawfordyoung/ui'
+import type { CalendarViewKind, WeekCalendarDayCount } from '@crawfordyoung/ui'
 
 /**
  * The calendar's view kinds and the date arithmetic behind its header
@@ -16,8 +16,11 @@ const VIEWS: readonly CalendarView[] = ['day', '4day', 'week', 'month']
 const DAYS_PER_WEEK = 7
 const FOUR_DAYS = 4
 
-/** Days each column view steps and shows. */
-const VIEW_DAYS: Readonly<Record<Exclude<CalendarView, 'month'>, number>> = {
+/** A view the library draws as day columns (`WeekCalendarView`), i.e. all but Month. */
+export type ColumnView = Exclude<CalendarView, 'month'>
+
+/** Days each column view steps and shows: the library's `dayCount`. */
+export const VIEW_DAYS: Readonly<Record<ColumnView, WeekCalendarDayCount>> = {
   day: 1,
   '4day': FOUR_DAYS,
   week: DAYS_PER_WEEK,

@@ -80,14 +80,16 @@ interface MockClientEvent {
 
 vi.mock('@/components/calendar/calendar-client', () => ({
   CalendarClient: ({
-    weekStart,
+    view,
+    date,
     events,
     sessionSummaries,
     detailViews,
     shareDetailsByDefault,
     ...rest
   }: {
-    weekStart?: string
+    view?: string
+    date?: string
     shareDetailsByDefault?: boolean
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
@@ -98,7 +100,8 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
       data-detail-views={JSON.stringify(detailViews ?? null)}
       data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
-      data-week-start={weekStart ?? 'client-decides'}
+      data-view={view ?? 'client-decides'}
+      data-date={date ?? 'client-decides'}
       data-event-count={String(events.length)}
       data-evt0-id={events[0]?.id ?? ''}
       data-evt0-has-activity-id={String('activityId' in (events[0] ?? {}))}
@@ -173,25 +176,51 @@ describe('CalendarPage', () => {
     await expect(CalendarPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
   })
 
-  it('passes a valid ?week= value through unchanged', async () => {
+  it('passes a valid ?view= and ?date= through unchanged', async () => {
+    const { getByTestId } = render(
+      await CalendarPage({
+        searchParams: Promise.resolve({ view: 'month', date: '2026-06-03' }),
+      }),
+    )
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-view', 'month')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-03')
+  })
+
+  // Search, session and chat links still carry the pre-views ?week=.
+  it('falls back to a legacy ?week= for the date when ?date= is absent', async () => {
     const { getByTestId } = render(
       await CalendarPage({ searchParams: Promise.resolve({ week: '2026-06-01' }) }),
     )
-    expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', '2026-06-01')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-01')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-view', 'client-decides')
   })
 
-  // The server's zone is not the viewer's (issue #98): with no usable
-  // ?week=, the page passes no week and the browser picks the current one.
-  it('leaves the week to the browser for a malformed ?week= value', async () => {
+  it('prefers ?date= over a legacy ?week=', async () => {
     const { getByTestId } = render(
-      await CalendarPage({ searchParams: Promise.resolve({ week: 'garbage' }) }),
+      await CalendarPage({
+        searchParams: Promise.resolve({ date: '2026-06-03', week: '2026-06-01' }),
+      }),
     )
-    expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-03')
   })
 
-  it('leaves the week to the browser when ?week= is absent', async () => {
+  // The server's zone is not the viewer's (issue #98): with no usable date the
+  // page passes none and the browser picks today; with no usable view the
+  // browser picks this device's last view, else the width default.
+  it('leaves the view and date to the browser for malformed params', async () => {
+    const { getByTestId } = render(
+      await CalendarPage({
+        searchParams: Promise.resolve({ view: 'year', date: 'garbage', week: '2026-02-30' }),
+      }),
+    )
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-view', 'client-decides')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', 'client-decides')
+  })
+
+  it('leaves the view and date to the browser when the params are absent', async () => {
     const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-    expect(getByTestId('calendar-client')).toHaveAttribute('data-week-start', 'client-decides')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-view', 'client-decides')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', 'client-decides')
   })
 
   it('maps events to client props, threading status/fixed and no activityId', async () => {

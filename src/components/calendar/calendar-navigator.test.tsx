@@ -15,7 +15,8 @@ const TODAY = new Date(2026, 11, 9, 12)
 
 let lastNav: CalendarNav | null = null
 
-function Grid(nav: CalendarNav): React.JSX.Element {
+// A render prop, not a component: it records the nav the navigator handed it.
+function renderGrid(nav: CalendarNav): React.JSX.Element {
   lastNav = nav
   return (
     <div
@@ -41,7 +42,7 @@ function renderNavigator(options: Options = {}): void {
       eventStarts={options.eventStarts ?? []}
       onCreate={options.onCreate ?? vi.fn()}
     >
-      {Grid}
+      {renderGrid}
     </CalendarNavigator>,
   )
 }
@@ -307,7 +308,7 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     const onCreate = vi.fn()
     const view = render(
       <CalendarNavigator eventStarts={[]} onCreate={onCreate}>
-        {Grid}
+        {renderGrid}
       </CalendarNavigator>,
     )
     view.unmount()
