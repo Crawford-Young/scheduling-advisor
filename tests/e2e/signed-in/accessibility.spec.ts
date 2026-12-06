@@ -20,6 +20,16 @@ const SETTLE_TIMEOUT_MS = 10_000
 // Tall enough that the habit dialog's sticky footer never covers the day pills.
 const TALL_VIEWPORT = { width: 1280, height: 1100 }
 const PILL_PX = 32
+// The phone shell (tab bar, no sidebar) is its own layout: one sweep per
+// reshaped route at 375 px, in both themes.
+const PHONE_VIEWPORT = { width: 375, height: 812 }
+const PHONE_ROUTES = [
+  { path: '/calendar', ready: 'New event' },
+  { path: '/habits', ready: 'E2E completed errand' },
+  { path: '/friends', ready: 'Add friend' },
+  { path: '/me', ready: 'Sign out' },
+  { path: '/reflections', ready: 'Planning the week' },
+] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.
 test.beforeAll(async () => {
@@ -39,6 +49,22 @@ for (const theme of THEMES) {
       await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
       // Retried briefly: an element still mid reveal-fade reads as low contrast
       // (seen once on /habits); a real violation persists and fails.
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+    })
+  }
+
+  for (const { path, ready } of PHONE_ROUTES) {
+    test(`${path} has no WCAG AA axe violations at 375px in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await page.setViewportSize(PHONE_VIEWPORT)
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await page.goto(path)
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
