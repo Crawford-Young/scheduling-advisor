@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { ProfileSection } from './profile-section'
 import { IntegrationsSection } from './integrations-section'
+import { env } from '@/env'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import {
@@ -62,7 +63,11 @@ export default async function SettingsPage() {
             />
           </section>
           <section id="integrations" className="scroll-mt-[var(--settings-nav-h)] pb-32">
-            <IntegrationsSection status={calendarStatus} />
+            <IntegrationsSection
+              status={calendarStatus}
+              remindersEnabled={prefs?.remindersEnabled ?? false}
+              vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
+            />
           </section>
         </StaggerReveal>
       </div>

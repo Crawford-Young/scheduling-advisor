@@ -35,12 +35,17 @@ vi.mock('next/navigation', () => ({
   }),
   useRouter: () => ({ refresh: vi.fn() }),
 }))
-vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: async () => null }))
+const prefsMock = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null))
+vi.mock('@/server/queries/calendar-prefs', () => ({ getCalendarPrefs: () => prefsMock() }))
+vi.mock('@/env', () => ({ env: { NEXT_PUBLIC_VAPID_PUBLIC_KEY: 'BAEC_v8' } }))
 vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: async () => 'not_connected',
 }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
-vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: vi.fn() }))
+vi.mock('@/server/actions/calendar-prefs', () => ({
+  setCalendarWindow: vi.fn(),
+  setRemindersEnabled: vi.fn(),
+}))
 vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: vi.fn(),
   disconnectGoogleCalendar: vi.fn(),
@@ -66,6 +71,23 @@ function headingLevels(): number[] {
 }
 
 describe('SettingsPage', () => {
+  it('shows the Reminders switch off when there are no saved prefs', async () => {
+    await renderPage()
+    expect(screen.getByRole('switch', { name: 'Reminders' })).toHaveAttribute(
+      'aria-checked',
+      'false',
+    )
+  })
+
+  it('shows the saved Reminders flag', async () => {
+    prefsMock.mockResolvedValueOnce({ remindersEnabled: true })
+    await renderPage()
+    expect(screen.getByRole('switch', { name: 'Reminders' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+  })
+
   it('has one page heading, "Settings"', async () => {
     await renderPage()
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)
