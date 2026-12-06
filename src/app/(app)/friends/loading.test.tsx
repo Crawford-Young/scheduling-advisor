@@ -37,13 +37,37 @@ describe('FriendsLoading', () => {
     expect(viewTransition).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  it('renders a busy, width-matched skeleton container (heading, tab bar, search, row group)', () => {
+  it('renders a busy, width-matched skeleton container (title row, tab bar, row group; no filter block)', () => {
     const { container } = render(<FriendsLoading />)
 
     const busyContainer = container.querySelector('[aria-busy="true"]')
     expect(busyContainer).not.toBeNull()
     expect(busyContainer).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
-    expect(busyContainer?.children).toHaveLength(4)
+    expect(busyContainer?.children).toHaveLength(3)
+  })
+
+  it('puts the title and Add button skeletons on one row', () => {
+    const { container } = render(<FriendsLoading />)
+
+    const header = container.querySelector('[aria-busy="true"]')?.firstElementChild
+    expect(header).toHaveClass(
+      'flex',
+      'min-h-11',
+      'items-center',
+      'justify-between',
+      'pb-4',
+      'border-b',
+      'border-border',
+    )
+    expect(header?.children).toHaveLength(2)
+  })
+
+  it('draws the tab bar skeleton full width with a bottom border', () => {
+    const { container } = render(<FriendsLoading />)
+
+    const tabBar = container.querySelector('[aria-busy="true"]')?.children[1]
+    expect(tabBar).toHaveClass('w-full', 'border-b', 'border-border')
+    expect(tabBar).not.toHaveClass('w-72')
   })
 
   it('renders four row skeletons inside the row group', () => {

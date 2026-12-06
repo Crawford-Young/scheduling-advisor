@@ -64,6 +64,12 @@ describe('IncomingRequestsList', () => {
     expect(container.querySelector('.divide-y')).not.toBeNull()
   })
 
+  it('gives Accept and Decline 44px phone targets', () => {
+    render(<IncomingRequestsList requests={[makeRequest()]} isFiltered={false} />)
+    expect(screen.getByRole('button', { name: 'Accept' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('button', { name: 'Decline' })).toHaveClass('min-h-11')
+  })
+
   it('accepts an incoming request and refreshes on success', async () => {
     const user = userEvent.setup()
     vi.mocked(acceptFriendRequest).mockResolvedValue({ data: {} as never })
@@ -153,6 +159,11 @@ describe('OutgoingRequestsList', () => {
       <OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />,
     )
     expect(container.querySelector('.divide-y')).not.toBeNull()
+  })
+
+  it('gives Cancel a 44px phone target', () => {
+    render(<OutgoingRequestsList requests={[makeRequest()]} isFiltered={false} />)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('min-h-11')
   })
 
   it('cancels an outgoing request and refreshes on success', async () => {

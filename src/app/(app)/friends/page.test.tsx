@@ -67,23 +67,6 @@ vi.mock('@/components/friends/friends-tabs', () => ({
   ),
 }))
 
-vi.mock('@/lib/ui', () => ({
-  PageHeader: ({ title }: { title: React.ReactNode }) => (
-    <div data-testid="page-header">{title}</div>
-  ),
-  StaggerReveal: ({
-    children,
-    className,
-  }: {
-    readonly children: React.ReactNode
-    readonly className?: string
-  }) => (
-    <div data-testid="stagger-reveal" className={className}>
-      {children}
-    </div>
-  ),
-}))
-
 describe('FriendsPage', () => {
   beforeEach(() => {
     authMock.mockReset()
@@ -108,14 +91,6 @@ describe('FriendsPage', () => {
     expect(getOutgoingRequestsMock).toHaveBeenCalledWith('viewer-1')
   })
 
-  it('renders the page header with the "Friends" title', async () => {
-    authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
-
-    render(await FriendsPage())
-
-    expect(screen.getByTestId('page-header')).toHaveTextContent('Friends')
-  })
-
   it('passes friends, incoming, and outgoing requests to FriendsTabs', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
     getFriendsMock.mockResolvedValue([{ friendshipId: 'f-1' }])
@@ -130,7 +105,7 @@ describe('FriendsPage', () => {
     expect(tabs).toHaveAttribute('data-outgoing-count', '2')
   })
 
-  it('wraps the page in a reveal ViewTransition with a single-section space-y-6 container', async () => {
+  it('wraps the page in a reveal ViewTransition with a single-section container', async () => {
     authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
 
     render(await FriendsPage())
@@ -138,7 +113,6 @@ describe('FriendsPage', () => {
     const viewTransition = screen.getByTestId('view-transition')
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
-    const staggerReveal = screen.getByTestId('stagger-reveal')
-    expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    expect(screen.getByTestId('friends-tabs').parentElement).toHaveClass('mx-auto', 'max-w-5xl')
   })
 })

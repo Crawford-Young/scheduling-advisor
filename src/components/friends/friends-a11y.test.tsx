@@ -11,6 +11,21 @@ import type { FriendRequestEntry, FriendUser } from '@/server/queries/friends'
 // Real lists (not the mocked stand-ins friends-tabs.test.tsx uses) — the rows,
 // their stretched overlay links, and the ⋯ menu trigger are exactly what an
 // a11y sweep needs to see.
+// The real StaggerReveal animates via element.animate, whose cancellation on
+// unmount rejects unhandled under happy-dom; a plain div keeps the layout.
+vi.mock('@/lib/ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ui')>()
+  return {
+    ...actual,
+    StaggerReveal: ({
+      children,
+      className,
+    }: {
+      readonly children: React.ReactNode
+      readonly className?: string
+    }) => <div className={className}>{children}</div>,
+  }
+})
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }))
 vi.mock('@/server/actions/friends', () => ({
   sendFriendRequest: vi.fn(),

@@ -40,6 +40,7 @@ function FriendRowItem({ friend }: FriendRowItemProps): React.JSX.Element {
               type="button"
               variant="ghost"
               size="icon"
+              className="size-11"
               aria-label={`Options for ${friendDisplayName(friend)}`}
               disabled={isPending}
             >
