@@ -179,3 +179,36 @@ export async function seedAccessibilityFixtures(): Promise<void> {
     ])
     .onConflictDoNothing()
 }
+
+/** Title of the chip seeded on weekday `index` (0 = Sunday) by `seedCalendarWeekChips`. */
+export function weekChipTitle(index: number): string {
+  return `E2E week chip ${index}`
+}
+
+const DAYS_PER_WEEK = 7
+const CHIP_START_OFFSET_HOURS = 3
+
+/**
+ * One chip per day column (Sunday to Saturday) of the week holding the seeded
+ * day, mid-afternoon UTC, for specs that open every column's popover.
+ * Idempotent: fixed ids.
+ */
+export async function seedCalendarWeekChips(): Promise<void> {
+  const noon = seededNoon()
+  const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS
+  await db
+    .insert(schema.events)
+    .values(
+      Array.from({ length: DAYS_PER_WEEK }, (_, index) => {
+        const startAt = new Date(sunday + index * DAY_MS + CHIP_START_OFFSET_HOURS * 3_600_000)
+        return {
+          id: `00000000-0000-4000-8000-00000000c00${index}`,
+          userId: SEEDED_USER.id,
+          title: weekChipTitle(index),
+          startAt,
+          endAt: new Date(startAt.getTime() + HALF_HOUR_MS),
+        }
+      }),
+    )
+    .onConflictDoNothing()
+}
