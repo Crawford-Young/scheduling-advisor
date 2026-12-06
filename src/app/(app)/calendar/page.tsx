@@ -42,6 +42,10 @@ export default async function CalendarPage({
   const prefs = await getCalendarPrefs()
   const firstRun = await getPendingFirstRun()
   if (firstRun !== null) {
+    const [connection, balance] = await Promise.all([
+      getCalendarConnection(userId),
+      getTokenBalance(userId),
+    ])
     return (
       <ViewTransition enter="reveal-enter" default="none">
         <FirstRun
@@ -49,10 +53,10 @@ export default async function CalendarPage({
           wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
           sleepMinutes={prefs?.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES}
           use24h={prefs?.use24h ?? false}
-          calendarConnected={(await getCalendarConnection(userId)) === 'connected'}
+          calendarConnected={connection === 'connected'}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
-          hasTokens={(await getTokenBalance(userId)) > 0}
+          hasTokens={balance > 0}
         />
       </ViewTransition>
     )

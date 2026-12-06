@@ -124,7 +124,7 @@ test.describe('first run', () => {
       await page.getByRole('button', { name: 'Skip setup' }).click()
       const sharing = page.getByRole('dialog', { name: 'Share with friends?' })
       await expect(sharing).toBeVisible()
-      expect((await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
+      await expect.poll(async () => (await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
       await sharing.getByRole('button', { name: 'Keep private' }).click()
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
       await page.reload()
