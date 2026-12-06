@@ -5,6 +5,8 @@ import MePage from './page'
 
 const authMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
+const getCalendarPrefsMock = vi.fn()
+const getFriendCountsMock = vi.fn()
 const findUserMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
@@ -36,24 +38,57 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: (...args: unknown[]) => getTokenBalanceMock(...args),
 }))
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefs: (...args: unknown[]) => getCalendarPrefsMock(...args),
+}))
+vi.mock('@/server/queries/friends', () => ({
+  getFriendCounts: (...args: unknown[]) => getFriendCountsMock(...args),
+}))
 vi.mock('@/db', () => ({
   db: { query: { users: { findFirst: (...args: unknown[]) => findUserMock(...args) } } },
 }))
 vi.mock('@/components/layout/nav-progress', () => ({ LinkPendingReporter: () => null }))
-vi.mock('@/lib/ui', () => ({
-  PageHeader: ({ title }: { readonly title: React.ReactNode }) => <h1>{title}</h1>,
-  StaggerReveal: ({
-    children,
-    className,
-  }: {
-    readonly children: React.ReactNode
-    readonly className?: string
-  }) => (
-    <div data-testid="stagger-reveal" className={className}>
-      {children}
-    </div>
+vi.mock('@/components/me/copy-link-button', () => ({
+  CopyLinkButton: ({ url }: { readonly url: string }) => (
+    <button type="button" data-url={url}>
+      Copy link
+    </button>
   ),
 }))
+// The controls are a client component saving through a server action; the
+// page only decides which values seed them, so the stub renders those values.
+vi.mock('@/components/me/friends-see-controls', () => ({
+  FriendsSeeControls: ({
+    defaultVisibility,
+    shareDetailsByDefault,
+  }: {
+    readonly defaultVisibility: string
+    readonly shareDetailsByDefault: boolean
+  }) => (
+    <p data-testid="friends-see-controls">
+      {defaultVisibility}|{String(shareDetailsByDefault)}
+    </p>
+  ),
+}))
+vi.mock('@/lib/ui', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/ui')>()
+  return {
+    ...actual,
+    StaggerReveal: ({
+      children,
+      className,
+    }: {
+      readonly children: React.ReactNode
+      readonly className?: string
+    }) => (
+      <div data-testid="stagger-reveal" className={className}>
+        {children}
+      </div>
+    ),
+  }
+})
+
+const ADA = { username: 'ada', name: 'Ada Lovelace', image: null, bio: 'Counts things.' }
 
 async function renderMe(): Promise<void> {
   render(<main>{await MePage()}</main>)
@@ -63,7 +98,11 @@ describe('MePage', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'user-1', name: 'Ada Lovelace' } })
     getTokenBalanceMock.mockReset().mockResolvedValue(42)
-    findUserMock.mockReset().mockResolvedValue({ username: 'ada' })
+    getCalendarPrefsMock
+      .mockReset()
+      .mockResolvedValue({ defaultVisibility: 'friends', shareDetailsByDefault: true })
+    getFriendCountsMock.mockReset().mockResolvedValue({ friends: 3, requests: 1 })
+    findUserMock.mockReset().mockResolvedValue(ADA)
   })
 
   it('redirects to /login when signed out', async () => {
@@ -71,56 +110,84 @@ describe('MePage', () => {
     await expect(MePage()).rejects.toThrow('REDIRECT')
   })
 
-  it('reads the balance for the session user only', async () => {
+  it('reads every figure for the session user only', async () => {
     await renderMe()
     expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
+    expect(getFriendCountsMock).toHaveBeenCalledWith('user-1')
+    expect(getCalendarPrefsMock).toHaveBeenCalledTimes(1)
     expect(findUserMock).toHaveBeenCalledTimes(1)
   })
 
-  it('has a visible "Me" heading', async () => {
+  it('names the page with a screen-reader h1 "Me" outside the staggered column', async () => {
     await renderMe()
-    expect(screen.getByRole('heading', { level: 1, name: 'Me' })).toBeInTheDocument()
+    const heading = screen.getByRole('heading', { level: 1, name: 'Me' })
+    expect(heading).toHaveClass('sr-only')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(heading)
   })
 
-  it('links Profile to the member’s public page, showing the handle', async () => {
+  it('opens with the profile card: name, handle, bio and the friend preview link', async () => {
     await renderMe()
-    const profile = screen.getByRole('link', { name: /Profile/ })
-    expect(profile).toHaveAttribute('href', '/u/ada')
-    expect(profile).toHaveTextContent('@ada')
+    expect(screen.getByRole('heading', { level: 2, name: 'Ada Lovelace' })).toBeInTheDocument()
+    expect(screen.getByText('@ada')).toBeInTheDocument()
+    expect(screen.getByText('Counts things.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Preview as a friend sees it' })).toHaveAttribute(
+      'href',
+      '/u/ada?as=friend',
+    )
   })
 
-  it('sends a member with no username to the Settings profile section to pick one', async () => {
-    findUserMock.mockResolvedValue({ username: null })
+  it('asks a member with no username to choose one', async () => {
+    findUserMock.mockResolvedValue({ ...ADA, username: null })
     await renderMe()
-    const profile = screen.getByRole('link', { name: /Profile/ })
-    expect(profile).toHaveAttribute('href', '/settings#profile')
-    expect(profile).toHaveTextContent('Choose a username')
-  })
-
-  it('treats a missing user row like a missing username', async () => {
-    findUserMock.mockResolvedValue(undefined)
-    await renderMe()
-    expect(screen.getByRole('link', { name: /Profile/ })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: 'Choose a username' })).toHaveAttribute(
       'href',
       '/settings#profile',
     )
   })
 
-  it('links Tokens with the current balance, and Settings', async () => {
+  it('treats a missing user row as an empty profile', async () => {
+    findUserMock.mockResolvedValue(undefined)
     await renderMe()
-    const tokens = screen.getByRole('link', { name: /Tokens/ })
-    expect(tokens).toHaveAttribute('href', '/tokens')
-    expect(tokens).toHaveTextContent('42')
-    expect(screen.getByRole('link', { name: /Settings/ })).toHaveAttribute('href', '/settings')
+    expect(screen.getByRole('heading', { level: 2, name: 'Your profile' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Choose a username' })).toBeInTheDocument()
   })
 
-  it('lists the destinations in one list, in order: Profile, Tokens, Settings', async () => {
+  it('seeds "What friends see" from the calendar prefs, with the friend counts', async () => {
+    await renderMe()
+    const section = screen.getByRole('region', { name: 'What friends see' })
+    expect(within(section).getByTestId('friends-see-controls')).toHaveTextContent('friends|true')
+    expect(within(section).getByRole('link', { name: /Friends/ })).toHaveTextContent('3')
+    expect(within(section).getByRole('link', { name: /Requests/ })).toHaveTextContent('1')
+  })
+
+  it('falls back to private and hidden details when there is no prefs row', async () => {
+    getCalendarPrefsMock.mockResolvedValue(null)
+    await renderMe()
+    expect(screen.getByTestId('friends-see-controls')).toHaveTextContent('private|false')
+  })
+
+  it('lists Settings, Integrations and Tokens, in that order, under Account', async () => {
     await renderMe()
     const nav = screen.getByRole('navigation', { name: 'Account' })
-    const labels = within(nav)
-      .getAllByRole('link')
-      .map((link) => link.textContent)
-    expect(labels).toEqual(['Profile@ada', 'Tokens42', 'Settings'])
+    const links = within(nav).getAllByRole('link')
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ['Settings', '/settings'],
+      ['Integrations', '/settings#integrations'],
+      ['Tokens42', '/tokens'],
+    ])
+  })
+
+  it('orders the page: profile card, What friends see, Account, Sign out', async () => {
+    await renderMe()
+    const order = [
+      screen.getByRole('heading', { level: 2, name: 'Ada Lovelace' }),
+      screen.getByRole('region', { name: 'What friends see' }),
+      screen.getByRole('navigation', { name: 'Account' }),
+      screen.getByRole('button', { name: 'Sign out' }),
+    ]
+    order.slice(1).forEach((later, i) => {
+      expect(order[i]?.compareDocumentPosition(later)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    })
   })
 
   it('offers Sign out as a submit button in a form', async () => {
@@ -139,7 +206,7 @@ describe('MePage', () => {
   })
 
   it('passes axe', async () => {
-    render(<main>{await MePage()}</main>)
+    await renderMe()
     expect(await axe(document.body)).toHaveNoViolations()
   })
 })
