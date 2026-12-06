@@ -76,6 +76,14 @@ describe('AdUnit', () => {
     expect(adSlot(container).className).toContain('data-[ad-status=unfilled]:hidden!')
   })
 
+  it('stays invisible until AdSense marks it filled, so a pending slot shows no blank box (#152)', () => {
+    const { container } = render(<AdUnit slot="2520849293" />)
+    // Invisible, not hidden: AdSense still measures the slot's width to size it.
+    expect(adSlot(container).className.split(/\s+/)).toContain(
+      'not-data-[ad-status=filled]:invisible',
+    )
+  })
+
   it('takes no space until AdSense fills it: the section gap comes with the ad', () => {
     const { container } = render(<AdUnit slot="2520849293" />)
     const classes = adSlot(container).className.split(/\s+/)

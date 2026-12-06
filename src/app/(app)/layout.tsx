@@ -132,7 +132,10 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           404 (#117). */}
       <SplashAnimationClient />
       <NavProgressProvider>
+        {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
+            min-height) on every ancestor of its slot (#152), never the insets. */}
         <AppShell
+          className="fixed inset-0 h-auto"
           sidebar={
             <ResponsiveSidebar
               header={sidebarHeader}

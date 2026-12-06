@@ -115,6 +115,18 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).not.toContain('p-6')
   })
 
+  it('pins the shell to the viewport by its insets, which AdSense never rewrites (#152)', async () => {
+    await renderLayout()
+
+    // AdSense writes `height: auto !important` on every ancestor of its slot
+    // (and `min-height: 0px !important` on one with a min-height). A fixed box
+    // with all four insets at 0 resolves an auto height to the viewport.
+    const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
+    const tokens = root.className.split(/\s+/)
+    expect(tokens).toEqual(expect.arrayContaining(['fixed', 'inset-0', 'h-auto']))
+    expect(tokens).not.toContain('h-screen')
+  })
+
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
     await renderLayout()
 

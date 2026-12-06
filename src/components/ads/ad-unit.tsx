@@ -32,7 +32,11 @@ interface AdUnitProps {
  * page column is a fixed-height box whose content overflows into the scroller,
  * and only what lies inside a box's border edge extends that scrollable
  * overflow, so a bottom margin (and the column's own padding) is cut off. An
- * unfilled slot is hidden outright, leaving the wrapper with no height.
+ * unfilled slot is hidden outright, leaving the wrapper with no height. Until
+ * AdSense reports a verdict the slot is invisible but keeps its box: AdSense
+ * sizes it (and drops in a blank iframe) about two seconds before it says
+ * filled or unfilled, and it still needs the slot's width to size the unit
+ * (#152).
  */
 export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
   const insRef = React.useRef<HTMLModElement>(null)
@@ -59,7 +63,7 @@ export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
       <div className="has-[ins[data-ad-status=filled]]:pb-20">
         <ins
           ref={insRef}
-          className="adsbygoogle mx-auto block max-w-5xl data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
+          className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:invisible data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
           data-ad-client={ADSENSE_CLIENT}
           data-ad-slot={slot}
           data-ad-format="auto"
