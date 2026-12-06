@@ -3,6 +3,12 @@ import * as React from 'react'
 import { WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
 import { useIsClient } from '@/hooks/use-is-client'
 import { WeekCalendarSkeleton } from '@/components/calendar/week-calendar-skeleton'
+import { ThreeDayWeekView } from '@/components/ui-shims/three-day-week-view'
+
+export interface ClientWeekCalendarProps extends WeekCalendarViewProps {
+  /** Below `md`, show three days at a time with a Days nav (`ThreeDayWeekView`). */
+  readonly threeDayOnPhones?: boolean
+}
 
 /**
  * The ONE way the app renders `WeekCalendarView` (issue #98). Everything the
@@ -21,8 +27,12 @@ import { WeekCalendarSkeleton } from '@/components/calendar/week-calendar-skelet
  * the first client render as before; when absent, the library picks the
  * current week in the viewer's zone.
  */
-export function ClientWeekCalendar(props: WeekCalendarViewProps): React.JSX.Element {
+export function ClientWeekCalendar({
+  threeDayOnPhones = false,
+  ...props
+}: ClientWeekCalendarProps): React.JSX.Element {
   const isClient = useIsClient()
-  if (!isClient) return <WeekCalendarSkeleton {...props} />
+  if (!isClient) return <WeekCalendarSkeleton {...props} threeDayOnPhones={threeDayOnPhones} />
+  if (threeDayOnPhones) return <ThreeDayWeekView {...props} />
   return <WeekCalendarView {...props} />
 }

@@ -15,7 +15,14 @@ const DAYS_PER_WEEK = 7
 type SkeletonShapeProp =
   'events' | 'hourCount' | 'hourHeight' | 'sleepEnabled' | 'dayWindows' | 'className'
 
-export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {}
+export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {
+  /**
+   * The three-day phone view: below `md` its Days nav (44 px buttons + 8 px
+   * above and below, `ThreeDayWeekView`) sits above the bordered calendar in
+   * place of the library's 45 px nav bar inside it.
+   */
+  readonly threeDayOnPhones?: boolean
+}
 
 /**
  * The row count `WeekCalendarView` will draw: a full day with sleep zones on,
@@ -46,13 +53,19 @@ function effectiveHourCount({
 export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JSX.Element {
   const hourHeight = props.hourHeight ?? LIBRARY_HOUR_HEIGHT_PX
   const hasAllDay = props.events.some((e) => e.allDay)
-  return (
+  const calendar = (
     <div
       data-testid="week-calendar-skeleton"
       aria-hidden="true"
       className={cn('bg-card flex flex-col overflow-auto rounded-md border', props.className)}
     >
-      <div className="flex h-[45px] shrink-0 items-center border-b px-2">
+      <div
+        data-testid="week-calendar-skeleton-nav"
+        className={cn(
+          'flex h-[45px] shrink-0 items-center border-b px-2',
+          props.threeDayOnPhones && 'max-md:hidden',
+        )}
+      >
         <Skeleton className="h-6 w-40" />
       </div>
       <div className="h-[49px] shrink-0 border-b p-2">
@@ -73,6 +86,19 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
       >
         <Skeleton className="h-full w-full" />
       </div>
+    </div>
+  )
+  if (!props.threeDayOnPhones) return calendar
+  return (
+    <div>
+      <div
+        data-testid="week-calendar-skeleton-days-nav"
+        aria-hidden="true"
+        className="flex h-[60px] items-center md:hidden"
+      >
+        <Skeleton className="h-6 w-full" />
+      </div>
+      {calendar}
     </div>
   )
 }

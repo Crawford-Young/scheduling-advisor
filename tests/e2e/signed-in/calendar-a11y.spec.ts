@@ -35,8 +35,17 @@ async function openCalendar(page: Page, theme: string): Promise<void> {
 test('every day column chip opens a popover fully inside a phone viewport', async ({ page }) => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
   await openCalendar(page, 'light')
+  // Phones show three days at a time: back to Sun–Tue, then step forward.
+  const days = page.getByRole('navigation', { name: 'Days' })
+  const windowStart = page.locator('[data-day-range-start]')
+  while ((await windowStart.getAttribute('data-day-range-start')) !== '0') {
+    await days.getByRole('button', { name: 'Previous 3 days' }).click()
+  }
   for (let index = 0; index < DAYS_PER_WEEK; index++) {
     const title = weekChipTitle(index)
+    if (!(await page.getByText(title, { exact: true }).isVisible())) {
+      await days.getByRole('button', { name: 'Next 3 days' }).click()
+    }
     await page.getByText(title, { exact: true }).click()
     const popover = page.getByRole('dialog', { name: title })
     await expect(popover).toBeVisible()

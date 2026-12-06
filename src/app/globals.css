@@ -67,6 +67,88 @@
   }
 }
 
+/* Phone three-day calendar (ThreeDayWeekView, src/components/ui-shims): below
+   md the library's week view shows the three days from the wrapper's
+   data-day-range-start (0 = Sun–Tue … 4 = Thu–Sat). Every direct .grid of the
+   region (day header, all-day row, time grid) is the gutter then seven day
+   cells, so the other four are hidden. The library's inline seven-day
+   template is replaced (hence !important) by the 3rem gutter and one equal
+   implicit column per shown day; a day expanded from its header (the
+   library's aria-pressed, 3fr on desktop) spans three of them in every grid.
+   The library's own week nav bar (the region's first child) is hidden: the
+   shim's Days nav replaces it and clicks its buttons to cross a week. Delete
+   with the shim. */
+@media (width < 48rem) {
+  [data-day-range-start] > [role='region'] > div:first-child {
+    display: none;
+  }
+  [data-day-range-start] > [role='region'] > .grid {
+    grid-template-columns: 3rem !important;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+  }
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(2))
+    > .grid
+    > :nth-child(2),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(3))
+    > .grid
+    > :nth-child(3),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(4))
+    > .grid
+    > :nth-child(4),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(5))
+    > .grid
+    > :nth-child(5),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(6))
+    > .grid
+    > :nth-child(6),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(7))
+    > .grid
+    > :nth-child(7),
+  [data-day-range-start]
+    > [role='region']:has(> .grid > button[aria-pressed='true']:nth-child(8))
+    > .grid
+    > :nth-child(8) {
+    grid-column: span 3;
+  }
+  [data-day-range-start='0'] > [role='region'] > .grid > :nth-child(n + 5),
+  [data-day-range-start='1']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 3):nth-child(-n + 5)),
+  [data-day-range-start='2']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 4):nth-child(-n + 6)),
+  [data-day-range-start='3']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 5):nth-child(-n + 7)),
+  [data-day-range-start='4'] > [role='region'] > .grid > :nth-child(-n + 5):not(:first-child) {
+    display: none;
+  }
+  [data-day-range-start='0'] > [role='region'] > .grid > :nth-child(4),
+  [data-day-range-start='1'] > [role='region'] > .grid > :nth-child(5),
+  [data-day-range-start='2'] > [role='region'] > .grid > :nth-child(6),
+  [data-day-range-start='3'] > [role='region'] > .grid > :nth-child(7) {
+    border-right-width: 0;
+  }
+  /* A touch drag on a day's empty slots is the library's drag-create, not a
+     scroll: without this Chromium pans and cancels the pointer. Pinch zoom
+     stays. The day scrolls from the hour gutter, the headers and the chips,
+     which keep the default (Crawford-Young/component-library: long-press to
+     create would let a swipe anywhere scroll). */
+  [data-day-range-start] > [role='region'] > .grid [data-drag-cell] {
+    touch-action: pinch-zoom;
+  }
+}
+
 /* Intro splash cover (#128). SplashAnimationClient server-renders it in the
    (app) layout; the <head> gate script marks <html data-intro="pending"> on a
    load that will play the intro, and only then is the cover visible, so app
