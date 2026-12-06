@@ -100,8 +100,8 @@ describe('AdUnit', () => {
     expect(wrapper).not.toBe(container)
     expect(wrapper?.tagName).toBe('DIV')
     const classes = (wrapper?.className ?? '').split(/\s+/).filter(Boolean)
-    // 80 px = the Cy button's 56 px plus its 24 px inset from the viewport.
-    expect(classes).toEqual(['has-[ins[data-ad-status=filled]]:pb-20'])
+    // 80 px = the Cy button's 56 px plus its 24 px inset; the button only exists from md up.
+    expect(classes).toEqual(['md:has-[ins[data-ad-status=filled]]:pb-20'])
   })
 
   it('asks AdSense to fill the slot once per mount', () => {

@@ -76,6 +76,14 @@ test('five tabs, each at least 44px square', async ({ page }) => {
   }
 })
 
+test('the Cy tab is the only chat entry on a phone: no floating Cy button', async ({ page }) => {
+  await page.goto('/calendar')
+  await waitForHydration(page)
+  await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()
+  await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+  await expect(page).toHaveURL(/\/reflections$/)
+})
+
 test('Sign out is reachable through the Me tab and signs the user out', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)

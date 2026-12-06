@@ -22,6 +22,23 @@ const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
+// Below md the Cy tab in the tab bar replaces the fab (company-ops#31 track 1b).
+const PHONE_QUERY = '(max-width: 767px)'
+
+function subscribeToPhoneWidth(onChange: () => void): () => void {
+  const mql = window.matchMedia(PHONE_QUERY)
+  mql.addEventListener('change', onChange)
+  return () => mql.removeEventListener('change', onChange)
+}
+
+function isPhoneWidth(): boolean {
+  return window.matchMedia(PHONE_QUERY).matches
+}
+
+// The server cannot know the width: it and the hydration pass render the desktop shape.
+function isPhoneWidthOnServer(): boolean {
+  return false
+}
 
 interface PopupConversation {
   readonly id: string
@@ -50,6 +67,12 @@ export function ChatPopup(): React.JSX.Element | null {
   const { fabStyle, panelStyle, handlers: fabHandlers, consumeDrag } = useFabPosition()
   const fabWrapperRef = React.useRef<HTMLDivElement>(null)
   const wasOpenRef = React.useRef(false)
+  const openerRef = React.useRef<HTMLElement | null>(null)
+  const isPhone = React.useSyncExternalStore(
+    subscribeToPhoneWidth,
+    isPhoneWidth,
+    isPhoneWidthOnServer,
+  )
 
   // The lib ChatPanel only marks itself inert while closed and closes on
   // Escape; it moves no focus. The fab unmounts while the panel is open, so
@@ -66,8 +89,12 @@ export function ChatPopup(): React.JSX.Element | null {
     }
     if (!wasOpenRef.current) return
     wasOpenRef.current = false
-    fabWrapperRef.current?.querySelector('button')?.focus()
-  }, [isOpen, isLoading])
+    // On a phone the fab is hidden, so focus goes back to whatever opened the panel.
+    const opener = openerRef.current
+    openerRef.current = null
+    if (isPhone && opener?.isConnected) opener.focus()
+    else fabWrapperRef.current?.querySelector('button')?.focus()
+  }, [isOpen, isLoading, isPhone])
 
   const loadLatest = React.useCallback(async () => {
     setIsLoading(true)
@@ -94,7 +121,11 @@ export function ChatPopup(): React.JSX.Element | null {
 
   const openPanel = React.useCallback(
     (detail?: OpenChatEventDetail) => {
-      if (!isOpen) void loadLatest()
+      if (!isOpen) {
+        openerRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null
+        void loadLatest()
+      }
       setIsOpen(true)
       setPrefill(detail?.prefill)
     },
@@ -165,6 +196,7 @@ export function ChatPopup(): React.JSX.Element | null {
       <div
         ref={fabWrapperRef}
         data-testid="chat-fab-wrapper"
+        className="max-md:hidden"
         style={fabStyle}
         onPointerDown={fabHandlers.onPointerDown}
         onPointerMove={fabHandlers.onPointerMove}
@@ -188,8 +220,8 @@ export function ChatPopup(): React.JSX.Element | null {
       role="dialog"
       id={PANEL_ID}
       data-testid="chat-popup-panel"
-      style={panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl"
+      style={isPhone ? undefined : panelStyle}
+      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)] max-md:h-[min(560px,calc(100dvh-9rem-env(safe-area-inset-bottom)))] max-md:w-[calc(100vw-2rem)]"
       header={
         <h2
           data-testid="chat-popup-title"

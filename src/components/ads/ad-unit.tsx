@@ -60,7 +60,7 @@ export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
         strategy="afterInteractive"
         crossOrigin="anonymous"
       />
-      <div className="has-[ins[data-ad-status=filled]]:pb-20">
+      <div className="md:has-[ins[data-ad-status=filled]]:pb-20">
         <ins
           ref={insRef}
           className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:invisible data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
