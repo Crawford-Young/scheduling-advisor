@@ -218,6 +218,46 @@ describe('fixed passthrough (cybond-specs#9)', () => {
   })
 })
 
+// cybond-specs#5: the dialog's Remind me choice rides through as-is; absent
+// (the select was not shown) stays absent so the action applies its default.
+describe('remindMinutesBefore passthrough (cybond-specs#5)', () => {
+  const seriesValues = {
+    title: 'Run',
+    startAt: new Date(2026, 0, 5, 7, 0).toISOString(),
+    endAt: new Date(2026, 0, 5, 8, 0).toISOString(),
+    recurrence: { freq: 'daily' as const },
+  }
+
+  it('toEventCreateInput carries the lead time, including at-start and off', () => {
+    expect(toEventCreateInput({ title: 'Lift', remindMinutesBefore: 30 })).toMatchObject({
+      remindMinutesBefore: 30,
+    })
+    expect(toEventCreateInput({ title: 'Lift', remindMinutesBefore: 0 })).toMatchObject({
+      remindMinutesBefore: 0,
+    })
+    expect(toEventCreateInput({ title: 'Lift', remindMinutesBefore: null })).toMatchObject({
+      remindMinutesBefore: null,
+    })
+  })
+
+  it('toEventCreateInput leaves the lead time absent when the submit carries none', () => {
+    expect(toEventCreateInput({ title: 'Lunch' }).remindMinutesBefore).toBeUndefined()
+  })
+
+  it('toSeriesSubmitInput carries the lead time (a fill field)', () => {
+    expect(toSeriesSubmitInput({ ...seriesValues, remindMinutesBefore: 10 })).toMatchObject({
+      remindMinutesBefore: 10,
+    })
+    expect(toSeriesSubmitInput({ ...seriesValues, remindMinutesBefore: null })).toMatchObject({
+      remindMinutesBefore: null,
+    })
+  })
+
+  it('toSeriesSubmitInput leaves the lead time absent when the submit carries none', () => {
+    expect(toSeriesSubmitInput(seriesValues).remindMinutesBefore).toBeUndefined()
+  })
+})
+
 describe('editTimeFields (cybond-specs#9)', () => {
   // What the dialog emits for an untouched save of a stored 09:00:30 event:
   // the time re-built to the minute, so it no longer equals the stored value.

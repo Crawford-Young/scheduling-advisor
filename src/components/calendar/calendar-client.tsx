@@ -35,6 +35,7 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createSeries } from '@/server/actions/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 
@@ -63,6 +64,10 @@ interface AppCalendarEvent {
   readonly descriptionVisible?: boolean
   /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
   readonly details?: readonly DetailBlock[]
+  /** Habit occurrence (`events.tracked`); with an exercise block, offers Remind me. */
+  readonly tracked?: boolean
+  /** Reminder lead time (cybond-specs#5); seeds the edit dialog's Remind me select. */
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -118,6 +123,8 @@ function toEventFormValues(
     descriptionVisible: persisted?.descriptionVisible,
     fixed: persisted?.fixed,
     details: persisted?.details ?? [],
+    tracked: persisted?.tracked,
+    remindMinutesBefore: persisted?.remindMinutesBefore,
   }
 }
 
@@ -301,6 +308,10 @@ export function CalendarClient({
         ...(values.fixed !== undefined ? { fixed: values.fixed } : {}),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
+        // Present only while the dialog showed Remind me; absent leaves it stored.
+        ...(values.remindMinutesBefore !== undefined
+          ? { remindMinutesBefore: values.remindMinutesBefore }
+          : {}),
       })
       if ('error' in result) {
         toast.error('Could not save event — calendar restored')

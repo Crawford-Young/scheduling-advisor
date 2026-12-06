@@ -5,6 +5,7 @@
 import type { EventFormRecurrence, EventFormValues } from '@/components/forms/event-form-dialog'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
 const ONE_HOUR_MS = 60 * 60 * 1000
 const MINUTES_PER_HOUR = 60
@@ -89,6 +90,8 @@ export interface EventCreateInput {
   readonly fixed: boolean
   /** The dialog's full block list; absent leaves the action's default (none). */
   readonly details?: readonly DetailBlock[]
+  /** Reminder lead time (cybond-specs#5); absent leaves the action's default (none). */
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
 }
 
 /** A one-off (no recurrence) create submit → createEvent's input. */
@@ -108,6 +111,7 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,
+    remindMinutesBefore: values.remindMinutesBefore,
   }
 }
 
@@ -126,6 +130,8 @@ export interface SeriesSubmitInput {
   readonly fixed: boolean
   /** A fill field: stamped onto each occurrence at generation. */
   readonly details?: readonly DetailBlock[]
+  /** Reminder lead time (cybond-specs#5) — a fill field stamped at generation. */
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
   readonly freq: EventFormRecurrence['freq']
   readonly weekdays?: readonly number[]
   readonly dayOfMonth?: number
@@ -182,6 +188,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     fixed: values.fixed ?? false,
     weeklyTarget: values.weeklyTarget ?? null,
     details: values.details,
+    remindMinutesBefore: values.remindMinutesBefore,
     freq: recurrence.freq,
     weekdays: recurrence.weekdays,
     dayOfMonth: recurrence.dayOfMonth,

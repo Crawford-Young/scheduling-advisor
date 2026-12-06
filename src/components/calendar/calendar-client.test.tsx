@@ -130,6 +130,7 @@ interface MockEventFormValues {
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
   readonly details?: readonly unknown[]
+  readonly remindMinutesBefore?: number | null
 }
 
 interface MockEventFormDialogProps {
@@ -168,6 +169,7 @@ const STUB_EDIT_VALUES: MockEventFormValues = {
   locationVisible: false,
   descriptionVisible: true,
   details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+  remindMinutesBefore: 30,
 }
 
 // cybond-specs#9: the user turned Fixed off AND moved the event in one save.
@@ -229,6 +231,7 @@ const STUB_TRACKED_VALUES: MockEventFormValues = {
   endAt: '2026-01-10T19:00:00.000Z',
   tracked: false,
   weeklyTarget: null,
+  remindMinutesBefore: 0,
 }
 
 // A tracked recurring "New habit" submit.
@@ -237,6 +240,7 @@ const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
   title: 'Run',
   tracked: true,
   weeklyTarget: 3,
+  remindMinutesBefore: 60,
 }
 
 vi.mock('@/lib/ui', () => ({
@@ -494,6 +498,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-mode={props.mode ?? ''}
         data-initial-fixed={String(props.initialValues?.fixed ?? '')}
         data-initial-tracked={String(props.initialValues?.tracked ?? '')}
+        data-initial-remind={String(props.initialValues?.remindMinutesBefore ?? '')}
         data-initial-freq={props.initialValues?.recurrence?.freq ?? ''}
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
@@ -550,6 +555,9 @@ const EVENTS = [
     locationVisible: true,
     descriptionVisible: false,
     details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }],
+    // A tracked occurrence with a reminder (cybond-specs#5).
+    tracked: true,
+    remindMinutesBefore: 10 as const,
   },
   {
     id: 'evt-done',
@@ -837,6 +845,9 @@ describe('CalendarClient — edit persistence', () => {
     expect(dialog.dataset.initialLocationVisible).toBe('true')
     expect(dialog.dataset.initialDescriptionVisible).toBe('false')
     expect(dialog.dataset.shareDetailsByDefault).toBe('true')
+    // Tracking and the reminder seed the dialog's Remind me select (cybond-specs#5).
+    expect(dialog.dataset.initialTracked).toBe('true')
+    expect(dialog.dataset.initialRemind).toBe('10')
 
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
@@ -854,6 +865,7 @@ describe('CalendarClient — edit persistence', () => {
         locationVisible: false,
         descriptionVisible: true,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+        remindMinutesBefore: 30,
       }),
     )
     expect(refreshMock).toHaveBeenCalled()
@@ -901,6 +913,8 @@ describe('CalendarClient — edit persistence', () => {
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('details')
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('locationVisible')
     expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('descriptionVisible')
+    // No Remind me select shown → no lead time sent, so the stored one stays.
+    expect(updateEventMock.mock.calls[0]![0]).not.toHaveProperty('remindMinutesBefore')
   })
 
   it('closing the edit dialog clears it without persisting', async () => {
@@ -1235,6 +1249,7 @@ describe('CalendarClient — header New event button', () => {
         fixed: false,
         weeklyTarget: null,
         details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+        remindMinutesBefore: 30,
       }),
     )
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
@@ -1474,7 +1489,13 @@ describe('CalendarClient — header New habit button', () => {
 
     await waitFor(() =>
       expect(createSeriesMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Run', tracked: true, weeklyTarget: 3, freq: 'weekly' }),
+        expect.objectContaining({
+          title: 'Run',
+          tracked: true,
+          weeklyTarget: 3,
+          freq: 'weekly',
+          remindMinutesBefore: 60,
+        }),
       ),
     )
     expect(createEventMock).not.toHaveBeenCalled()
@@ -1491,7 +1512,12 @@ describe('CalendarClient — header New habit button', () => {
 
     await waitFor(() =>
       expect(createEventMock).toHaveBeenCalledWith(
-        expect.objectContaining({ title: 'Long hike', tracked: false, weeklyTarget: null }),
+        expect.objectContaining({
+          title: 'Long hike',
+          tracked: false,
+          weeklyTarget: null,
+          remindMinutesBefore: 0,
+        }),
       ),
     )
     expect(createSeriesMock).not.toHaveBeenCalled()

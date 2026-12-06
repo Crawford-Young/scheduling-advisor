@@ -93,6 +93,7 @@ function makeSeriesActionsRow(over: Partial<SeriesActionsRow> = {}): SeriesActio
     durationMin: 30,
     until: null,
     details: [],
+    remindMinutesBefore: null,
     ...over,
   }
 }
@@ -126,6 +127,7 @@ function makeEventRow(over: Partial<OneOffEventRow> = {}): OneOffEventRow {
     descriptionVisible: false,
     fixed: false,
     details: [],
+    remindMinutesBefore: null,
     ...over,
   }
 }
