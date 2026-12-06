@@ -15,10 +15,19 @@ import { useSplash } from '@/components/splash/splash-provider'
 import { answerSharingSetup } from '@/server/actions/sharing-setup'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
+const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
+const SIGNED_OUT_TEXT = 'You are signed out. Sign in again to answer.'
 
 /** A failed answer: its counter keys the alert text node, so a repeat is announced again. */
 interface SetupError {
   readonly id: number
+  readonly text: string
+}
+
+function errorText(result: { readonly error: string } | null): string {
+  if (result?.error === 'Too many requests') return RATE_LIMITED_TEXT
+  if (result?.error === 'Unauthorized') return SIGNED_OUT_TEXT
+  return ERROR_TEXT
 }
 
 function SharingSetupContent({ onClose }: { readonly onClose: () => void }): React.JSX.Element {
@@ -34,7 +43,8 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
         onClose()
         return
       }
-      setError((current) => ({ id: (current?.id ?? 0) + 1 }))
+      const text = errorText(result)
+      setError((current) => ({ id: (current?.id ?? 0) + 1, text }))
     })
   }
 
@@ -50,9 +60,15 @@ function SharingSetupContent({ onClose }: { readonly onClose: () => void }): Rea
         </DialogHeader>
         {/* Always mounted so it is a live region before text arrives. */}
         <p role="alert" className="text-destructive-text text-sm empty:hidden">
-          {error !== null && <span key={error.id}>{ERROR_TEXT}</span>}
+          {error !== null && <span key={error.id}>{error.text}</span>}
         </p>
         <DialogFooter className="gap-2">
+          {/* After a failure the user is never trapped: close it unanswered, it shows next visit. */}
+          {error !== null && (
+            <Button type="button" variant="ghost" onClick={onClose}>
+              Not now
+            </Button>
+          )}
           {/* aria-disabled, not disabled, while saving: a disabled button drops focus. */}
           <Button
             type="button"

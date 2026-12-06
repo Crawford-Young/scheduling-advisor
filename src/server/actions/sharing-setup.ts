@@ -38,8 +38,15 @@ export async function answerSharingSetup(input: unknown): Promise<SharingSetupRe
   if (!session?.user?.id) return { error: 'Unauthorized' }
   const userId = session.user.id
 
-  const { success } = await ratelimit.limit(userId)
-  if (!success) return { error: 'Too many requests' }
+  // An unreachable limiter (Upstash) must read as an error result, not an unhandled throw.
+  let allowed: boolean
+  try {
+    allowed = (await ratelimit.limit(userId)).success
+  } catch (error) {
+    reportError(error)
+    return { error: 'Failed to check the rate limit' }
+  }
+  if (!allowed) return { error: 'Too many requests' }
 
   const parsed = sharingSetupSchema.safeParse(input)
   if (!parsed.success) return { error: 'Invalid answer' }

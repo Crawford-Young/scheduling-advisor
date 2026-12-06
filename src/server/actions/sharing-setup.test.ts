@@ -56,6 +56,14 @@ describe('answerSharingSetup', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
+  it('returns an error result, never a throw, when the rate limiter is unreachable', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const result = await answerSharingSetup({ accept: true })
+    expect(result).toEqual({ error: 'Failed to check the rate limit' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
   it('accept: friends + shared details + stamped, upserted for the session user', async () => {
     const before = Date.now()
     const result = await answerSharingSetup({ accept: true })

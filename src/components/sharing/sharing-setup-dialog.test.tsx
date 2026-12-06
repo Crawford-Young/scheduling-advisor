@@ -112,6 +112,27 @@ describe('SharingSetupDialog', () => {
     expect(screen.getByRole('alert').firstElementChild).not.toBe(first)
   })
 
+  it('names a rate limit and a signed-out result apart from a failed save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Too many requests' })
+    render(<SharingSetupDialog />)
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Too many requests. Wait a moment')
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Unauthorized' })
+    await user.click(screen.getByRole('button', { name: 'Keep private' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('You are signed out')
+  })
+
+  it('offers "Not now" only after an error, and it closes the dialog unanswered', async () => {
+    const user = userEvent.setup()
+    vi.mocked(answerSharingSetup).mockResolvedValueOnce({ error: 'Failed to save your answer' })
+    render(<SharingSetupDialog />)
+    expect(screen.queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Share with friends' }))
+    await user.click(screen.getByRole('button', { name: 'Not now' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
   it('a thrown action counts as a failed answer, not a crash', async () => {
     const user = userEvent.setup()
     vi.mocked(answerSharingSetup).mockRejectedValueOnce(new Error('network'))
