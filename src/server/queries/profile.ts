@@ -106,7 +106,7 @@ export async function searchUsers(
   options?: { readonly excludeSelf?: boolean },
 ): Promise<readonly UserSearchResult[]> {
   // Self-exclusion is caller intent, not a global truth — the topbar
-  // search deliberately show the viewer their own row, while the
+  // search deliberately shows the viewer their own row, while the
   // add-friend dialog opts out here (in SQL, per this module's
   // single-visibility-enforcement-point contract) so the viewer's row never
   // leaves the server nor consumes one of the result slots.
