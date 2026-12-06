@@ -6,6 +6,9 @@ import { ThreeDayWeekView } from './three-day-week-view'
 
 // The library's own nav bar: each button reports the Sunday its week change
 // lands on, synchronously inside the click, as the real WeekCalendarView does.
+// The markup mirrors @crawfordyoung/ui 0.43.0's CalendarNavBar (the region's
+// first child): Previous and Next carry aria-labels around arrow glyphs, Today
+// has only its text. three-day-week-view.library.test.tsx runs the real one.
 const LIBRARY_WEEKS = {
   'Previous week': '2026-11-29',
   Today: '2026-12-06',
@@ -20,14 +23,25 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
     return (
       <div role="region" aria-label="Week calendar">
         <div>
-          {Object.entries(LIBRARY_WEEKS).map(([label, week]) => (
+          <div>
             <button
-              key={label}
               type="button"
-              aria-label={label}
-              onClick={() => props.onWeekChange?.(week)}
-            />
-          ))}
+              aria-label="Previous week"
+              onClick={() => props.onWeekChange?.(LIBRARY_WEEKS['Previous week'])}
+            >
+              ←
+            </button>
+            <button type="button" onClick={() => props.onWeekChange?.(LIBRARY_WEEKS.Today)}>
+              Today
+            </button>
+          </div>
+          <button
+            type="button"
+            aria-label="Next week"
+            onClick={() => props.onWeekChange?.(LIBRARY_WEEKS['Next week'])}
+          >
+            →
+          </button>
         </div>
       </div>
     )

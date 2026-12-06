@@ -47,8 +47,16 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
 
   function clickLibrary(label: LibraryNavLabel, nextStart: number): void {
     pendingStartRef.current = nextStart
-    wrapperRef.current
-      ?.querySelector<HTMLButtonElement>(`[role="region"] button[aria-label="${label}"]`)
+    // The library's nav bar is the region's first child. Previous and Next
+    // carry aria-labels; Today (0.43.0) has only its text, so match either.
+    const buttons = wrapperRef.current?.querySelectorAll<HTMLButtonElement>(
+      ':scope > [role="region"] > div:first-child button',
+    )
+    Array.from(buttons ?? [])
+      .find(
+        (button) =>
+          button.getAttribute('aria-label') === label || button.textContent?.trim() === label,
+      )
       ?.click()
   }
 
