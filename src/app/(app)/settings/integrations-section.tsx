@@ -4,6 +4,7 @@ import { useTransition } from 'react'
 import { unstable_rethrow, useRouter } from 'next/navigation'
 import { Card, CardHeader, CardContent, Button, toast } from '@/lib/ui'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
+import { InstallAppRow } from '@/components/install/install-app-row'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
 
@@ -71,6 +72,7 @@ export function IntegrationsSection({ status }: IntegrationsSectionProps): React
             </Button>
           )}
         </div>
+        <InstallAppRow />
       </CardContent>
     </Card>
   )

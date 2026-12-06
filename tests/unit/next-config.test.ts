@@ -74,3 +74,21 @@ describe('next.config Content-Security-Policy (AdSense, #129)', () => {
     expect(directives.get('img-src')).toEqual(expect.arrayContaining(['https:']))
   })
 })
+
+// The installable app (cybond-specs#5): /sw.js registers under worker-src,
+// which falls back to script-src, and /manifest.webmanifest loads under
+// manifest-src, which falls back to default-src. A directive of either name
+// added later would replace that fallback, so it must keep 'self'.
+describe('next.config Content-Security-Policy (installable app)', () => {
+  it('lets the page register the same-origin service worker', async () => {
+    const directives = await cspDirectives()
+    const workerSrc = directives.get('worker-src') ?? directives.get('script-src')
+    expect(workerSrc).toContain("'self'")
+  })
+
+  it('lets the page load the same-origin manifest', async () => {
+    const directives = await cspDirectives()
+    const manifestSrc = directives.get('manifest-src') ?? directives.get('default-src')
+    expect(manifestSrc).toContain("'self'")
+  })
+})

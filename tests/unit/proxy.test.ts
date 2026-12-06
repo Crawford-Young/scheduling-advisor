@@ -46,6 +46,13 @@ const PUBLIC_PATHS = [
   '/definitely-not-a-real-page',
   // Public browser-error sink: signed-out visitors post to it.
   '/api/client-errors',
+  // The installable app (cybond-specs#5): the browser fetches these without
+  // cookies, so an auth redirect would make the app uninstallable.
+  '/manifest.webmanifest',
+  '/sw.js',
+  '/icons/icon-192.png',
+  '/icons/maskable-512.png',
+  '/apple-icon.png',
 ]
 
 const PROTECTED_PATHS = [
