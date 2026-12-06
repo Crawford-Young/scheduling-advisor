@@ -2,6 +2,7 @@ import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { getLatestConversation } from '@/server/actions/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getActiveSignupDeal } from '@/server/promotions'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
 import React from 'react'
 
@@ -18,6 +19,16 @@ export default async function ChatIndexPage(): Promise<React.JSX.Element> {
   const latest = await getLatestConversation()
   if (latest) redirect(`/chat/${latest.id}`)
 
-  const tokenBalance = await getTokenBalance(session.user.id)
-  return <FullPageChatLayout conversation={null} initialMessages={[]} tokenBalance={tokenBalance} />
+  const [tokenBalance, signupDeal] = await Promise.all([
+    getTokenBalance(session.user.id),
+    getActiveSignupDeal(),
+  ])
+  return (
+    <FullPageChatLayout
+      conversation={null}
+      initialMessages={[]}
+      tokenBalance={tokenBalance}
+      signupDeal={signupDeal}
+    />
+  )
 }

@@ -320,6 +320,16 @@ describe('ChatSurface', () => {
       renderSurface({ initialTokenBalance: 1 })
       expect(screen.getByRole('textbox')).toBeInTheDocument()
     })
+
+    it('names an active signup deal in the CTA (cybond-specs#21)', () => {
+      renderSurface({ initialTokenBalance: 0, signupDeal: { label: 'Launch week', tokens: 50 } })
+      expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
+    })
+
+    it('shows no deal note when no signup deal is active', () => {
+      renderSurface({ initialTokenBalance: 0, signupDeal: null })
+      expect(screen.queryByText(/free tokens/i)).not.toBeInTheDocument()
+    })
   })
 
   describe('error passthrough', () => {

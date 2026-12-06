@@ -30,6 +30,7 @@ interface MockChatSurfaceProps {
   readonly onEventResolved?: (toolCallId: string, outcome: 'confirmed' | 'denied') => void
   readonly inlineDayPreview?: boolean
   readonly onTitleGenerated?: (title: string) => void
+  readonly signupDeal?: { readonly label: string; readonly tokens: number } | null
 }
 
 const PROPOSAL_A: MockProposal = {
@@ -60,6 +61,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEventResolved,
     inlineDayPreview,
     onTitleGenerated,
+    signupDeal,
   }: MockChatSurfaceProps) => {
     React.useEffect(() => {
       chatSurfaceMountCount += 1
@@ -72,6 +74,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         <span data-testid="cs-token-balance">{initialTokenBalance}</span>
         <span data-testid="cs-prefill">{prefill ?? 'none'}</span>
         <span data-testid="cs-inline-preview">{String(inlineDayPreview)}</span>
+        <span data-testid="cs-signup-deal">{signupDeal ? signupDeal.label : 'none'}</span>
         <button onClick={() => void onEnsureConversation?.()}>ensure</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_A)}>propose-a</button>
         <button onClick={() => onEventProposed?.(PROPOSAL_B)}>propose-b</button>
@@ -443,6 +446,26 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
 
       expect(screen.getByTestId('cs-inline-preview')).toHaveTextContent('true')
+    })
+
+    it('hands its ChatSurface the active signup deal for the top-up note', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+
+      render(<ChatPopup signupDeal={{ label: 'Launch week', tokens: 50 }} />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+
+      expect(screen.getByTestId('cs-signup-deal')).toHaveTextContent('Launch week')
+    })
+
+    it('hands its ChatSurface no deal by default', async () => {
+      getLatestConversationMock.mockResolvedValue(null)
+
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+
+      expect(screen.getByTestId('cs-signup-deal')).toHaveTextContent('none')
     })
 
     it('re-seeds the conversation after onEnsureConversation lazily creates one, so auto-title can fire', async () => {

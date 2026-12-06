@@ -57,6 +57,7 @@ let capturedOnEventResolved:
 let capturedCarriedProposals: readonly EventProposal[] | undefined
 let capturedOnTitleGenerated: ((title: string) => void) | undefined
 let capturedOnEnsureConversation: (() => Promise<{ id: string }>) | undefined
+let capturedSignupDeal: { readonly label: string; readonly tokens: number } | null | undefined
 let chatSurfaceMounts = 0
 
 vi.mock('@/components/chat/chat-surface', () => ({
@@ -72,6 +73,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     inlineDayPreview,
     onTitleGenerated,
     onEnsureConversation,
+    signupDeal,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -93,7 +95,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
     inlineDayPreview?: boolean
     onTitleGenerated?: (title: string) => void
     onEnsureConversation?: () => Promise<{ id: string }>
+    signupDeal?: { readonly label: string; readonly tokens: number } | null
   }) => {
+    capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
     capturedOnEnsureConversation = onEnsureConversation
     React.useEffect(() => {
@@ -379,6 +383,19 @@ describe('FullPageChatLayout', () => {
       )
       expect(capturedInitialBalance).toBe(42)
       expect(capturedInitialMessages).toBe(initialMessages)
+    })
+
+    it('hands ChatSurface the active signup deal for the top-up note', () => {
+      const deal = { label: 'Launch week', tokens: 50 }
+      render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={initialMessages}
+          tokenBalance={0}
+          signupDeal={deal}
+        />,
+      )
+      expect(capturedSignupDeal).toEqual(deal)
     })
   })
 

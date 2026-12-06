@@ -13,6 +13,7 @@ import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import type { CalendarEvent } from '@/lib/ui'
+import type { SignupDeal } from '@/lib/signup-deal'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
 
 const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> = {
@@ -78,12 +79,15 @@ export interface FullPageChatLayoutProps {
   readonly conversation: ConversationRow | null
   readonly initialMessages: readonly ConversationMessage[]
   readonly tokenBalance: number
+  /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
+  readonly signupDeal?: SignupDeal | null
 }
 
 export function FullPageChatLayout({
   conversation,
   initialMessages,
   tokenBalance: initialBalance,
+  signupDeal,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   const isPhone = React.useSyncExternalStore(
@@ -256,6 +260,7 @@ export function FullPageChatLayout({
               carriedProposals={carriedProposals}
               inlineDayPreview={isPhone}
               onTitleGenerated={setTitle}
+              signupDeal={signupDeal}
             />
           </div>
         </Panel>
