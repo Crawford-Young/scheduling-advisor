@@ -6,8 +6,9 @@ import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 // cybond-specs#11 WP4: the status tones moved from raw palette classes to the
 // library's tone-as-text tokens. jsdom/happy-dom compute no contrast, so the
 // proof is axe in a real browser, on each touched view, in BOTH themes.
+// Habits takes ?all=1: its completed one-off is hidden in the habits-only default.
 const ROUTES = [
-  { path: '/habits', ready: 'E2E completed errand' },
+  { path: '/habits?all=1', ready: 'E2E completed errand' },
   { path: '/reflections', ready: 'Planning the week' },
   { path: '/chat', ready: 'Reflections' },
   { path: '/tokens', ready: 'Cy chat' },
@@ -26,7 +27,7 @@ const PILL_PX = 32
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const PHONE_ROUTES = [
   { path: '/calendar', ready: 'New event' },
-  { path: '/habits', ready: 'E2E completed errand' },
+  { path: '/habits?all=1', ready: 'E2E completed errand' },
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },

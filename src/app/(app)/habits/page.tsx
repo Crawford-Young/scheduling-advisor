@@ -9,21 +9,25 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
-import { EmptyState, StaggerReveal } from '@/lib/ui'
+import { Repeat } from 'lucide-react'
+import { StaggerReveal } from '@/lib/ui'
+import { EmptyPanel } from '@/components/common/empty-panel'
 import { MemberAd } from '@/components/ads/member-ad'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
 import { NewHabitButton } from '@/components/habits/new-habit-button'
+import { ShowAllEventsSwitch } from '@/components/habits/show-all-events-switch'
 import {
-  HabitTable,
-  OneOffEventsTable,
-  SeriesTable,
+  HabitList,
+  OneOffEventList,
+  SeriesList,
   type HabitRow,
   type OneOffEventRow,
   type StandaloneSeriesRow,
-} from '@/components/habits/habit-table'
+} from '@/components/habits/habit-list'
 import type { SeriesActionsRow } from '@/components/habits/use-row-actions'
 import { listHabits, nextSeriesStart, type Habit } from '@/lib/habits'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { isShowAllEvents } from '@/lib/habits-view'
 
 const editParamSchema = z.uuid()
 
@@ -88,7 +92,7 @@ function toHabitRow(habit: Habit<SeriesRowDb>): HabitRow {
 }
 
 interface HabitsPageProps {
-  readonly searchParams: Promise<{ edit?: string }>
+  readonly searchParams: Promise<{ edit?: string; all?: string | string[] }>
 }
 
 export default async function HabitsPage({
@@ -97,7 +101,9 @@ export default async function HabitsPage({
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
 
-  const { edit } = await searchParams
+  const { edit, all } = await searchParams
+  // Habits only unless the header switch asked for every event (?all=1).
+  const showAll = isShowAllEvents(all)
 
   // Read-path-safe sweeps: TTL cleanup first, then slide the generation window.
   await safeDeleteExpiredEvents()
@@ -110,7 +116,8 @@ export default async function HabitsPage({
 
   const [events, oneOffEvents, seriesRows, timeZone] = await Promise.all([
     getUserEvents(),
-    getStandaloneEvents(),
+    // The one-off list is only read when it is shown.
+    showAll ? getStandaloneEvents() : Promise.resolve([]),
     getSeriesForUser(session.user.id),
     getViewerTimeZone(),
   ])
@@ -129,7 +136,7 @@ export default async function HabitsPage({
       : null
 
   const repeatingRows: StandaloneSeriesRow[] = seriesRows
-    .filter((s) => !s.tracked)
+    .filter((s) => showAll && !s.tracked)
     .map((s) => ({
       ...toSeriesActionsRow(s),
       nextOccurrenceIso: toIso(nextSeriesStart(s.id, events, now)),
@@ -139,10 +146,11 @@ export default async function HabitsPage({
   return (
     <>
       <ViewTransition enter="reveal-enter" default="none">
-        <StaggerReveal className="mx-auto max-w-5xl space-y-10">
+        <StaggerReveal className="mx-auto max-w-5xl space-y-6">
           <section className="space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
               <h1 className="flex-1 text-lg font-semibold">Habits</h1>
+              <ShowAllEventsSwitch checked={showAll} />
               <NewHabitButton
                 use24h={use24h}
                 defaultVisibility={prefs?.defaultVisibility ?? 'private'}
@@ -151,45 +159,45 @@ export default async function HabitsPage({
             </div>
 
             {habitRows.length === 0 ? (
-              <div className="flex flex-col items-center gap-4">
-                <EmptyState message="No habits yet. Add one or ask Cy to plan your week." />
-                <OpenChatButton label="Plan with Cy" />
-              </div>
+              <EmptyPanel
+                icon={Repeat}
+                title="No habits yet"
+                description="Add one or ask Cy to plan your week."
+                action={<OpenChatButton label="Plan with Cy" />}
+              />
             ) : (
-              <div className="overflow-x-auto">
-                <HabitTable
-                  items={habitRows}
-                  use24h={use24h}
-                  initialEditId={initialEditId}
-                  shareDetailsByDefault={shareDetailsByDefault}
-                />
-              </div>
+              <HabitList
+                items={habitRows}
+                use24h={use24h}
+                initialEditId={initialEditId}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             )}
           </section>
 
+          {showAll && repeatingRows.length === 0 && oneOffRows.length === 0 && (
+            <p className="text-muted-foreground text-sm">No repeating or one-off events.</p>
+          )}
+
           {repeatingRows.length > 0 && (
-            <section className="space-y-4">
-              <h2 className="text-lg font-semibold">Repeating events</h2>
-              <div className="overflow-x-auto">
-                <SeriesTable
-                  items={repeatingRows}
-                  use24h={use24h}
-                  shareDetailsByDefault={shareDetailsByDefault}
-                />
-              </div>
+            <section className="space-y-2">
+              <h2 className="text-base font-semibold">Repeating events</h2>
+              <SeriesList
+                items={repeatingRows}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             </section>
           )}
 
           {oneOffRows.length > 0 && (
-            <section className="space-y-4">
-              <h2 className="text-lg font-semibold">One-off events</h2>
-              <div className="overflow-x-auto">
-                <OneOffEventsTable
-                  items={oneOffRows}
-                  use24h={use24h}
-                  shareDetailsByDefault={shareDetailsByDefault}
-                />
-              </div>
+            <section className="space-y-2">
+              <h2 className="text-base font-semibold">One-off events</h2>
+              <OneOffEventList
+                items={oneOffRows}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+              />
             </section>
           )}
         </StaggerReveal>
