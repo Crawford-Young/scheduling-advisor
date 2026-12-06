@@ -246,6 +246,13 @@
       "when": 1796552929660,
       "tag": "0034_first_run_done_at",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796596434343,
+      "tag": "0035_promotions",
+      "breakpoints": true
     }
   ]
 }

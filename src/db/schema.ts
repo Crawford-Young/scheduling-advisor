@@ -11,6 +11,7 @@ import {
   index,
   uniqueIndex,
   boolean,
+  check,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -172,11 +173,64 @@ export const tokenLedger = pgTable(
     userId: text('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    type: text('type', { enum: ['monthly_grant', 'purchase', 'usage'] }).notNull(),
+    // A plain text column: 'promotion' (cybond-specs#21) needed no SQL change.
+    type: text('type', { enum: ['monthly_grant', 'purchase', 'usage', 'promotion'] }).notNull(),
     amount: integer('amount').notNull(),
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
   (t) => [index('token_ledger_user_id_idx').on(t.userId)],
+)
+
+// ── Promotions (cybond-specs#21) ─────────────────────────────────────────────
+// A dated token deal. `signup` deals have no code and are granted on a new
+// account's first sign-in; `code` deals are redeemed on the Tokens page. Rows
+// are managed by `scripts/db/promotions.mjs`, never seeded. Rules:
+// docs/agents/promotions.md.
+
+export const promotions = pgTable(
+  'promotions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    // Null for a signup deal; matched trimmed and case-insensitively.
+    code: text('code'),
+    // Shown to people as "<label>: N free tokens".
+    label: text('label').notNull(),
+    tokens: integer('tokens').notNull(),
+    kind: text('kind', { enum: ['signup', 'code'] }).notNull(),
+    startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }).notNull(),
+    endsAt: timestamp('ends_at', { withTimezone: true, mode: 'date' }).notNull(),
+    // Total grants allowed across all users; null = no cap.
+    maxGrants: integer('max_grants'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('promotions_code_lower_idx').on(sql`lower(${t.code})`),
+    check('promotions_tokens_positive', sql`${t.tokens} > 0`),
+    check('promotions_max_grants_positive', sql`${t.maxGrants} IS NULL OR ${t.maxGrants} > 0`),
+    check('promotions_window_ordered', sql`${t.endsAt} > ${t.startsAt}`),
+    check('promotions_code_matches_kind', sql`(${t.kind} = 'code') = (${t.code} IS NOT NULL)`),
+  ],
+)
+
+export const promotionGrants = pgTable(
+  'promotion_grants',
+  {
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    promotionId: uuid('promotion_id')
+      .notNull()
+      .references(() => promotions.id),
+    grantedAt: timestamp('granted_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    // The id the grant's token_ledger credit is written with. Chosen before the
+    // credit exists (neon-http has no transactions), so a grant whose ledger row
+    // is missing is detectable and its retry can never credit twice.
+    ledgerEntryId: uuid('ledger_entry_id').notNull().unique(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.userId, t.promotionId] }),
+    index('promotion_grants_promotion_id_idx').on(t.promotionId),
+  ],
 )
 
 // ── Event series (Wave 4) ────────────────────────────────────────────────────
