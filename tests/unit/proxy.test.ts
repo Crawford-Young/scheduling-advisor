@@ -55,6 +55,7 @@ const PROTECTED_PATHS = [
   '/calendar/anything',
   '/chat/abc123',
   '/feed',
+  '/me',
   '/friends',
   '/friends/anything',
   '/reflections',

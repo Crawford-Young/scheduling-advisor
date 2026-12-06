@@ -38,7 +38,7 @@ export default auth((req) => {
  */
 export const config = {
   matcher: [
-    '/(calendar|chat|feed|friends|habits|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
+    '/(calendar|chat|feed|friends|habits|me|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
     // Every API route except the public browser-error sink, which signed-out
     // visitors post to. Excluded here rather than exempted in the handler, so
     // Auth.js never does a session lookup for it.

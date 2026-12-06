@@ -18,6 +18,7 @@ const WARM_ROUTES = [
   '/tokens',
   '/feed',
   '/reflections',
+  '/me',
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200

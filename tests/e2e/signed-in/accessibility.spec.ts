@@ -11,6 +11,7 @@ const ROUTES = [
   { path: '/reflections', ready: 'Planning the week' },
   { path: '/tokens', ready: 'Cy chat' },
   { path: '/settings', ready: 'Show intro animation' },
+  { path: '/me', ready: 'Sign out' },
 ] as const
 const THEMES = ['light', 'dark'] as const
 // A first visit to a route the setup does not warm compiles it on the dev server.
