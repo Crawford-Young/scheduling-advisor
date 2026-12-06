@@ -29,6 +29,7 @@ import {
   type EventSelectionContext,
   type LockedChangeContext,
 } from '@/lib/ui'
+import type { FixedConfirmContext } from '@/components/calendar/fixed-confirm'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { localDayDiff, shiftLocalDays } from '@/lib/calendar-shift'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
@@ -39,10 +40,8 @@ import { deleteEvents, editEvents, moveEvents } from '@/server/actions/event-bul
 export interface SelectionToolbarProps {
   /** The library's selection slot context; only `selectedEvents` and `clear` are used. */
   readonly ctx: EventSelectionContext
-  /** Ids of the events STORED fixed (the page's `events` prop, not the library's copy). */
-  readonly fixedIds: ReadonlySet<string>
   /** The page's fixed-event question (`useFixedConfirm().confirm`). */
-  readonly confirmFixed: (ctx: LockedChangeContext) => Promise<boolean>
+  readonly confirmFixed: (ctx: FixedConfirmContext) => Promise<boolean>
   /** Runs after every server call, success or error: the page's refreshAndResync. */
   readonly onChanged: () => void
 }
@@ -122,40 +121,60 @@ const FIXED_OPTIONS = [
  * library's `selectionToolbar` slot (its `role="toolbar"` "Selected events").
  * Every action is ONE bulk server call (never the library's per-event fan-out,
  * which would reach the page's single-event dialogs). A selection holding a
- * stored-fixed event asks the fixed question first and sends `allowFixed`;
- * declining changes nothing. resyncToken interaction: nothing here is applied
+ * locked event (the library's own flag) asks the fixed question first, naming
+ * the whole selection, and sends `allowFixed`; declining changes nothing. One
+ * call runs at a time. resyncToken interaction: nothing here is applied
  * optimistically; `onChanged` (refreshAndResync) re-seeds the grid from the
  * fresh rows, and a success also clears the selection.
  */
 export function SelectionToolbar({
   ctx,
-  fixedIds,
   confirmFixed,
   onChanged,
 }: SelectionToolbarProps): React.JSX.Element {
   const selected = ctx.selectedEvents
   const ids = selected.map((e) => e.id)
-  const fixedSelected = selected.filter((e) => fixedIds.has(e.id))
+  // The library's own `locked` (its copy, flipped at once by the chip), not
+  // the stored rows, which lag until the refresh lands.
+  const fixedSelected = selected.filter((e) => e.locked === true)
   const [deleteOpen, setDeleteOpen] = React.useState(false)
   const [editOpen, setEditOpen] = React.useState(false)
   const [color, setColor] = React.useState(KEEP)
   const [visibility, setVisibility] = React.useState(KEEP)
   const [fixed, setFixed] = React.useState(KEEP)
+  // One bulk call at a time: the ref stops a second call in the same tick,
+  // the state disables the actions until the call settles.
+  const inFlightRef = React.useRef(false)
+  const [pending, setPending] = React.useState(false)
   const idBase = React.useId()
 
   // null = the person declined the fixed question; otherwise the allowFixed spread.
+  // `total`: the action covers the whole selection, so a mixed one says so.
   async function fixedGate(
     action: LockedChangeContext['action'],
   ): Promise<{ allowFixed?: true } | null> {
     if (fixedSelected.length === 0) return {}
-    const ok = await confirmFixed({ action, events: fixedSelected })
+    const ok = await confirmFixed({ action, events: fixedSelected, total: selected.length })
     return ok ? { allowFixed: true } : null
   }
 
-  function finish(result: BulkResult, failure: string): void {
-    if ('error' in result) toast.error(failure)
-    else ctx.clear()
-    onChanged()
+  // Runs one bulk call: an error result or a thrown call (network, server
+  // crash) toasts; success clears the selection; either way the grid resyncs.
+  async function run(call: () => Promise<BulkResult>, failure: string): Promise<void> {
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+    setPending(true)
+    try {
+      const result = await call()
+      if ('error' in result) toast.error(failure)
+      else ctx.clear()
+    } catch {
+      toast.error(failure)
+    } finally {
+      inFlightRef.current = false
+      setPending(false)
+      onChanged()
+    }
   }
 
   async function moveTo(date: Date | undefined): Promise<void> {
@@ -169,13 +188,13 @@ export function SelectionToolbar({
       startAt: shiftLocalDays(e.start, days),
       endAt: shiftLocalDays(e.end, days),
     }))
-    finish(await moveEvents({ moves, ...gate }), 'Could not move events — calendar restored')
+    await run(() => moveEvents({ moves, ...gate }), 'Could not move events — calendar restored')
   }
 
   async function remove(): Promise<void> {
     const gate = await fixedGate('delete')
     if (gate === null) return
-    finish(await deleteEvents({ ids, ...gate }), 'Could not delete events — calendar restored')
+    await run(() => deleteEvents({ ids, ...gate }), 'Could not delete events — calendar restored')
   }
 
   function askDelete(): void {
@@ -189,7 +208,10 @@ export function SelectionToolbar({
     const patch = toPatch(color, visibility, fixed)
     const gate = await fixedGate('edit')
     if (gate === null) return
-    finish(await editEvents({ ids, patch, ...gate }), 'Could not edit events — calendar restored')
+    await run(
+      () => editEvents({ ids, patch, ...gate }),
+      'Could not edit events — calendar restored',
+    )
   }
 
   function openEdit(): void {
@@ -207,15 +229,27 @@ export function SelectionToolbar({
       <DatePicker
         onValueChange={(date) => void moveTo(date)}
         renderTrigger={() => (
-          <Button type="button" variant="outline" className={CONTROL_CLASS}>
+          <Button type="button" variant="outline" className={CONTROL_CLASS} disabled={pending}>
             Move to…
           </Button>
         )}
       />
-      <Button type="button" variant="outline" className={CONTROL_CLASS} onClick={openEdit}>
+      <Button
+        type="button"
+        variant="outline"
+        className={CONTROL_CLASS}
+        disabled={pending}
+        onClick={openEdit}
+      >
         Edit…
       </Button>
-      <Button type="button" variant="outline" className={CONTROL_CLASS} onClick={askDelete}>
+      <Button
+        type="button"
+        variant="outline"
+        className={CONTROL_CLASS}
+        disabled={pending}
+        onClick={askDelete}
+      >
         Delete
       </Button>
       <Button type="button" variant="ghost" className={CONTROL_CLASS} onClick={ctx.clear}>

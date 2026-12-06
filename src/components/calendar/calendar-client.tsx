@@ -106,8 +106,9 @@ function toLibraryEvent(e: AppCalendarEvent): LibraryCalendarEvent {
     completed: e.status === 'completed',
     completable: true,
     // Fixed → the library's `locked`: drives the chip's lock affordance, and
-    // the library gates move/resize on locked rows client-side. This is the
-    // ONLY place the app speaks `locked`.
+    // the library gates move/resize/delete on locked rows client-side. This is
+    // the only place the app WRITES `locked`; the delete, move and toolbar
+    // paths read it back, since the library confirms on its own copy.
     locked: e.fixed ?? undefined,
   }
 }
@@ -306,11 +307,6 @@ export function CalendarClient({
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
   const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
-  // Server truth for the toolbar's fixed question: the STORED flag, by id.
-  const fixedIds = React.useMemo(
-    () => new Set(events.filter((e) => e.fixed === true).map((e) => e.id)),
-    [events],
-  )
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
@@ -396,11 +392,13 @@ export function CalendarClient({
     deleteNow(target)
   }
 
-  // A stored-fixed event reaches here only after the library's "This is a
-  // fixed event" confirm (confirmLockedChange), so it is deleted at once
-  // rather than asked about a second time; any other event asks here.
+  // A locked event reaches here only after the library's "This is a fixed
+  // event" confirm (confirmLockedChange), so it is deleted at once rather than
+  // asked about a second time; any other event asks here. It branches on the
+  // LIBRARY event's `locked` — the flag the library confirmed on, toggled at
+  // once by the chip — not the stored row, which lags until the refresh lands.
   function handleEventDelete(libEvent: LibraryCalendarEvent): void {
-    if (fixedIds.has(libEvent.id)) deleteNow(libEvent)
+    if (libEvent.locked === true) deleteNow(libEvent)
     else setDeleteTarget(libEvent)
   }
 
@@ -415,16 +413,18 @@ export function CalendarClient({
   // Move and resize both land here, batched per task: a group drag fires one
   // onEventMove per selected event, and all of them persist in ONE moveEvents
   // call (one move per id; a later callback for the same id wins). The library
-  // has already asked before touching a fixed event (confirmLockedChange), so
-  // a stored-fixed id sends allowFixed. resyncToken: refreshAndResync() once.
+  // has already asked before touching a locked event (confirmLockedChange), so
+  // a library-locked event (the flag it confirmed on) sends allowFixed.
+  // resyncToken: refreshAndResync() once.
   const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
     const byId = new Map(moved.map((e) => [e.id, e]))
-    const moves = [...byId.values()].map((e) => ({
+    const latest = [...byId.values()]
+    const moves = latest.map((e) => ({
       id: e.id,
       startAt: new Date(e.start).toISOString(),
       endAt: new Date(e.end).toISOString(),
     }))
-    const anyFixed = moves.some((m) => fixedIds.has(m.id))
+    const anyFixed = latest.some((e) => e.locked === true)
     startTransition(async () => {
       const result = await moveEvents({ moves, ...(anyFixed ? { allowFixed: true } : {}) })
       if ('error' in result) {
@@ -610,7 +610,6 @@ export function CalendarClient({
             selectionToolbar={(ctx) => (
               <SelectionToolbar
                 ctx={ctx}
-                fixedIds={fixedIds}
                 confirmFixed={fixed.confirm}
                 onChanged={refreshAndResync}
               />

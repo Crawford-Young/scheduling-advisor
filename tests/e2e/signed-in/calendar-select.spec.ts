@@ -426,7 +426,8 @@ test.describe('at 1280px', () => {
     // The toolbar asks before Move to…, Edit and Delete; Cancel each time.
     await selectChips(page, region, [fixed, other])
     await moveSelectionTo(page, sunday + 5 * DAY_MS)
-    await expect(fixedQuestion(page)).toContainText(`Move "${fixed}" anyway?`)
+    // The bulk action covers the whole selection, so the question says so.
+    await expect(fixedQuestion(page)).toContainText(`Move 2 events, including fixed "${fixed}"?`)
     await fixedQuestion(page).getByRole('button', { name: 'Cancel' }).click()
     await expect(toolbar(page)).toContainText('2 selected')
 
@@ -435,11 +436,11 @@ test.describe('at 1280px', () => {
     await edit.getByRole('combobox', { name: 'Color' }).click()
     await page.getByRole('option', { name: 'Red', exact: true }).click()
     await edit.getByRole('button', { name: 'Save' }).click()
-    await expect(fixedQuestion(page)).toContainText(`Edit "${fixed}" anyway?`)
+    await expect(fixedQuestion(page)).toContainText(`Edit 2 events, including fixed "${fixed}"?`)
     await fixedQuestion(page).getByRole('button', { name: 'Cancel' }).click()
 
     await toolbar(page).getByRole('button', { name: 'Delete' }).click()
-    await expect(fixedQuestion(page)).toContainText(`Delete "${fixed}" anyway?`)
+    await expect(fixedQuestion(page)).toContainText(`Delete 2 events, including fixed "${fixed}"?`)
     await fixedQuestion(page).getByRole('button', { name: 'Cancel' }).click()
     await expect(toolbar(page)).toContainText('2 selected')
 

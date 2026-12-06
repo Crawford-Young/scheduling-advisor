@@ -8,7 +8,7 @@ import { SelectionToolbar } from './selection-toolbar'
 
 // cybond-specs#19: the multi-select toolbar. It calls the bulk server actions
 // itself (never the library's per-event fan-out), asks before touching a
-// stored-fixed event, and a declined question changes nothing.
+// locked event (the library's own flag), and a declined question changes nothing.
 
 const moveEventsMock = vi.fn()
 const deleteEventsMock = vi.fn()
@@ -102,8 +102,9 @@ const WORK: CalendarEvent = {
   title: 'Work',
   start: new Date(2026, 0, 7, 14).toISOString(),
   end: new Date(2026, 0, 7, 15, 30).toISOString(),
-  locked: true,
 }
+// WORK as the library holds it once its chip is locked (marked fixed).
+const LOCKED_WORK: CalendarEvent = { ...WORK, locked: true }
 
 interface Setup {
   readonly ctx: EventSelectionContext
@@ -113,15 +114,16 @@ interface Setup {
 
 function setup({
   events = [WORK, RUN],
-  fixedIds = [],
+  lockedIds = [],
   answer = true,
 }: {
   readonly events?: readonly CalendarEvent[]
-  readonly fixedIds?: readonly string[]
+  /** Ids the LIBRARY holds locked (its own copy, toggled at once by the chip). */
+  readonly lockedIds?: readonly string[]
   readonly answer?: boolean
 } = {}): Setup {
   const ctx: EventSelectionContext = {
-    selectedEvents: events,
+    selectedEvents: events.map((e) => (lockedIds.includes(e.id) ? { ...e, locked: true } : e)),
     clear: vi.fn(),
     moveByDays: vi.fn(),
     deleteSelected: vi.fn(),
@@ -133,12 +135,7 @@ function setup({
   const onChanged = vi.fn<() => void>()
   render(
     <main>
-      <SelectionToolbar
-        ctx={ctx}
-        fixedIds={new Set(fixedIds)}
-        confirmFixed={confirmFixed}
-        onChanged={onChanged}
-      />
+      <SelectionToolbar ctx={ctx} confirmFixed={confirmFixed} onChanged={onChanged} />
     </main>,
   )
   return { ctx, confirmFixed, onChanged }
@@ -216,17 +213,17 @@ describe('SelectionToolbar', () => {
 
     it('asks about the fixed events first and sends allowFixed once confirmed', async () => {
       const user = userEvent.setup()
-      const { confirmFixed, onChanged } = setup({ fixedIds: ['b'] })
+      const { confirmFixed, onChanged } = setup({ lockedIds: ['b'] })
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
 
       await waitFor(() => expect(onChanged).toHaveBeenCalled())
-      expect(confirmFixed).toHaveBeenCalledWith({ action: 'move', events: [WORK] })
+      expect(confirmFixed).toHaveBeenCalledWith({ action: 'move', events: [LOCKED_WORK], total: 2 })
       expect(moveEventsMock).toHaveBeenCalledWith(expect.objectContaining({ allowFixed: true }))
     })
 
     it('changes nothing when the fixed question is declined', async () => {
       const user = userEvent.setup()
-      const { ctx, confirmFixed, onChanged } = setup({ fixedIds: ['b'], answer: false })
+      const { ctx, confirmFixed, onChanged } = setup({ lockedIds: ['b'], answer: false })
       await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
 
       await waitFor(() => expect(confirmFixed).toHaveBeenCalled())
@@ -287,18 +284,22 @@ describe('SelectionToolbar', () => {
 
     it('with a fixed event asks only the fixed question, then deletes with allowFixed', async () => {
       const user = userEvent.setup()
-      const { confirmFixed, onChanged } = setup({ fixedIds: ['b'] })
+      const { confirmFixed, onChanged } = setup({ lockedIds: ['b'] })
       await user.click(screen.getByRole('button', { name: 'Delete' }))
 
       await waitFor(() => expect(onChanged).toHaveBeenCalled())
       expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-      expect(confirmFixed).toHaveBeenCalledWith({ action: 'delete', events: [WORK] })
+      expect(confirmFixed).toHaveBeenCalledWith({
+        action: 'delete',
+        events: [LOCKED_WORK],
+        total: 2,
+      })
       expect(deleteEventsMock).toHaveBeenCalledWith({ ids: ['b', 'a'], allowFixed: true })
     })
 
     it('a declined fixed question deletes nothing', async () => {
       const user = userEvent.setup()
-      const { confirmFixed, onChanged } = setup({ fixedIds: ['b'], answer: false })
+      const { confirmFixed, onChanged } = setup({ lockedIds: ['b'], answer: false })
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await waitFor(() => expect(confirmFixed).toHaveBeenCalled())
       expect(deleteEventsMock).not.toHaveBeenCalled()
@@ -308,7 +309,7 @@ describe('SelectionToolbar', () => {
     it('toasts a failed delete', async () => {
       deleteEventsMock.mockResolvedValueOnce({ error: 'Not found' })
       const user = userEvent.setup()
-      const { ctx, onChanged } = setup({ fixedIds: ['b'] })
+      const { ctx, onChanged } = setup({ lockedIds: ['b'] })
       await user.click(screen.getByRole('button', { name: 'Delete' }))
       await waitFor(() =>
         expect(toastErrorMock).toHaveBeenCalledWith('Could not delete events — calendar restored'),
@@ -376,13 +377,13 @@ describe('SelectionToolbar', () => {
 
     it('asks about fixed events before saving, and sends allowFixed once confirmed', async () => {
       const user = userEvent.setup()
-      const { confirmFixed, onChanged } = setup({ fixedIds: ['b'] })
+      const { confirmFixed, onChanged } = setup({ lockedIds: ['b'] })
       const dialog = await openEdit(user)
       await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Fixed' }), 'flexible')
       await user.click(within(dialog).getByRole('button', { name: 'Save' }))
 
       await waitFor(() => expect(onChanged).toHaveBeenCalled())
-      expect(confirmFixed).toHaveBeenCalledWith({ action: 'edit', events: [WORK] })
+      expect(confirmFixed).toHaveBeenCalledWith({ action: 'edit', events: [LOCKED_WORK], total: 2 })
       expect(editEventsMock).toHaveBeenCalledWith({
         ids: ['b', 'a'],
         patch: { fixed: false },
@@ -392,7 +393,7 @@ describe('SelectionToolbar', () => {
 
     it('a declined fixed question saves nothing', async () => {
       const user = userEvent.setup()
-      const { confirmFixed, onChanged } = setup({ fixedIds: ['b'], answer: false })
+      const { confirmFixed, onChanged } = setup({ lockedIds: ['b'], answer: false })
       const dialog = await openEdit(user)
       await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Color' }), 'red')
       await user.click(within(dialog).getByRole('button', { name: 'Save' }))
@@ -425,6 +426,103 @@ describe('SelectionToolbar', () => {
         expect(toastErrorMock).toHaveBeenCalledWith('Could not edit events — calendar restored'),
       )
       expect(onChanged).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // The fixed question keys off each selected event's own `locked` (the
+  // library's copy, flipped at once by the chip), never the stored rows, which
+  // lag until the refresh lands.
+  describe('fixed flag source', () => {
+    it('a chip just unmarked fixed gets the plain delete question, no fixed one', async () => {
+      const user = userEvent.setup()
+      const { confirmFixed } = setup({ events: [{ ...LOCKED_WORK, locked: false }, RUN] })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      expect(await screen.findByRole('alertdialog')).toHaveAccessibleName('Delete 2 events?')
+      expect(confirmFixed).not.toHaveBeenCalled()
+    })
+
+    it('a chip just marked fixed is asked about, and the call sends allowFixed', async () => {
+      const user = userEvent.setup()
+      const { confirmFixed, onChanged } = setup({ events: [RUN, LOCKED_WORK] })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(onChanged).toHaveBeenCalled())
+      expect(confirmFixed).toHaveBeenCalledWith({
+        action: 'delete',
+        events: [LOCKED_WORK],
+        total: 2,
+      })
+      expect(deleteEventsMock).toHaveBeenCalledWith({ ids: ['a', 'b'], allowFixed: true })
+    })
+  })
+
+  // A call in flight disables the actions (no double Delete); a thrown call
+  // (network, server crash) toasts and resyncs like an error result.
+  describe('in flight', () => {
+    function deferred(): {
+      readonly promise: Promise<unknown>
+      readonly resolve: (v: unknown) => void
+    } {
+      let resolve: (v: unknown) => void = () => undefined
+      const promise = new Promise<unknown>((r) => {
+        resolve = r
+      })
+      return { promise, resolve }
+    }
+
+    it('disables Move to…, Edit… and Delete until the call settles', async () => {
+      const pending = deferred()
+      deleteEventsMock.mockReturnValueOnce(pending.promise)
+      const user = userEvent.setup()
+      const { onChanged } = setup({ lockedIds: ['b'] })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await waitFor(() => expect(deleteEventsMock).toHaveBeenCalledTimes(1))
+
+      for (const name of ['Move to…', 'Edit…', 'Delete']) {
+        expect(screen.getByRole('button', { name })).toBeDisabled()
+      }
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+      expect(deleteEventsMock).toHaveBeenCalledTimes(1)
+      expect(moveEventsMock).not.toHaveBeenCalled()
+      expect(onChanged).not.toHaveBeenCalled()
+
+      pending.resolve({ data: { count: 2 } })
+      await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+      expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled()
+    })
+
+    it('toasts a thrown delete, keeps the selection, resyncs and re-enables', async () => {
+      deleteEventsMock.mockRejectedValueOnce(new Error('network'))
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup({ lockedIds: ['b'] })
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith('Could not delete events — calendar restored'),
+      )
+      expect(onChanged).toHaveBeenCalledTimes(1)
+      expect(ctx.clear).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled()
+    })
+
+    it('toasts a thrown move and a thrown edit the same way', async () => {
+      moveEventsMock.mockRejectedValueOnce(new Error('network'))
+      editEventsMock.mockRejectedValueOnce(new Error('network'))
+      const user = userEvent.setup()
+      const { onChanged } = setup()
+      await user.click(screen.getByRole('button', { name: 'pick-fri-9' }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith('Could not move events — calendar restored'),
+      )
+
+      await user.click(screen.getByRole('button', { name: 'Edit…' }))
+      const dialog = await screen.findByRole('dialog')
+      await user.selectOptions(within(dialog).getByRole('combobox', { name: 'Color' }), 'red')
+      await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+      await waitFor(() =>
+        expect(toastErrorMock).toHaveBeenCalledWith('Could not edit events — calendar restored'),
+      )
+      expect(onChanged).toHaveBeenCalledTimes(2)
     })
   })
 

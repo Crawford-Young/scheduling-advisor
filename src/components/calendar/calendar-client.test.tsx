@@ -48,7 +48,6 @@ vi.mock('@/server/actions/event-bulk', () => ({
 const toolbar = vi.hoisted(() => ({
   props: null as null | {
     readonly ctx: unknown
-    readonly fixedIds: ReadonlySet<string>
     readonly confirmFixed: unknown
     readonly onChanged: () => void
   },
@@ -496,6 +495,42 @@ vi.mock('@/lib/ui', () => {
           onClick={() => props.onEventDelete?.(props.events!.find((e) => e.id === 'evt-locked')!)}
         >
           trigger-delete-fixed
+        </button>
+        {/* Stale-flag cases: the chip's lock toggled, the refresh not landed yet,
+            so the library's `locked` disagrees with the stored `fixed`. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventDelete?.({
+              ...props.events!.find((e) => e.id === 'evt-locked')!,
+              locked: false,
+            })
+          }
+        >
+          trigger-delete-just-unfixed
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventDelete?.({ ...STUB_EDIT_LIB_EVENT, locked: true })}
+        >
+          trigger-delete-just-fixed
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventMove?.({
+              ...props.events!.find((e) => e.id === 'evt-locked')!,
+              locked: false,
+            })
+          }
+        >
+          trigger-move-just-unfixed
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventMove?.({ ...STUB_EDIT_LIB_EVENT, locked: true })}
+        >
+          trigger-move-just-fixed
         </button>
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
@@ -1324,6 +1359,43 @@ describe('CalendarClient — move and resize', () => {
     )
   })
 
+  // The library confirmed on ITS `locked` (toggled at once), not the stored
+  // flag: a chip marked fixed moments ago was asked about, so allowFixed goes.
+  it('sends allowFixed for a chip the library holds locked before the refresh lands', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-just-fixed' }))
+
+    await waitFor(() =>
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          { id: 'evt-1', startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' },
+        ],
+        allowFixed: true,
+      }),
+    )
+  })
+
+  it('sends no allowFixed for a chip just unmarked fixed (the library asked nothing)', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-just-unfixed' }))
+
+    await waitFor(() =>
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          {
+            id: 'evt-locked',
+            startAt: '2026-01-06T20:00:00.000Z',
+            endAt: '2026-01-06T21:00:00.000Z',
+          },
+        ],
+      }),
+    )
+  })
+
   it('toasts and bumps the token in place on reschedule error (no remount)', async () => {
     moveEventsMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
@@ -1595,6 +1667,32 @@ describe('CalendarClient — delete', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     await waitFor(() => expect(view.dataset.resyncToken).toBe('2'))
   })
+
+  // Unmark fixed, then Delete before the refresh lands: the library saw an
+  // unlocked chip and asked nothing, so the page's own confirm must ask.
+  it('asks "Delete event" for a chip just unmarked fixed, though stored fixed', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-delete-just-unfixed' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('Delete event')).toBeInTheDocument()
+    expect(deleteEventMock).not.toHaveBeenCalled()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete' }))
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalledWith({ id: 'evt-locked' }))
+  })
+
+  // Mark fixed, then Delete: the library already asked the fixed question.
+  it('deletes at once a chip the library holds locked, though stored not fixed', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-delete-just-fixed' }))
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalledWith({ id: 'evt-1' }))
+  })
 })
 
 // ── fixed-event confirm (cybond-specs#19 + #9) ───────────────────────────────
@@ -1635,13 +1733,14 @@ describe('CalendarClient — fixed-event confirm', () => {
 describe('CalendarClient — selection toolbar', () => {
   beforeEach(resetMocks)
 
-  it('fills the slot with the toolbar: stored-fixed ids, the fixed confirm, refreshAndResync', async () => {
+  it('fills the slot with the toolbar: the slot ctx, the fixed confirm, refreshAndResync', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
+    // No stored-fixed ids: the toolbar reads each selected event's own `locked`.
+    expect(Object.keys(toolbar.props!).sort()).toEqual(['confirmFixed', 'ctx', 'onChanged'])
     expect(toolbar.props!.ctx).toEqual({ selectedEvents: [], marker: 'slot-ctx' })
-    expect([...toolbar.props!.fixedIds]).toEqual(['evt-locked'])
     expect(typeof toolbar.props!.confirmFixed).toBe('function')
 
     await user.click(screen.getByRole('button', { name: 'toolbar-changed' }))

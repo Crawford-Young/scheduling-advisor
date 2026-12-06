@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { axe } from 'jest-axe'
 import type { CalendarEvent, LockedChangeContext } from '@/lib/ui'
-import { useFixedConfirm } from './fixed-confirm'
+import { useFixedConfirm, type FixedConfirmContext } from './fixed-confirm'
 
 // cybond-specs#19 + #9: a person may change a fixed event only after saying so.
 // The hook's `confirm` is the calendar's `confirmLockedChange`: it opens one
@@ -22,7 +22,7 @@ const GYM: CalendarEvent = {
 const CLASS: CalendarEvent = { ...GYM, id: 'b', title: 'Class' }
 
 interface HarnessProps {
-  readonly ctx: LockedChangeContext
+  readonly ctx: FixedConfirmContext
   readonly onResult: (ok: boolean) => void
 }
 
@@ -43,7 +43,7 @@ function Harness({ ctx, onResult }: HarnessProps): React.JSX.Element {
   )
 }
 
-function setup(ctx: LockedChangeContext): { readonly results: boolean[] } {
+function setup(ctx: FixedConfirmContext): { readonly results: boolean[] } {
   const results: boolean[] = []
   render(<Harness ctx={ctx} onResult={(ok) => results.push(ok)} />)
   return { results }
@@ -101,6 +101,46 @@ describe('useFixedConfirm', () => {
     expect(dialog).toHaveAccessibleName('These are fixed events')
     expect(dialog).toHaveAccessibleDescription('Edit 2 fixed events anyway?')
     expect(screen.getByRole('button', { name: 'Edit anyway' })).toBeInTheDocument()
+  })
+
+  // The toolbar's bulk actions apply to the WHOLE selection, so a mixed one
+  // says the action covers all N, not only the fixed events.
+  it('says a mixed selection covers every event, naming the one fixed event', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'delete', events: [GYM], total: 3 })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveAccessibleName('This is a fixed event')
+    expect(dialog).toHaveAccessibleDescription('Delete 3 events, including fixed "Work"?')
+    expect(screen.getByRole('button', { name: 'Delete anyway' })).toBeInTheDocument()
+  })
+
+  it('says a mixed selection covers every event, counting several fixed ones', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'move', events: [GYM, CLASS], total: 5 })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveAccessibleName('These are fixed events')
+    expect(dialog).toHaveAccessibleDescription('Move 5 events, including 2 fixed events?')
+  })
+
+  it('keeps the plain wording when every event in the total is fixed', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'edit', events: [GYM, CLASS], total: 2 })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      'Edit 2 fixed events anyway?',
+    )
+  })
+
+  it('keeps both buttons at the 44px hit area', async () => {
+    const user = userEvent.setup()
+    setup({ action: 'move', events: [GYM] })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    for (const name of ['Cancel', 'Move anyway']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('h-11')
+    }
   })
 
   it('declines a pending question when a new one replaces it', async () => {

@@ -40,7 +40,6 @@ vi.mock('drizzle-orm', () => ({
 
 import { moveEvents, deleteEvents, editEvents } from '@/server/actions/event-bulk'
 import { revalidatePath } from 'next/cache'
-import { and, eq, inArray } from 'drizzle-orm'
 
 const A = '550e8400-e29b-41d4-a716-446655440000'
 const B = '550e8400-e29b-41d4-a716-446655440001'
@@ -48,6 +47,29 @@ const START = '2026-01-05T09:00:00.000Z'
 
 function stored(id: string, fixed = false, startAt = START): Record<string, unknown> {
   return { id, fixed, startAt: new Date(startAt) }
+}
+
+// The WHERE a statement must carry, as the drizzle-orm mock builds it: the
+// session user AND the ids, combined in one and(). Dropping either fails.
+function ownedBy(ids: readonly string[]): unknown {
+  return {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.userId', val: 'user-123' },
+      { op: 'inArray', col: 'events.id', vals: ids },
+    ],
+  }
+}
+
+// One row's WHERE: its id AND the session user.
+function rowOwnedBy(id: string): unknown {
+  return {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.id', val: id },
+      { op: 'eq', col: 'events.userId', val: 'user-123' },
+    ],
+  }
 }
 
 const MOVE_A = { id: A, startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' }
@@ -99,11 +121,9 @@ describe.each([
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
-  it('reads by the session user AND the ids', async () => {
+  it('reads by the session user AND the ids, in one WHERE', async () => {
     await call()
-    expect(eq).toHaveBeenCalledWith('events.userId', 'user-123')
-    expect(inArray).toHaveBeenCalledWith('events.id', [A])
-    expect(and).toHaveBeenCalled()
+    expect(mockSelectWhere).toHaveBeenCalledWith(ownedBy([A]))
   })
 
   it('refuses a stored-fixed row unless allowFixed is set', async () => {
@@ -147,8 +167,8 @@ describe('moveEvents', () => {
       endAt: new Date(sameStart.endAt),
       updatedAt: expect.any(Date),
     })
-    expect(eq).toHaveBeenCalledWith('events.id', A)
-    expect(eq).toHaveBeenCalledWith('events.id', B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, rowOwnedBy(A))
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, rowOwnedBy(B))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/habits')
   })
@@ -176,7 +196,7 @@ describe('deleteEvents', () => {
   it("deletes the caller's rows in one statement", async () => {
     const result = await deleteEvents({ ids: [A, B] })
     expect(result).toEqual({ data: { count: 2 } })
-    expect(inArray).toHaveBeenLastCalledWith('events.id', [A, B])
+    expect(mockDeleteWhere).toHaveBeenCalledWith(ownedBy([A, B]))
     expect(mockDelete).toHaveBeenCalledTimes(1)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
@@ -210,6 +230,7 @@ describe('editEvents', () => {
       fixed: true,
       updatedAt: expect.any(Date),
     })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(ownedBy([A, B]))
     expect(mockUpdate).toHaveBeenCalledTimes(1)
   })
 

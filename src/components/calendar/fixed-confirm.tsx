@@ -21,9 +21,40 @@ const VERB: Readonly<Record<FixedAction, string>> = {
   edit: 'Edit',
 }
 
+// Phone-sized hit area (44px) on both buttons.
+const BUTTON_CLASS = 'h-11'
+
+/**
+ * "Move "Work" anyway?" / "Move 2 fixed events anyway?" when only the fixed
+ * events are at stake; "Delete 3 events, including fixed "Work"?" when the
+ * action also covers events that are not fixed (`total` above the fixed count).
+ */
+function question({ action, events, total }: FixedConfirmContext): string {
+  const verb = VERB[action]
+  const only = events.length === 1 ? events[0] : undefined
+  const fixed = only === undefined ? null : `"${only.title}"`
+  if (total !== undefined && total > events.length) {
+    const which = fixed === null ? `${events.length} fixed events` : `fixed ${fixed}`
+    return `${verb} ${total} events, including ${which}?`
+  }
+  return fixed === null
+    ? `${verb} ${events.length} fixed events anyway?`
+    : `${verb} ${fixed} anyway?`
+}
+
+/** The library's question, plus how many events the action covers in all. */
+export interface FixedConfirmContext extends LockedChangeContext {
+  /**
+   * Every event the action changes, fixed or not: the selection toolbar's bulk
+   * actions cover the whole selection, so a mixed one says so. Absent (the
+   * library's own question) means only `events` are at stake.
+   */
+  readonly total?: number
+}
+
 export interface FixedConfirm {
   /** The calendar's `confirmLockedChange`: true once the person chose "… anyway". */
-  readonly confirm: (ctx: LockedChangeContext) => Promise<boolean>
+  readonly confirm: (ctx: FixedConfirmContext) => Promise<boolean>
   /** The dialog; render it once, outside anything a selection change unmounts. */
   readonly dialog: React.ReactNode
 }
@@ -39,7 +70,7 @@ export interface FixedConfirm {
 export function useFixedConfirm(): FixedConfirm {
   const [open, setOpen] = React.useState(false)
   // Kept after close so the text does not blank out during the exit animation.
-  const [asked, setAsked] = React.useState<LockedChangeContext | null>(null)
+  const [asked, setAsked] = React.useState<FixedConfirmContext | null>(null)
   const resolveRef = React.useRef<((ok: boolean) => void) | null>(null)
 
   const settle = React.useCallback((ok: boolean): void => {
@@ -49,7 +80,7 @@ export function useFixedConfirm(): FixedConfirm {
     resolve?.(ok)
   }, [])
 
-  const confirm = React.useCallback((ctx: LockedChangeContext): Promise<boolean> => {
+  const confirm = React.useCallback((ctx: FixedConfirmContext): Promise<boolean> => {
     resolveRef.current?.(false)
     return new Promise<boolean>((resolve) => {
       resolveRef.current = resolve
@@ -60,9 +91,8 @@ export function useFixedConfirm(): FixedConfirm {
 
   React.useEffect(() => () => resolveRef.current?.(false), [])
 
+  const single = (asked?.events.length ?? 0) === 1
   const verb = VERB[asked?.action ?? 'move']
-  const count = asked?.events.length ?? 0
-  const single = count === 1
   const dialog = (
     <AlertDialog open={open} onOpenChange={(next) => !next && settle(false)}>
       <AlertDialogContent
@@ -76,15 +106,13 @@ export function useFixedConfirm(): FixedConfirm {
           <AlertDialogTitle>
             {single ? 'This is a fixed event' : 'These are fixed events'}
           </AlertDialogTitle>
-          <AlertDialogDescription>
-            {single
-              ? `${verb} "${asked?.events[0]?.title ?? ''}" anyway?`
-              : `${verb} ${count} fixed events anyway?`}
-          </AlertDialogDescription>
+          <AlertDialogDescription>{asked === null ? '' : question(asked)}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
-          <AlertDialogAction onClick={() => settle(true)}>{`${verb} anyway`}</AlertDialogAction>
+          <AlertDialogCancel className={BUTTON_CLASS}>Cancel</AlertDialogCancel>
+          <AlertDialogAction className={BUTTON_CLASS} onClick={() => settle(true)}>
+            {`${verb} anyway`}
+          </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
