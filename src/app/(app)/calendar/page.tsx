@@ -6,6 +6,7 @@ import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
+import { getTokenBalance } from '@/server/queries/tokens'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -37,6 +38,7 @@ export default async function CalendarPage({
 
   // cybond-specs#16: a new user with no events gets the first run in place of
   // an empty calendar (it carries its own h1); nothing to sweep or read yet.
+  // Cy needs tokens, so its start option depends on the session user's balance.
   const prefs = await getCalendarPrefs()
   const firstRun = await getPendingFirstRun()
   if (firstRun !== null) {
@@ -50,6 +52,7 @@ export default async function CalendarPage({
           calendarConnected={(await getCalendarConnection(userId)) === 'connected'}
           defaultVisibility={prefs?.defaultVisibility ?? 'private'}
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
+          hasTokens={(await getTokenBalance(userId)) > 0}
         />
       </ViewTransition>
     )

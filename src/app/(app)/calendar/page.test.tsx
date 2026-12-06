@@ -10,6 +10,7 @@ const getCalendarPrefsMock = vi.fn()
 const getSeriesForUserMock = vi.fn()
 const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
+const getTokenBalanceMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -72,6 +73,10 @@ vi.mock('@/server/queries/first-run', () => ({
 
 vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: (...args: unknown[]) => getCalendarConnectionMock(...args),
+}))
+
+vi.mock('@/server/queries/tokens', () => ({
+  getTokenBalance: (...args: unknown[]) => getTokenBalanceMock(...args),
 }))
 
 vi.mock('@/components/first-run/first-run', () => ({
@@ -170,6 +175,7 @@ describe('CalendarPage', () => {
     getSeriesForUserMock.mockReset().mockResolvedValue([])
     getPendingFirstRunMock.mockReset().mockResolvedValue(null)
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
+    getTokenBalanceMock.mockReset().mockResolvedValue(0)
   })
 
   it('sweeps TTL then generation before reading events', async () => {
@@ -400,7 +406,25 @@ describe('CalendarPage', () => {
         calendarConnected: false,
         defaultVisibility: 'private',
         shareDetailsByDefault: false,
+        hasTokens: false,
       })
+    })
+
+    // A new user starts with no tokens, and Cy needs them: the start step
+    // offers Ask Cy only when the session user's balance is above zero.
+    it('reads the session user’s token balance and says whether any are left', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getTokenBalanceMock.mockResolvedValueOnce(1)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
+      expect(firstRunProps()).toMatchObject({ hasTokens: true })
+    })
+
+    it('says no tokens are left at a zero balance', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getTokenBalanceMock.mockResolvedValueOnce(0)
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(firstRunProps()).toMatchObject({ hasTokens: false })
     })
 
     it('passes the saved hours, clock, sharing defaults and a connected calendar', async () => {
@@ -429,6 +453,7 @@ describe('CalendarPage', () => {
       expect(screen.queryByTestId('first-run')).not.toBeInTheDocument()
       expect(screen.getByTestId('calendar-client')).toBeInTheDocument()
       expect(getCalendarConnectionMock).not.toHaveBeenCalled()
+      expect(getTokenBalanceMock).not.toHaveBeenCalled()
     })
   })
 })

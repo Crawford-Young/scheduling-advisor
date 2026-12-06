@@ -30,6 +30,8 @@ export interface FirstRunProps {
   readonly calendarConnected: boolean
   readonly defaultVisibility: Visibility
   readonly shareDetailsByDefault: boolean
+  /** Whether the user has tokens left: Cy is offered on step 3 only then. */
+  readonly hasTokens: boolean
 }
 
 /** A failed save: its counter keys the alert text, so a repeat is announced again. */
@@ -54,6 +56,7 @@ export function FirstRun({
   calendarConnected,
   defaultVisibility,
   shareDetailsByDefault,
+  hasTokens,
 }: FirstRunProps): React.JSX.Element {
   const router = useRouter()
   const [step, setStep] = useState(0)
@@ -241,6 +244,7 @@ export function FirstRun({
             use24h={use24h}
             defaultVisibility={defaultVisibility}
             shareDetailsByDefault={shareDetailsByDefault}
+            hasTokens={hasTokens}
           />
         )}
 

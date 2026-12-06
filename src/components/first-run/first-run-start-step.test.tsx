@@ -48,7 +48,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
     defaultVisibility,
     shareDetailsByDefault,
   }: {
-    readonly initialValues?: { readonly title?: string; readonly tracked?: boolean }
+    readonly initialValues?: {
+      readonly title?: string
+      readonly tracked?: boolean
+      readonly startAt?: string
+      readonly recurrence?: unknown
+    }
     readonly onSubmit: (values: EventFormValues) => void
     readonly onOpenChange: (open: boolean) => void
     readonly use24h?: boolean
@@ -60,6 +65,8 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
       aria-label="event-form"
       data-initial-title={initialValues?.title}
       data-tracked={String(initialValues?.tracked)}
+      data-start={initialValues?.startAt}
+      data-repeats={String(initialValues?.recurrence != null)}
       data-use24h={String(use24h)}
       data-default-visibility={defaultVisibility}
       data-share-details={String(shareDetailsByDefault)}
@@ -88,6 +95,7 @@ const PROPS: FirstRunStartStepProps = {
   use24h: true,
   defaultVisibility: 'friends',
   shareDetailsByDefault: true,
+  hasTokens: true,
 }
 
 function renderStep(props: Partial<FirstRunStartStepProps> = {}) {
@@ -275,6 +283,12 @@ describe('FirstRunStartStep: connect Google Calendar', () => {
 })
 
 describe('FirstRunStartStep: ask Cy', () => {
+  it('is offered with tokens, in place of adding a first event', () => {
+    renderStep()
+    expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Add your first event/ })).not.toBeInTheDocument()
+  })
+
   it('finishes, then opens Cy with "Plan my week" in the composer', async () => {
     const { user } = renderStep()
     await user.click(screen.getByRole('button', { name: /Ask Cy to plan my week/ }))
@@ -290,6 +304,66 @@ describe('FirstRunStartStep: ask Cy', () => {
     await user.click(screen.getByRole('button', { name: /Ask Cy to plan my week/ }))
     await waitFor(() => expect(finishMock).toHaveBeenCalledTimes(1))
     expect(openChatListener).not.toHaveBeenCalled()
+  })
+})
+
+// A new user starts with no tokens, and Cy needs them: without any, the third
+// option is adding a first event, which works on its own.
+describe('FirstRunStartStep: no tokens', () => {
+  async function openFirstEvent(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: /Add your first event/ }))
+    return screen.getByRole('dialog', { name: 'event-form' })
+  }
+
+  it('offers adding a first event in place of Ask Cy', () => {
+    renderStep({ hasTokens: false })
+    expect(screen.queryByRole('button', { name: /Ask Cy/ })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Add your first event/ })).toHaveTextContent(
+      'Add your first eventPut something on your calendar.',
+    )
+    expect(screen.getByRole('button', { name: /Add a habit/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Connect Google Calendar/ })).toBeInTheDocument()
+  })
+
+  it('opens an untitled one-off event at the next full hour, untracked', async () => {
+    const before = Date.now()
+    const { user } = renderStep({ hasTokens: false })
+    const dialog = await openFirstEvent(user)
+    expect(dialog.getAttribute('data-initial-title') ?? '').toBe('')
+    expect(dialog).toHaveAttribute('data-repeats', 'false')
+    expect(dialog).not.toHaveAttribute('data-tracked', 'true')
+    const start = new Date(dialog.getAttribute('data-start')!)
+    expect(start.getMinutes()).toBe(0)
+    expect(start.getTime()).toBeGreaterThan(before)
+    expect(dialog).toHaveAttribute('data-default-visibility', 'friends')
+  })
+
+  it('saves the event, closes the dialog and finishes', async () => {
+    const { user } = renderStep({ hasTokens: false })
+    await openFirstEvent(user)
+    await user.click(screen.getByRole('button', { name: 'submit event' }))
+    await waitFor(() => expect(finishMock).toHaveBeenCalledTimes(1))
+    expect(createEventMock).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Read', startAt: START, endAt: END }),
+    )
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('a failed save names the event, keeps the dialog and does not finish', async () => {
+    createEventMock.mockResolvedValueOnce({ error: 'Failed to save' })
+    const { user } = renderStep({ hasTokens: false })
+    await openFirstEvent(user)
+    await user.click(screen.getByRole('button', { name: 'submit event' }))
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not create the event. Try again.'),
+    )
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+    expect(finishMock).not.toHaveBeenCalled()
+  })
+
+  it('has no axe violations', async () => {
+    const { container } = renderStep({ hasTokens: false })
+    expect(await axe(container)).toHaveNoViolations()
   })
 })
 

@@ -5,6 +5,7 @@ import {
   createSession,
   deleteUser,
   firstRunState,
+  grantCredits,
   readCalendarPrefs,
   seedNewUser,
 } from '../support/database'
@@ -141,13 +142,17 @@ test.describe('first run', () => {
   }) => {
     const userId = await signInAsNewUser(context, baseURL)
     try {
+      // Cy is offered only to a user with tokens.
+      await grantCredits(userId)
       await openFirstRun(page)
       await page.getByRole('button', { name: 'Next', exact: true }).click()
       await page.getByRole('button', { name: 'Next', exact: true }).click()
+      await expect(page.getByRole('button', { name: /Add your first event/ })).toHaveCount(0)
       await page.getByRole('button', { name: /Ask Cy to plan my week/ }).click()
-      // A seeded user has no tokens, so the panel shows the top-up note in
-      // place of the composer; the prefill itself is unit-tested.
-      await expect(page.getByRole('dialog', { name: 'Cy assistant' })).toBeVisible()
+      const chat = page.getByRole('dialog', { name: 'Cy assistant' })
+      await expect(chat).toBeVisible()
+      // Filled for the person to send; nothing is sent for them.
+      await expect(chat.getByRole('textbox', { name: 'Message Cy' })).toHaveValue('Plan my week')
       // The refresh has landed (the calendar replaced the first run), so the
       // sharing step is due, yet it never covers the open chat.
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
@@ -156,6 +161,35 @@ test.describe('first run', () => {
       await expect(sharing).toHaveCount(0)
       await page.getByRole('button', { name: 'Close panel' }).click()
       await expect(sharing).toBeVisible()
+    } finally {
+      await deleteUser(userId)
+    }
+  })
+
+  test('without tokens, step 3 offers a first event instead of Cy and saving it finishes', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    // A new user starts with no tokens.
+    const userId = await signInAsNewUser(context, baseURL)
+    try {
+      await openFirstRun(page)
+      await page.getByRole('button', { name: 'Next', exact: true }).click()
+      await page.getByRole('button', { name: 'Next', exact: true }).click()
+      await expect(page.getByRole('heading', { level: 2, name: 'Start' })).toBeVisible()
+      await expect(page.getByRole('button', { name: /Ask Cy/ })).toHaveCount(0)
+      await page.getByRole('button', { name: /Add your first event/ }).click()
+      const dialog = page.getByRole('dialog', { name: 'New event' })
+      await dialog.getByLabel('Title').fill('Dentist')
+      await dialog.getByRole('button', { name: 'Save' }).click()
+      // The event ends the first run: the calendar replaces it, and the
+      // sharing question (this user has no prefs row yet) follows.
+      const sharing = page.getByRole('dialog', { name: 'Share with friends?' })
+      await expect(sharing).toBeVisible()
+      expect((await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
+      await sharing.getByRole('button', { name: 'Keep private' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
     } finally {
       await deleteUser(userId)
     }

@@ -1,12 +1,13 @@
 'use client'
 import * as React from 'react'
 import { useState, useTransition } from 'react'
-import { CalendarPlus, MessageCircle, Repeat } from 'lucide-react'
+import { CalendarCheck, CalendarPlus, MessageCircle, Repeat } from 'lucide-react'
 import { unstable_rethrow } from 'next/navigation'
 import { Button, toast } from '@/lib/ui'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import {
   newHabitDefaults,
+  nextFullHourRange,
   toEventCreateInput,
   toSeriesSubmitInput,
 } from '@/components/forms/event-form-submit'
@@ -16,7 +17,10 @@ import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 import { HABIT_SUGGESTIONS, PLAN_MY_WEEK_PROMPT } from '@/lib/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
 
-const HABIT_ERROR = 'Could not create the habit. Try again.'
+const SAVE_ERROR = {
+  habit: 'Could not create the habit. Try again.',
+  event: 'Could not create the event. Try again.',
+} as const
 const CONNECT_ERROR = 'Could not connect Google Calendar. Try again.'
 const OPTION_CLASS =
   'border-border hover:bg-muted focus-visible:ring-ring flex min-h-14 w-full items-start gap-3 rounded-lg border p-3 text-left focus-visible:ring-2 focus-visible:outline-none'
@@ -28,15 +32,24 @@ export interface FirstRunStartStepProps {
   readonly use24h: boolean
   readonly defaultVisibility: Visibility
   readonly shareDetailsByDefault: boolean
+  /** Cy needs tokens: without any, adding a first event takes Ask Cy's place. */
+  readonly hasTokens: boolean
+}
+
+/** The open create dialog: what it makes (for the error) and its seed. */
+interface CreateSeed {
+  readonly kind: keyof typeof SAVE_ERROR
+  readonly values: Partial<EventFormValues>
 }
 
 /**
  * Step 3 of the first run: one first action (add a habit from a suggestion,
- * connect Google Calendar, or ask Cy to plan the week). Connect and Ask Cy
- * stamp the first run done first and stop if that fails, so it never shows
- * again whatever happens next. A habit is created first and the stamp follows
- * only on success: a failed save keeps the dialog and stamps nothing (once the
- * habit exists, its event alone ends the first run).
+ * connect Google Calendar, and either ask Cy to plan the week or, with no
+ * tokens for Cy, add a first event). Connect and Ask Cy stamp the first run
+ * done first and stop if that fails, so it never shows again whatever happens
+ * next. A habit or event is created first and the stamp follows only on
+ * success: a failed save keeps the dialog and stamps nothing (once it exists,
+ * its event alone ends the first run).
  */
 export function FirstRunStartStep({
   finish,
@@ -44,20 +57,21 @@ export function FirstRunStartStep({
   use24h,
   defaultVisibility,
   shareDetailsByDefault,
+  hasTokens,
 }: FirstRunStartStepProps): React.JSX.Element {
   const [showSuggestions, setShowSuggestions] = useState(false)
   // null = dialog closed; a fresh seed per open (conditional mount).
-  const [seed, setSeed] = useState<Partial<EventFormValues> | null>(null)
+  const [seed, setSeed] = useState<CreateSeed | null>(null)
   const [isPending, startTransition] = useTransition()
 
-  function handleHabitSubmit(values: EventFormValues): void {
+  function handleCreateSubmit(kind: CreateSeed['kind'], values: EventFormValues): void {
     startTransition(async () => {
       const save = values.recurrence
         ? createSeries(toSeriesSubmitInput(values))
         : createEvent(toEventCreateInput(values))
       const result = await save.catch(() => null)
       if (result === null || 'error' in result) {
-        toast.error(HABIT_ERROR)
+        toast.error(SAVE_ERROR[kind])
         return
       }
       setSeed(null)
@@ -120,7 +134,9 @@ export function FirstRunStartStep({
               variant="outline"
               className="min-h-11"
               disabled={isPending}
-              onClick={() => setSeed({ ...newHabitDefaults(), title: title ?? '' })}
+              onClick={() =>
+                setSeed({ kind: 'habit', values: { ...newHabitDefaults(), title: title ?? '' } })
+              }
             >
               {title ?? 'Something else'}
             </Button>
@@ -138,13 +154,30 @@ export function FirstRunStartStep({
           </span>
         </button>
       )}
-      <button type="button" className={OPTION_CLASS} onClick={handleAskCy} disabled={isPending}>
-        <MessageCircle className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
-        <span className="flex flex-col">
-          <span className="text-foreground font-medium">Ask Cy to plan my week</span>
-          <span className="text-muted-foreground text-sm">Opens a chat with Cy.</span>
-        </span>
-      </button>
+      {hasTokens ? (
+        <button type="button" className={OPTION_CLASS} onClick={handleAskCy} disabled={isPending}>
+          <MessageCircle className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <span className="flex flex-col">
+            <span className="text-foreground font-medium">Ask Cy to plan my week</span>
+            <span className="text-muted-foreground text-sm">Opens a chat with Cy.</span>
+          </span>
+        </button>
+      ) : (
+        <button
+          type="button"
+          className={OPTION_CLASS}
+          onClick={() =>
+            setSeed({ kind: 'event', values: { ...nextFullHourRange(), allDay: false } })
+          }
+          disabled={isPending}
+        >
+          <CalendarCheck className="text-accent-text mt-0.5 size-5 shrink-0" aria-hidden="true" />
+          <span className="flex flex-col">
+            <span className="text-foreground font-medium">Add your first event</span>
+            <span className="text-muted-foreground text-sm">Put something on your calendar.</span>
+          </span>
+        </button>
+      )}
       {seed !== null && (
         <EventFormDialog
           open
@@ -152,12 +185,12 @@ export function FirstRunStartStep({
           onOpenChange={(open) => {
             if (!open) setSeed(null)
           }}
-          onSubmit={handleHabitSubmit}
+          onSubmit={(values) => handleCreateSubmit(seed.kind, values)}
           isPending={isPending}
           use24h={use24h}
           defaultVisibility={defaultVisibility}
           shareDetailsByDefault={shareDetailsByDefault}
-          initialValues={seed}
+          initialValues={seed.values}
         />
       )}
     </div>

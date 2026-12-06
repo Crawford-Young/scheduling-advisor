@@ -56,6 +56,7 @@ const PROPS: FirstRunProps = {
   calendarConnected: false,
   defaultVisibility: 'private',
   shareDetailsByDefault: false,
+  hasTokens: false,
 }
 
 function renderFirstRun(props: Partial<FirstRunProps> = {}) {
@@ -286,6 +287,24 @@ describe('FirstRun skip and finish', () => {
     await user.click(await screen.findByRole('button', { name: /Connect Google Calendar/ }))
     await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('offers Ask Cy on step 3 only to a user with tokens', async () => {
+    const { user } = renderFirstRun({ hasTokens: true })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Add your first event/ })).not.toBeInTheDocument()
+  })
+
+  it('offers adding a first event on step 3 instead when the user has no tokens', async () => {
+    const { user } = renderFirstRun()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(screen.getByRole('button', { name: /Add your first event/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask Cy/ })).not.toBeInTheDocument()
   })
 
   it('stays put and says so when finishing fails', async () => {
