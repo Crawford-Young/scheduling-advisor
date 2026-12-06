@@ -5,6 +5,14 @@ import { auth } from '@/auth'
 const mockSessionCreate = vi.hoisted(() =>
   vi.fn().mockResolvedValue({ url: 'https://checkout.stripe.com/c/pay/cs_test' }),
 )
+const { mockLimit, mockReportError } = vi.hoisted(() => ({
+  mockLimit: vi.fn(),
+  mockReportError: vi.fn(),
+}))
+
+// The real guard runs; only the Upstash client and the reporting seam are faked.
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
+vi.mock('@/lib/report-error', () => ({ reportError: mockReportError }))
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123', email: 'a@example.com' } }),
@@ -36,12 +44,57 @@ function makeRequest(body: unknown): NextRequest {
 }
 
 describe('POST /api/stripe/checkout', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockLimit.mockResolvedValue({ success: true })
+  })
 
   it('returns 401 when there is no session', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
     const res = await POST(makeRequest({ type: 'pack', pack: 'small' }))
     expect(res.status).toBe(401)
+    expect(mockSessionCreate).not.toHaveBeenCalled()
+    expect(mockLimit).not.toHaveBeenCalled()
+  })
+
+  it('returns 401 when the session has no user id', async () => {
+    vi.mocked(auth).mockResolvedValueOnce({ user: { email: 'a@example.com' } } as never)
+    const res = await POST(makeRequest({ type: 'pack', pack: 'small' }))
+    expect(res.status).toBe(401)
+    expect(mockLimit).not.toHaveBeenCalled()
+    expect(mockSessionCreate).not.toHaveBeenCalled()
+  })
+
+  it('rate-limits per signed-in user', async () => {
+    await POST(makeRequest({ type: 'pack', pack: 'small' }))
+    expect(mockLimit).toHaveBeenCalledTimes(1)
+    expect(mockLimit).toHaveBeenCalledWith('user-123')
+  })
+
+  it('returns 429 and creates no Stripe session when over the limit', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    const res = await POST(makeRequest({ type: 'pack', pack: 'small' }))
+    expect(res.status).toBe(429)
+    expect(await res.json()).toEqual({ error: 'Rate limited' })
+    expect(mockSessionCreate).not.toHaveBeenCalled()
+  })
+
+  it('fails CLOSED when the limiter is unreachable: 503, reported, no Stripe session', async () => {
+    const outage = new Error('upstash down')
+    mockLimit.mockRejectedValueOnce(outage)
+    const res = await POST(makeRequest({ type: 'subscription', tier: 'pro' }))
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'Service unavailable, try again' })
+    expect(mockReportError).toHaveBeenCalledWith(outage)
+    expect(mockSessionCreate).not.toHaveBeenCalled()
+  })
+
+  // @upstash/ratelimit resolves a timeout as allowed; checkout must still refuse.
+  it('fails CLOSED when the limiter times out: 503, no Stripe session', async () => {
+    mockLimit.mockResolvedValueOnce({ success: true, reason: 'timeout' })
+    const res = await POST(makeRequest({ type: 'pack', pack: 'medium' }))
+    expect(res.status).toBe(503)
+    expect(mockReportError).toHaveBeenCalledTimes(1)
     expect(mockSessionCreate).not.toHaveBeenCalled()
   })
 
