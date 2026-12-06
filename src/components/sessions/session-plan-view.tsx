@@ -3,11 +3,22 @@
 import * as React from 'react'
 import { useId, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
-import { ClipboardList, Play, Volume2, VolumeX } from 'lucide-react'
+import {
+  Check,
+  ChevronDown,
+  CircleCheck,
+  ClipboardList,
+  Play,
+  Volume2,
+  VolumeX,
+} from 'lucide-react'
 import { EmptyPanel } from '@/components/common/empty-panel'
+import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { Badge, Button, Toggle, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
-import { formatDay, formatItemCount } from '@/lib/session-plan-format'
+import { cn } from '@/lib/utils'
+import { formatDay, formatDose, formatItemCount } from '@/lib/session-plan-format'
 import { useIsClient } from '@/hooks/use-is-client'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import {
   buildTimerSegments,
   describeSegment,
@@ -25,13 +36,19 @@ import {
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
-import { CheckInSection } from './check-in-section'
+import { CheckInFields, CheckInResultChoice } from './check-in-fields'
+import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
-import { PlanItem } from './plan-item'
+import { CircuitParts, CueList, formatIndex } from './plan-item'
+import { useCheckInSave } from './use-check-in-save'
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
 const DONE_ANNOUNCEMENT = 'Done'
+const NO_TIME_LINE = "This session has no time, so it can't be checked in."
+const DETAILS_HINT = 'Open Details on an exercise to see it here.'
 const ICON_CLASS = 'size-4'
+// From lg the open row's details sit in a second column beside the list.
+const WIDE_QUERY = '(min-width: 1024px)'
 
 interface SessionPlanViewProps {
   readonly eventId: string
@@ -82,8 +99,6 @@ interface OpenTimer {
 /** Edited item drafts, by route id then item id; untouched items derive their draft. */
 type DraftEdits = Readonly<Record<string, Readonly<Record<string, ItemDraft>>>>
 
-const NO_TIME_LINE = "This session has no time, so it can't be checked in."
-
 /**
  * True when the saved check-in has a result for every item of the route, each
  * still in the item's current kind and value count (see `matchesSavedResults`).
@@ -100,12 +115,81 @@ function savedRouteOf(plan: SessionPlan | null, checkIn: SavedCheckIn | null): s
   return checkIn.routeId ?? plan.routes[0]!.id
 }
 
+/** True when an item's details hold anything: cues, a picture, circuit parts or check-in fields. */
+function hasDetails(item: SessionItem, canCheckIn: boolean): boolean {
+  return (
+    canCheckIn || item.cues.length > 0 || item.diagram !== undefined || item.dose.kind === 'circuit'
+  )
+}
+
+interface ItemDetailProps {
+  readonly id: string
+  readonly item: SessionItem
+  /** Wide, the column sits away from the row, so it repeats the item's name. */
+  readonly showName: boolean
+  /** The check-in fields' draft and id prefix, or null when the session can't be checked in. */
+  readonly checkIn: {
+    readonly draft: ItemDraft
+    readonly fieldId: string
+    readonly onChange: (draft: ItemDraft) => void
+  } | null
+}
+
+/** One item's details: its picture and cues, circuit parts, and the check-in numbers. */
+function ItemDetail({ id, item, showName, checkIn }: ItemDetailProps): React.JSX.Element {
+  return (
+    <div id={id} role="group" aria-label={`Details, ${item.name}`} className="min-w-0 space-y-4">
+      {showName && <p className="font-semibold break-words">{item.name}</p>}
+      {(item.diagram !== undefined || item.cues.length > 0) && (
+        // Stacked on phones, so the cues keep the column's full width.
+        <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
+          {item.diagram !== undefined && (
+            <ExerciseDiagramView diagram={item.diagram} itemName={item.name} size="thumbnail" />
+          )}
+          <CueList cues={item.cues} />
+        </div>
+      )}
+      {item.dose.kind === 'circuit' && (
+        <CircuitParts itemName={item.name} parts={item.dose.parts} compact={false} />
+      )}
+      {checkIn !== null && (
+        <CheckInFields
+          item={item}
+          draft={checkIn.draft}
+          fieldId={checkIn.fieldId}
+          onChange={checkIn.onChange}
+        />
+      )}
+    </div>
+  )
+}
+
+function SaveStatus({
+  pending,
+  saved,
+}: {
+  readonly pending: boolean
+  readonly saved: boolean
+}): React.JSX.Element {
+  if (pending) return <span className="text-muted-foreground">Saving…</span>
+  if (!saved) return <span className="text-muted-foreground">Not saved yet.</span>
+  return (
+    <span className="inline-flex items-center gap-1.5 font-medium">
+      <CircleCheck aria-hidden="true" className={`${ICON_CLASS} text-success`} />
+      Saved.
+    </span>
+  )
+}
+
 /**
- * The session's stats line, route chooser and ordered item list, with a
- * built-in timer on every item whose dose holds a time. The route choice is
- * client state only (first route by default) — the check-in slice stores the
- * route taken; nothing is persisted here. One timer runs at a time: opening
- * another unmounts (and so resets) the open one.
+ * The session's stats line, route chooser and ONE list of exercise rows: each
+ * row holds its dose, a timer Start, the Done / Partly / Skipped result and a
+ * Details disclosure (cues, picture, circuit parts and the check-in numbers),
+ * one open at a time — in the row on phones, in a second column from lg. Start
+ * session and Save check-in sit in a sticky bar at the bottom. The route choice
+ * is client state only (first route by default) — the check-in stores the route
+ * taken. One timer runs at a time: opening another unmounts (and so resets) the
+ * open one.
  */
 export function SessionPlanView({
   eventId,
@@ -118,6 +202,7 @@ export function SessionPlanView({
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
   const isClient = useIsClient()
+  const isWide = useMediaQuery(WIDE_QUERY)
   const savedRoute = savedRouteOf(plan, checkIn)
   // Open on the saved check-in's route; else the first (sessionPlanSchema
   // guarantees at least one route, so routes[0] always exists).
@@ -128,6 +213,8 @@ export function SessionPlanView({
     plan === null ? null : (plan.routes.find((r) => r.id === routeId) ?? plan.routes[0]!)
   const hasChoice = plan !== null && plan.routes.length > 1
   const helpId = `${baseId}-route-help`
+  const detailId = `${baseId}-detail`
+  const errorId = `${baseId}-error`
 
   const [openTimer, setOpenTimer] = useState<OpenTimer | null>(null)
   const [announcement, setAnnouncement] = useState<Announcement>({ text: '', id: 0 })
@@ -139,12 +226,19 @@ export function SessionPlanView({
   )
   const timedItems = (route?.items ?? []).filter((_, index) => itemSegments[index] !== null)
 
-  // Check-in drafts live here, not in the section, so a finished timer can mark
-  // its item done. `cleanRoute` is the route whose drafts match the saved
-  // check-in — only when that check-in covers every item in the plan's current
-  // kinds and value counts, since anything else can't be what a save of this
-  // form would send; any edit on it makes it unsaved. `editCount` versions the drafts: a save lands as clean only when
-  // no edit happened while it was in flight (the ref is read after the await).
+  // The open row's details: undefined until a row is opened or closed. Wide,
+  // the column is always there, so an untouched page shows the first row.
+  const [openDetail, setOpenDetail] = useState<string | null | undefined>(undefined)
+  const firstWithDetails = route?.items.find((item) => hasDetails(item, canCheckIn))
+  const shownDetail = openDetail === undefined ? (isWide ? firstWithDetails?.id : null) : openDetail
+  const detailItem = route?.items.find((item) => item.id === shownDetail) ?? null
+
+  // Check-in drafts live here, so a finished timer can mark its item done.
+  // `cleanRoute` is the route whose drafts match the saved check-in — only when
+  // that check-in covers every item in the plan's current kinds and value
+  // counts, since anything else can't be what a save of this form would send;
+  // any edit on it makes it unsaved. `editCount` versions the drafts: a save
+  // lands as clean only when no edit happened while it was in flight.
   const [edits, setEdits] = useState<DraftEdits>({})
   const [cleanRoute, setCleanRoute] = useState(() =>
     plan !== null &&
@@ -176,6 +270,20 @@ export function SessionPlanView({
     editCountRef.current += 1
     setEditCount(editCountRef.current)
   }
+
+  const save = useCheckInSave({
+    eventId,
+    // Unused without a route: no bar renders, so save never runs.
+    route: route ?? { id: '', name: '', items: [] },
+    drafts: route === null ? [] : route.items.map((item) => draftFor(route, item)),
+    editCount,
+    onSaved: (atEdit) => {
+      setSavedHere(true)
+      if (route !== null && atEdit === editCountRef.current) setCleanRoute(route.id)
+    },
+    // A draft problem opens the item at fault, so its fields are in view.
+    onItemProblem: setOpenDetail,
+  })
 
   function announce(text: string): void {
     setAnnouncement((current) => ({ text, id: current.id + 1 }))
@@ -234,7 +342,8 @@ export function SessionPlanView({
           key={openTimer.run}
           itemName={item.name}
           diagram={item.diagram}
-          diagramDecorative
+          // The open details' thumbnail already names the picture: announce it once.
+          diagramDecorative={detailItem?.id === item.id}
           segments={segments}
           onStart={() => startRun(item)}
           onResume={unlockTimerAudio}
@@ -250,96 +359,104 @@ export function SessionPlanView({
     }
   }
 
+  function chooseRoute(value: string): void {
+    // A single ToggleGroup lets the pressed item un-press; a route must always
+    // be chosen, so ignore the empty value.
+    if (value === '') return
+    setRouteId(value)
+    setOpenTimer(null)
+    setOpenDetail(undefined)
+    // The error belongs to the other route's drafts.
+    save.clear()
+  }
+
+  const showBar = route !== null && (timedItems.length > 0 || canCheckIn)
+
   return (
     // `relative` keeps the sr-only live region from escaping into the scroller.
-    <div className="relative space-y-6">
-      {(durationMin !== null || route !== null) && (
-        <p
-          data-testid="session-stats"
-          // Header meta: the page's 24px rhythm less 16 puts it 8px under the
-          // title block, the same step as the when line above the title.
-          className="text-muted-foreground -mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
-        >
-          {durationMin !== null && <span>{durationMin} min</span>}
-          {route !== null && <span>{formatItemCount(route.items.length)}</span>}
-          {hasChoice && route !== null && (
-            <Badge asChild variant="secondary">
-              <span>{route.name}</span>
-            </Badge>
-          )}
-          {checkedIn && (
-            <Badge asChild variant="outline">
-              <span>Checked in</span>
-            </Badge>
-          )}
-        </p>
-      )}
-
-      {hasChoice && (
-        <div className="space-y-2">
-          <ToggleGroup
-            type="single"
-            role="radiogroup"
-            aria-label="Route"
-            aria-describedby={helpId}
-            variant="outline"
-            value={routeId}
-            onValueChange={(value) => {
-              // A single ToggleGroup lets the pressed item un-press; a route
-              // must always be chosen, so ignore the empty value.
-              if (value !== '') {
-                setRouteId(value)
-                setOpenTimer(null)
-              }
-            }}
-            className="flex-wrap justify-start"
+    <div className="relative">
+      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 lg:max-w-5xl">
+        {(durationMin !== null || route !== null) && (
+          <p
+            data-testid="session-stats"
+            // Header meta: the page's 24px rhythm less 16 puts it 8px under the
+            // title block, the same step as the when line above the title.
+            className="text-muted-foreground -mt-4 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm"
           >
-            {plan.routes.map((r) => (
-              <ToggleGroupItem key={r.id} value={r.id}>
-                {r.name}
-              </ToggleGroupItem>
-            ))}
-          </ToggleGroup>
-          <p id={helpId} className="text-muted-foreground text-sm">
-            Chosen when you start.
+            {durationMin !== null && <span>{durationMin} min</span>}
+            {route !== null && <span>{formatItemCount(route.items.length)}</span>}
+            {hasChoice && route !== null && (
+              <Badge asChild variant="secondary">
+                <span>{route.name}</span>
+              </Badge>
+            )}
+            {checkedIn && (
+              <Badge asChild variant="outline">
+                <span>Checked in</span>
+              </Badge>
+            )}
           </p>
-        </div>
-      )}
+        )}
 
-      {route === null ? (
-        <EmptyPanel
-          testId="session-no-plan"
-          icon={ClipboardList}
-          headingLevel={2}
-          title="No session plan yet"
-          description="Cy or you can add one later, with the exercises and how much of each."
-          className="border-border rounded-xl border border-dashed"
-          action={
-            <>
-              <OpenChatButton
-                label="Ask Cy for a plan"
-                prefill={planRequest(title, startAt, isClient)}
-              />
-              <Link
-                href="/calendar"
-                className="text-foreground text-sm font-medium underline underline-offset-4"
-              >
-                Back to calendar
-              </Link>
-            </>
-          }
-        />
-      ) : (
-        <section aria-labelledby={`${baseId}-plan`} className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
-              Plan
-            </h2>
-            {timedItems.length > 0 && (
-              <div className="flex flex-wrap items-center gap-3">
+        {hasChoice && (
+          <div className="space-y-2">
+            <ToggleGroup
+              type="single"
+              role="radiogroup"
+              aria-label="Route"
+              aria-describedby={helpId}
+              variant="outline"
+              size="lg"
+              value={routeId}
+              onValueChange={chooseRoute}
+              className="flex-wrap justify-start"
+            >
+              {plan.routes.map((r) => (
+                <ToggleGroupItem key={r.id} value={r.id} className="px-3">
+                  {r.name}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <p id={helpId} className="text-muted-foreground text-sm">
+              Chosen when you start.
+            </p>
+          </div>
+        )}
+
+        {route === null ? (
+          <EmptyPanel
+            testId="session-no-plan"
+            icon={ClipboardList}
+            headingLevel={2}
+            title="No session plan yet"
+            description="Cy or you can add one later, with the exercises and how much of each."
+            className="border-border rounded-xl border border-dashed"
+            action={
+              <>
+                <OpenChatButton
+                  label="Ask Cy for a plan"
+                  prefill={planRequest(title, startAt, isClient)}
+                />
+                <Link
+                  href="/calendar"
+                  className="text-foreground text-sm font-medium underline underline-offset-4"
+                >
+                  Back to calendar
+                </Link>
+              </>
+            }
+          />
+        ) : (
+          <section aria-labelledby={`${baseId}-plan`} className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <h2 id={`${baseId}-plan`} className="text-lg font-semibold">
+                Plan
+              </h2>
+              {timedItems.length > 0 && (
                 <Toggle
                   variant="outline"
-                  size="sm"
+                  size="lg"
+                  className="px-3"
                   pressed={muted}
                   onPressedChange={setMuted}
                   aria-label="Mute timer sounds"
@@ -350,60 +467,178 @@ export function SessionPlanView({
                     <Volume2 aria-hidden="true" className={ICON_CLASS} />
                   )}
                 </Toggle>
-                <Button type="button" size="sm" onClick={() => openItemTimer(timedItems[0]!)}>
-                  <Play aria-hidden="true" className={ICON_CLASS} />
-                  Start session
-                </Button>
+              )}
+            </div>
+            <div className="lg:grid lg:grid-cols-2 lg:items-start lg:gap-6">
+              <div className="space-y-4">
+                <ol aria-label="Plan items" className="divide-border divide-y">
+                  {route.items.map((item, index) => {
+                    const { launcher, panel } = renderTimer(route, item, itemSegments[index]!)
+                    // Plan ids are free text (may hold spaces), so DOM ids use the position.
+                    const headingId = `${baseId}-item-${index}-name`
+                    const open = detailItem?.id === item.id
+                    return (
+                      <li key={item.id} aria-labelledby={headingId} className="flex gap-3 py-3">
+                        <span
+                          aria-hidden="true"
+                          className="text-muted-foreground pt-0.5 font-mono text-sm tabular-nums"
+                        >
+                          {formatIndex(index)}
+                        </span>
+                        <div className="min-w-0 flex-1 space-y-3">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="min-w-0">
+                              <h3 id={headingId} className="font-semibold break-words">
+                                {item.name}
+                              </h3>
+                              {item.variant !== undefined && (
+                                <p className="text-muted-foreground text-sm break-words">
+                                  {item.variant}
+                                </p>
+                              )}
+                              <p className="text-sm break-words">{formatDose(item.dose)}</p>
+                            </div>
+                            {launcher}
+                          </div>
+                          {(canCheckIn || hasDetails(item, canCheckIn)) && (
+                            <div className="flex flex-wrap items-center gap-2">
+                              {canCheckIn && (
+                                <CheckInResultChoice
+                                  itemName={item.name}
+                                  status={draftFor(route, item).status}
+                                  describedBy={save.error?.itemId === item.id ? errorId : undefined}
+                                  onChange={(status) =>
+                                    changeItem(route, item.id, {
+                                      ...draftFor(route, item),
+                                      status,
+                                    })
+                                  }
+                                />
+                              )}
+                              {hasDetails(item, canCheckIn) && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-11"
+                                  // Starts with the visible word, so voice control still matches it.
+                                  aria-label={`Details, ${item.name}`}
+                                  aria-expanded={open}
+                                  aria-controls={open ? detailId : undefined}
+                                  onClick={() => setOpenDetail(open ? null : item.id)}
+                                >
+                                  Details
+                                  <ChevronDown
+                                    aria-hidden="true"
+                                    className={cn(
+                                      ICON_CLASS,
+                                      'transition-transform motion-reduce:transition-none',
+                                      open && 'rotate-180',
+                                    )}
+                                  />
+                                </Button>
+                              )}
+                            </div>
+                          )}
+                          {panel}
+                          {open && !isWide && (
+                            <ItemDetail
+                              id={detailId}
+                              item={item}
+                              showName={false}
+                              checkIn={
+                                canCheckIn
+                                  ? {
+                                      draft: draftFor(route, item),
+                                      fieldId: `${baseId}-item-${index}`,
+                                      onChange: (draft) => changeItem(route, item.id, draft),
+                                    }
+                                  : null
+                              }
+                            />
+                          )}
+                        </div>
+                      </li>
+                    )
+                  })}
+                </ol>
+                {!canCheckIn && <p className="text-muted-foreground text-sm">{NO_TIME_LINE}</p>}
+                <p role="status" className="sr-only">
+                  <span key={announcement.id}>{announcement.text}</span>
+                </p>
+                <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
               </div>
+              {isWide && (
+                <div className="border-border rounded-xl border p-4">
+                  {detailItem === null ? (
+                    <p className="text-muted-foreground text-sm">{DETAILS_HINT}</p>
+                  ) : (
+                    <ItemDetail
+                      id={detailId}
+                      item={detailItem}
+                      showName
+                      checkIn={
+                        canCheckIn
+                          ? {
+                              draft: draftFor(route, detailItem),
+                              // Plan ids are free text, so the DOM id uses the position.
+                              fieldId: `${baseId}-item-${route.items.indexOf(detailItem)}`,
+                              onChange: (draft) => changeItem(route, detailItem.id, draft),
+                            }
+                          : null
+                      }
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+      </div>
+
+      {showBar && (
+        <StickyActionBar label="Session actions">
+          <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-x-3 gap-y-2 lg:max-w-5xl">
+            {timedItems.length > 0 && (
+              <Button
+                type="button"
+                size="lg"
+                className="flex-1 px-4 sm:flex-none"
+                onClick={() => openItemTimer(timedItems[0]!)}
+              >
+                <Play aria-hidden="true" className={ICON_CLASS} />
+                Start session
+              </Button>
+            )}
+            {canCheckIn && (
+              <>
+                <Button
+                  type="button"
+                  size="lg"
+                  variant={timedItems.length > 0 ? 'outline' : 'default'}
+                  className="flex-1 px-4 sm:flex-none"
+                  aria-disabled={save.pending}
+                  onClick={save.save}
+                >
+                  <Check aria-hidden="true" className={ICON_CLASS} />
+                  Save check-in
+                </Button>
+                <p aria-live="polite" className="w-full text-sm sm:w-auto">
+                  <SaveStatus pending={save.pending} saved={cleanRoute === route.id} />
+                </p>
+                {/* Always mounted so it is a live region before text arrives; the text sits in a
+                    span keyed by a counter, so the same message twice is a new node, announced again. */}
+                <p
+                  id={errorId}
+                  role="alert"
+                  className="text-destructive-text w-full text-sm empty:hidden"
+                >
+                  {save.error !== null && <span key={save.error.id}>{save.error.text}</span>}
+                </p>
+              </>
             )}
           </div>
-          <ol aria-label="Plan items" className="space-y-3">
-            {route.items.map((item, index) => {
-              const { launcher, panel } = renderTimer(route, item, itemSegments[index]!)
-              return (
-                <PlanItem
-                  key={item.id}
-                  item={item}
-                  index={index}
-                  // Plan ids are free text (may hold spaces), so the DOM id uses the position.
-                  headingId={`${baseId}-item-${index}`}
-                  launcher={launcher}
-                  panel={panel}
-                />
-              )
-            })}
-          </ol>
-          <p role="status" className="sr-only">
-            <span key={announcement.id}>{announcement.text}</span>
-          </p>
-          <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
-        </section>
-      )}
-
-      {route !== null && !canCheckIn && (
-        <section aria-labelledby={`${baseId}-check-in`} className="space-y-1">
-          <h2 id={`${baseId}-check-in`} className="text-lg font-semibold">
-            Check in
-          </h2>
-          <p className="text-muted-foreground text-sm">{NO_TIME_LINE}</p>
-        </section>
-      )}
-
-      {route !== null && canCheckIn && (
-        <CheckInSection
-          // Per route, so a save error never carries onto another route.
-          key={route.id}
-          eventId={eventId}
-          route={route}
-          drafts={route.items.map((item) => draftFor(route, item))}
-          saved={cleanRoute === route.id}
-          editCount={editCount}
-          onItemChange={(itemId, draft) => changeItem(route, itemId, draft)}
-          onSaved={(atEdit) => {
-            setSavedHere(true)
-            if (atEdit === editCountRef.current) setCleanRoute(route.id)
-          }}
-        />
+        </StickyActionBar>
       )}
     </div>
   )

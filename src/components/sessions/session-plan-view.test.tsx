@@ -98,6 +98,39 @@ const TWO_ROUTES: SessionPlan = {
 
 const MEDICAL_LINE = 'This plan is not medical advice.'
 
+// The details column joins at lg; happy-dom's innerWidth (1024) would match it,
+// so every test pins the width: phone by default, wide where a test says so.
+const WIDE_QUERY = '(min-width: 1024px)'
+const originalMatchMedia = window.matchMedia
+let wide = false
+const mediaListeners = new Set<() => void>()
+
+function setWide(next: boolean): void {
+  wide = next
+  act(() => mediaListeners.forEach((notify) => notify()))
+}
+
+beforeEach(() => {
+  wide = false
+  mediaListeners.clear()
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === WIDE_QUERY ? wide : false,
+    media: query,
+    addEventListener: (_type: string, fn: () => void) => mediaListeners.add(fn),
+    removeEventListener: (_type: string, fn: () => void) => mediaListeners.delete(fn),
+  })) as unknown as typeof window.matchMedia
+})
+
+afterEach(() => {
+  window.matchMedia = originalMatchMedia
+})
+
+/** Opens an item's details (one open at a time) and returns the details group. */
+function openDetails(name: string): HTMLElement {
+  fireEvent.click(screen.getByRole('button', { name: `Details, ${name}` }))
+  return screen.getByRole('group', { name: `Details, ${name}` })
+}
+
 describe('SessionPlanView — one route', () => {
   it('shows the duration and item count with no route badge', () => {
     render(
@@ -156,8 +189,12 @@ describe('SessionPlanView — one route', () => {
     expect(within(first).getByRole('heading', { name: 'Push-up' }).tagName).toBe('H3')
     expect(first).toHaveTextContent('Incline push-up')
     expect(first).toHaveTextContent('3 sets of 5 to 8, rest 90 s')
-    expect(within(first).getByText('Brace your core')).toBeInTheDocument()
-    expect(within(first).getByText('Elbows at 45°')).toBeInTheDocument()
+    // Cues wait in the row's details, opened in place.
+    expect(within(first).queryByText('Brace your core')).not.toBeInTheDocument()
+    const details = openDetails('Push-up')
+    expect(first).toContainElement(details)
+    expect(within(details).getByText('Brace your core')).toBeInTheDocument()
+    expect(within(details).getByText('Elbows at 45°')).toBeInTheDocument()
 
     expect(items[1]).toHaveTextContent('02')
     expect(items[1]).toHaveTextContent('2 holds of 30 s each side')
@@ -178,7 +215,7 @@ describe('SessionPlanView — one route', () => {
     const circuit = screen.getByRole('listitem', { name: 'Finisher' })
     expect(circuit).toHaveTextContent('03')
     expect(circuit).toHaveTextContent('3 rounds, rest 60 s')
-    const parts = within(circuit).getByRole('list', { name: 'Finisher parts' })
+    const parts = within(openDetails('Finisher')).getByRole('list', { name: 'Finisher parts' })
     expect(parts).toHaveTextContent('Burpee')
     expect(parts).toHaveTextContent('1 set of 10')
     expect(parts).toHaveTextContent('Land softly')
@@ -354,7 +391,7 @@ describe('SessionPlanView — free-text plan ids', () => {
         durationMin={30}
       />,
     )
-    expect(screen.getAllByText('Breathe')).toHaveLength(2)
+    expect(within(openDetails('Goblet squat')).getAllByText('Breathe')).toHaveLength(2)
   })
 })
 
@@ -651,7 +688,9 @@ describe('SessionPlanView — timers', () => {
     // 30 left + 5 switch + 30 right.
     expect(within(item('Side plank')).getByText('1:05')).toBeInTheDocument()
     expect(within(item('Walk')).getByText('1:00')).toBeInTheDocument()
-    expect(within(item('Push-up')).queryByRole('button')).not.toBeInTheDocument()
+    expect(
+      within(item('Push-up')).queryByRole('button', { name: /^Start timer/ }),
+    ).not.toBeInTheDocument()
     expect(screen.queryByRole('timer')).not.toBeInTheDocument()
   })
 
@@ -1028,19 +1067,25 @@ describe('SessionPlanView — check-in', () => {
     vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
   })
 
+  /** The sticky bar: Save check-in, its status and its error. */
   function checkIn(): HTMLElement {
-    return screen.getByRole('region', { name: 'Check in' })
+    return screen.getByRole('group', { name: 'Session actions' })
   }
 
+  /** An item's row with its details open (result in the row, fields in the details). */
   function checkInItem(name: string): HTMLElement {
-    return within(checkIn()).getByRole('group', { name })
+    const row = screen.getByRole('listitem', { name })
+    if (within(row).queryByRole('group', { name: `Details, ${name}` }) === null) {
+      fireEvent.click(within(row).getByRole('button', { name: `Details, ${name}` }))
+    }
+    return row
   }
 
   function stats(): HTMLElement {
     return screen.getByTestId('session-stats')
   }
 
-  it('follows the plan list, for the chosen route, and has no badge before a check-in', () => {
+  it('puts each result in its row and the save in the bar, with no badge before a check-in', () => {
     render(
       <SessionPlanView
         canCheckIn
@@ -1052,9 +1097,11 @@ describe('SessionPlanView — check-in', () => {
         durationMin={30}
       />,
     )
-    const plan = screen.getByRole('region', { name: 'Plan' })
-    expect(plan.compareDocumentPosition(checkIn())).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
-    expect(checkInItem('Air squat')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Check in' })).not.toBeInTheDocument()
+    expect(
+      within(item('Air squat')).getByRole('radiogroup', { name: 'Result, Air squat' }),
+    ).toBeInTheDocument()
+    expect(within(checkIn()).getByRole('button', { name: 'Save check-in' })).toHaveClass('h-11')
     expect(within(stats()).queryByText('Checked in')).not.toBeInTheDocument()
     expect(within(checkIn()).getByText('Not saved yet.')).toBeInTheDocument()
   })
@@ -1073,7 +1120,7 @@ describe('SessionPlanView — check-in', () => {
       />,
     )
     await user.click(screen.getByRole('radio', { name: 'Weights' }))
-    expect(within(checkIn()).queryByRole('group', { name: 'Air squat' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('listitem', { name: 'Air squat' })).not.toBeInTheDocument()
     expect(within(checkInItem('Goblet squat')).getByLabelText('Weight')).toHaveValue('25 lb')
 
     await user.click(within(checkInItem('Goblet squat')).getByRole('radio', { name: 'Done' }))
@@ -1328,11 +1375,13 @@ describe('SessionPlanView — check-in', () => {
         durationMin={null}
       />,
     )
-    expect(checkIn()).toHaveTextContent("This session has no time, so it can't be checked in.")
-    expect(within(checkIn()).queryByRole('radiogroup')).not.toBeInTheDocument()
     expect(
-      within(checkIn()).queryByRole('button', { name: 'Save check-in' }),
-    ).not.toBeInTheDocument()
+      screen.getByText("This session has no time, so it can't be checked in."),
+    ).toBeInTheDocument()
+    expect(screen.queryByRole('radiogroup', { name: /^Result/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save check-in' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
   it('offers no check-in without a plan', () => {
@@ -1347,7 +1396,8 @@ describe('SessionPlanView — check-in', () => {
         durationMin={30}
       />,
     )
-    expect(screen.queryByRole('region', { name: 'Check in' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Session actions' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Save check-in' })).not.toBeInTheDocument()
   })
 })
 
@@ -1361,10 +1411,10 @@ describe('SessionPlanView — a finished timer marks its item done', () => {
   })
 
   function result(itemName: string, label: string): HTMLElement {
-    const section = screen.getByRole('region', { name: 'Check in' })
-    return within(within(section).getByRole('group', { name: itemName })).getByRole('radio', {
-      name: label,
-    })
+    return within(screen.getByRole('radiogroup', { name: `Result, ${itemName}` })).getByRole(
+      'radio',
+      { name: label },
+    )
   }
 
   it('marks an unchosen item Done when its timer finishes', () => {
@@ -1481,21 +1531,22 @@ describe('SessionPlanView — diagrams', () => {
     vi.useRealTimers()
   })
 
-  it('shows a 64 px thumbnail on an item with a diagram', () => {
+  it("shows a 64 px thumbnail in an item's open details, not in its closed row", () => {
     renderDiagrams()
-    const picture = within(item('Pull-up')).getByRole('img', { name: PULL_UP_DIAGRAM.alt })
+    expect(within(item('Pull-up')).queryByRole('img')).not.toBeInTheDocument()
+    const picture = within(openDetails('Pull-up')).getByRole('img', { name: PULL_UP_DIAGRAM.alt })
     expect(picture).toHaveClass('size-16')
   })
 
   it('shows no picture on an item without a diagram', () => {
     renderDiagrams()
-    expect(within(item('Walk')).queryByRole('img')).not.toBeInTheDocument()
-    expect(within(item('Finisher')).getAllByRole('img')).toHaveLength(1)
+    expect(within(openDetails('Walk')).queryByRole('img')).not.toBeInTheDocument()
+    expect(within(openDetails('Finisher')).getAllByRole('img')).toHaveLength(1)
   })
 
   it('shows a 40 px thumbnail beside each circuit part with a diagram', () => {
     renderDiagrams()
-    const parts = within(item('Finisher')).getByRole('list', { name: 'Finisher parts' })
+    const parts = within(openDetails('Finisher')).getByRole('list', { name: 'Finisher parts' })
     const [squat, jog] = within(parts).getAllByRole('listitem')
     expect(within(squat!).getByRole('img', { name: SQUAT_DIAGRAM.alt })).toHaveClass('size-10')
     expect(within(jog!).queryByRole('img')).not.toBeInTheDocument()
@@ -1505,10 +1556,13 @@ describe('SessionPlanView — diagrams', () => {
     renderDiagrams()
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Pull-up' }))
     const panel = screen.getByRole('group', { name: 'Timer, Pull-up' })
-    // Decorative: the thumbnail beside it already names the picture.
-    const large = panel.querySelector(DIAGRAM_SVG)
+    // With the details closed, the timer's copy is the only one, so it is named.
+    const large = within(panel).getByRole('img', { name: PULL_UP_DIAGRAM.alt })
     expect(large).toHaveClass('max-w-40')
-    expect(large).toHaveAttribute('aria-hidden', 'true')
+
+    // Open, the thumbnail names it, so the large copy goes quiet: announced once.
+    openDetails('Pull-up')
+    expect(panel.querySelector(DIAGRAM_SVG)).toHaveAttribute('aria-hidden', 'true')
     expect(within(item('Pull-up')).getAllByRole('img', { name: PULL_UP_DIAGRAM.alt })).toHaveLength(
       1,
     )
@@ -1519,10 +1573,9 @@ describe('SessionPlanView — diagrams', () => {
 
   it('stacks each picture above its text on phones so the text keeps its width', () => {
     renderDiagrams()
-    const finisher = item('Finisher')
-    const thumb = within(finisher).getAllByRole('img')[0]!
-    expect(thumb.parentElement).toHaveClass('flex-col', 'sm:flex-row')
-    const parts = within(finisher).getByRole('list', { name: 'Finisher parts' })
+    const pullUp = within(openDetails('Pull-up')).getByRole('img')
+    expect(pullUp.parentElement).toHaveClass('flex-col', 'sm:flex-row')
+    const parts = within(openDetails('Finisher')).getByRole('list', { name: 'Finisher parts' })
     const [squat] = within(parts).getAllByRole('listitem')
     expect(squat).toHaveClass('flex-col', 'sm:flex-row')
   })
@@ -1540,5 +1593,272 @@ describe('SessionPlanView — diagrams', () => {
       />,
     )
     expect(screen.queryAllByRole('img')).toHaveLength(0)
+  })
+})
+
+function renderOneRoute(overrides: { readonly canCheckIn?: boolean } = {}): void {
+  render(
+    <SessionPlanView
+      canCheckIn={overrides.canCheckIn ?? true}
+      eventId={EVENT_ID}
+      title={TITLE}
+      startAt={START_AT}
+      checkIn={null}
+      plan={ONE_ROUTE}
+      durationMin={53}
+    />,
+  )
+}
+
+describe('SessionPlanView — row details', () => {
+  it('is a disclosure per row, closed at first, pointing at its details only while open', () => {
+    renderOneRoute()
+    const toggle = screen.getByRole('button', { name: 'Details, Push-up' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(toggle).not.toHaveAttribute('aria-controls')
+    expect(toggle).toHaveClass('h-11')
+    expect(screen.queryByRole('group', { name: /^Details/ })).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    const details = screen.getByRole('group', { name: 'Details, Push-up' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(toggle).toHaveAttribute('aria-controls', details.id)
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group', { name: 'Details, Push-up' })).not.toBeInTheDocument()
+  })
+
+  it('keeps one row open at a time', () => {
+    renderOneRoute()
+    openDetails('Push-up')
+    openDetails('Side plank')
+    expect(screen.queryByRole('group', { name: 'Details, Push-up' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('group', { name: /^Details/ })).toHaveLength(1)
+  })
+
+  it('holds the check-in fields for the open row', () => {
+    renderOneRoute()
+    const details = openDetails('Side plank')
+    expect(within(details).getByRole('group', { name: 'Seconds held' })).toBeInTheDocument()
+    expect(within(details).getByLabelText('Note (optional)')).toBeInTheDocument()
+  })
+
+  it('offers no Details on a row with nothing to show when it cannot be checked in', () => {
+    renderOneRoute({ canCheckIn: false })
+    // Side plank has no cues, picture or parts; Push-up has cues.
+    expect(screen.queryByRole('button', { name: 'Details, Side plank' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Details, Push-up' })).toBeInTheDocument()
+  })
+
+  it('closes the open row when the route changes', async () => {
+    const user = userEvent.setup()
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    openDetails('Air squat')
+    await user.click(screen.getByRole('radio', { name: 'Weights' }))
+    await user.click(screen.getByRole('radio', { name: 'Bodyweight' }))
+    expect(screen.queryByRole('group', { name: /^Details/ })).not.toBeInTheDocument()
+  })
+})
+
+describe('SessionPlanView — details column on wide screens', () => {
+  it('shows the first item beside the list until another is chosen, with its name', () => {
+    renderOneRoute()
+    setWide(true)
+    const details = screen.getByRole('group', { name: 'Details, Push-up' })
+    expect(screen.getByRole('list', { name: 'Plan items' })).not.toContainElement(details)
+    expect(within(details).getByText('Push-up')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Details, Push-up' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Details, Finisher' }))
+    expect(screen.getByRole('group', { name: 'Details, Finisher' })).toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Details, Push-up' })).not.toBeInTheDocument()
+  })
+
+  it('says how to fill the column once its row is closed', () => {
+    renderOneRoute()
+    setWide(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Details, Push-up' }))
+    expect(screen.queryByRole('group', { name: /^Details/ })).not.toBeInTheDocument()
+    expect(screen.getByText('Open Details on an exercise to see it here.')).toBeInTheDocument()
+  })
+
+  it('moves an open row into the column and back when the width changes', () => {
+    renderOneRoute()
+    const details = openDetails('Side plank')
+    expect(item('Side plank')).toContainElement(details)
+    setWide(true)
+    expect(item('Side plank')).not.toContainElement(
+      screen.getByRole('group', { name: 'Details, Side plank' }),
+    )
+    setWide(false)
+    expect(item('Side plank')).toContainElement(
+      screen.getByRole('group', { name: 'Details, Side plank' }),
+    )
+  })
+})
+
+describe('SessionPlanView — action bar', () => {
+  const SAVED_AT = '2026-12-01T09:00:00.000Z'
+
+  beforeEach(() => {
+    vi.mocked(saveCheckIn).mockReset()
+    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: SAVED_AT } })
+  })
+
+  function bar(): HTMLElement {
+    return screen.getByRole('group', { name: 'Session actions' })
+  }
+
+  it('holds Start session and Save check-in as 44 px buttons', () => {
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={TIMED}
+        durationMin={30}
+      />,
+    )
+    expect(within(bar()).getByRole('button', { name: 'Start session' })).toHaveClass('h-11')
+    expect(within(bar()).getByRole('button', { name: 'Save check-in' })).toHaveClass('h-11')
+    expect(within(bar()).getByText('Not saved yet.')).toBeInTheDocument()
+  })
+
+  it('holds only Save check-in when nothing is timed, and nothing without a check-in', () => {
+    const { unmount } = render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={UNTIMED}
+        durationMin={30}
+      />,
+    )
+    expect(within(bar()).getByRole('button', { name: 'Save check-in' })).toBeInTheDocument()
+    expect(within(bar()).queryByRole('button', { name: 'Start session' })).not.toBeInTheDocument()
+    unmount()
+
+    render(
+      <SessionPlanView
+        canCheckIn={false}
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={UNTIMED}
+        durationMin={30}
+      />,
+    )
+    expect(screen.queryByRole('group', { name: 'Session actions' })).not.toBeInTheDocument()
+  })
+
+  it('shows a draft problem in the bar, linked from its item, and opens that item', async () => {
+    const user = userEvent.setup()
+    renderOneRoute()
+    await user.click(
+      within(screen.getByRole('radiogroup', { name: 'Result, Push-up' })).getByRole('radio', {
+        name: 'Done',
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+
+    const alert = within(bar()).getByRole('alert')
+    expect(alert).toHaveTextContent('Choose Done, Partly or Skipped for Side plank.')
+    // The destructive TEXT tone: the base tone measures 3.7:1 on the dark card.
+    expect(alert).toHaveClass('text-destructive-text')
+    const sidePlank = screen.getByRole('radiogroup', { name: 'Result, Side plank' })
+    expect(sidePlank).toHaveAttribute('aria-describedby', alert.id)
+    expect(screen.getByRole('radiogroup', { name: 'Result, Push-up' })).not.toHaveAttribute(
+      'aria-describedby',
+    )
+    expect(screen.getByRole('group', { name: 'Details, Side plank' })).toBeInTheDocument()
+    expect(saveCheckIn).not.toHaveBeenCalled()
+
+    // The next edit hides it.
+    await user.click(within(sidePlank).getByRole('radio', { name: 'Skipped' }))
+    expect(alert).toBeEmptyDOMElement()
+    expect(sidePlank).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('announces the same problem again as a fresh node', async () => {
+    const user = userEvent.setup()
+    renderOneRoute()
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    await user.click(save)
+    const first = within(screen.getByRole('alert')).getByText(/Choose Done/)
+    await user.click(save)
+    const second = within(screen.getByRole('alert')).getByText(/Choose Done/)
+    expect(second).toHaveTextContent(first.textContent!)
+    expect(second).not.toBe(first)
+  })
+
+  it('drops the error when the route changes', async () => {
+    const user = userEvent.setup()
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={TWO_ROUTES}
+        durationMin={30}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(screen.getByRole('alert')).not.toBeEmptyDOMElement()
+    await user.click(screen.getByRole('radio', { name: 'Weights' }))
+    expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+  })
+
+  it('ignores a second press while a save is in flight, keeping focus on the button', async () => {
+    const user = userEvent.setup()
+    let resolve: (value: Awaited<ReturnType<typeof saveCheckIn>>) => void = () => {}
+    vi.mocked(saveCheckIn).mockReturnValueOnce(
+      new Promise((r) => {
+        resolve = r
+      }),
+    )
+    render(
+      <SessionPlanView
+        canCheckIn
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={UNTIMED}
+        durationMin={30}
+      />,
+    )
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    await user.click(save)
+    expect(save).toHaveAttribute('aria-disabled', 'true')
+    expect(within(bar()).getByText('Saving…')).toBeInTheDocument()
+    await user.click(save)
+    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+
+    await act(async () => resolve({ data: { savedAt: SAVED_AT } }))
+    expect(save).toHaveAttribute('aria-disabled', 'false')
+    expect(save).toHaveFocus()
+    expect(within(bar()).getByText('Saved.')).toBeInTheDocument()
   })
 })
