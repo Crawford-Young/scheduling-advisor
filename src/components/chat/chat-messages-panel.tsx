@@ -113,6 +113,7 @@ export function ChatMessagesPanel({
         )}
         {messages.map((message) => {
           const text = extractText(message.parts)
+          if (message.role !== 'user' && !text && !message.parts.some(toToolResultPart)) return null
           return message.role === 'user' ? (
             <div key={message.id} className="flex justify-end">
               <div className="bg-accent max-w-[85%] rounded-lg px-3 py-2">
@@ -173,7 +174,8 @@ export function ChatMessagesPanel({
           </div>
         ))}
         {error ? (
-          <div className="flex justify-start">
+          <div className="flex justify-start gap-2">
+            <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
             <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
               <p role="alert" className="text-destructive-text text-sm">
                 {CHAT_ERROR_MESSAGE}
@@ -185,7 +187,8 @@ export function ChatMessagesPanel({
           </div>
         ) : (
           isLoading && (
-            <div className="flex justify-start">
+            <div className="flex justify-start gap-2">
+              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
               <div className="bg-surface-raised rounded-lg px-3 py-2" data-testid="loading-dots">
                 <div className="flex gap-1">
                   <span className="text-muted-foreground motion-safe:animate-bounce">•</span>

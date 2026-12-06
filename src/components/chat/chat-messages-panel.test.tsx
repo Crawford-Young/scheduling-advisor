@@ -118,6 +118,34 @@ describe('ChatMessagesPanel', () => {
       expect(tokens(textRow)).toContain('gap-2')
     })
 
+    it('renders no row, and no Cy, for an in-flight assistant message with nothing visible', () => {
+      const messages = [
+        textMessage('1', 'user', 'Hello AI'),
+        { id: '2', role: 'assistant', parts: [] } as UIMessage,
+        toolMessage('3', 'showTaskCard', 'input-available'),
+      ]
+      const { container } = render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      expect(cyAvatars(container)).toHaveLength(0)
+    })
+
+    it('gives the loading dots the same avatar column as an assistant row', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
+      const row = screen.getByTestId('loading-dots').closest('.flex.justify-start') as HTMLElement
+      const [avatar] = cyAvatars(row)
+      expect(row.firstElementChild).toBe(avatar)
+      expect(tokens(avatar as HTMLElement)).toContain('size-7')
+      expect(tokens(row)).toContain('gap-2')
+    })
+
+    it('gives the error row the same avatar column as an assistant row', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={new Error('boom')} />)
+      const row = screen.getByRole('alert').closest('.flex.justify-start') as HTMLElement
+      const [avatar] = cyAvatars(row)
+      expect(row.firstElementChild).toBe(avatar)
+      expect(tokens(avatar as HTMLElement)).toContain('size-7')
+      expect(tokens(row)).toContain('gap-2')
+    })
+
     it("never puts Cy beside the person's own messages", () => {
       render(<ChatMessagesPanel messages={[textMessage('1', 'user', 'Hello AI')]} {...noopFns} />)
       const row = screen.getByText('Hello AI').closest('.flex.justify-end') as HTMLElement
