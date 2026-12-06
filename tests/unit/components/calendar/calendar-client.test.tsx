@@ -296,7 +296,8 @@ describe('CalendarClient (unit tree)', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22)) // a Tuesday, local
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'New habit' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = await screen.findByRole('dialog', { name: 'New habit' })
     expect(within(dialog).getByRole('switch', { name: 'Track as a habit' })).toBeChecked()
@@ -328,7 +329,8 @@ describe('CalendarClient (unit tree)', () => {
 
   it('opens a real EventFormDialog on New event, empty and ready for a standalone create', async () => {
     renderClient()
-    await userEvent.click(screen.getByRole('button', { name: 'New event' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByLabelText('Title')).toHaveValue('')
@@ -357,7 +359,8 @@ describe('CalendarClient (unit tree)', () => {
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
 
-    await userEvent.click(screen.getByRole('button', { name: 'New event' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add' }))
+    await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
     const dialog = await screen.findByRole('dialog')
 
     await userEvent.type(within(dialog).getByLabelText('Title'), 'Standup')
