@@ -12,7 +12,7 @@ import {
 } from '../support/e2e-config'
 import { test, expect } from '../support/signed-in'
 
-// company-ops#34: the Report button is decided on the server from
+// cybond-specs#16: the Report button is decided on the server from
 // FEEDBACK_ADMIN_EMAILS, which in signed-in mode names only FEEDBACK_ADMIN_USER
 // (playwright.config.ts). The placeholder GitHub key fails before any request
 // leaves the server, so a submit here files nothing.

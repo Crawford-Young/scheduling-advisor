@@ -76,7 +76,7 @@ export const SEEDED_SESSION_EVENT_ID = '00000000-0000-4000-8000-00000000e001'
 export const SEEDED_SESSION_EVENT_TITLE = 'E2E seeded strength session'
 
 /**
- * The one admin of the feedback widget (company-ops#34) in signed-in mode:
+ * The one admin of the feedback widget (cybond-specs#16) in signed-in mode:
  * `FEEDBACK_ADMIN_EMAILS` names only this user, so SEEDED_USER and every other
  * spec's shell carries no Report button.
  */

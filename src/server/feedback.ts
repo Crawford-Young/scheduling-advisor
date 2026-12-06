@@ -11,7 +11,7 @@ import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
 import { feedbackReportSchema } from '@/lib/schemas/feedback'
 
-// The server half of the admin feedback widget (company-ops#34): a plain
+// The server half of the admin feedback widget (cybond-specs#16): a plain
 // module, never 'use server'. Identity comes only from `auth()` here.
 
 const HTTP_NOT_FOUND = 404

@@ -137,7 +137,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               <div className="hidden sm:block" />
               <GlobalSearch username={username} />
               <div className="flex items-center justify-end gap-4">
-                {/* Admins only, decided on the server (company-ops#34). */}
+                {/* Admins only, decided on the server (cybond-specs#16). */}
                 <FeedbackSlot />
                 <TokenChipLive initialBalance={tokenBalance} />
               </div>
