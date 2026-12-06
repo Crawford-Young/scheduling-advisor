@@ -258,10 +258,17 @@ async function seedPair(
 
 /** Ctrl+clicks each chip and waits for the toolbar's count. */
 async function selectChips(page: Page, region: Locator, titles: readonly string[]): Promise<void> {
-  for (const title of titles) {
-    await ctrlClickChip(region, title)
-  }
-  await expect(toolbar(page)).toContainText(`${titles.length} selected`)
+  // A press can land while a post-mutation refresh re-renders the grid and drops the selection, so
+  // a short count is retried from scratch rather than clicked on top of.
+  await page.waitForLoadState('networkidle')
+  await expect(async () => {
+    const clear = toolbar(page).getByRole('button', { name: 'Clear' })
+    if (await clear.isVisible()) await clear.click()
+    for (const title of titles) {
+      await ctrlClickChip(region, title)
+    }
+    await expect(toolbar(page)).toContainText(`${titles.length} selected`, { timeout: 1500 })
+  }).toPass({ timeout: SETTLE_TIMEOUT_MS })
 }
 
 /** 1st, 2nd, 3rd, 4th, …, 11th-13th, 21st, … */
@@ -365,6 +372,8 @@ test.describe('at 1280px', () => {
     await edit.getByRole('combobox', { name: 'Color' }).click()
     await page.getByRole('option', { name: 'Green', exact: true }).click()
     await edit.getByRole('button', { name: 'Save' }).click()
+    await expect(edit).toBeHidden()
+    await expect(toolbar(page)).toBeHidden()
     await expect
       .poll(async () => (await eventsTitled(prefix)).map((e) => e.color))
       .toEqual(['green', 'green'])
@@ -463,6 +472,8 @@ test.describe('at 1280px', () => {
     await expect
       .poll(async () => (await eventsTitled(prefix)).map(startOf))
       .toEqual(before.map((e) => startOf(e) + 2 * DAY_MS))
+    await expect(fixedQuestion(page)).toBeHidden()
+    await expect(toolbar(page)).toBeHidden()
 
     await expect(chip(region, fixed)).toBeVisible()
     await selectChips(page, region, [fixed, other])
@@ -472,6 +483,7 @@ test.describe('at 1280px', () => {
     await page.getByRole('option', { name: 'Teal', exact: true }).click()
     await edit.getByRole('button', { name: 'Save' }).click()
     await fixedQuestion(page).getByRole('button', { name: 'Edit anyway' }).click()
+    await expect(toolbar(page)).toBeHidden()
     await expect
       .poll(async () => (await eventsTitled(prefix)).map((e) => [e.color, e.fixed]))
       .toEqual([
