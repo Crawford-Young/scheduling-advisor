@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GET_READY_SEGMENT, type TimerSegment } from '@/lib/session-timer'
 import type { ExerciseDiagram } from '@/lib/schemas/exercise-diagram'
@@ -13,6 +13,7 @@ const SEGMENTS: readonly TimerSegment[] = [LEFT, SWITCH, RIGHT]
 interface PanelOverrides {
   readonly nextItem?: NextTimedItem | null
   readonly diagram?: ExerciseDiagram
+  readonly diagramDecorative?: boolean
 }
 
 function renderPanel(overrides: PanelOverrides = {}) {
@@ -28,6 +29,7 @@ function renderPanel(overrides: PanelOverrides = {}) {
       segments={SEGMENTS}
       nextItem={overrides.nextItem ?? null}
       diagram={overrides.diagram}
+      diagramDecorative={overrides.diagramDecorative ?? false}
       {...props}
     />,
   )
@@ -61,13 +63,24 @@ describe('TimerLauncher', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Wall sit' }))
     expect(onStart).toHaveBeenCalledTimes(1)
   })
+
+  it('makes Start a 44 px touch target', () => {
+    render(<TimerLauncher itemName="Wall sit" totalSeconds={80} onStart={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Start timer, Wall sit' })).toHaveClass('h-11')
+  })
 })
 
 describe('ItemTimerPanel', () => {
-  it('shows the larger diagram inside the panel when the item has one', () => {
+  it('shows the larger diagram inside the panel, named, when the item has one', () => {
     renderPanel({ diagram: SIDE_PLANK_DIAGRAM })
     const panel = screen.getByRole('group', { name: 'Timer, Side plank' })
-    // Decorative: the plan item's thumbnail already names the picture.
+    const picture = within(panel).getByRole('img')
+    expect(picture).toHaveClass('max-w-40')
+  })
+
+  it('hides the larger diagram from assistive tech when another copy already names it', () => {
+    renderPanel({ diagram: SIDE_PLANK_DIAGRAM, diagramDecorative: true })
+    const panel = screen.getByRole('group', { name: 'Timer, Side plank' })
     const picture = panel.querySelector('svg[viewBox="0 0 100 100"]')
     expect(picture).toHaveClass('max-w-40')
     expect(picture).toHaveAttribute('aria-hidden', 'true')
@@ -84,6 +97,13 @@ describe('ItemTimerPanel', () => {
     expect(screen.getByText('Get ready')).toBeInTheDocument()
     expect(clock()).toHaveTextContent('0:05')
     expect(screen.getByRole('button', { name: 'Pause timer, Side plank' })).toHaveFocus()
+  })
+
+  it('scrolls into view clear of the sticky action bar', () => {
+    renderPanel()
+    expect(screen.getByRole('group', { name: 'Timer, Side plank' })).toHaveClass(
+      'scroll-mb-(--sticky-action-bar-height)',
+    )
   })
 
   it('keeps the ticking clock out of the live announcements', () => {

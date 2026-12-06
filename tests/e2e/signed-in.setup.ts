@@ -8,6 +8,7 @@ import {
 } from './support/database'
 import {
   SEEDED_USER,
+  SEEDED_SESSION_EVENT_ID,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
@@ -24,6 +25,7 @@ const WARM_ROUTES = [
   '/reflections',
   '/me',
   `/u/${SEEDED_USER.username}`,
+  `/sessions/${SEEDED_SESSION_EVENT_ID}`,
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200

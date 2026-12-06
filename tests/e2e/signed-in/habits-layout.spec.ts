@@ -13,6 +13,8 @@ const VIEWPORTS = [
 ] as const
 const THEMES = ['light', 'dark'] as const
 const MIN_TOUCH_TARGET_PX = 44
+// Layout rounds to fractions of a pixel (a 44px box can measure 43.99998).
+const SUBPIXEL_PX = 0.5
 // A title's column gets at least half of its row, never a sliver squeezed by the controls.
 const MIN_TITLE_SHARE = 0.5
 // Sub-pixel rounding between two boxes.
@@ -93,7 +95,7 @@ for (const viewport of VIEWPORTS) {
       const label = page.locator('label').filter({ has: allEventsSwitch(page) })
       const box = await label.boundingBox()
       expect(box).not.toBeNull()
-      expect(box!.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX)
+      expect(box!.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX - SUBPIXEL_PX)
       // The text, not just the 20px switch, takes the tap.
       await expect(async () => {
         await label.getByText('All events').click()
@@ -122,8 +124,8 @@ for (const viewport of VIEWPORTS) {
       for (const name of [/^Edit habit:/, /^Delete habit:/]) {
         const button = await row.getByRole('button', { name }).boundingBox()
         expect(button).not.toBeNull()
-        expect(button!.width).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX)
-        expect(button!.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX)
+        expect(button!.width).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX - SUBPIXEL_PX)
+        expect(button!.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX - SUBPIXEL_PX)
         expect(button!.x + button!.width).toBeLessThanOrEqual(measured.rowRight + EPSILON_PX)
       }
     })

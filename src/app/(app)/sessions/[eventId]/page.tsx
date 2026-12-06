@@ -42,24 +42,28 @@ export default async function SessionPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-        <SessionBreadcrumb startAt={startAt} title={view.title} />
-        <div className="space-y-2">
-          <SessionWhen
-            startAt={startAt}
-            endAt={endAt}
-            allDay={view.allDay}
-            use24h={prefs?.use24h ?? false}
-          />
-          <div className="flex items-center gap-2">
-            <h1 className="min-w-0 text-2xl font-semibold tracking-tight break-words">
-              {view.title}
-            </h1>
-            {view.fixed && <FixedMark className="[&>svg]:size-5" />}
+      {/* Full width so the plan view's sticky action bar spans main; the header
+          centres at the plan's own width. */}
+      <StaggerReveal className="w-full space-y-6">
+        <div className="mx-auto w-full max-w-2xl space-y-6 lg:max-w-5xl">
+          <SessionBreadcrumb startAt={startAt} title={view.title} />
+          <div className="space-y-2">
+            <SessionWhen
+              startAt={startAt}
+              endAt={endAt}
+              allDay={view.allDay}
+              use24h={prefs?.use24h ?? false}
+            />
+            <div className="flex items-center gap-2">
+              <h1 className="min-w-0 text-2xl font-semibold tracking-tight break-words">
+                {view.title}
+              </h1>
+              {view.fixed && <FixedMark className="[&>svg]:size-5" />}
+            </div>
+            {view.description !== null && (
+              <p className="text-muted-foreground break-words">{view.description}</p>
+            )}
           </div>
-          {view.description !== null && (
-            <p className="text-muted-foreground break-words">{view.description}</p>
-          )}
         </div>
         <SessionPlanView
           eventId={view.id}

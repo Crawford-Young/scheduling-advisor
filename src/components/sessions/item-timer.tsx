@@ -36,7 +36,7 @@ export function TimerLauncher({
       <span className="text-muted-foreground font-mono text-sm tabular-nums">
         {formatClock(total)}
       </span>
-      <Button type="button" variant="outline" size="sm" onClick={onStart}>
+      <Button type="button" variant="outline" size="sm" className="h-11" onClick={onStart}>
         <Play aria-hidden="true" className={ICON_CLASS} />
         Start<span className="sr-only"> timer, {itemName}</span>
       </Button>
@@ -48,6 +48,11 @@ interface ItemTimerPanelProps {
   readonly itemName: string
   /** The item's diagram, shown larger while its timer is open. */
   readonly diagram?: ExerciseDiagram
+  /**
+   * True while another copy on the page (the item's open details) already
+   * names the picture, so this one is hidden from assistive tech.
+   */
+  readonly diagramDecorative: boolean
   /** Must be stable (memoized) for the life of the panel. */
   readonly segments: readonly TimerSegment[]
   /** Called inside the click that starts a fresh run (Start after Reset, Restart). */
@@ -80,6 +85,7 @@ function segmentLabel(status: SegmentTimerStatus, label: string): string {
 export function ItemTimerPanel({
   itemName,
   diagram,
+  diagramDecorative,
   segments,
   onStart,
   onResume,
@@ -118,7 +124,8 @@ export function ItemTimerPanel({
       role="group"
       aria-label={`Timer, ${itemName}`}
       className={cn(
-        'space-y-3 rounded-lg border p-3 transition-colors',
+        // Scrolled into view above the sticky action bar, not under it.
+        'scroll-mb-(--sticky-action-bar-height) space-y-3 rounded-lg border p-3 transition-colors',
         highlighted ? 'bg-accent-subtle text-accent-subtle-foreground' : 'bg-surface',
       )}
     >
@@ -127,7 +134,7 @@ export function ItemTimerPanel({
           diagram={diagram}
           itemName={itemName}
           size="large"
-          decorative
+          decorative={diagramDecorative}
           className="mx-auto"
         />
       )}

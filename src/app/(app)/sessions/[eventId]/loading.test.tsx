@@ -38,7 +38,8 @@ describe('SessionLoading', () => {
   it('renders a busy container at the page width (breadcrumb, header, stats, item group)', () => {
     const { container } = render(<SessionLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
-    expect(busy).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    // The plan's own width: max-w-2xl on phones and tablets, max-w-5xl from lg.
+    expect(busy).toHaveClass('mx-auto', 'w-full', 'max-w-2xl', 'lg:max-w-5xl', 'space-y-6')
     expect(busy?.children).toHaveLength(4)
   })
 

@@ -244,6 +244,50 @@ describe('useFabPosition', () => {
     })
   })
 
+  // component-library#251: a page's sticky action bar publishes its height,
+  // and a fab resting in a bottom corner lifts above it (never a top corner).
+  describe('sticky action bar clearance', () => {
+    const LIFT = 'calc(-1 * var(--sticky-action-bar-height, 0px))'
+
+    it.each(['bottom-left', 'bottom-right'] as const)('lifts a %s fab above the bar', (corner) => {
+      storeCorner(corner)
+      render(<Harness />)
+      expect(fabStyleNow()).toMatchObject({ marginTop: LIFT })
+    })
+
+    it.each(['top-left', 'top-right'] as const)('leaves a %s fab where it is', (corner) => {
+      storeCorner(corner)
+      render(<Harness />)
+      expect(fabStyleNow()).not.toHaveProperty('marginTop')
+    })
+
+    it.each(['bottom-left', 'bottom-right'] as const)(
+      'keeps the lift while a %s fab is dragged, so grabbing it does not jump',
+      (corner) => {
+        storeCorner(corner)
+        render(<Harness />)
+        pointerDown(500, 500)
+        pointerMove(400, 400)
+        expect(fabStyleNow()).toMatchObject({ marginTop: LIFT })
+      },
+    )
+
+    it('keeps the lift when an unstored default fab is dragged', () => {
+      render(<Harness />)
+      pointerDown(500, 500)
+      pointerMove(400, 400)
+      expect(fabStyleNow()).toMatchObject({ marginTop: LIFT })
+    })
+
+    it('does not lift a top-corner fab mid-drag', () => {
+      storeCorner('top-left')
+      render(<Harness />)
+      pointerDown(500, 500)
+      pointerMove(400, 400)
+      expect(fabStyleNow()).not.toHaveProperty('marginTop')
+    })
+  })
+
   describe('legacy {edge, offset} migration', () => {
     // Stored shape from before the corner-snap model. It parses to the corner
     // the fab visually occupied: edge left/right picks top-*/bottom-* by

@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { STICKY_ACTION_BAR_HEIGHT_VAR } from '@/components/ui-shims/sticky-action-bar'
 
 export const DRAG_THRESHOLD_PX = 5
 // Padding kept from the open right/bottom viewport edges (no app chrome there).
@@ -23,6 +24,7 @@ const SIDEBAR_SELECTOR = 'aside[aria-label="Main sidebar"]'
 // rather than a snap-jitter.
 export const SNAP_TRANSITION_MS = 380
 const SNAP_TRANSITION_EASE = 'ease-out'
+const STICKY_BAR_LIFT = `calc(-1 * var(${STICKY_ACTION_BAR_HEIGHT_VAR}, 0px))`
 const SNAP_TRANSITION = `left ${SNAP_TRANSITION_MS}ms ${SNAP_TRANSITION_EASE}, top ${SNAP_TRANSITION_MS}ms ${SNAP_TRANSITION_EASE}`
 // Value parity with the lib ChatFab fixed variant's Tailwind `z-30` -- the
 // custom-positioned fab renders `static` inside this hook's own wrapper div
@@ -46,6 +48,10 @@ interface FabPixelPosition {
   readonly top: number
 }
 
+interface LiveDrag extends FabPixelPosition {
+  readonly lifted: boolean
+}
+
 interface FabPositionHandlers {
   readonly onPointerDown: (event: React.PointerEvent<HTMLElement>) => void
   readonly onPointerMove: (event: React.PointerEvent<HTMLElement>) => void
@@ -65,6 +71,8 @@ interface DragState {
   readonly originLeft: number
   readonly originTop: number
   readonly pointerId: number
+  // The fab started in a bottom corner, so it rests lifted above a sticky bar.
+  readonly lifted: boolean
   active: boolean
 }
 
@@ -280,7 +288,7 @@ export function useFabPosition(): UseFabPositionResult {
   const [storedPosition, setStoredPosition] = React.useState<FabPosition | null>(null)
   const [viewport, setViewport] = React.useState<ViewportSize>(EMPTY_VIEWPORT)
   const [sidebarWidth, setSidebarWidth] = React.useState(0)
-  const [liveDrag, setLiveDrag] = React.useState<FabPixelPosition | null>(null)
+  const [liveDrag, setLiveDrag] = React.useState<LiveDrag | null>(null)
   // True only while the post-release glide into the snapped corner is
   // playing; gates the CSS `transition` on fabStyle. Never true on the
   // hydration/mount render -- only handlePointerUp sets it.
@@ -371,11 +379,12 @@ export function useFabPosition(): UseFabPositionResult {
         startY: event.clientY,
         originLeft: currentPixel.left,
         originTop: currentPixel.top,
+        lifted: (storedPosition ?? DEFAULT_POSITION).corner.startsWith('bottom'),
         pointerId: event.pointerId,
         active: false,
       }
     },
-    [currentPixel],
+    [currentPixel, storedPosition],
   )
 
   const handlePointerMove = React.useCallback(
@@ -389,8 +398,8 @@ export function useFabPosition(): UseFabPositionResult {
         event.currentTarget.setPointerCapture(drag.pointerId)
       }
       drag.active = true
-      setLiveDrag(
-        computeDragPixel(
+      setLiveDrag({
+        ...computeDragPixel(
           drag,
           event.clientX,
           event.clientY,
@@ -398,7 +407,8 @@ export function useFabPosition(): UseFabPositionResult {
           viewportHeight,
           sidebarWidth,
         ),
-      )
+        lifted: drag.lifted,
+      })
     },
     [viewportWidth, viewportHeight, sidebarWidth],
   )
@@ -463,7 +473,14 @@ export function useFabPosition(): UseFabPositionResult {
     // branches carry FAB_Z_INDEX so a custom-positioned fab never dips under
     // the calendar's sleep shading, dragging included.
     if (liveDrag) {
-      return { position: 'fixed', left: liveDrag.left, top: liveDrag.top, zIndex: FAB_Z_INDEX }
+      return {
+        position: 'fixed',
+        left: liveDrag.left,
+        top: liveDrag.top,
+        zIndex: FAB_Z_INDEX,
+        // Keep the resting lift, or the fab jumps by the bar height at drag start.
+        ...(liveDrag.lifted && { marginTop: STICKY_BAR_LIFT }),
+      }
     }
     if (!storedPosition) return undefined
     const settled: React.CSSProperties = {
@@ -471,6 +488,9 @@ export function useFabPosition(): UseFabPositionResult {
       left: currentPixel.left,
       top: currentPixel.top,
       zIndex: FAB_Z_INDEX,
+      // A bottom-corner fab rests above a page's sticky action bar
+      // (component-library#251); the var is unset while no bar is mounted.
+      ...(storedPosition.corner.startsWith('bottom') && { marginTop: STICKY_BAR_LIFT }),
     }
     return isSettling ? { ...settled, transition: SNAP_TRANSITION } : settled
   }, [liveDrag, storedPosition, currentPixel, isSettling])

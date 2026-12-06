@@ -193,6 +193,9 @@ export function ChatPopup(): React.JSX.Element | null {
         <ChatFab
           label="Open Cy"
           position={fabStyle ? 'static' : 'fixed'}
+          // The fixed fab (bottom-6) rests above a page's sticky action bar
+          // (component-library#251); a dragged fab lifts in useFabPosition.
+          className={fabStyle ? undefined : 'mb-(--sticky-action-bar-height)'}
           onClick={handleFabClick}
         />
       </div>

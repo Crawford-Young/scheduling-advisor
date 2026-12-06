@@ -1,6 +1,6 @@
 import * as React from 'react'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { SavedCheckIn } from '@/lib/check-in-draft'
@@ -117,10 +117,33 @@ function SessionSurface({
   )
 }
 
+// The details column joins at lg; happy-dom's innerWidth (1024) would match it,
+// so each test pins the width: phone by default, wide where it says so.
+const WIDE_QUERY = '(min-width: 1024px)'
+const originalMatchMedia = window.matchMedia
+let wide = false
+
+beforeEach(() => {
+  wide = false
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query === WIDE_QUERY && wide,
+    media: query,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })) as unknown as typeof window.matchMedia
+})
+
 afterEach(() => {
+  window.matchMedia = originalMatchMedia
   document.documentElement.className = ''
   cleanup()
 })
+
+/** Opens an item's details and returns the details group. */
+function openDetails(name: string): HTMLElement {
+  fireEvent.click(screen.getByRole('button', { name: `Details, ${name}` }))
+  return screen.getByRole('group', { name: `Details, ${name}` })
+}
 
 async function expectNoViolationsInBothThemes(): Promise<void> {
   for (const theme of THEMES) {
@@ -156,9 +179,16 @@ describe('session surface accessibility', () => {
       />,
     )
     expect(screen.getByText('Checked in')).toBeInTheDocument()
-    fireEvent.change(screen.getByLabelText('Set 1'), { target: { value: '' } })
+    fireEvent.change(within(openDetails('Push-up')).getByLabelText('Set 1'), {
+      target: { value: '' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
-    expect(screen.getByRole('alert')).toBeInTheDocument()
+    // The sticky bar's alert names the problem; the item's result radiogroup points at it.
+    expect(screen.getByRole('alert')).not.toBeEmptyDOMElement()
+    expect(screen.getByRole('radiogroup', { name: 'Result, Push-up' })).toHaveAttribute(
+      'aria-describedby',
+      screen.getByRole('alert').id,
+    )
     await expectNoViolationsInBothThemes()
   })
 
@@ -168,12 +198,35 @@ describe('session surface accessibility', () => {
     await expectNoViolationsInBothThemes()
   })
 
+  it('an open row on a phone, with its picture, cues and fields inline, has no violations', async () => {
+    render(<SessionSurface plan={PLAN} />)
+    const details = openDetails('Push-up')
+    expect(within(details).getByText('Brace your core')).toBeInTheDocument()
+    expect(within(details).getByLabelText('Set 1')).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
+  it('the wide details column, and its hint once closed, have no violations', async () => {
+    wide = true
+    render(<SessionSurface plan={PLAN} />)
+    expect(screen.getByRole('group', { name: 'Details, Push-up' })).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+    fireEvent.click(screen.getByRole('button', { name: 'Details, Push-up' }))
+    expect(screen.getByText('Open Details on an exercise to see it here.')).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+  })
+
   it('diagrams on an item, a circuit part and an open timer have no violations', async () => {
     render(<SessionSurface plan={PLAN_WITH_DIAGRAMS} />)
+    openDetails('Push-up')
     fireEvent.click(screen.getByRole('button', { name: 'Start timer, Push-up' }))
-    // The timer's larger copy is decorative: the thumbnail in the same card names it once.
+    // The timer's larger copy is decorative while the open details' thumbnail names it.
     expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(1)
-    expect(screen.getByRole('img', { name: SQUAT_DIAGRAM.alt })).toBeInTheDocument()
+    await expectNoViolationsInBothThemes()
+    const finisher = openDetails('Finisher')
+    expect(within(finisher).getByRole('img', { name: SQUAT_DIAGRAM.alt })).toBeInTheDocument()
+    // Push-up's details closed, so its timer's diagram now carries the name itself.
+    expect(screen.getAllByRole('img', { name: PUSH_UP_DIAGRAM.alt })).toHaveLength(1)
     await expectNoViolationsInBothThemes()
   })
 

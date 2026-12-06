@@ -38,7 +38,6 @@ export function ReadOnlyPlan({ plan }: { readonly plan: SessionPlan }): React.JS
                   item={item}
                   index={index}
                   headingId={`${routeId}-item-${index}`}
-                  compact
                 />
               ))}
             </ol>
