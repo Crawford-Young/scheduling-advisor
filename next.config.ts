@@ -46,9 +46,13 @@ const nextConfig: NextConfig = {
   // query through, so an old `/activities?edit=<id>` link lands on the habit
   // edit deep link (an id that names no tracked series is ignored there).
   // next.config redirects run before the proxy, so /activities needs no
-  // matcher entry.
+  // matcher entry. /feed (the People page) became /friends, whose Add friend
+  // dialog holds the people search; same treatment.
   async redirects() {
-    return [{ source: '/activities', destination: '/habits', permanent: true }]
+    return [
+      { source: '/activities', destination: '/habits', permanent: true },
+      { source: '/feed', destination: '/friends', permanent: true },
+    ]
   },
   async headers() {
     return [

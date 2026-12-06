@@ -10,6 +10,15 @@ describe('next.config redirects', () => {
       permanent: true,
     })
   })
+
+  it('permanently redirects /feed to /friends, where people search now lives', async () => {
+    const redirects = await nextConfig.redirects!()
+    expect(redirects).toContainEqual({
+      source: '/feed',
+      destination: '/friends',
+      permanent: true,
+    })
+  })
 })
 
 async function cspDirectives(): Promise<Map<string, readonly string[]>> {

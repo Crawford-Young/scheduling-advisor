@@ -69,12 +69,12 @@ describe('toClientErrorReport', () => {
 
   it('maps a rejection with an Error reason', () => {
     const reason = new Error('rejected')
-    const report = toClientErrorReport(rejectionEvent(reason), '/feed')
+    const report = toClientErrorReport(rejectionEvent(reason), '/friends')
     expect(report).toEqual({
       kind: 'unhandledrejection',
       message: 'rejected',
       stack: reason.stack,
-      page: '/feed',
+      page: '/friends',
     })
   })
 
@@ -227,8 +227,8 @@ describe('reportBoundaryError', () => {
     const { reportBoundaryError } = await freshModule()
     const send = vi.fn()
     const error = Object.assign(new Error('render failed'), { digest: 'abc' })
-    reportBoundaryError(error, '/feed', send)
-    reportBoundaryError(error, '/feed', send)
+    reportBoundaryError(error, '/friends', send)
+    reportBoundaryError(error, '/friends', send)
     expect(send).toHaveBeenCalledOnce()
     expect(send).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'boundary', message: 'render failed', digest: 'abc' }),

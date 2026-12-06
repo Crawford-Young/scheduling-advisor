@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
-// #129: the seeded user has no plan, so People, Habits and Reflections end
+// #129: the seeded user has no plan, so Habits and Reflections end
 // with one AdSense unit and its loader; other pages carry neither. Google is
 // blocked here so the spec is hermetic: what it checks is our markup, the
 // one push per mount (dev runs StrictMode) and the unfilled collapse.
@@ -11,7 +11,6 @@ const CYBOND_SLOT = '2520849293'
 // Each page's h1: once it shows, the streamed page has replaced its loading
 // state (until then the content waits in a hidden streaming container).
 const HEADINGS: Readonly<Record<string, string>> = {
-  '/feed': 'People',
   '/habits': 'Habits',
   '/reflections': 'Reflections',
   '/calendar': 'Calendar',
@@ -28,7 +27,7 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-for (const path of ['/feed', '/habits', '/reflections']) {
+for (const path of ['/habits', '/reflections']) {
   test(`${path}: a free member gets one ad unit and the loader`, async ({ page }) => {
     await openPage(page, path)
     const slot = page.locator(AD_SLOT)

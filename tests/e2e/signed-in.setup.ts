@@ -16,7 +16,6 @@ const WARM_ROUTES = [
   '/friends',
   '/settings',
   '/tokens',
-  '/feed',
   '/reflections',
   '/me',
 ]

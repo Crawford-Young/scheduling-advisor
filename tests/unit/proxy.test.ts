@@ -54,7 +54,6 @@ const PROTECTED_PATHS = [
   '/calendar',
   '/calendar/anything',
   '/chat/abc123',
-  '/feed',
   '/me',
   '/friends',
   '/friends/anything',
@@ -86,6 +85,12 @@ describe('proxy matcher', () => {
   // before the proxy — the proxy then guards /habits itself.
   it('leaves the retired /activities path to the next.config redirect', () => {
     expect(matches('/activities')).toBe(false)
+  })
+
+  // /feed is a permanent next.config redirect to /friends, which runs before
+  // the proxy — the proxy then guards /friends itself.
+  it('leaves the retired /feed path to the next.config redirect', () => {
+    expect(matches('/feed')).toBe(false)
   })
 
   it.each([
