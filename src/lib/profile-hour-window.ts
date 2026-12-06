@@ -20,6 +20,15 @@ const MINUTES_PER_HOUR = 60
 const MS_PER_DAY = 86_400_000
 const FULL_DAY: HourWindow = { hourStart: 0, hourCount: HOURS_PER_DAY }
 
+/**
+ * The zone this runtime renders in. The calendar library places chips with
+ * local `Date` getters, so on the client this, not the `tz` cookie, is the
+ * zone the rows must cover.
+ */
+export function browserTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone
+}
+
 /** Days between two zoned calendar dates (Date.UTC as a pure calendar proxy). */
 function dayDiff(
   a: { readonly year: number; readonly month: number; readonly day: number },
@@ -32,7 +41,8 @@ function dayDiff(
  * The grid rows `/u/[username]` draws: 8am to 6pm, widened to every timed
  * event's hours in the viewer's zone, or the whole day once an event runs
  * past midnight. All-day events sit in their own row and don't count. The
- * zone is explicit, so the server render and the client agree.
+ * zone is explicit; the client passes the browser's, which is where the
+ * library draws the chips.
  */
 export function profileHourWindow(
   events: readonly HourWindowEvent[],

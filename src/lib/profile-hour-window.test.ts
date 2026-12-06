@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { profileHourWindow, type HourWindowEvent } from './profile-hour-window'
+import { browserTimeZone, profileHourWindow, type HourWindowEvent } from './profile-hour-window'
 
 function timed(startIso: string, endIso: string): HourWindowEvent {
   return { startAt: new Date(startIso), endAt: new Date(endIso), allDay: false }
@@ -66,5 +66,19 @@ describe('profileHourWindow', () => {
       timed('2026-12-09T19:00:00Z', '2026-12-09T19:45:00Z'),
     ]
     expect(profileHourWindow(events, 'UTC')).toEqual({ hourStart: 7, hourCount: 13 })
+  })
+
+  it('draws a 19:00 PST event that a UTC window would clip', () => {
+    const events = [timed('2026-12-08T03:00:00Z', '2026-12-08T04:00:00Z')]
+    expect(profileHourWindow(events, 'America/Los_Angeles')).toEqual({
+      hourStart: 8,
+      hourCount: 12,
+    })
+  })
+})
+
+describe('browserTimeZone', () => {
+  it('is the zone Intl resolves for this runtime', () => {
+    expect(browserTimeZone()).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
   })
 })

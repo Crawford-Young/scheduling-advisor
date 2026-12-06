@@ -17,11 +17,25 @@ describe('ProfileLoading', () => {
     expect(outer).toHaveAttribute('aria-busy', 'true')
   })
 
-  it('stands a 48px avatar circle beside the name lines in for the identity row', () => {
+  it('stands a 64px avatar circle beside the name lines in for the identity row', () => {
     const { container } = render(<ProfileLoading />)
 
     const avatar = container.querySelector('.rounded-full')
-    expect(avatar).toHaveClass('size-12')
+    expect(avatar).toHaveClass('size-16')
     expect(avatar?.parentElement).toHaveClass('flex', 'items-center', 'gap-4')
+  })
+
+  it('stands in for the bio and member-since lines under the identity row', () => {
+    const { container } = render(<ProfileLoading />)
+
+    expect(container.querySelector('[data-testid="profile-loading-bio"]')).toHaveClass('w-full')
+    expect(container.querySelector('[data-testid="profile-loading-member-since"]')).toBeTruthy()
+  })
+
+  it('reserves the 44px full-width action row on phones only', () => {
+    const { container } = render(<ProfileLoading />)
+
+    const action = container.querySelector('[data-testid="profile-loading-action"]')
+    expect(action).toHaveClass('h-11', 'w-full', 'sm:hidden')
   })
 })

@@ -6,7 +6,8 @@ import { EmptyPanel } from '@/components/common/empty-panel'
 import { type CalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import type { ProfileWeekEvent, SharedDetailBlock } from '@/server/queries/profile'
-import { profileHourWindow } from '@/lib/profile-hour-window'
+import { useIsClient } from '@/hooks/use-is-client'
+import { browserTimeZone, profileHourWindow } from '@/lib/profile-hour-window'
 import { SharedDetailsView } from './shared-details-view'
 
 const BUSY_TITLE = 'Busy'
@@ -14,7 +15,7 @@ const BUSY_TITLE = 'Busy'
 interface ProfileWeekViewProps {
   readonly events: readonly ProfileWeekEvent[]
   readonly weekStart: string
-  /** The viewer's IANA zone (the page's `getViewerTimeZone()`), for the hour window. */
+  /** The `tz` cookie zone (the page's `getViewerTimeZone()`): the hour window for the server skeleton. */
   readonly timeZone: string
 }
 
@@ -59,11 +60,15 @@ export function ProfileWeekView({
 }: ProfileWeekViewProps): React.JSX.Element {
   const router = useRouter()
   // The rows the week uses (8am-6pm, widened to fit), not 24 empty-night-first
-  // rows that put the first event below the fold. Explicit zone: the server
-  // skeleton and the client calendar get the same height.
+  // rows that put the first event below the fold. The skeleton (server and
+  // hydration) uses the cookie zone; once mounted the calendar draws chips in
+  // the BROWSER zone, so the window switches to it — a cookie zone that differs
+  // (or the UTC fallback) would otherwise clip an evening event.
+  const isClient = useIsClient()
+  const windowZone = isClient ? browserTimeZone() : timeZone
   const { hourStart, hourCount } = React.useMemo(
-    () => profileHourWindow(events, timeZone),
-    [events, timeZone],
+    () => profileHourWindow(events, windowZone),
+    [events, windowZone],
   )
   // Event id → the blocks the owner shared (cybond-specs#8), from the
   // server-built shape: hidden blocks never reached this component. A busy

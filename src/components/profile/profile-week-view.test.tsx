@@ -5,6 +5,12 @@ import { ProfileWeekView } from './profile-week-view'
 import type { ProfileWeekEvent } from '@/server/queries/profile'
 
 const replaceMock = vi.fn()
+const browserZoneMock = vi.hoisted(() => vi.fn(() => 'UTC'))
+
+vi.mock('@/lib/profile-hour-window', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/profile-hour-window')>()),
+  browserTimeZone: browserZoneMock,
+}))
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ replace: replaceMock }),
@@ -69,6 +75,7 @@ const BUSY_EVENT: ProfileWeekEvent = {
 describe('ProfileWeekView', () => {
   beforeEach(() => {
     replaceMock.mockClear()
+    browserZoneMock.mockReturnValue('UTC')
   })
 
   it('threads defaultWeekStart and an 8am-6pm day to WeekCalendarView for an empty week', () => {
@@ -82,7 +89,8 @@ describe('ProfileWeekView', () => {
 
   // The grid opens on the hours the week uses, not on empty night rows
   // (the full 24h put the first event below the fold at 375 and 1280).
-  it('fits the hour window to the visible events, read in the viewer zone', () => {
+  it('fits the hour window to the visible events, read in the browser zone', () => {
+    browserZoneMock.mockReturnValue('America/Los_Angeles')
     const early: ProfileWeekEvent = {
       kind: 'busy',
       id: 'evt-early',
@@ -96,6 +104,24 @@ describe('ProfileWeekView', () => {
 
     const view = screen.getByTestId('week-calendar-view')
     expect(view).toHaveAttribute('data-hour-start', '6')
+    expect(view).toHaveAttribute('data-hour-count', '12')
+  })
+
+  // The library places chips in the browser zone; a cookie zone that differs
+  // (or the UTC fallback) must not clip an evening event out of the rows.
+  it('uses the browser zone over the prop zone when they differ', () => {
+    browserZoneMock.mockReturnValue('America/Los_Angeles')
+    const evening: ProfileWeekEvent = {
+      kind: 'busy',
+      id: 'evt-evening',
+      // 03:00 UTC on the 8th is 19:00 on the 7th in Los Angeles (PST).
+      startAt: new Date('2026-12-08T03:00:00Z'),
+      endAt: new Date('2026-12-08T04:00:00Z'),
+    }
+    render(<ProfileWeekView events={[evening]} weekStart="2026-12-06" timeZone="UTC" />)
+
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view).toHaveAttribute('data-hour-start', '8')
     expect(view).toHaveAttribute('data-hour-count', '12')
   })
 
