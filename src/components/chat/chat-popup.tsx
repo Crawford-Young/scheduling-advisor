@@ -7,6 +7,8 @@ import { ChatSurface } from '@/components/chat/chat-surface'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
 import { useFabPosition } from '@/components/chat/use-fab-position'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { cn } from '@/lib/utils'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import {
@@ -24,6 +26,8 @@ const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
+// 32px header icon buttons with a 40px tap area: the title keeps the room.
+const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8', HIT_AREA_CLASS)
 
 interface PopupConversation {
   readonly id: string
@@ -229,18 +233,26 @@ export function ChatPopup(): React.JSX.Element | null {
       }
       actions={
         <>
-          <Button type="button" variant="ghost" size="sm" onClick={handleNewChat}>
+          {/* Icon-only, 32px and compact: the panel is at most 380px wide at
+              every viewport, and the title needs the room. */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            aria-label="New chat"
+            onClick={handleNewChat}
+            className={HEADER_ICON_BUTTON_CLASS}
+          >
             <Plus className="h-4 w-4" aria-hidden="true" />
-            {/* Icon-only below sm, so the header controls fit a phone-width panel. */}
-            <span className="sr-only sm:not-sr-only">New chat</span>
           </Button>
-          <ModelTierSelect value={model} onChange={handleModelChange} />
+          <ModelTierSelect value={model} onChange={handleModelChange} compact />
           <Button
             type="button"
             variant="ghost"
             size="icon"
             aria-label="Expand to full chat"
             onClick={() => void handleExpand()}
+            className={HEADER_ICON_BUTTON_CLASS}
           >
             <Maximize2 className="h-4 w-4" aria-hidden="true" />
           </Button>

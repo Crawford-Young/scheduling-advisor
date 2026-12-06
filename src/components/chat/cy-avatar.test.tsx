@@ -74,6 +74,19 @@ describe('CyAvatar', () => {
     expect(classes(frame)).not.toContain('size-6')
   })
 
+  // Every size sits above the fold (the fab on every app page, the headers,
+  // the empty state) and can be the page's LCP; each size is one small URL,
+  // shared by every instance, so loading it lazily saves nothing.
+  it.each(['sm', 'md', 'fab'] as const)(
+    'loads the %s image eagerly, without a preload or high-priority fetch',
+    (size) => {
+      const { image } = renderAvatar({ size })
+      expect(image).toHaveAttribute('loading', 'eager')
+      expect(image).not.toHaveAttribute('fetchpriority')
+      expect(document.head.querySelector('link[rel="preload"][as="image"]')).toBeNull()
+    },
+  )
+
   it('has no axe violations', async () => {
     const { container } = render(<CyAvatar size="md" />)
     expect(await axe(container)).toHaveNoViolations()

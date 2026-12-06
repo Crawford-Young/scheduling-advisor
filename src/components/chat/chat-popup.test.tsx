@@ -3,6 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
+import { HIT_AREA_CLASS } from '@/lib/hit-area'
 
 interface MockConversation {
   readonly id: string
@@ -98,9 +99,18 @@ vi.mock('@/lib/ui', async (importOriginal) => {
 })
 
 vi.mock('@/components/chat/model-tier-select', () => ({
-  ModelTierSelect: ({ value, onChange }: { value: string; onChange: (tier: string) => void }) => (
+  ModelTierSelect: ({
+    value,
+    onChange,
+    compact,
+  }: {
+    value: string
+    onChange: (tier: string) => void
+    compact?: boolean
+  }) => (
     <div>
       <span data-testid="popup-model-value">{value}</span>
+      <span data-testid="popup-model-compact">{String(compact)}</span>
       <button data-testid="popup-model-opus" onClick={() => onChange('opus')}>
         pick opus
       </button>
@@ -272,15 +282,36 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
     })
 
-    it('keeps the "New chat" name but shows only its icon below sm, so the header fits a phone', async () => {
+    // The panel is 380px at most at every viewport, so the header leaves the
+    // title room only with an icon-only New chat and the compact model select.
+    it('names "New chat" by its aria-label and shows only its icon, at every width', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
       const newChat = screen.getByRole('button', { name: 'New chat' })
-      const label = screen.getByText('New chat')
-      expect(newChat).toContainElement(label)
-      expect(label).toHaveClass('sr-only')
-      expect(label).toHaveClass('sm:not-sr-only')
+      expect(newChat).toHaveAttribute('aria-label', 'New chat')
+      expect(newChat).toHaveTextContent('')
+      expect(newChat.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+    })
+
+    it('draws New chat and Expand as 32px buttons that still take a 40px tap', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      for (const name of ['New chat', 'Expand to full chat']) {
+        expect(screen.getByRole('button', { name })).toHaveClass(
+          'h-8',
+          'w-8',
+          ...HIT_AREA_CLASS.split(' '),
+        )
+      }
+    })
+
+    it('uses the compact model select in the header', async () => {
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      expect(screen.getByTestId('popup-model-compact')).toHaveTextContent('true')
     })
 
     it('renders non-modal, with no backdrop, so the rest of the page stays interactive', async () => {

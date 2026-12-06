@@ -48,6 +48,10 @@ export function CyAvatar({ size, className }: CyAvatarProps): React.JSX.Element 
         alt=""
         width={IMAGE_PX[size]}
         height={IMAGE_PX[size]}
+        // Above the fold wherever it appears, and can be the LCP (the fab on a
+        // sparse page): eager, not lazy. Each size is one small URL every
+        // instance shares, so this costs no extra bytes.
+        loading="eager"
         draggable={false}
         className="pointer-events-none size-full translate-y-0.5 object-contain select-none"
       />
