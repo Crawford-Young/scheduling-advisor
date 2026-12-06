@@ -1,6 +1,5 @@
-import { createRequire } from 'node:module'
-import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { axeViolations } from '../support/axe'
 import { seedAccessibilityFixtures } from '../support/database'
 import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 
@@ -14,39 +13,12 @@ const ROUTES = [
   { path: '/settings', ready: 'Show intro animation' },
 ] as const
 const THEMES = ['light', 'dark'] as const
-const WCAG_AA_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']
 // A first visit to a route the setup does not warm compiles it on the dev server.
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 // Tall enough that the habit dialog's sticky footer never covers the day pills.
 const TALL_VIEWPORT = { width: 1280, height: 1100 }
 const PILL_PX = 32
-
-// axe-core ships with jest-axe (a dev dependency already), resolved from there
-// because pnpm does not hoist it to the root.
-const fromJestAxe = createRequire(createRequire(import.meta.url).resolve('jest-axe'))
-const AXE_SOURCE = fromJestAxe.resolve('axe-core/axe.min.js')
-
-interface AxeViolation {
-  readonly id: string
-  readonly nodes: readonly { readonly target: readonly string[] }[]
-}
-
-async function axeViolations(page: Page): Promise<string[]> {
-  if (!(await page.evaluate(() => 'axe' in window))) await page.addScriptTag({ path: AXE_SOURCE })
-  const violations = await page.evaluate(async (tags) => {
-    const axe = (window as unknown as { axe: { run: (...args: unknown[]) => Promise<unknown> } })
-      .axe
-    const result = (await axe.run(document, { runOnly: { type: 'tag', values: tags } })) as {
-      violations: AxeViolation[]
-    }
-    return result.violations.map((v) => ({
-      id: v.id,
-      nodes: v.nodes.map((n) => ({ target: n.target })),
-    }))
-  }, WCAG_AA_TAGS)
-  return violations.flatMap((v) => v.nodes.map((n) => `${v.id}: ${n.target.join(' ')}`))
-}
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.
 test.beforeAll(async () => {
