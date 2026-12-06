@@ -239,238 +239,285 @@ const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
   weeklyTarget: 3,
 }
 
-vi.mock('@/lib/ui', () => ({
-  WeekCalendarView: (props: WeekCalendarViewProps) => (
-    <div
-      data-testid="week-calendar-view"
-      data-hour-start={props.hourStart !== undefined ? String(props.hourStart) : undefined}
-      data-hour-count={props.hourCount !== undefined ? String(props.hourCount) : undefined}
-      data-sleep-enabled={props.sleepEnabled !== undefined ? String(props.sleepEnabled) : undefined}
-      data-has-event-click={String('onEventClick' in props)}
-      // toLibraryEvent mapping assertions (evt-1 = null color → 'default').
-      data-evt0-color={props.events?.[0]?.color ?? ''}
-      data-evt0-all-day={String(props.events?.[0]?.allDay ?? '')}
-      data-evt0-location={props.events?.[0]?.location ?? ''}
-      data-evt0-description={props.events?.[0]?.description ?? ''}
-      data-evt0-completed={String(props.events?.[0]?.completed ?? '')}
-      data-evt0-completable={String(props.events?.[0]?.completable ?? '')}
-      // No activity link survives on a library event (activities retired).
-      data-evt0-has-activity-id={String('activityId' in (props.events?.[0] ?? {}))}
-      // evt-done: truthy color passes through.
-      data-evt1-color={props.events?.[1]?.color ?? ''}
-      data-evt1-completed={String(props.events?.[1]?.completed ?? '')}
-      // evt-locked: persisted lock flag seeded onto the library event.
-      data-evt-locked={String(props.events?.find((e) => e.id === 'evt-locked')?.locked ?? '')}
-      data-use24h={String(props.use24h ?? '')}
-      data-lock-label={props.lockLabel ?? ''}
-      data-unlock-label={props.unlockLabel ?? ''}
-      data-day-windows-length={String(props.dayWindows?.length ?? '')}
-      data-day-windows-wake0={String(props.dayWindows?.[0]?.wake ?? '')}
-      data-resync-token={String(props.resyncToken ?? '')}
-      // createRequest reopen contract (Duplicate).
-      data-has-create-request={String(props.createRequest != null)}
-      data-cr-start={props.createRequest?.slot.start ?? ''}
-      data-cr-end={props.createRequest?.slot.end ?? ''}
-      data-cr-has-activity={String('activityId' in (props.createRequest ?? {}))}
-      data-cr-draft-title={props.createRequest?.draft?.title ?? ''}
-      data-cr-draft-color={props.createRequest?.draft?.color ?? ''}
-      data-cr-draft-location={props.createRequest?.draft?.location ?? ''}
-      data-cr-draft-description={props.createRequest?.draft?.description ?? ''}
-      data-event-ids={(props.events ?? []).map((e) => e.id).join(',')}
-      // Activity-picker / edit-activity props are gone: drag-create makes a
-      // plain event and no chip offers "Edit activity".
-      data-has-create-activity-request={String('onCreateActivityRequest' in props)}
-      data-has-create-activity-options={String('createActivityOptions' in props)}
-      data-has-edit-activity={String('onEventEditActivity' in props)}
-    >
-      {/* Each event's popover extension, rendered the way the chip popover does. */}
-      {(props.events ?? []).map((e) => (
-        <div key={e.id} data-testid={`popover-extra-${e.id}`}>
-          {props.renderEventPopover?.(e)}
-        </div>
-      ))}
-      <button
-        type="button"
-        onClick={() =>
-          props.onEventCreate?.({
-            title: 'Drawn',
-            start: '2026-01-05T09:00:00.000Z',
-            end: '2026-01-06T10:00:00.000Z',
-            allDay: true,
-            color: 'violet',
-            location: 'Gym',
-            description: 'leg day',
-            activityId: 'act-1',
-          })
+vi.mock('@/lib/ui', () => {
+  const MenuState = React.createContext<{
+    readonly open: boolean
+    readonly setOpen: (open: boolean) => void
+  }>({ open: false, setOpen: () => {} })
+  return {
+    WeekCalendarView: (props: WeekCalendarViewProps) => (
+      <div
+        data-testid="week-calendar-view"
+        data-hour-start={props.hourStart !== undefined ? String(props.hourStart) : undefined}
+        data-hour-count={props.hourCount !== undefined ? String(props.hourCount) : undefined}
+        data-sleep-enabled={
+          props.sleepEnabled !== undefined ? String(props.sleepEnabled) : undefined
         }
+        data-has-event-click={String('onEventClick' in props)}
+        // toLibraryEvent mapping assertions (evt-1 = null color → 'default').
+        data-evt0-color={props.events?.[0]?.color ?? ''}
+        data-evt0-all-day={String(props.events?.[0]?.allDay ?? '')}
+        data-evt0-location={props.events?.[0]?.location ?? ''}
+        data-evt0-description={props.events?.[0]?.description ?? ''}
+        data-evt0-completed={String(props.events?.[0]?.completed ?? '')}
+        data-evt0-completable={String(props.events?.[0]?.completable ?? '')}
+        // No activity link survives on a library event (activities retired).
+        data-evt0-has-activity-id={String('activityId' in (props.events?.[0] ?? {}))}
+        // evt-done: truthy color passes through.
+        data-evt1-color={props.events?.[1]?.color ?? ''}
+        data-evt1-completed={String(props.events?.[1]?.completed ?? '')}
+        // evt-locked: persisted lock flag seeded onto the library event.
+        data-evt-locked={String(props.events?.find((e) => e.id === 'evt-locked')?.locked ?? '')}
+        data-use24h={String(props.use24h ?? '')}
+        data-lock-label={props.lockLabel ?? ''}
+        data-unlock-label={props.unlockLabel ?? ''}
+        data-day-windows-length={String(props.dayWindows?.length ?? '')}
+        data-day-windows-wake0={String(props.dayWindows?.[0]?.wake ?? '')}
+        data-resync-token={String(props.resyncToken ?? '')}
+        // createRequest reopen contract (Duplicate).
+        data-has-create-request={String(props.createRequest != null)}
+        data-cr-start={props.createRequest?.slot.start ?? ''}
+        data-cr-end={props.createRequest?.slot.end ?? ''}
+        data-cr-has-activity={String('activityId' in (props.createRequest ?? {}))}
+        data-cr-draft-title={props.createRequest?.draft?.title ?? ''}
+        data-cr-draft-color={props.createRequest?.draft?.color ?? ''}
+        data-cr-draft-location={props.createRequest?.draft?.location ?? ''}
+        data-cr-draft-description={props.createRequest?.draft?.description ?? ''}
+        data-event-ids={(props.events ?? []).map((e) => e.id).join(',')}
+        // Activity-picker / edit-activity props are gone: drag-create makes a
+        // plain event and no chip offers "Edit activity".
+        data-has-create-activity-request={String('onCreateActivityRequest' in props)}
+        data-has-create-activity-options={String('createActivityOptions' in props)}
+        data-has-edit-activity={String('onEventEditActivity' in props)}
       >
-        trigger-create
+        {/* Each event's popover extension, rendered the way the chip popover does. */}
+        {(props.events ?? []).map((e) => (
+          <div key={e.id} data-testid={`popover-extra-${e.id}`}>
+            {props.renderEventPopover?.(e)}
+          </div>
+        ))}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventCreate?.({
+              title: 'Drawn',
+              start: '2026-01-05T09:00:00.000Z',
+              end: '2026-01-06T10:00:00.000Z',
+              allDay: true,
+              color: 'violet',
+              location: 'Gym',
+              description: 'leg day',
+              activityId: 'act-1',
+            })
+          }
+        >
+          trigger-create
+        </button>
+        {/* Minimal create payload → exercises the ?? fallback branches. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventCreate?.({
+              title: 'y',
+              start: '2026-01-06T09:00:00.000Z',
+              end: '2026-01-06T10:00:00.000Z',
+            })
+          }
+        >
+          trigger-create-min
+        </button>
+        <button type="button" onClick={() => props.onEventDelete?.(STUB_EDIT_LIB_EVENT)}>
+          trigger-delete
+        </button>
+        <button type="button" onClick={() => props.onEventMove?.(STUB_EDIT_LIB_EVENT)}>
+          trigger-move
+        </button>
+        <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
+          trigger-resize
+        </button>
+        <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
+          trigger-edit
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: true })}
+        >
+          trigger-toggle-complete
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: false })
+          }
+        >
+          trigger-toggle-uncomplete
+        </button>
+        <button type="button" onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT })}>
+          trigger-toggle-lock
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
+        >
+          trigger-toggle-unlock
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventEdit?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
+        >
+          trigger-edit-fixed
+        </button>
+        {/* Edits evt-locked exactly as the library delivers it (mapped from props). */}
+        <button
+          type="button"
+          onClick={() => props.onEventEdit?.(props.events!.find((e) => e.id === 'evt-locked')!)}
+        >
+          trigger-edit-fixed-mapped
+        </button>
+        <button type="button" onClick={() => props.onCreateRequestDismiss?.()}>
+          trigger-create-request-dismiss
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventDuplicate?.({
+              id: 'evt-dup',
+              title: 'Dup title',
+              start: '2026-01-07T14:00:00.000Z',
+              end: '2026-01-07T15:00:00.000Z',
+              color: 'green',
+              location: 'Studio',
+              description: 'practice',
+            })
+          }
+        >
+          trigger-duplicate
+        </button>
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventDuplicate?.({
+              id: 'evt-dup-min',
+              title: 'Bare',
+              start: '2026-01-08T14:00:00.000Z',
+              end: '2026-01-08T15:00:00.000Z',
+            })
+          }
+        >
+          trigger-duplicate-min
+        </button>
+        <button type="button" onClick={() => props.onWeekChange?.('2026-06-07')}>
+          trigger-week-change
+        </button>
+      </div>
+    ),
+    SleepToggle: ({
+      enabled,
+      onToggle,
+    }: {
+      enabled: boolean
+      onToggle: (enabled: boolean) => void
+      className?: string
+    }) => (
+      <button type="button" onClick={() => onToggle(!enabled)}>
+        sleep-toggle
       </button>
-      {/* Minimal create payload → exercises the ?? fallback branches. */}
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
+    AlertDialog: ({
+      open,
+      onOpenChange,
+      children,
+    }: {
+      open: boolean
+      onOpenChange?: (open: boolean) => void
+      children: React.ReactNode
+    }) => {
+      capturedOnOpenChange = (next: boolean) => {
+        onOpenChangeSpy(next)
+        onOpenChange?.(next)
+      }
+      return open ? <div role="alertdialog">{children}</div> : null
+    },
+    AlertDialogContent: ({
+      children,
+      className,
+    }: {
+      children: React.ReactNode
+      className?: string
+    }) => (
+      <div data-testid="alert-content" className={className}>
+        {children}
+      </div>
+    ),
+    AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
+    AlertDialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
+    AlertDialogCancel: ({ children }: { children: React.ReactNode }) => (
+      <button type="button" onClick={() => capturedOnOpenChange?.(false)}>
+        {children}
+      </button>
+    ),
+    AlertDialogAction: ({
+      children,
+      onClick,
+    }: {
+      children: React.ReactNode
+      onClick?: React.MouseEventHandler<HTMLButtonElement>
+    }) => (
       <button
         type="button"
-        onClick={() =>
-          props.onEventCreate?.({
-            title: 'y',
-            start: '2026-01-06T09:00:00.000Z',
-            end: '2026-01-06T10:00:00.000Z',
-          })
-        }
+        onClick={(e) => {
+          onClick?.(e)
+          capturedOnOpenChange?.(false)
+        }}
       >
-        trigger-create-min
+        {children}
       </button>
-      <button type="button" onClick={() => props.onEventDelete?.(STUB_EDIT_LIB_EVENT)}>
-        trigger-delete
-      </button>
-      <button type="button" onClick={() => props.onEventMove?.(STUB_EDIT_LIB_EVENT)}>
-        trigger-move
-      </button>
-      <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
-        trigger-resize
-      </button>
-      <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
-        trigger-edit
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: true })}
-      >
-        trigger-toggle-complete
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: false })}
-      >
-        trigger-toggle-uncomplete
-      </button>
-      <button type="button" onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT })}>
-        trigger-toggle-lock
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
-      >
-        trigger-toggle-unlock
-      </button>
-      <button
-        type="button"
-        onClick={() => props.onEventEdit?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
-      >
-        trigger-edit-fixed
-      </button>
-      {/* Edits evt-locked exactly as the library delivers it (mapped from props). */}
-      <button
-        type="button"
-        onClick={() => props.onEventEdit?.(props.events!.find((e) => e.id === 'evt-locked')!)}
-      >
-        trigger-edit-fixed-mapped
-      </button>
-      <button type="button" onClick={() => props.onCreateRequestDismiss?.()}>
-        trigger-create-request-dismiss
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          props.onEventDuplicate?.({
-            id: 'evt-dup',
-            title: 'Dup title',
-            start: '2026-01-07T14:00:00.000Z',
-            end: '2026-01-07T15:00:00.000Z',
-            color: 'green',
-            location: 'Studio',
-            description: 'practice',
-          })
-        }
-      >
-        trigger-duplicate
-      </button>
-      <button
-        type="button"
-        onClick={() =>
-          props.onEventDuplicate?.({
-            id: 'evt-dup-min',
-            title: 'Bare',
-            start: '2026-01-08T14:00:00.000Z',
-            end: '2026-01-08T15:00:00.000Z',
-          })
-        }
-      >
-        trigger-duplicate-min
-      </button>
-      <button type="button" onClick={() => props.onWeekChange?.('2026-06-07')}>
-        trigger-week-change
-      </button>
-    </div>
-  ),
-  SleepToggle: ({
-    enabled,
-    onToggle,
-  }: {
-    enabled: boolean
-    onToggle: (enabled: boolean) => void
-    className?: string
-  }) => (
-    <button type="button" onClick={() => onToggle(!enabled)}>
-      sleep-toggle
-    </button>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
-  AlertDialog: ({
-    open,
-    onOpenChange,
-    children,
-  }: {
-    open: boolean
-    onOpenChange?: (open: boolean) => void
-    children: React.ReactNode
-  }) => {
-    capturedOnOpenChange = (next: boolean) => {
-      onOpenChangeSpy(next)
-      onOpenChange?.(next)
-    }
-    return open ? <div role="alertdialog">{children}</div> : null
-  },
-  AlertDialogContent: ({
-    children,
-    className,
-  }: {
-    children: React.ReactNode
-    className?: string
-  }) => (
-    <div data-testid="alert-content" className={className}>
-      {children}
-    </div>
-  ),
-  AlertDialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
-  AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
-  AlertDialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-  AlertDialogCancel: ({ children }: { children: React.ReactNode }) => (
-    <button type="button" onClick={() => capturedOnOpenChange?.(false)}>
-      {children}
-    </button>
-  ),
-  AlertDialogAction: ({
-    children,
-    onClick,
-  }: {
-    children: React.ReactNode
-    onClick?: React.MouseEventHandler<HTMLButtonElement>
-  }) => (
-    <button
-      type="button"
-      onClick={(e) => {
-        onClick?.(e)
-        capturedOnOpenChange?.(false)
-      }}
-    >
-      {children}
-    </button>
-  ),
-}))
+    ),
+    // A stateful stand-in for the Radix menu: the trigger toggles it, an item
+    // fires onSelect and closes it.
+    DropdownMenu: ({ children }: { children: React.ReactNode }) => {
+      const [open, setOpen] = React.useState(false)
+      return <MenuState.Provider value={{ open, setOpen }}>{children}</MenuState.Provider>
+    },
+    DropdownMenuTrigger: ({
+      children,
+    }: {
+      children: React.ReactElement<React.ComponentProps<'button'>>
+    }) => {
+      const { open, setOpen } = React.useContext(MenuState)
+      return React.cloneElement(children, { 'aria-expanded': open, onClick: () => setOpen(!open) })
+    },
+    DropdownMenuContent: ({ children }: { children: React.ReactNode }) =>
+      React.useContext(MenuState).open ? <div role="menu">{children}</div> : null,
+    DropdownMenuItem: ({
+      children,
+      onSelect,
+    }: {
+      children: React.ReactNode
+      onSelect?: () => void
+    }) => {
+      const { setOpen } = React.useContext(MenuState)
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onSelect?.()
+            setOpen(false)
+          }}
+        >
+          {children}
+        </button>
+      )
+    },
+  }
+})
 
 vi.mock('@/components/forms/event-form-dialog', () => ({
   EventFormDialog: (props: MockEventFormDialogProps) =>
@@ -635,21 +682,20 @@ describe('CalendarClient — empty calendar cue', () => {
     )
   })
 
-  it('keeps the week grid and the header buttons alongside the cue', () => {
+  it('keeps the week grid and the Add menu alongside the cue', () => {
     renderWith([])
     expect(screen.getByTestId('week-calendar-view')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New event' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'New habit' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Add' })).toBeInTheDocument()
   })
 
   // The cue takes the toolbar's empty left side instead of a row of its own,
   // so the grid sits where it does in a populated week.
-  it('sits in the toolbar row, beside the header buttons, with a decorative icon', () => {
+  it('sits in the toolbar row, beside the actions, with a decorative icon', () => {
     renderWith([])
     const cue = screen.getByTestId('calendar-empty-cue')
-    const actions = screen.getByRole('button', { name: 'New event' }).parentElement!.parentElement!
+    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
     expect(cue.parentElement).toBe(actions.parentElement)
-    expect(actions).toHaveClass('ml-auto', 'justify-end')
+    expect(actions).toHaveClass('ml-auto')
     expect(cue).toHaveClass('basis-full', 'sm:flex-1')
     expect(cue.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
   })
@@ -1187,6 +1233,34 @@ describe('CalendarClient — delete', () => {
   })
 })
 
+// ── header Add menu ─────────────────────────────────────────────────────────
+
+describe('CalendarClient — header Add menu', () => {
+  beforeEach(resetMocks)
+
+  it('folds New event and New habit into one 44px Add menu', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const add = screen.getByRole('button', { name: 'Add' })
+
+    expect(add).toHaveClass('h-11', 'w-11')
+    expect(screen.queryByRole('button', { name: 'New event' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'New habit' })).not.toBeInTheDocument()
+
+    await user.click(add)
+
+    const items = within(screen.getByRole('menu')).getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
+  })
+
+  it('keeps the sleep toggle and the Add menu in one cluster', () => {
+    renderClient()
+    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
+
+    expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
+  })
+})
+
 // ── header "New event" button ───────────────────────────────────────────────
 
 describe('CalendarClient — header New event button', () => {
@@ -1198,7 +1272,8 @@ describe('CalendarClient — header New event button', () => {
     vi.setSystemTime(new Date('2026-01-06T14:22:00.000Z'))
     renderClient()
 
-    fireEvent.click(screen.getByRole('button', { name: 'New event' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.initialStart).toBe('2026-01-06T15:00:00.000Z')
@@ -1216,7 +1291,8 @@ describe('CalendarClient — header New event button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
     await waitFor(() =>
@@ -1248,7 +1324,8 @@ describe('CalendarClient — header New event button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-min' }))
 
     await waitFor(() =>
@@ -1272,7 +1349,8 @@ describe('CalendarClient — header New event button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save' }))
 
     await waitFor(() =>
@@ -1285,7 +1363,8 @@ describe('CalendarClient — header New event button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     // The open-noop path (onOpenChange(true)) leaves the dialog open.
     await user.click(screen.getByRole('button', { name: 'event-form-open-noop' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
@@ -1306,7 +1385,8 @@ describe('CalendarClient — New event recurrence routing', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
     await waitFor(() => expect(createSeriesMock).toHaveBeenCalledTimes(1))
@@ -1345,7 +1425,8 @@ describe('CalendarClient — New event recurrence routing', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New event' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-recurring' }))
 
     await waitFor(() =>
@@ -1451,7 +1532,8 @@ describe('CalendarClient — header New habit button', () => {
     vi.setSystemTime(new Date('2026-01-07T12:22:00.000Z'))
     renderClient()
 
-    fireEvent.click(screen.getByRole('button', { name: 'New habit' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Habit' }))
 
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.mode).toBe('create')
@@ -1469,7 +1551,8 @@ describe('CalendarClient — header New habit button', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked-recurring' }))
 
     await waitFor(() =>
@@ -1486,7 +1569,8 @@ describe('CalendarClient — header New habit button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-save-tracked' }))
 
     await waitFor(() =>
@@ -1501,7 +1585,8 @@ describe('CalendarClient — header New habit button', () => {
     const user = userEvent.setup()
     renderClient()
 
-    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Habit' }))
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
 
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()

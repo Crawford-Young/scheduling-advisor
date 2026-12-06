@@ -3,7 +3,7 @@ import * as React from 'react'
 import { useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
-import { CalendarPlus, Lock } from 'lucide-react'
+import { CalendarPlus, Lock, Plus } from 'lucide-react'
 import {
   SleepToggle,
   Button,
@@ -16,6 +16,10 @@ import {
   AlertDialogFooter,
   AlertDialogAction,
   AlertDialogCancel,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
   type CalendarEvent as LibraryCalendarEvent,
   type CreateRequest,
   type DayWindow,
@@ -223,9 +227,9 @@ export function CalendarClient({
   // drag-create popover lives in the library. null = no dialog open.
   const [deleteTarget, setDeleteTarget] = useState<LibraryCalendarEvent | null>(null)
   const [editTarget, setEditTarget] = useState<LibraryCalendarEvent | null>(null)
-  // Header "New event" / "New habit" buttons: non-null opens EventFormDialog in
-  // create mode with these seeds — next full hour + 1h; "New habit" adds
-  // tracking on and a weekly rule on that day.
+  // Header Add menu ("Event" / "Habit"): non-null opens EventFormDialog in
+  // create mode with these seeds — next full hour + 1h; "Habit" adds tracking
+  // on and a weekly rule on that day.
   const [newEventDefaults, setNewEventDefaults] = useState<Partial<EventFormValues> | null>(null)
   // Controlled create-popover reopen (0.25.0): a non-null value re-opens the
   // library's create popover at `slot`, seeded from `draft` — the "duplicate
@@ -406,7 +410,7 @@ export function CalendarClient({
     })
   }
 
-  // Header "New event" / "New habit" submit. Present `values.recurrence` routes
+  // Header Add menu (Event / Habit) submit. Present `values.recurrence` routes
   // to createSeries, absent/null to createEvent; `tracked`/`weeklyTarget` ride
   // along on either. resyncToken: both paths end in refreshAndResync(), so the
   // new rows appear once the refresh lands and the token bumps.
@@ -461,11 +465,11 @@ export function CalendarClient({
 
   return (
     <>
-      {/* Toolbar, 16px over the grid (data-surface rhythm). The first-run cue
-          takes the row's otherwise empty left side, so the grid stays where a
-          populated week has it; on phones it takes a full row above the
-          buttons. It reads the persisted `events` prop, so an optimistic
-          drag-create keeps it until the refresh lands. */}
+      {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
+          first-run cue takes the row's otherwise empty left side, so the grid
+          stays where a populated week has it; on phones it takes a full row
+          above the actions. It reads the persisted `events` prop, so an
+          optimistic drag-create keeps it until the refresh lands. */}
       <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
         {events.length === 0 && (
           <p
@@ -474,7 +478,7 @@ export function CalendarClient({
           >
             <CalendarPlus className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
             <span>
-              {/* Short enough for one desktop line beside the buttons. */}
+              {/* Short enough for one desktop line beside the actions. */}
               Your calendar is empty. Add an event or a habit, or connect Google Calendar in{' '}
               <Link
                 href="/settings#integrations"
@@ -486,90 +490,88 @@ export function CalendarClient({
             </span>
           </p>
         )}
-        {/* Actions cluster, right-aligned: on phones the sleep toggle wraps
-            under the buttons and keeps the same right edge. */}
-        <div className="ml-auto flex flex-wrap items-center justify-end gap-x-4 gap-y-3">
-          <div className="flex flex-wrap items-center gap-3">
-            <Button
-              type="button"
-              variant="secondary"
-              onClick={() => setNewEventDefaults(newHabitDefaults())}
-            >
-              New habit
-            </Button>
-            <Button
-              type="button"
-              onClick={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
-            >
-              New event
-            </Button>
-          </div>
+        {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
+        <div className="ml-auto flex items-center gap-3">
           <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="icon" className="h-11 w-11" aria-label="Add">
+                <Plus className="size-5" aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                onSelect={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
+              >
+                Event
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
+                Habit
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      {/* Below 640px the seven day columns would squeeze to ~34px each; the
-          week view keeps a 640px floor and scrolls sideways instead. */}
-      <div data-testid="week-calendar" className="overflow-x-auto">
-        <div className="min-w-[640px]">
-          {/* resyncToken (habits slice 2): dropping the activity picker
+      {/* Phones see three days at a time with a Days nav (ThreeDayWeekView);
+          md and up keep the full week. */}
+      <div data-testid="week-calendar">
+        {/* resyncToken (habits slice 2): dropping the activity picker
             (createActivityOptions), the "Edit activity" action
             (onEventEditActivity) and the chip activityId mapping changes only
             props and the shape of each library event — no new path writes to
             the server without going through refreshAndResync(), so no token
             bump is added or removed. ClientWeekCalendar (issue #98) mounts
             the library once, on the client, and never remounts it, so this
-            token remains the only re-seed path. */}
-          <ClientWeekCalendar
-            defaultWeekStart={weekStart}
-            resyncToken={resyncToken}
-            events={events.map(toLibraryEvent)}
-            onWeekChange={(week) => {
-              const params = new URLSearchParams(window.location.search)
-              params.set('week', week)
-              // Programmatic nav under experimental.viewTransition must run inside a
-              // React transition or the browser aborts it (InvalidStateError) — see
-              // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
-              React.startTransition(() =>
-                router.replace(`?${params.toString()}`, { scroll: false }),
-              )
-            }}
-            onEventMove={handleTimeChange}
-            onEventResize={handleTimeChange}
-            onEventDelete={(e) => setDeleteTarget(e)}
-            onEventEdit={(e) => setEditTarget(e)}
-            onEventDuplicate={handleEventDuplicate}
-            onEventCreate={handleEventCreate}
-            onEventToggleComplete={handleEventToggleComplete}
-            onEventToggleLock={handleToggleLock}
-            lockLabel="Mark fixed"
-            unlockLabel="Unmark fixed"
-            createRequest={createRequest}
-            onCreateRequestDismiss={handleCreateRequestDismiss}
-            hourStart={hourStart}
-            hourCount={hourCount}
-            sleepEnabled={sleepEnabled}
-            sleepStart={sleepStart}
-            sleepEnd={sleepEnd}
-            dayWindows={dayWindows}
-            use24h={use24h}
-            renderEventPopover={(e) => {
-              const summary = sessionSummaries[e.id]
-              const views = detailViews[e.id]
-              const fixed = e.locked === true
-              if (!fixed && summary === undefined && views === undefined) return null
-              return (
-                <>
-                  {fixed && <FixedPopoverRow />}
-                  {summary !== undefined && (
-                    <SessionPopoverBlock eventId={e.id} summary={summary} />
-                  )}
-                  {views !== undefined && <EventDetailsView views={views} />}
-                </>
-              )
-            }}
-          />
-        </div>
+            token remains the only re-seed path. The three-day phone view
+            keeps that one mount: it hides columns with CSS and crosses weeks
+            through the library's own nav, so it adds no bump either. */}
+        <ClientWeekCalendar
+          threeDayOnPhones
+          defaultWeekStart={weekStart}
+          resyncToken={resyncToken}
+          events={events.map(toLibraryEvent)}
+          onWeekChange={(week) => {
+            const params = new URLSearchParams(window.location.search)
+            params.set('week', week)
+            // Programmatic nav under experimental.viewTransition must run inside a
+            // React transition or the browser aborts it (InvalidStateError) — see
+            // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
+            React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
+          }}
+          onEventMove={handleTimeChange}
+          onEventResize={handleTimeChange}
+          onEventDelete={(e) => setDeleteTarget(e)}
+          onEventEdit={(e) => setEditTarget(e)}
+          onEventDuplicate={handleEventDuplicate}
+          onEventCreate={handleEventCreate}
+          onEventToggleComplete={handleEventToggleComplete}
+          onEventToggleLock={handleToggleLock}
+          lockLabel="Mark fixed"
+          unlockLabel="Unmark fixed"
+          createRequest={createRequest}
+          onCreateRequestDismiss={handleCreateRequestDismiss}
+          hourStart={hourStart}
+          hourCount={hourCount}
+          sleepEnabled={sleepEnabled}
+          sleepStart={sleepStart}
+          sleepEnd={sleepEnd}
+          dayWindows={dayWindows}
+          use24h={use24h}
+          renderEventPopover={(e) => {
+            const summary = sessionSummaries[e.id]
+            const views = detailViews[e.id]
+            const fixed = e.locked === true
+            if (!fixed && summary === undefined && views === undefined) return null
+            return (
+              <>
+                {fixed && <FixedPopoverRow />}
+                {summary !== undefined && <SessionPopoverBlock eventId={e.id} summary={summary} />}
+                {views !== undefined && <EventDetailsView views={views} />}
+              </>
+            )
+          }}
+        />
       </div>
 
       {editTarget !== null && (

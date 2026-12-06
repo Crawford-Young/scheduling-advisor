@@ -14,7 +14,9 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => null }))
 vi.mock('@/components/calendar/client-week-calendar', () => ({
-  ClientWeekCalendar: () => <div data-testid="week-calendar-view" />,
+  ClientWeekCalendar: ({ threeDayOnPhones }: { threeDayOnPhones?: boolean }) => (
+    <div data-testid="week-calendar-view" data-three-day={String(threeDayOnPhones)} />
+  ),
 }))
 vi.mock('@/lib/ui', () => ({
   SleepToggle: () => <button type="button">sleep-toggle</button>,
@@ -30,6 +32,10 @@ vi.mock('@/lib/ui', () => ({
   AlertDialogFooter: () => null,
   AlertDialogAction: () => null,
   AlertDialogCancel: () => null,
+  DropdownMenu: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  DropdownMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  DropdownMenuContent: () => null,
+  DropdownMenuItem: () => null,
 }))
 
 function renderCalendar(): void {
@@ -47,23 +53,20 @@ function renderCalendar(): void {
 }
 
 describe('CalendarClient at phone width', () => {
-  it('lets the toolbar wrap (New habit / New event / sleep toggle)', () => {
+  it('keeps the actions on one row: the sleep toggle beside the Add menu', () => {
     renderCalendar()
 
-    const toolbar = screen.getByRole('button', { name: 'New event' }).parentElement
-      ?.parentElement as HTMLElement
-    expect(toolbar).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
-    expect(toolbar).toHaveClass('flex-wrap')
+    const actions = screen.getByRole('button', { name: 'Add' }).parentElement as HTMLElement
+    expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
+    expect(actions).not.toHaveClass('flex-wrap')
   })
 
-  it('wraps the week view in an overflow-x-auto scroller with a min-w guard inside it', () => {
+  it('shows three days at a time on phones instead of a sideways scroller', () => {
     renderCalendar()
 
     const view = screen.getByTestId('week-calendar-view')
-    const scroller = view.closest('.overflow-x-auto')
-    expect(scroller).not.toBeNull()
-    const guard = view.closest('[class*="min-w-"]')
-    expect(guard).not.toBeNull()
-    expect(scroller?.contains(guard)).toBe(true)
+    expect(view).toHaveAttribute('data-three-day', 'true')
+    expect(view.closest('.overflow-x-auto')).toBeNull()
+    expect(view.closest('[class*="min-w-"]')).toBeNull()
   })
 })
