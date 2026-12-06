@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { trackingShape } from '@/lib/schemas/tracking'
+import { reminderShape } from '@/lib/schemas/reminders'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 
 const MAX_TITLE_LENGTH = 200
@@ -25,6 +26,8 @@ const eventBaseShape = z.object({
   // time change on a fixed row unless the same call sets `fixed: false`.
   fixed: z.boolean().optional(),
   details: detailBlocksSchema.optional(),
+  // Reminder lead time (cybond-specs#5); null = no reminder.
+  ...reminderShape,
 })
 
 // An event's end must land strictly after its start. Either side missing

@@ -116,6 +116,9 @@ export const calendarPrefs = pgTable('calendar_prefs', {
   shareDetailsByDefault: boolean('share_details_by_default').notNull().default(false),
   // When the one-time sharing setup step was answered; null = never asked.
   sharingSetupAt: timestamp('sharing_setup_at', { withTimezone: true, mode: 'date' }),
+  // Reminders master switch (cybond-specs#5): off until the person turns it on
+  // in Settings, which also subscribes this device to push.
+  remindersEnabled: boolean('reminders_enabled').notNull().default(false),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })
 
@@ -204,6 +207,9 @@ export const eventSeries = pgTable('event_series', {
   // Fixed (cybond-specs#9) — a FILL field: stamped onto each generated
   // occurrence, never retro-edited, not generation-affecting.
   fixed: boolean('fixed').notNull().default(false),
+  // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
+  // A FILL field like `tracked`: stamped onto each generated occurrence.
+  remindMinutesBefore: integer('remind_minutes_before'),
   freq: text('freq', { enum: ['daily', 'weekly', 'monthly', 'yearly'] }).notNull(),
   // Weekly: selected weekdays 0–6 Sun-first.
   weekdays: jsonb('weekdays').$type<readonly number[]>(),
@@ -257,6 +263,12 @@ export const events = pgTable('events', {
   weeklyTarget: integer('weekly_target'),
   // Typed detail blocks (detail-blocks.ts); the exercise block holds the session plan.
   details: jsonb('details').$type<readonly DetailBlock[]>().notNull().default([]),
+  // Reminder lead time in minutes (cybond-specs#5; 0 = at start, null = none).
+  remindMinutesBefore: integer('remind_minutes_before'),
+  // When this occurrence's reminder went out; null = not sent. updateEvent
+  // clears it when the start or the lead time changes, so a moved event
+  // reminds again.
+  reminderSentAt: timestamp('reminder_sent_at', { withTimezone: true, mode: 'date' }),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })

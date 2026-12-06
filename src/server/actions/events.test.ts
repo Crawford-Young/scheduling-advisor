@@ -129,6 +129,18 @@ describe('createEvent', () => {
     expect(mockInsertValues).toHaveBeenLastCalledWith(expect.objectContaining({ fixed: false }))
   })
 
+  it('inserts the reminder lead time from the payload, defaulting to none', async () => {
+    await createEvent({ title: 'Run', remindMinutesBefore: 30 })
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ remindMinutesBefore: 30 }),
+    )
+
+    await createEvent({ title: 'Lunch' })
+    expect(mockInsertValues).toHaveBeenLastCalledWith(
+      expect.objectContaining({ remindMinutesBefore: null }),
+    )
+  })
+
   it('rejects invalid input and does not insert', async () => {
     const result = await createEvent({ title: '' })
 
@@ -645,6 +657,84 @@ describe('updateEvent', () => {
 
       expect(revalidatePath).toHaveBeenCalledWith('/habits')
       expect(revalidatePath).not.toHaveBeenCalledWith('/activities')
+    })
+  })
+
+  describe('reminders (cybond-specs#5)', () => {
+    const SENT = new Date('2026-01-05T17:30:00.000Z')
+
+    function setOf(): Record<string, unknown> {
+      return mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    }
+
+    it('writes the lead time when provided, null included', async () => {
+      await updateEvent({ id: VALID_ID, remindMinutesBefore: 10 })
+      expect(setOf()).toMatchObject({ remindMinutesBefore: 10 })
+
+      mockUpdateSet.mockClear()
+      await updateEvent({ id: VALID_ID, remindMinutesBefore: null })
+      expect(setOf()).toMatchObject({ remindMinutesBefore: null })
+    })
+
+    it('leaves the lead time and the sent stamp alone when the payload omits them', async () => {
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),
+      ])
+      await updateEvent({ id: VALID_ID, title: 'Renamed' })
+
+      expect('remindMinutesBefore' in setOf()).toBe(false)
+      expect('reminderSentAt' in setOf()).toBe(false)
+    })
+
+    it('clears the sent stamp when the start moves, so the moved event reminds again', async () => {
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),
+      ])
+      await updateEvent({
+        id: VALID_ID,
+        startAt: '2026-01-06T18:00:00.000Z',
+        endAt: '2026-01-06T19:00:00.000Z',
+      })
+
+      expect(setOf()).toMatchObject({ reminderSentAt: null })
+    })
+
+    it('keeps the sent stamp when the start is resent unchanged (an end-only resize)', async () => {
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),
+      ])
+      await updateEvent({
+        id: VALID_ID,
+        startAt: '2026-01-05T18:00:00.000Z',
+        endAt: '2026-01-05T19:30:00.000Z',
+      })
+
+      expect('reminderSentAt' in setOf()).toBe(false)
+    })
+
+    it('clears the sent stamp when the lead time changes', async () => {
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),
+      ])
+      await updateEvent({ id: VALID_ID, remindMinutesBefore: 60 })
+
+      expect(setOf()).toMatchObject({ remindMinutesBefore: 60, reminderSentAt: null })
+    })
+
+    it('keeps the sent stamp when the lead time is resent unchanged', async () => {
+      mockSelectLimit.mockResolvedValue([
+        eventRow({ remindMinutesBefore: 10, reminderSentAt: SENT }),
+      ])
+      await updateEvent({ id: VALID_ID, remindMinutesBefore: 10 })
+
+      expect('reminderSentAt' in setOf()).toBe(false)
+    })
+
+    it('rejects a lead time that is not offered before touching the database', async () => {
+      const result = await updateEvent({ id: VALID_ID, remindMinutesBefore: 5 })
+
+      expect(result).toHaveProperty('error')
+      expect(mockSelect).not.toHaveBeenCalled()
     })
   })
 
