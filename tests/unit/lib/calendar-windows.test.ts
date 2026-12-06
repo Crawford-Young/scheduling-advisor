@@ -17,8 +17,9 @@ describe('resolveDayWindows', () => {
   it('returns 7 default windows in minutes when prefs is null', () => {
     const result = resolveDayWindows(null)
 
-    expect(DEFAULT_WAKE_MINUTES).toBe(540)
-    expect(DEFAULT_SLEEP_MINUTES).toBe(1020)
+    // cybond-specs#15: awake hours default to 07:00-23:00 (minutes since midnight).
+    expect(DEFAULT_WAKE_MINUTES).toBe(420)
+    expect(DEFAULT_SLEEP_MINUTES).toBe(1380)
     expect(result).toHaveLength(7)
     expect(result).toEqual(
       Array.from({ length: 7 }, () => ({
@@ -153,7 +154,7 @@ describe('calendarDayWindows', () => {
 
   it('uses the default hours when there are no prefs', () => {
     expect(calendarDayWindows(null)).toEqual(
-      Array.from({ length: 7 }, () => ({ wake: 9, sleep: 17 })),
+      Array.from({ length: 7 }, () => ({ wake: 7, sleep: 23 })),
     )
   })
 })

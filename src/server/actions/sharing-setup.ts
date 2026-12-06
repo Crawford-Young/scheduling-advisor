@@ -5,6 +5,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs } from '@/db/schema'
 import { ratelimit } from '@/lib/redis'
+import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-windows'
 import { reportError } from '@/lib/report-error'
 import type { Visibility } from '@/lib/schemas/visibility'
 
@@ -62,7 +63,14 @@ export async function answerSharingSetup(input: unknown): Promise<SharingSetupRe
   try {
     await db
       .insert(calendarPrefs)
-      .values({ userId, ...answer })
+      // A NEW row takes the app's default awake hours, not the stale column
+      // default (09:00-17:00); an existing row keeps its own hours.
+      .values({
+        userId,
+        workingHoursStart: DEFAULT_WAKE_MINUTES,
+        workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+        ...answer,
+      })
       .onConflictDoUpdate({
         target: calendarPrefs.userId,
         set: { ...answer, updatedAt: sharingSetupAt },

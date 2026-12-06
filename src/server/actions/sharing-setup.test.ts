@@ -113,6 +113,22 @@ describe('answerSharingSetup', () => {
     expect(conflict.set).not.toHaveProperty('defaultVisibility')
   })
 
+  it.each([true, false])(
+    'accept=%s: a NEW prefs row gets the 07:00-23:00 default awake hours, an existing row keeps its own',
+    async (accept) => {
+      // cybond-specs#15: the column default is still 09:00-17:00, so the insert
+      // must carry the app default explicitly or every new user who answers the
+      // setup step is stored at 9-5.
+      await answerSharingSetup({ accept })
+
+      const values = mockValues.mock.calls[0]![0] as Record<string, unknown>
+      expect(values).toMatchObject({ workingHoursStart: 420, workingHoursEnd: 1380 })
+      const conflict = mockOnConflictDoUpdate.mock.calls[0]![0] as { set: Record<string, unknown> }
+      expect(conflict.set).not.toHaveProperty('workingHoursStart')
+      expect(conflict.set).not.toHaveProperty('workingHoursEnd')
+    },
+  )
+
   it('rejects an extra key such as userId (strict input) without writing', async () => {
     const result = await answerSharingSetup({ accept: true, userId: 'someone-else' })
     expect(result).toHaveProperty('error')

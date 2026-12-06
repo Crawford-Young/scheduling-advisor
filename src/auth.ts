@@ -7,6 +7,7 @@ import { accounts, sessions, users, verificationTokens, tokenLedger } from '@/db
 import { env } from '@/env'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptAccountTokenFields, syncGoogleAccount } from '@/lib/google-account-sync'
+import { assignDefaultUsername } from '@/server/default-username'
 
 const compedEmails = new Set(
   env.COMPED_EMAILS ? env.COMPED_EMAILS.split(',').map((e) => e.trim().toLowerCase()) : [],
@@ -74,6 +75,11 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
     },
   },
   events: {
+    // cybond-specs#15: every new account gets a generated username. It never
+    // throws, so a failure leaves the username null for the lazy layout path.
+    async createUser({ user }) {
+      if (user.id) await assignDefaultUsername(user.id, user.name ?? null)
+    },
     async signIn({ account }) {
       if (account?.provider === 'google') await syncGoogleAccount(account)
     },

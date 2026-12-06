@@ -1,9 +1,11 @@
 import { reportMessage } from '@/lib/report-error'
 import { dayOverridesSchema, type CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 
-// Defaults are minutes-since-midnight: 09:00 wake, 17:00 sleep.
-export const DEFAULT_WAKE_MINUTES = 540
-export const DEFAULT_SLEEP_MINUTES = 1020
+// Defaults are minutes-since-midnight: 07:00 wake, 23:00 sleep (cybond-specs#15).
+// The calendar_prefs columns still default to 540/1020 in the database, so any
+// insert that can create a prefs row must pass these explicitly.
+export const DEFAULT_WAKE_MINUTES = 420
+export const DEFAULT_SLEEP_MINUTES = 1380
 
 // TimeInput has no 24:00 representation — the latest displayable/persistable sleep time is
 // 23:59. Rows migrated from the old hour-24 (1440) sleep value clamp down to this on seed.
