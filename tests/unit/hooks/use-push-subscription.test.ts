@@ -14,6 +14,11 @@ vi.mock('@/server/actions/push-subscriptions', () => ({
   unsubscribeFromPush: mockUnsubscribeFromPush,
 }))
 
+// base64url (no padding) of the bytes 0x04 0x01 0x02 0xfe 0xff — a stand-in
+// for the 65-byte P-256 public key in NEXT_PUBLIC_VAPID_PUBLIC_KEY.
+const VAPID_KEY = 'BAEC_v8'
+const VAPID_KEY_BYTES = new Uint8Array([0x04, 0x01, 0x02, 0xfe, 0xff])
+
 function makePushSubscription(endpoint = 'https://push.example.com') {
   return {
     endpoint,
@@ -78,22 +83,79 @@ describe('usePushSubscription', () => {
     expect(result.current.isSupported).toBe(true)
   })
 
-  it('subscribe requests permission and calls subscribeToPush', async () => {
+  it('subscribe requests permission, passes the VAPID key as bytes, and saves it', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('subscribed')
+    expect(mocks.mockSubscribe).toHaveBeenCalledWith({
+      userVisibleOnly: true,
+      applicationServerKey: VAPID_KEY_BYTES,
+    })
+    expect(mockSubscribeToPush).toHaveBeenCalledWith({
+      endpoint: 'https://push.example.com',
+      p256dh: 'key123',
+      auth: 'auth456',
+    })
+  })
+
+  it('decodes the base64url alphabet and missing padding', async () => {
     const mocks = setupPushManager({ permission: 'granted' })!
     const { result } = renderHook(() => usePushSubscription())
 
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      // '-_8' is base64url for 0xfb 0xff (base64 '+/8='), unpadded.
+      await result.current.subscribe('-_8')
     })
 
-    expect(mocks.mockSubscribe).toHaveBeenCalledWith({
-      userVisibleOnly: true,
-      applicationServerKey: 'vapid-key',
-    })
-    expect(mockSubscribeToPush).toHaveBeenCalled()
+    const [{ applicationServerKey }] = mocks.mockSubscribe.mock.calls[0]!
+    expect(applicationServerKey).toEqual(new Uint8Array([0xfb, 0xff]))
   })
 
-  it('subscribe does nothing when permission denied', async () => {
+  it('reports failed when the browser refuses to subscribe', async () => {
+    const mocks = setupPushManager({ permission: 'granted' })!
+    mocks.mockSubscribe.mockRejectedValueOnce(new Error('AbortError'))
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('failed')
+    expect(mockSubscribeToPush).not.toHaveBeenCalled()
+  })
+
+  it('reports failed when the server does not save the subscription', async () => {
+    setupPushManager({ permission: 'granted' })
+    mockSubscribeToPush.mockResolvedValueOnce({ error: 'Unauthorized' })
+    const { result } = renderHook(() => usePushSubscription())
+
+    let outcome: string | undefined
+    await act(async () => {
+      outcome = await result.current.subscribe(VAPID_KEY)
+    })
+
+    expect(outcome).toBe('failed')
+  })
+
+  it('returns isSupported=false when the Notification API is missing', () => {
+    setupPushManager({})
+    Object.defineProperty(window, 'Notification', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    })
+    const { result } = renderHook(() => usePushSubscription())
+    expect(result.current.isSupported).toBe(false)
+  })
+
+  it('subscribe reports denied and saves nothing when permission is denied', async () => {
     setupPushManager({ permission: 'denied' })
     Object.defineProperty(window, 'Notification', {
       value: { permission: 'default', requestPermission: vi.fn().mockResolvedValue('denied') },
@@ -102,10 +164,12 @@ describe('usePushSubscription', () => {
     })
     const { result } = renderHook(() => usePushSubscription())
 
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      outcome = await result.current.subscribe(VAPID_KEY)
     })
 
+    expect(outcome).toBe('denied')
     expect(mockSubscribeToPush).not.toHaveBeenCalled()
   })
 
@@ -132,14 +196,16 @@ describe('usePushSubscription', () => {
     expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
   })
 
-  it('subscribe is no-op when not supported', async () => {
+  it('subscribe reports unsupported and does nothing when not supported', async () => {
     setupPushManager({ supported: false })
     const { result } = renderHook(() => usePushSubscription())
 
+    let outcome: string | undefined
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      outcome = await result.current.subscribe(VAPID_KEY)
     })
 
+    expect(outcome).toBe('unsupported')
     expect(mockSubscribeToPush).not.toHaveBeenCalled()
   })
 
@@ -166,7 +232,7 @@ describe('usePushSubscription', () => {
 
     const { result } = renderHook(() => usePushSubscription())
     await act(async () => {
-      await result.current.subscribe('vapid-key')
+      await result.current.subscribe(VAPID_KEY)
     })
 
     expect(mockSubscribeToPush).toHaveBeenCalledWith({
