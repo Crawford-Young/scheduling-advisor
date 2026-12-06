@@ -549,12 +549,17 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-toggle-uncomplete
         </button>
-        <button type="button" onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT })}>
+        <button
+          type="button"
+          onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, locked: true })}
+        >
           trigger-toggle-lock
         </button>
         <button
           type="button"
-          onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
+          onClick={() =>
+            props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked', locked: false })
+          }
         >
           trigger-toggle-unlock
         </button>
@@ -1559,6 +1564,16 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
 
 describe('CalendarClient — lock toggle', () => {
   beforeEach(resetMocks)
+
+  it('a double press before the refresh lands persists each flipped state, not the stored one', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-toggle-lock' }))
+    await user.click(screen.getByRole('button', { name: 'trigger-toggle-unlock' }))
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(2))
+    expect(updateEventMock).toHaveBeenNthCalledWith(1, { id: 'evt-1', fixed: true })
+    expect(updateEventMock).toHaveBeenNthCalledWith(2, { id: 'evt-locked', fixed: false })
+  })
 
   it('fixes a non-fixed row via updateEvent { id, fixed: true }', async () => {
     const user = userEvent.setup()

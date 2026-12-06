@@ -254,10 +254,14 @@ describe('CalendarClient (unit tree)', () => {
     )
   })
 
-  it('flips the persisted fixed flag via updateEvent', async () => {
+  it("sends the library event's own locked state via updateEvent", async () => {
     renderClient()
-    ;(capturedProps.onEventToggleLock as (e: unknown) => void)({ id: 'e3' })
+    const toggle = capturedProps.onEventToggleLock as (e: unknown) => void
+    toggle({ id: 'e3', locked: false })
     await vi.waitFor(() => expect(mockUpdateEvent).toHaveBeenCalledWith({ id: 'e3', fixed: false }))
+    // A second press before the refresh lands: the library has flipped again, the stored row has not.
+    toggle({ id: 'e3', locked: true })
+    await vi.waitFor(() => expect(mockUpdateEvent).toHaveBeenCalledWith({ id: 'e3', fixed: true }))
   })
 
   it('deletes via the confirm dialog', async () => {
