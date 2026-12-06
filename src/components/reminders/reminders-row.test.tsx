@@ -299,7 +299,7 @@ describe('RemindersRow', () => {
     await userEvent.click(reminderSwitch())
 
     await waitFor(() => expect(reminderSwitch()).toHaveAccessibleDescription(/blocked/))
-    expect(reminderSwitch()).toHaveAccessibleDescription(/before an event you set a reminder on/)
+    expect(reminderSwitch()).toHaveAccessibleDescription(/before events with a reminder/)
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {

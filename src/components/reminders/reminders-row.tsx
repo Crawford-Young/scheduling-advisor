@@ -126,7 +126,7 @@ export function RemindersRow({
       <Row
         label="Reminders"
         htmlFor={switchId}
-        description="Get a notification on this device before an event you set a reminder on."
+        description="Notifies this device before events with a reminder."
         descriptionId={descriptionId}
         trailing={
           <Switch
