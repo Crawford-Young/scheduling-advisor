@@ -318,6 +318,41 @@ describe('TokensPage', () => {
     expect(redirect).toHaveBeenCalledWith('/login')
   })
 
+  // Layout (track 1b area 7): the balance is a header line, not a card, and
+  // the offers are rows on phones (a 3-up grid from sm), never a card each.
+  it('shows the balance as a header line beside its heading, not in a card', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const header = screen.getByRole('heading', { level: 2, name: 'Your balance' }).parentElement
+    expect(header).toContainElement(screen.getByTestId('token-chip'))
+    expect(header).toHaveClass('flex', 'items-center', 'justify-between')
+    // Only the ledger keeps a card.
+    expect(screen.getAllByTestId('card')).toHaveLength(1)
+  })
+
+  it.each([
+    ['Monthly subscriptions', ['Starter', 'Growth', 'Pro']],
+    ['One-time token packs', ['Small pack', 'Medium pack', 'Large pack']],
+  ])('lists the %s offers as rows that become a 3-up grid from sm', async (name, offers) => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const section = screen.getByRole('region', { name })
+    const list = within(section).getByRole('list')
+    expect(list).toHaveClass('sm:grid', 'sm:grid-cols-3')
+    const items = within(list).getAllByRole('listitem')
+    expect(items.map((item) => within(item).getByRole('heading').textContent)).toEqual(offers)
+    items.forEach((item) => {
+      expect(item).toHaveClass('min-h-12')
+      expect(within(item).getAllByRole('button')).toHaveLength(1)
+    })
+  })
+
+  it('separates sections with the 24px gap, not rules', async () => {
+    const { default: TokensPage } = await import('./page')
+    const { container } = render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    expect(container.querySelector('hr')).toBeNull()
+  })
+
   it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {
     const { default: TokensPage } = await import('./page')
     render(await TokensPage({ searchParams: Promise.resolve({}) }))

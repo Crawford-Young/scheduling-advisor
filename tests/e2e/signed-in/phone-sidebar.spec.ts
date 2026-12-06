@@ -127,3 +127,20 @@ for (const path of OVERFLOW_ROUTES) {
     expect(mainOverflow).toBeLessThanOrEqual(0)
   })
 }
+
+// Track 1b area 7: offers are compact rows on phones, one 44px button each,
+// not a card stack.
+const OFFER_ROW_MAX_HEIGHT_PX = 90
+
+test('/tokens: offers are compact rows with 44px buttons', async ({ page }) => {
+  await page.goto('/tokens')
+  await expect(page.locator('main')).toBeVisible()
+  const rows = page.locator('main section ul > li')
+  await expect(rows).toHaveCount(6)
+  for (const row of await rows.all()) {
+    const box = await row.boundingBox()
+    expect(box?.height ?? Infinity).toBeLessThanOrEqual(OFFER_ROW_MAX_HEIGHT_PX)
+    const button = await row.getByRole('button').boundingBox()
+    expect(button?.height ?? 0).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+  }
+})
