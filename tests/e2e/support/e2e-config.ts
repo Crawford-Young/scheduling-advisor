@@ -74,3 +74,27 @@ export const SEEDED_TODAY_EVENT_TITLE = 'E2E seeded standup'
  */
 export const SEEDED_SESSION_EVENT_ID = '00000000-0000-4000-8000-00000000e001'
 export const SEEDED_SESSION_EVENT_TITLE = 'E2E seeded strength session'
+
+/**
+ * The one admin of the feedback widget (company-ops#34) in signed-in mode:
+ * `FEEDBACK_ADMIN_EMAILS` names only this user, so SEEDED_USER and every other
+ * spec's shell carries no Report button.
+ */
+export const FEEDBACK_ADMIN_USER: SeededUser = {
+  id: 'e2e-feedback-admin',
+  email: 'e2e-feedback-admin@example.test',
+  name: 'E2E Admin',
+  username: 'e2e_admin',
+}
+
+/**
+ * Placeholder GitHub App env, so the widget renders. The key is not a PEM, so
+ * a submit fails with a config error before any request leaves the server.
+ */
+export const FEEDBACK_SERVER_ENV: Readonly<Record<string, string>> = {
+  FEEDBACK_ADMIN_EMAILS: FEEDBACK_ADMIN_USER.email,
+  FEEDBACK_GITHUB_APP_ID: 'e2e-app',
+  FEEDBACK_GITHUB_APP_PRIVATE_KEY: 'e2e-placeholder-not-a-key',
+  FEEDBACK_GITHUB_INSTALLATION_ID: '1',
+  FEEDBACK_REPO: 'e2e/feedback',
+}

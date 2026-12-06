@@ -11,6 +11,7 @@ import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
   E2E_PG_URL,
+  FEEDBACK_ADMIN_USER,
   NEON_SHIM_SQL_URL,
   SEEDED_SESSION_EVENT_ID,
   SEEDED_SESSION_EVENT_TITLE,
@@ -289,6 +290,22 @@ export async function seedLegacyUser(): Promise<void> {
   await db
     .insert(schema.calendarPrefs)
     .values({ userId: LEGACY_USER.id, sharingSetupAt: now })
+    .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
+}
+
+/**
+ * Inserts FEEDBACK_ADMIN_USER with a finished first run and an answered
+ * sharing step, so the calendar shows straight away. Idempotent.
+ */
+export async function seedFeedbackAdmin(): Promise<void> {
+  const now = new Date()
+  await db
+    .insert(schema.users)
+    .values({ ...FEEDBACK_ADMIN_USER, firstRunDoneAt: now })
+    .onConflictDoUpdate({ target: schema.users.id, set: { firstRunDoneAt: now } })
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId: FEEDBACK_ADMIN_USER.id, sharingSetupAt: now })
     .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
 }
 

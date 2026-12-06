@@ -1,0 +1,77 @@
+import { test as plain, expect as plainExpect } from '@playwright/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import { FEEDBACK_SEND_FAILED } from '@/lib/feedback-submit'
+import { axeViolations } from '../support/axe'
+import { createSession, deleteSession, seedFeedbackAdmin } from '../support/database'
+import {
+  E2E_TIMEZONE,
+  FEEDBACK_ADMIN_USER,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from '../support/e2e-config'
+import { test, expect } from '../support/signed-in'
+
+// company-ops#34: the Report button is decided on the server from
+// FEEDBACK_ADMIN_EMAILS, which in signed-in mode names only FEEDBACK_ADMIN_USER
+// (playwright.config.ts). The placeholder GitHub key fails before any request
+// leaves the server, so a submit here files nothing.
+const CALENDAR = '/calendar?view=week'
+// A cold dev compile of /api/feedback can take a while on first use.
+const SUBMIT_TIMEOUT_MS = 60_000
+
+test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
+  page,
+}) => {
+  await page.goto(CALENDAR)
+  await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Report' })).toHaveCount(0)
+
+  const res = await page.request.post('/api/feedback', { data: { title: 'x' } })
+  expect(res.status()).toBe(404)
+  expect(await res.text()).toBe('')
+})
+
+plain.use({ timezoneId: E2E_TIMEZONE })
+
+plain(
+  'the admin captures the page under the CSP and sees a send failure',
+  async ({ page, context, baseURL }) => {
+    plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+    await seedFeedbackAdmin()
+    const token = await createSession(FEEDBACK_ADMIN_USER.id)
+    await context.addCookies([
+      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+    ])
+    await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+      INTRO_STORAGE_KEY,
+    ] as const)
+    const cspErrors: string[] = []
+    page.on('console', (message) => {
+      if (message.text().includes('Content Security Policy')) cspErrors.push(message.text())
+    })
+
+    try {
+      await page.goto(CALENDAR)
+      await plainExpect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeVisible()
+      await page.getByRole('button', { name: 'Report' }).click()
+
+      const dialog = page.getByRole('dialog', { name: 'Report a problem' })
+      await plainExpect(dialog).toBeVisible()
+      await plainExpect(dialog.getByRole('img', { name: 'Screenshot of the page' })).toBeVisible()
+      plainExpect(await axeViolations(page)).toEqual([])
+
+      await dialog.getByLabel('Title (required)').fill('E2E report')
+      const response = page.waitForResponse(
+        (r) => r.url().endsWith('/api/feedback') && r.request().method() === 'POST',
+        { timeout: SUBMIT_TIMEOUT_MS },
+      )
+      await dialog.getByRole('button', { name: 'Send report' }).click()
+      plainExpect((await response).status()).toBe(500)
+      await plainExpect(dialog.getByText(FEEDBACK_SEND_FAILED)).toBeVisible()
+      plainExpect(cspErrors).toEqual([])
+    } finally {
+      await deleteSession(token)
+    }
+  },
+)
