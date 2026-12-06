@@ -22,6 +22,7 @@ import { getTokenLedger } from '@/server/queries/token-ledger'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
+import { cn } from '@/lib/utils'
 
 const TIERS = [
   { tier: 'starter', name: 'Starter', price: '$5/mo', credits: 200 },
@@ -76,9 +77,11 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
           <TokenBanners success={success === '1'} canceled={canceled === '1'} />
 
           {/* Balance: a header line, not a card */}
-          <section aria-label="Balance" className="space-y-2">
+          <section aria-labelledby="balance-heading" className="space-y-2">
             <div className="flex items-center justify-between gap-3">
-              <h2 className={CARD_TITLE_CLASS}>Your balance</h2>
+              <h2 id="balance-heading" className={CARD_TITLE_CLASS}>
+                Your balance
+              </h2>
               <TokenChip balance={balance} className="text-2xl" />
             </div>
             {user?.tokenResetAt && user?.plan && (
@@ -106,7 +109,7 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 return (
                   <li
                     key={tier}
-                    className={`${OFFER_CLASS} ${isCurrent ? 'sm:ring-primary sm:ring-2' : ''}`}
+                    className={cn(OFFER_CLASS, isCurrent && 'sm:ring-primary sm:ring-2')}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">

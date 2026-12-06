@@ -79,9 +79,6 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
       {children}
     </div>
   ),
-  CardHeader: ({ children }: React.HTMLAttributes<HTMLDivElement>) => <div>{children}</div>,
-  // The library's CardTitle renders an h3 — mirrored so heading levels are real.
-  CardTitle: ({ children }: React.HTMLAttributes<HTMLHeadingElement>) => <h3>{children}</h3>,
   CardContent: ({ children }: React.HTMLAttributes<HTMLDivElement>) => <div>{children}</div>,
   TokenChip: ({ balance }: { balance: number }) => (
     <span data-testid="token-chip">{balance} tokens</span>
@@ -325,6 +322,7 @@ describe('TokensPage', () => {
     render(await TokensPage({ searchParams: Promise.resolve({}) }))
     const header = screen.getByRole('heading', { level: 2, name: 'Your balance' }).parentElement
     expect(header).toContainElement(screen.getByTestId('token-chip'))
+    expect(screen.getByRole('region', { name: 'Your balance' })).toBeInTheDocument()
     expect(header).toHaveClass('flex', 'items-center', 'justify-between')
     // Only the ledger keeps a card.
     expect(screen.getAllByTestId('card')).toHaveLength(1)
@@ -351,6 +349,7 @@ describe('TokensPage', () => {
     const { default: TokensPage } = await import('./page')
     const { container } = render(await TokensPage({ searchParams: Promise.resolve({}) }))
     expect(container.querySelector('hr')).toBeNull()
+    expect(screen.getByTestId('stagger-reveal')).toHaveClass('space-y-6')
   })
 
   it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {

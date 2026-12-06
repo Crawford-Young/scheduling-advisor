@@ -205,6 +205,11 @@ describe('CheckoutButton', () => {
 })
 
 describe('ManageSubscriptionButton', () => {
+  it('is a 44px tap target on phones', () => {
+    render(<ManageSubscriptionButton />)
+    expect(screen.getByRole('button', { name: /manage subscription/i })).toHaveClass('min-h-11')
+  })
+
   it('renders manage subscription label', () => {
     render(<ManageSubscriptionButton />)
     expect(screen.getByRole('button', { name: /manage subscription/i })).toBeInTheDocument()

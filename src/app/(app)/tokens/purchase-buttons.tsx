@@ -85,7 +85,7 @@ export function ManageSubscriptionButton(): React.JSX.Element {
   }
 
   return (
-    <Button variant="outline" onClick={handleManage} disabled={loading}>
+    <Button variant="outline" className="min-h-11" onClick={handleManage} disabled={loading}>
       {loading ? 'Redirecting…' : 'Manage subscription'}
     </Button>
   )
