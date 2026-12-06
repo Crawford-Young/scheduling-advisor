@@ -549,12 +549,17 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-toggle-uncomplete
         </button>
-        <button type="button" onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT })}>
+        <button
+          type="button"
+          onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, locked: true })}
+        >
           trigger-toggle-lock
         </button>
         <button
           type="button"
-          onClick={() => props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked' })}
+          onClick={() =>
+            props.onEventToggleLock?.({ ...STUB_EDIT_LIB_EVENT, id: 'evt-locked', locked: false })
+          }
         >
           trigger-toggle-unlock
         </button>

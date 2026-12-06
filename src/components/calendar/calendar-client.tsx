@@ -452,13 +452,12 @@ export function CalendarClient({
   }
 
   // The chip's lock affordance (library-owned) bubbles up as onEventToggleLock
-  // and toggles Fixed. Flip the row's PERSISTED fixed state (server truth, not
-  // the library's optimistic event) via updateEvent with only { id, fixed };
-  // refreshAndResync then re-seeds the chip from the fresh row.
+  // and toggles Fixed. The library has already flipped its own copy, so persist
+  // THAT state (`libEvent.locked`): the stored row lags until the refresh lands,
+  // and flipping it would leave a second press before then disagreeing with the chip.
   function handleToggleLock(libEvent: LibraryCalendarEvent): void {
-    const currentlyFixed = events.find((e) => e.id === libEvent.id)?.fixed ?? false
     startTransition(async () => {
-      const result = await updateEvent({ id: libEvent.id, fixed: !currentlyFixed })
+      const result = await updateEvent({ id: libEvent.id, fixed: libEvent.locked === true })
       if ('error' in result) {
         toast.error('Could not update Fixed — calendar restored')
       }
