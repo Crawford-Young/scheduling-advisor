@@ -305,7 +305,7 @@ describe('setRemindersEnabled', () => {
 
   it('reports a failed write as an error result', async () => {
     const dbError = new Error('db down')
-    mockReturningUpsert.mockRejectedValueOnce(dbError)
+    mockOnConflictDoUpdate.mockRejectedValueOnce(dbError)
 
     expect(await setRemindersEnabled({ enabled: true })).toEqual({
       error: 'Failed to save reminders',
