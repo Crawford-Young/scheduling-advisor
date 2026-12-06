@@ -190,12 +190,12 @@ describe('GlobalSearch', () => {
     expect(screen.queryByText('STALE EVENT')).not.toBeInTheDocument()
   })
 
-  it('navigates to the event week and closes the dropdown on event select', async () => {
+  it('navigates to the event day (?date=) and closes the dropdown on event select', async () => {
     render(<GlobalSearch username="crawford" />)
     await openViaFocus()
     await typeQuery('dinner')
     fireEvent.click(screen.getByText('Team dinner'))
-    expect(pushMock).toHaveBeenCalledWith('/calendar?week=2026-07-25')
+    expect(pushMock).toHaveBeenCalledWith('/calendar?date=2026-07-25')
     expect(screen.queryByText('Team dinner')).not.toBeInTheDocument()
   })
 

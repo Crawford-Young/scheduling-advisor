@@ -2,147 +2,169 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import { seedCalendarWeekChips, seededEventStart } from '../support/database'
-import { SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
+import {
+  E2E_TIMEZONE,
+  SEEDED_TODAY_EVENT_TITLE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+} from '../support/e2e-config'
 
-type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>
-
-// Layout area 5 (company-ops#31 track 1b): below md the calendar shows three
-// days at a time with a Days nav (ThreeDayWeekView hides the other columns with
-// CSS), and the toolbar is one row with a single "+" Add menu. Happy-dom has no
-// layout or media queries, so the column count and overflow are measured here.
+// The calendar's Day / 4 days / Week / Month views (cybond-specs#18) and the
+// toolbar's one "+" Add menu (company-ops#31 track 1b). Happy-dom has no
+// layout, media queries, contrast or touch, so widths, tap targets, axe, the
+// xl mini-month and the library's swipe are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const TABLET_VIEWPORT = { width: 800, height: 900 }
 const MIN_WEEK_GRID_PX = 640
-const PHONE_DAYS = 3
-const DESKTOP_DAYS = 7
 const MIN_TAP_TARGET_PX = 44
 const COLD_ROUTE_TIMEOUT_MS = 90_000
-const WEDNESDAY = 3
-const DRAG_STEPS = 8
-// How far past the last shown column the pointer is released.
-const PAST_LAST_COLUMN_PX = 6
-// The library gives an expanded day 3fr beside 1fr neighbours.
-const EXPANDED_MIN_WIDTH_RATIO = 2
-const DAYS_PER_WEEK = 7
-const THEMES = ['light', 'dark'] as const
 const SETTLE_TIMEOUT_MS = 10_000
-// A touch drag down a day, and a swipe up the hour gutter, in px.
-const TOUCH_DRAG_PX = 96
-const GUTTER_SWIPE_PX = 200
-// Where the gutter swipe starts: three quarters down the viewport.
-const SWIPE_START_FRACTION = 0.75
+const DAYS_PER_WEEK = 7
+const DAY_MS = 86_400_000
+const THEMES = ['light', 'dark'] as const
+const VIEWS = ['day', '4day', 'week', 'month'] as const
+// A horizontal touch swipe across the day header, in px (the library steps past 48).
+const SWIPE_PX = 160
+const DRAG_STEPS = 8
+// A 4-day range that crosses a year, so its title is the longest one.
+const LONGEST_TITLE_DATE = '2026-12-30'
+
+type View = (typeof VIEWS)[number]
+type Theme = (typeof THEMES)[number]
+
+const REGION_NAMES: Readonly<Record<View, string>> = {
+  day: 'Day calendar',
+  '4day': '4-day calendar',
+  week: 'Week calendar',
+  month: 'Month calendar',
+}
+const DAY_COUNTS: Readonly<Record<Exclude<View, 'month'>, number>> = {
+  day: 1,
+  '4day': 4,
+  week: DAYS_PER_WEEK,
+}
+const STEP_NOUNS: Readonly<Record<View, string>> = {
+  day: 'day',
+  '4day': '4 days',
+  week: 'week',
+  month: 'month',
+}
 
 test.beforeAll(async () => {
   if (SIGNED_IN_ENABLED) await seedCalendarWeekChips()
 })
 
-async function openCalendar(page: Page, theme?: (typeof THEMES)[number]): Promise<void> {
+/** `YYYY-MM-DD` of the seeded day (the browser and server both run in UTC). */
+async function seededDay(): Promise<string> {
+  return (await seededEventStart(SEEDED_TODAY_EVENT_TITLE)).toISOString().slice(0, 10)
+}
+
+/** `YYYY-MM-DD` `days` after another `YYYY-MM-DD`. */
+function addDays(day: string, days: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10)
+}
+
+/** A day of `day`'s month a week away, so it lies outside any Day, 4-day or Week range. */
+function otherWeekInMonth(day: string): string {
+  const later = addDays(day, DAYS_PER_WEEK)
+  return later.slice(0, 7) === day.slice(0, 7) ? later : addDays(day, -DAYS_PER_WEEK)
+}
+
+/** The MiniMonth's name for a day: "Sunday, December 13, 2026". */
+function miniMonthDayName(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+/** The Month grid's name for a day's number: "Sunday, December 13". */
+function monthDayName(day: string): string {
+  return new Date(`${day}T00:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    timeZone: 'UTC',
+  })
+}
+
+interface OpenOptions {
+  readonly theme?: Theme
+  /** `YYYY-MM-DD`; defaults to the seeded day. */
+  readonly date?: string
+}
+
+/**
+ * Opens `view` at a date on a clock fixed inside the seeded day and waits for
+ * the client-only navigator and the view's grid.
+ */
+async function openView(page: Page, view: View, options: OpenOptions = {}): Promise<string> {
+  const { theme } = options
   if (theme !== undefined) {
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
   }
-  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
-  const day = seeded.toISOString().slice(0, 10)
-  await page.clock.setFixedTime(new Date(`${day}T12:20:00Z`))
-  await page.goto(`/calendar?week=${day}`)
-  await expect(page.getByText(SEEDED_TODAY_EVENT_TITLE).first()).toBeVisible()
-}
-
-/** Opens the seeded week on its Wednesday, so the phone window is Wed–Fri. */
-async function openOnWednesday(page: Page): Promise<void> {
-  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
-  const wednesday = new Date(seeded)
-  wednesday.setUTCDate(seeded.getUTCDate() - seeded.getUTCDay() + WEDNESDAY)
-  await page.clock.setFixedTime(new Date(`${seeded.toISOString().slice(0, 10)}T12:20:00Z`))
-  await page.goto(`/calendar?week=${wednesday.toISOString().slice(0, 10)}`)
-  await expect(dayHeaders(page).first()).toContainText('Wed')
-}
-
-/**
- * The time grid: the region's direct .grid holding the drag cells. Its first
- * child is the hour gutter, then one column per day.
- */
-function timeGrid(page: Page): Locator {
-  return page
-    .getByRole('region', { name: 'Week calendar' })
-    .locator(':scope > .grid')
-    .filter({ has: page.locator('[data-drag-cell]') })
-}
-
-/** The time grid's shown children: the gutter, then the shown day columns. */
-function timeGridColumns(page: Page): Locator {
-  return timeGrid(page).locator(':scope > div').filter({ visible: true })
-}
-
-/** How many times wider the second shown day is than the first. */
-async function secondDayWidthRatio(days: Locator): Promise<number> {
-  const [first, second] = await Promise.all([days.nth(0).boundingBox(), days.nth(1).boundingBox()])
-  return (second?.width ?? 0) / (first?.width ?? 1)
-}
-
-/**
- * Drags from the middle shown day's 1pm row (clear of the seeded chips) to
- * `toX` and releases.
- */
-async function dragCreateFromMiddleDay(
-  page: Page,
-  toX: (columns: { gutter: Box; last: Box }) => number,
-): Promise<void> {
-  const grid = timeGrid(page)
-  const columns = timeGridColumns(page)
-  await expect(columns).toHaveCount(PHONE_DAYS + 1)
-  const onePm = grid
-    .locator(':scope > div')
-    .first()
-    .getByText(/^(1pm|13:00)$/)
-  await onePm.scrollIntoViewIfNeeded()
-  const row = await onePm.boundingBox()
-  const gutter = await columns.nth(0).boundingBox()
-  const middle = await columns.nth(2).boundingBox()
-  const last = await columns.nth(PHONE_DAYS).boundingBox()
-  if (row === null || gutter === null || middle === null || last === null) {
-    throw new Error('time grid has no box')
+  const today = await seededDay()
+  const date = options.date ?? today
+  await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+  await page.goto(`/calendar?view=${view}&date=${date}`)
+  if (theme !== undefined) {
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   }
-  const y = row.y + row.height / 2
-  await page.mouse.move(middle.x + middle.width / 2, y)
-  await page.mouse.down()
-  await page.mouse.move(toX({ gutter, last }), y, { steps: DRAG_STEPS })
-  await page.mouse.up()
+  await expect(titleButton(page)).toBeVisible()
+  await expect(viewRegion(page, view)).toBeVisible()
+  return date
 }
 
-/** The Days nav's range label, which opens the date picker. */
-function datePickerTrigger(page: Page): Locator {
-  return page
-    .getByRole('navigation', { name: 'Days' })
-    .getByRole('button', { name: /^Choose date / })
+function viewRegion(page: Page, view: View): Locator {
+  return page.getByRole('region', { name: REGION_NAMES[view], exact: true })
 }
 
-/**
- * A day of the seeded day's month in another week: a week later, or a week
- * earlier when that leaves the month (the picker opens on today's month).
- */
-async function otherWeekInSeededMonth(): Promise<Date> {
-  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
-  const later = new Date(seeded)
-  later.setUTCDate(seeded.getUTCDate() + DAYS_PER_WEEK)
-  if (later.getUTCMonth() === seeded.getUTCMonth()) return later
-  const earlier = new Date(seeded)
-  earlier.setUTCDate(seeded.getUTCDate() - DAYS_PER_WEEK)
-  return earlier
+/** The header title, which opens the mini-month popover. */
+function titleButton(page: Page): Locator {
+  return page.getByRole('button', { name: /^Choose date, / })
 }
 
-/** The picker's button for a date, named like "Wednesday, December 16th, 2026". */
-function pickerDay(page: Page, date: Date): Locator {
-  const month = date.toLocaleString('en-US', { month: 'long', timeZone: 'UTC' })
-  const name = new RegExp(`\\b${month} ${date.getUTCDate()}(st|nd|rd|th), ${date.getUTCFullYear()}`)
-  return page.getByRole('dialog').getByRole('button', { name })
+/** The navigator's header row: the parent of the Previous / Today / Next group. */
+function headerRow(page: Page): Locator {
+  return page.getByRole('button', { name: /^Previous / }).locator('xpath=../..')
 }
 
-/** `YYYY-MM-DD` of the Sunday starting a UTC date's week. */
-function sundayOf(date: Date): string {
-  const sunday = new Date(date)
-  sunday.setUTCDate(date.getUTCDate() - date.getUTCDay())
-  return sunday.toISOString().slice(0, 10)
+/** A column view's day header buttons (the header grid's children after the gutter). */
+function dayHeaders(page: Page, view: Exclude<View, 'month'>): Locator {
+  return viewRegion(page, view)
+    .locator(':scope > .grid')
+    .first()
+    .locator(':scope > button')
+    .filter({ visible: true })
+}
+
+async function expectNoSidewaysOverflow(page: Page): Promise<void> {
+  const overflow = await page.evaluate(() =>
+    [document.documentElement, document.querySelector('main')].map((el) =>
+      el === null ? -1 : el.scrollWidth - el.clientWidth,
+    ),
+  )
+  expect(overflow).toEqual([0, 0])
+}
+
+/** Inside the viewport's width and at least 44 px tall (and wide, unless `heightOnly`). */
+async function expectTapTarget(target: Locator, label: string, heightOnly = false): Promise<void> {
+  const box = await target.boundingBox()
+  if (box === null) throw new Error(`${label} has no box`)
+  expect(box.x, `${label} left edge`).toBeGreaterThanOrEqual(0)
+  expect(box.x + box.width, `${label} right edge`).toBeLessThanOrEqual(PHONE_VIEWPORT.width)
+  expect(box.height, `${label} height`).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+  if (!heightOnly) expect(box.width, `${label} width`).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+}
+
+async function expectNoAxeViolations(page: Page): Promise<void> {
+  await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
 }
 
 /** Drags one touch point through CDP, so Chromium's own gesture handling sees it. */
@@ -161,87 +183,127 @@ async function touchDrag(
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
 }
 
-/** The app shell's scroller: the calendar page scrolls inside <main>. */
-async function mainScrollTop(page: Page): Promise<number> {
-  return page.locator('main').evaluate((main) => main.scrollTop)
+/** Swipes horizontally across the middle of a column view's day header. */
+async function swipeDayHeader(
+  page: Page,
+  view: Exclude<View, 'month'>,
+  direction: 'left' | 'right',
+): Promise<void> {
+  const header = viewRegion(page, view).locator(':scope > .grid').first()
+  const box = await header.boundingBox()
+  if (box === null) throw new Error('the day header has no box')
+  const y = box.y + box.height / 2
+  const centre = box.x + box.width / 2
+  const half = (direction === 'left' ? SWIPE_PX : -SWIPE_PX) / 2
+  await touchDrag(page, { x: centre + half, y }, { x: centre - half, y })
 }
 
-/** Shows all 24 hours, so the day is taller than the viewport and scrolls. */
-async function showFullDay(page: Page): Promise<void> {
-  await page.getByRole('switch', { name: 'Sleep mode' }).click()
-  await expect(page.getByRole('switch', { name: 'Sleep mode' })).not.toBeChecked()
-  await expect
-    .poll(() => page.locator('main').evaluate((main) => main.scrollHeight - main.clientHeight))
-    .toBeGreaterThan(GUTTER_SWIPE_PX)
-}
-
-/** The day header's day buttons (the header grid's children after the gutter). */
-function dayHeaders(page: Page): Locator {
-  return page
-    .getByRole('region', { name: 'Week calendar' })
-    .locator(':scope > .grid')
-    .first()
-    .locator(':scope > button')
-    .filter({ visible: true })
-}
-
-async function expectNoSidewaysOverflow(page: Page): Promise<void> {
-  const overflow = await page.evaluate(() =>
-    [document.documentElement, document.querySelector('main')].map((el) =>
-      el === null ? -1 : el.scrollWidth - el.clientWidth,
-    ),
-  )
-  expect(overflow).toEqual([0, 0])
+async function expectUrlAt(page: Page, view: View, date: string): Promise<void> {
+  await expect(page).toHaveURL(new RegExp(`[?&]view=${view}(&|$)`))
+  await expect(page).toHaveURL(new RegExp(`[?&]date=${date}(&|$)`))
 }
 
 test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('shows three days with an in-view Days nav and no sideways scroll', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
+  for (const view of VIEWS) {
+    for (const theme of THEMES) {
+      test(`${view} fits, with 44px header targets and no axe violations, in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await openView(page, view, { theme })
+        if (view !== 'month') await expect(dayHeaders(page, view)).toHaveCount(DAY_COUNTS[view])
 
-    await expect(dayHeaders(page)).toHaveCount(PHONE_DAYS)
-    await expectNoSidewaysOverflow(page)
-    const days = page.getByRole('navigation', { name: 'Days' })
-    for (const name of ['Previous 3 days', 'Next 3 days', 'Today']) {
-      const box = await days.getByRole('button', { name }).boundingBox()
-      if (box === null) throw new Error(`${name} has no box`)
-      expect(box.x, `${name} left edge`).toBeGreaterThanOrEqual(0)
-      expect(box.x + box.width, `${name} right edge`).toBeLessThanOrEqual(PHONE_VIEWPORT.width)
-      expect(box.height, `${name} height`).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+        await expectNoSidewaysOverflow(page)
+        const noun = STEP_NOUNS[view]
+        await expectTapTarget(page.getByRole('button', { name: `Previous ${noun}` }), 'Previous')
+        await expectTapTarget(page.getByRole('button', { name: 'Today' }), 'Today')
+        await expectTapTarget(page.getByRole('button', { name: `Next ${noun}` }), 'Next')
+        await expectTapTarget(titleButton(page), 'the title')
+        const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
+        for (const name of ['Day', '4 days', 'Week', 'Month']) {
+          await expectTapTarget(switcher.getByRole('radio', { name, exact: true }), name, true)
+        }
+        await expect(switcher.getByRole('radio', { checked: true })).toHaveCount(1)
+        // The sidebar mini-month is an xl-only column.
+        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toBeHidden()
+        await expectNoAxeViolations(page)
+      })
     }
-    // The library's own week nav bar is replaced on phones.
-    await expect(page.getByRole('button', { name: 'Next week' })).toBeHidden()
+  }
+
+  // The server and hydration draw CalendarHeaderSkeleton; the real header must
+  // take the same height, or the grid jumps when the navigator mounts.
+  for (const view of VIEWS) {
+    test(`the ${view} header keeps the skeleton's height, even with the longest title`, async ({
+      browser,
+      baseURL,
+      page,
+      sessionToken,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const url = `/calendar?view=${view}&date=${LONGEST_TITLE_DATE}`
+      const serverOnly = await browser.newContext({
+        javaScriptEnabled: false,
+        viewport: PHONE_VIEWPORT,
+        timezoneId: E2E_TIMEZONE,
+      })
+      await serverOnly.addCookies([
+        {
+          name: SESSION_COOKIE,
+          value: sessionToken,
+          url: baseURL,
+          httpOnly: true,
+          sameSite: 'Lax',
+        },
+      ])
+      const skeletonPage = await serverOnly.newPage()
+      await skeletonPage.goto(url)
+      const skeleton = await skeletonPage.getByTestId('calendar-header-skeleton').boundingBox()
+      await serverOnly.close()
+      if (skeleton === null) throw new Error('the header skeleton has no box')
+
+      await page.goto(url)
+      await expect(titleButton(page)).toBeVisible()
+      const header = await headerRow(page).boundingBox()
+      if (header === null) throw new Error('the header has no box')
+
+      expect(Math.round(header.height)).toBe(Math.round(skeleton.height))
+      expect(Math.round(header.y)).toBe(Math.round(skeleton.y))
+    })
+  }
+
+  test('the view switcher changes the view and the URL', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const date = await openView(page, '4day')
+
+    await page.getByRole('radiogroup', { name: 'Calendar view' }).getByText('Month').click()
+
+    await expect(viewRegion(page, 'month')).toBeVisible()
+    await expectUrlAt(page, 'month', date)
   })
 
-  test('Next 3 days steps the window and stays on three days', async ({ page }) => {
+  test('Next steps the 4-day range by four days', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
-    const days = page.getByRole('navigation', { name: 'Days' })
-    const label = datePickerTrigger(page)
-    const before = await label.textContent()
-    const firstBefore = await dayHeaders(page).first().textContent()
+    const date = await openView(page, '4day')
+    const before = await titleButton(page).textContent()
 
-    await days.getByRole('button', { name: 'Next 3 days' }).click()
+    await page.getByRole('button', { name: 'Next 4 days' }).click()
 
-    await expect(label).not.toHaveText(before ?? '')
-    await expect(dayHeaders(page)).toHaveCount(PHONE_DAYS)
-    expect(await dayHeaders(page).first().textContent()).not.toBe(firstBefore)
+    await expectUrlAt(page, '4day', addDays(date, DAY_COUNTS['4day']))
+    await expect(titleButton(page)).not.toHaveText(before ?? '')
+    await expect(dayHeaders(page, '4day')).toHaveCount(DAY_COUNTS['4day'])
   })
 
-  test('the date label opens a date picker from the keyboard', async ({ page }) => {
+  test('the title opens a mini-month from the keyboard', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
-    const trigger = datePickerTrigger(page)
-    const box = await trigger.boundingBox()
-    if (box === null) throw new Error('the date label has no box')
-    expect(box.height).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
-    expect(box.width).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    await openView(page, '4day')
+    const trigger = titleButton(page)
 
     await trigger.focus()
     await page.keyboard.press('Enter')
-    const picker = page.getByRole('dialog')
+    const picker = page.getByRole('dialog', { name: 'Choose date' })
     await expect(picker.getByRole('grid')).toBeVisible()
     await page.keyboard.press('Escape')
 
@@ -250,51 +312,24 @@ test.describe('at 375px', () => {
   })
 
   for (const theme of THEMES) {
-    test(`the open date picker has no axe violations in the ${theme} theme`, async ({ page }) => {
+    test(`the open mini-month has no axe violations in the ${theme} theme`, async ({ page }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await openCalendar(page, theme)
-      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      await openView(page, '4day', { theme })
 
-      await datePickerTrigger(page).click()
+      await titleButton(page).click()
 
-      await expect(page.getByRole('dialog').getByRole('grid')).toBeVisible()
-      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
-        timeout: SETTLE_TIMEOUT_MS,
-      })
-    })
-  }
-
-  // Saturday 2 January 2027: the window is Thu 31 Dec - Sat 2 Jan and the
-  // picker opens on January, so its selected day is an outside day.
-  for (const theme of THEMES) {
-    test(`a selected outside day in the picker has no axe violations in the ${theme} theme`, async ({
-      page,
-    }) => {
-      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await page.clock.setFixedTime(new Date('2027-01-02T12:00:00Z'))
-      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-      await page.goto('/calendar?week=2027-01-02')
-      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      await expect(datePickerTrigger(page)).toContainText('Dec 31 – Jan 2')
-
-      await datePickerTrigger(page).click()
-
-      const selected = page.locator('td[data-outside][aria-selected="true"]')
-      await expect(selected).toHaveAttribute('data-day', '2026-12-31')
-      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
-        timeout: SETTLE_TIMEOUT_MS,
-      })
+      await expect(
+        page.getByRole('dialog', { name: 'Choose date' }).getByRole('grid'),
+      ).toBeVisible()
+      await expectNoAxeViolations(page)
     })
   }
 
   test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
+    await openView(page, '4day')
     const add = page.getByRole('button', { name: 'Add' })
-    const box = await add.boundingBox()
-    if (box === null) throw new Error('Add has no box')
-    expect(box.height).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
-    expect(box.width).toBeGreaterThanOrEqual(MIN_TAP_TARGET_PX)
+    await expectTapTarget(add, 'Add')
 
     await add.focus()
     await page.keyboard.press('Enter')
@@ -308,50 +343,9 @@ test.describe('at 375px', () => {
     await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
   })
 
-  // The library maps a pointer over no day column to Sunday, which is hidden
-  // in a Wed–Fri window; the shim keeps a drag on the shown days instead.
-  test('a drag into the hour gutter stays on the shown days', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openOnWednesday(page)
-    const [wed, thu] = await dayHeaders(page).allTextContents()
-
-    await dragCreateFromMiddleDay(page, ({ gutter }) => gutter.x + gutter.width / 2)
-
-    await expect(page.getByRole('dialog', { name: 'New event' })).toContainText(
-      `Creates 2 events: ${wed}, ${thu}`,
-    )
-  })
-
-  test('a drag past the last shown day stays on the shown days', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openOnWednesday(page)
-    const [, thu, fri] = await dayHeaders(page).allTextContents()
-
-    await dragCreateFromMiddleDay(page, ({ last }) => last.x + last.width + PAST_LAST_COLUMN_PX)
-
-    await expect(page.getByRole('dialog', { name: 'New event' })).toContainText(
-      `Creates 2 events: ${thu}, ${fri}`,
-    )
-  })
-
-  test('expanding a shown day widens its column', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openOnWednesday(page)
-    const headers = dayHeaders(page)
-
-    await headers.nth(1).click()
-
-    await expect(headers.nth(1)).toHaveAttribute('aria-pressed', 'true')
-    await expect.poll(() => secondDayWidthRatio(headers)).toBeGreaterThan(EXPANDED_MIN_WIDTH_RATIO)
-    // The time grid's day columns (the ones holding drag cells) follow suit.
-    const dayColumns = timeGridColumns(page).filter({ has: page.locator('[data-drag-cell]') })
-    expect(await secondDayWidthRatio(dayColumns)).toBeGreaterThan(EXPANDED_MIN_WIDTH_RATIO)
-    await expectNoSidewaysOverflow(page)
-  })
-
   test('closing the new event dialog returns focus to Add', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
+    await openView(page, '4day')
     const add = page.getByRole('button', { name: 'Add' })
     await add.focus()
     await page.keyboard.press('Enter')
@@ -370,81 +364,146 @@ test.describe('at 375px', () => {
 test.describe('at 375px with touch', () => {
   test.use({ viewport: PHONE_VIEWPORT, hasTouch: true, isMobile: true })
 
-  test('tapping the date label picks a date in another week', async ({ page }) => {
+  test('tapping a Month day opens it in Day view', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
-    const target = await otherWeekInSeededMonth()
-    const trigger = datePickerTrigger(page)
+    const date = await openView(page, 'month')
+
+    await viewRegion(page, 'month')
+      .getByRole('button', { name: monthDayName(date), exact: true })
+      .tap()
+
+    await expect(viewRegion(page, 'day')).toBeVisible()
+    await expectUrlAt(page, 'day', date)
+    await expect(dayHeaders(page, 'day')).toHaveCount(1)
+    await expect(page.getByText(SEEDED_TODAY_EVENT_TITLE).first()).toBeVisible()
+  })
+
+  test('tapping a day in the title mini-month moves the range there', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const date = await openView(page, '4day')
+    const target = otherWeekInMonth(date)
+    const trigger = titleButton(page)
 
     await trigger.tap()
-    await pickerDay(page, target).tap()
+    await page
+      .getByRole('dialog', { name: 'Choose date' })
+      .getByRole('button', { name: miniMonthDayName(target), exact: true })
+      .tap()
 
-    await expect(page.getByRole('dialog')).toBeHidden()
-    await expect(page).toHaveURL(new RegExp(`[?&]week=${sundayOf(target)}`))
-    await expect(dayHeaders(page)).toHaveCount(PHONE_DAYS)
-    await expect(
-      dayHeaders(page).filter({ hasText: new RegExp(`\\b${target.getUTCDate()}$`) }),
-    ).toHaveCount(1)
-    await expect(
-      page.getByRole('region', { name: 'Week calendar' }).getByRole('button', { pressed: true }),
-    ).toHaveCount(0)
+    await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeHidden()
+    await expectUrlAt(page, '4day', target)
+    const targetDate = Number(target.slice(-2))
+    await expect(dayHeaders(page, '4day').first()).toHaveText(new RegExp(`\\b${targetDate}$`))
     await expect(trigger).toBeFocused()
   })
 
-  // Without touch-action on the drag cells, Chromium takes a vertical touch
-  // drag as a scroll and cancels the pointer, so the library never creates.
-  test('a touch drag down a day creates an event without scrolling', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
-    await showFullDay(page)
-    const onePm = timeGrid(page)
-      .locator(':scope > div')
-      .first()
-      .getByText(/^(1pm|13:00)$/)
-    await onePm.scrollIntoViewIfNeeded()
-    const row = await onePm.boundingBox()
-    const middle = await timeGridColumns(page).nth(2).boundingBox()
-    if (row === null || middle === null) throw new Error('time grid has no box')
-    const before = await mainScrollTop(page)
-    const x = middle.x + middle.width / 2
-    const y = row.y + row.height / 2
+  for (const view of ['day', '4day'] as const) {
+    test(`a sideways swipe on the ${view} header steps the range both ways`, async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const date = await openView(page, view)
+      const step = DAY_COUNTS[view]
 
-    await touchDrag(page, { x, y }, { x, y: y + TOUCH_DRAG_PX })
+      await swipeDayHeader(page, view, 'left')
+      await expectUrlAt(page, view, addDays(date, step))
 
-    await expect(page.getByRole('dialog', { name: 'New event' })).toBeVisible()
-    expect(await mainScrollTop(page)).toBe(before)
-  })
-
-  test('a touch swipe up the hour gutter still scrolls the day', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
-    await showFullDay(page)
-    await page.locator('main').evaluate((main) => main.scrollTo({ top: 0 }))
-    const gutter = await timeGridColumns(page).nth(0).boundingBox()
-    if (gutter === null) throw new Error('hour gutter has no box')
-    const x = gutter.x + gutter.width / 2
-    const y = PHONE_VIEWPORT.height * SWIPE_START_FRACTION
-    expect(y - GUTTER_SWIPE_PX).toBeGreaterThan(gutter.y)
-    expect(y).toBeLessThan(gutter.y + gutter.height)
-
-    await touchDrag(page, { x, y }, { x, y: y - GUTTER_SWIPE_PX })
-
-    await expect.poll(() => mainScrollTop(page)).toBeGreaterThan(0)
-    await expect(page.getByRole('dialog', { name: 'New event' })).toBeHidden()
-  })
+      await swipeDayHeader(page, view, 'right')
+      await expectUrlAt(page, view, date)
+      await expect(page.getByRole('dialog', { name: 'New event' })).toBeHidden()
+    })
+  }
 })
 
 test.describe('at 1280px', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  test('keeps the full week and the library week nav, with no Days nav', async ({ page }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
+  for (const view of VIEWS) {
+    for (const theme of THEMES) {
+      test(`${view} fits beside the mini-month with no axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await openView(page, view, { theme })
+        if (view !== 'month') await expect(dayHeaders(page, view)).toHaveCount(DAY_COUNTS[view])
 
-    await expect(dayHeaders(page)).toHaveCount(DESKTOP_DAYS)
-    await expectNoSidewaysOverflow(page)
-    await expect(page.getByRole('navigation', { name: 'Days' })).toBeHidden()
-    await expect(page.getByRole('button', { name: 'Next week' })).toBeVisible()
+        await expectNoSidewaysOverflow(page)
+        await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toBeVisible()
+        // The navigator drives the range: the library's own nav bar is hidden.
+        await expect(
+          viewRegion(page, view).getByRole('button', { name: /^(Previous|Next) / }),
+        ).toHaveCount(0)
+        await expectNoAxeViolations(page)
+      })
+    }
+  }
+
+  test('a day picked in the sidebar mini-month moves the range there', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const date = await openView(page, 'day')
+    const target = otherWeekInMonth(date)
+    const before = await titleButton(page).textContent()
+
+    await page
+      .getByRole('complementary', { name: 'Mini calendar' })
+      .getByRole('button', { name: miniMonthDayName(target), exact: true })
+      .click()
+
+    await expectUrlAt(page, 'day', target)
+    await expect(titleButton(page)).not.toHaveText(before ?? '')
+  })
+
+  test('the d/x/w/m view keys, j/k steps and t switch the view and range', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const date = await openView(page, 'week')
+
+    await page.keyboard.press('d')
+    await expect(viewRegion(page, 'day')).toBeVisible()
+    await expectUrlAt(page, 'day', date)
+    await page.keyboard.press('x')
+    await expect(viewRegion(page, '4day')).toBeVisible()
+    await expectUrlAt(page, '4day', date)
+    await page.keyboard.press('m')
+    await expect(viewRegion(page, 'month')).toBeVisible()
+    await expectUrlAt(page, 'month', date)
+    await page.keyboard.press('w')
+    await expect(viewRegion(page, 'week')).toBeVisible()
+    await expectUrlAt(page, 'week', date)
+
+    await page.keyboard.press('j')
+    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await page.keyboard.press('j')
+    await page.keyboard.press('k')
+    await expectUrlAt(page, 'week', addDays(date, DAYS_PER_WEEK))
+    await page.keyboard.press('t')
+    await expectUrlAt(page, 'week', date)
+  })
+
+  test('? opens the shortcut sheet, which has no axe violations', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'week')
+
+    await page.keyboard.press('?')
+
+    const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' })
+    await expect(sheet).toBeVisible()
+    await expect(sheet).toContainText('Month view')
+    await expectNoAxeViolations(page)
+    // A view key inside the open sheet is not a shortcut.
+    await page.keyboard.press('m')
+    await expect(viewRegion(page, 'week')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(sheet).toBeHidden()
+  })
+
+  test('/ opens the global search', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'week')
+
+    await page.keyboard.press('/')
+
+    const search = page.getByRole('combobox', { name: 'Global search' })
+    await expect(search).toBeFocused()
+    // The slash was the shortcut, not typed text.
+    await expect(search).toHaveValue('')
   })
 })
 
@@ -455,11 +514,10 @@ test.describe('at 800px', () => {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page)
+    await openView(page, 'week')
 
-    await expect(dayHeaders(page)).toHaveCount(DESKTOP_DAYS)
-    const region = page.getByRole('region', { name: 'Week calendar' })
-    const box = await region.boundingBox()
+    await expect(dayHeaders(page, 'week')).toHaveCount(DAYS_PER_WEEK)
+    const box = await viewRegion(page, 'week').boundingBox()
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_WEEK_GRID_PX)
   })
 })

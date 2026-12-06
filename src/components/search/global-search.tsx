@@ -239,7 +239,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                         onSelect={() =>
                           navigate(
                             event.startAt
-                              ? `/calendar?week=${weekParamFromDate(event.startAt)}`
+                              ? `/calendar?date=${weekParamFromDate(event.startAt)}`
                               : '/calendar',
                           )
                         }

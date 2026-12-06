@@ -20,6 +20,8 @@ import {
 // the dev server, so no spec spends its own timeout on a cold compile.
 const WARM_ROUTES = [
   '/calendar',
+  // Month renders MonthCalendarView, a client chunk the other views never load.
+  '/calendar?view=month',
   '/habits',
   '/friends',
   '/settings',

@@ -3,7 +3,7 @@ import { renderToString } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { SessionBreadcrumb } from './session-breadcrumb'
 
-// Local wall-clock parts, so the week param is the same in any zone.
+// Local wall-clock parts, so the date param is the same in any zone.
 const START = new Date(2026, 10, 30, 17, 15).toISOString()
 
 describe('SessionBreadcrumb', () => {
@@ -13,11 +13,11 @@ describe('SessionBreadcrumb', () => {
     expect(nav).toHaveTextContent('Strength')
   })
 
-  it("links back to the calendar week holding the session's local day", () => {
+  it("links back to the calendar on the session's local day", () => {
     render(<SessionBreadcrumb startAt={START} title="Strength" />)
     expect(screen.getByRole('link', { name: 'Calendar' })).toHaveAttribute(
       'href',
-      '/calendar?week=2026-11-30',
+      '/calendar?date=2026-11-30',
     )
   })
 
@@ -29,6 +29,7 @@ describe('SessionBreadcrumb', () => {
   it('links to the plain calendar on the server, where the local day is unknown', () => {
     const html = renderToString(<SessionBreadcrumb startAt={START} title="Strength" />)
     expect(html).toContain('href="/calendar"')
+    expect(html).not.toContain('date=')
     expect(html).not.toContain('week=')
   })
 })
