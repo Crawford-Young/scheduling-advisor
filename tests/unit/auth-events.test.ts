@@ -3,8 +3,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // The Auth.js config is built at import; capturing what NextAuth receives lets
 // these tests drive the `events` handlers directly.
 const { captured, mocks } = vi.hoisted(() => ({
-  captured: { config: null as null | { events: Record<string, (msg: unknown) => unknown> } },
+  captured: {
+    config: null as null | {
+      events: Record<string, (msg: unknown) => unknown>
+      callbacks: Record<string, (msg: unknown) => unknown>
+    },
+  },
   mocks: {
+    grantCompIfListed: vi.fn(),
+    compedEmails: new Set(['maya@example.com']),
     assignDefaultUsername: vi.fn(),
     syncGoogleAccount: vi.fn(),
     grantSignupPromotions: vi.fn(),
@@ -21,12 +28,18 @@ vi.mock('next-auth', () => ({
 vi.mock('next-auth/providers/google', () => ({ default: () => ({ id: 'google' }) }))
 vi.mock('@auth/drizzle-adapter', () => ({ DrizzleAdapter: () => ({ linkAccount: vi.fn() }) }))
 vi.mock('@/db', () => ({ db: {} }))
-vi.mock('@/env', () => ({ env: { AUTH_GOOGLE_ID: 'id', AUTH_GOOGLE_SECRET: 'secret' } }))
+vi.mock('@/env', () => ({
+  env: { AUTH_GOOGLE_ID: 'id', AUTH_GOOGLE_SECRET: 'secret', COMPED_EMAILS: 'maya@example.com' },
+}))
 vi.mock('@/lib/google-account-sync', () => ({
   encryptAccountTokenFields: vi.fn(),
   syncGoogleAccount: mocks.syncGoogleAccount,
 }))
 vi.mock('@/server/default-username', () => ({ assignDefaultUsername: mocks.assignDefaultUsername }))
+vi.mock('@/server/comped-accounts', () => ({
+  grantCompIfListed: mocks.grantCompIfListed,
+  parseCompedEmails: (raw: string) => (raw === 'maya@example.com' ? mocks.compedEmails : null),
+}))
 vi.mock('@/server/promotions', () => ({
   grantSignupPromotions: mocks.grantSignupPromotions,
   healPromotionGrants: mocks.healPromotionGrants,
@@ -38,6 +51,20 @@ function events(): Record<string, (msg: unknown) => unknown> {
   if (captured.config === null) throw new Error('NextAuth was not configured')
   return captured.config.events
 }
+
+function callbacks(): Record<string, (msg: unknown) => unknown> {
+  if (captured.config === null) throw new Error('NextAuth was not configured')
+  return captured.config.callbacks
+}
+
+describe('Auth.js callbacks.signIn', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('hands the email and the COMPED_EMAILS list to the comp, then allows the sign-in', async () => {
+    await expect(callbacks().signIn!({ user: { email: 'Maya@example.com' } })).resolves.toBe(true)
+    expect(mocks.grantCompIfListed).toHaveBeenCalledWith('Maya@example.com', mocks.compedEmails)
+  })
+})
 
 describe('Auth.js events', () => {
   beforeEach(() => vi.clearAllMocks())
