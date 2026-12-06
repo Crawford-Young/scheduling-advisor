@@ -4,6 +4,7 @@ import { usePathname, useRouter } from 'next/navigation'
 import { Maximize2, Plus } from 'lucide-react'
 import { Button, ChatFab, ChatPanel, Spinner } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
+import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
@@ -192,11 +193,13 @@ export function ChatPopup(): React.JSX.Element | null {
       >
         <ChatFab
           label="Open Cy"
+          icon={<CyAvatar size="fab" />}
           position={fabStyle ? 'static' : 'fixed'}
           // The fixed fab (bottom-6) rests above a page's sticky action bar
           // (component-library#251); a dragged fab lifts in useFabPosition.
           className={fabStyle ? undefined : 'mb-(--sticky-action-bar-height)'}
           onClick={handleFabClick}
+          className="border-accent bg-surface hover:bg-surface-raised border-2"
         />
       </div>
     )
@@ -214,12 +217,15 @@ export function ChatPopup(): React.JSX.Element | null {
       style={isPhone ? undefined : panelStyle}
       className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)] max-md:h-[min(560px,calc(100dvh-9rem-env(safe-area-inset-bottom)))] max-md:w-[calc(100vw-2rem)]"
       header={
-        <h2
-          data-testid="chat-popup-title"
-          className="min-w-0 flex-1 truncate text-sm font-semibold"
-        >
-          {conversation?.title ?? UNTITLED_CONVERSATION_TITLE}
-        </h2>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <CyAvatar size="sm" />
+          <h2
+            data-testid="chat-popup-title"
+            className="min-w-0 flex-1 truncate text-sm font-semibold"
+          >
+            {conversation?.title ?? UNTITLED_CONVERSATION_TITLE}
+          </h2>
+        </div>
       }
       actions={
         <>

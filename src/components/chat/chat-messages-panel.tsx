@@ -11,6 +11,7 @@ import type {
   ToolResultPart,
 } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
+import { CyAvatar } from '@/components/chat/cy-avatar'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
@@ -36,6 +37,9 @@ function scrollBehavior(): ScrollBehavior {
   return window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth'
 }
 const RETRY_LABEL = 'Retry'
+// Beside an assistant row: a step up from the header's size-6, top-aligned
+// with the first line of the bubble.
+const ROW_AVATAR_CLASS = 'size-7 mt-0.5'
 
 export interface ChatMessagesPanelProps {
   readonly messages: readonly UIMessage[]
@@ -100,9 +104,12 @@ export function ChatMessagesPanel({
     <div className="flex h-full flex-col overflow-hidden">
       <div className="flex-1 space-y-4 overflow-y-auto p-4">
         {messages.length === 0 && (
-          <p className="text-muted-foreground pt-8 text-center text-sm">
-            Ask me anything about your schedule.
-          </p>
+          <div className="flex flex-col items-center gap-3 pt-8">
+            <CyAvatar size="md" />
+            <p className="text-muted-foreground text-center text-sm">
+              Ask me anything about your schedule.
+            </p>
+          </div>
         )}
         {messages.map((message) => {
           const text = extractText(message.parts)
@@ -113,8 +120,9 @@ export function ChatMessagesPanel({
               </div>
             </div>
           ) : (
-            <div key={message.id} className="flex justify-start">
-              <div className="max-w-[85%] space-y-2">
+            <div key={message.id} className="flex justify-start gap-2">
+              <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+              <div className="max-w-[85%] min-w-0 space-y-2">
                 {text && (
                   <div className="bg-surface-raised rounded-lg px-3 py-2">
                     <p className="text-foreground text-sm whitespace-pre-wrap">{text}</p>
@@ -141,8 +149,9 @@ export function ChatMessagesPanel({
           )
         })}
         {carriedProposals?.map((p) => (
-          <div key={p.toolCallId} className="flex justify-start">
-            <div className="max-w-[85%]">
+          <div key={p.toolCallId} className="flex justify-start gap-2">
+            <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
+            <div className="max-w-[85%] min-w-0">
               <ProposeEventResult
                 toolCallId={p.toolCallId}
                 result={{

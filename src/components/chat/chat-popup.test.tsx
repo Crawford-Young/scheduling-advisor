@@ -195,6 +195,45 @@ describe('ChatPopup', () => {
     })
   })
 
+  describe('Cy avatar (cybond-specs#12)', () => {
+    it('shows Cy on the fab, in an emerald-ringed surface circle, instead of a chat bubble', () => {
+      render(<ChatPopup />)
+      const fab = screen.getByRole('button', { name: 'Open Cy' })
+      const avatar = fab.querySelector('img') as HTMLImageElement
+      expect(decodeURIComponent(avatar.getAttribute('src') ?? '')).toContain('/cy-avatar.png')
+      expect(fab.querySelector('svg')).toBeNull()
+      expect(fab.className.split(/\s+/)).toEqual(
+        expect.arrayContaining([
+          'border-2',
+          'border-accent',
+          'bg-surface',
+          'hover:bg-surface-raised',
+        ]),
+      )
+      expect(fab.className.split(/\s+/)).not.toContain('bg-accent')
+    })
+
+    it('lets every press on the avatar reach the fab button, so drag detection sees it', () => {
+      render(<ChatPopup />)
+      const fab = screen.getByRole('button', { name: 'Open Cy' })
+      expect((fab.querySelector('img') as HTMLImageElement).className).toContain(
+        'pointer-events-none',
+      )
+    })
+
+    it('shows a small Cy beside the conversation title in the panel header', async () => {
+      render(<ChatPopup />)
+      openFab()
+      const title = await screen.findByTestId('chat-popup-title')
+      const avatar = title.previousElementSibling as HTMLElement
+      expect(avatar).toHaveAttribute('aria-hidden', 'true')
+      expect(avatar.className.split(/\s+/)).toContain('size-6')
+      expect(decodeURIComponent(avatar.querySelector('img')?.getAttribute('src') ?? '')).toContain(
+        '/cy-avatar.png',
+      )
+    })
+  })
+
   describe('dialog landmark', () => {
     it('is absent when the panel is closed', () => {
       render(<ChatPopup />)

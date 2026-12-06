@@ -169,14 +169,15 @@ html[data-intro='pending'] [data-intro-cover] {
   }
 }
 
-/* Intro splash motion (#128, IntroSplash). One line drawing, in order, so
-   every frame reads as the same crest growing (BrandCrest's data-crest parts):
-   0 ms     the shield's apex is already down, a short peak;
-   0-400    the outline runs down both sides at once to the bottom point;
-   250-500  the heart's lobes branch in from the sides and meet at the dip;
-   400-550  the ring drops from the dip; the heads pop in (400-650);
-   400-800  the wordmark rises in under it.
-   The crest eases up from 0.94 scale and half opacity meanwhile; the splash
+/* Intro splash motion (#128, IntroSplash; Twin Link since cybond-specs#12).
+   The four lobes of BrandCrest (data-crest-lobe) converge from the four
+   diagonals into the mark, staggered so the link closes as one motion:
+   0-400    nw eases in from up-left;
+   50-450   ne from up-right;
+   100-500  se from down-right;
+   150-550  sw from down-left, and the mark is whole;
+   350-800  the wordmark rises in under it.
+   The crest eases up from 0.94 scale and half opacity over 0-400; the splash
    holds to 800 ms, then the wordmark morphs into the sidebar BrandMark over
    --motion-slow. Motion-safe only; under reduced motion the splash never
    mounts. Colours come from the token classes on the elements. */
@@ -184,28 +185,31 @@ html[data-intro='pending'] [data-intro-cover] {
   .intro-crest {
     animation: intro-settle var(--motion-slow) var(--ease-out) both;
   }
-  .intro-crest [data-crest='outline'],
-  .intro-crest [data-crest='lobe'],
-  .intro-crest [data-crest='ring'] {
-    stroke-dasharray: 1;
-    stroke-dashoffset: 1;
+  .intro-crest [data-crest-lobe] {
+    animation: intro-converge var(--motion-slow) var(--ease-out) both;
   }
-  .intro-crest [data-crest='outline'] {
-    animation: intro-draw-from-apex var(--motion-slow) var(--ease-in-out) both;
+  .intro-crest [data-crest-lobe='nw'] {
+    --lobe-x: -18px;
+    --lobe-y: -18px;
+    animation-delay: 0ms;
   }
-  .intro-crest [data-crest='lobe'] {
-    animation: intro-draw var(--motion-base) var(--ease-out) var(--motion-base) both;
+  .intro-crest [data-crest-lobe='ne'] {
+    --lobe-x: 18px;
+    --lobe-y: -18px;
+    animation-delay: 50ms;
   }
-  .intro-crest [data-crest='ring'] {
-    animation: intro-draw var(--motion-fast) var(--ease-out) var(--motion-slow) both;
+  .intro-crest [data-crest-lobe='se'] {
+    --lobe-x: 18px;
+    --lobe-y: 18px;
+    animation-delay: 100ms;
   }
-  .intro-crest [data-crest='head'] {
-    transform-box: fill-box;
-    transform-origin: center;
-    animation: intro-pop var(--motion-base) var(--ease-out) var(--motion-slow) both;
+  .intro-crest [data-crest-lobe='sw'] {
+    --lobe-x: -18px;
+    --lobe-y: 18px;
+    animation-delay: 150ms;
   }
   .intro-wordmark {
-    animation: intro-rise var(--motion-slow) var(--ease-out) var(--motion-slow) both;
+    animation: intro-rise 450ms var(--ease-out) 350ms both;
   }
 }
 @keyframes intro-settle {
@@ -218,36 +222,14 @@ html[data-intro='pending'] [data-intro-cover] {
     transform: scale(1);
   }
 }
-@keyframes intro-draw-from-apex {
-  from {
-    stroke-dashoffset: 0.88;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-/* Hidden until it starts: at an offset of exactly 1, a round cap still paints
-   a dot where the zero-length dash sits. */
-@keyframes intro-draw {
-  from {
-    stroke-dashoffset: 1;
-    opacity: 0;
-  }
-  1% {
-    opacity: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-@keyframes intro-pop {
+@keyframes intro-converge {
   from {
     opacity: 0;
-    transform: scale(0.4);
+    transform: translate(var(--lobe-x), var(--lobe-y));
   }
   to {
     opacity: 1;
-    transform: scale(1);
+    transform: translate(0, 0);
   }
 }
 @keyframes intro-rise {

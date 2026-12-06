@@ -103,6 +103,39 @@ describe('AppLayout sidebar footer', () => {
   })
 })
 
+describe('AppLayout sidebar brand (cybond-specs#12)', () => {
+  function crestIn(root: HTMLElement): SVGSVGElement {
+    const crest = root.querySelector<SVGSVGElement>(
+      'svg[aria-hidden="true"][viewBox="0 0 500 500"]',
+    )
+    if (!crest) throw new Error('no Twin Link crest')
+    return crest
+  }
+
+  it('shows the Twin Link crest in the accent text tone beside the wordmark, no raster logo', async () => {
+    stubPhone(false)
+    await renderLayout()
+
+    const sidebar = screen.getByLabelText('Main sidebar')
+    const crest = crestIn(sidebar)
+    expect(crest.getAttribute('class')?.split(/\s+/)).toEqual(
+      expect.arrayContaining(['size-7', 'shrink-0', 'text-accent-text']),
+    )
+    expect(crest.nextElementSibling?.textContent).toBe('Cybond')
+    expect(sidebar.querySelector('img[src*="cybond"]')).toBeNull()
+  })
+
+  it('keeps the crest and an accessible Cybond name on the collapsed rail', async () => {
+    await renderLayout()
+
+    const sidebar = screen.getByLabelText('Main sidebar')
+    expect(sidebar.className).toContain('w-14')
+    crestIn(sidebar)
+    expect(within(sidebar).getByText('Cybond')).toHaveClass('sr-only')
+    expect(sidebar.querySelector('img[src*="cybond"]')).toBeNull()
+  })
+})
+
 describe('AppLayout topbar and shell', () => {
   it('does not reserve symmetric 1fr flanks around search on every viewport', async () => {
     await renderLayout()

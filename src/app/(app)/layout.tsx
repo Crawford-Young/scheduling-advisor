@@ -4,7 +4,7 @@ import { AppShell, Avatar, AvatarFallback, AvatarImage, Toaster } from '@/lib/ui
 import { ActiveSidebarItem } from '@/components/layout/active-sidebar-item'
 import { ResponsiveSidebar } from '@/components/layout/responsive-sidebar'
 import { NavProgressProvider } from '@/components/layout/nav-progress'
-import { BrandMark } from '@/components/layout/brand-mark'
+import { BRAND_WORDMARK, BrandCrest, BrandMark } from '@/components/layout/brand-mark'
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
@@ -16,7 +16,6 @@ import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
-import Image from 'next/image'
 import React from 'react'
 import { navItemsFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
@@ -27,6 +26,8 @@ export const viewport: Viewport = { viewportFit: 'cover' }
 
 // Clears the 64px phone tab bar, its safe-area inset and a small gap.
 const TOAST_MOBILE_BOTTOM = 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)'
+
+const SIDEBAR_CREST_CLASS = 'text-accent-text size-7 shrink-0'
 
 interface AppLayoutProps {
   readonly children: React.ReactNode
@@ -43,26 +44,15 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   const navItems = navItemsFor(username)
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
-      <Image
-        src="/cybond.png"
-        alt="Cybond"
-        width={28}
-        height={28}
-        className="shrink-0 rounded-lg"
-      />
+      <BrandCrest className={SIDEBAR_CREST_CLASS} />
       <BrandMark />
     </div>
   )
 
   const sidebarCollapsedHeader = (
     <div className="border-border flex h-14 shrink-0 items-center justify-center border-b">
-      <Image
-        src="/cybond.png"
-        alt="Cybond"
-        width={28}
-        height={28}
-        className="shrink-0 rounded-lg"
-      />
+      <BrandCrest className={SIDEBAR_CREST_CLASS} />
+      <span className="sr-only">{BRAND_WORDMARK}</span>
     </div>
   )
 

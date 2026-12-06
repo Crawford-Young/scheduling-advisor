@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { describe, expect, it } from 'vitest'
@@ -24,6 +25,15 @@ describe('BrandMark', () => {
     expect(screen.getByText('Cybond')).toBeInTheDocument()
   })
 
+  it('sets the whole wordmark in one uniform tone and weight, never a split "Cy" and "bond"', () => {
+    renderMark()
+    const mark = screen.getByText('Cybond')
+    expect(mark.children).toHaveLength(0)
+    expect(mark.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['text-foreground', 'text-sm', 'font-bold']),
+    )
+  })
+
   it('carries the brand-wordmark view-transition-name while the splash is inactive', () => {
     renderMark()
     const mark = screen.getByText('Cybond') as HTMLElement
@@ -39,57 +49,66 @@ describe('BrandMark', () => {
 })
 
 describe('BrandCrest', () => {
-  it('draws the crest as a decorative SVG in the current text colour', () => {
-    const { container } = render(<BrandCrest className="size-8" />)
-    const svg = container.querySelector('svg') as SVGSVGElement
-    expect(svg).toHaveAttribute('aria-hidden', 'true')
-    expect(svg).toHaveAttribute('stroke', 'currentColor')
-    expect(svg.getAttribute('class')).toContain('size-8')
-    // shield, heart, and the two heads
-    expect(svg.querySelectorAll('path').length).toBeGreaterThanOrEqual(2)
-    expect(svg.querySelectorAll('circle').length).toBe(2)
-  })
+  // The approved Twin Link mark (cybond-specs#12): one Potrace path of four
+  // rotational subpaths. SHA-256 of that path's `d` attribute as approved;
+  // the four lobes, joined back with single spaces, must reproduce it byte
+  // for byte, so the geometry can never be hand-edited.
+  const APPROVED_PATH_SHA256 = '9a6f5e3fc62b4382106e37aaf9e0934458db1e396fd899a700980750c5d4909e'
+  const LOBE_STARTS = {
+    nw: 'M151.0 64.0 ',
+    ne: 'M338.8 64.0 ',
+    se: 'M274.7 172.9 ',
+    sw: 'M99.4 272.6 ',
+  } as const
 
-  // The intro draws the crest on (#128). Every partial frame has to read as
-  // one growing drawing, so the strokes are ordered: the shield outline grows
-  // from its apex down both sides at once, the heart's lobes branch inward
-  // from those sides to meet at the dip, and the ring drops from there.
-  const APEX = 'M24 4'
-  const BOTTOM_POINT = '18.5 17'
-  const DIP = '11 7.5'
-
-  function strokes(part: string): SVGPathElement[] {
+  function lobes(): SVGPathElement[] {
     const { container } = render(<BrandCrest />)
-    return Array.from(container.querySelectorAll<SVGPathElement>(`path[data-crest="${part}"]`))
+    return Array.from(container.querySelectorAll<SVGPathElement>('path'))
   }
 
-  it('draws the shield outline as two mirrored halves from the apex to the bottom point', () => {
-    const outline = strokes('outline')
-    expect(outline).toHaveLength(2)
-    for (const half of outline) {
-      const d = half.getAttribute('d') ?? ''
-      expect(d.startsWith(APEX)).toBe(true)
-      expect(d.endsWith(BOTTOM_POINT)).toBe(true)
+  it('draws a decorative, filled mark in the current text colour', () => {
+    const { container } = render(<BrandCrest className="size-8" />)
+    const svg = container.querySelector('svg') as SVGSVGElement
+    expect(svg).toHaveAttribute('viewBox', '0 0 500 500')
+    expect(svg).toHaveAttribute('fill', 'currentColor')
+    expect(svg).toHaveAttribute('stroke', 'none')
+    expect(svg).toHaveAttribute('aria-hidden', 'true')
+    expect(svg).toHaveAttribute('focusable', 'false')
+    expect(svg.getAttribute('class')).toBe('size-8')
+  })
+
+  it('is the four Twin Link lobes, nw, ne, se, sw, each its own even-odd path', () => {
+    const paths = lobes()
+    expect(paths.map((path) => path.getAttribute('data-crest-lobe'))).toEqual([
+      'nw',
+      'ne',
+      'se',
+      'sw',
+    ])
+    for (const path of paths) {
+      expect(path).toHaveAttribute('fill-rule', 'evenodd')
+      expect(path.getAttribute('d')?.endsWith('z')).toBe(true)
     }
   })
 
-  it('draws the heart lobes from the shield sides inward to meet at the dip', () => {
-    const lobes = strokes('lobe')
-    expect(lobes).toHaveLength(2)
-    const starts = lobes.map((lobe) => (lobe.getAttribute('d') ?? '').split('c')[0])
-    expect(starts).toEqual(['M5.5 26', 'M42.5 26'])
-    for (const lobe of lobes) expect(lobe.getAttribute('d')?.endsWith(DIP)).toBe(true)
+  it('starts each lobe at its own subpath of the approved mark', () => {
+    for (const path of lobes()) {
+      const lobe = path.getAttribute('data-crest-lobe') as keyof typeof LOBE_STARTS
+      expect(path.getAttribute('d')?.startsWith(LOBE_STARTS[lobe])).toBe(true)
+    }
   })
 
-  it('draws the ring last, from the top, just under the dip', () => {
-    const [ring] = strokes('ring')
-    expect(ring?.getAttribute('d')?.startsWith('M24 28')).toBe(true)
+  it('copies the approved geometry verbatim', () => {
+    const joined = lobes()
+      .map((path) => path.getAttribute('d'))
+      .join(' ')
+    expect(createHash('sha256').update(joined).digest('hex')).toBe(APPROVED_PATH_SHA256)
   })
 
-  it('gives every stroke a unit path length, so a draw-on needs no measuring', () => {
+  it('keeps nothing of the stroked shield crest', () => {
     const { container } = render(<BrandCrest />)
-    const paths = container.querySelectorAll('path')
-    expect(paths).toHaveLength(5)
-    for (const path of paths) expect(path).toHaveAttribute('pathLength', '1')
+    expect(container.querySelectorAll('circle')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-crest]')).toHaveLength(0)
+    expect(container.querySelectorAll('[pathLength]')).toHaveLength(0)
   })
 })

@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef } from 'react'
 import { BRAND_WORDMARK, BrandCrest } from '@/components/layout/brand-mark'
 
 /**
- * How long the intro holds before handing off. The crest's line drawing is
- * complete by 650 ms and the wordmark lands at 800 ms (timeline in
+ * How long the intro holds before handing off. The crest's four lobes have
+ * converged by 550 ms and the wordmark lands at 800 ms (timeline in
  * globals.css); the handoff morph then takes --motion-slow (400 ms), so the
  * whole intro stays within 1.2 s.
  */
@@ -16,7 +16,7 @@ interface IntroSplashProps {
 }
 
 /**
- * The intro (#128): the crest draws itself on and the wordmark rises in, on
+ * The intro (#128): the crest's four lobes converge and the wordmark rises in, on
  * the page's own background (no flash in either theme), then the wordmark
  * morphs into the sidebar `BrandMark` (`handoffName` `brand-wordmark`). A
  * click, tap or any key skips straight to the handoff. Motion lives in

@@ -71,7 +71,79 @@ const noopFns = {
   onRetry: vi.fn(),
 }
 
+/** Every decorative Cy avatar frame rendered inside `root`. */
+function cyAvatars(root: ParentNode): HTMLElement[] {
+  return Array.from(root.querySelectorAll<HTMLElement>('[aria-hidden="true"]')).filter((frame) =>
+    decodeURIComponent(frame.querySelector('img')?.getAttribute('src') ?? '').includes(
+      '/cy-avatar.png',
+    ),
+  )
+}
+
+function tokens(element: Element): string[] {
+  return element.className.split(/\s+/)
+}
+
 describe('ChatMessagesPanel', () => {
+  describe('Cy avatar (cybond-specs#12)', () => {
+    it('centres a medium Cy directly above the empty-state greeting', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      const greeting = screen.getByText('Ask me anything about your schedule.')
+      const avatar = greeting.previousElementSibling as HTMLElement
+      expect(cyAvatars(greeting.parentElement as HTMLElement)).toEqual([avatar])
+      expect(tokens(avatar)).toContain('size-12')
+      expect(tokens(greeting.parentElement as HTMLElement)).toEqual(
+        expect.arrayContaining(['flex', 'flex-col', 'items-center']),
+      )
+    })
+
+    it('puts a small Cy beside each assistant row, top-aligned with its bubble', () => {
+      const messages = [
+        textMessage('1', 'user', 'Hello AI'),
+        textMessage('2', 'assistant', 'Hello user'),
+        toolMessage('3', 'showWeekCalendar', 'output-available'),
+      ]
+      render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      const textRow = screen.getByText('Hello user').closest('.flex.justify-start') as HTMLElement
+      const toolRow = screen
+        .getByTestId('tool-result')
+        .closest('.flex.justify-start') as HTMLElement
+      for (const row of [textRow, toolRow]) {
+        const [avatar] = cyAvatars(row)
+        expect(row.firstElementChild).toBe(avatar)
+        expect(tokens(avatar as HTMLElement)).toEqual(
+          expect.arrayContaining(['size-7', 'shrink-0', 'mt-0.5']),
+        )
+      }
+      expect(tokens(textRow)).toContain('gap-2')
+    })
+
+    it("never puts Cy beside the person's own messages", () => {
+      render(<ChatMessagesPanel messages={[textMessage('1', 'user', 'Hello AI')]} {...noopFns} />)
+      const row = screen.getByText('Hello AI').closest('.flex.justify-end') as HTMLElement
+      expect(cyAvatars(row)).toHaveLength(0)
+    })
+
+    it('puts a small Cy beside each carried proposal card', () => {
+      const carried = [
+        {
+          toolCallId: 'call-1',
+          title: 'Dentist',
+          date: '2026-06-03',
+          start: '14:00',
+          end: '15:00',
+        },
+      ]
+      render(<ChatMessagesPanel messages={[]} {...noopFns} carriedProposals={carried} />)
+      const row = screen
+        .getByTestId('carried-proposal')
+        .closest('.flex.justify-start') as HTMLElement
+      const [avatar] = cyAvatars(row)
+      expect(row.firstElementChild).toBe(avatar)
+      expect(tokens(avatar as HTMLElement)).toContain('size-7')
+    })
+  })
+
   it('renders empty state when no messages', () => {
     render(<ChatMessagesPanel messages={[]} {...noopFns} />)
     expect(screen.getByText('Ask me anything about your schedule.')).toBeInTheDocument()
