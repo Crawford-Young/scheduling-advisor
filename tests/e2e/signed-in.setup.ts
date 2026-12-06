@@ -27,6 +27,8 @@ const WARM_ROUTES = [
   '/reflections',
   '/me',
   `/u/${SEEDED_USER.username}`,
+  // The owner's friend preview (cybond-specs#17), the profile page's other branch.
+  `/u/${SEEDED_USER.username}?as=friend`,
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
   `/chat/${CHAT_FIXTURE_ID}`,
 ]

@@ -1,11 +1,10 @@
 import * as React from 'react'
 import Link from 'next/link'
 import { Eye, Pencil } from 'lucide-react'
-import { Avatar, AvatarFallback, AvatarImage, buttonVariants } from '@/lib/ui'
+import { Avatar, AvatarFallback, AvatarImage, Button } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
 import { computeInitials } from '@/components/profile/profile-header'
 import { friendPreviewHref, profileShareUrl } from '@/lib/profile-preview'
-import { cn } from '@/lib/utils'
 import { CopyLinkButton } from './copy-link-button'
 
 const PROFILE_SETTINGS_HREF = '/settings#profile'
@@ -41,15 +40,13 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
             <h2 className="text-foreground min-w-0 text-xl font-semibold wrap-anywhere">
               {displayName}
             </h2>
-            <Link
-              href={PROFILE_SETTINGS_HREF}
-              aria-label="Edit profile"
-              className={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'h-11 shrink-0')}
-            >
-              <Pencil aria-hidden="true" />
-              Edit
-              <LinkPendingReporter />
-            </Link>
+            <Button asChild variant="outline" size="sm" className="h-11 shrink-0">
+              <Link href={PROFILE_SETTINGS_HREF} aria-label="Edit profile">
+                <Pencil aria-hidden="true" />
+                Edit
+                <LinkPendingReporter />
+              </Link>
+            </Button>
           </div>
           {username !== null ? (
             <div className="-my-1 flex flex-wrap items-center gap-x-2">
@@ -70,14 +67,13 @@ export function ProfileCard({ name, username, image, bio }: ProfileCardProps): R
         </p>
       )}
       {username !== null && (
-        <Link
-          href={friendPreviewHref(username)}
-          className={cn(buttonVariants({ variant: 'outline' }), 'h-11 w-full sm:w-auto')}
-        >
-          <Eye aria-hidden="true" />
-          Preview as a friend sees it
-          <LinkPendingReporter />
-        </Link>
+        <Button asChild variant="outline" className="h-11 w-full sm:w-auto">
+          <Link href={friendPreviewHref(username)}>
+            <Eye aria-hidden="true" />
+            Preview as a friend sees it
+            <LinkPendingReporter />
+          </Link>
+        </Button>
       )}
     </div>
   )
