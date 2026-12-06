@@ -5,11 +5,15 @@ import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
+import type { SessionPlan } from '@/lib/schemas/session-plan'
+import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
   E2E_PG_URL,
   NEON_SHIM_SQL_URL,
+  SEEDED_SESSION_EVENT_ID,
+  SEEDED_SESSION_EVENT_TITLE,
   SEEDED_TODAY_EVENT_TITLE,
   SEEDED_USER,
 } from './e2e-config'
@@ -50,7 +54,72 @@ function seededNoon(now: Date = new Date()): Date {
   )
 }
 
-/** One user with a username, and three events today (10:00, 12:00, 14:00 UTC). */
+const DAY_MS = 24 * 60 * 60 * 1000
+const SESSION_OFFSET_MS = DAY_MS + 4 * 60 * 60 * 1000
+const SESSION_LENGTH_MS = 45 * 60 * 1000
+
+/** A realistic plan for the seeded session: every dose kind, cues and two pictures. */
+const SEEDED_SESSION_PLAN: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [
+        {
+          id: 'warm-up',
+          name: 'Brisk walk',
+          dose: { kind: 'duration', minutes: 5, effort: 'Easy' },
+          cues: ['Swing your arms'],
+        },
+        {
+          id: 'push-up',
+          name: 'Push-up',
+          variant: 'Incline push-up',
+          dose: { kind: 'sets', sets: 3, repsMin: 8, repsMax: 12, restSec: 90 },
+          cues: ['Brace your core', 'Elbows at 45°'],
+          diagram: PUSH_UP_DIAGRAM,
+        },
+        {
+          id: 'goblet-squat',
+          name: 'Goblet squat',
+          dose: { kind: 'sets', sets: 3, repsMin: 10, repsMax: 10, restSec: 60, weight: '12 kg' },
+          cues: ['Heels down', 'Chest tall'],
+          diagram: SQUAT_DIAGRAM,
+        },
+        {
+          id: 'side-plank',
+          name: 'Side plank',
+          dose: { kind: 'hold', holds: 2, holdSec: 30, restSec: 30, perSide: true },
+          cues: ['Hips high'],
+        },
+        {
+          id: 'finisher',
+          name: 'Finisher',
+          dose: {
+            kind: 'circuit',
+            rounds: 3,
+            restSec: 60,
+            parts: [
+              { id: 'burpee', name: 'Burpee', dose: { kind: 'duration', minutes: 0.5 } },
+              {
+                id: 'climber',
+                name: 'Mountain climber',
+                dose: { kind: 'duration', minutes: 0.5 },
+                cues: ['Knees under hips'],
+              },
+            ],
+          },
+          cues: [],
+        },
+      ],
+    },
+  ],
+}
+
+/**
+ * One user with a username, three events today (10:00, 12:00, 14:00 UTC), and
+ * the session event tomorrow at 16:00 UTC (off the seeded day the calendar specs read).
+ */
 export async function seedBaseline(): Promise<void> {
   await db.insert(schema.users).values(SEEDED_USER)
   // The one-time sharing setup dialog is answered, so it never covers the page.
@@ -77,6 +146,14 @@ export async function seedBaseline(): Promise<void> {
       title: 'E2E seeded review',
       startAt: at(TWO_HOURS_MS),
       endAt: at(TWO_HOURS_MS + HALF_HOUR_MS),
+    },
+    {
+      id: SEEDED_SESSION_EVENT_ID,
+      userId: SEEDED_USER.id,
+      title: SEEDED_SESSION_EVENT_TITLE,
+      startAt: at(SESSION_OFFSET_MS),
+      endAt: at(SESSION_OFFSET_MS + SESSION_LENGTH_MS),
+      details: [{ id: 'plan', kind: 'exercise', plan: SEEDED_SESSION_PLAN, shared: false }],
     },
   ])
 }
@@ -204,7 +281,6 @@ const A11Y_FIXTURE_IDS = {
   checkIn: '00000000-0000-4000-8000-00000000a004',
   general: '00000000-0000-4000-8000-00000000a005',
 } as const
-const DAY_MS = 24 * 60 * 60 * 1000
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
 

@@ -67,3 +67,10 @@ export const SEEDED_USER: SeededUser = {
 
 /** Title of the seeded event that starts at noon UTC on the day setup ran. */
 export const SEEDED_TODAY_EVENT_TITLE = 'E2E seeded standup'
+
+/**
+ * The seeded session event (tomorrow 16:00 UTC, with its own exercise plan):
+ * a fixed id, so the setup can warm `/sessions/<id>` before any spec runs.
+ */
+export const SEEDED_SESSION_EVENT_ID = '00000000-0000-4000-8000-00000000e001'
+export const SEEDED_SESSION_EVENT_TITLE = 'E2E seeded strength session'
