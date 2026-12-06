@@ -32,8 +32,11 @@ export interface FirstRunStartStepProps {
 
 /**
  * Step 3 of the first run: one first action (add a habit from a suggestion,
- * connect Google Calendar, or ask Cy to plan the week). Every path stamps the
- * first run done first, so it never shows again whatever happens next.
+ * connect Google Calendar, or ask Cy to plan the week). Connect and Ask Cy
+ * stamp the first run done first and stop if that fails, so it never shows
+ * again whatever happens next. A habit is created first and the stamp follows
+ * only on success: a failed save keeps the dialog and stamps nothing (once the
+ * habit exists, its event alone ends the first run).
  */
 export function FirstRunStartStep({
   finish,
@@ -64,6 +67,7 @@ export function FirstRunStartStep({
 
   function handleConnect(): void {
     startTransition(async () => {
+      // No refresh: the first run stays mounted until the redirect to Google.
       if (!(await finish({ refresh: false }))) return
       try {
         await connectGoogleCalendar('/calendar')

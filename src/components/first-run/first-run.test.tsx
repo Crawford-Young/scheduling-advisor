@@ -153,6 +153,28 @@ describe('FirstRun step 1: name, username, photo', () => {
     expect(screen.getByText(/You changed it recently/)).toBeInTheDocument()
   })
 
+  it('after a rename, Back shows the username read-only: the rename window is now open', async () => {
+    const { user } = renderFirstRun()
+    await user.clear(screen.getByLabelText('Username'))
+    await user.type(screen.getByLabelText('Username'), 'maya')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your name' })
+    expect(screen.getByLabelText('Username')).toHaveValue('maya')
+    expect(screen.getByLabelText('Username')).toHaveAttribute('readonly')
+    expect(screen.getByText(/You changed it recently/)).toBeInTheDocument()
+  })
+
+  it('a failed rename leaves the username editable', async () => {
+    setUsernameMock.mockResolvedValueOnce({ error: 'Username unavailable' })
+    const { user } = renderFirstRun()
+    await user.type(screen.getByLabelText('Username'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByText("That username isn't available. Try another.")
+    expect(screen.getByLabelText('Username')).not.toHaveAttribute('readonly')
+  })
+
   it('falls back to the first letter when there is no photo or name', () => {
     renderFirstRun({ profile: { ...PROPS.profile, image: null, name: null, username: null } })
     expect(screen.getByLabelText('Name')).toHaveValue('')
@@ -215,6 +237,27 @@ describe('FirstRun step 2: awake hours', () => {
     const { user } = await toStep2()
     await user.click(screen.getByRole('button', { name: 'Back' }))
     expect(await screen.findByRole('heading', { level: 2, name: 'Your name' })).toHaveFocus()
+  })
+
+  it('Back keeps an unsaved edit as a draft without saving it', async () => {
+    const { user } = await toStep2()
+    await user.clear(screen.getByLabelText("I'm usually up"))
+    await user.type(screen.getByLabelText("I'm usually up"), '06:30')
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your name' })
+    expect(setCalendarWindowMock).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Your day' })
+    expect(screen.getByLabelText("I'm usually up")).toHaveValue('06:30')
+  })
+
+  it('Skip setup discards an unsaved edit on the current step', async () => {
+    const { user } = await toStep2()
+    await user.clear(screen.getByLabelText("I'm usually up"))
+    await user.type(screen.getByLabelText("I'm usually up"), '06:30')
+    await user.click(screen.getByRole('button', { name: 'Skip setup' }))
+    await waitFor(() => expect(completeFirstRunMock).toHaveBeenCalledTimes(1))
+    expect(setCalendarWindowMock).not.toHaveBeenCalled()
   })
 })
 

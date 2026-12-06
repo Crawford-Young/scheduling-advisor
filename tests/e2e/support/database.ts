@@ -280,22 +280,16 @@ export const LEGACY_USER = {
  * row to that state, so a retried spec starts over. Idempotent.
  */
 export async function seedLegacyUser(): Promise<void> {
+  const now = new Date()
+  const reset = { username: null, lastUsernameChangeAt: null, firstRunDoneAt: now }
   await db
     .insert(schema.users)
-    .values({
-      ...LEGACY_USER,
-      username: null,
-      lastUsernameChangeAt: null,
-      firstRunDoneAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: schema.users.id,
-      set: { username: null, lastUsernameChangeAt: null },
-    })
+    .values({ ...LEGACY_USER, ...reset })
+    .onConflictDoUpdate({ target: schema.users.id, set: reset })
   await db
     .insert(schema.calendarPrefs)
-    .values({ userId: LEGACY_USER.id, sharingSetupAt: new Date() })
-    .onConflictDoNothing()
+    .values({ userId: LEGACY_USER.id, sharingSetupAt: now })
+    .onConflictDoUpdate({ target: schema.calendarPrefs.userId, set: { sharingSetupAt: now } })
 }
 
 interface UsernameState {

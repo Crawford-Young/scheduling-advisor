@@ -40,9 +40,11 @@ interface StepError {
 
 /**
  * The first run (cybond-specs#16): three skippable steps in place of a new
- * user's empty calendar. Each step saves through the existing actions as you
- * leave it; finishing or skipping stamps `users.first_run_done_at` and
- * refreshes into the calendar. Moving between steps focuses the new heading.
+ * user's empty calendar. Next saves the step through the existing actions;
+ * Back keeps its unsaved edits here as a draft, and Skip discards them.
+ * Finishing or skipping stamps `users.first_run_done_at` and refreshes into
+ * the calendar (Connect alone leaves the page to the Google redirect). Moving
+ * between steps focuses the new heading.
  */
 export function FirstRun({
   profile,
@@ -56,6 +58,9 @@ export function FirstRun({
   const router = useRouter()
   const [step, setStep] = useState(0)
   const [savedUsername, setSavedUsername] = useState(profile.username ?? '')
+  // A rename here opens the rename window, which `profile` (read once) cannot know.
+  const [renamed, setRenamed] = useState(false)
+  const canRename = profile.canRename && !renamed
   const [username, setUsernameDraft] = useState(profile.username ?? '')
   const [savedName, setSavedName] = useState(profile.name ?? '')
   const [name, setName] = useState(profile.name ?? '')
@@ -81,6 +86,8 @@ export function FirstRun({
     setStep(next)
   }
 
+  // The action revalidates nothing, so `refresh: false` really keeps this page
+  // mounted (Connect, until the redirect to Google).
   async function finish(options: { readonly refresh?: boolean } = {}): Promise<boolean> {
     const result = await completeFirstRun().catch(() => null)
     if (result === null || 'error' in result) {
@@ -103,6 +110,7 @@ export function FirstRun({
         if (result === null) return fail(USERNAME_ERROR_FALLBACK)
         if ('error' in result) return fail(mapUsernameError(result.error))
         setSavedUsername(username)
+        setRenamed(true)
       }
       if (trimmedName !== savedName) {
         try {
@@ -170,7 +178,7 @@ export function FirstRun({
               <Input
                 id="first-run-username"
                 value={username}
-                readOnly={!profile.canRename}
+                readOnly={!canRename}
                 aria-describedby="first-run-username-help"
                 autoCapitalize="none"
                 autoComplete="username"
@@ -178,7 +186,7 @@ export function FirstRun({
                 onChange={(e) => setUsernameDraft(e.target.value)}
               />
               <p id="first-run-username-help" className="text-muted-foreground text-sm">
-                {profile.canRename
+                {canRename
                   ? `Your profile link is /u/${username}. After a change, the next one waits ${USERNAME_RENAME_WINDOW_DAYS} days.`
                   : 'You changed it recently; you can change it again later in Settings.'}
               </p>

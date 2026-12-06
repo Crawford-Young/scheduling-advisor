@@ -19,6 +19,7 @@ import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
 import { writePendingProposals } from '@/lib/chat/pending-proposals'
+import { setChatOpen } from '@/lib/chat/chat-open'
 import type { EventProposal } from '@/components/chat/tool-result-renderer'
 import {
   createConversation,
@@ -98,6 +99,12 @@ export function ChatPopup(): React.JSX.Element | null {
     if (isPhoneRef.current && opener?.isConnected) opener.focus()
     else fabWrapperRef.current?.querySelector('button')?.focus()
   }, [isOpen, isLoading])
+
+  // Published so a layout modal (the sharing setup step) waits while chat is open.
+  React.useEffect(() => {
+    setChatOpen(isOpen)
+  }, [isOpen])
+  React.useEffect(() => () => setChatOpen(false), [])
 
   const loadLatest = React.useCallback(async () => {
     setIsLoading(true)

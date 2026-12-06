@@ -93,15 +93,16 @@ describe('completeFirstRun', () => {
     expect(eq).not.toHaveBeenCalledWith(users.id, 'someone-else')
   })
 
-  it('revalidates the app layout, so the calendar and the sharing step re-read it', async () => {
+  it('revalidates nothing: the caller refreshes, so Connect keeps the page until Google', async () => {
+    // A revalidation would re-render /calendar without the first run before
+    // the connect redirect; the client's router.refresh() does it instead.
     await completeFirstRun()
-    expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('reports a failed write and returns an error instead of throwing', async () => {
     mockWhere.mockRejectedValueOnce(new Error('db down'))
     expect(await completeFirstRun()).toEqual({ error: 'Failed to save', code: 'failed' })
     expect(reportError).toHaveBeenCalledTimes(1)
-    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

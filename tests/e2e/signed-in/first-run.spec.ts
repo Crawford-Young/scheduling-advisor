@@ -16,8 +16,8 @@ import {
 } from '../support/e2e-config'
 
 // cybond-specs#16, against the real database: a new user with no events sees
-// three skippable steps instead of an empty calendar, each saved as they leave
-// it. Every test signs in as its OWN fresh user (seedNewUser), so the seeded
+// three skippable steps instead of an empty calendar, each saved on Next.
+// Every test signs in as its OWN fresh user (seedNewUser), so the seeded
 // user other specs read is never touched; deleting the user cascades its
 // sessions and prefs.
 const THEMES = ['light', 'dark'] as const
@@ -129,6 +129,33 @@ test.describe('first run', () => {
       await page.reload()
       await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
       await expect(page.getByRole('heading', { name: 'Welcome to Cybond' })).toHaveCount(0)
+    } finally {
+      await deleteUser(userId)
+    }
+  })
+
+  test('Ask Cy opens the chat and the sharing question waits until it closes', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    const userId = await signInAsNewUser(context, baseURL)
+    try {
+      await openFirstRun(page)
+      await page.getByRole('button', { name: 'Next', exact: true }).click()
+      await page.getByRole('button', { name: 'Next', exact: true }).click()
+      await page.getByRole('button', { name: /Ask Cy to plan my week/ }).click()
+      // A seeded user has no tokens, so the panel shows the top-up note in
+      // place of the composer; the prefill itself is unit-tested.
+      await expect(page.getByRole('dialog', { name: 'Cy assistant' })).toBeVisible()
+      // The refresh has landed (the calendar replaced the first run), so the
+      // sharing step is due, yet it never covers the open chat.
+      await expect(page.getByRole('heading', { level: 1, name: 'Calendar' })).toBeAttached()
+      expect((await firstRunState(userId)).firstRunDoneAt).not.toBeNull()
+      const sharing = page.getByRole('dialog', { name: 'Share with friends?' })
+      await expect(sharing).toHaveCount(0)
+      await page.getByRole('button', { name: 'Close panel' }).click()
+      await expect(sharing).toBeVisible()
     } finally {
       await deleteUser(userId)
     }

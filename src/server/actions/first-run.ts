@@ -1,5 +1,4 @@
 'use server'
-import { revalidatePath } from 'next/cache'
 import { and, eq, isNull } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -21,7 +20,10 @@ export type CompleteFirstRunResult =
 /**
  * Finishing or skipping the first run (cybond-specs#16) stamps
  * `users.first_run_done_at`, so it never shows again on any device. Only a
- * null stamp is written: a repeat call never moves the first one.
+ * null stamp is written: a repeat call never moves the first one. It
+ * revalidates nothing: a revalidation re-renders the current page, which would
+ * swap /calendar's first run out before Connect's redirect to Google. The
+ * caller `router.refresh()`es instead when it leaves the first run in place.
  */
 export async function completeFirstRun(): Promise<CompleteFirstRunResult> {
   const session = await auth()
@@ -43,6 +45,5 @@ export async function completeFirstRun(): Promise<CompleteFirstRunResult> {
     return { error: 'Failed to save', code: 'failed' }
   }
 
-  revalidatePath('/', 'layout')
   return { data: { firstRunDoneAt } }
 }
