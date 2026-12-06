@@ -33,7 +33,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { auth } from '@/auth'
 import { eq } from 'drizzle-orm'
-import { users } from '@/db/schema'
+import { events, users } from '@/db/schema'
 import { getPendingFirstRun } from './first-run'
 
 const NOW = new Date('2026-12-06T12:00:00Z')
@@ -85,6 +85,16 @@ describe('getPendingFirstRun', () => {
     await getPendingFirstRun()
     const columns = mockSelect.mock.calls[0]![0] as Record<string, { text?: string }>
     expect(columns.hasEvents?.text).toMatch(/^exists \(select 1 from/)
+  })
+
+  // Drizzle renders a column inside sql`` unqualified in a one-table select, so a
+  // correlated `events.user_id = users.id` became `"user_id" = "id"`, which
+  // Postgres bound to events.id (text = uuid, a 500 for every new user). The
+  // session id is a bound parameter instead.
+  it('binds the events check to the session user id, not a correlated column', async () => {
+    await getPendingFirstRun()
+    const columns = mockSelect.mock.calls[0]![0] as Record<string, { values?: unknown[] }>
+    expect(columns.hasEvents?.values).toEqual([events, events.userId, 'user-123'])
   })
 
   it('returns the profile a new user starts from', async () => {

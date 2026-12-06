@@ -35,7 +35,9 @@ export async function getPendingFirstRun(): Promise<FirstRunProfile | null> {
       bio: users.bio,
       lastUsernameChangeAt: users.lastUsernameChangeAt,
       firstRunDoneAt: users.firstRunDoneAt,
-      hasEvents: sql<boolean>`exists (select 1 from ${events} where ${events.userId} = ${users.id})`,
+      // Bound to the session id, not correlated to users.id: drizzle renders a
+      // column inside sql`` unqualified here, and "user_id" = "id" binds to events.id.
+      hasEvents: sql<boolean>`exists (select 1 from ${events} where ${events.userId} = ${userId})`,
     })
     .from(users)
     .where(eq(users.id, userId))
