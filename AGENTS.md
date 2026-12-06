@@ -35,7 +35,7 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching `/sessions/[eventId]`, session plans, timers and audio, check-ins, or exercise diagrams: read `docs/agents/sessions-and-check-ins.md`.
 - Before touching Cy chat: popup, `ChatSurface`, tools and context, modes, model tiers, persisted history, `proposeEvent`, the fab, `/chat` panels, prompt caching or token spend: read `docs/agents/chat.md`.
 - Before touching sign-in, Google OAuth scopes, calendar connect/disconnect or token encryption: read `docs/agents/auth-and-google.md`.
-- Before touching `/u/[username]`, event visibility, detail sharing, usernames, friendships or `/friends`: read `docs/agents/profiles-visibility-friends.md`.
+- Before touching `/u/[username]` (including the owner-only `?as=friend` preview), the `/me` profile card and its sharing controls, event visibility, detail sharing, usernames, friendships or `/friends`: read `docs/agents/profiles-visibility-friends.md`.
 - Before touching the schema, a migration, drizzle-kit, instant columns or a one-off DB script: read `docs/agents/database-and-migrations.md`.
 - Before touching writing tests, e2e (signed-in or not), or browser QA: read `docs/agents/testing-and-qa.md`.
 - Before touching page layout and spacing, the sidebar, global search, view transitions, splash, NavProgress, the settings layout (sections, Rows, the one sticky Save), service worker registration or the install hint: read `docs/agents/app-shell-and-motion.md`.
