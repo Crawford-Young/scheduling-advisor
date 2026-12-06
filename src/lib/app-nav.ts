@@ -3,8 +3,8 @@ import { Calendar, ListChecks, MessageSquare, User, Users, type LucideIcon } fro
 /**
  * The app's five primary destinations, the one list behind the sidebar, the
  * phone tab bar and the first entries of global search (company-ops#31
- * track 1b). Profile, Tokens and Settings live under Me; Reflections and chats
- * under Cy; finding people under Friends.
+ * track 1b). Profile, Tokens and Settings live under Me; Cy opens a chat and
+ * Reflections (past conversations) sits under it; finding people under Friends.
  */
 export interface AppNavItem {
   readonly label: string
@@ -33,7 +33,7 @@ export const APP_NAV: readonly AppNavItem[] = [
   },
   {
     label: 'Cy',
-    href: '/reflections',
+    href: '/chat',
     icon: MessageSquare,
     keywords: ['reflections', 'chat', 'conversations', 'history'],
   },
@@ -47,7 +47,7 @@ export const APP_NAV: readonly AppNavItem[] = [
 ]
 
 const EXTRA_PREFIXES: Readonly<Record<string, readonly string[]>> = {
-  '/reflections': ['/chat'],
+  '/chat': ['/reflections'],
   '/me': ['/tokens', '/settings'],
 }
 

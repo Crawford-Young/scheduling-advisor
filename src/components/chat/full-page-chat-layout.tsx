@@ -8,7 +8,7 @@ import { SchedulePanel, type ScheduleState } from '@/components/chat/schedule-pa
 import type { AppEvent, EventProposal, CreatedEvent } from '@/components/chat/tool-result-renderer'
 import type { ConversationRow } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
-import { setConversationModel } from '@/server/actions/conversations'
+import { createConversation, setConversationModel } from '@/server/actions/conversations'
 import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
@@ -30,6 +30,7 @@ const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> =
 // `defaultLayout` is a flexGrow map (unitless ratios) keyed by panel id — it seeds
 // the split at SSR so the panels render at 60/40 immediately instead of flashing as
 // slivers until the client measures.
+const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const CHAT_PANEL_ID = 'chat-panel'
 const SCHEDULE_PANEL_ID = 'schedule-panel'
 const CHAT_DEFAULT_SIZE = '60%'
@@ -73,7 +74,8 @@ function weekStartOf(date: string): string {
 }
 
 export interface FullPageChatLayoutProps {
-  readonly conversation: ConversationRow
+  /** `null` is a fresh chat: the row is created on the first message, never on render. */
+  readonly conversation: ConversationRow | null
   readonly initialMessages: readonly ConversationMessage[]
   readonly tokenBalance: number
 }
@@ -89,10 +91,15 @@ export function FullPageChatLayout({
     isPhoneWidth,
     isPhoneWidthOnServer,
   )
-  const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
+  const [model, setModel] = React.useState<ModelTier>(
+    conversation ? normalizeTier(conversation.model) : DEFAULT_MODEL_TIER,
+  )
+  // A fresh chat's row, once the first message created it.
+  const [createdId, setCreatedId] = React.useState<string | null>(null)
+  const conversationId = conversation?.id ?? createdId
   // Seeded from the row; ChatSurface reports the auto-generated title after the
   // first exchange so the header stops reading "Untitled" without a reload.
-  const [title, setTitle] = React.useState<string | null>(conversation.title)
+  const [title, setTitle] = React.useState<string | null>(conversation?.title ?? null)
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
   // day near midnight away from UTC — issue #98's class).
@@ -110,11 +117,12 @@ export function FullPageChatLayout({
   // guard keeps StrictMode's dev double-invoke from dropping the carried set.
   const [carriedProposals, setCarriedProposals] = React.useState<readonly EventProposal[]>([])
   const hydratedRef = React.useRef(false)
+  const persistedId = conversation?.id
 
   React.useEffect(() => {
-    if (hydratedRef.current) return
+    if (hydratedRef.current || !persistedId) return
     hydratedRef.current = true
-    const carried = readPendingProposals(conversation.id)
+    const carried = readPendingProposals(persistedId)
     // Deliberate post-mount browser read (sessionStorage). Reading during render
     // would diverge from the server render (window undefined there) and trigger a
     // hydration mismatch that drops the carried proposals — the fab-hydration
@@ -122,8 +130,8 @@ export function FullPageChatLayout({
     // set-state-in-effect guidance is waived here.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (carried.length) setCarriedProposals(carried)
-    clearPendingProposals(conversation.id)
-  }, [conversation.id])
+    clearPendingProposals(persistedId)
+  }, [persistedId])
 
   function bumpResync(): void {
     setResyncToken((t) => t + 1)
@@ -131,8 +139,14 @@ export function FullPageChatLayout({
 
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
-    void setConversationModel(conversation.id, tier)
+    if (conversationId) void setConversationModel(conversationId, tier)
   }
+
+  const ensureConversation = React.useCallback(async () => {
+    const created = await createConversation('general', model)
+    setCreatedId(created.id)
+    return created
+  }, [model])
 
   function handleScheduleUpdate(weekStart: string, events: readonly AppEvent[]): void {
     const calEvents: CalendarEvent[] = events.map((e) => ({
@@ -231,7 +245,8 @@ export function FullPageChatLayout({
         <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
           <div className="flex h-full flex-col overflow-hidden">
             <ChatSurface
-              conversation={{ id: conversation.id, title }}
+              conversation={conversationId ? { id: conversationId, title } : null}
+              onEnsureConversation={conversation ? undefined : ensureConversation}
               initialMessages={initialMessages}
               initialTokenBalance={initialBalance}
               onScheduleUpdate={handleScheduleUpdate}

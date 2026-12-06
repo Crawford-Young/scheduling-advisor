@@ -6,7 +6,7 @@ describe('APP_NAV', () => {
     expect(APP_NAV.map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
       ['Habits', '/habits'],
-      ['Cy', '/reflections'],
+      ['Cy', '/chat'],
       ['Friends', '/friends'],
       ['Me', '/me'],
     ])
@@ -20,7 +20,7 @@ describe('APP_NAV', () => {
 describe('navItemsFor', () => {
   it('keeps Cy active in a chat as well as on Reflections', () => {
     const cy = navItemsFor(null).find((item) => item.label === 'Cy')
-    expect(cy?.activePrefixes).toEqual(['/reflections', '/chat'])
+    expect(cy?.activePrefixes).toEqual(['/chat', '/reflections'])
   })
 
   it('keeps Me active on Tokens, Settings and the member’s own profile', () => {
@@ -42,7 +42,8 @@ describe('navItemsFor', () => {
 describe('isNavPathActive', () => {
   it('matches a prefix exactly or as a parent segment', () => {
     expect(isNavPathActive('/chat', ['/chat'])).toBe(true)
-    expect(isNavPathActive('/chat/abc', ['/reflections', '/chat'])).toBe(true)
+    expect(isNavPathActive('/chat/abc', ['/chat', '/reflections'])).toBe(true)
+    expect(isNavPathActive('/reflections', ['/chat', '/reflections'])).toBe(true)
   })
 
   it('never matches a longer sibling segment', () => {

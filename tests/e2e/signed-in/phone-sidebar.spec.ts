@@ -81,7 +81,22 @@ test('the Cy tab is the only chat entry on a phone: no floating Cy button', asyn
   await waitForHydration(page)
   await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()
   await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
+  await expect(page).toHaveURL(/\/chat(\/|$)/)
+})
+
+test('the Cy tab opens a chat, Reflections is one tap away and keeps the Cy tab lit', async ({
+  page,
+}) => {
+  await page.goto('/calendar')
+  await waitForHydration(page)
+  const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
+  await cyTab.click()
+  await expect(page).toHaveURL(/\/chat\/[^/]+$/)
+  await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
+  await expect(cyTab).toHaveAttribute('aria-current', 'page')
+  await page.getByRole('button', { name: 'Back to reflections' }).click()
   await expect(page).toHaveURL(/\/reflections$/)
+  await expect(cyTab).toHaveAttribute('aria-current', 'page')
 })
 
 test('Sign out is reachable through the Me tab and signs the user out', async ({ page }) => {

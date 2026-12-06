@@ -12,7 +12,7 @@ vi.mock('@/components/layout/nav-progress', () => ({
 const TABS: readonly BottomTab[] = [
   { label: 'Calendar', href: '/calendar', icon: <svg />, activePrefixes: ['/calendar'] },
   { label: 'Habits', href: '/habits', icon: <svg />, activePrefixes: ['/habits'] },
-  { label: 'Cy', href: '/reflections', icon: <svg />, activePrefixes: ['/reflections', '/chat'] },
+  { label: 'Cy', href: '/chat', icon: <svg />, activePrefixes: ['/chat', '/reflections'] },
   { label: 'Friends', href: '/friends', icon: <svg />, activePrefixes: ['/friends'] },
   { label: 'Me', href: '/me', icon: <svg />, activePrefixes: ['/me', '/tokens', '/settings'] },
 ]

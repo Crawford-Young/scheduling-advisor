@@ -9,6 +9,7 @@ import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 const ROUTES = [
   { path: '/habits', ready: 'E2E completed errand' },
   { path: '/reflections', ready: 'Planning the week' },
+  { path: '/chat', ready: 'Reflections' },
   { path: '/tokens', ready: 'Cy chat' },
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/me', ready: 'Sign out' },
@@ -29,6 +30,7 @@ const PHONE_ROUTES = [
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },
+  { path: '/chat', ready: 'Reflections' },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.
