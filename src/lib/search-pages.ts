@@ -1,15 +1,15 @@
+import { APP_NAV } from '@/lib/app-nav'
+
 export interface PageSearchEntry {
   readonly label: string
   readonly route: string
   readonly keywords: readonly string[]
 }
 
+// The five nav destinations first, from the one nav list, then the pages
+// that sit under Me.
 export const PAGE_INDEX: readonly PageSearchEntry[] = [
-  { label: 'Calendar', route: '/calendar', keywords: ['week', 'schedule', 'events'] },
-  { label: 'Habits', route: '/habits', keywords: ['tracking', 'sessions', 'activities'] },
-  { label: 'Reflections', route: '/reflections', keywords: ['chat', 'conversations', 'cy'] },
-  { label: 'People', route: '/feed', keywords: ['people', 'search', 'users', 'social'] },
-  { label: 'Friends', route: '/friends', keywords: ['requests', 'friendships'] },
+  ...APP_NAV.map(({ label, href, keywords }) => ({ label, route: href, keywords })),
   { label: 'Tokens', route: '/tokens', keywords: ['balance', 'billing', 'plan'] },
   { label: 'Settings', route: '/settings', keywords: ['preferences', 'account', 'calendar'] },
 ]

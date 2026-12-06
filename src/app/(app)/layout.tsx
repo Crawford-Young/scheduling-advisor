@@ -16,32 +16,16 @@ import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
-import {
-  Calendar,
-  Coins,
-  ListChecks,
-  LogOut,
-  MessageSquare,
-  Settings,
-  User,
-  UserSearch,
-  Users,
-} from 'lucide-react'
+import { LogOut } from 'lucide-react'
+import type { Viewport } from 'next'
 import Image from 'next/image'
 import React from 'react'
+import { navItemsFor } from '@/lib/app-nav'
+import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
 
-const NAV_ITEMS_BEFORE_PROFILE = [
-  { label: 'Calendar', href: '/calendar', icon: <Calendar className="h-4 w-4" /> },
-  { label: 'Habits', href: '/habits', icon: <ListChecks className="h-4 w-4" /> },
-  { label: 'Reflections', href: '/reflections', icon: <MessageSquare className="h-4 w-4" /> },
-  { label: 'People', href: '/feed', icon: <UserSearch className="h-4 w-4" /> },
-  { label: 'Friends', href: '/friends', icon: <Users className="h-4 w-4" /> },
-] as const
-
-const NAV_ITEMS_AFTER_PROFILE = [
-  { label: 'Tokens', href: '/tokens', icon: <Coins className="h-4 w-4" /> },
-  { label: 'Settings', href: '/settings', icon: <Settings className="h-4 w-4" /> },
-] as const
+// Lets app pages run under the iOS home indicator, so the tab bar's
+// env(safe-area-inset-bottom) padding is non-zero there.
+export const viewport: Viewport = { viewportFit: 'cover' }
 
 interface AppLayoutProps {
   readonly children: React.ReactNode
@@ -56,6 +40,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
     columns: { username: true },
     where: eq(users.id, session.user.id),
   })
+  const navItems = navItemsFor(profileUser?.username ?? null)
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
       <Image
@@ -135,36 +120,22 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
             min-height) on every ancestor of its slot (#152), never the insets. */}
         <AppShell
-          className="fixed inset-0 h-auto"
+          className="fixed inset-0 h-auto max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
           sidebar={
             <ResponsiveSidebar
+              className="max-md:hidden"
               header={sidebarHeader}
               collapsedHeader={sidebarCollapsedHeader}
               footer={sidebarFooter}
               collapsedFooter={sidebarCollapsedFooter}
             >
-              {NAV_ITEMS_BEFORE_PROFILE.map((item) => (
+              {navItems.map((item) => (
                 <ActiveSidebarItem
                   key={item.href}
-                  icon={item.icon}
+                  icon={<item.icon className="h-4 w-4" />}
                   label={item.label}
                   href={item.href}
-                />
-              ))}
-              {profileUser?.username && (
-                <ActiveSidebarItem
-                  key="profile"
-                  icon={<User className="h-4 w-4" />}
-                  label="Profile"
-                  href={`/u/${profileUser.username}`}
-                />
-              )}
-              {NAV_ITEMS_AFTER_PROFILE.map((item) => (
-                <ActiveSidebarItem
-                  key={item.href}
-                  icon={item.icon}
-                  label={item.label}
-                  href={item.href}
+                  activePrefixes={item.activePrefixes}
                 />
               ))}
             </ResponsiveSidebar>
@@ -181,6 +152,14 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
         >
           <div className="h-full p-4 sm:p-6">{children}</div>
         </AppShell>
+        <BottomTabBar
+          tabs={navItems.map((item) => ({
+            label: item.label,
+            href: item.href,
+            icon: <item.icon className="h-5 w-5" />,
+            activePrefixes: item.activePrefixes,
+          }))}
+        />
       </NavProgressProvider>
       <ChatPopup />
       {/* The one-time sharing setup step (cybond-specs#8). Public pages never
