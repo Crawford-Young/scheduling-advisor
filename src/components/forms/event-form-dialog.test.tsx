@@ -2585,6 +2585,42 @@ describe('remind me', () => {
     expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
   })
 
+  it('a new habit hides it and drops the lead time once tracking is switched off', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { ...TIMED, tracked: true, recurrence: { freq: 'daily' } },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Remind me', '30 min before')
+    await user.click(screen.getByRole('switch', { name: 'Track as a habit' }))
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
+  it('a new habit hides it and drops the lead time once Repeat is "Does not repeat"', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          onSubmit,
+          mode: 'create',
+          initialValues: { ...TIMED, tracked: true, recurrence: { freq: 'daily' } },
+        })}
+      />,
+    )
+    await selectComboboxOption(user, 'Remind me', '30 min before')
+    await selectComboboxOption(user, 'Repeat', 'Does not repeat')
+    expect(remindSelect()).not.toBeInTheDocument()
+    expect(await save(onSubmit)).not.toHaveProperty('remindMinutesBefore')
+  })
+
   it('wires its visible label to the select', () => {
     render(
       <EventFormDialog

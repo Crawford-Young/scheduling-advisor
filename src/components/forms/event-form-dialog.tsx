@@ -572,11 +572,13 @@ export function EventFormDialog({
   const [remindMinutesBefore, setRemindMinutesBefore] = React.useState<RemindMinutesBefore | null>(
     initialValues?.remindMinutesBefore ?? null,
   )
-  // Offered for habits and exercise sessions, and wherever a reminder is
-  // already stored (so it can be turned off).
+  // Offered for tracked events and exercise sessions, and wherever a reminder
+  // is already stored (so it can be turned off). A seeded-tracked event counts
+  // only where the form hides tracking (a tracked occurrence); elsewhere the
+  // live toggle and Repeat decide, so a new habit loses it when untracked.
   const showReminder =
     isTracked ||
-    initialValues?.tracked === true ||
+    (!showTracking && initialValues?.tracked === true) ||
     details.some((block) => block.kind === 'exercise') ||
     initialValues?.remindMinutesBefore != null
 
