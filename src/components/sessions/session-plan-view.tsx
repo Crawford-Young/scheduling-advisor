@@ -515,29 +515,27 @@ export function SessionPlanView({
                                   }
                                 />
                               )}
-                              {hasDetails(item, canCheckIn) && (
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-11"
-                                  // Starts with the visible word, so voice control still matches it.
-                                  aria-label={`Details, ${item.name}`}
-                                  aria-expanded={open}
-                                  aria-controls={open ? detailId : undefined}
-                                  onClick={() => setOpenDetail(open ? null : item.id)}
-                                >
-                                  Details
-                                  <ChevronDown
-                                    aria-hidden="true"
-                                    className={cn(
-                                      ICON_CLASS,
-                                      'transition-transform motion-reduce:transition-none',
-                                      open && 'rotate-180',
-                                    )}
-                                  />
-                                </Button>
-                              )}
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-11"
+                                // Starts with the visible word, so voice control still matches it.
+                                aria-label={`Details, ${item.name}`}
+                                aria-expanded={open}
+                                aria-controls={open ? detailId : undefined}
+                                onClick={() => setOpenDetail(open ? null : item.id)}
+                              >
+                                Details
+                                <ChevronDown
+                                  aria-hidden="true"
+                                  className={cn(
+                                    ICON_CLASS,
+                                    'transition-transform motion-reduce:transition-none',
+                                    open && 'rotate-180',
+                                  )}
+                                />
+                              </Button>
                             </div>
                           )}
                           {panel}

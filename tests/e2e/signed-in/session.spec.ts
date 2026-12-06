@@ -60,24 +60,37 @@ async function buttonAtCentreOf(page: Page, name: string): Promise<string | null
   )
 }
 
-for (const viewport of [PHONE, DESKTOP]) {
-  test(`at ${viewport.width}px the Cy fab covers neither Start session nor Save check-in`, async ({
-    page,
-  }) => {
-    await page.setViewportSize(viewport)
-    await openSession(page)
-    const bar = page.getByRole('group', { name: 'Session actions' })
-    await expect(bar).toBeVisible()
-    expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
-    expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
-    // The fab rests above the bar, never across it.
-    const fab = await boxOf(page, '[data-testid="chat-fab-wrapper"] button')
-    const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
-    expect(fab.bottom).toBeLessThanOrEqual(barBox.top)
-  })
-}
+const TAB_BAR_HEIGHT_PX = 64
 
-test('a phone opens one row at a time, inline, and the bar sticks to the bottom', async ({
+test('at 1280px the Cy fab covers neither Start session nor Save check-in', async ({ page }) => {
+  await page.setViewportSize(DESKTOP)
+  await openSession(page)
+  const bar = page.getByRole('group', { name: 'Session actions' })
+  await expect(bar).toBeVisible()
+  expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
+  expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
+  // The fab rests above the bar, never across it.
+  const fab = await boxOf(page, '[data-testid="chat-fab-wrapper"] button')
+  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+  expect(fab.bottom).toBeLessThanOrEqual(barBox.top)
+})
+
+test('at 375px the fab is hidden and the bar sits above the tab bar', async ({ page }) => {
+  await page.setViewportSize(PHONE)
+  await openSession(page)
+  await expect(page.getByRole('group', { name: 'Session actions' })).toBeVisible()
+  await expect(page.locator('[data-testid="chat-fab-wrapper"]')).toBeHidden()
+  expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
+  expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
+  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+  const tabBar = await boxOf(page, 'nav[aria-label="Main"]')
+  expect(Math.round(tabBar.top)).toBe(PHONE.height - TAB_BAR_HEIGHT_PX)
+  expect(barBox.bottom).toBeLessThanOrEqual(tabBar.top + 1)
+  const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
+  expect(scrollWidth).toBeLessThanOrEqual(PHONE.width)
+})
+
+test('a phone opens one row at a time, inline, and the bar sticks to the bottom of main', async ({
   page,
 }) => {
   await page.setViewportSize(PHONE)
@@ -89,17 +102,20 @@ test('a phone opens one row at a time, inline, and the bar sticks to the bottom'
   await expect(pushUp.getByLabel('Set 1')).toBeVisible()
   await page.getByRole('button', { name: 'Details, Goblet squat' }).click()
   await expect(pushUp).toHaveCount(0)
-  // The plan is taller than the phone, so the bar sits on the viewport's bottom edge.
+  // The plan is taller than the phone, so the bar sits on main's bottom edge (above the tab bar).
   const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
-  expect(Math.round(barBox.bottom)).toBe(PHONE.height)
+  const mainBox = await boxOf(page, 'main')
+  expect(Math.round(barBox.bottom)).toBe(Math.round(mainBox.bottom))
 })
 
 // StaggerReveal wraps the page in transformed motion.divs (an 8px rise). A transform
 // makes a fixed descendant's containing block, but not a sticky one's: the bar must
-// stay on the viewport's bottom edge (within the rise) from its first painted frame.
+// stay on main's bottom edge (within the rise) from its first painted frame.
 const STAGGER_RISE_PX = 8
 
-test('the bar sits on the bottom edge while the reveal animation runs', async ({ page }) => {
+test('the bar sits on the bottom edge of main while the reveal animation runs', async ({
+  page,
+}) => {
   await page.setViewportSize(PHONE)
   await page.addInitScript(() => {
     const samples: number[] = []
@@ -113,15 +129,16 @@ test('the bar sits on the bottom edge while the reveal animation runs', async ({
   })
   await openSession(page)
   await page.waitForTimeout(SETTLE_TIMEOUT_MS / 10)
+  const mainBottom = Math.round((await boxOf(page, 'main')).bottom)
   const raw = await page.evaluate(() => (window as unknown as { barBottoms: number[] }).barBottoms)
   // A zero rect is the frame before the stylesheet laid the bar out.
   const samples = raw.filter((bottom) => bottom > 0)
   expect(samples.length).toBeGreaterThan(0)
   for (const bottom of samples) {
-    expect(bottom).toBeGreaterThanOrEqual(PHONE.height - 1)
-    expect(bottom).toBeLessThanOrEqual(PHONE.height + STAGGER_RISE_PX + 1)
+    expect(bottom).toBeGreaterThanOrEqual(mainBottom - 1)
+    expect(bottom).toBeLessThanOrEqual(mainBottom + STAGGER_RISE_PX + 1)
   }
-  expect(Math.round(samples.at(-1) ?? 0)).toBe(PHONE.height)
+  expect(Math.round(samples.at(-1) ?? 0)).toBe(mainBottom)
 })
 
 test('from lg the first row with details shows in a column beside the list', async ({ page }) => {

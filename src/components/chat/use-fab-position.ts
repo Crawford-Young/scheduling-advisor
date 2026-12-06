@@ -48,6 +48,10 @@ interface FabPixelPosition {
   readonly top: number
 }
 
+interface LiveDrag extends FabPixelPosition {
+  readonly lifted: boolean
+}
+
 interface FabPositionHandlers {
   readonly onPointerDown: (event: React.PointerEvent<HTMLElement>) => void
   readonly onPointerMove: (event: React.PointerEvent<HTMLElement>) => void
@@ -284,9 +288,7 @@ export function useFabPosition(): UseFabPositionResult {
   const [storedPosition, setStoredPosition] = React.useState<FabPosition | null>(null)
   const [viewport, setViewport] = React.useState<ViewportSize>(EMPTY_VIEWPORT)
   const [sidebarWidth, setSidebarWidth] = React.useState(0)
-  const [liveDrag, setLiveDrag] = React.useState<
-    (FabPixelPosition & { readonly lifted: boolean }) | null
-  >(null)
+  const [liveDrag, setLiveDrag] = React.useState<LiveDrag | null>(null)
   // True only while the post-release glide into the snapped corner is
   // playing; gates the CSS `transition` on fabStyle. Never true on the
   // hydration/mount render -- only handlePointerUp sets it.

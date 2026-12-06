@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
 // Issue #91 / #87, reshaped by company-ops#31 track 1b: below md the sidebar is
 // gone and a 64px tab bar at the bottom carries the five primary destinations.
@@ -14,7 +15,14 @@ const FOCUS_ATTEMPT_TIMEOUT_MS = 500
 const CLICK_TIMEOUT_MS = 5000
 // Sub-pixel layout rounding allowance when comparing edges.
 const EDGE_TOLERANCE_PX = 1
-const OVERFLOW_ROUTES = ['/calendar', '/habits', '/friends', '/settings', '/tokens']
+const OVERFLOW_ROUTES = [
+  '/calendar',
+  '/habits',
+  '/friends',
+  '/settings',
+  '/tokens',
+  `/sessions/${SEEDED_SESSION_EVENT_ID}`,
+]
 
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 const TAB_BAR = 'nav[aria-label="Main"]'
