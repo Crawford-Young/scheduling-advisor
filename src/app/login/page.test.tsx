@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,8 +19,50 @@ describe('LoginPage', () => {
   it('shows the app name, the tagline and the Google sign-in button', () => {
     render(<LoginPage />)
     expect(screen.getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
-    expect(screen.getByText('Bond to what matters.')).toBeInTheDocument()
+    expect(screen.getByText('A calendar that plans around you.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+  })
+
+  // cybond-specs#16: the page says what the app is before asking for anything.
+  it('shows the brand crest beside the wordmark', () => {
+    const { container } = render(<LoginPage />)
+    expect(container.querySelectorAll('svg [data-crest-lobe]')).toHaveLength(4)
+  })
+
+  it('says in one sentence what the app does', () => {
+    render(<LoginPage />)
+    expect(
+      screen.getByText('Tell Cy your habits and goals, and Cy finds time for them in your week.'),
+    ).toBeInTheDocument()
+  })
+
+  it('lists three things the app does', () => {
+    render(<LoginPage />)
+    const list = screen.getByRole('list', { name: 'What Cybond does' })
+    const items = within(list).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Plans your week around your fixed events',
+      'Habits with weekly targets; friends see only what you share',
+      'Reminders on your phone',
+    ])
+  })
+
+  it('explains the product before the Google button', () => {
+    render(<LoginPage />)
+    const list = screen.getByRole('list', { name: 'What Cybond does' })
+    const button = screen.getByRole('button', { name: 'Continue with Google' })
+    expect(list.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  // Sign-in is identity-only (openid email profile); calendar access is the
+  // separate connect flow (docs/agents/auth-and-google.md).
+  it('says calendar access is asked only when the calendar is connected', () => {
+    render(<LoginPage />)
+    expect(
+      screen.getByText(
+        'Signing in shares your name, email address and profile photo. Google asks about your calendar only if you connect it later.',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('links to both policy pages', () => {

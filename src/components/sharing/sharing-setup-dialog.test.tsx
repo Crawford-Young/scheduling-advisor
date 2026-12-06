@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { SharingSetupDialog } from './sharing-setup-dialog'
 import { answerSharingSetup } from '@/server/actions/sharing-setup'
+import { setChatOpen } from '@/lib/chat/chat-open'
 
 vi.mock('@/server/actions/sharing-setup', () => ({ answerSharingSetup: vi.fn() }))
 
@@ -46,6 +47,7 @@ describe('SharingSetupDialog', () => {
   afterEach(() => {
     document.documentElement.className = ''
     cleanup()
+    setChatOpen(false)
   })
 
   it('asks the question with both answers once the splash is settled', () => {
@@ -71,6 +73,23 @@ describe('SharingSetupDialog', () => {
     splash.splashSettled = true
     rerender(<SharingSetupDialog />)
     expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+  })
+
+  it('waits while the chat popup is open, never covering it, and opens once it closes', () => {
+    // cybond-specs#16: "Ask Cy to plan my week" opens the non-modal chat as the
+    // first run ends, which is exactly when this step becomes due.
+    act(() => setChatOpen(true))
+    render(<SharingSetupDialog />)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    act(() => setChatOpen(false))
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+  })
+
+  it('steps aside when the chat opens over an already open step', () => {
+    render(<SharingSetupDialog />)
+    expect(screen.getByRole('dialog', { name: TITLE })).toBeInTheDocument()
+    act(() => setChatOpen(true))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   it('accepting sends { accept: true } and closes on success', async () => {

@@ -4,9 +4,12 @@ import { auth } from '@/auth'
 import { redirect } from 'next/navigation'
 import { getUserEvents } from '@/server/queries/events'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { getPendingFirstRun } from '@/server/queries/first-run'
+import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
+import { FirstRun } from '@/components/first-run/first-run'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -30,6 +33,27 @@ export default async function CalendarPage({
 }: CalendarPageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
+  const userId = session.user.id
+
+  // cybond-specs#16: a new user with no events gets the first run in place of
+  // an empty calendar (it carries its own h1); nothing to sweep or read yet.
+  const prefs = await getCalendarPrefs()
+  const firstRun = await getPendingFirstRun()
+  if (firstRun !== null) {
+    return (
+      <ViewTransition enter="reveal-enter" default="none">
+        <FirstRun
+          profile={firstRun}
+          wakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
+          sleepMinutes={prefs?.workingHoursEnd ?? DEFAULT_SLEEP_MINUTES}
+          use24h={prefs?.use24h ?? false}
+          calendarConnected={(await getCalendarConnection(userId)) === 'connected'}
+          defaultVisibility={prefs?.defaultVisibility ?? 'private'}
+          shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
+        />
+      </ViewTransition>
+    )
+  }
 
   const params = await searchParams
   // Only an explicit ?view= and ?date= (or a legacy ?week=, which older links
@@ -40,7 +64,6 @@ export default async function CalendarPage({
   const view = parseViewParam(params.view)
   const date = parseWeekParam(params.date) ?? parseWeekParam(params.week)
 
-  const prefs = await getCalendarPrefs()
   // Prefs are minutes-since-midnight; CalendarClient still consumes whole hours.
   // Convert at this boundary until the calendar grid becomes minute-aware.
   const wakeMinutes = prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES
