@@ -38,6 +38,7 @@ import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
+import { RepeatOnDays } from './repeat-on-days'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -163,6 +164,13 @@ export interface EventFormDialogProps {
    * payload omits `tracked` and `weeklyTarget` entirely.
    */
   readonly showTracking?: boolean
+  /**
+   * Offers "Repeat on…" (cybond-specs#19) in create mode while Repeat is
+   * "Does not repeat": extra weekdays of the event's week, each saved as its own
+   * one-off copy (`toRepeatOnCreateInputs`). Default false; only callers that
+   * submit through `createEvents` pass it.
+   */
+  readonly showRepeatOn?: boolean
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -514,6 +522,7 @@ export function EventFormDialog({
   mode,
   showRecurrence = true,
   showTracking = mode === 'create',
+  showRepeatOn = false,
   defaultVisibility,
   shareDetailsByDefault = false,
 }: EventFormDialogProps): React.JSX.Element {
@@ -550,6 +559,8 @@ export function EventFormDialog({
   const [nthOrdinal, setNthOrdinal] = React.useState<number | undefined>(seeded.nthOrdinal)
   const [nthWeekday, setNthWeekday] = React.useState<number | undefined>(seeded.nthWeekday)
   const [untilDate, setUntilDate] = React.useState<Date | undefined>(seeded.untilDate)
+  // "Repeat on…" extra weekdays (cybond-specs#19); kept while hidden, sent only while shown.
+  const [repeatOn, setRepeatOn] = React.useState<number[]>([])
 
   // ── Habit tracking ──────────────────────────────────────────────────────
   const [tracked, setTracked] = React.useState(initialValues?.tracked ?? false)
@@ -602,6 +613,7 @@ export function EventFormDialog({
   const anchor = taskDate ?? new Date()
 
   const isEdit = mode ? mode === 'edit' : initialValues !== undefined
+  const repeatOnShown = showRepeatOn && !isEdit && showRecurrence && freq === 'none'
   const dialogTitle = isEdit
     ? 'Edit event'
     : initialValues?.tracked === true
@@ -782,6 +794,7 @@ export function EventFormDialog({
       locationVisible,
       descriptionVisible,
       ...(recurrence !== undefined ? { recurrence } : {}),
+      ...(repeatOnShown && repeatOn.length > 0 ? { repeatOn } : {}),
       ...tracking,
       ...(showReminder ? { remindMinutesBefore } : {}),
       ...(isEdit && sameDetails(savedDetails, initialValues?.details ?? [])
@@ -988,6 +1001,10 @@ export function EventFormDialog({
                 </SelectContent>
               </Select>
             </div>
+
+            {repeatOnShown && (
+              <RepeatOnDays ownDay={anchor.getDay()} value={repeatOn} onChange={setRepeatOn} />
+            )}
 
             {freq === 'weekly' && (
               // 32px pills with a 40px hit area: gap-2 lets the overhangs meet.

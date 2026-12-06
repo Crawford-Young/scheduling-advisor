@@ -846,6 +846,110 @@ describe('showRecurrence prop', () => {
 })
 
 // ═══════════════════════════════════════════════════════════════════════════════
+// "Repeat on…" (cybond-specs#19) — the touch stand-in for Shift+drag across days
+// ═══════════════════════════════════════════════════════════════════════════════
+
+describe('showRepeatOn prop (cybond-specs#19)', () => {
+  // Local Wednesday whatever the host zone: built from local fields.
+  const START = new Date(2025, 5, 18, 9, 0)
+  const END = new Date(2025, 5, 18, 10, 0)
+  const createValues = { title: 'Stretch', startAt: START.toISOString(), endAt: END.toISOString() }
+
+  function repeatOnGroup(): HTMLElement | null {
+    return screen.queryByRole('group', { name: 'Repeat on' })
+  }
+
+  it('is absent without showRepeatOn', () => {
+    render(<EventFormDialog {...makeProps({ mode: 'create', initialValues: createValues })} />)
+    expect(repeatOnGroup()).not.toBeInTheDocument()
+  })
+
+  it("shows in create mode while Repeat is 'Does not repeat', own day pressed and disabled", () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'create', showRepeatOn: true, initialValues: createValues })}
+      />,
+    )
+    expect(repeatOnGroup()).toBeInTheDocument()
+    const own = screen.getByRole('button', { name: 'Wednesday' })
+    expect(own).toHaveAttribute('aria-pressed', 'true')
+    expect(own).toBeDisabled()
+  })
+
+  it('is absent in edit mode', () => {
+    render(
+      <EventFormDialog
+        {...makeProps({ mode: 'edit', showRepeatOn: true, initialValues: createValues })}
+      />,
+    )
+    expect(repeatOnGroup()).not.toBeInTheDocument()
+  })
+
+  it('submits the picked days as repeatOn', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          showRepeatOn: true,
+          onSubmit,
+          initialValues: createValues,
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Friday' }))
+    await user.click(screen.getByRole('button', { name: 'Monday' }))
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect(payload.repeatOn).toEqual([1, 5])
+    expect('recurrence' in payload).toBe(false)
+  })
+
+  it('omits repeatOn when no day is picked', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          showRepeatOn: true,
+          onSubmit,
+          initialValues: createValues,
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect('repeatOn' in (onSubmit.mock.calls[0]![0] as EventFormValues)).toBe(false)
+  })
+
+  it('hides once the event repeats and then submits no repeatOn', async () => {
+    const onSubmit = vi.fn()
+    const user = userEvent.setup()
+    render(
+      <EventFormDialog
+        {...makeProps({
+          mode: 'create',
+          showRepeatOn: true,
+          onSubmit,
+          initialValues: createValues,
+        })}
+      />,
+    )
+    await user.click(screen.getByRole('button', { name: 'Friday' }))
+    await selectComboboxOption(user, 'Repeat', 'Daily')
+    expect(repeatOnGroup()).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /save/i }))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    const payload = onSubmit.mock.calls[0]![0] as EventFormValues
+    expect('repeatOn' in payload).toBe(false)
+    expect(payload.recurrence).toMatchObject({ freq: 'daily' })
+  })
+})
+
+// ═══════════════════════════════════════════════════════════════════════════════
 // Habit tracking — "Track as a habit" + "Weekly target", create mode by default
 // ═══════════════════════════════════════════════════════════════════════════════
 
