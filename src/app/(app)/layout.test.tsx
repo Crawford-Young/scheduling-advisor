@@ -53,15 +53,6 @@ vi.mock('@/components/layout/active-sidebar-item', () => ({
   ),
 }))
 
-function stubPhone(matches: boolean): void {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === '(max-width: 767px)' ? matches : false,
-    media: query,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-  })) as unknown as typeof window.matchMedia
-}
-
 // A tap target of at least 40px on both axes: h-10/w-10 (2.5rem) or larger,
 // min-h/min-w of the same, or an explicit size-10+.
 const MIN_TARGET_UTILITY = String.raw`(?:10|11|12|14|16)`
@@ -79,12 +70,12 @@ beforeEach(() => {
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
-  stubPhone(true)
 })
 afterEach(() => vi.restoreAllMocks())
 
 describe('AppLayout sidebar footer', () => {
   it('keeps a reachable Sign out control when the sidebar is collapsed', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true')
     await renderLayout()
 
     expect(screen.getByLabelText('Main sidebar').className).toContain('w-14')
@@ -94,6 +85,7 @@ describe('AppLayout sidebar footer', () => {
   })
 
   it('gives the collapsed Sign out button a hit target of at least 40x40px', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true')
     await renderLayout()
 
     const signOut = screen.getByRole('button', { name: 'Sign out' })
@@ -101,7 +93,6 @@ describe('AppLayout sidebar footer', () => {
   })
 
   it('keeps avatar, name and Sign out in the expanded sidebar', async () => {
-    stubPhone(false)
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
