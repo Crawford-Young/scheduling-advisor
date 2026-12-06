@@ -78,7 +78,8 @@ import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, gt } from 'drizzle-orm'
 
-const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
 const VALID_ID = '550e8400-e29b-41d4-a716-446655440000'
 const OTHER_SERIES_ID = '770e8400-e29b-41d4-a716-446655440002'
 
@@ -575,7 +576,7 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, fixed: true })
 
-      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(reportError).toHaveBeenCalledWith(dbError)
       expect(mockUpdate).toHaveBeenCalledTimes(3)
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
@@ -600,7 +601,7 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, fixed: false })
 
-      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(reportError).toHaveBeenCalledWith(first)
       expect(reportError).toHaveBeenCalledWith(second)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: true })
@@ -712,7 +713,7 @@ describe('updateSeries', () => {
 
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
-      expect(result).toEqual({ error: FIXED_OCCURRENCES_ERROR })
+      expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
       expect(reportError).toHaveBeenCalledWith(dbError)
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ remindMinutesBefore: 10 })

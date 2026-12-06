@@ -24,7 +24,8 @@ type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 
-const FIXED_OCCURRENCES_ERROR = "Couldn't update this series' upcoming events. Save again to retry."
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
 
 /** This series' occurrences that have not happened yet and are not completed. */
 function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL | undefined {
@@ -330,7 +331,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
       }
       revalidatePath('/calendar')
       revalidatePath('/habits')
-      return { error: FIXED_OCCURRENCES_ERROR }
+      return { error: OCCURRENCES_UPDATE_ERROR }
     }
   }
 
