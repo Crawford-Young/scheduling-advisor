@@ -41,6 +41,14 @@ describe('checkRateLimit', () => {
     expect(mockReportError).toHaveBeenCalledWith(OUTAGE)
   })
 
+  it('treats a limiter timeout (resolved as allowed by the library) as an outage', async () => {
+    mockLimit.mockResolvedValue({ success: true, reason: 'timeout' })
+    expect(await checkRateLimit('user-1')).toBe('ok')
+    expect(await checkRateLimit('user-1', { failClosed: true })).toBe('unavailable')
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError.mock.calls[0]?.[0]).toBeInstanceOf(Error)
+  })
+
   it('never throws', async () => {
     mockLimit.mockRejectedValue(OUTAGE)
     await expect(checkRateLimit('u')).resolves.toBeDefined()

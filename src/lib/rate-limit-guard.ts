@@ -23,14 +23,19 @@ interface RateLimitOptions {
 /**
  * `ok` (allowed, or the limiter threw and the site fails open), `limited`
  * (over the limit) or `unavailable` (the limiter threw and the site fails
- * closed). A throw is always reported. Never throws.
+ * closed). A throw, or a limiter that timed out (the library resolves that as allowed), is always reported. Never throws.
  */
 export async function checkRateLimit(
   identifier: string,
   options: RateLimitOptions = {},
 ): Promise<RateLimitOutcome> {
   try {
-    return (await ratelimit.limit(identifier)).success ? 'ok' : 'limited'
+    const result = await ratelimit.limit(identifier)
+    // @upstash/ratelimit races every call against a timeout and, when the
+    // timeout wins, RESOLVES `{ success: true, reason: 'timeout' }` instead of
+    // throwing: a hanging limiter is an outage too.
+    if (result.reason === 'timeout') throw new Error('Rate limiter timed out')
+    return result.success ? 'ok' : 'limited'
   } catch (error) {
     reportError(error)
     return options.failClosed === true ? 'unavailable' : 'ok'
