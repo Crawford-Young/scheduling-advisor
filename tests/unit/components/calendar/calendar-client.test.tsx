@@ -19,6 +19,7 @@ const mockCreateEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id:
 const mockUpdateEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'e1' } }))
 const mockDeleteEvent = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { success: true } }))
 const mockCreateSeries = vi.hoisted(() => vi.fn().mockResolvedValue({ data: { id: 'series-1' } }))
+const mockMoveEvents = vi.hoisted(() => vi.fn().mockResolvedValue({ data: [] }))
 const mockToastError = vi.hoisted(() => vi.fn())
 const mockRefresh = vi.hoisted(() => vi.fn())
 const mockReplace = vi.hoisted(() => vi.fn())
@@ -34,6 +35,14 @@ vi.mock('@/server/actions/events', () => ({
 }))
 vi.mock('@/server/actions/series', () => ({
   createSeries: mockCreateSeries,
+}))
+vi.mock('@/server/actions/chat-mutations', () => ({
+  createEvents: vi.fn().mockResolvedValue({ data: [] }),
+}))
+vi.mock('@/server/actions/event-bulk', () => ({
+  moveEvents: mockMoveEvents,
+  editEvents: vi.fn().mockResolvedValue({ data: [] }),
+  deleteEvents: vi.fn().mockResolvedValue({ data: { count: 0 } }),
 }))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: mockRefresh, replace: mockReplace, push: mockPush }),
@@ -189,7 +198,7 @@ describe('CalendarClient (unit tree)', () => {
     expect(capturedProps.use24h).toBe(true)
   })
 
-  it('persists a move via updateEvent without remounting', async () => {
+  it('persists a move via moveEvents without remounting', async () => {
     renderClient()
     const initialMount = mountCount.value
     const onEventMove = capturedProps.onEventMove as (e: unknown) => void
@@ -200,10 +209,10 @@ describe('CalendarClient (unit tree)', () => {
       end: '2026-05-29T10:00:00.000Z',
     })
     await vi.waitFor(() =>
-      expect(mockUpdateEvent).toHaveBeenCalledWith({
-        id: 'e1',
-        startAt: '2026-05-29T09:00:00.000Z',
-        endAt: '2026-05-29T10:00:00.000Z',
+      expect(mockMoveEvents).toHaveBeenCalledWith({
+        moves: [
+          { id: 'e1', startAt: '2026-05-29T09:00:00.000Z', endAt: '2026-05-29T10:00:00.000Z' },
+        ],
       }),
     )
     expect(mockRefresh).toHaveBeenCalled()

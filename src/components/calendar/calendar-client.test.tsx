@@ -15,6 +15,7 @@ const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
 const createSeriesMock = vi.fn()
 const createEventsMock = vi.fn()
+const moveEventsMock = vi.fn()
 const toastErrorMock = vi.fn()
 
 const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
@@ -37,6 +38,10 @@ vi.mock('@/server/actions/series', () => ({
 
 vi.mock('@/server/actions/chat-mutations', () => ({
   createEvents: (input: unknown) => createEventsMock(input),
+}))
+
+vi.mock('@/server/actions/event-bulk', () => ({
+  moveEvents: (input: unknown) => moveEventsMock(input),
 }))
 
 // The props CalendarClient hands SelectionToolbar (rendered by the grid mock).
@@ -106,6 +111,7 @@ interface MonthCalendarViewProps {
   readonly onEventDelete?: unknown
   readonly onEventEdit?: unknown
   readonly selectionToolbar?: unknown
+  readonly selectedEventIds?: readonly string[]
 }
 
 // ── @/lib/ui mock ──────────────────────────────────────────────────────────
@@ -440,6 +446,57 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
           trigger-resize
         </button>
+        {/* A Shift drag-create across three days: one onEventCreate per day, in one task. */}
+        <button
+          type="button"
+          onClick={() => {
+            for (const day of ['05', '06', '07']) {
+              props.onEventCreate?.({
+                title: 'Span',
+                start: `2026-01-${day}T09:00:00.000Z`,
+                end: `2026-01-${day}T10:00:00.000Z`,
+              })
+            }
+          }}
+        >
+          trigger-create-span
+        </button>
+        {/* A group drag of two selected events, then a resize of the first, in one task. */}
+        <button
+          type="button"
+          onClick={() => {
+            props.onEventMove?.({
+              ...STUB_EDIT_LIB_EVENT,
+              start: '2026-01-07T09:00:00.000Z',
+              end: '2026-01-07T10:00:00.000Z',
+            })
+            props.onEventMove?.({
+              id: 'evt-done',
+              title: 'Done event',
+              start: '2026-01-07T11:00:00.000Z',
+              end: '2026-01-07T12:00:00.000Z',
+            })
+            props.onEventResize?.({
+              ...STUB_EDIT_LIB_EVENT,
+              start: '2026-01-07T09:00:00.000Z',
+              end: '2026-01-07T10:30:00.000Z',
+            })
+          }}
+        >
+          trigger-group-move
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventMove?.(props.events!.find((e) => e.id === 'evt-locked')!)}
+        >
+          trigger-move-fixed
+        </button>
+        <button
+          type="button"
+          onClick={() => props.onEventDelete?.(props.events!.find((e) => e.id === 'evt-locked')!)}
+        >
+          trigger-delete-fixed
+        </button>
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
         </button>
@@ -542,6 +599,9 @@ vi.mock('@/lib/ui', () => {
             props.onEventEdit === undefined &&
             props.selectionToolbar === undefined,
         )}
+        data-selected-ids={
+          props.selectedEventIds === undefined ? 'unset' : `[${props.selectedEventIds.join(',')}]`
+        }
       >
         <button type="button" onClick={() => props.onDayClick?.(new Date(2026, 0, 9))}>
           trigger-month-day
@@ -813,6 +873,8 @@ function resetMocks(): void {
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
   createEventsMock.mockClear()
   createEventsMock.mockResolvedValue({ data: [] })
+  moveEventsMock.mockClear()
+  moveEventsMock.mockResolvedValue({ data: [] })
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
@@ -1020,6 +1082,58 @@ describe('CalendarClient — create', () => {
     )
     expect(refreshMock).toHaveBeenCalled()
   })
+
+  it('saves a Shift drag across days as ONE createEvents call, one event per day', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+
+    await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
+    const shared = {
+      title: 'Span',
+      allDay: false,
+      color: null,
+      location: null,
+      description: null,
+      visibility: 'busy',
+    }
+    expect(createEventsMock).toHaveBeenCalledWith({
+      events: ['05', '06', '07'].map((day) => ({
+        ...shared,
+        startAt: `2026-01-${day}T09:00:00.000Z`,
+        endAt: `2026-01-${day}T10:00:00.000Z`,
+      })),
+    })
+    expect(createEventMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('toasts and still resyncs when the spanned events fail to save', async () => {
+    createEventsMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not create events — calendar restored'),
+    )
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+  })
+
+  it('keeps separate drag-creates separate: one createEvent each', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create' }))
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(1))
+    await user.click(screen.getByRole('button', { name: 'trigger-create-min' }))
+
+    await waitFor(() => expect(createEventMock).toHaveBeenCalledTimes(2))
+    expect(createEventsMock).not.toHaveBeenCalled()
+  })
 })
 
 // ── edit (app-owned EventFormDialog) ──────────────────────────────────────────
@@ -1144,31 +1258,74 @@ describe('CalendarClient — edit persistence', () => {
 describe('CalendarClient — move and resize', () => {
   beforeEach(resetMocks)
 
-  it('persists a move via updateEvent with UTC ISO bounds', async () => {
+  it('persists a move via moveEvents with UTC ISO bounds', async () => {
     const user = userEvent.setup()
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'trigger-move' }))
 
     await waitFor(() =>
-      expect(updateEventMock).toHaveBeenCalledWith({
-        id: 'evt-1',
-        startAt: '2026-01-06T09:00:00.000Z',
-        endAt: '2026-01-06T10:00:00.000Z',
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          { id: 'evt-1', startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' },
+        ],
       }),
     )
-    expect(refreshMock).toHaveBeenCalled()
+    expect(updateEventMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalled())
   })
 
-  it('wires resize to the same updateEvent path', async () => {
+  it('wires resize to the same moveEvents path', async () => {
     const user = userEvent.setup()
     renderClient()
     await user.click(screen.getByRole('button', { name: 'trigger-resize' }))
-    await waitFor(() => expect(updateEventMock).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          { id: 'evt-1', startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' },
+        ],
+      }),
+    )
+  })
+
+  it('saves a group drag as ONE moveEvents call, one move per id (the last wins)', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-group-move' }))
+
+    await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
+    expect(moveEventsMock).toHaveBeenCalledWith({
+      moves: [
+        { id: 'evt-1', startAt: '2026-01-07T09:00:00.000Z', endAt: '2026-01-07T10:30:00.000Z' },
+        { id: 'evt-done', startAt: '2026-01-07T11:00:00.000Z', endAt: '2026-01-07T12:00:00.000Z' },
+      ],
+    })
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('allows a stored-fixed event the person already confirmed', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-fixed' }))
+
+    await waitFor(() =>
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          {
+            id: 'evt-locked',
+            startAt: '2026-01-06T20:00:00.000Z',
+            endAt: '2026-01-06T21:00:00.000Z',
+          },
+        ],
+        allowFixed: true,
+      }),
+    )
   })
 
   it('toasts and bumps the token in place on reschedule error (no remount)', async () => {
-    updateEventMock.mockResolvedValueOnce({ error: 'Unauthorized' })
+    moveEventsMock.mockResolvedValueOnce({ error: 'Unauthorized' })
     const user = userEvent.setup()
     renderClient()
 
@@ -1405,6 +1562,38 @@ describe('CalendarClient — delete', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete event'))
+  })
+
+  // The library already asked "This is a fixed event" (confirmLockedChange),
+  // so a second "Delete event?" would ask twice.
+  it('deletes a stored-fixed event at once, with no second dialog', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-delete-fixed' }))
+
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    await waitFor(() => expect(deleteEventMock).toHaveBeenCalledWith({ id: 'evt-locked' }))
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('toasts when the fixed delete fails, and a later cancel still resyncs', async () => {
+    deleteEventMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-delete-fixed' }))
+    await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete event'))
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+
+    // The immediate path leaves no "confirmed" mark: cancelling the next
+    // delete dialog still reverts the library's optimistic delete.
+    await user.click(screen.getByRole('button', { name: 'trigger-delete' }))
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('2'))
   })
 })
 
@@ -1992,6 +2181,14 @@ describe('CalendarClient — views', () => {
     expect(month.dataset.evt0Color).toBe('default')
     expect(month.dataset.readOnly).toBe('true')
     expect(screen.queryByTestId('week-calendar-view')).not.toBeInTheDocument()
+  })
+
+  // Month has no prop that turns selection off: a controlled, always-empty
+  // selection makes its Ctrl/Cmd+click and long-press toggle a no-op.
+  it('holds Month selection empty, so nothing there can be selected', () => {
+    nav.view = 'month'
+    renderClient()
+    expect(screen.getByTestId('month-calendar-view').dataset.selectedIds).toBe('[]')
   })
 
   it("opens Day on a tapped month day, or on a tapped pill's day", async () => {

@@ -427,4 +427,31 @@ describe('SelectionToolbar', () => {
       expect(onChanged).toHaveBeenCalledTimes(1)
     })
   })
+
+  // Escape closes the toolbar's own dialog only; the selection stays.
+  describe('Escape', () => {
+    it('closes the delete question without deleting or clearing', async () => {
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup()
+      await user.click(screen.getByRole('button', { name: 'Delete' }))
+      await screen.findByRole('alertdialog')
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      expect(deleteEventsMock).not.toHaveBeenCalled()
+      expect(onChanged).not.toHaveBeenCalled()
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+
+    it('closes the edit dialog without saving or clearing', async () => {
+      const user = userEvent.setup()
+      const { ctx, onChanged } = setup()
+      await user.click(screen.getByRole('button', { name: 'Edit…' }))
+      await screen.findByRole('dialog')
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(editEventsMock).not.toHaveBeenCalled()
+      expect(onChanged).not.toHaveBeenCalled()
+      expect(ctx.clear).not.toHaveBeenCalled()
+    })
+  })
 })

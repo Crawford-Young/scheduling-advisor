@@ -40,6 +40,16 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({
   createSeries: vi.fn().mockResolvedValue({ data: { id: 'series-1' } }),
 }))
+// cybond-specs#19: the same holds for the bulk create and the multi-select
+// actions (CalendarClient and its real SelectionToolbar import them).
+vi.mock('@/server/actions/chat-mutations', () => ({
+  createEvents: vi.fn().mockResolvedValue({ data: [] }),
+}))
+vi.mock('@/server/actions/event-bulk', () => ({
+  moveEvents: vi.fn().mockResolvedValue({ data: [] }),
+  editEvents: vi.fn().mockResolvedValue({ data: [] }),
+  deleteEvents: vi.fn().mockResolvedValue({ data: { count: 0 } }),
+}))
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: refreshMock, replace: replaceMock, push: pushMock }),
 }))
