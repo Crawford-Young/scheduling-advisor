@@ -13,6 +13,8 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn(),
 }))
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/components/calendar/selection-toolbar', () => ({ SelectionToolbar: () => null }))
 vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => null }))
 vi.mock('@/components/calendar/client-week-calendar', () => ({
   ClientWeekCalendar: ({ dayCount }: { dayCount?: number }) => (

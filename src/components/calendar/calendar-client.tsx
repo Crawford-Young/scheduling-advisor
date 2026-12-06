@@ -31,6 +31,7 @@ import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { useIsClient } from '@/hooks/use-is-client'
 import { VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
@@ -281,6 +282,11 @@ export function CalendarClient({
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
   const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
+  // Server truth for the toolbar's fixed question: the STORED flag, by id.
+  const fixedIds = React.useMemo(
+    () => new Set(events.filter((e) => e.fixed === true).map((e) => e.id)),
+    [events],
+  )
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
@@ -550,6 +556,16 @@ export function CalendarClient({
             lockLabel="Mark fixed"
             unlockLabel="Unmark fixed"
             confirmLockedChange={fixed.confirm}
+            // Multi-select (cybond-specs#19): Ctrl/Cmd+click or a long-press
+            // selects; the toolbar's bulk actions end in refreshAndResync.
+            selectionToolbar={(ctx) => (
+              <SelectionToolbar
+                ctx={ctx}
+                fixedIds={fixedIds}
+                confirmFixed={fixed.confirm}
+                onChanged={refreshAndResync}
+              />
+            )}
             createRequest={createRequest}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}

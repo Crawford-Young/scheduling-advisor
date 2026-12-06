@@ -39,6 +39,27 @@ vi.mock('@/server/actions/chat-mutations', () => ({
   createEvents: (input: unknown) => createEventsMock(input),
 }))
 
+// The props CalendarClient hands SelectionToolbar (rendered by the grid mock).
+const toolbar = vi.hoisted(() => ({
+  props: null as null | {
+    readonly ctx: unknown
+    readonly fixedIds: ReadonlySet<string>
+    readonly confirmFixed: unknown
+    readonly onChanged: () => void
+  },
+}))
+
+vi.mock('@/components/calendar/selection-toolbar', () => ({
+  SelectionToolbar: (props: NonNullable<typeof toolbar.props>) => {
+    toolbar.props = props
+    return (
+      <button type="button" onClick={props.onChanged}>
+        toolbar-changed
+      </button>
+    )
+  },
+}))
+
 // Answers the page's confirmLockedChange gave the library, in order.
 const lockedAnswers = vi.hoisted(() => [] as boolean[])
 
@@ -157,6 +178,8 @@ interface WeekCalendarViewProps {
   readonly renderEventPopover?: (e: MockLibEvent) => React.ReactNode
   readonly lockLabel?: string
   readonly unlockLabel?: string
+  readonly selectionToolbar?: (ctx: Record<string, unknown>) => React.ReactNode
+  readonly selectedEventIds?: readonly string[]
   readonly confirmLockedChange?: (ctx: {
     readonly action: 'move' | 'delete' | 'edit'
     readonly events: readonly MockLibEvent[]
@@ -369,6 +392,9 @@ vi.mock('@/lib/ui', () => {
         data-has-create-activity-options={String('createActivityOptions' in props)}
         data-has-edit-activity={String('onEventEditActivity' in props)}
       >
+        <div data-testid="selection-slot">
+          {props.selectionToolbar?.({ selectedEvents: [], marker: 'slot-ctx' })}
+        </div>
         {/* Each event's popover extension, rendered the way the chip popover does. */}
         {(props.events ?? []).map((e) => (
           <div key={e.id} data-testid={`popover-extra-${e.id}`}>
@@ -790,6 +816,7 @@ function resetMocks(): void {
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
+  toolbar.props = null
 }
 
 // ── first-run cue ────────────────────────────────────────────────────────────
@@ -1411,6 +1438,39 @@ describe('CalendarClient — fixed-event confirm', () => {
 
     await waitFor(() => expect(lockedAnswers).toEqual([false]))
     expect(updateEventMock).not.toHaveBeenCalled()
+  })
+})
+
+// ── selection toolbar slot (cybond-specs#19) ────────────────────────────────
+
+describe('CalendarClient — selection toolbar', () => {
+  beforeEach(resetMocks)
+
+  it('fills the slot with the toolbar: stored-fixed ids, the fixed confirm, refreshAndResync', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    expect(toolbar.props!.ctx).toEqual({ selectedEvents: [], marker: 'slot-ctx' })
+    expect([...toolbar.props!.fixedIds]).toEqual(['evt-locked'])
+    expect(typeof toolbar.props!.confirmFixed).toBe('function')
+
+    await user.click(screen.getByRole('button', { name: 'toolbar-changed' }))
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+  })
+
+  it("the toolbar's confirm is the page's one fixed dialog", async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const confirm = toolbar.props!.confirmFixed as (c: unknown) => Promise<boolean>
+    let answer: boolean | undefined
+    void confirm({ action: 'delete', events: [{ title: 'Locked event' }] }).then((ok) => {
+      answer = ok
+    })
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: 'Delete anyway' }))
+    await waitFor(() => expect(answer).toBe(true))
   })
 })
 
