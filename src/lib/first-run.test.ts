@@ -3,10 +3,9 @@ import {
   FIRST_RUN_STEP_COUNT,
   HABIT_SUGGESTIONS,
   isAwakeWindowValid,
-  minutesToTimeString,
   needsFirstRun,
-  timeStringToMinutes,
 } from './first-run'
+import { minutesToTimeString, timeStringToMinutes } from './time-of-day'
 
 // cybond-specs#16: the first run replaces the EMPTY calendar of a user who has
 // neither finished nor skipped it. A user with any event is a returning user

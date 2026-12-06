@@ -10,9 +10,6 @@ export const HABIT_SUGGESTIONS = ['Workout', 'Read', 'Walk', 'Meditate', 'Stretc
 /** Placed in Cy's composer by "Ask Cy to plan my week" (never sent for the user). */
 export const PLAN_MY_WEEK_PROMPT = 'Plan my week'
 
-const MINUTES_PER_HOUR = 60
-const TIME_PAD_LENGTH = 2
-
 interface FirstRunState {
   readonly firstRunDoneAt: Date | null
   readonly hasEvents: boolean
@@ -25,19 +22,6 @@ interface FirstRunState {
  */
 export function needsFirstRun(state: FirstRunState): boolean {
   return state.firstRunDoneAt === null && !state.hasEvents
-}
-
-/** 545 → '09:05'. */
-export function minutesToTimeString(totalMinutes: number): string {
-  const hours = Math.floor(totalMinutes / MINUTES_PER_HOUR)
-  const minutes = totalMinutes % MINUTES_PER_HOUR
-  return `${String(hours).padStart(TIME_PAD_LENGTH, '0')}:${String(minutes).padStart(TIME_PAD_LENGTH, '0')}`
-}
-
-/** '09:05' → 545; a malformed value reads as midnight, never NaN. */
-export function timeStringToMinutes(value: string): number {
-  const [hours = 0, minutes = 0] = value.split(':').map((part) => Number(part) || 0)
-  return hours * MINUTES_PER_HOUR + minutes
 }
 
 /** The same rule `updateWakeSleepSchema` enforces: wind-down after wake-up. */
