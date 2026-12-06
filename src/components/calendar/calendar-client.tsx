@@ -30,6 +30,7 @@ import { EventFormDialog, type EventFormValues } from '@/components/forms/event-
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
+import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useIsClient } from '@/hooks/use-is-client'
 import { VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
@@ -273,6 +274,9 @@ export function CalendarClient({
   const refreshQueuedRef = React.useRef(false)
   const confirmedRef = React.useRef(false)
   const isClient = useIsClient()
+  // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
+  // it before a drag, resize, popover edit or delete touches a fixed event.
+  const fixed = useFixedConfirm()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -545,6 +549,7 @@ export function CalendarClient({
             onEventToggleLock={handleToggleLock}
             lockLabel="Mark fixed"
             unlockLabel="Unmark fixed"
+            confirmLockedChange={fixed.confirm}
             createRequest={createRequest}
             onCreateRequestDismiss={handleCreateRequestDismiss}
             hourStart={hourStart}
@@ -690,6 +695,8 @@ export function CalendarClient({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {fixed.dialog}
     </>
   )
 }

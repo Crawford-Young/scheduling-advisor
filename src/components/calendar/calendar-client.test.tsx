@@ -17,7 +17,6 @@ const createSeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const toastErrorMock = vi.fn()
 
-let capturedOnOpenChange: ((open: boolean) => void) | undefined
 const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
 
 // ── module mocks ───────────────────────────────────────────────────────────
@@ -39,6 +38,9 @@ vi.mock('@/server/actions/series', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({
   createEvents: (input: unknown) => createEventsMock(input),
 }))
+
+// Answers the page's confirmLockedChange gave the library, in order.
+const lockedAnswers = vi.hoisted(() => [] as boolean[])
 
 // ── CalendarNavigator mock: the grid under a chosen view ────────────────────
 // The navigator's own header, URL and shortcuts are covered in its own test;
@@ -155,6 +157,10 @@ interface WeekCalendarViewProps {
   readonly renderEventPopover?: (e: MockLibEvent) => React.ReactNode
   readonly lockLabel?: string
   readonly unlockLabel?: string
+  readonly confirmLockedChange?: (ctx: {
+    readonly action: 'move' | 'delete' | 'edit'
+    readonly events: readonly MockLibEvent[]
+  }) => boolean | Promise<boolean>
 }
 
 interface MockEventFormRecurrence {
@@ -309,6 +315,7 @@ const STUB_TRACKED_RECURRING_VALUES: MockEventFormValues = {
 }
 
 vi.mock('@/lib/ui', () => {
+  const AlertClose = React.createContext<(open: boolean) => void>(() => {})
   const MenuState = React.createContext<{
     readonly open: boolean
     readonly setOpen: (open: boolean) => void
@@ -481,6 +488,19 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onDateChange?.(new Date(2026, 5, 7), 'next')}>
           trigger-date-change
         </button>
+        <button
+          type="button"
+          onClick={() =>
+            void Promise.resolve(
+              props.confirmLockedChange?.({
+                action: 'move',
+                events: [props.events!.find((e) => e.id === 'evt-locked')!],
+              }),
+            ).then((ok) => lockedAnswers.push(ok === true))
+          }
+        >
+          trigger-confirm-fixed
+        </button>
       </div>
     ),
     MonthCalendarView: (props: MonthCalendarViewProps) => (
@@ -536,11 +556,17 @@ vi.mock('@/lib/ui', () => {
       onOpenChange?: (open: boolean) => void
       children: React.ReactNode
     }) => {
-      capturedOnOpenChange = (next: boolean) => {
+      // Each dialog's Cancel / Action close THAT dialog (the page renders
+      // several: the delete confirm, the fixed confirm, the toolbar's own).
+      const close = (next: boolean): void => {
         onOpenChangeSpy(next)
         onOpenChange?.(next)
       }
-      return open ? <div role="alertdialog">{children}</div> : null
+      return open ? (
+        <AlertClose.Provider value={close}>
+          <div role="alertdialog">{children}</div>
+        </AlertClose.Provider>
+      ) : null
     },
     AlertDialogContent: ({
       children,
@@ -557,28 +583,34 @@ vi.mock('@/lib/ui', () => {
     AlertDialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
     AlertDialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>,
     AlertDialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
-    AlertDialogCancel: ({ children }: { children: React.ReactNode }) => (
-      <button type="button" onClick={() => capturedOnOpenChange?.(false)}>
-        {children}
-      </button>
-    ),
+    AlertDialogCancel: ({ children }: { children: React.ReactNode }) => {
+      const close = React.useContext(AlertClose)
+      return (
+        <button type="button" onClick={() => close(false)}>
+          {children}
+        </button>
+      )
+    },
     AlertDialogAction: ({
       children,
       onClick,
     }: {
       children: React.ReactNode
       onClick?: React.MouseEventHandler<HTMLButtonElement>
-    }) => (
-      <button
-        type="button"
-        onClick={(e) => {
-          onClick?.(e)
-          capturedOnOpenChange?.(false)
-        }}
-      >
-        {children}
-      </button>
-    ),
+    }) => {
+      const close = React.useContext(AlertClose)
+      return (
+        <button
+          type="button"
+          onClick={(e) => {
+            onClick?.(e)
+            close(false)
+          }}
+        >
+          {children}
+        </button>
+      )
+    },
     // A stateful stand-in for the Radix menu: the trigger toggles it, an item
     // fires onSelect and closes it.
     DropdownMenu: ({ children }: { children: React.ReactNode }) => {
@@ -757,7 +789,7 @@ function resetMocks(): void {
   createEventsMock.mockResolvedValue({ data: [] })
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
-  capturedOnOpenChange = undefined
+  lockedAnswers.length = 0
 }
 
 // ── first-run cue ────────────────────────────────────────────────────────────
@@ -1346,6 +1378,39 @@ describe('CalendarClient — delete', () => {
     await user.click(screen.getByRole('button', { name: 'Delete' }))
 
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete event'))
+  })
+})
+
+// ── fixed-event confirm (cybond-specs#19 + #9) ───────────────────────────────
+
+describe('CalendarClient — fixed-event confirm', () => {
+  beforeEach(resetMocks)
+
+  it('asks before the grid changes a fixed event and answers true on Move anyway', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-confirm-fixed' }))
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText('This is a fixed event')).toBeInTheDocument()
+    expect(within(dialog).getByText('Move "Locked event" anyway?')).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Move anyway' }))
+
+    await waitFor(() => expect(lockedAnswers).toEqual([true]))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('answers false when the person cancels', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-confirm-fixed' }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Cancel' }),
+    )
+
+    await waitFor(() => expect(lockedAnswers).toEqual([false]))
+    expect(updateEventMock).not.toHaveBeenCalled()
   })
 })
 
