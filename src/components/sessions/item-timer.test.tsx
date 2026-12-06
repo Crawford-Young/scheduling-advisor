@@ -99,6 +99,13 @@ describe('ItemTimerPanel', () => {
     expect(screen.getByRole('button', { name: 'Pause timer, Side plank' })).toHaveFocus()
   })
 
+  it('scrolls into view clear of the sticky action bar', () => {
+    renderPanel()
+    expect(screen.getByRole('group', { name: 'Timer, Side plank' })).toHaveClass(
+      'scroll-mb-(--sticky-action-bar-height)',
+    )
+  })
+
   it('keeps the ticking clock out of the live announcements', () => {
     renderPanel()
     expect(clock()).toHaveAttribute('aria-live', 'off')

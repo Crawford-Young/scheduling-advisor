@@ -124,7 +124,8 @@ export function ItemTimerPanel({
       role="group"
       aria-label={`Timer, ${itemName}`}
       className={cn(
-        'space-y-3 rounded-lg border p-3 transition-colors',
+        // Scrolled into view above the sticky action bar, not under it.
+        'scroll-mb-(--sticky-action-bar-height) space-y-3 rounded-lg border p-3 transition-colors',
         highlighted ? 'bg-accent-subtle text-accent-subtle-foreground' : 'bg-surface',
       )}
     >

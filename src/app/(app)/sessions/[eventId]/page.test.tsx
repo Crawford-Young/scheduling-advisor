@@ -284,7 +284,13 @@ describe('SessionPage', () => {
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
     const stagger = within(viewTransition).getByTestId('stagger-reveal')
-    expect(stagger).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    // Full width, so the plan view's sticky action bar spans the whole main column;
+    // the header centres at the plan's own width.
+    expect(stagger).toHaveClass('w-full', 'space-y-6')
+    expect(stagger).not.toHaveClass('max-w-5xl')
+    const header = within(stagger).getByRole('heading', { level: 1 }).closest('.mx-auto')
+    expect(header).toHaveClass('w-full', 'max-w-2xl', 'lg:max-w-5xl')
+    expect(within(header as HTMLElement).getByTestId('breadcrumb')).toBeInTheDocument()
     expect(within(stagger).getByTestId('plan-view')).toBeInTheDocument()
   })
 })
