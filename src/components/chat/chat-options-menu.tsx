@@ -1,0 +1,72 @@
+'use client'
+import * as React from 'react'
+import { MoreHorizontal, Plus } from 'lucide-react'
+import {
+  Button,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/lib/ui'
+import { MODEL_TIER_OPTIONS } from '@/components/chat/model-tier-select'
+import type { ModelTier } from '@/lib/chat/model-tier-core'
+
+export interface ChatOptionsMenuProps {
+  readonly model: ModelTier
+  readonly onModelChange: (tier: ModelTier) => void
+  /** The popup folds its New chat button in here on phones; the full page has none. */
+  readonly onNewChat?: () => void
+}
+
+/**
+ * The phone form of the chat header controls: one 44px "⋯" button whose menu
+ * holds the model tier (and New chat in the popup), so the conversation title
+ * keeps the header's width. From `md` up the hosts show `ModelTierSelect`.
+ */
+export function ChatOptionsMenu({
+  model,
+  onModelChange,
+  onNewChat,
+}: ChatOptionsMenuProps): React.JSX.Element {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          aria-label="Chat options"
+          className="size-11"
+        >
+          <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        {onNewChat && (
+          <>
+            <DropdownMenuItem onSelect={onNewChat}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              New chat
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+          </>
+        )}
+        <DropdownMenuLabel>Model</DropdownMenuLabel>
+        <DropdownMenuRadioGroup
+          value={model}
+          onValueChange={(value) => onModelChange(value as ModelTier)}
+        >
+          {MODEL_TIER_OPTIONS.map((opt) => (
+            <DropdownMenuRadioItem key={opt.value} value={opt.value}>
+              {opt.label}
+            </DropdownMenuRadioItem>
+          ))}
+        </DropdownMenuRadioGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}

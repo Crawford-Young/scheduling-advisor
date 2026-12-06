@@ -1,7 +1,7 @@
 'use client'
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
-import { Maximize2, Plus } from 'lucide-react'
+import { Maximize2 } from 'lucide-react'
 import {
   Button,
   ChatFab,
@@ -14,7 +14,7 @@ import {
 } from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
 import { CyAvatar } from '@/components/chat/cy-avatar'
-import { ModelTierSelect } from '@/components/chat/model-tier-select'
+import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import { useFabPosition } from '@/components/chat/use-fab-position'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import { cn } from '@/lib/utils'
@@ -35,8 +35,9 @@ const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
 const PANEL_ID = 'cy-chat-panel'
-// 32px header icon buttons with a 40px tap area: the title keeps the room.
-const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8', HIT_AREA_CLASS)
+// A 32px header icon button with a 40px tap area from md up, so the title
+// keeps the room; a full 44px box below md.
+const HEADER_ICON_BUTTON_CLASS = cn('h-8 w-8 max-md:size-11', HIT_AREA_CLASS)
 
 interface PopupConversation {
   readonly id: string
@@ -255,19 +256,13 @@ export function ChatPopup(): React.JSX.Element | null {
       }
       actions={
         <>
-          {/* Icon-only, 32px and compact: the panel is 343px wide on a 375px
-              phone and at most 380px from md up, and the title needs the room. */}
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon"
-            aria-label="New chat"
-            onClick={handleNewChat}
-            className={HEADER_ICON_BUTTON_CLASS}
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-          </Button>
-          <ModelTierSelect value={model} onChange={handleModelChange} compact />
+          {/* The panel is never wider than 380px, so New chat and the model
+              picker share one menu and the title keeps the header. */}
+          <ChatOptionsMenu
+            model={model}
+            onModelChange={handleModelChange}
+            onNewChat={handleNewChat}
+          />
           <Button
             type="button"
             variant="ghost"

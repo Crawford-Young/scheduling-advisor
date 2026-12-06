@@ -100,21 +100,27 @@ vi.mock('@/lib/ui', async (importOriginal) => {
 })
 
 vi.mock('@/components/chat/model-tier-select', () => ({
-  ModelTierSelect: ({
-    value,
-    onChange,
-    compact,
+  ModelTierSelect: () => <div data-testid="popup-model-select" />,
+}))
+
+// The popup's model picker and New chat live in its options menu (one 44px
+// trigger), surfaced here as plain buttons so the tests drive their callbacks.
+vi.mock('@/components/chat/chat-options-menu', () => ({
+  ChatOptionsMenu: ({
+    model,
+    onModelChange,
+    onNewChat,
   }: {
-    value: string
-    onChange: (tier: string) => void
-    compact?: boolean
+    model: string
+    onModelChange: (tier: string) => void
+    onNewChat?: () => void
   }) => (
-    <div>
-      <span data-testid="popup-model-value">{value}</span>
-      <span data-testid="popup-model-compact">{String(compact)}</span>
-      <button data-testid="popup-model-opus" onClick={() => onChange('opus')}>
+    <div data-testid="popup-options-menu">
+      <span data-testid="popup-model-value">{model}</span>
+      <button data-testid="popup-model-opus" onClick={() => onModelChange('opus')}>
         pick opus
       </button>
+      {onNewChat && <button onClick={onNewChat}>New chat</button>}
     </div>
   ),
 }))
@@ -306,37 +312,28 @@ describe('ChatPopup', () => {
       expect(await screen.findByRole('tooltip')).toHaveTextContent(longTitle)
     })
 
-    // The panel is 343px wide on a 375px phone and at most 380px from md up, so
-    // the header leaves the title room only with an icon-only New chat and the
-    // compact model select.
-    it('names "New chat" by its aria-label and shows only its icon, at every width', async () => {
+    // The panel is at most 380px wide at every viewport, so the title gets the
+    // header: New chat and the model picker sit in one options menu.
+    it('folds New chat and the model picker into the options menu, leaving the title the row', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
-      const newChat = screen.getByRole('button', { name: 'New chat' })
-      expect(newChat).toHaveAttribute('aria-label', 'New chat')
-      expect(newChat).toHaveTextContent('')
-      expect(newChat.querySelector('svg')).toHaveAttribute('aria-hidden', 'true')
+      const menu = screen.getByTestId('popup-options-menu')
+      expect(menu).toContainElement(screen.getByRole('button', { name: 'New chat' }))
+      expect(menu).toContainElement(screen.getByTestId('popup-model-value'))
+      expect(screen.queryByTestId('popup-model-select')).not.toBeInTheDocument()
     })
 
-    it('draws New chat and Expand as 32px buttons that still take a 40px tap', async () => {
+    it('draws Expand as a 32px button with a 40px tap from md up, and 44px below md', async () => {
       render(<ChatPopup />)
       openFab()
       await screen.findByTestId('chat-surface')
-      for (const name of ['New chat', 'Expand to full chat']) {
-        expect(screen.getByRole('button', { name })).toHaveClass(
-          'h-8',
-          'w-8',
-          ...HIT_AREA_CLASS.split(' '),
-        )
-      }
-    })
-
-    it('uses the compact model select in the header', async () => {
-      render(<ChatPopup />)
-      openFab()
-      await screen.findByTestId('chat-surface')
-      expect(screen.getByTestId('popup-model-compact')).toHaveTextContent('true')
+      expect(screen.getByRole('button', { name: 'Expand to full chat' })).toHaveClass(
+        'h-8',
+        'w-8',
+        'max-md:size-11',
+        ...HIT_AREA_CLASS.split(' '),
+      )
     })
 
     it('renders non-modal, with no backdrop, so the rest of the page stays interactive', async () => {

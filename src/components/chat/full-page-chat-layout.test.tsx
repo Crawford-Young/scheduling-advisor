@@ -242,8 +242,16 @@ describe('FullPageChatLayout', () => {
     return `${y}-${m}-${day}`
   }
 
+  // Cy putting something on the week is what brings the schedule column in.
+  function revealSchedule(): void {
+    act(() => {
+      capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
+    })
+  }
+
   it('bounds both panels via minSize so a drag can never collapse either away', () => {
     renderLayout()
+    revealSchedule()
     const [chatPanel, schedulePanel] = screen.getAllByTestId('panel')
     // minSize on both bounds the drag both ways: schedule's 25% floor caps chat
     // at 75%, chat's 40% floor caps schedule at 60% — no maxSize needed (maxSize
@@ -374,15 +382,24 @@ describe('FullPageChatLayout', () => {
     })
   })
 
-  it('schedule panel starts not visible', () => {
-    render(
-      <FullPageChatLayout
-        conversation={conversation}
-        initialMessages={initialMessages}
-        tokenBalance={42}
-      />,
-    )
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-visible', 'false')
+  // No empty "Schedule preview" column: the chat has the full width until Cy
+  // shows a week or proposes a time (desktop too, not only phones).
+  it('renders no schedule column or resize handle until Cy has something to show', () => {
+    renderLayout()
+    expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('resize-handle')).not.toBeInTheDocument()
+    expect(screen.getAllByTestId('panel')).toHaveLength(1)
+    expect(screen.getByTestId('panel')).toHaveAttribute('data-id', 'chat-panel')
+  })
+
+  it('brings the schedule column in beside the live chat without remounting it', () => {
+    renderLayout()
+    revealSchedule()
+    expect(screen.getByTestId('schedule-panel')).toHaveAttribute('data-visible', 'true')
+    expect(screen.getByTestId('resize-handle')).toBeInTheDocument()
+    const [chatPanel] = screen.getAllByTestId('panel')
+    expect(chatPanel).toHaveAttribute('data-id', 'chat-panel')
+    expect(chatSurfaceMounts).toBe(1)
   })
 
   describe('model tier', () => {
@@ -534,10 +551,6 @@ describe('FullPageChatLayout', () => {
   // week from a tool or proposal, the calendar picks the viewer's own week.
   it('reveals the panel on the viewer-local current week when no week was set', () => {
     renderLayout()
-    expect(screen.getByTestId('schedule-panel')).toHaveAttribute(
-      'data-week-start',
-      'viewer-current-week',
-    )
     act(() => {
       capturedOnItemConfirmed?.('Morning Run', 'habit', '2026-06-02', '07:00')
     })
@@ -639,6 +652,7 @@ describe('FullPageChatLayout', () => {
 
     it('keeps the live chat mounted when the viewport crosses md', () => {
       renderLayout()
+      revealSchedule()
       expect(screen.getByTestId('schedule-panel')).toBeInTheDocument()
       resizeTo(true)
       expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()

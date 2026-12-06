@@ -95,6 +95,17 @@ export function ChatMessagesPanel({
   onRetry,
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
+  const composerRef = React.useRef<HTMLTextAreaElement>(null)
+
+  // The composer grows with its text (max-h-32 then caps it and it scrolls),
+  // and shrinks back when a send clears it. Measured before paint, so a new
+  // line never shows clipped for a frame.
+  React.useLayoutEffect(() => {
+    const el = composerRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`
+  }, [input])
 
   React.useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: scrollBehavior() })
@@ -215,17 +226,23 @@ export function ChatMessagesPanel({
 
       {inputReplacement ?? (
         <form onSubmit={handleSubmit} className="border-border border-t p-3">
-          <div className="flex gap-2">
+          <div className="flex items-end gap-2">
             <Textarea
+              ref={composerRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               aria-label={COMPOSER_LABEL}
               placeholder="Ask about your schedule..."
               rows={1}
-              className="max-h-32 flex-1 resize-none"
+              className="max-h-32 min-h-11 flex-1 resize-none"
             />
-            <Button type="submit" size="icon" disabled={isLoading || !input.trim()}>
+            <Button
+              type="submit"
+              size="icon"
+              disabled={isLoading || !input.trim()}
+              className="size-11 shrink-0"
+            >
               <Send className="h-4 w-4" aria-hidden />
               <span className="sr-only">Send</span>
             </Button>
