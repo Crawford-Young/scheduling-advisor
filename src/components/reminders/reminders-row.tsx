@@ -1,18 +1,30 @@
 'use client'
 
 import * as React from 'react'
-import { useId, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { Switch } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
-import { usePushSubscription, type PushSubscribeOutcome } from '@/hooks/use-push-subscription'
+import {
+  usePushSubscription,
+  type PushDeviceState,
+  type PushSubscribeOutcome,
+} from '@/hooks/use-push-subscription'
 import { setRemindersEnabled } from '@/server/actions/calendar-prefs'
 import { reportError } from '@/lib/report-error'
 
 const DENIED = 'Notifications are blocked for Cybond. Allow them in your settings, then try again.'
 const UNSUPPORTED =
   "This browser can't show reminders. On iPhone, add Cybond to your Home Screen first."
+const NOT_HERE =
+  'Reminders are on for your account but not on this device. Turn on to get them here.'
 const ON_ERROR = "Couldn't turn on reminders. Try again."
 const OFF_ERROR = "Couldn't turn off reminders. Try again."
+
+const DEVICE_MESSAGES: Readonly<Record<Exclude<PushDeviceState, 'active'>, string>> = {
+  inactive: NOT_HERE,
+  denied: DENIED,
+  unsupported: UNSUPPORTED,
+}
 
 const SUBSCRIBE_MESSAGES: Readonly<Record<Exclude<PushSubscribeOutcome, 'subscribed'>, string>> = {
   denied: DENIED,
@@ -30,7 +42,11 @@ interface RemindersRowProps {
  * in the Integrations list. Turning it on subscribes this device to push
  * first, straight from the tap (iOS only prompts inside a user gesture), and
  * saves the flag only once that worked. Turning it off clears only the server
- * flag: the device subscription stays for the next time.
+ * flag: the device subscription stays for the next time. The flag is per
+ * account but the subscription per device, so when the flag is on and this
+ * device is not subscribed (or permission was revoked) the switch reads Off
+ * here with a hint; turning it on subscribes this device and leaves the other
+ * devices alone.
  */
 export function RemindersRow({
   initialEnabled,
@@ -42,7 +58,26 @@ export function RemindersRow({
   const [enabled, setEnabled] = useState(initialEnabled)
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
-  const { subscribe } = usePushSubscription()
+  const [device, setDevice] = useState<PushDeviceState | null>(null)
+  const { subscribe, deviceState } = usePushSubscription()
+
+  useEffect(() => {
+    if (!initialEnabled) return
+    let cancelled = false
+    deviceState().then(
+      (state) => {
+        if (!cancelled) setDevice(state)
+      },
+      (error: unknown) => reportError(error),
+    )
+    return () => {
+      cancelled = true
+    }
+    // The device state is read once on mount; the hook's functions are not stable.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialEnabled])
+
+  const missingHere = enabled && device !== null && device !== 'active'
 
   async function turn(on: boolean): Promise<void> {
     const failure = on ? ON_ERROR : OFF_ERROR
@@ -61,6 +96,7 @@ export function RemindersRow({
         return
       }
       setEnabled(on)
+      if (on) setDevice('active')
     } catch (error) {
       reportError(error)
       setMessage(failure)
@@ -87,13 +123,13 @@ export function RemindersRow({
           id={switchId}
           aria-describedby={`${descriptionId} ${messageId}`}
           aria-disabled={pending}
-          checked={enabled}
+          checked={enabled && !missingHere}
           onCheckedChange={handleCheckedChange}
         />
       }
     >
       <p id={messageId} role="status" className="text-muted-foreground text-xs">
-        {message}
+        {message || (missingHere ? DEVICE_MESSAGES[device] : '')}
       </p>
     </Row>
   )

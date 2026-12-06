@@ -4,6 +4,13 @@ import { subscribeToPush, unsubscribeFromPush } from '@/server/actions/push-subs
 /** How turning push on ended: only `subscribed` means this device can be reminded. */
 export type PushSubscribeOutcome = 'subscribed' | 'denied' | 'unsupported' | 'failed'
 
+/**
+ * What this device can do right now, apart from the account's reminders flag:
+ * `active` is permitted and subscribed; `denied` is blocked in the browser;
+ * `inactive` needs a (re)subscribe; `unsupported` cannot show push at all.
+ */
+export type PushDeviceState = 'active' | 'denied' | 'inactive' | 'unsupported'
+
 const BASE64_BLOCK = 4
 
 /**
@@ -52,6 +59,16 @@ export function usePushSubscription() {
     }
   }
 
+  /** Read-only: never prompts, so it is safe to call on mount. */
+  async function deviceState(): Promise<PushDeviceState> {
+    if (!isSupported) return 'unsupported'
+    if (Notification.permission === 'denied') return 'denied'
+    if (Notification.permission !== 'granted') return 'inactive'
+
+    const registration = await navigator.serviceWorker.ready
+    return (await registration.pushManager.getSubscription()) ? 'active' : 'inactive'
+  }
+
   async function unsubscribe() {
     if (!isSupported) return
 
@@ -63,5 +80,5 @@ export function usePushSubscription() {
     await unsubscribeFromPush(subscription.endpoint)
   }
 
-  return { isSupported, subscribe, unsubscribe }
+  return { isSupported, subscribe, unsubscribe, deviceState }
 }

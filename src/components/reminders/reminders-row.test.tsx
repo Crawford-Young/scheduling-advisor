@@ -2,11 +2,12 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { PushSubscribeOutcome } from '@/hooks/use-push-subscription'
+import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-subscription'
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
+const deviceState = vi.hoisted(() => vi.fn<() => Promise<PushDeviceState>>())
 vi.mock('@/hooks/use-push-subscription', () => ({
-  usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe: vi.fn() }),
+  usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe: vi.fn(), deviceState }),
 }))
 const setRemindersEnabled = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled }))
@@ -33,6 +34,7 @@ function reminderSwitch(): HTMLElement {
 describe('RemindersRow', () => {
   beforeEach(() => {
     subscribe.mockReset().mockResolvedValue('subscribed')
+    deviceState.mockReset().mockResolvedValue('active')
     setRemindersEnabled.mockReset().mockResolvedValue({ data: { remindersEnabled: true } })
     reportError.mockReset()
   })
@@ -42,6 +44,85 @@ describe('RemindersRow', () => {
 
   it('shows the saved state', () => {
     renderRow(true)
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
+  })
+
+  describe('when the account flag is on but this device is not set up', () => {
+    const NOT_HERE = /not on this device/i
+
+    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported']])(
+      'shows the switch Off with a hint (%s)',
+      async (state) => {
+        deviceState.mockResolvedValue(state)
+        renderRow(true)
+
+        await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
+        expect(screen.getByRole('status')).not.toHaveTextContent('')
+        expect(setRemindersEnabled).not.toHaveBeenCalled()
+      },
+    )
+
+    it('explains a missing subscription, blocked permission and no support differently', async () => {
+      deviceState.mockResolvedValue('inactive')
+      const { unmount } = render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(NOT_HERE))
+      unmount()
+
+      deviceState.mockResolvedValue('denied')
+      const second = render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(DENIED))
+      second.unmount()
+
+      deviceState.mockResolvedValue('unsupported')
+      render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(UNSUPPORTED))
+    })
+
+    it('turning it on here subscribes this device and keeps the flag on', async () => {
+      deviceState.mockResolvedValue('inactive')
+      renderRow(true)
+      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
+
+      await userEvent.click(reminderSwitch())
+
+      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true'))
+      expect(subscribe).toHaveBeenCalledWith(VAPID_KEY)
+      expect(setRemindersEnabled).toHaveBeenCalledWith({ enabled: true })
+      expect(screen.getByRole('status')).toHaveTextContent('')
+    })
+
+    it('a refused subscribe leaves it Off for this device and never clears the flag', async () => {
+      deviceState.mockResolvedValue('inactive')
+      subscribe.mockResolvedValue('denied')
+      renderRow(true)
+      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
+
+      await userEvent.click(reminderSwitch())
+
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(DENIED))
+      expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+      expect(setRemindersEnabled).not.toHaveBeenCalled()
+    })
+  })
+
+  it('stays On while the device state is still loading, and when it is active', async () => {
+    renderRow(true)
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
+    await waitFor(() => expect(deviceState).toHaveBeenCalled())
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('does not read the device state when the flag is off', () => {
+    renderRow(false)
+    expect(deviceState).not.toHaveBeenCalled()
+  })
+
+  it('reports a failing device-state read and keeps the saved state', async () => {
+    const failure = new Error('sw')
+    deviceState.mockRejectedValue(failure)
+    renderRow(true)
+
+    await waitFor(() => expect(reportError).toHaveBeenCalledWith(failure))
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
   })
 

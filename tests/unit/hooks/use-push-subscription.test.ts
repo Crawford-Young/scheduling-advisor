@@ -220,6 +220,24 @@ describe('usePushSubscription', () => {
     expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['unsupported', { supported: false }],
+    ['denied', { permission: 'denied' as const, subscription: makePushSubscription() }],
+    ['inactive', { permission: 'granted' as const, subscription: null }],
+    ['inactive', { permission: 'default' as const, subscription: makePushSubscription() }],
+    ['active', { permission: 'granted' as const, subscription: makePushSubscription() }],
+  ])('deviceState reports %s for this device', async (expected, setup) => {
+    setupPushManager(setup)
+    const { result } = renderHook(() => usePushSubscription())
+
+    let state: string | undefined
+    await act(async () => {
+      state = await result.current.deviceState()
+    })
+
+    expect(state).toBe(expected)
+  })
+
   it('subscribe uses empty string fallback when subscription keys absent', async () => {
     setupPushManager({ permission: 'granted' })
     const subWithNoKeys = {
