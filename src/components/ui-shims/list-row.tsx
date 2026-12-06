@@ -34,3 +34,41 @@ export function ListRowLink({ href, icon, label, detail }: ListRowLinkProps): Re
     </li>
   )
 }
+
+// The same row when the row itself goes nowhere and its trailing controls act
+// (edit, delete): no hover tint, so only the real targets look pressable.
+const LIST_ROW_STATIC_CLASS = 'flex min-h-12 w-full items-center gap-3 px-2 py-1 text-sm'
+
+interface ListRowProps {
+  /** A small mark before the text (e.g. a colour dot); decorative. */
+  readonly leading?: React.ReactNode
+  readonly title: string
+  /** Inline after the title, e.g. the fixed lock. */
+  readonly titleSuffix?: React.ReactNode
+  /** One muted line under the title; it may wrap on a phone. */
+  readonly meta?: React.ReactNode
+  /** Right-aligned content and controls. */
+  readonly trailing?: React.ReactNode
+}
+
+export function ListRow({
+  leading,
+  title,
+  titleSuffix,
+  meta,
+  trailing,
+}: ListRowProps): React.JSX.Element {
+  return (
+    <li className={LIST_ROW_STATIC_CLASS}>
+      {leading}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="text-foreground min-w-0 truncate font-medium">{title}</span>
+          {titleSuffix}
+        </div>
+        {meta !== undefined && <p className="text-muted-foreground text-xs">{meta}</p>}
+      </div>
+      {trailing}
+    </li>
+  )
+}
