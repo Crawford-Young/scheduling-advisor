@@ -67,6 +67,45 @@
   }
 }
 
+/* Phone three-day calendar (ThreeDayWeekView, src/components/ui-shims): below
+   md the library's week view shows the three days from the wrapper's
+   data-day-range-start (0 = Sun–Tue … 4 = Thu–Sat). Every direct .grid of the
+   region (day header, all-day row, time grid) is the gutter then seven day
+   cells, so the other four are hidden and the template narrowed to three
+   columns (it is an inline style, hence !important). The library's own week
+   nav bar (the region's first child) is hidden: the shim's Days nav replaces
+   it and clicks its buttons to cross a week. Delete with the shim. */
+@media (width < 48rem) {
+  [data-day-range-start] > [role='region'] > div:first-child {
+    display: none;
+  }
+  [data-day-range-start] > [role='region'] > .grid {
+    grid-template-columns: 3rem repeat(3, minmax(0, 1fr)) !important;
+  }
+  [data-day-range-start='0'] > [role='region'] > .grid > :nth-child(n + 5),
+  [data-day-range-start='1']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 3):nth-child(-n + 5)),
+  [data-day-range-start='2']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 4):nth-child(-n + 6)),
+  [data-day-range-start='3']
+    > [role='region']
+    > .grid
+    > :not(:first-child, :nth-child(n + 5):nth-child(-n + 7)),
+  [data-day-range-start='4'] > [role='region'] > .grid > :nth-child(-n + 5):not(:first-child) {
+    display: none;
+  }
+  [data-day-range-start='0'] > [role='region'] > .grid > :nth-child(4),
+  [data-day-range-start='1'] > [role='region'] > .grid > :nth-child(5),
+  [data-day-range-start='2'] > [role='region'] > .grid > :nth-child(6),
+  [data-day-range-start='3'] > [role='region'] > .grid > :nth-child(7) {
+    border-right-width: 0;
+  }
+}
+
 /* Intro splash cover (#128). SplashAnimationClient server-renders it in the
    (app) layout; the <head> gate script marks <html data-intro="pending"> on a
    load that will play the intro, and only then is the cover visible, so app
