@@ -20,6 +20,7 @@ const CALENDAR = '/calendar?view=week'
 // A cold dev compile of /api/feedback can take a while on first use.
 const SUBMIT_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
+const VERCEL_SCRIPTS_HOST = 'va.vercel-scripts.com'
 const THEMES = ['light', 'dark'] as const
 
 test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
@@ -54,7 +55,11 @@ for (const theme of THEMES) {
       ] as const)
       const cspErrors: string[] = []
       page.on('console', (message) => {
-        if (message.text().includes('Content Security Policy')) cspErrors.push(message.text())
+        const text = message.text()
+        // Vercel analytics scripts are not served in e2e and are unrelated to the widget.
+        if (text.includes('Content Security Policy') && !text.includes(VERCEL_SCRIPTS_HOST)) {
+          cspErrors.push(text)
+        }
       })
 
       try {
