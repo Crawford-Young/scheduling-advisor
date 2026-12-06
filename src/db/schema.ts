@@ -38,6 +38,9 @@ export const users = pgTable('users', {
   // 14-day clock. NULL on rows that predate the username-boundaries wave —
   // those users get exactly one un-gated rename on the same terms.
   lastUsernameChangeAt: timestamp('last_username_change_at', { withTimezone: true, mode: 'date' }),
+  // When the first run (cybond-specs#16) was finished or skipped; null = not
+  // yet. It shows only while this is null AND the user has no events.
+  firstRunDoneAt: timestamp('first_run_done_at', { withTimezone: true, mode: 'date' }),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 })
 
