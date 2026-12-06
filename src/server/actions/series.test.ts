@@ -158,6 +158,18 @@ describe('createSeries', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still writes', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    mockInsertReturning.mockResolvedValueOnce([seriesRow({ id: 'series-new' })])
+
+    const result = await createSeries(VALID_WEEKLY_CREATE)
+
+    expect(result).toHaveProperty('data')
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(1)
+  })
+
   it('rejects invalid input and does not insert', async () => {
     const result = await createSeries({ title: '' })
 

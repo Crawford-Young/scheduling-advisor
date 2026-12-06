@@ -1,3 +1,4 @@
+import type { BrowserContext } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import {
   createSession,
@@ -30,10 +31,10 @@ const ANSWERS: readonly Answer[] = [
 ]
 
 async function signInAsFreshUser(
-  context: import('@playwright/test').BrowserContext,
+  context: BrowserContext,
   baseURL: string | undefined,
   idPrefix: string,
-): Promise<{ userId: string; token: string }> {
+): Promise<{ readonly userId: string; readonly token: string }> {
   const userId = await seedUnansweredUser(idPrefix)
   const token = await createSession(userId)
   // Same cookie name and url as the fixture's: this replaces it.

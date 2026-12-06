@@ -10,8 +10,9 @@ if (!Number.isInteger(PORT) || PORT <= 0) {
   process.stderr.write('fake-upstash: E2E_FAKE_UPSTASH_PORT must be set to a port number\n')
   process.exit(1)
 }
-// A rate-limit call whose key names this marker fails with a 500, so a spec can
-// make the limiter "unreachable" for one user (ids carry it) and no one else.
+// ANY command whose JSON contains this marker (a rate-limit key, say) fails with
+// a 500, so a spec can make the limiter "unreachable" for one user (ids carry
+// it) and no one else.
 const UNREACHABLE_MARKER = 'e2e-limiter-down'
 // @upstash/ratelimit's sliding-window script returns [remaining, limit].
 const ALLOWED = [19, 20]

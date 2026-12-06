@@ -47,6 +47,17 @@ describe('getEventsForDay', () => {
     expect(whereMock).not.toHaveBeenCalled()
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still reads', async () => {
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    await getEventsForDay(CHICAGO_JUNE_2)
+
+    expect(whereMock).toHaveBeenCalledTimes(1)
+    expect(reported).toHaveBeenCalledTimes(1)
+    reported.mockRestore()
+  })
+
   it('does not spend a rate-limit token on a signed-out call', async () => {
     vi.mocked(auth).mockResolvedValueOnce(null as never)
     await getEventsForDay(CHICAGO_JUNE_2)
