@@ -103,15 +103,58 @@ export async function seededEventStart(title: string): Promise<Date> {
   return row.startAt
 }
 
-/** A fresh Auth.js database session for the seeded user; returns its token. */
-export async function createSession(): Promise<string> {
+/** A fresh Auth.js database session (the seeded user by default); returns its token. */
+export async function createSession(userId: string = SEEDED_USER.id): Promise<string> {
   const sessionToken = randomUUID()
   await db.insert(schema.sessions).values({
     sessionToken,
-    userId: SEEDED_USER.id,
+    userId,
     expires: new Date(Date.now() + SESSION_TTL_MS),
   })
   return sessionToken
+}
+
+/** A user created before generated usernames: no username, no rename stamp. */
+export const LEGACY_USER = {
+  id: 'e2e-user-legacy',
+  email: 'e2e-legacy@example.test',
+  name: 'Maya Legacy',
+} as const
+
+/**
+ * Inserts LEGACY_USER with a null username and an answered sharing step (so
+ * no dialog covers the page), or resets an existing row to that state, so a
+ * retried spec starts over. Idempotent.
+ */
+export async function seedLegacyUser(): Promise<void> {
+  await db
+    .insert(schema.users)
+    .values({ ...LEGACY_USER, username: null, lastUsernameChangeAt: null })
+    .onConflictDoUpdate({
+      target: schema.users.id,
+      set: { username: null, lastUsernameChangeAt: null },
+    })
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId: LEGACY_USER.id, sharingSetupAt: new Date() })
+    .onConflictDoNothing()
+}
+
+interface UsernameState {
+  readonly username: string | null
+  readonly lastUsernameChangeAt: Date | null
+}
+
+export async function usernameState(userId: string): Promise<UsernameState> {
+  const [row] = await db
+    .select({
+      username: schema.users.username,
+      lastUsernameChangeAt: schema.users.lastUsernameChangeAt,
+    })
+    .from(schema.users)
+    .where(eq(schema.users.id, userId))
+  if (!row) throw new Error(`No user ${userId}; did the spec seed it?`)
+  return row
 }
 
 export async function deleteSession(sessionToken: string): Promise<void> {

@@ -5,10 +5,9 @@ export const USERNAME_MAX = 20
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 
-// Rename throttle. The first-ever set is never gated (there is no prior
-// username to measure against) but it DOES stamp users.lastUsernameChangeAt,
-// so set #2 onward waits out the full window — the STRICT rule, approved
-// 2026-07-27. A typo fixed moments after the first set waits the same 14 days.
+// Rename throttle window. The rule (one-change grace, 2026-07-28) lives in
+// setUsername's stamp expression and src/lib/username-rename.ts: a write over
+// a null stamp is never gated, and every later write waits this long.
 export const USERNAME_RENAME_WINDOW_DAYS = 14
 export const USERNAME_RENAME_WINDOW_MS = USERNAME_RENAME_WINDOW_DAYS * MS_PER_DAY
 

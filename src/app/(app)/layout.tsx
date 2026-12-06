@@ -13,9 +13,7 @@ import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
-import { db } from '@/db'
-import { users } from '@/db/schema'
-import { eq } from 'drizzle-orm'
+import { ensureDefaultUsername } from '@/server/default-username'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import Image from 'next/image'
@@ -39,11 +37,10 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   if (!session?.user?.id) redirect('/login')
 
   const tokenBalance = await getTokenBalance(session.user.id)
-  const profileUser = await db.query.users.findFirst({
-    columns: { username: true },
-    where: eq(users.id, session.user.id),
-  })
-  const navItems = navItemsFor(profileUser?.username ?? null)
+  // Lazy path for users created before generated usernames (cybond-specs#15):
+  // a null username gets one here, on the first signed-in page they open.
+  const username = await ensureDefaultUsername(session.user.id)
+  const navItems = navItemsFor(username)
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
       <Image
@@ -146,7 +143,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           topbar={
             <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
               <div className="hidden sm:block" />
-              <GlobalSearch username={profileUser?.username ?? null} />
+              <GlobalSearch username={username} />
               <div className="flex items-center justify-end gap-4">
                 <TokenChipLive initialBalance={tokenBalance} />
               </div>
