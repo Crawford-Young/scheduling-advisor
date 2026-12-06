@@ -37,6 +37,7 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  count: vi.fn(() => ({ op: 'count' })),
 }))
 
 // Helper mirroring the plan's example assertion shape — sets the rows the
@@ -286,5 +287,53 @@ describe('getOutgoingRequests', () => {
     const rows = await getOutgoingRequests('u1')
 
     expect(rows).toEqual([])
+  })
+})
+
+// cybond-specs#17: the Me tab's "Friends N · Requests N" line.
+describe('getFriendCounts', () => {
+  it('counts accepted friendships on either side and incoming pending requests', async () => {
+    mockDbRows([{ value: 12 }])
+    mockDbRows([{ value: 2 }])
+    const { getFriendCounts } = await import('./friends')
+
+    const counts = await getFriendCounts('u1')
+
+    expect(counts).toEqual({ friends: 12, requests: 2 })
+  })
+
+  it('scopes the friends count to accepted rows the user is either party to', async () => {
+    const { eq, or } = await import('drizzle-orm')
+    const { friendships } = await import('@/db/schema')
+    const { getFriendCounts } = await import('./friends')
+
+    await getFriendCounts('u1')
+
+    expect(vi.mocked(eq)).toHaveBeenCalledWith(friendships.status, 'accepted')
+    expect(vi.mocked(or)).toHaveBeenCalledWith(
+      { op: 'eq', col: friendships.requesterId, val: 'u1' },
+      { op: 'eq', col: friendships.addresseeId, val: 'u1' },
+    )
+  })
+
+  it('scopes the requests count to pending rows addressed to the user (incoming only)', async () => {
+    const { and } = await import('drizzle-orm')
+    const { friendships } = await import('@/db/schema')
+    const { getFriendCounts } = await import('./friends')
+
+    await getFriendCounts('u1')
+
+    expect(vi.mocked(and)).toHaveBeenCalledWith(
+      { op: 'eq', col: friendships.addresseeId, val: 'u1' },
+      { op: 'eq', col: friendships.status, val: 'pending' },
+    )
+  })
+
+  it('reads zero when a count row is missing', async () => {
+    mockDbRows([])
+    mockDbRows([])
+    const { getFriendCounts } = await import('./friends')
+
+    expect(await getFriendCounts('u1')).toEqual({ friends: 0, requests: 0 })
   })
 })
