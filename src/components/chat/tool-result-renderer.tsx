@@ -11,6 +11,7 @@ import {
 } from '@/components/chat/event-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
+import { rendersToolResult, type DrawnCardToolName } from '@/components/chat/drawn-tool-results'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
@@ -100,6 +101,7 @@ function WeekCalendarRenderer({ weekStart, events = [] }: WeekCalendarProps): Re
   return <ClientWeekCalendar defaultWeekStart={weekStart} events={events.map(toLibraryEvent)} />
 }
 
+// Keyed exactly by DRAWN_CARD_TOOL_NAMES: a card added on one side only fails to compile.
 const componentMap = {
   showTaskCard: ChatTaskCard,
   showHabitCard: ChatHabitCard,
@@ -107,7 +109,7 @@ const componentMap = {
   showScheduleSuggestion: ScheduleSuggestion,
   showReflectionCard: ReflectionCard,
   showLifeBalance: LifeBalanceView,
-} as const
+} as const satisfies Record<DrawnCardToolName, unknown>
 
 /** A calendar event Cy proposed via `proposeEvent`, surfaced on card mount. */
 export interface EventProposal {
@@ -274,6 +276,9 @@ export function ToolResultRenderer({
   onEventResolved,
   inlineDayPreview,
 }: ToolResultRendererProps): React.JSX.Element | null {
+  // The message list hides a row by the same predicate, so it gates here too.
+  if (!rendersToolResult(toolInvocation.toolName)) return null
+
   if (toolInvocation.toolName === 'showWeekCalendar') {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = toolInvocation.result as any
@@ -316,8 +321,8 @@ export function ToolResultRenderer({
     )
   }
 
-  const Component = componentMap[toolInvocation.toolName as keyof typeof componentMap]
-  if (!Component) return null
+  // Every drawn tool not handled above is a card tool (the gate at the top).
+  const Component = componentMap[toolInvocation.toolName as DrawnCardToolName]
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return <Component {...(toolInvocation.result as any)} />
 }

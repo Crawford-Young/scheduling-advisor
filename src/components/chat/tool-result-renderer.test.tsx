@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getEventsForDay } from '@/server/actions/day-events'
 import { localDayRange } from '@/lib/chat/day-range'
+import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { ToolResultRenderer } from './tool-result-renderer'
 
 // ProposeEventResult looks the proposal's local day up ONCE and passes the
@@ -115,6 +116,51 @@ vi.mock('@/components/chat/day-proposal-preview', () => ({
 function makeInvocation(toolName: string, result: unknown) {
   return { toolCallId: 'tc1', toolName, args: {}, state: 'result' as const, result }
 }
+
+// Every live chat tool, the legacy card tools old persisted messages still
+// carry, and names the renderer has never known, with an output it can draw.
+const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
+  ['getWeekSchedule', { events: [] }],
+  ['getHabits', { habits: [] }],
+  ['createEvent', { id: 'e1' }],
+  ['createEvents', { created: 2 }],
+  ['updateEvent', { id: 'e1' }],
+  ['deleteEvent', { id: 'e1' }],
+  ['proposeAction', { action: 'Run', entityType: 'event' }],
+  ['proposeEvent', { title: 'Standup', date: '2026-06-02', start: '09:00', end: '10:00' }],
+  ['showWeekCalendar', { weekStart: '2026-06-02', events: [] }],
+  ['showScheduleSuggestion', {}],
+  ['showLifeBalance', {}],
+  ['showTaskCard', { title: 'Task', type: 'task', status: 'pending' }],
+  ['showHabitCard', { title: 'Habit', status: 'pending' }],
+  ['showGoalCard', { title: 'Goal', status: 'pending' }],
+  ['showReflectionCard', {}],
+  ['unknown', {}],
+  ['constructor', {}],
+]
+
+describe('rendersToolResult', () => {
+  it.each(TOOL_OUTPUTS)('agrees with what the renderer draws for %s', (toolName, result) => {
+    getEventsForDayMock.mockResolvedValue([])
+    const { container } = render(
+      <ToolResultRenderer toolInvocation={makeInvocation(toolName, result)} />,
+    )
+    expect(rendersToolResult(toolName)).toBe(container.childElementCount > 0)
+  })
+
+  it('draws nothing for the tools that only feed the model', () => {
+    for (const toolName of [
+      'getWeekSchedule',
+      'getHabits',
+      'createEvent',
+      'createEvents',
+      'updateEvent',
+      'deleteEvent',
+    ]) {
+      expect(rendersToolResult(toolName), toolName).toBe(false)
+    }
+  })
+})
 
 describe('ToolResultRenderer', () => {
   it('returns null for unknown tool', () => {

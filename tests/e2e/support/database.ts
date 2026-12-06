@@ -274,7 +274,7 @@ export async function deleteSession(sessionToken: string): Promise<void> {
 }
 
 /** Fixed ids, so every worker's beforeAll can insert them and only one lands. */
-const A11Y_FIXTURE_IDS = {
+export const A11Y_FIXTURE_IDS = {
   grant: '00000000-0000-4000-8000-00000000a001',
   usage: '00000000-0000-4000-8000-00000000a002',
   completedEvent: '00000000-0000-4000-8000-00000000a003',

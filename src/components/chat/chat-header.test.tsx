@@ -22,6 +22,17 @@ const baseProps = {
 }
 
 describe('ChatHeader', () => {
+  it('shows a small decorative Cy right beside the title (cybond-specs#12)', () => {
+    render(<ChatHeader title="My chat" {...baseProps} />)
+    const heading = screen.getByRole('heading', { level: 1, name: 'My chat' })
+    const avatar = heading.previousElementSibling as HTMLElement
+    expect(avatar).toHaveAttribute('aria-hidden', 'true')
+    expect(avatar.className.split(/\s+/)).toContain('size-6')
+    expect(decodeURIComponent(avatar.querySelector('img')?.getAttribute('src') ?? '')).toContain(
+      '/cy-avatar.png',
+    )
+  })
+
   it('renders conversation title', () => {
     render(<ChatHeader title="My chat" {...baseProps} />)
     expect(screen.getByText('My chat')).toBeInTheDocument()

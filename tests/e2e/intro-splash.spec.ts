@@ -23,10 +23,14 @@ for (const path of ['/definitely-not-a-real-page', '/', '/login']) {
     await page.goto(path)
     // The gate did mark this first load; the page simply has no splash.
     await expect(page.locator('html')).toHaveAttribute('data-intro', 'pending')
-    expect(await headingIsTopElement(page)).toBe(true)
     await expect(page.locator('[data-intro-cover]')).toHaveCount(0)
-    // Not used up here: the intro still plays on the first app page.
-    expect(await page.evaluate((key) => localStorage.getItem(key), INTRO_STORAGE_KEY)).toBeNull()
+    // One-shot evaluates are not retried, and the dev server can reload a page
+    // it has just compiled, destroying their execution context: retry them.
+    await expect(async () => {
+      expect(await headingIsTopElement(page)).toBe(true)
+      // Not used up here: the intro still plays on the first app page.
+      expect(await page.evaluate((key) => localStorage.getItem(key), INTRO_STORAGE_KEY)).toBeNull()
+    }).toPass()
   })
 }
 

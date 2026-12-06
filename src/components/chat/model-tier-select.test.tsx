@@ -4,6 +4,7 @@ import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { ModelTierSelect } from './model-tier-select'
 
 let triggerAriaLabel: string | undefined
+let triggerClassName: string | undefined
 
 vi.mock('@/lib/ui', () => ({
   Select: ({
@@ -26,8 +27,15 @@ vi.mock('@/lib/ui', () => ({
       {children}
     </select>
   ),
-  SelectTrigger: ({ 'aria-label': ariaLabel }: { 'aria-label'?: string }) => {
+  SelectTrigger: ({
+    'aria-label': ariaLabel,
+    className,
+  }: {
+    'aria-label'?: string
+    className?: string
+  }) => {
     triggerAriaLabel = ariaLabel
+    triggerClassName = className
     return null
   },
   SelectValue: () => null,
@@ -44,6 +52,7 @@ function select(): HTMLSelectElement {
 describe('ModelTierSelect', () => {
   beforeEach(() => {
     triggerAriaLabel = undefined
+    triggerClassName = undefined
   })
 
   it('renders the stored tier as the selected value', () => {
@@ -68,6 +77,18 @@ describe('ModelTierSelect', () => {
   it('labels the trigger "Model"', () => {
     render(<ModelTierSelect value="sonnet" onChange={() => {}} />)
     expect(triggerAriaLabel).toBe('Model')
+  })
+
+  it('gives the trigger a fixed width by default, so the label never shifts it', () => {
+    render(<ModelTierSelect value="sonnet" onChange={() => {}} />)
+    expect(triggerClassName?.split(/\s+/)).toContain('w-[8.5rem]')
+  })
+
+  it('sizes a compact trigger to its label, in small text, for a narrow header', () => {
+    render(<ModelTierSelect value="sonnet" onChange={() => {}} compact />)
+    const classes = triggerClassName?.split(/\s+/)
+    expect(classes).toEqual(expect.arrayContaining(['h-8', 'w-auto', 'text-xs']))
+    expect(classes).not.toContain('w-[8.5rem]')
   })
 
   it('is enabled by default', () => {

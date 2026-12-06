@@ -2,6 +2,7 @@
 import * as React from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/lib/ui'
+import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
@@ -31,17 +32,20 @@ export function ChatHeader({
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         <span className="text-xs">Reflections</span>
       </Button>
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            {/* The conversation title is the /chat/<id> page heading. */}
-            <h1 className="text-foreground min-w-0 flex-1 truncate px-4 text-center text-sm font-medium">
-              {displayTitle}
-            </h1>
-          </TooltipTrigger>
-          <TooltipContent>{displayTitle}</TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <div className="flex min-w-0 flex-1 items-center justify-center gap-2 px-4">
+        <CyAvatar size="sm" />
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              {/* The conversation title is the /chat/<id> page heading. */}
+              <h1 className="text-foreground min-w-0 truncate text-sm font-medium">
+                {displayTitle}
+              </h1>
+            </TooltipTrigger>
+            <TooltipContent>{displayTitle}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </div>
       <ModelTierSelect value={model} onChange={onModelChange} />
     </header>
   )

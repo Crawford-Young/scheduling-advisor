@@ -1,6 +1,6 @@
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
-import { seedAccessibilityFixtures } from '../support/database'
+import { A11Y_FIXTURE_IDS, seedAccessibilityFixtures } from '../support/database'
 import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // cybond-specs#11 WP4: the status tones moved from raw palette classes to the
@@ -98,6 +98,40 @@ for (const theme of THEMES) {
     })
     await save.click()
     await expect(page.getByText('Settings saved.')).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+}
+
+// cybond-specs#12 put Cy's avatar in the chat popup header, the fab and the
+// /chat page header and assistant rows: both surfaces, both themes.
+for (const theme of THEMES) {
+  test(`the open Cy popup has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto('/habits')
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await page.getByRole('button', { name: 'Open Cy' }).click()
+    const panel = page.getByRole('dialog', { name: 'Cy assistant' })
+    // The composer mounts once the latest conversation has loaded.
+    await expect(panel.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+  })
+
+  test(`a /chat conversation has no WCAG AA axe violations in the ${theme} theme`, async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await page.goto(`/chat/${A11Y_FIXTURE_IDS.general}`)
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await expect(page.getByRole('heading', { level: 1, name: 'Planning the week' })).toBeVisible()
+    await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })
