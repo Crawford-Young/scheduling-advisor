@@ -113,7 +113,6 @@ describe('AppLayout sidebar brand (cybond-specs#12)', () => {
   }
 
   it('shows the Twin Link crest in the accent text tone beside the wordmark, no raster logo', async () => {
-    stubPhone(false)
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
@@ -126,6 +125,7 @@ describe('AppLayout sidebar brand (cybond-specs#12)', () => {
   })
 
   it('keeps the crest and an accessible Cybond name on the collapsed rail', async () => {
+    localStorage.setItem('sidebar-collapsed', 'true')
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')

@@ -201,9 +201,11 @@ export function ChatPopup(): React.JSX.Element | null {
           position={fabStyle ? 'static' : 'fixed'}
           // The fixed fab (bottom-6) rests above a page's sticky action bar
           // (component-library#251); a dragged fab lifts in useFabPosition.
-          className={fabStyle ? undefined : 'mb-(--sticky-action-bar-height)'}
+          className={cn(
+            'border-accent bg-surface hover:bg-surface-raised border-2',
+            !fabStyle && 'mb-(--sticky-action-bar-height)',
+          )}
           onClick={handleFabClick}
-          className="border-accent bg-surface hover:bg-surface-raised border-2"
         />
       </div>
     )
