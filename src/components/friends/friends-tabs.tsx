@@ -10,7 +10,7 @@ import type { FriendRequestEntry, FriendUser } from '@/server/queries/friends'
 
 // Below this many people in total a filter is a row of chrome with nothing to
 // narrow; the Add friend dialog already searches everyone.
-const FILTER_MIN_TOTAL = 6
+export const FILTER_MIN_TOTAL = 6
 
 interface FriendsTabsProps {
   readonly friends: readonly FriendUser[]
@@ -28,9 +28,11 @@ function matchesQuery(user: FriendUser, needle: string): boolean {
 export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): React.JSX.Element {
   const [query, setQuery] = React.useState('')
   const [addOpen, setAddOpen] = React.useState(false)
-  const needle = query.trim().toLowerCase()
-  const isFiltered = needle !== ''
   const showFilter = friends.length + incoming.length + outgoing.length >= FILTER_MIN_TOTAL
+  // A query typed before the list shrank below the threshold must not keep
+  // filtering once its input is gone.
+  const needle = showFilter ? query.trim().toLowerCase() : ''
+  const isFiltered = needle !== ''
   const relations = React.useMemo(
     () => buildRelationMap(friends, incoming, outgoing),
     [friends, incoming, outgoing],
@@ -41,7 +43,7 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
       <PageHeader
         title="Friends"
         action={
-          <Button type="button" onClick={() => setAddOpen(true)}>
+          <Button type="button" className="min-h-11" onClick={() => setAddOpen(true)}>
             <UserPlus className="h-4 w-4" />
             Add friend
           </Button>
@@ -51,16 +53,16 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
           persistently rendered dialog would serve the abandoned search on reopen. */}
       {addOpen && <AddFriendDialog open onOpenChange={setAddOpen} relations={relations} />}
       <Tabs defaultValue="friends" className="space-y-4">
-        <TabsList>
-          <TabsTrigger value="friends">
+        <TabsList className="h-auto min-h-11">
+          <TabsTrigger value="friends" className="min-h-11">
             Friends
             <span className="text-muted-foreground ml-1.5 text-xs">{friends.length}</span>
           </TabsTrigger>
-          <TabsTrigger value="requests">
+          <TabsTrigger value="requests" className="min-h-11">
             Requests
             <span className="text-muted-foreground ml-1.5 text-xs">{incoming.length}</span>
           </TabsTrigger>
-          <TabsTrigger value="sent">
+          <TabsTrigger value="sent" className="min-h-11">
             Sent
             <span className="text-muted-foreground ml-1.5 text-xs">{outgoing.length}</span>
           </TabsTrigger>

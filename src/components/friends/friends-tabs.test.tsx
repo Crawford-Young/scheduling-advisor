@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { FriendsTabs } from './friends-tabs'
+import { FILTER_MIN_TOTAL, FriendsTabs } from './friends-tabs'
 import type { FriendRequestEntry, FriendUser } from '@/server/queries/friends'
 
 vi.mock('./friends-list', () => ({
@@ -80,6 +80,12 @@ const FILLERS: readonly FriendUser[] = Array.from({ length: 5 }, (_, i) =>
   }),
 )
 
+function manyUsers(n: number): readonly FriendUser[] {
+  return Array.from({ length: n }, (_, i) =>
+    makeUser({ friendshipId: `m-${i}`, userId: `u-m-${i}`, username: `m${i}`, name: `M ${i}` }),
+  )
+}
+
 describe('FriendsTabs', () => {
   it('puts the title and Add friend on one row, with the tabs directly below', () => {
     render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
@@ -98,6 +104,43 @@ describe('FriendsTabs', () => {
 
     rerender(<FriendsTabs friends={FILLERS} incoming={[makeRequest()]} outgoing={[]} />)
     expect(screen.getByRole('searchbox', { name: 'Search friends' })).toBeInTheDocument()
+  })
+
+  it('keeps the page rhythm (space-y-6) on its root', () => {
+    const { container } = render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
+    expect(container.firstElementChild).toHaveClass('space-y-6')
+  })
+
+  it('gives Add friend and every tab trigger a 44px phone target', () => {
+    render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
+    expect(screen.getByRole('button', { name: 'Add friend' })).toHaveClass('min-h-11')
+    expect(screen.getByRole('tablist')).toHaveClass('min-h-11', 'h-auto')
+    for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveClass('min-h-11')
+  })
+
+  it.each([
+    [FILTER_MIN_TOTAL - 1, false],
+    [FILTER_MIN_TOTAL, true],
+  ])('with a total of %i the filter visibility is %s', (total, visible) => {
+    render(<FriendsTabs friends={manyUsers(total)} incoming={[]} outgoing={[]} />)
+    expect(!!screen.queryByRole('searchbox')).toBe(visible)
+  })
+
+  it('drops an active query when the total falls below the threshold', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(
+      <FriendsTabs friends={FILLERS} incoming={[makeRequest()]} outgoing={[]} />,
+    )
+    await user.type(screen.getByRole('searchbox', { name: 'Search friends' }), 'zzz-no-match')
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '0')
+
+    rerender(<FriendsTabs friends={FILLERS.slice(0, 2)} incoming={[]} outgoing={[makeRequest()]} />)
+
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '2')
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-filtered', 'false')
+    await user.click(screen.getByRole('tab', { name: 'Sent 1' }))
+    expect(await screen.findByTestId('outgoing-list')).toHaveAttribute('data-count', '1')
   })
 
   it('defaults to the Friends tab', () => {

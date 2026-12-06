@@ -37,13 +37,21 @@ describe('FriendsLoading', () => {
     expect(viewTransition).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  it('renders a busy, width-matched skeleton container (heading, tab bar, search, row group)', () => {
+  it('renders a busy, width-matched skeleton container (title row, tab bar, row group; no filter block)', () => {
     const { container } = render(<FriendsLoading />)
 
     const busyContainer = container.querySelector('[aria-busy="true"]')
     expect(busyContainer).not.toBeNull()
     expect(busyContainer).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
-    expect(busyContainer?.children).toHaveLength(4)
+    expect(busyContainer?.children).toHaveLength(3)
+  })
+
+  it('puts the title and Add button skeletons on one row', () => {
+    const { container } = render(<FriendsLoading />)
+
+    const header = container.querySelector('[aria-busy="true"]')?.firstElementChild
+    expect(header).toHaveClass('flex', 'items-center', 'justify-between')
+    expect(header?.children).toHaveLength(2)
   })
 
   it('renders four row skeletons inside the row group', () => {
