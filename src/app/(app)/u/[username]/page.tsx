@@ -2,18 +2,24 @@ import * as React from 'react'
 import { ViewTransition } from 'react'
 import { auth } from '@/auth'
 import { redirect, notFound } from 'next/navigation'
-import { getProfileByUsername, getProfileWeekEvents } from '@/server/queries/profile'
+import {
+  getFriendPreviewWeekEvents,
+  getProfileByUsername,
+  getProfileWeekEvents,
+} from '@/server/queries/profile'
 import { getFriendshipBetween, type FriendshipRow } from '@/server/queries/friends'
 import { ProfileHeader } from '@/components/profile/profile-header'
 import { ProfileWeekView } from '@/components/profile/profile-week-view'
 import { FriendButton, type FriendshipView } from '@/components/profile/friend-button'
+import { FriendPreviewBanner } from '@/components/profile/friend-preview-banner'
+import { isFriendPreview } from '@/lib/profile-preview'
 import { StaggerReveal } from '@/lib/ui'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { resolveWeekStart } from '@/lib/calendar-week-param'
 
 interface ProfilePageProps {
   readonly params: Promise<{ username: string }>
-  readonly searchParams: Promise<{ week?: string }>
+  readonly searchParams: Promise<{ week?: string; as?: string | string[] }>
 }
 
 interface FriendshipViewResult {
@@ -52,10 +58,15 @@ export default async function ProfilePage({
   const identity = await getProfileByUsername(session.user.id, username)
   if (identity === null) notFound()
 
-  const { week } = await searchParams
+  const { week, as } = await searchParams
   const timeZone = await getViewerTimeZone()
   const weekStart = resolveWeekStart(week, timeZone)
-  const events = await getProfileWeekEvents(session.user.id, identity.id, weekStart, timeZone)
+  // `?as=friend` (cybond-specs#17) is honoured for the owner ONLY: their own
+  // rows through the resolver's friend row. Anyone else's param is ignored.
+  const preview = identity.isOwner && isFriendPreview(as)
+  const events = preview
+    ? await getFriendPreviewWeekEvents(session.user.id, weekStart, timeZone)
+    : await getProfileWeekEvents(session.user.id, identity.id, weekStart, timeZone)
 
   const friendship = identity.isOwner
     ? null
@@ -65,7 +76,8 @@ export default async function ProfilePage({
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-5xl space-y-6 sm:space-y-8">
-        <StaggerReveal>
+        <StaggerReveal className="space-y-4">
+          {preview && <FriendPreviewBanner />}
           <ProfileHeader
             identity={identity}
             action={
