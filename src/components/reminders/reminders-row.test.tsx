@@ -21,6 +21,7 @@ const VAPID_KEY = 'BAEC_v8'
 const DENIED = 'Notifications are blocked for Cybond. Allow them in your settings, then try again.'
 const UNSUPPORTED =
   "This browser can't show reminders. On iPhone, add Cybond to your Home Screen first."
+const UNAVAILABLE = /can't reach this browser's notifications/i
 const ON_ERROR = "Couldn't turn on reminders. Try again."
 const OFF_ERROR = "Couldn't turn off reminders. Try again."
 
@@ -54,7 +55,7 @@ describe('RemindersRow', () => {
   describe('when the account flag is on but this device is not set up', () => {
     const NOT_HERE = /not on this device/i
 
-    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported']])(
+    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported'], ['unavailable']])(
       'keeps the switch On with a device hint (%s)',
       async (state) => {
         deviceState.mockResolvedValue(state)
@@ -79,11 +80,16 @@ describe('RemindersRow', () => {
       second.unmount()
 
       deviceState.mockResolvedValue('unsupported')
-      render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+      const third = render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(UNSUPPORTED))
+      third.unmount()
+
+      deviceState.mockResolvedValue('unavailable')
+      render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(UNAVAILABLE))
     })
 
-    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported']])(
+    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported'], ['unavailable']])(
       'turning it off from here clears the account flag and the hint (%s)',
       async (state) => {
         deviceState.mockResolvedValue(state)
@@ -167,9 +173,10 @@ describe('RemindersRow', () => {
     expect(screen.getByRole('status')).toHaveTextContent('')
   })
 
-  it.each<[PushSubscribeOutcome, string]>([
+  it.each<[PushSubscribeOutcome, string | RegExp]>([
     ['denied', DENIED],
     ['unsupported', UNSUPPORTED],
+    ['unavailable', UNAVAILABLE],
     ['failed', ON_ERROR],
   ])('when subscribing ends %s it says why and leaves the flag off', async (outcome, message) => {
     subscribe.mockResolvedValue(outcome)

@@ -17,6 +17,7 @@ const UNSUPPORTED =
   "This browser can't show reminders. On iPhone, add Cybond to your Home Screen first."
 const NOT_HERE =
   'Reminders are on for your account but not on this device. Turn them off and on again to get them here.'
+const UNAVAILABLE = "Can't reach this browser's notifications right now. Reload and try again."
 const ON_ERROR = "Couldn't turn on reminders. Try again."
 const OFF_ERROR = "Couldn't turn off reminders. Try again."
 
@@ -24,11 +25,13 @@ const DEVICE_MESSAGES: Readonly<Record<Exclude<PushDeviceState, 'active'>, strin
   inactive: NOT_HERE,
   denied: DENIED,
   unsupported: UNSUPPORTED,
+  unavailable: UNAVAILABLE,
 }
 
 const SUBSCRIBE_MESSAGES: Readonly<Record<Exclude<PushSubscribeOutcome, 'subscribed'>, string>> = {
   denied: DENIED,
   unsupported: UNSUPPORTED,
+  unavailable: UNAVAILABLE,
   failed: ON_ERROR,
 }
 

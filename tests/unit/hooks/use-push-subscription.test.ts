@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { usePushSubscription } from '@/hooks/use-push-subscription'
+import { SERVICE_WORKER_READY_TIMEOUT_MS, usePushSubscription } from '@/hooks/use-push-subscription'
 
 const { mockSubscribeToPush, mockUnsubscribeFromPush } = vi.hoisted(() => ({
   mockSubscribeToPush: vi
@@ -34,8 +34,10 @@ function setupPushManager(opts: {
   supported?: boolean
   permission?: NotificationPermission
   subscription?: PushSubscription | null
+  /** A worker that never becomes ready (none registered, e.g. outside production). */
+  neverReady?: boolean
 }) {
-  const { supported = true, permission = 'granted', subscription = null } = opts
+  const { supported = true, permission = 'granted', subscription = null, neverReady } = opts
 
   if (!supported) {
     Object.defineProperty(window, 'PushManager', { value: undefined, configurable: true })
@@ -54,9 +56,11 @@ function setupPushManager(opts: {
 
   Object.defineProperty(navigator, 'serviceWorker', {
     value: {
-      ready: Promise.resolve({
-        pushManager: { subscribe: mockSubscribe, getSubscription: mockGetSubscription },
-      }),
+      ready: neverReady
+        ? new Promise(() => {})
+        : Promise.resolve({
+            pushManager: { subscribe: mockSubscribe, getSubscription: mockGetSubscription },
+          }),
     },
     configurable: true,
   })
@@ -258,5 +262,68 @@ describe('usePushSubscription', () => {
       p256dh: '',
       auth: '',
     })
+  })
+
+  describe('when the service worker never becomes ready', () => {
+    beforeEach(() => {
+      vi.useFakeTimers()
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('waits five seconds', () => {
+      expect(SERVICE_WORKER_READY_TIMEOUT_MS).toBe(5_000)
+    })
+
+    it('deviceState reports unavailable once the wait runs out, not before', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let state: string | undefined
+      void result.current.deviceState().then((value) => {
+        state = value
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS - 1)
+      expect(state).toBeUndefined()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(state).toBe('unavailable')
+    })
+
+    it('subscribe reports unavailable and saves nothing', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let outcome: string | undefined
+      void result.current.subscribe(VAPID_KEY).then((value) => {
+        outcome = value
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS)
+      expect(outcome).toBe('unavailable')
+      expect(mockSubscribeToPush).not.toHaveBeenCalled()
+    })
+
+    it('unsubscribe settles with nothing to remove', async () => {
+      setupPushManager({ permission: 'granted', neverReady: true })
+      const { result } = renderHook(() => usePushSubscription())
+      let settled = false
+      void result.current.unsubscribe().then(() => {
+        settled = true
+      })
+
+      await vi.advanceTimersByTimeAsync(SERVICE_WORKER_READY_TIMEOUT_MS)
+      expect(settled).toBe(true)
+      expect(mockUnsubscribeFromPush).not.toHaveBeenCalled()
+    })
+  })
+
+  it('clears the wait once the service worker is ready', async () => {
+    vi.useFakeTimers()
+    setupPushManager({ permission: 'granted', subscription: makePushSubscription() })
+    const { result } = renderHook(() => usePushSubscription())
+
+    expect(await result.current.deviceState()).toBe('active')
+    expect(vi.getTimerCount()).toBe(0)
+    vi.useRealTimers()
   })
 })
