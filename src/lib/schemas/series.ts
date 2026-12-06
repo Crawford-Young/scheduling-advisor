@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibility'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
+import { reminderShape } from '@/lib/schemas/reminders'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -64,6 +65,8 @@ const seriesBaseShape = z.object({
   details: detailBlocksSchema.optional(),
   // Fixed (cybond-specs#9) — a fill field, never generation-affecting.
   fixed: z.boolean().optional(),
+  // Reminder lead time (cybond-specs#5) — a fill field like tracking.
+  ...reminderShape,
   freq: seriesFreqSchema,
   weekdays: z.array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY)).nonempty().optional(),
   dayOfMonth: z.number().int().min(MIN_DAY_OF_MONTH).max(MAX_DAY_OF_MONTH).optional(),

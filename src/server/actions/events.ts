@@ -76,6 +76,7 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
       weeklyTarget: data.weeklyTarget ?? null,
       fixed: data.fixed ?? false,
       details: data.details ?? [],
+      remindMinutesBefore: data.remindMinutesBefore ?? null,
     })
     .returning()
 
@@ -164,6 +165,17 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (fields.weeklyTarget !== undefined) updateValues.weeklyTarget = fields.weeklyTarget
   // A details payload replaces the whole list; it was validated as a whole above.
   if (fields.details !== undefined) updateValues.details = fields.details
+  if (fields.remindMinutesBefore !== undefined) {
+    updateValues.remindMinutesBefore = fields.remindMinutesBefore
+  }
+  // Reminders (cybond-specs#5): a moved start or a new lead time re-arms the
+  // reminder, so the sender (which only picks unsent rows) sends it again.
+  const startMoved =
+    fields.startAt !== undefined && instantMs(fields.startAt) !== instantMs(current.startAt)
+  const leadChanged =
+    fields.remindMinutesBefore !== undefined &&
+    fields.remindMinutesBefore !== current.remindMinutesBefore
+  if (startMoved || leadChanged) updateValues.reminderSentAt = null
 
   const [updated] = await db
     .update(events)
