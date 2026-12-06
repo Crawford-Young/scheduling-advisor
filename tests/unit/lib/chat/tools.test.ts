@@ -809,6 +809,44 @@ describe('buildChatTools (habits model)', () => {
       },
     )
 
+    it('repairs a stored plan with an invalid diagram, appends, and stores the repaired list', async () => {
+      vi.mocked(updateEvent).mockResolvedValueOnce({ data: { id: EVENT_ID } } as never)
+      storedDetails([
+        {
+          ...EXERCISE,
+          plan: {
+            routes: [
+              {
+                ...PLAN.routes[0]!,
+                items: [{ ...PLAN.routes[0]!.items[0]!, diagram: { shapes: [{ kind: 'blob' }] } }],
+              },
+            ],
+          },
+        },
+      ])
+      const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toMatchObject({ data: { id: EVENT_ID } })
+      const sent = vi.mocked(updateEvent).mock.calls[0]![0] as { details: unknown[] }
+      expect(sent.details).toEqual([
+        { ...EXERCISE, shared: false },
+        { ...NOTE, shared: false },
+      ])
+      expect(JSON.stringify(sent.details)).not.toContain('blob')
+    })
+
+    it('still refuses a stored list that is invalid beyond its diagrams, with no write', async () => {
+      storedDetails([{ ...EXERCISE, plan: { routes: 'nope' } }])
+      const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {
+        id: EVENT_ID,
+        addDetails: [NOTE],
+      })
+      expect(result).toEqual({ error: expect.stringMatching(/stored details are invalid/) })
+      expect(updateEvent).not.toHaveBeenCalled()
+    })
+
     it('refuses to add to an event whose stored list is invalid, rather than overwrite it', async () => {
       storedDetails([{ id: 'z', kind: 'video' }])
       const result = await execute(buildChatTools('u1', 'UTC'), 'updateEvent', {

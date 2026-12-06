@@ -12,7 +12,11 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
 import { cleanModelDetails } from '@/lib/chat/model-details'
-import { detailBlocksSchema, type DetailBlock } from '@/lib/schemas/detail-blocks'
+import {
+  detailBlocksSchema,
+  parseModelDetailBlocks,
+  type DetailBlock,
+} from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 
 export const CHAT_TOOL_NAMES = [
@@ -219,7 +223,9 @@ async function appendDetails(
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
     .limit(1)
   if (row === undefined) return NOT_FOUND
-  const stored = detailBlocksSchema.safeParse(row.details ?? [])
+  // The same diagram repair stored reads apply (#96), so a plan whose only fault is a
+  // now-invalid diagram still accepts an append, and the write stores the repaired list.
+  const stored = parseModelDetailBlocks(row.details ?? [], () => undefined)
   if (!stored.success) {
     return { error: "This event's stored details are invalid, so nothing can be added to them" }
   }
