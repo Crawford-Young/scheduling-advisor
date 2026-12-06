@@ -75,6 +75,7 @@ export async function generateEventsForSeries(series: SeriesRow, now: Date): Pro
         tracked: seed.tracked,
         weeklyTarget: seed.weeklyTarget,
         fixed: seed.fixed,
+        remindMinutesBefore: seed.remindMinutesBefore,
         details: seed.details,
         startAt: seed.startAt,
         endAt: seed.endAt,

@@ -29,6 +29,7 @@ function makeSeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries
     tracked: false,
     weeklyTarget: null,
     fixed: false,
+    remindMinutesBefore: null,
     details: [],
     freq: 'daily',
     weekdays: null,
@@ -115,6 +116,7 @@ describe('generateSeriesSeeds — seed shape', () => {
         tracked: false,
         weeklyTarget: null,
         fixed: false,
+        remindMinutesBefore: null,
         details: [],
         startAt: new Date('2026-01-07T06:00:00.000Z'),
         endAt: new Date('2026-01-07T06:45:00.000Z'),
@@ -172,6 +174,13 @@ describe('generateSeriesSeeds — tracking fill fields', () => {
     const series = makeSeries({ freq: 'daily' })
     const [seed] = generateSeriesSeeds({ series, window })
     expect(seed).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
+  })
+
+  it('stamps the reminder lead time onto every seed (cybond-specs#5)', () => {
+    const series = makeSeries({ freq: 'daily', remindMinutesBefore: 30 })
+    const seeds = generateSeriesSeeds({ series, window })
+    expect(seeds).toHaveLength(3)
+    for (const seed of seeds) expect(seed.remindMinutesBefore).toBe(30)
   })
 })
 

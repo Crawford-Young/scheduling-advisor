@@ -54,6 +54,8 @@ export interface GeneratedEventSeed {
   readonly weeklyTarget: number | null
   // Fixed (cybond-specs#9) — a fill field like tracking.
   readonly fixed: boolean
+  // Reminder lead time in minutes (cybond-specs#5) — a fill field like tracking.
+  readonly remindMinutesBefore: number | null
   readonly details: readonly DetailBlock[]
   readonly startAt: Date
   readonly endAt: Date
@@ -74,6 +76,8 @@ export interface GenerationSeries {
   readonly weeklyTarget: number | null
   // Fixed (cybond-specs#9) — a fill field, never generation-affecting.
   readonly fixed: boolean
+  // Reminder lead time (cybond-specs#5) — a fill field, never generation-affecting.
+  readonly remindMinutesBefore: number | null
   readonly details: readonly DetailBlock[]
   readonly freq: 'daily' | 'weekly' | 'monthly' | 'yearly'
   readonly weekdays: readonly number[] | null
@@ -302,6 +306,7 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           tracked: series.tracked,
           weeklyTarget: series.weeklyTarget,
           fixed: series.fixed,
+          remindMinutesBefore: series.remindMinutesBefore,
           details: series.details,
           startAt: slotStart,
           endAt: new Date(t + series.durationMin * MS_PER_MINUTE),

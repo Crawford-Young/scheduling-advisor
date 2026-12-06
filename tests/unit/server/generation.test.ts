@@ -208,6 +208,28 @@ describe('generateEventsForSeries', () => {
     expect(insertedRows[0]).toMatchObject({ tracked: false, weeklyTarget: null, details: [] })
   })
 
+  it('stamps every inserted seed with the series reminder lead time, unsent', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const series = makeSeriesRow({ id: 'series-1', remindMinutesBefore: 10 })
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows.length).toBeGreaterThan(0)
+    for (const row of insertedRows) {
+      expect(row.remindMinutesBefore).toBe(10)
+      expect(row).not.toHaveProperty('reminderSentAt')
+    }
+  })
+
+  it('stamps no reminder when the series has none', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    await generateEventsForSeries(makeSeriesRow({ id: 'series-1' }), now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows[0]).toMatchObject({ remindMinutesBefore: null })
+  })
+
   it('advances the mark even when zero seeds are due', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')
     const series = makeSeriesRow({
