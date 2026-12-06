@@ -62,7 +62,14 @@ export function CheckoutButton({
   }
 
   return (
-    <Button variant={variant} onClick={handleClick} disabled={loading} className="w-full">
+    // A 44px control that hugs its label in a phone offer row and fills the
+    // card from sm.
+    <Button
+      variant={variant}
+      onClick={handleClick}
+      disabled={loading}
+      className="min-h-11 shrink-0 sm:w-full"
+    >
       {loading ? 'Redirecting…' : label}
     </Button>
   )
@@ -78,7 +85,7 @@ export function ManageSubscriptionButton(): React.JSX.Element {
   }
 
   return (
-    <Button variant="outline" onClick={handleManage} disabled={loading}>
+    <Button variant="outline" className="min-h-11" onClick={handleManage} disabled={loading}>
       {loading ? 'Redirecting…' : 'Manage subscription'}
     </Button>
   )

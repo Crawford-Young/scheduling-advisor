@@ -44,6 +44,13 @@ describe('CheckoutButton', () => {
     expect(screen.getByRole('button', { name: /get starter/i })).toBeInTheDocument()
   })
 
+  it('is a 44px control, full width only from sm, so an offer row stays compact on phones', () => {
+    render(
+      <CheckoutButton payload={{ type: 'subscription', tier: 'starter' }} label="Get Starter" />,
+    )
+    expect(screen.getByRole('button')).toHaveClass('min-h-11', 'sm:w-full')
+  })
+
   it('posts the correct subscription payload to /api/stripe/checkout', async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       json: () => Promise.resolve({ url: 'https://checkout.stripe.com/pay/cs_test' }),
@@ -198,6 +205,11 @@ describe('CheckoutButton', () => {
 })
 
 describe('ManageSubscriptionButton', () => {
+  it('is a 44px tap target on phones', () => {
+    render(<ManageSubscriptionButton />)
+    expect(screen.getByRole('button', { name: /manage subscription/i })).toHaveClass('min-h-11')
+  })
+
   it('renders manage subscription label', () => {
     render(<ManageSubscriptionButton />)
     expect(screen.getByRole('button', { name: /manage subscription/i })).toBeInTheDocument()
