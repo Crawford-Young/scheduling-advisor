@@ -266,6 +266,26 @@ describe('RemindersRow', () => {
     expect(reminderSwitch()).toHaveAttribute('aria-disabled', 'false')
   })
 
+  // The live region must exist before its text appears, but while empty it
+  // must not add the Row's wrapped-line gap under the switch.
+  it('keeps the empty status region out of the row layout until it has text', async () => {
+    subscribe.mockResolvedValue('denied')
+    renderRow()
+    const status = screen.getByRole('status')
+    const rowLine = reminderSwitch().parentElement!
+
+    expect(status).toHaveTextContent(/^$/)
+    expect(status).toHaveClass('sr-only')
+    expect(rowLine).not.toContainElement(status)
+
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(DENIED))
+    expect(screen.getByRole('status')).toBe(status)
+    expect(status).not.toHaveClass('sr-only')
+    expect(rowLine).not.toContainElement(status)
+  })
+
   it('ties the switch to its description and to the message', async () => {
     subscribe.mockResolvedValue('denied')
     renderRow()

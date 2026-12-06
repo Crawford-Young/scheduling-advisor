@@ -113,25 +113,35 @@ export function RemindersRow({
     void turn(checked)
   }
 
+  const text = message || (missingHere ? DEVICE_MESSAGES[device] : '')
+
+  // The live region sits outside the Row's children: it has to exist before
+  // its text appears, and while empty it stays out of flow (sr-only) so the
+  // Row does not wrap an empty line and its gap under the switch.
   return (
-    <Row
-      label="Reminders"
-      htmlFor={switchId}
-      description="Get a notification on this device before an event you set a reminder on."
-      descriptionId={descriptionId}
-      trailing={
-        <Switch
-          id={switchId}
-          aria-describedby={`${descriptionId} ${messageId}`}
-          aria-disabled={pending}
-          checked={enabled}
-          onCheckedChange={handleCheckedChange}
-        />
-      }
-    >
-      <p id={messageId} role="status" className="text-muted-foreground text-xs">
-        {message || (missingHere ? DEVICE_MESSAGES[device] : '')}
+    <div>
+      <Row
+        label="Reminders"
+        htmlFor={switchId}
+        description="Get a notification on this device before an event you set a reminder on."
+        descriptionId={descriptionId}
+        trailing={
+          <Switch
+            id={switchId}
+            aria-describedby={`${descriptionId} ${messageId}`}
+            aria-disabled={pending}
+            checked={enabled}
+            onCheckedChange={handleCheckedChange}
+          />
+        }
+      />
+      <p
+        id={messageId}
+        role="status"
+        className={text ? 'text-muted-foreground pb-2 text-xs' : 'sr-only'}
+      >
+        {text}
       </p>
-    </Row>
+    </div>
   )
 }

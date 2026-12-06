@@ -159,7 +159,8 @@ describe('IntegrationsSection', () => {
         HTMLElement,
       ]
       expect(install).toHaveTextContent('Install Cybond')
-      expect(remindersRow).toHaveClass('min-h-12')
+      // The list item wraps a Row plus the row's live region, kept outside the Row.
+      expect(reminders.parentElement).toHaveClass('min-h-12')
       expect(remindersRow).toContainElement(reminders)
       expect(
         google.compareDocumentPosition(install) & Node.DOCUMENT_POSITION_FOLLOWING,
