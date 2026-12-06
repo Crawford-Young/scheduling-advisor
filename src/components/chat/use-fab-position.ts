@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import { STICKY_ACTION_BAR_HEIGHT_VAR } from '@/components/ui-shims/sticky-action-bar'
 
 export const DRAG_THRESHOLD_PX = 5
 // Padding kept from the open right/bottom viewport edges (no app chrome there).
@@ -23,6 +24,7 @@ const SIDEBAR_SELECTOR = 'aside[aria-label="Main sidebar"]'
 // rather than a snap-jitter.
 export const SNAP_TRANSITION_MS = 380
 const SNAP_TRANSITION_EASE = 'ease-out'
+const STICKY_BAR_LIFT = `calc(-1 * var(${STICKY_ACTION_BAR_HEIGHT_VAR}, 0px))`
 const SNAP_TRANSITION = `left ${SNAP_TRANSITION_MS}ms ${SNAP_TRANSITION_EASE}, top ${SNAP_TRANSITION_MS}ms ${SNAP_TRANSITION_EASE}`
 // Value parity with the lib ChatFab fixed variant's Tailwind `z-30` -- the
 // custom-positioned fab renders `static` inside this hook's own wrapper div
@@ -471,6 +473,9 @@ export function useFabPosition(): UseFabPositionResult {
       left: currentPixel.left,
       top: currentPixel.top,
       zIndex: FAB_Z_INDEX,
+      // A bottom-corner fab rests above a page's sticky action bar
+      // (component-library#251); the var is unset while no bar is mounted.
+      ...(storedPosition.corner.startsWith('bottom') && { marginTop: STICKY_BAR_LIFT }),
     }
     return isSettling ? { ...settled, transition: SNAP_TRANSITION } : settled
   }, [liveDrag, storedPosition, currentPixel, isSettling])

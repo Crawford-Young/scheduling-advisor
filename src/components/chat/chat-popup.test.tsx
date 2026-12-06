@@ -179,6 +179,14 @@ describe('ChatPopup', () => {
       expect(screen.queryByTestId('chat-surface')).not.toBeInTheDocument()
     })
 
+    it('lifts the default fab above a sticky action bar (component-library#251)', () => {
+      render(<ChatPopup />)
+      // The fixed fab sits bottom-6; its bottom margin is the bar's published height.
+      expect(screen.getByRole('button', { name: 'Open Cy' })).toHaveClass(
+        'mb-(--sticky-action-bar-height)',
+      )
+    })
+
     it('opens the panel when the fab is clicked', async () => {
       render(<ChatPopup />)
       openFab()
