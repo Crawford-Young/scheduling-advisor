@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs } from '@/db/schema'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
 import { updateCalendarPrefsSchema, updateWakeSleepSchema } from '@/lib/schemas/calendar-prefs'
 
@@ -91,15 +91,8 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
   if (!session?.user?.id) return { error: 'Unauthorized' }
   const userId = session.user.id
 
-  // An unreachable limiter (Upstash) must read as an error result, not an unhandled throw.
-  let allowed: boolean
-  try {
-    allowed = (await ratelimit.limit(userId)).success
-  } catch (error) {
-    reportError(error)
-    return { error: 'Failed to check the rate limit' }
-  }
-  if (!allowed) return { error: 'Too many requests' }
+  // The shared guard fails OPEN (saving your own flag is not AI or money work).
+  if ((await checkRateLimit(userId)) === 'limited') return { error: 'Too many requests' }
 
   const parsed = remindersEnabledSchema.safeParse(input)
   if (!parsed.success) return { error: 'Invalid input' }

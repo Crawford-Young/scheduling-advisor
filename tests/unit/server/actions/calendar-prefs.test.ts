@@ -283,15 +283,30 @@ describe('setRemindersEnabled', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('reports an unreachable limiter as an error result', async () => {
+  // Saving your own flag is not AI or money work, so the shared guard fails
+  // OPEN: an unreachable limiter is reported and the save still happens.
+  it('reports an unreachable limiter and still saves the flag', async () => {
     const down = new Error('upstash down')
     vi.mocked(ratelimit.limit).mockRejectedValueOnce(down)
 
     expect(await setRemindersEnabled({ enabled: true })).toEqual({
-      error: 'Failed to check the rate limit',
+      data: { remindersEnabled: true },
     })
     expect(reportError).toHaveBeenCalledWith(down)
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: true })
+  })
+
+  it('reports a timed-out limiter and still saves the flag', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({
+      success: true,
+      reason: 'timeout',
+    } as never)
+
+    expect(await setRemindersEnabled({ enabled: false })).toEqual({
+      data: { remindersEnabled: false },
+    })
+    expect(reportError).toHaveBeenCalledWith(expect.any(Error))
+    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', remindersEnabled: false })
   })
 
   it.each([
