@@ -19,6 +19,8 @@ const WEDNESDAY = 3
 const DRAG_STEPS = 8
 // How far past the last shown column the pointer is released.
 const PAST_LAST_COLUMN_PX = 6
+// The library gives an expanded day 3fr beside 1fr neighbours.
+const EXPANDED_MIN_WIDTH_RATIO = 2
 
 test.beforeAll(async () => {
   if (SIGNED_IN_ENABLED) await seedCalendarWeekChips()
@@ -43,17 +45,37 @@ async function openOnWednesday(page: Page): Promise<void> {
 }
 
 /**
+ * The time grid: the region's direct .grid holding the drag cells. Its first
+ * child is the hour gutter, then one column per day.
+ */
+function timeGrid(page: Page): Locator {
+  return page
+    .getByRole('region', { name: 'Week calendar' })
+    .locator(':scope > .grid')
+    .filter({ has: page.locator('[data-drag-cell]') })
+}
+
+/** The time grid's shown children: the gutter, then the shown day columns. */
+function timeGridColumns(page: Page): Locator {
+  return timeGrid(page).locator(':scope > div').filter({ visible: true })
+}
+
+/** How many times wider the second shown day is than the first. */
+async function secondDayWidthRatio(days: Locator): Promise<number> {
+  const [first, second] = await Promise.all([days.nth(0).boundingBox(), days.nth(1).boundingBox()])
+  return (second?.width ?? 0) / (first?.width ?? 1)
+}
+
+/**
  * Drags from the middle shown day's 1pm row (clear of the seeded chips) to
- * `toX` and releases. The time grid is the region's direct .grid holding the
- * drag cells; its first child is the hour gutter.
+ * `toX` and releases.
  */
 async function dragCreateFromMiddleDay(
   page: Page,
   toX: (columns: { gutter: Box; last: Box }) => number,
 ): Promise<void> {
-  const region = page.getByRole('region', { name: 'Week calendar' })
-  const grid = region.locator(':scope > .grid').filter({ has: page.locator('[data-drag-cell]') })
-  const columns = grid.locator(':scope > div').filter({ visible: true })
+  const grid = timeGrid(page)
+  const columns = timeGridColumns(page)
   await expect(columns).toHaveCount(PHONE_DAYS + 1)
   const onePm = grid
     .locator(':scope > div')
@@ -174,6 +196,38 @@ test.describe('at 375px', () => {
     await expect(page.getByRole('dialog', { name: 'New event' })).toContainText(
       `Creates 2 events: ${thu}, ${fri}`,
     )
+  })
+
+  test('expanding a shown day widens its column', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openOnWednesday(page)
+    const headers = dayHeaders(page)
+
+    await headers.nth(1).click()
+
+    await expect(headers.nth(1)).toHaveAttribute('aria-pressed', 'true')
+    await expect.poll(() => secondDayWidthRatio(headers)).toBeGreaterThan(EXPANDED_MIN_WIDTH_RATIO)
+    // The time grid's day columns (the ones holding drag cells) follow suit.
+    const dayColumns = timeGridColumns(page).filter({ has: page.locator('[data-drag-cell]') })
+    expect(await secondDayWidthRatio(dayColumns)).toBeGreaterThan(EXPANDED_MIN_WIDTH_RATIO)
+    await expectNoSidewaysOverflow(page)
+  })
+
+  test('closing the new event dialog returns focus to Add', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+    const add = page.getByRole('button', { name: 'Add' })
+    await add.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
+    await page.keyboard.press('Enter')
+    const dialog = page.getByRole('dialog', { name: 'New event' })
+    await expect(dialog).toBeVisible()
+
+    await page.keyboard.press('Escape')
+
+    await expect(dialog).toBeHidden()
+    await expect(add).toBeFocused()
   })
 })
 
