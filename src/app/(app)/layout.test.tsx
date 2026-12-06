@@ -34,6 +34,9 @@ vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
 vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
+vi.mock('@/components/layout/pwa-bootstrap', () => ({
+  PwaBootstrap: () => <span data-testid="pwa-bootstrap" />,
+}))
 vi.mock('@/components/search/global-search', () => ({
   GlobalSearch: () => <input aria-label="Global search" />,
 }))
@@ -72,6 +75,13 @@ beforeEach(() => {
   resetResponsiveSidebarForTests()
 })
 afterEach(() => vi.restoreAllMocks())
+
+describe('AppLayout installable app (cybond-specs#5)', () => {
+  it('mounts the service worker and install-prompt bootstrap in the app shell', async () => {
+    await renderLayout()
+    expect(screen.getByTestId('pwa-bootstrap')).toBeInTheDocument()
+  })
+})
 
 describe('AppLayout sidebar footer', () => {
   it('keeps a reachable Sign out control when the sidebar is collapsed', async () => {
