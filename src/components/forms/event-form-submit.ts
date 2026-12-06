@@ -30,6 +30,12 @@ export function nextFullHourRange(): { readonly startAt: string; readonly endAt:
   start.setMinutes(0, 0, 0)
   start.setHours(start.getHours() + 1)
   const end = new Date(start.getTime() + ONE_HOUR_MS)
+  // The form keeps one date for both ends, so a slot that would end after
+  // midnight (23:00 start) is cut to the last minute of its own day.
+  if (end.getDate() !== start.getDate()) {
+    end.setTime(start.getTime())
+    end.setHours(UNTIL_END_HOUR, UNTIL_END_MINUTE, 0, 0)
+  }
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }
 

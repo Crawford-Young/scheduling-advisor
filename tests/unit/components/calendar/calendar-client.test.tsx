@@ -341,6 +341,10 @@ describe('CalendarClient (unit tree)', () => {
   })
 
   it('opens a real EventFormDialog on New event, empty and ready for a standalone create', async () => {
+    // Pinned mid-morning: after 23:00 local the default "next full hour" ends at
+    // midnight, which the form rejects, so the real clock made this test fail late at night.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
     renderClient()
     await userEvent.click(screen.getByRole('button', { name: 'Add' }))
     await userEvent.click(screen.getByRole('menuitem', { name: 'Event' }))
@@ -359,6 +363,7 @@ describe('CalendarClient (unit tree)', () => {
     expect(mockRefresh).toHaveBeenCalled()
     // Absent recurrence → the createEvent path is byte-unchanged.
     expect(mockCreateSeries).not.toHaveBeenCalled()
+    vi.useRealTimers()
   })
 
   it('routes a recurring New event submit to createSeries via the real Repeat control', async () => {
