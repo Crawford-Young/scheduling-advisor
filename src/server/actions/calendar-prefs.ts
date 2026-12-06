@@ -113,7 +113,6 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
         target: calendarPrefs.userId,
         set: { remindersEnabled, updatedAt: new Date() },
       })
-      .returning()
   } catch (error) {
     reportError(error)
     return { error: 'Failed to save reminders' }
