@@ -132,6 +132,38 @@ test('from lg the first row with details shows in a column beside the list', asy
   await expect(page.getByRole('list', { name: 'Plan items' }).locator(column)).toHaveCount(0)
 })
 
+// A short desktop window stands in for a long plan: the lower rows sit below the fold.
+const SHORT_DESKTOP = { width: 1280, height: 480 }
+
+test('from lg a lower row opens its details in view, beside the list', async ({ page }) => {
+  await page.setViewportSize(SHORT_DESKTOP)
+  await openSession(page)
+  const button = page.getByRole('button', { name: 'Details, Finisher' })
+  await button.scrollIntoViewIfNeeded()
+  await button.click()
+  const column = page.getByRole('group', { name: 'Details, Finisher' })
+  await expect(column).toBeVisible()
+  const box = await boxOf(page, '[role="group"][aria-label="Details, Finisher"]')
+  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+  expect(box.top).toBeGreaterThanOrEqual(0)
+  expect(box.top).toBeLessThan(barBox.top)
+})
+
+test('a timer opened on a lower row scrolls clear of the sticky bar', async ({ page }) => {
+  await page.setViewportSize(PHONE)
+  await openSession(page)
+  await page.getByRole('button', { name: 'Start timer, Finisher' }).click()
+  const panel = page.getByRole('group', { name: 'Timer, Finisher' })
+  await expect(panel).toBeVisible()
+  await expect
+    .poll(async () => {
+      const box = await boxOf(page, '[aria-label="Timer, Finisher"]')
+      const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+      return box.bottom <= barBox.top + 1
+    })
+    .toBe(true)
+})
+
 for (const theme of THEMES) {
   for (const viewport of [PHONE, DESKTOP]) {
     test(`${SESSION_PATH} has no WCAG AA axe violations at ${viewport.width}px with a row open, in the ${theme} theme`, async ({

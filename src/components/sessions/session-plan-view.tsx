@@ -500,7 +500,7 @@ export function SessionPlanView({
                             </div>
                             {launcher}
                           </div>
-                          {(canCheckIn || hasDetails(item, canCheckIn)) && (
+                          {hasDetails(item, canCheckIn) && (
                             <div className="flex flex-wrap items-center gap-2">
                               {canCheckIn && (
                                 <CheckInResultChoice
@@ -568,8 +568,9 @@ export function SessionPlanView({
                 </p>
                 <p className="text-muted-foreground text-sm">{MEDICAL_LINE}</p>
               </div>
-              {isWide && (
-                <div className="border-border rounded-xl border p-4">
+              {isWide && firstWithDetails !== undefined && (
+                // Sticky, so a row far down the list opens its details in view.
+                <div className="border-border rounded-xl border p-4 lg:sticky lg:top-4">
                   {detailItem === null ? (
                     <p className="text-muted-foreground text-sm">{DETAILS_HINT}</p>
                   ) : (

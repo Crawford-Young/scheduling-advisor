@@ -1723,6 +1723,25 @@ describe('SessionPlanView — details column on wide screens', () => {
     expect(screen.getByText('Open Details on an exercise to see it here.')).toBeInTheDocument()
   })
 
+  it('leaves the column out when no row offers details', () => {
+    render(
+      <SessionPlanView
+        canCheckIn={false}
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={null}
+        checkIn={null}
+        plan={TWO_ROUTES}
+        durationMin={null}
+      />,
+    )
+    setWide(true)
+    expect(screen.queryByRole('button', { name: /^Details/ })).not.toBeInTheDocument()
+    expect(
+      screen.queryByText('Open Details on an exercise to see it here.'),
+    ).not.toBeInTheDocument()
+  })
+
   it('moves an open row into the column and back when the width changes', () => {
     renderOneRoute()
     const details = openDetails('Side plank')
