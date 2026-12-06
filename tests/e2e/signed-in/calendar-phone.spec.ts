@@ -264,6 +264,29 @@ test.describe('at 375px', () => {
     })
   }
 
+  // Saturday 2 January 2027: the window is Thu 31 Dec - Sat 2 Jan and the
+  // picker opens on January, so its selected day is an outside day.
+  for (const theme of THEMES) {
+    test(`a selected outside day in the picker has no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await page.clock.setFixedTime(new Date('2027-01-02T12:00:00Z'))
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+      await page.goto('/calendar?week=2027-01-02')
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+      await expect(datePickerTrigger(page)).toContainText('Dec 31 – Jan 2')
+
+      await datePickerTrigger(page).click()
+
+      const selected = page.locator('td[data-outside][aria-selected="true"]')
+      await expect(selected).toHaveAttribute('data-day', '2026-12-31')
+      await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+        timeout: SETTLE_TIMEOUT_MS,
+      })
+    })
+  }
+
   test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openCalendar(page)

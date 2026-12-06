@@ -40,11 +40,17 @@ const LIBRARY_DATE_SELECTS: readonly {
   { label: 'Month', value: (date) => date.getMonth() },
   { label: 'Day', value: (date) => date.getDate() },
 ]
-// The library's Year select offers ten years either side of this one.
+// The library's Year select offers ten years either side of the year its
+// module loaded in; this module loads with it, so a tab left open across New
+// Year still offers only years that select has.
 const LIBRARY_YEAR_SPAN = 10
+const LIBRARY_BASE_YEAR = new Date().getFullYear()
 // The library's Calendar fades outside days to 25% opacity, under AA
-// contrast; the muted text token passes (Crawford-Young/component-library).
-const PICKER_CLASS_NAMES = { outside: 'text-muted-foreground' } as const
+// contrast; the muted token replaces it (Crawford-Young/component-library),
+// except on the selected day, whose accent fill needs its own text colour.
+const PICKER_CLASS_NAMES = {
+  outside: 'text-muted-foreground aria-selected:text-accent-foreground',
+} as const
 const DRAG_POINTER_EVENTS = ['pointermove', 'pointerup'] as const
 // The library hit-tests a day column as left <= x < right.
 const LAST_PIXEL_INSET = 1
@@ -148,23 +154,28 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
       setStart(target.start)
       return
     }
-    jumpRef.current = { week: weekSunday }
-    for (const { label, value } of LIBRARY_DATE_SELECTS) {
-      const select = libraryNavBar().querySelector<HTMLSelectElement>(
-        `select[aria-label="${label}"]`,
-      )!
-      select.value = String(value(date))
-      // Each change must render before the next reads the library's date.
-      flushSync(() => select.dispatchEvent(new Event('change', { bubbles: true })))
+    const jump = { week: weekSunday }
+    jumpRef.current = jump
+    try {
+      for (const { label, value } of LIBRARY_DATE_SELECTS) {
+        const select = libraryNavBar().querySelector<HTMLSelectElement>(
+          `select[aria-label="${label}"]`,
+        )!
+        select.value = String(value(date))
+        // Each change must render before the next reads the library's date.
+        flushSync(() => select.dispatchEvent(new Event('change', { bubbles: true })))
+      }
+      // A select change expands the picked day; collapse it to keep three days.
+      wrapperRef
+        .current!.querySelector<HTMLButtonElement>(
+          ':scope > [role="region"] > .grid > button[aria-pressed="true"]',
+        )!
+        .click()
+    } finally {
+      // Never leave later library week changes swallowed.
+      jumpRef.current = null
     }
-    // A select change expands the picked day; collapse it to keep three days.
-    wrapperRef
-      .current!.querySelector<HTMLButtonElement>(
-        ':scope > [role="region"] > .grid > button[aria-pressed="true"]',
-      )!
-      .click()
-    const { week } = jumpRef.current
-    jumpRef.current = null
+    const { week } = jump
     setWeekSunday(week)
     setStart(target.start)
     onWeekChange?.(week)
@@ -202,8 +213,8 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
           <DatePicker
             value={windowFirstDay(weekSunday, start)}
             onValueChange={pickDate}
-            fromYear={now.getFullYear() - LIBRARY_YEAR_SPAN}
-            toYear={now.getFullYear() + LIBRARY_YEAR_SPAN}
+            fromYear={LIBRARY_BASE_YEAR - LIBRARY_YEAR_SPAN}
+            toYear={LIBRARY_BASE_YEAR + LIBRARY_YEAR_SPAN}
             calendarClassNames={PICKER_CLASS_NAMES}
             renderTrigger={() => (
               <Button

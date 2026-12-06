@@ -171,4 +171,20 @@ describe('ThreeDayWeekView with the real library', () => {
     expect(outside).toHaveClass('text-muted-foreground')
     expect(outside).not.toHaveClass('opacity-25')
   })
+
+  // Saturday 2 January 2027: the window is Thu 31 Dec - Sat 2 Jan and the
+  // picker opens on January, so the selected first day is an outside day.
+  it('keeps a selected outside day in the selected text colour, not the muted one', async () => {
+    vi.setSystemTime(new Date(2027, 0, 2, 12))
+    render(<ThreeDayWeekView events={[]} />)
+
+    await userEvent.click(daysNavButton(/^Choose date/))
+
+    const selected = within(screen.getByRole('dialog'))
+      .getByRole('button', { name: /December 31st, 2026/ })
+      .closest('td')!
+    expect(selected).toHaveAttribute('data-outside', 'true')
+    expect(selected).toHaveAttribute('aria-selected', 'true')
+    expect(selected).toHaveClass('aria-selected:text-accent-foreground')
+  })
 })
