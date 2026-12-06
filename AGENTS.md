@@ -40,4 +40,5 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching writing tests, e2e (signed-in or not), or browser QA: read `docs/agents/testing-and-qa.md`.
 - Before touching page layout and spacing, the sidebar, global search, view transitions, splash, NavProgress, the settings layout (sections, Rows, the one sticky Save), service worker registration, the install hint or the `@/lib/ui` client/server boundary (`*Variants()` in server components): read `docs/agents/app-shell-and-motion.md`.
 - Before touching adding a route segment (error boundary), `src/proxy.ts`, the public pages, robots/sitemap, page metadata, ads, the CSP, the web app manifest and icons or `public/sw.js`: read `docs/agents/routes-and-public-pages.md`.
+- Before touching token deals: the `promotions`/`promotion_grants` tables, signup grants and the sign-in heal, the redeem action and form, the deal note in the first run or chat, or `scripts/db/promotions.mjs`: read `docs/agents/promotions.md`.
 - Before touching Stripe redirects, error reporting, `/api/client-errors`, or hosting and the GCP move: read `docs/agents/hosting-and-errors.md`.
