@@ -81,6 +81,15 @@ describe('RedeemForm', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('')
   })
 
+  it('keeps the empty alert in the accessibility tree, so it is live before text arrives', () => {
+    render(<RedeemForm />)
+    const alert = screen.getByRole('alert')
+    expect(alert).toBeEmptyDOMElement()
+    // No display:none utility in any variant (`hidden`, `empty:hidden`, ...):
+    // an element that is not displayed is not a live region screen readers watch.
+    expect(alert.className.split(/\s+/).some((c) => /(^|:)hidden$/.test(c))).toBe(false)
+  })
+
   it('has no axe violations', async () => {
     const { container } = render(<RedeemForm />)
     expect(await axe(container)).toHaveNoViolations()

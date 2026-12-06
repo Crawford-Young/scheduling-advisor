@@ -63,8 +63,10 @@ export function RedeemForm(): React.JSX.Element {
           Redeem
         </Button>
       </div>
-      {/* Always mounted so it is a live region before text arrives. */}
-      <p id={errorId} role="alert" className="text-destructive-text text-sm empty:hidden">
+      {/* Always mounted and displayed (never display:none, even empty) so it is a
+          live region before text arrives; one reserved line, so a message
+          shifts nothing below the form. */}
+      <p id={errorId} role="alert" className="text-destructive-text min-h-5 text-sm">
         {error}
       </p>
     </form>
