@@ -1,5 +1,6 @@
 import * as React from 'react'
 import { render, screen } from '@testing-library/react'
+import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { CalendarClient } from './calendar-client'
 
@@ -14,11 +15,19 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/components/forms/event-form-dialog', () => ({ EventFormDialog: () => null }))
 vi.mock('@/components/calendar/client-week-calendar', () => ({
-  ClientWeekCalendar: ({ threeDayOnPhones }: { threeDayOnPhones?: boolean }) => (
-    <div data-testid="week-calendar-view" data-three-day={String(threeDayOnPhones)} />
+  ClientWeekCalendar: ({ dayCount }: { dayCount?: number }) => (
+    <div data-testid="week-calendar-view" data-day-count={String(dayCount)} />
+  ),
+}))
+vi.mock('@/components/calendar/calendar-navigator', () => ({
+  CalendarNavigator: ({ children }: { children: (nav: unknown) => React.ReactNode }) => (
+    <div data-testid="navigator">
+      {children({ view: 'week', anchor: new Date(2026, 0, 4), goTo: vi.fn(), openDay: vi.fn() })}
+    </div>
   ),
 }))
 vi.mock('@/lib/ui', () => ({
+  Skeleton: ({ className }: { className?: string }) => <div className={className} />,
   SleepToggle: () => <button type="button">sleep-toggle</button>,
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
@@ -38,18 +47,22 @@ vi.mock('@/lib/ui', () => ({
   DropdownMenuItem: () => null,
 }))
 
-function renderCalendar(): void {
-  render(
+function calendar(): React.JSX.Element {
+  return (
     <CalendarClient
-      weekStart="2026-01-04"
+      date="2026-01-04"
       events={[]}
       wakeHour={8}
       sleepHour={22}
       dayWindows={Array.from({ length: 7 }, () => ({ wake: 8, sleep: 22 }))}
       use24h={false}
       defaultVisibility="private"
-    />,
+    />
   )
+}
+
+function renderCalendar(): void {
+  render(calendar())
 }
 
 describe('CalendarClient at phone width', () => {
@@ -61,15 +74,25 @@ describe('CalendarClient at phone width', () => {
     expect(actions).not.toHaveClass('flex-wrap')
   })
 
-  it('shows three days at a time on phones instead of a sideways scroller', () => {
+  it('squeezes the week below md instead of scrolling it sideways', () => {
     renderCalendar()
 
     const view = screen.getByTestId('week-calendar-view')
-    expect(view).toHaveAttribute('data-three-day', 'true')
-    // The scroller and 640px floor apply from md only: the phone shows 3 days.
+    expect(view).toHaveAttribute('data-day-count', '7')
+    // The scroller and 640px floor apply from md only.
     expect(view.closest('.md\\:overflow-x-auto')).not.toBeNull()
     expect(view.closest('.md\\:min-w-\\[640px\\]')).not.toBeNull()
     expect(view.closest('.overflow-x-auto')).toBeNull()
     expect(view.closest('.min-w-\\[640px\\]')).toBeNull()
+  })
+
+  it('server-renders a header placeholder and a nav-less grid skeleton, no navigator', () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(calendar())
+    expect(holder.querySelector('[data-testid="navigator"]')).toBeNull()
+    const header = holder.querySelector('[data-testid="calendar-header-skeleton"]')
+    expect(header).toHaveClass('mb-4', 'h-11')
+    expect(header?.nextElementSibling).toHaveAttribute('data-testid', 'week-calendar-skeleton')
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toBeNull()
   })
 })

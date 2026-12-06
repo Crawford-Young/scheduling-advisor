@@ -1,0 +1,193 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CALENDAR_VIEW_STORAGE_KEY,
+  initialView,
+  isTypingTarget,
+  parseViewParam,
+  rangeTitle,
+  shortcutFor,
+  stepAnchor,
+  viewRange,
+} from './calendar-view'
+
+// Local wall-clock dates (the library reads days through local getters).
+function day(iso: string, hour = 12): Date {
+  const [y, m, d] = iso.split('-').map(Number)
+  return new Date(y!, m! - 1, d!, hour)
+}
+
+function iso(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+describe('parseViewParam', () => {
+  it('accepts the four view kinds', () => {
+    expect(parseViewParam('day')).toBe('day')
+    expect(parseViewParam('4day')).toBe('4day')
+    expect(parseViewParam('week')).toBe('week')
+    expect(parseViewParam('month')).toBe('month')
+  })
+
+  it('rejects anything else, including a missing value', () => {
+    expect(parseViewParam(undefined)).toBeUndefined()
+    expect(parseViewParam('')).toBeUndefined()
+    expect(parseViewParam('3day')).toBeUndefined()
+    expect(parseViewParam('WEEK')).toBeUndefined()
+  })
+})
+
+describe('initialView', () => {
+  it('prefers a valid URL view over everything else', () => {
+    expect(initialView('month', 'day', true)).toBe('month')
+  })
+
+  it('falls back to the view this device remembered', () => {
+    expect(initialView(undefined, 'day', false)).toBe('day')
+  })
+
+  it('ignores a remembered value that is not a view', () => {
+    expect(initialView(undefined, 'agenda', false)).toBe('week')
+  })
+
+  it('defaults to Week on desktop and 4 days on phones', () => {
+    expect(initialView(undefined, null, false)).toBe('week')
+    expect(initialView(undefined, null, true)).toBe('4day')
+  })
+
+  it('names a stable storage key', () => {
+    expect(CALENDAR_VIEW_STORAGE_KEY).toBe('cybond:calendar-view')
+  })
+})
+
+describe('viewRange', () => {
+  it('is the anchor day alone in Day view', () => {
+    const { start, end } = viewRange('day', day('2026-12-09'))
+    expect([iso(start), iso(end)]).toEqual(['2026-12-09', '2026-12-09'])
+  })
+
+  it('runs four days from the anchor in 4-day view', () => {
+    const { start, end } = viewRange('4day', day('2026-12-30'))
+    expect([iso(start), iso(end)]).toEqual(['2026-12-30', '2027-01-02'])
+  })
+
+  it("is the anchor's Sunday-first week in Week view", () => {
+    const { start, end } = viewRange('week', day('2026-12-09'))
+    expect([iso(start), iso(end)]).toEqual(['2026-12-06', '2026-12-12'])
+  })
+
+  it("is the anchor's whole month in Month view", () => {
+    const { start, end } = viewRange('month', day('2027-02-14'))
+    expect([iso(start), iso(end)]).toEqual(['2027-02-01', '2027-02-28'])
+  })
+
+  it('returns local midnights', () => {
+    const { start, end } = viewRange('day', day('2026-12-09', 18))
+    expect(start.getHours()).toBe(0)
+    expect(end.getHours()).toBe(0)
+  })
+})
+
+describe('stepAnchor', () => {
+  it('steps one day in Day view', () => {
+    expect(iso(stepAnchor('day', day('2026-12-31'), 1))).toBe('2027-01-01')
+    expect(iso(stepAnchor('day', day('2026-12-31'), -1))).toBe('2026-12-30')
+  })
+
+  it('steps four days in 4-day view', () => {
+    expect(iso(stepAnchor('4day', day('2026-12-06'), 1))).toBe('2026-12-10')
+    expect(iso(stepAnchor('4day', day('2026-12-06'), -1))).toBe('2026-12-02')
+  })
+
+  it('steps a week in Week view', () => {
+    expect(iso(stepAnchor('week', day('2026-12-09'), 1))).toBe('2026-12-16')
+    expect(iso(stepAnchor('week', day('2026-12-09'), -1))).toBe('2026-12-02')
+  })
+
+  it('steps a month in Month view, clamping the day to the shorter month', () => {
+    expect(iso(stepAnchor('month', day('2026-12-06'), 1))).toBe('2027-01-06')
+    expect(iso(stepAnchor('month', day('2027-01-31'), 1))).toBe('2027-02-28')
+    expect(iso(stepAnchor('month', day('2027-03-31'), -1))).toBe('2027-02-28')
+  })
+
+  it('crosses a DST change on the same wall-clock day', () => {
+    // Day arithmetic through local dates, never adding 24h of milliseconds.
+    expect(iso(stepAnchor('day', day('2026-03-08', 0), 1))).toBe('2026-03-09')
+  })
+})
+
+describe('rangeTitle', () => {
+  it('names the day in Day view', () => {
+    expect(rangeTitle('day', day('2026-12-09'))).toBe('Wed, Dec 9, 2026')
+  })
+
+  it('names one month once for a range inside it', () => {
+    expect(rangeTitle('4day', day('2026-12-06'))).toBe('Dec 6 – 9, 2026')
+    expect(rangeTitle('week', day('2026-12-09'))).toBe('Dec 6 – 12, 2026')
+  })
+
+  it('names both months for a range across them', () => {
+    expect(rangeTitle('week', day('2026-12-01'))).toBe('Nov 29 – Dec 5, 2026')
+  })
+
+  it('names both years for a range across New Year', () => {
+    expect(rangeTitle('4day', day('2026-12-30'))).toBe('Dec 30, 2026 – Jan 2, 2027')
+  })
+
+  it('names the month in Month view', () => {
+    expect(rangeTitle('month', day('2026-12-09'))).toBe('December 2026')
+  })
+})
+
+describe('shortcutFor', () => {
+  it('maps d, x, w and m to the views', () => {
+    expect(shortcutFor('d')).toEqual({ type: 'view', view: 'day' })
+    expect(shortcutFor('x')).toEqual({ type: 'view', view: '4day' })
+    expect(shortcutFor('w')).toEqual({ type: 'view', view: 'week' })
+    expect(shortcutFor('m')).toEqual({ type: 'view', view: 'month' })
+  })
+
+  it('maps t to today', () => {
+    expect(shortcutFor('t')).toEqual({ type: 'today' })
+  })
+
+  it('maps j, n and the right arrow to next; k, p and the left arrow to previous', () => {
+    for (const key of ['j', 'n', 'ArrowRight']) {
+      expect(shortcutFor(key)).toEqual({ type: 'step', direction: 1 })
+    }
+    for (const key of ['k', 'p', 'ArrowLeft']) {
+      expect(shortcutFor(key)).toEqual({ type: 'step', direction: -1 })
+    }
+  })
+
+  it('maps c to create, / to search and ? to the shortcut sheet', () => {
+    expect(shortcutFor('c')).toEqual({ type: 'create' })
+    expect(shortcutFor('/')).toEqual({ type: 'search' })
+    expect(shortcutFor('?')).toEqual({ type: 'help' })
+  })
+
+  it('leaves every other key alone, capitals included', () => {
+    expect(shortcutFor('D')).toBeUndefined()
+    expect(shortcutFor('Enter')).toBeUndefined()
+    expect(shortcutFor('a')).toBeUndefined()
+  })
+})
+
+describe('isTypingTarget', () => {
+  it('is true for text fields, selects and editable content', () => {
+    const input = document.createElement('input')
+    const textarea = document.createElement('textarea')
+    const select = document.createElement('select')
+    const editable = document.createElement('div')
+    editable.contentEditable = 'true'
+    for (const el of [input, textarea, select, editable]) {
+      expect(isTypingTarget(el)).toBe(true)
+    }
+  })
+
+  it('is false for buttons, the body and a missing target', () => {
+    expect(isTypingTarget(document.createElement('button'))).toBe(false)
+    expect(isTypingTarget(document.body)).toBe(false)
+    expect(isTypingTarget(null)).toBe(false)
+  })
+})
