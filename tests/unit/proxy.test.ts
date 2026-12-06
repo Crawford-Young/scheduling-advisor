@@ -71,7 +71,7 @@ const PROTECTED_PATHS = [
   '/u/someone',
   '/upgrade',
   '/api/calendar/events',
-  // Admin-only feedback (company-ops#34): a signed-out visitor never reaches it.
+  // Admin-only feedback (cybond-specs#16): a signed-out visitor never reaches it.
   '/api/feedback',
   '/api/client-errors/extra',
   '/api/client-errors-not',

@@ -25,7 +25,7 @@ export const env = createEnv({
     STRIPE_PACK_PRICE_ID_MEDIUM: z.string().min(1),
     STRIPE_PACK_PRICE_ID_LARGE: z.string().min(1),
     COMPED_EMAILS: z.string().optional(),
-    // Admin feedback widget (company-ops#34). All optional: with any unset the
+    // Admin feedback widget (cybond-specs#16). All optional: with any unset the
     // widget is not rendered and /api/feedback answers 404 to everyone else.
     FEEDBACK_GITHUB_APP_ID: z.string().optional(),
     FEEDBACK_GITHUB_APP_PRIVATE_KEY: z.string().optional(),

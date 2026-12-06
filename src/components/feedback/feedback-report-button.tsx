@@ -8,7 +8,7 @@ interface FeedbackReportButtonProps {
   readonly buildSha?: string
 }
 
-/** The admin "Report" button (company-ops#34). Only `FeedbackSlot` renders it. */
+/** The admin "Report" button (cybond-specs#16). Only `FeedbackSlot` renders it. */
 export function FeedbackReportButton({ buildSha }: FeedbackReportButtonProps): React.JSX.Element {
   return <FeedbackWidget onSubmit={submitFeedback} buildSha={buildSha} />
 }
