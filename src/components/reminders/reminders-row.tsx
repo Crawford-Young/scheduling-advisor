@@ -16,7 +16,7 @@ const DENIED = 'Notifications are blocked for Cybond. Allow them in your setting
 const UNSUPPORTED =
   "This browser can't show reminders. On iPhone, add Cybond to your Home Screen first."
 const NOT_HERE =
-  'Reminders are on for your account but not on this device. Turn on to get them here.'
+  'Reminders are on for your account but not on this device. Turn them off and on again to get them here.'
 const ON_ERROR = "Couldn't turn on reminders. Try again."
 const OFF_ERROR = "Couldn't turn off reminders. Try again."
 
@@ -41,12 +41,11 @@ interface RemindersRowProps {
  * Settings' "Reminders" row (cybond-specs#5): the `Row` after "Install Cybond"
  * in the Integrations list. Turning it on subscribes this device to push
  * first, straight from the tap (iOS only prompts inside a user gesture), and
- * saves the flag only once that worked. Turning it off clears only the server
- * flag: the device subscription stays for the next time. The flag is per
- * account but the subscription per device, so when the flag is on and this
- * device is not subscribed (or permission was revoked) the switch reads Off
- * here with a hint; turning it on subscribes this device and leaves the other
- * devices alone.
+ * saves the flag only once that worked. Turning it off clears the server flag,
+ * then unsubscribes this device if it has a subscription. The switch shows the
+ * ACCOUNT flag, so turning reminders off always works from any device; when
+ * the flag is on but this device is not subscribed (or permission was revoked,
+ * or push is unsupported) a hint under the row says so.
  */
 export function RemindersRow({
   initialEnabled,
@@ -59,7 +58,7 @@ export function RemindersRow({
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState('')
   const [device, setDevice] = useState<PushDeviceState | null>(null)
-  const { subscribe, deviceState } = usePushSubscription()
+  const { subscribe, unsubscribe, deviceState } = usePushSubscription()
 
   useEffect(() => {
     if (!initialEnabled) return
@@ -97,6 +96,8 @@ export function RemindersRow({
       }
       setEnabled(on)
       if (on) setDevice('active')
+      // The flag is already off, so nothing is sent; a failed unsubscribe is only reported.
+      if (!on) await unsubscribe().catch(reportError)
     } catch (error) {
       reportError(error)
       setMessage(failure)
@@ -123,7 +124,7 @@ export function RemindersRow({
           id={switchId}
           aria-describedby={`${descriptionId} ${messageId}`}
           aria-disabled={pending}
-          checked={enabled && !missingHere}
+          checked={enabled}
           onCheckedChange={handleCheckedChange}
         />
       }

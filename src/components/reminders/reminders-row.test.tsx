@@ -6,8 +6,9 @@ import type { PushDeviceState, PushSubscribeOutcome } from '@/hooks/use-push-sub
 
 const subscribe = vi.hoisted(() => vi.fn<(key: string) => Promise<PushSubscribeOutcome>>())
 const deviceState = vi.hoisted(() => vi.fn<() => Promise<PushDeviceState>>())
+const unsubscribe = vi.hoisted(() => vi.fn<() => Promise<void>>())
 vi.mock('@/hooks/use-push-subscription', () => ({
-  usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe: vi.fn(), deviceState }),
+  usePushSubscription: () => ({ isSupported: true, subscribe, unsubscribe, deviceState }),
 }))
 const setRemindersEnabled = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/calendar-prefs', () => ({ setRemindersEnabled }))
@@ -35,6 +36,7 @@ describe('RemindersRow', () => {
   beforeEach(() => {
     subscribe.mockReset().mockResolvedValue('subscribed')
     deviceState.mockReset().mockResolvedValue('active')
+    unsubscribe.mockReset().mockResolvedValue(undefined)
     setRemindersEnabled.mockReset().mockResolvedValue({ data: { remindersEnabled: true } })
     reportError.mockReset()
   })
@@ -47,17 +49,19 @@ describe('RemindersRow', () => {
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
   })
 
+  // The switch is the ACCOUNT flag: it reads On whatever this device can do,
+  // so turning reminders off always works from here; the hint covers the device.
   describe('when the account flag is on but this device is not set up', () => {
     const NOT_HERE = /not on this device/i
 
     it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported']])(
-      'shows the switch Off with a hint (%s)',
+      'keeps the switch On with a device hint (%s)',
       async (state) => {
         deviceState.mockResolvedValue(state)
         renderRow(true)
 
-        await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
-        expect(screen.getByRole('status')).not.toHaveTextContent('')
+        await waitFor(() => expect(screen.getByRole('status')).not.toHaveTextContent(/^$/))
+        expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
         expect(setRemindersEnabled).not.toHaveBeenCalled()
       },
     )
@@ -66,6 +70,7 @@ describe('RemindersRow', () => {
       deviceState.mockResolvedValue('inactive')
       const { unmount } = render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(NOT_HERE))
+      expect(screen.getByRole('status')).toHaveTextContent(/turn them off and on again/i)
       unmount()
 
       deviceState.mockResolvedValue('denied')
@@ -78,30 +83,37 @@ describe('RemindersRow', () => {
       await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(UNSUPPORTED))
     })
 
-    it('turning it on here subscribes this device and keeps the flag on', async () => {
-      deviceState.mockResolvedValue('inactive')
-      renderRow(true)
-      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
+    it.each<[PushDeviceState]>([['inactive'], ['denied'], ['unsupported']])(
+      'turning it off from here clears the account flag and the hint (%s)',
+      async (state) => {
+        deviceState.mockResolvedValue(state)
+        setRemindersEnabled.mockResolvedValue({ data: { remindersEnabled: false } })
+        renderRow(true)
+        await waitFor(() => expect(screen.getByRole('status')).not.toHaveTextContent(/^$/))
 
+        await userEvent.click(reminderSwitch())
+
+        await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
+        expect(setRemindersEnabled).toHaveBeenCalledWith({ enabled: false })
+        expect(subscribe).not.toHaveBeenCalled()
+        expect(screen.getByRole('status')).toHaveTextContent(/^$/)
+      },
+    )
+
+    it('turning it back on subscribes this device and saves the flag', async () => {
+      deviceState.mockResolvedValue('inactive')
+      setRemindersEnabled.mockResolvedValueOnce({ data: { remindersEnabled: false } })
+      renderRow(true)
+      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(NOT_HERE))
+
+      await userEvent.click(reminderSwitch())
+      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
       await userEvent.click(reminderSwitch())
 
       await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true'))
       expect(subscribe).toHaveBeenCalledWith(VAPID_KEY)
-      expect(setRemindersEnabled).toHaveBeenCalledWith({ enabled: true })
-      expect(screen.getByRole('status')).toHaveTextContent('')
-    })
-
-    it('a refused subscribe leaves it Off for this device and never clears the flag', async () => {
-      deviceState.mockResolvedValue('inactive')
-      subscribe.mockResolvedValue('denied')
-      renderRow(true)
-      await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
-
-      await userEvent.click(reminderSwitch())
-
-      await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(DENIED))
-      expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
-      expect(setRemindersEnabled).not.toHaveBeenCalled()
+      expect(setRemindersEnabled).toHaveBeenLastCalledWith({ enabled: true })
+      expect(screen.getByRole('status')).toHaveTextContent(/^$/)
     })
   })
 
@@ -110,6 +122,22 @@ describe('RemindersRow', () => {
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
     await waitFor(() => expect(deviceState).toHaveBeenCalled())
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('drops a device state that arrives after the row is gone', async () => {
+    let finish: (state: PushDeviceState) => void = () => {}
+    deviceState.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    )
+    const { unmount } = render(<RemindersRow initialEnabled vapidPublicKey={VAPID_KEY} />)
+    unmount()
+
+    finish('denied')
+    await Promise.resolve()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(reportError).not.toHaveBeenCalled()
   })
 
   it('does not read the device state when the flag is off', () => {
@@ -162,23 +190,41 @@ describe('RemindersRow', () => {
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
   })
 
-  it('turning off only clears the server flag, never the device subscription', async () => {
+  it('turning off clears the server flag, then unsubscribes this device', async () => {
     setRemindersEnabled.mockResolvedValue({ data: { remindersEnabled: false } })
     renderRow(true)
     await userEvent.click(reminderSwitch())
 
     await waitFor(() => expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false'))
     expect(setRemindersEnabled).toHaveBeenCalledWith({ enabled: false })
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    expect(setRemindersEnabled.mock.invocationCallOrder[0]).toBeLessThan(
+      unsubscribe.mock.invocationCallOrder[0]!,
+    )
     expect(subscribe).not.toHaveBeenCalled()
   })
 
-  it('stays on and says so when turning off fails', async () => {
+  it('stays on, keeps the device subscribed and says so when turning off fails', async () => {
     setRemindersEnabled.mockResolvedValue({ error: 'Too many requests' })
     renderRow(true)
     await userEvent.click(reminderSwitch())
 
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent(OFF_ERROR))
     expect(reminderSwitch()).toHaveAttribute('aria-checked', 'true')
+    expect(unsubscribe).not.toHaveBeenCalled()
+  })
+
+  it('still reads Off once the flag is cleared when unsubscribing this device fails', async () => {
+    const failure = new Error('push service')
+    setRemindersEnabled.mockResolvedValue({ data: { remindersEnabled: false } })
+    unsubscribe.mockRejectedValue(failure)
+    renderRow(true)
+    await userEvent.click(reminderSwitch())
+
+    await waitFor(() => expect(reportError).toHaveBeenCalledWith(failure))
+    expect(reminderSwitch()).toHaveAttribute('aria-checked', 'false')
+    expect(reminderSwitch()).toHaveAttribute('aria-disabled', 'false')
+    expect(screen.getByRole('status')).toHaveTextContent(/^$/)
   })
 
   it('reports a thrown action and shows the error instead of crashing', async () => {
