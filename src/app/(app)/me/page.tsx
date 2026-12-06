@@ -2,70 +2,100 @@ import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirect } from 'next/navigation'
 import { eq } from 'drizzle-orm'
-import { Coins, LogOut, Settings, User } from 'lucide-react'
+import { Coins, LogOut, Plug, Settings } from 'lucide-react'
 import { auth, signOut } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
-import { PageHeader, StaggerReveal } from '@/lib/ui'
+import { StaggerReveal } from '@/lib/ui'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
+import { getFriendCounts } from '@/server/queries/friends'
 import { LIST_ROW_CLASS, ListRowLink } from '@/components/ui-shims/list-row'
+import { FriendCounts, ProfileCard } from '@/components/me/profile-card'
+import { FriendsSeeControls } from '@/components/me/friends-see-controls'
 
 const ICON_CLASS = 'h-4 w-4'
+const FRIENDS_SEE_HEADING_ID = 'me-friends-see'
 
 /**
- * The phone tab bar's Me tab: Profile, Tokens and Settings as one list of
- * plain rows, then Sign out. Identity comes only from `auth()` here.
+ * The phone tab bar's Me tab (cybond-specs#17): the member's profile card,
+ * "What friends see" (the two sharing defaults and the friend counts), then
+ * the Account list and Sign out. Identity comes only from `auth()` here.
  */
 export default async function MePage(): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
+  const userId = session.user.id
 
-  const [balance, profileUser] = await Promise.all([
-    getTokenBalance(session.user.id),
+  const [balance, prefs, counts, profileUser] = await Promise.all([
+    getTokenBalance(userId),
+    getCalendarPrefs(),
+    getFriendCounts(userId),
     db.query.users.findFirst({
-      columns: { username: true },
-      where: eq(users.id, session.user.id),
+      columns: { username: true, name: true, image: true, bio: true },
+      where: eq(users.id, userId),
     }),
   ])
-  const username = profileUser?.username ?? null
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <StaggerReveal className="mx-auto max-w-2xl space-y-6">
-        <PageHeader title="Me" />
-        <nav aria-label="Account">
-          <ul className="divide-border divide-y">
-            <ListRowLink
-              href={username ? `/u/${username}` : '/settings#profile'}
-              icon={<User className={ICON_CLASS} />}
-              label="Profile"
-              detail={username ? `@${username}` : 'Choose a username'}
+      {/* The h1 sits outside StaggerReveal so it is not a stagger item with
+          an in-flow box and a space-y gap of its own. */}
+      <div>
+        <h1 className="sr-only">Me</h1>
+        <StaggerReveal className="mx-auto max-w-2xl space-y-6">
+          <ProfileCard
+            name={profileUser?.name ?? null}
+            username={profileUser?.username ?? null}
+            image={profileUser?.image ?? null}
+            bio={profileUser?.bio ?? null}
+          />
+          <section aria-labelledby={FRIENDS_SEE_HEADING_ID} className="space-y-2">
+            <h2 id={FRIENDS_SEE_HEADING_ID} className="text-foreground text-base font-semibold">
+              What friends see
+            </h2>
+            <FriendsSeeControls
+              defaultVisibility={prefs?.defaultVisibility ?? 'private'}
+              shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
             />
-            <ListRowLink
-              href="/tokens"
-              icon={<Coins className={ICON_CLASS} />}
-              label="Tokens"
-              detail={String(balance)}
-            />
-            <ListRowLink
-              href="/settings"
-              icon={<Settings className={ICON_CLASS} />}
-              label="Settings"
-            />
-          </ul>
-        </nav>
-        <form
-          action={async () => {
-            'use server'
-            await signOut({ redirectTo: '/login' })
-          }}
-        >
-          <button type="submit" className={LIST_ROW_CLASS}>
-            <LogOut className={`text-muted-foreground shrink-0 ${ICON_CLASS}`} aria-hidden="true" />
-            <span className="font-medium">Sign out</span>
-          </button>
-        </form>
-      </StaggerReveal>
+            <FriendCounts friends={counts.friends} requests={counts.requests} />
+          </section>
+          <nav aria-label="Account">
+            <ul className="divide-border divide-y">
+              <ListRowLink
+                href="/settings"
+                icon={<Settings className={ICON_CLASS} />}
+                label="Settings"
+              />
+              <ListRowLink
+                href="/settings#integrations"
+                icon={<Plug className={ICON_CLASS} />}
+                label="Integrations"
+              />
+              <ListRowLink
+                href="/tokens"
+                icon={<Coins className={ICON_CLASS} />}
+                label="Tokens"
+                detail={String(balance)}
+              />
+            </ul>
+          </nav>
+          <form
+            action={async () => {
+              'use server'
+              await signOut({ redirectTo: '/login' })
+            }}
+          >
+            <button type="submit" className={LIST_ROW_CLASS}>
+              <LogOut
+                className={`text-muted-foreground shrink-0 ${ICON_CLASS}`}
+                aria-hidden="true"
+              />
+              <span className="font-medium">Sign out</span>
+            </button>
+          </form>
+        </StaggerReveal>
+      </div>
     </ViewTransition>
   )
 }

@@ -473,6 +473,129 @@ describe('getProfileWeekEvents', () => {
   })
 })
 
+// cybond-specs#17: the owner's own week as an accepted friend would see it.
+// Same resolver as getProfileWeekEvents with a synthetic friend viewer; the
+// only id is the owner's, so it can never read another user's rows.
+describe('getFriendPreviewWeekEvents', () => {
+  const OWNER_ID = 'user-1'
+  const WEEK_START = '2026-07-19'
+  const start = new Date(2026, 6, 20, 9, 0, 0)
+  const end = new Date(2026, 6, 20, 9, 30, 0)
+
+  function row(visibility: string, overrides: Record<string, unknown> = {}) {
+    return {
+      id: `evt-${visibility}`,
+      title: `My ${visibility} event`,
+      description: 'notes',
+      location: 'Home',
+      startAt: start,
+      endAt: end,
+      allDay: false,
+      status: 'pending',
+      color: 'green',
+      visibility,
+      seriesId: null,
+      locationVisible: false,
+      descriptionVisible: false,
+      details: [],
+      ...overrides,
+    }
+  }
+
+  function fullShape(id: string, title: string, extra: Record<string, unknown> = {}) {
+    return {
+      kind: 'public',
+      id,
+      title,
+      startAt: start,
+      endAt: end,
+      allDay: false,
+      color: 'green',
+      location: null,
+      description: null,
+      completed: false,
+      details: [],
+      ...extra,
+    }
+  }
+
+  it('excludes private rows in the SQL WHERE, like any non-owner view', async () => {
+    const { ne } = await import('drizzle-orm')
+    const { events } = await import('@/db/schema')
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'UTC')
+
+    expect(vi.mocked(ne)).toHaveBeenCalledWith(events.visibility, 'private')
+  })
+
+  it("reads only the owner's own rows", async () => {
+    const { eq } = await import('drizzle-orm')
+    const { events } = await import('@/db/schema')
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'UTC')
+
+    expect(vi.mocked(eq)).toHaveBeenCalledWith(events.userId, OWNER_ID)
+  })
+
+  it('never looks up a friendship: the viewer is a synthetic friend', async () => {
+    const { getFriendshipBetween } = await import('@/server/queries/friends')
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'UTC')
+
+    expect(vi.mocked(getFriendshipBetween)).not.toHaveBeenCalled()
+  })
+
+  it('shows public and friends rows in full and busy rows as time only', async () => {
+    mockWhereResolve.mockResolvedValueOnce([row('public'), row('friends'), row('busy')])
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    const result = await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'UTC')
+
+    expect(result).toEqual([
+      fullShape('evt-public', 'My public event'),
+      fullShape('evt-friends', 'My friends event'),
+      { kind: 'busy', id: 'evt-busy', startAt: start, endAt: end },
+    ])
+  })
+
+  it('applies per-detail sharing as for a real friend: hidden details stay hidden', async () => {
+    mockWhereResolve.mockResolvedValueOnce([
+      row('friends', {
+        locationVisible: true,
+        descriptionVisible: false,
+        details: [
+          { id: 'n1', kind: 'note', text: 'Shared note', shared: true },
+          { id: 'n2', kind: 'note', text: 'Hidden note', shared: false },
+        ],
+      }),
+    ])
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    const result = await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'UTC')
+
+    expect(result).toEqual([
+      fullShape('evt-friends', 'My friends event', {
+        location: 'Home',
+        details: [{ id: 'n1', kind: 'note', text: 'Shared note' }],
+      }),
+    ])
+  })
+
+  it('builds the week window in the given zone', async () => {
+    const { gte, lt } = await import('drizzle-orm')
+    const { events } = await import('@/db/schema')
+    const { getFriendPreviewWeekEvents } = await import('./profile')
+
+    await getFriendPreviewWeekEvents(OWNER_ID, WEEK_START, 'America/Los_Angeles')
+
+    expect(vi.mocked(gte)).toHaveBeenCalledWith(events.startAt, new Date('2026-07-19T07:00:00Z'))
+    expect(vi.mocked(lt)).toHaveBeenCalledWith(events.startAt, new Date('2026-07-26T07:00:00Z'))
+  })
+})
+
 describe('escapeLikePattern', () => {
   it('escapes percent signs', async () => {
     const { escapeLikePattern } = await import('./profile')

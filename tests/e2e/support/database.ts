@@ -388,6 +388,81 @@ export async function seedProfileFixtures(): Promise<void> {
     .onConflictDoNothing()
 }
 
+/**
+ * The Me tab spec's own member (cybond-specs#17): it changes sharing
+ * defaults, so it never writes to SEEDED_USER's prefs that other specs read.
+ */
+export const ME_PROFILE_USER = {
+  id: 'e2e-user-me-profile',
+  email: 'e2e-me-profile@example.test',
+  name: 'Jordan Example',
+  username: 'e2e_jordan',
+  bio: 'Morning swims and an evening walk with the dog.',
+} as const
+export const ME_PROFILE_EVENT_TITLES = {
+  friends: 'E2E friends swim',
+  busy: 'E2E busy dentist',
+  private: 'E2E private therapy',
+} as const
+const ME_PROFILE_EVENT_IDS = [
+  '00000000-0000-4000-8000-00000000d001',
+  '00000000-0000-4000-8000-00000000d002',
+  '00000000-0000-4000-8000-00000000d003',
+] as const
+
+/**
+ * `ME_PROFILE_USER` with an answered sharing step and three events on the
+ * seeded day, one per visibility a friend resolves differently: friends (full
+ * chip), busy ("Busy" chip) and private (never shown). Idempotent: fixed ids,
+ * and an existing prefs row is left alone (a parallel worker may be mid-write).
+ */
+export async function seedMeProfileUser(): Promise<void> {
+  const noon = seededNoon()
+  const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
+  await db.insert(schema.users).values(ME_PROFILE_USER).onConflictDoNothing()
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId: ME_PROFILE_USER.id, sharingSetupAt: new Date() })
+    .onConflictDoNothing()
+  await db
+    .insert(schema.events)
+    .values([
+      {
+        id: ME_PROFILE_EVENT_IDS[0],
+        userId: ME_PROFILE_USER.id,
+        title: ME_PROFILE_EVENT_TITLES.friends,
+        startAt: at(-TWO_HOURS_MS),
+        endAt: at(-TWO_HOURS_MS + HALF_HOUR_MS),
+        visibility: 'friends',
+      },
+      {
+        id: ME_PROFILE_EVENT_IDS[1],
+        userId: ME_PROFILE_USER.id,
+        title: ME_PROFILE_EVENT_TITLES.busy,
+        startAt: noon,
+        endAt: at(HALF_HOUR_MS),
+        visibility: 'busy',
+      },
+      {
+        id: ME_PROFILE_EVENT_IDS[2],
+        userId: ME_PROFILE_USER.id,
+        title: ME_PROFILE_EVENT_TITLES.private,
+        startAt: at(TWO_HOURS_MS),
+        endAt: at(TWO_HOURS_MS + HALF_HOUR_MS),
+        visibility: 'private',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
+/** Puts `ME_PROFILE_USER`'s two sharing defaults back to the column defaults. */
+export async function resetMeProfileSharing(): Promise<void> {
+  await db
+    .update(schema.calendarPrefs)
+    .set({ defaultVisibility: 'private', shareDetailsByDefault: false })
+    .where(eq(schema.calendarPrefs.userId, ME_PROFILE_USER.id))
+}
+
 /** Fixed id of the conversation `seedChatFixtures` inserts, so a spec can open it. */
 export const CHAT_FIXTURE_ID = '00000000-0000-4000-8000-00000000c001'
 /** Short enough for the 375px header's two title lines beside Reflections, avatar and menu. */

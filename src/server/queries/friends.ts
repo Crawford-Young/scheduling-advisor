@@ -1,6 +1,6 @@
 import { db } from '@/db'
 import { friendships, users } from '@/db/schema'
-import { and, eq, or } from 'drizzle-orm'
+import { and, count, eq, or } from 'drizzle-orm'
 
 const SINGLE_ROW_LIMIT = 1
 
@@ -95,4 +95,34 @@ export async function getOutgoingRequests(userId: string): Promise<readonly Frie
     .innerJoin(users, eq(users.id, friendships.addresseeId))
     .where(and(eq(friendships.requesterId, userId), eq(friendships.status, 'pending')))
   return rows
+}
+
+export interface FriendCounts {
+  readonly friends: number
+  /** Incoming pending requests only: the ones waiting on this user. */
+  readonly requests: number
+}
+
+/**
+ * The Me tab's "Friends N · Requests N" (cybond-specs#17): counted in SQL,
+ * with the same predicates as `getFriends` and `getIncomingRequests`, so the
+ * numbers match the `/friends` tab labels.
+ */
+export async function getFriendCounts(userId: string): Promise<FriendCounts> {
+  const [friendsRows, requestRows] = await Promise.all([
+    db
+      .select({ value: count() })
+      .from(friendships)
+      .where(
+        and(
+          eq(friendships.status, 'accepted'),
+          or(eq(friendships.requesterId, userId), eq(friendships.addresseeId, userId)),
+        ),
+      ),
+    db
+      .select({ value: count() })
+      .from(friendships)
+      .where(and(eq(friendships.addresseeId, userId), eq(friendships.status, 'pending'))),
+  ])
+  return { friends: friendsRows[0]?.value ?? 0, requests: requestRows[0]?.value ?? 0 }
 }

@@ -5,6 +5,7 @@ import ProfilePage from './page'
 const authMock = vi.fn()
 const getProfileByUsernameMock = vi.fn()
 const getProfileWeekEventsMock = vi.fn()
+const getFriendPreviewWeekEventsMock = vi.fn()
 const getFriendshipBetweenMock = vi.fn()
 const resolveWeekStartMock = vi.fn()
 const notFoundMock = vi.fn(() => {
@@ -64,6 +65,11 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/server/queries/profile', () => ({
   getProfileByUsername: (...args: unknown[]) => getProfileByUsernameMock(...args),
   getProfileWeekEvents: (...args: unknown[]) => getProfileWeekEventsMock(...args),
+  getFriendPreviewWeekEvents: (...args: unknown[]) => getFriendPreviewWeekEventsMock(...args),
+}))
+
+vi.mock('@/components/profile/friend-preview-banner', () => ({
+  FriendPreviewBanner: () => <div data-testid="friend-preview-banner" />,
 }))
 
 vi.mock('@/server/queries/friends', () => ({
@@ -149,10 +155,10 @@ function makeIdentity(overrides: Record<string, unknown> = {}) {
 }
 
 /** Builds the params/searchParams promises ProfilePage expects. */
-function pageArgs(username: string, week?: string) {
+function pageArgs(username: string, week?: string, as?: string) {
   return {
     params: Promise.resolve({ username }),
-    searchParams: Promise.resolve({ week }),
+    searchParams: Promise.resolve({ week, as }),
   }
 }
 
@@ -166,6 +172,7 @@ describe('ProfilePage', () => {
     notFoundMock.mockClear()
     resolveWeekStartMock.mockReturnValue('2026-07-19')
     getProfileWeekEventsMock.mockResolvedValue([])
+    getFriendPreviewWeekEventsMock.mockReset().mockResolvedValue([])
     getFriendshipBetweenMock.mockResolvedValue(null)
   })
 
@@ -332,5 +339,52 @@ describe('ProfilePage', () => {
     const friendButton = screen.getByTestId('friend-button')
     expect(friendButton).toHaveAttribute('data-view', 'friends')
     expect(friendButton).toHaveAttribute('data-friendship-id', 'friendship-1')
+  })
+
+  // cybond-specs#17: "Preview as a friend sees it" from the Me tab.
+  describe('?as=friend', () => {
+    it('shows the owner their own week through the friend-preview resolver', async () => {
+      authMock.mockResolvedValue({ user: { id: 'owner-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: true }))
+      getFriendPreviewWeekEventsMock.mockResolvedValue([{ kind: 'busy', id: 'evt-1' }])
+
+      render(await ProfilePage(pageArgs('ada', undefined, 'friend')))
+
+      expect(getFriendPreviewWeekEventsMock).toHaveBeenCalledWith(
+        'owner-1',
+        '2026-07-19',
+        'America/Los_Angeles',
+      )
+      expect(getProfileWeekEventsMock).not.toHaveBeenCalled()
+      expect(screen.getByTestId('profile-week-view')).toHaveAttribute('data-event-count', '1')
+      expect(screen.getByTestId('friend-preview-banner')).toBeInTheDocument()
+    })
+
+    it('ignores the param for anyone but the owner: their view never widens', async () => {
+      authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: false }))
+
+      render(await ProfilePage(pageArgs('ada', undefined, 'friend')))
+
+      expect(getFriendPreviewWeekEventsMock).not.toHaveBeenCalled()
+      expect(getProfileWeekEventsMock).toHaveBeenCalledWith(
+        'viewer-1',
+        'owner-1',
+        '2026-07-19',
+        'America/Los_Angeles',
+      )
+      expect(screen.queryByTestId('friend-preview-banner')).not.toBeInTheDocument()
+    })
+
+    it('ignores any other value: the owner gets their own full view', async () => {
+      authMock.mockResolvedValue({ user: { id: 'owner-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: true }))
+
+      render(await ProfilePage(pageArgs('ada', undefined, 'public')))
+
+      expect(getFriendPreviewWeekEventsMock).not.toHaveBeenCalled()
+      expect(getProfileWeekEventsMock).toHaveBeenCalled()
+      expect(screen.queryByTestId('friend-preview-banner')).not.toBeInTheDocument()
+    })
   })
 })

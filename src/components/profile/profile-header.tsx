@@ -15,7 +15,8 @@ function initialsFromName(name: string): string {
     .toUpperCase()
 }
 
-function computeInitials(name: string | null, username: string): string {
+/** Avatar initials: the name's first two words, else the handle's first two letters. */
+export function computeInitials(name: string | null, username: string): string {
   if (name === null) return username.slice(0, USERNAME_INITIALS_LENGTH).toUpperCase()
   return initialsFromName(name)
 }

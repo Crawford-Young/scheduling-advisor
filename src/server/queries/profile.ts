@@ -274,6 +274,47 @@ export async function getProfileWeekEvents(
   weekStart: string,
   timeZone: string,
 ): Promise<readonly ProfileWeekEvent[]> {
+  const isOwner = viewerId === profileUserId
+  const friendship = isOwner ? null : await getFriendshipBetween(viewerId, profileUserId)
+  const relation: ViewerRelation = isOwner
+    ? 'owner'
+    : friendship?.status === 'accepted'
+      ? 'friend'
+      : 'non-friend'
+  return resolveWeekEvents(profileUserId, relation, weekStart, timeZone)
+}
+
+/**
+ * "Preview as a friend sees it" (cybond-specs#17): the owner's OWN week
+ * through the same resolver, with a synthetic accepted-friend viewer — the
+ * matrix's `friend` row, per-detail sharing included. Not a cross-user
+ * query: its only id is the owner's (from the session), so it can never
+ * read anyone else's rows; `private` rows are excluded in SQL as for any
+ * non-owner view.
+ */
+export async function getFriendPreviewWeekEvents(
+  ownerId: string,
+  weekStart: string,
+  timeZone: string,
+): Promise<readonly ProfileWeekEvent[]> {
+  return resolveWeekEvents(ownerId, 'friend', weekStart, timeZone)
+}
+
+/** The viewer's row in the visibility matrix above. */
+type ViewerRelation = 'owner' | 'friend' | 'non-friend'
+
+/**
+ * The one visibility resolver behind both exports above: a week of
+ * `profileUserId`'s events as `relation` may see them. `private` rows are
+ * excluded in the SQL WHERE for every relation but the owner, and every row
+ * is mapped field by field (`toPublicWeekEvent`/`toBusyWeekEvent`).
+ */
+async function resolveWeekEvents(
+  profileUserId: string,
+  relation: ViewerRelation,
+  weekStart: string,
+  timeZone: string,
+): Promise<readonly ProfileWeekEvent[]> {
   // The viewer's Sunday–Saturday in their own zone (#114), never the server's.
   // `weekStart` is a validated 'YYYY-MM-DD' from resolveWeekStart.
   const [year, month, day] = weekStart.split('-').map(Number)
@@ -282,9 +323,7 @@ export async function getProfileWeekEvents(
     month: month! - 1,
     day: day!,
   })
-  const isOwner = viewerId === profileUserId
-  const friendship = isOwner ? null : await getFriendshipBetween(viewerId, profileUserId)
-  const isFriend = friendship?.status === 'accepted'
+  const isOwner = relation === 'owner'
 
   const conditions = [
     eq(events.userId, profileUserId),
@@ -301,7 +340,9 @@ export async function getProfileWeekEvents(
     .where(and(...conditions))
 
   return rows.map((row) =>
-    isOwner || row.visibility === 'public' || (isFriend && row.visibility === 'friends')
+    isOwner ||
+    row.visibility === 'public' ||
+    (relation === 'friend' && row.visibility === 'friends')
       ? toPublicWeekEvent(row, isOwner)
       : toBusyWeekEvent(row),
   )
