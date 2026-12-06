@@ -7,7 +7,8 @@
  */
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 
-const WINDOW_DAYS = 3
+/** Days a phone window shows. */
+export const WINDOW_DAYS = 3
 const DAYS_PER_WEEK = 7
 export const LAST_WINDOW_START = DAYS_PER_WEEK - WINDOW_DAYS
 const MS_PER_DAY = 86_400_000

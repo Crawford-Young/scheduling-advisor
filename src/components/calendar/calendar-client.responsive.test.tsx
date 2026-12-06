@@ -66,7 +66,10 @@ describe('CalendarClient at phone width', () => {
 
     const view = screen.getByTestId('week-calendar-view')
     expect(view).toHaveAttribute('data-three-day', 'true')
+    // The scroller and 640px floor apply from md only: the phone shows 3 days.
+    expect(view.closest('.md\\:overflow-x-auto')).not.toBeNull()
+    expect(view.closest('.md\\:min-w-\\[640px\\]')).not.toBeNull()
     expect(view.closest('.overflow-x-auto')).toBeNull()
-    expect(view.closest('[class*="min-w-"]')).toBeNull()
+    expect(view.closest('.min-w-\\[640px\\]')).toBeNull()
   })
 })

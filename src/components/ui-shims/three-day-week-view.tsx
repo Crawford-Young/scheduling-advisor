@@ -8,6 +8,7 @@ import {
   shownWeekSunday,
   stepWindow,
   windowLabel,
+  WINDOW_DAYS,
   type WindowDirection,
 } from '@/lib/three-day-window'
 
@@ -24,7 +25,6 @@ import {
 type LibraryNavLabel = 'Previous week' | 'Next week' | 'Today'
 
 const NAV_BUTTON_CLASS = 'h-11 w-11 shrink-0'
-const VISIBLE_DAYS = 3
 const DRAG_POINTER_EVENTS = ['pointermove', 'pointerup'] as const
 // The library hit-tests a day column as left <= x < right.
 const LAST_PIXEL_INSET = 1
@@ -81,7 +81,7 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
   const todaySunday = shownWeekSunday(undefined, now)
   const todayIndex = now.getDay()
   const showsToday =
-    weekSunday === todaySunday && todayIndex >= start && todayIndex < start + VISIBLE_DAYS
+    weekSunday === todaySunday && todayIndex >= start && todayIndex < start + WINDOW_DAYS
 
   function clickLibrary(label: LibraryNavLabel, nextStart: number): void {
     pendingStartRef.current = nextStart
@@ -106,6 +106,7 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
   }
 
   function goToToday(): void {
+    if (showsToday) return
     const todayStart = initialWindowStart(undefined, new Date())
     if (weekSunday === todaySunday) setStart(todayStart)
     else clickLibrary('Today', todayStart)

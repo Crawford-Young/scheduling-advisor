@@ -515,8 +515,9 @@ export function CalendarClient({
 
       {/* Phones see three days at a time with a Days nav (ThreeDayWeekView);
           md and up keep the full week. */}
-      <div data-testid="week-calendar">
-        {/* resyncToken (habits slice 2): dropping the activity picker
+      <div data-testid="week-calendar" className="md:overflow-x-auto">
+        <div className="md:min-w-[640px]">
+          {/* resyncToken (habits slice 2): dropping the activity picker
             (createActivityOptions), the "Edit activity" action
             (onEventEditActivity) and the chip activityId mapping changes only
             props and the shape of each library event — no new path writes to
@@ -526,52 +527,57 @@ export function CalendarClient({
             token remains the only re-seed path. The three-day phone view
             keeps that one mount: it hides columns with CSS and crosses weeks
             through the library's own nav, so it adds no bump either. */}
-        <ClientWeekCalendar
-          threeDayOnPhones
-          defaultWeekStart={weekStart}
-          resyncToken={resyncToken}
-          events={events.map(toLibraryEvent)}
-          onWeekChange={(week) => {
-            const params = new URLSearchParams(window.location.search)
-            params.set('week', week)
-            // Programmatic nav under experimental.viewTransition must run inside a
-            // React transition or the browser aborts it (InvalidStateError) — see
-            // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
-            React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
-          }}
-          onEventMove={handleTimeChange}
-          onEventResize={handleTimeChange}
-          onEventDelete={(e) => setDeleteTarget(e)}
-          onEventEdit={(e) => setEditTarget(e)}
-          onEventDuplicate={handleEventDuplicate}
-          onEventCreate={handleEventCreate}
-          onEventToggleComplete={handleEventToggleComplete}
-          onEventToggleLock={handleToggleLock}
-          lockLabel="Mark fixed"
-          unlockLabel="Unmark fixed"
-          createRequest={createRequest}
-          onCreateRequestDismiss={handleCreateRequestDismiss}
-          hourStart={hourStart}
-          hourCount={hourCount}
-          sleepEnabled={sleepEnabled}
-          sleepStart={sleepStart}
-          sleepEnd={sleepEnd}
-          dayWindows={dayWindows}
-          use24h={use24h}
-          renderEventPopover={(e) => {
-            const summary = sessionSummaries[e.id]
-            const views = detailViews[e.id]
-            const fixed = e.locked === true
-            if (!fixed && summary === undefined && views === undefined) return null
-            return (
-              <>
-                {fixed && <FixedPopoverRow />}
-                {summary !== undefined && <SessionPopoverBlock eventId={e.id} summary={summary} />}
-                {views !== undefined && <EventDetailsView views={views} />}
-              </>
-            )
-          }}
-        />
+          <ClientWeekCalendar
+            threeDayOnPhones
+            defaultWeekStart={weekStart}
+            resyncToken={resyncToken}
+            events={events.map(toLibraryEvent)}
+            onWeekChange={(week) => {
+              const params = new URLSearchParams(window.location.search)
+              params.set('week', week)
+              // Programmatic nav under experimental.viewTransition must run inside a
+              // React transition or the browser aborts it (InvalidStateError) — see
+              // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
+              React.startTransition(() =>
+                router.replace(`?${params.toString()}`, { scroll: false }),
+              )
+            }}
+            onEventMove={handleTimeChange}
+            onEventResize={handleTimeChange}
+            onEventDelete={(e) => setDeleteTarget(e)}
+            onEventEdit={(e) => setEditTarget(e)}
+            onEventDuplicate={handleEventDuplicate}
+            onEventCreate={handleEventCreate}
+            onEventToggleComplete={handleEventToggleComplete}
+            onEventToggleLock={handleToggleLock}
+            lockLabel="Mark fixed"
+            unlockLabel="Unmark fixed"
+            createRequest={createRequest}
+            onCreateRequestDismiss={handleCreateRequestDismiss}
+            hourStart={hourStart}
+            hourCount={hourCount}
+            sleepEnabled={sleepEnabled}
+            sleepStart={sleepStart}
+            sleepEnd={sleepEnd}
+            dayWindows={dayWindows}
+            use24h={use24h}
+            renderEventPopover={(e) => {
+              const summary = sessionSummaries[e.id]
+              const views = detailViews[e.id]
+              const fixed = e.locked === true
+              if (!fixed && summary === undefined && views === undefined) return null
+              return (
+                <>
+                  {fixed && <FixedPopoverRow />}
+                  {summary !== undefined && (
+                    <SessionPopoverBlock eventId={e.id} summary={summary} />
+                  )}
+                  {views !== undefined && <EventDetailsView views={views} />}
+                </>
+              )
+            }}
+          />
+        </div>
       </div>
 
       {editTarget !== null && (

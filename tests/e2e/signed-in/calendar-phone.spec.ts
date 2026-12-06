@@ -11,6 +11,8 @@ type Box = NonNullable<Awaited<ReturnType<Locator['boundingBox']>>>
 // layout or media queries, so the column count and overflow are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
+const TABLET_VIEWPORT = { width: 800, height: 900 }
+const MIN_WEEK_GRID_PX = 640
 const PHONE_DAYS = 3
 const DESKTOP_DAYS = 7
 const MIN_TAP_TARGET_PX = 44
@@ -242,5 +244,21 @@ test.describe('at 1280px', () => {
     await expectNoSidewaysOverflow(page)
     await expect(page.getByRole('navigation', { name: 'Days' })).toBeHidden()
     await expect(page.getByRole('button', { name: 'Next week' })).toBeVisible()
+  })
+})
+
+test.describe('at 800px', () => {
+  test.use({ viewport: TABLET_VIEWPORT })
+
+  test('keeps a week grid of at least 640px (it scrolls sideways rather than squeezing)', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openCalendar(page)
+
+    await expect(dayHeaders(page)).toHaveCount(DESKTOP_DAYS)
+    const region = page.getByRole('region', { name: 'Week calendar' })
+    const box = await region.boundingBox()
+    expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_WEEK_GRID_PX)
   })
 })
