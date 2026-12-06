@@ -192,6 +192,16 @@ describe('HabitList', () => {
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   })
 
+  it('lays the fit out as one line under the title on phones and a right-aligned stack from sm', () => {
+    render(<HabitList items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 2 })]} />)
+    const fit = screen.getByText('2 of 3').parentElement!
+    expect(fit.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['flex', 'items-center', 'sm:w-14', 'sm:flex-col', 'sm:items-end']),
+    )
+    // Placed in the row's aside slot, so it never squeezes the title on a phone.
+    expect(fit.parentElement!.className.split(/\s+/)).toContain('basis-full')
+  })
+
   it('shows a bare count and no progress bar when the habit has no weekly target', () => {
     render(
       <HabitList items={[makeSeriesHabit({ weeklyTarget: null }, { completedThisWeek: 2 })]} />,

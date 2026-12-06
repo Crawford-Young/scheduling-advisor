@@ -266,3 +266,152 @@ export async function seedCalendarWeekChips(): Promise<void> {
     )
     .onConflictDoNothing()
 }
+
+/** Titles seeded by `seedHabitsLayoutFixtures`. */
+export const HABITS_LAYOUT_TITLES = {
+  mobility: 'Morning mobility routine',
+  reading: 'Evening reading',
+  standup: 'E2E team standup',
+  oneOff: 'E2E dentist appointment',
+} as const
+
+const HABITS_LAYOUT_IDS = {
+  mobility: '00000000-0000-4000-8000-00000000b001',
+  reading: '00000000-0000-4000-8000-00000000b002',
+  standup: '00000000-0000-4000-8000-00000000b003',
+  mobilityDone: '00000000-0000-4000-8000-00000000b004',
+  mobilityNext: '00000000-0000-4000-8000-00000000b005',
+  readingNext: '00000000-0000-4000-8000-00000000b006',
+  standupNext: '00000000-0000-4000-8000-00000000b007',
+  oneOff: '00000000-0000-4000-8000-00000000b008',
+} as const
+const WEEKS_PAST_GENERATION_WINDOW = 10
+const MS_PER_HOUR = 3_600_000
+const MS_PER_MINUTE = 60_000
+// Early on the seeded week's Sunday: clear of every calendar spec's chips.
+const DONE_HOUR_UTC = 6
+const MOBILITY_START_MINUTES = 7 * 60
+const READING_START_MINUTES = 21 * 60
+const STANDUP_START_MINUTES = 9 * 60 + 30
+const MOBILITY_DURATION_MIN = 30
+const READING_DURATION_MIN = 20
+const STANDUP_DURATION_MIN = 15
+const MOBILITY_TARGET = 3
+const READING_TARGET = 5
+const NEXT_WEEK_DAYS = 8
+const ONE_OFF_DAYS = 21
+const MON_WED_FRI = [1, 3, 5]
+const WEEKDAYS = [1, 2, 3, 4, 5]
+
+/**
+ * Two habits (tracked series) and one untracked series, each with a pending
+ * occurrence next week, one completed habit session this week, and a one-off
+ * event three weeks out: everything the Habits page lists, kept out of the
+ * calendar week the other specs read. `generatedThrough` sits past the 8-week
+ * window, so the page's generation sweep adds nothing near today. Idempotent.
+ */
+export async function seedHabitsLayoutFixtures(): Promise<void> {
+  const noon = seededNoon()
+  const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
+  const generatedThrough = new Date(
+    noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
+  )
+  const common = { userId: SEEDED_USER.id, timeZone: 'UTC', generatedThrough } as const
+  await db
+    .insert(schema.eventSeries)
+    .values([
+      {
+        ...common,
+        id: HABITS_LAYOUT_IDS.mobility,
+        title: HABITS_LAYOUT_TITLES.mobility,
+        color: '#10b981',
+        tracked: true,
+        weeklyTarget: MOBILITY_TARGET,
+        freq: 'weekly',
+        weekdays: MON_WED_FRI,
+        startMinutes: MOBILITY_START_MINUTES,
+        durationMin: MOBILITY_DURATION_MIN,
+      },
+      {
+        ...common,
+        id: HABITS_LAYOUT_IDS.reading,
+        title: HABITS_LAYOUT_TITLES.reading,
+        color: '#6366f1',
+        tracked: true,
+        weeklyTarget: READING_TARGET,
+        freq: 'daily',
+        startMinutes: READING_START_MINUTES,
+        durationMin: READING_DURATION_MIN,
+      },
+      {
+        ...common,
+        id: HABITS_LAYOUT_IDS.standup,
+        title: HABITS_LAYOUT_TITLES.standup,
+        freq: 'weekly',
+        weekdays: WEEKDAYS,
+        startMinutes: STANDUP_START_MINUTES,
+        durationMin: STANDUP_DURATION_MIN,
+      },
+    ])
+    .onConflictDoNothing()
+  const occurrence = (
+    id: string,
+    seriesId: string,
+    title: string,
+    startAt: Date,
+    durationMin: number,
+  ): typeof schema.events.$inferInsert => ({
+    id,
+    userId: SEEDED_USER.id,
+    seriesId,
+    title,
+    startAt,
+    endAt: new Date(startAt.getTime() + durationMin * MS_PER_MINUTE),
+    tracked: seriesId !== HABITS_LAYOUT_IDS.standup,
+  })
+  const nextWeek = (startMinutes: number): Date =>
+    new Date(sunday + NEXT_WEEK_DAYS * DAY_MS + startMinutes * MS_PER_MINUTE)
+  await db
+    .insert(schema.events)
+    .values([
+      {
+        ...occurrence(
+          HABITS_LAYOUT_IDS.mobilityDone,
+          HABITS_LAYOUT_IDS.mobility,
+          HABITS_LAYOUT_TITLES.mobility,
+          new Date(sunday + DONE_HOUR_UTC * MS_PER_HOUR),
+          MOBILITY_DURATION_MIN,
+        ),
+        status: 'completed',
+      },
+      occurrence(
+        HABITS_LAYOUT_IDS.mobilityNext,
+        HABITS_LAYOUT_IDS.mobility,
+        HABITS_LAYOUT_TITLES.mobility,
+        nextWeek(MOBILITY_START_MINUTES),
+        MOBILITY_DURATION_MIN,
+      ),
+      occurrence(
+        HABITS_LAYOUT_IDS.readingNext,
+        HABITS_LAYOUT_IDS.reading,
+        HABITS_LAYOUT_TITLES.reading,
+        nextWeek(READING_START_MINUTES),
+        READING_DURATION_MIN,
+      ),
+      occurrence(
+        HABITS_LAYOUT_IDS.standupNext,
+        HABITS_LAYOUT_IDS.standup,
+        HABITS_LAYOUT_TITLES.standup,
+        nextWeek(STANDUP_START_MINUTES),
+        STANDUP_DURATION_MIN,
+      ),
+      {
+        id: HABITS_LAYOUT_IDS.oneOff,
+        userId: SEEDED_USER.id,
+        title: HABITS_LAYOUT_TITLES.oneOff,
+        startAt: new Date(noon.getTime() + ONE_OFF_DAYS * DAY_MS),
+        endAt: new Date(noon.getTime() + ONE_OFF_DAYS * DAY_MS + HALF_HOUR_MS),
+      },
+    ])
+    .onConflictDoNothing()
+}

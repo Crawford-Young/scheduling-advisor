@@ -181,16 +181,17 @@ interface WeeklyFitProps {
 
 function WeeklyFit({ title, completed, target }: WeeklyFitProps): React.JSX.Element {
   if (target === null) {
-    return (
-      <span className="shrink-0 text-xs whitespace-nowrap tabular-nums">{`${completed} done`}</span>
-    )
+    return <span className="text-xs whitespace-nowrap tabular-nums">{`${completed} done`}</span>
   }
   return (
-    <div className="flex w-14 shrink-0 flex-col items-end gap-1">
+    // Phones: "2 of 3" then the bar, one line under the title. From sm: a
+    // right-aligned stack beside the row actions.
+    <div className="flex items-center gap-2 sm:w-14 sm:flex-col sm:items-end sm:gap-1">
       <span className="text-xs whitespace-nowrap tabular-nums">
         {completed} of {target}
       </span>
       <Progress
+        className="w-24 sm:w-full"
         value={fitPercent(completed, target)}
         aria-label={`${title}: ${completed} of ${target} sessions this week`}
       />
@@ -221,25 +222,25 @@ export function HabitList({
             title={series.title}
             titleSuffix={series.fixed ? <FixedMark /> : undefined}
             meta={<SeriesMeta series={series} nextIso={row.nextEventIso} use24h={use24h} />}
+            aside={
+              <WeeklyFit
+                title={series.title}
+                completed={row.completedThisWeek}
+                target={row.weeklyTarget}
+              />
+            }
             trailing={
-              <>
-                <WeeklyFit
-                  title={series.title}
-                  completed={row.completedThisWeek}
-                  target={row.weeklyTarget}
-                />
-                <SeriesRowActions
-                  series={series}
-                  labels={{
-                    edit: `Edit habit: ${series.title}`,
-                    delete: `Delete habit: ${series.title}`,
-                  }}
-                  use24h={use24h}
-                  shareDetailsByDefault={shareDetailsByDefault}
-                  // The ?edit= deep link names the habit's series id.
-                  autoOpenEdit={series.id === initialEditId}
-                />
-              </>
+              <SeriesRowActions
+                series={series}
+                labels={{
+                  edit: `Edit habit: ${series.title}`,
+                  delete: `Delete habit: ${series.title}`,
+                }}
+                use24h={use24h}
+                shareDetailsByDefault={shareDetailsByDefault}
+                // The ?edit= deep link names the habit's series id.
+                autoOpenEdit={series.id === initialEditId}
+              />
             }
           />
         )

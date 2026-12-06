@@ -36,8 +36,14 @@ export function ListRowLink({ href, icon, label, detail }: ListRowLinkProps): Re
 }
 
 // The same row when the row itself goes nowhere and its trailing controls act
-// (edit, delete): no hover tint, so only the real targets look pressable.
-const LIST_ROW_STATIC_CLASS = 'flex min-h-12 w-full items-center gap-3 px-2 py-1 text-sm'
+// (edit, delete): no hover tint, so only the real targets look pressable. It
+// wraps only to drop an aside onto its own line on phones.
+const LIST_ROW_STATIC_CLASS =
+  'flex min-h-12 w-full flex-wrap items-center gap-x-3 gap-y-1 px-2 py-1 text-sm'
+// Phones: a full-width last line, indented past a size-3 leading mark and the
+// 12px gap so it lines up with the title. From sm: inline before the trailing.
+const LIST_ROW_ASIDE_CLASS =
+  'order-last flex shrink-0 basis-full pl-6 sm:order-none sm:basis-auto sm:pl-0'
 
 interface ListRowProps {
   /** A small mark before the text (e.g. a colour dot); decorative. */
@@ -47,7 +53,12 @@ interface ListRowProps {
   readonly titleSuffix?: React.ReactNode
   /** One muted line under the title; it may wrap on a phone. */
   readonly meta?: React.ReactNode
-  /** Right-aligned content and controls. */
+  /**
+   * Secondary content, e.g. a progress readout: under the title on phones, so
+   * the title keeps the row's width; inline before the trailing from sm.
+   */
+  readonly aside?: React.ReactNode
+  /** Right-aligned controls. */
   readonly trailing?: React.ReactNode
 }
 
@@ -56,6 +67,7 @@ export function ListRow({
   title,
   titleSuffix,
   meta,
+  aside,
   trailing,
 }: ListRowProps): React.JSX.Element {
   return (
@@ -68,6 +80,7 @@ export function ListRow({
         </div>
         {meta !== undefined && <p className="text-muted-foreground text-xs">{meta}</p>}
       </div>
+      {aside !== undefined && <div className={LIST_ROW_ASIDE_CLASS}>{aside}</div>}
       {trailing}
     </li>
   )

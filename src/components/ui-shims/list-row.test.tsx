@@ -118,6 +118,40 @@ describe('ListRow', () => {
     expect(tokens(item)).not.toContain('hover:bg-muted')
   })
 
+  it('drops its aside under the title on phones and keeps it inline before the controls from sm', () => {
+    render(
+      <ul>
+        <ListRow
+          leading={<span data-testid="dot" />}
+          title="Morning run"
+          aside={<span data-testid="fit" />}
+          trailing={<button type="button">Edit</button>}
+        />
+      </ul>,
+    )
+    const item = screen.getByRole('listitem')
+    expect(tokens(item)).toEqual(expect.arrayContaining(['flex-wrap', 'gap-x-3']))
+    const aside = screen.getByTestId('fit').parentElement!
+    // Phones: its own line, last, indented to the title past the 12px mark and 12px gap.
+    expect(tokens(aside)).toEqual(expect.arrayContaining(['order-last', 'basis-full', 'pl-6']))
+    // From sm: back in the row, beside the controls.
+    expect(tokens(aside)).toEqual(
+      expect.arrayContaining(['sm:order-none', 'sm:basis-auto', 'sm:pl-0']),
+    )
+    // Reading order is title, aside, then the controls.
+    const button = screen.getByRole('button', { name: 'Edit' })
+    expect(aside.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('renders no aside wrapper when none is given', () => {
+    render(
+      <ul>
+        <ListRow title="Read" trailing={<button type="button">Edit</button>} />
+      </ul>,
+    )
+    expect(screen.getByRole('listitem').querySelector('.basis-full')).toBeNull()
+  })
+
   it('omits the meta line when none is given', () => {
     render(
       <ul>
