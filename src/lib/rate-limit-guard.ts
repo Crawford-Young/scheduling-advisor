@@ -13,7 +13,8 @@ export type RateLimitOutcome = 'ok' | 'limited' | 'unavailable'
 interface RateLimitOptions {
   /**
    * Refuse (`unavailable`) when the limiter throws. Only for work that costs AI
-   * or money (the Cy chat route): without a limiter it could run unbounded.
+   * or money (the Cy chat and Stripe checkout/portal routes): without a limiter
+   * it could run unbounded.
    * Everything else fails OPEN: the limiter is abuse protection, and its outage
    * must not stop a person saving their own data.
    */

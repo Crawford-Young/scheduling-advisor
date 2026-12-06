@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { stripe } from '@/lib/stripe'
+import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { env } from '@/env'
 import { z } from 'zod'
 
@@ -35,8 +36,17 @@ const checkoutSchema = z.discriminatedUnion('type', [
 
 export async function POST(req: NextRequest): Promise<NextResponse> {
   const session = await auth()
-  if (!session?.user) {
+  if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  }
+
+  // Fail CLOSED: this route opens Stripe sessions, so no limiter means no run.
+  const limit = await checkRateLimit(session.user.id, { failClosed: true })
+  if (limit === 'unavailable') {
+    return NextResponse.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
+  }
+  if (limit === 'limited') {
+    return NextResponse.json({ error: 'Rate limited' }, { status: 429 })
   }
 
   const parsed = checkoutSchema.safeParse(await req.json())
