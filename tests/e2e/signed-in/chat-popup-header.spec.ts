@@ -23,6 +23,16 @@ for (const viewport of VIEWPORTS) {
     const titleBox = await panel.getByTestId('chat-popup-title').boundingBox()
     if (panelBox === null || titleBox === null) throw new Error('popup header not laid out')
     expect(titleBox.width).toBeGreaterThanOrEqual(MIN_TITLE_PX)
+    // The title wraps rather than ellipsising: its text is never clipped.
+    const clipped = await panel
+      .getByTestId('chat-popup-title')
+      .evaluate((el) => el.scrollWidth > el.clientWidth || el.scrollHeight > el.clientHeight)
+    expect(clipped, 'the title reads in full').toBe(false)
+    // "Untitled" is one word: it fits on one line rather than breaking mid-word.
+    const lineHeight = await panel
+      .getByTestId('chat-popup-title')
+      .evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
+    expect(titleBox.height, 'the title is not split across lines').toBeLessThan(lineHeight * 1.5)
 
     for (const name of HEADER_CONTROLS) {
       const control =

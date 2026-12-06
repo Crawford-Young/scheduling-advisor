@@ -155,10 +155,10 @@ describe('IntroSplash', () => {
 
 describe('intro motion (globals.css)', () => {
   const LOBES = [
-    { lobe: 'nw', x: '-18px', y: '-18px', delayMs: 0 },
-    { lobe: 'ne', x: '18px', y: '-18px', delayMs: 50 },
-    { lobe: 'se', x: '18px', y: '18px', delayMs: 100 },
-    { lobe: 'sw', x: '-18px', y: '18px', delayMs: 150 },
+    { lobe: 'nw', x: '-80px', y: '-80px', delayMs: 0 },
+    { lobe: 'ne', x: '80px', y: '-80px', delayMs: 50 },
+    { lobe: 'se', x: '80px', y: '80px', delayMs: 100 },
+    { lobe: 'sw', x: '-80px', y: '80px', delayMs: 150 },
   ] as const
 
   it.each(LOBES)(

@@ -222,10 +222,11 @@ export function ChatPopup(): React.JSX.Element | null {
       className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)] max-md:h-[min(560px,calc(100dvh-9rem-env(safe-area-inset-bottom)))] max-md:w-[calc(100vw-2rem)]"
       header={
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <CyAvatar size="sm" />
+          {/* On a phone the header has no room for both: the title outranks the avatar. */}
+          <CyAvatar size="sm" className="max-[420px]:hidden" />
           <h2
             data-testid="chat-popup-title"
-            className="min-w-0 flex-1 truncate text-sm font-semibold"
+            className="min-w-0 flex-1 text-sm leading-tight font-semibold break-words"
           >
             {conversation?.title ?? UNTITLED_CONVERSATION_TITLE}
           </h2>

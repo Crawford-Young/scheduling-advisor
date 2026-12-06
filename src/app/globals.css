@@ -189,23 +189,23 @@ html[data-intro='pending'] [data-intro-cover] {
     animation: intro-converge var(--motion-slow) var(--ease-out) both;
   }
   .intro-crest [data-crest-lobe='nw'] {
-    --lobe-x: -18px;
-    --lobe-y: -18px;
+    --lobe-x: -80px;
+    --lobe-y: -80px;
     animation-delay: 0ms;
   }
   .intro-crest [data-crest-lobe='ne'] {
-    --lobe-x: 18px;
-    --lobe-y: -18px;
+    --lobe-x: 80px;
+    --lobe-y: -80px;
     animation-delay: 50ms;
   }
   .intro-crest [data-crest-lobe='se'] {
-    --lobe-x: 18px;
-    --lobe-y: 18px;
+    --lobe-x: 80px;
+    --lobe-y: 80px;
     animation-delay: 100ms;
   }
   .intro-crest [data-crest-lobe='sw'] {
-    --lobe-x: -18px;
-    --lobe-y: 18px;
+    --lobe-x: -80px;
+    --lobe-y: 80px;
     animation-delay: 150ms;
   }
   .intro-wordmark {

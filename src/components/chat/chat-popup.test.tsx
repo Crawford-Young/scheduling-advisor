@@ -259,7 +259,7 @@ describe('ChatPopup', () => {
   })
 
   describe('open panel layout', () => {
-    it('renders a fixed, sized panel with header controls and a truncated title', async () => {
+    it('renders a fixed, sized panel with header controls and a title that wraps', async () => {
       render(<ChatPopup />)
       openFab()
       const panel = await screen.findByTestId('chat-popup-panel')
@@ -273,7 +273,8 @@ describe('ChatPopup', () => {
 
       const title = screen.getByTestId('chat-popup-title')
       expect(title).toHaveClass('min-w-0')
-      expect(title).toHaveClass('truncate')
+      expect(title).toHaveClass('break-words')
+      expect(title).not.toHaveClass('truncate')
 
       expect(screen.getByRole('button', { name: 'New chat' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Expand to full chat' })).toBeInTheDocument()
