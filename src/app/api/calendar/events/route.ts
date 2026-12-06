@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { auth } from '@/auth'
 import { getCalendarService } from '@/server/services'
 import { CalendarNotConnectedError } from '@/server/services/errors'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { z } from 'zod'
 
@@ -16,8 +16,8 @@ export async function POST(req: NextRequest) {
   const session = await auth()
   if (!session?.user?.id) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return NextResponse.json({ error: 'Too many requests' }, { status: 429 })
 
   const body: unknown = await req.json()
   const parsed = createEventBody.safeParse(body)

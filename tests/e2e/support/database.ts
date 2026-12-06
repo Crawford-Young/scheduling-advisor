@@ -103,7 +103,42 @@ export async function seededEventStart(title: string): Promise<Date> {
   return row.startAt
 }
 
-/** A fresh Auth.js database session (the seeded user by default); returns its token. */
+/**
+ * A user who has not answered the sharing setup step (no prefs row), so a spec
+ * can answer it without touching the seeded user other specs read. The id is
+ * unique per call; `idPrefix` lets a spec mark it (the fake Upstash fails the
+ * limiter for ids containing `e2e-limiter-down`).
+ */
+export async function seedUnansweredUser(idPrefix: string): Promise<string> {
+  const id = `${idPrefix}-${randomUUID()}`
+  await db.insert(schema.users).values({ id, email: `${id}@example.test`, name: 'E2E Sharing' })
+  return id
+}
+
+/** Gives a user spendable credits, so a model route gets as far as its rate limit. */
+export async function grantCredits(userId: string): Promise<void> {
+  await db
+    .insert(schema.tokenLedger)
+    .values({ userId, type: 'monthly_grant', amount: GRANT_CREDITS })
+}
+
+/** The saved calendar prefs for a user, or undefined when none exist. */
+export async function readCalendarPrefs(
+  userId: string,
+): Promise<typeof schema.calendarPrefs.$inferSelect | undefined> {
+  const [row] = await db
+    .select()
+    .from(schema.calendarPrefs)
+    .where(eq(schema.calendarPrefs.userId, userId))
+  return row
+}
+
+/** Deletes a user made by `seedUnansweredUser` (sessions and prefs cascade). */
+export async function deleteUser(userId: string): Promise<void> {
+  await db.delete(schema.users).where(eq(schema.users.id, userId))
+}
+
+/** A fresh Auth.js database session (the seeded user's by default); returns its token. */
 export async function createSession(userId: string = SEEDED_USER.id): Promise<string> {
   const sessionToken = randomUUID()
   await db.insert(schema.sessions).values({

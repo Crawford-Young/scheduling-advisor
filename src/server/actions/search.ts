@@ -4,7 +4,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, eventSeries, events } from '@/db/schema'
 import { and, desc, eq, gt, ilike, isNotNull, isNull, or, sql } from 'drizzle-orm'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { globalSearchSchema, type GlobalSearchData } from '@/lib/schemas/search'
 import { escapeLikePattern, searchUsers, type UserSearchResult } from '@/server/queries/profile'
 
@@ -16,8 +16,8 @@ type UserSearchActionResult = { data: readonly UserSearchResult[] } | { error: u
 export async function globalSearch(input: unknown): Promise<GlobalSearchResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
   const parsed = globalSearchSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
@@ -94,8 +94,8 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
 export async function searchUsersGlobal(input: unknown): Promise<UserSearchActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
   const parsed = globalSearchSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   return {

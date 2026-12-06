@@ -5,7 +5,7 @@ import { events } from '@/db/schema'
 import { and, eq, gt, gte, lt, or } from 'drizzle-orm'
 import type { DayEvent } from '@/components/chat/day-proposal-preview'
 import { dayRangeSchema, type DayRange } from '@/lib/chat/day-range'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 
 /**
  * Returns the authenticated user's events OVERLAPPING the browser's local day
@@ -21,8 +21,8 @@ export async function getEventsForDay(range: DayRange): Promise<readonly DayEven
   const session = await auth()
   if (!session?.user?.id) return []
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return []
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return []
 
   const parsed = dayRangeSchema.safeParse(range)
   if (!parsed.success) return []

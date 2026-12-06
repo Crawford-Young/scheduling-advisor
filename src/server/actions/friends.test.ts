@@ -119,6 +119,20 @@ describe('sendFriendRequest', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still writes', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const result = await sendFriendRequest({ addresseeId: ADDRESSEE_ID })
+
+    expect(result).toHaveProperty('data')
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+
+    expect(reported).toHaveBeenCalledTimes(1)
+    reported.mockRestore()
+  })
+
   it('rejects invalid input and does not touch the db', async () => {
     const result = await sendFriendRequest({ addresseeId: 'not-a-uuid' })
 

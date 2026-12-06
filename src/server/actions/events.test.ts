@@ -121,6 +121,20 @@ describe('createEvent', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still writes', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+
+    const result = await createEvent({ title: 'Lunch' })
+
+    expect(result).toHaveProperty('data')
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+
+    expect(reported).toHaveBeenCalledTimes(1)
+    reported.mockRestore()
+  })
+
   it('inserts fixed from the payload, defaulting to false', async () => {
     await createEvent({ title: 'Work', fixed: true })
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ fixed: true }))

@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs } from '@/db/schema'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-windows'
 import { reportError } from '@/lib/report-error'
 import type { Visibility } from '@/lib/schemas/visibility'
@@ -26,7 +26,16 @@ interface SharingSetupAnswer {
   readonly sharingSetupAt: Date
 }
 
-type SharingSetupResult = { data: SharingSetupAnswer } | { error: string }
+/**
+ * Why an answer failed, so the dialog can tell them apart: `failed` is the
+ * database write, `invalid` the input. A rate limiter outage is NOT a failure
+ * here: the limiter fails open (`@/lib/rate-limit-guard`).
+ */
+export type SharingSetupErrorCode = 'unauthorized' | 'rate_limited' | 'failed' | 'invalid'
+
+export type SharingSetupResult =
+  | { readonly data: SharingSetupAnswer }
+  | { readonly error: string; readonly code: SharingSetupErrorCode }
 
 /**
  * Records the answer to the one-time sharing setup step: sets
@@ -36,21 +45,16 @@ type SharingSetupResult = { data: SharingSetupAnswer } | { error: string }
  */
 export async function answerSharingSetup(input: unknown): Promise<SharingSetupResult> {
   const session = await auth()
-  if (!session?.user?.id) return { error: 'Unauthorized' }
+  if (!session?.user?.id) return { error: 'Unauthorized', code: 'unauthorized' }
   const userId = session.user.id
 
-  // An unreachable limiter (Upstash) must read as an error result, not an unhandled throw.
-  let allowed: boolean
-  try {
-    allowed = (await ratelimit.limit(userId)).success
-  } catch (error) {
-    reportError(error)
-    return { error: 'Failed to check the rate limit' }
+  // Fails open: an unreachable limiter (Upstash) must not block saving an answer.
+  if ((await checkRateLimit(userId)) === 'limited') {
+    return { error: 'Too many requests', code: 'rate_limited' }
   }
-  if (!allowed) return { error: 'Too many requests' }
 
   const parsed = sharingSetupSchema.safeParse(input)
-  if (!parsed.success) return { error: 'Invalid answer' }
+  if (!parsed.success) return { error: 'Invalid answer', code: 'invalid' }
 
   const { accept } = parsed.data
   const sharingSetupAt = new Date()
@@ -78,7 +82,7 @@ export async function answerSharingSetup(input: unknown): Promise<SharingSetupRe
       .returning()
   } catch (error) {
     reportError(error)
-    return { error: 'Failed to save your answer' }
+    return { error: 'Failed to save your answer', code: 'failed' }
   }
 
   revalidatePath('/', 'layout')

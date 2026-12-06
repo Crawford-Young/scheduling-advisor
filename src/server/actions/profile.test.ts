@@ -62,6 +62,20 @@ describe('setUsername', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still saves', async () => {
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mockSelectLimit
+      .mockResolvedValueOnce([{ username: null, lastUsernameChangeAt: null }])
+      .mockResolvedValueOnce([])
+
+    expect(await setUsername('new_name')).toEqual({ data: { username: 'new_name' } })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(reported).toHaveBeenCalledTimes(1)
+    reported.mockRestore()
+  })
+
   it('returns the flattened zod error when too short', async () => {
     expect(await setUsername('ab')).toEqual({
       error: { formErrors: expect.arrayContaining([expect.any(String)]), fieldErrors: {} },

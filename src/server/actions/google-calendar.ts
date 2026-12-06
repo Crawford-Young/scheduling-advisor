@@ -4,7 +4,7 @@ import { and, eq } from 'drizzle-orm'
 import { auth, signIn } from '@/auth'
 import { db } from '@/db'
 import { accounts } from '@/db/schema'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { decryptToken } from '@/lib/token-crypto'
 import { CALENDAR_CONNECT_SCOPE, stripCalendarScopes } from '@/lib/google-calendar-scopes'
@@ -18,8 +18,8 @@ function safeRedirect(redirectTo: string): string {
 export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) throw new Error('Too many requests')
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') throw new Error('Too many requests')
 
   await signIn(
     'google',
@@ -36,8 +36,8 @@ export async function connectGoogleCalendar(redirectTo: string): Promise<void> {
 export async function disconnectGoogleCalendar(): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) throw new Error('Too many requests')
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') throw new Error('Too many requests')
 
   const userId = session.user.id
   const account = await db.query.accounts.findFirst({

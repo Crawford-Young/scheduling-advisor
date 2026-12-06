@@ -3,7 +3,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
 import { eq, desc, and, isNull } from 'drizzle-orm'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import { streamText, isStepCount, toUIMessageStream, createUIMessageStreamResponse } from 'ai'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
@@ -34,8 +34,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     return Response.json({ error: 'insufficient_tokens' }, { status: 402 })
   }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) {
+  // Fail CLOSED: this route spends model credits, so no limiter means no run.
+  const limit = await checkRateLimit(session.user.id, { failClosed: true })
+  if (limit === 'unavailable') {
+    return Response.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })
+  }
+  if (limit === 'limited') {
     return Response.json({ error: 'Rate limited' }, { status: 429 })
   }
 

@@ -22,7 +22,7 @@ vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn() },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
-vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, insert: mockInsert, update: mockUpdate },
@@ -50,6 +50,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { auth } from '@/auth'
 import { ratelimit } from '@/lib/redis'
+import { reportError } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { checkIns, events } from '@/db/schema'
@@ -204,6 +205,15 @@ describe('saveCheckIn — gates, in order', () => {
     expect(await saveCheckIn({ eventId: 'not-a-guid' })).toEqual({ error: 'Too many requests' })
     expect(ratelimit.limit).toHaveBeenCalledWith(USER_ID)
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the rate limiter is unreachable: reports it and still saves', async () => {
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    expect(await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })).toEqual({
+      data: { savedAt: NOW.toISOString() },
+    })
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+    expect(reportError).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a malformed event id or results before the database', async () => {

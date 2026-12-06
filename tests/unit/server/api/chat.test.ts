@@ -160,6 +160,17 @@ describe('POST /api/chat', () => {
     expect(res.status).toBe(429)
   })
 
+  it('fails CLOSED when the limiter is unreachable: 503, no model call', async () => {
+    vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
+    vi.mocked(ratelimit.limit).mockRejectedValueOnce(new Error('upstash down'))
+    const res = await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: VALID_UUID }),
+    )
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: 'Service unavailable, try again' })
+    expect(streamText).not.toHaveBeenCalled()
+  })
+
   it('returns 401 when user record not found in db', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
     mockFindFirst.mockResolvedValueOnce(null)

@@ -1,5 +1,5 @@
 // Local stand-in for the Upstash Redis REST API, so rate-limited server actions
-// work in signed-in e2e. Every rate-limit script call is allowed; other
+// work in signed-in e2e. Every rate-limit script call is allowed (bar the marker below); other
 // commands get benign replies. Plain HTTP on loopback; started by
 // playwright.config.ts, which passes the port (no default here: e2e-config.ts
 // owns it).
@@ -10,6 +10,10 @@ if (!Number.isInteger(PORT) || PORT <= 0) {
   process.stderr.write('fake-upstash: E2E_FAKE_UPSTASH_PORT must be set to a port number\n')
   process.exit(1)
 }
+// ANY command whose JSON contains this marker (a rate-limit key, say) fails with
+// a 500, so a spec can make the limiter "unreachable" for one user (ids carry
+// it) and no one else.
+const UNREACHABLE_MARKER = 'e2e-limiter-down'
 // @upstash/ratelimit's sliding-window script returns [remaining, limit].
 const ALLOWED = [19, 20]
 const EMPTY_LIST_COMMANDS = new Set([
@@ -64,6 +68,11 @@ http
         command = body ? JSON.parse(body) : path.split('/').filter(Boolean)
       } catch {
         // Unparseable body: answer as an unknown command.
+      }
+      if (JSON.stringify(command).includes(UNREACHABLE_MARKER)) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'fake-upstash: unreachable' }))
+        return
       }
       const batch = path.startsWith('/pipeline') || path.startsWith('/multi-exec')
       const out = batch

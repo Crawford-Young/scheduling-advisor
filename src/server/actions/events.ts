@@ -5,7 +5,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { and, eq } from 'drizzle-orm'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -42,8 +42,8 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = createEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -91,8 +91,8 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = updateEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -183,8 +183,8 @@ export async function deleteEvent(input: unknown): Promise<DeleteEventResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = deleteEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }

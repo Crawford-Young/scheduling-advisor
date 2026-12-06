@@ -85,6 +85,16 @@ describe('globalSearch', () => {
     expect(await globalSearch({ query: 'dinner' })).toEqual({ error: 'Too many requests' })
   })
 
+  it('fails OPEN when the rate limiter is unreachable: reports it and still searches', async () => {
+    mockRateLimit.mockRejectedValueOnce(new Error('upstash down'))
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const result = await globalSearch({ query: 'dinner' })
+    expect(result).toHaveProperty('data')
+    expect(mockSelect).toHaveBeenCalled()
+    expect(reported).toHaveBeenCalledTimes(1)
+    reported.mockRestore()
+  })
+
   it('rejects a too-short query without querying the db', async () => {
     const result = await globalSearch({ query: 'a' })
     expect('error' in result).toBe(true)

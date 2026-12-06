@@ -12,7 +12,7 @@ import {
   DialogTitle,
 } from '@/lib/ui'
 import { useSplash } from '@/components/splash/splash-provider'
-import { answerSharingSetup } from '@/server/actions/sharing-setup'
+import { answerSharingSetup, type SharingSetupErrorCode } from '@/server/actions/sharing-setup'
 
 const ERROR_TEXT = "Couldn't save your answer. Try again."
 const RATE_LIMITED_TEXT = 'Too many requests. Wait a moment and try again.'
@@ -24,10 +24,15 @@ interface SetupError {
   readonly text: string
 }
 
-function errorText(result: { readonly error: string } | null): string {
-  if (result?.error === 'Too many requests') return RATE_LIMITED_TEXT
-  if (result?.error === 'Unauthorized') return SIGNED_OUT_TEXT
-  return ERROR_TEXT
+function errorText(result: { readonly code: SharingSetupErrorCode } | null): string {
+  switch (result?.code) {
+    case 'rate_limited':
+      return RATE_LIMITED_TEXT
+    case 'unauthorized':
+      return SIGNED_OUT_TEXT
+    default:
+      return ERROR_TEXT
+  }
 }
 
 function SharingSetupContent({ onClose }: { readonly onClose: () => void }): React.JSX.Element {

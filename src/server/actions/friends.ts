@@ -5,7 +5,7 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { friendships } from '@/db/schema'
 import { and, eq, or } from 'drizzle-orm'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { sendFriendRequestSchema, friendshipTargetSchema } from '@/lib/schemas/friends'
 import { getFriendshipBetween, type FriendshipRow } from '@/server/queries/friends'
@@ -23,8 +23,8 @@ const FRIENDS_PATH = '/friends'
 export async function sendFriendRequest(input: unknown): Promise<FriendActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Rate limited' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Rate limited' }
 
   const parsed = sendFriendRequestSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -52,8 +52,8 @@ export async function sendFriendRequest(input: unknown): Promise<FriendActionRes
 export async function acceptFriendRequest(input: unknown): Promise<FriendActionResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Rate limited' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -77,8 +77,8 @@ export async function acceptFriendRequest(input: unknown): Promise<FriendActionR
 export async function declineFriendRequest(input: unknown): Promise<FriendDeleteResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Rate limited' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -101,8 +101,8 @@ export async function declineFriendRequest(input: unknown): Promise<FriendDelete
 export async function cancelFriendRequest(input: unknown): Promise<FriendDeleteResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Rate limited' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -125,8 +125,8 @@ export async function cancelFriendRequest(input: unknown): Promise<FriendDeleteR
 export async function removeFriend(input: unknown): Promise<FriendDeleteResult> {
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Rate limited' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Rate limited' }
 
   const parsed = friendshipTargetSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }

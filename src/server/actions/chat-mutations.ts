@@ -3,7 +3,7 @@ import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events } from '@/db/schema'
-import { ratelimit } from '@/lib/redis'
+import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { createEventSchema } from '@/lib/schemas/event'
 import { z } from 'zod'
@@ -33,8 +33,8 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
   const session = await auth()
   if (!session?.user?.id) return { error: 'Unauthorized' }
 
-  const { success } = await ratelimit.limit(session.user.id)
-  if (!success) return { error: 'Too many requests' }
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
 
   const parsed = createEventsSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }

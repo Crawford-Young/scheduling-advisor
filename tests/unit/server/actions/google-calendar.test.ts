@@ -71,6 +71,14 @@ describe('google-calendar actions', () => {
       mockLimit.mockResolvedValueOnce({ success: false })
       await expect(connectGoogleCalendar('/settings')).rejects.toThrow('Too many requests')
     })
+    it('fails OPEN when the rate limiter is unreachable: reports it and still connects', async () => {
+      mockLimit.mockRejectedValueOnce(new Error('upstash down'))
+      const reported = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      await connectGoogleCalendar('/settings')
+      expect(mockSignIn).toHaveBeenCalledTimes(1)
+      expect(reported).toHaveBeenCalledTimes(1)
+      reported.mockRestore()
+    })
   })
 
   describe('disconnectGoogleCalendar', () => {
