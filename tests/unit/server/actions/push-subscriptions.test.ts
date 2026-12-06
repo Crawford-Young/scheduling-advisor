@@ -41,6 +41,17 @@ describe('subscribeToPush', () => {
     expect(result).toMatchObject({ data: { endpoint: 'https://fcm.example.com/abc' } })
   })
 
+  it('moves a re-registered endpoint to the session user (a shared device)', async () => {
+    await subscribeToPush(validSub)
+
+    expect(mockValuesInsert).toHaveBeenCalledWith({ userId: 'user-123', ...validSub })
+    expect(mockOnConflictDoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        set: { userId: 'user-123', p256dh: 'p256dh-key', auth: 'auth-key' },
+      }),
+    )
+  })
+
   it('returns error for invalid endpoint', async () => {
     const result = await subscribeToPush({ ...validSub, endpoint: 'not-a-url' })
     expect(result).toHaveProperty('error')
