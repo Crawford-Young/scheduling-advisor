@@ -15,7 +15,13 @@ const DAYS_PER_WEEK = 7
 type SkeletonShapeProp =
   'events' | 'hourCount' | 'hourHeight' | 'sleepEnabled' | 'dayWindows' | 'className'
 
-export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {}
+export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {
+  /**
+   * The three-day phone view: below `md` its Days nav (44 px buttons + 8 px
+   * above and below, `ThreeDayWeekView`) replaces the library's 45 px nav bar.
+   */
+  readonly threeDayOnPhones?: boolean
+}
 
 /**
  * The row count `WeekCalendarView` will draw: a full day with sleep zones on,
@@ -52,7 +58,13 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
       aria-hidden="true"
       className={cn('bg-card flex flex-col overflow-auto rounded-md border', props.className)}
     >
-      <div className="flex h-[45px] shrink-0 items-center border-b px-2">
+      <div
+        data-testid="week-calendar-skeleton-nav"
+        className={cn(
+          'flex h-[45px] shrink-0 items-center border-b px-2',
+          props.threeDayOnPhones && 'max-md:h-[60px]',
+        )}
+      >
         <Skeleton className="h-6 w-40" />
       </div>
       <div className="h-[49px] shrink-0 border-b p-2">
