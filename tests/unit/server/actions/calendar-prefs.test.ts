@@ -32,7 +32,9 @@ import {
   upsertCalendarPrefs,
   setCalendarWindow,
   setRemindersEnabled,
+  setSharingDefaults,
 } from '@/server/actions/calendar-prefs'
+import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-windows'
 import { ratelimit } from '@/lib/redis'
 import { reportError } from '@/lib/report-error'
 import { revalidatePath } from 'next/cache'
@@ -326,6 +328,83 @@ describe('setRemindersEnabled', () => {
       error: 'Failed to save reminders',
     })
     expect(reportError).toHaveBeenCalledWith(dbError)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+// cybond-specs#17: the Me tab's "What friends see" controls save one field
+// at a time, writing ONLY the sharing columns (never the awake hours).
+describe('setSharingDefaults', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('saves the default visibility alone, upserted for the session user', async () => {
+    const result = await setSharingDefaults({ defaultVisibility: 'busy' })
+    expect(result).toEqual({ data: { defaultVisibility: 'busy' } })
+    expect(mockValuesInsert).toHaveBeenCalledWith({
+      userId: 'user-123',
+      workingHoursStart: DEFAULT_WAKE_MINUTES,
+      workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+      defaultVisibility: 'busy',
+    })
+    expect(mockOnConflictDoUpdate).toHaveBeenCalledWith({
+      target: 'calendarPrefs.userId',
+      set: { defaultVisibility: 'busy', updatedAt: expect.any(Date) },
+    })
+  })
+
+  it('saves detail sharing alone, leaving the visibility and hours untouched', async () => {
+    const result = await setSharingDefaults({ shareDetailsByDefault: true })
+    expect(result).toEqual({ data: { shareDetailsByDefault: true } })
+    expect(mockOnConflictDoUpdate).toHaveBeenCalledWith({
+      target: 'calendarPrefs.userId',
+      set: { shareDetailsByDefault: true, updatedAt: expect.any(Date) },
+    })
+  })
+
+  it('revalidates every page, so Settings and the Me tab read the new value', async () => {
+    await setSharingDefaults({ defaultVisibility: 'friends' })
+    expect(revalidatePath).toHaveBeenCalledWith('/', 'layout')
+  })
+
+  it('returns Unauthorized with no session and writes nothing', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await setSharingDefaults({ defaultVisibility: 'busy' })).toEqual({
+      error: 'Unauthorized',
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('rate-limits on the session user', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await setSharingDefaults({ defaultVisibility: 'busy' })).toEqual({
+      error: 'Too many requests',
+    })
+    expect(ratelimit.limit).toHaveBeenCalledWith('user-123')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{}],
+    [{ defaultVisibility: 'everyone' }],
+    [{ shareDetailsByDefault: 'yes' }],
+    [{ defaultVisibility: 'busy', userId: 'someone-else' }],
+    [{ defaultVisibility: 'busy', workingHoursStart: 0 }],
+    [null],
+  ])('refuses invalid or extra input %j and writes nothing', async (input) => {
+    expect(await setSharingDefaults(input)).toEqual({ error: 'Invalid input' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed write and returns an error instead of throwing', async () => {
+    const failure = new Error('db down')
+    mockOnConflictDoUpdate.mockImplementationOnce(() => {
+      throw failure
+    })
+    expect(await setSharingDefaults({ shareDetailsByDefault: false })).toEqual({
+      error: 'Failed to save sharing defaults',
+    })
+    expect(reportError).toHaveBeenCalledWith(failure)
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 })

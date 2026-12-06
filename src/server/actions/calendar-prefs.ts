@@ -7,6 +7,8 @@ import { calendarPrefs } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
 import { updateCalendarPrefsSchema, updateWakeSleepSchema } from '@/lib/schemas/calendar-prefs'
+import { visibilitySchema, type Visibility } from '@/lib/schemas/visibility'
+import { DEFAULT_SLEEP_MINUTES, DEFAULT_WAKE_MINUTES } from '@/lib/calendar-windows'
 
 // Threat model: every export of a 'use server' file is a client-callable POST
 // endpoint. Identity comes ONLY from auth() inside each function; inputs are
@@ -15,6 +17,21 @@ import { updateCalendarPrefsSchema, updateWakeSleepSchema } from '@/lib/schemas/
 const remindersEnabledSchema = z.strictObject({ enabled: z.boolean() })
 
 type RemindersEnabledResult = { data: { remindersEnabled: boolean } } | { error: string }
+
+// One field per save: the Me tab's controls apply at once (cybond-specs#17).
+const sharingDefaultsSchema = z
+  .strictObject({
+    defaultVisibility: visibilitySchema.optional(),
+    shareDetailsByDefault: z.boolean().optional(),
+  })
+  .refine((d) => d.defaultVisibility !== undefined || d.shareDetailsByDefault !== undefined)
+
+interface SharingDefaults {
+  readonly defaultVisibility?: Visibility
+  readonly shareDetailsByDefault?: boolean
+}
+
+export type SharingDefaultsResult = { data: SharingDefaults } | { error: string }
 
 export async function upsertCalendarPrefs(input: unknown) {
   const session = await auth()
@@ -113,4 +130,52 @@ export async function setRemindersEnabled(input: unknown): Promise<RemindersEnab
 
   revalidatePath('/settings')
   return { data: { remindersEnabled } }
+}
+
+/**
+ * The Me tab's "What friends see" controls (cybond-specs#17): writes ONLY
+ * `defaultVisibility` and/or `shareDetailsByDefault`, the same columns the
+ * Settings Calendar section saves through `setCalendarWindow`, so the prefs
+ * row stays the one source of truth. Never touches the awake hours: a NEW
+ * row takes the app's defaults, as `answerSharingSetup` does. Rate-limited
+ * (fails open), strict input, `{data}|{error}`, never throws.
+ */
+export async function setSharingDefaults(input: unknown): Promise<SharingDefaultsResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+  const userId = session.user.id
+
+  if ((await checkRateLimit(userId)) === 'limited') return { error: 'Too many requests' }
+
+  const parsed = sharingDefaultsSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Invalid input' }
+  const fields: SharingDefaults = {
+    ...(parsed.data.defaultVisibility !== undefined && {
+      defaultVisibility: parsed.data.defaultVisibility,
+    }),
+    ...(parsed.data.shareDetailsByDefault !== undefined && {
+      shareDetailsByDefault: parsed.data.shareDetailsByDefault,
+    }),
+  }
+
+  try {
+    await db
+      .insert(calendarPrefs)
+      .values({
+        userId,
+        workingHoursStart: DEFAULT_WAKE_MINUTES,
+        workingHoursEnd: DEFAULT_SLEEP_MINUTES,
+        ...fields,
+      })
+      .onConflictDoUpdate({
+        target: calendarPrefs.userId,
+        set: { ...fields, updatedAt: new Date() },
+      })
+  } catch (error) {
+    reportError(error)
+    return { error: 'Failed to save sharing defaults' }
+  }
+
+  revalidatePath('/', 'layout')
+  return { data: fields }
 }
