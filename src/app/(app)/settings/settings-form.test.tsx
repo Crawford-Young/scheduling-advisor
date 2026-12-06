@@ -232,6 +232,52 @@ describe('the save bar', () => {
     expect(bar()).toBeNull()
   })
 
+  it('moves focus into the form when Discard removes the bar', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(bar()).toBeNull()
+    expect(document.body).not.toHaveFocus()
+    expect(document.activeElement).toHaveAttribute('data-settings-form')
+  })
+
+  it('moves focus into the form when a successful Save removes the bar', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    expect(bar()).toBeNull()
+    expect(document.activeElement).toHaveAttribute('data-settings-form')
+  })
+
+  it('does not take focus on first render', () => {
+    renderForm()
+    expect(document.body).toHaveFocus()
+  })
+
+  it('clears the old error while a retry runs and re-announces a repeated failure', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockRejectedValueOnce(new Error('down'))
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    await save(user)
+    const first = within(bar()!).getByRole('alert')
+    let fail: (e: Error) => void = () => undefined
+    vi.mocked(profileActions.updateProfile).mockReturnValueOnce(
+      new Promise<void>((_, reject) => {
+        fail = reject
+      }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+    await act(async () => fail(new Error('down')))
+    const second = within(bar()!).getByRole('alert')
+    expect(second).toHaveTextContent(PROFILE_ERROR)
+    expect(second).not.toBe(first)
+  })
+
   it('says "Saving…" and disables Save while the save runs', async () => {
     const user = userEvent.setup()
     let finish: () => void = () => undefined
@@ -470,11 +516,11 @@ describe('Calendar fields', () => {
       pills.forEach((p) => expect(p).toHaveAttribute('aria-pressed', 'false'))
     })
 
-    it('makes each pill a 44px-tall target filling its grid cell', () => {
+    it('makes each pill at least 44px square, wrapping instead of shrinking', () => {
       renderForm()
       const group = screen.getByRole('group', { name: 'Different hours on' })
-      expect(group).toHaveClass('grid', 'grid-cols-7')
-      expect(pill('Monday')).toHaveClass('h-11', 'w-full')
+      expect(group).toHaveClass('flex', 'flex-wrap')
+      expect(pill('Monday')).toHaveClass('h-11', 'min-w-11')
     })
 
     it('pressing a day adds its own range row, seeded from the daily range', async () => {

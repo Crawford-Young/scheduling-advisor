@@ -34,7 +34,7 @@ const TIME_PAD_LENGTH = 2
 
 const TTL_MIN_DAYS = 1
 const TTL_MAX_DAYS = 365
-export const DEFAULT_TTL_DAYS = 30
+const DEFAULT_TTL_DAYS = 30
 
 const VISIBILITY_OPTIONS: readonly { readonly value: Visibility; readonly label: string }[] = [
   { value: 'public', label: 'Public' },
@@ -168,7 +168,7 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
             <div
               role="group"
               aria-label="Different hours on"
-              className="grid w-full max-w-80 grid-cols-7 sm:w-80"
+              className="flex w-full max-w-80 flex-wrap justify-between sm:w-80"
             >
               {WEEKDAYS.map((day, index) => {
                 const key = String(index)
@@ -182,7 +182,7 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
                     onClick={() =>
                       setDay(key, pressed ? null : { wake: draft.wake, sleep: draft.sleep })
                     }
-                    className="group flex h-11 w-full items-center justify-center focus-visible:outline-none"
+                    className="group flex h-11 min-w-11 items-center justify-center focus-visible:outline-none"
                   >
                     <span
                       aria-hidden="true"

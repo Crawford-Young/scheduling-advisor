@@ -53,13 +53,14 @@ test('the pristine page fits in about a screen and a half, with no save bar', as
     .toBeLessThanOrEqual(MAX_SCREENS)
 })
 
-test('every weekday pill is a 44px-tall touch target', async ({ page }) => {
+test('every weekday pill is at least a 44px touch target both ways', async ({ page }) => {
   const pills = page.getByRole('group', { name: 'Different hours on' }).getByRole('button')
   await expect(pills).toHaveCount(7)
   for (const box of await pills.evaluateAll((els) =>
     els.map((el) => el.getBoundingClientRect().toJSON() as DOMRect),
   )) {
     expect(box.height).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX)
+    expect(box.width).toBeGreaterThanOrEqual(MIN_TOUCH_TARGET_PX)
   }
 })
 

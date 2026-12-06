@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { Button, StaggerReveal, toast } from '@/lib/ui'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
@@ -30,6 +30,11 @@ interface SaveErrors {
   readonly profile?: string
   readonly username?: string
   readonly calendar?: string
+}
+
+interface ErrorLine {
+  readonly id: string
+  readonly text: string
 }
 
 interface SettingsFormProps extends CalendarInitial {
@@ -64,6 +69,10 @@ export function SettingsForm({
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
   const [errors, setErrors] = useState<SaveErrors>({})
+  // Keys the alert lines, so an identical repeated failure is announced again.
+  const [attempt, setAttempt] = useState(0)
+  const formRef = useRef<HTMLDivElement>(null)
+  const wasDirty = useRef(false)
   const [isSaving, startSaving] = useTransition()
 
   const profileDirty =
@@ -71,6 +80,15 @@ export function SettingsForm({
   const usernameDirty = draft.profile.username !== baseline.profile.username
   const calendarDirty = calendarKey(draft.calendar) !== calendarKey(baseline.calendar)
   const dirty = profileDirty || usernameDirty || calendarDirty
+
+  // The bar holds the focused Save/Discard; when it unmounts focus would fall
+  // to <body>, so hand it to the form container instead.
+  useEffect(() => {
+    if (wasDirty.current && !dirty && document.activeElement === document.body) {
+      formRef.current!.focus()
+    }
+    wasDirty.current = dirty
+  }, [dirty])
 
   function edit(next: Partial<SettingsDraft>): void {
     setDraft((prev) => ({ ...prev, ...next }))
@@ -84,8 +102,10 @@ export function SettingsForm({
 
   function save(): void {
     const sent = draft
+    setErrors({})
+    setAttempt((n) => n + 1)
     startSaving(async () => {
-      const failed: { profile?: string; username?: string; calendar?: string } = {}
+      const failed: { -readonly [K in keyof SaveErrors]: SaveErrors[K] } = {}
       let saved = baseline
       if (profileDirty) {
         try {
@@ -136,10 +156,10 @@ export function SettingsForm({
     errors.profile && { id: 'profile-error', text: errors.profile },
     errors.username && { id: USERNAME_ERROR_ID, text: errors.username },
     errors.calendar && { id: 'calendar-error', text: errors.calendar },
-  ].filter((line): line is { id: string; text: string } => Boolean(line))
+  ].filter((line): line is ErrorLine => Boolean(line))
 
   return (
-    <div>
+    <div ref={formRef} tabIndex={-1} data-settings-form className="outline-none">
       <StaggerReveal className="space-y-6 pb-16">
         <ProfileSection
           draft={draft.profile}
@@ -154,7 +174,7 @@ export function SettingsForm({
         <StickyActionBar label="Unsaved changes" className="mt-6">
           {errorLines.map((line) => (
             <p
-              key={line.id}
+              key={`${line.id}-${attempt}`}
               id={line.id}
               role="alert"
               className="text-destructive-text mb-2 text-xs"
@@ -163,10 +183,10 @@ export function SettingsForm({
             </p>
           ))}
           <div className="flex items-center gap-3">
-            <Button onClick={save} disabled={isSaving}>
+            <Button size="lg" onClick={save} disabled={isSaving}>
               {isSaving ? 'Saving…' : 'Save'}
             </Button>
-            <Button variant="ghost" onClick={discard} disabled={isSaving}>
+            <Button size="lg" variant="ghost" onClick={discard} disabled={isSaving}>
               Discard
             </Button>
           </div>

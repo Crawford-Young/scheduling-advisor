@@ -72,7 +72,7 @@ describe('design tokens', () => {
     ['bg-[rgb(var(--accent))]', true],
     ['border-[rgba(0,0,0,0.1)]', true],
     ['shadow-[0_0_0_1px_hsl(0_0%_0%)]', true],
-    ['scroll-mt-[var(--settings-nav-h)]', false],
+    ['scroll-mt-[var(--example-offset)]', false],
     ['text-[13px]', false],
   ])('treats %s as an arbitrary colour value: %s', (className, flagged) => {
     expect(ARBITRARY_COLOUR.test(className)).toBe(flagged)

@@ -72,8 +72,6 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument()
   })
 
-  // The sticky section nav must not be inside the heading's block, and the
-  // heading comes first so the strip sits under the page title.
   // Three short sections fit without a jump nav: the strip cost a row of
   // chrome on every scroll and duplicated the headings.
   it('has no section nav', async () => {
