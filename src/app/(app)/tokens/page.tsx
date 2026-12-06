@@ -21,6 +21,7 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
+import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { cn } from '@/lib/utils'
 
@@ -159,6 +160,14 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 </li>
               ))}
             </ul>
+          </section>
+
+          {/* Promotion codes (cybond-specs#21) */}
+          <section aria-labelledby="redeem-heading">
+            <h2 id="redeem-heading" className="text-foreground mb-2 text-lg font-semibold">
+              Redeem a code
+            </h2>
+            <RedeemForm />
           </section>
 
           {/* Ledger */}

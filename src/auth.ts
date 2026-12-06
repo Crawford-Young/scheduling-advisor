@@ -8,6 +8,7 @@ import { env } from '@/env'
 import { BASE_SIGNIN_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptAccountTokenFields, syncGoogleAccount } from '@/lib/google-account-sync'
 import { assignDefaultUsername } from '@/server/default-username'
+import { grantSignupPromotions, healPromotionGrants } from '@/server/promotions'
 
 const compedEmails = new Set(
   env.COMPED_EMAILS ? env.COMPED_EMAILS.split(',').map((e) => e.trim().toLowerCase()) : [],
@@ -77,10 +78,15 @@ export const { auth, handlers, signIn, signOut } = NextAuth({
   events: {
     // cybond-specs#15: every new account gets a generated username. It never
     // throws, so a failure leaves the username null for the lazy layout path.
+    // cybond-specs#21: then every active signup deal, once. Neither throws.
     async createUser({ user }) {
-      if (user.id) await assignDefaultUsername(user.id, user.name ?? null)
+      if (!user.id) return
+      await assignDefaultUsername(user.id, user.name ?? null)
+      await grantSignupPromotions(user.id)
     },
-    async signIn({ account }) {
+    // Heal first: it never throws, so a failed Google sync cannot skip it.
+    async signIn({ user, account }) {
+      if (user?.id) await healPromotionGrants(user.id)
       if (account?.provider === 'google') await syncGoogleAccount(account)
     },
   },

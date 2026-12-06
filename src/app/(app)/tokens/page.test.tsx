@@ -136,6 +136,10 @@ vi.mock('./token-banners', () => ({
   ),
 }))
 
+vi.mock('./redeem-form', () => ({
+  RedeemForm: () => <form data-testid="redeem-form" aria-label="Redeem" />,
+}))
+
 // ── helpers ───────────────────────────────────────────────────────────────────
 import { auth } from '@/auth'
 import { getTokenBalance } from '@/server/queries/tokens'
@@ -190,6 +194,15 @@ describe('TokensPage', () => {
     levels.slice(1).forEach((level, index) => {
       expect(level - (levels[index] ?? level)).toBeLessThanOrEqual(1)
     })
+  })
+
+  it('offers a promotion code field in its own section after the packs', async () => {
+    const { default: TokensPage } = await import('./page')
+    render(await TokensPage({ searchParams: Promise.resolve({}) }))
+    const section = screen.getByRole('region', { name: 'Redeem a code' })
+    expect(within(section).getByTestId('redeem-form')).toBeInTheDocument()
+    const packs = screen.getByRole('region', { name: 'One-time token packs' })
+    expect(packs.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('renders the token balance via TokenChip', async () => {
