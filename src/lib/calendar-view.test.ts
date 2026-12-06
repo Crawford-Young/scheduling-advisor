@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   CALENDAR_VIEW_STORAGE_KEY,
   initialView,
@@ -110,9 +110,40 @@ describe('stepAnchor', () => {
     expect(iso(stepAnchor('month', day('2027-03-31'), -1))).toBe('2027-02-28')
   })
 
-  it('crosses a DST change on the same wall-clock day', () => {
-    // Day arithmetic through local dates, never adding 24h of milliseconds.
-    expect(iso(stepAnchor('day', day('2026-03-08', 0), 1))).toBe('2026-03-09')
+  describe('across a DST change (America/New_York)', () => {
+    beforeEach(() => {
+      // Node re-reads the zone when TZ is assigned, so local getters follow it.
+      vi.stubEnv('TZ', 'America/New_York')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('runs in a zone whose offset changes on those days', () => {
+      expect(day('2026-03-07').getTimezoneOffset()).not.toBe(day('2026-03-09').getTimezoneOffset())
+      expect(day('2026-10-31').getTimezoneOffset()).not.toBe(day('2026-11-02').getTimezoneOffset())
+    })
+
+    it('steps over the 25-hour fall-back day to the next midnight', () => {
+      // 1 Nov 2026 is 25h long: midnight + 24h of milliseconds is still 1 Nov.
+      const next = stepAnchor('day', day('2026-11-01', 0), 1)
+      expect(iso(next)).toBe('2026-11-02')
+      expect(next.getHours()).toBe(0)
+    })
+
+    it('steps back over the 23-hour spring-forward day to the previous midnight', () => {
+      // 8 Mar 2026 is 23h long: 9 Mar midnight − 24h of milliseconds is 7 Mar, 23:00.
+      const previous = stepAnchor('day', day('2026-03-09', 0), -1)
+      expect(iso(previous)).toBe('2026-03-08')
+      expect(previous.getHours()).toBe(0)
+    })
+
+    it('keeps the week range on local midnights across the change', () => {
+      const { start, end } = viewRange('week', day('2026-11-04'))
+      expect([iso(start), iso(end)]).toEqual(['2026-11-01', '2026-11-07'])
+      expect(end.getHours()).toBe(0)
+    })
   })
 })
 

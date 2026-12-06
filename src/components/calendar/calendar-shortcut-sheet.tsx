@@ -3,8 +3,13 @@ import * as React from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Kbd } from '@/lib/ui'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 
-/** Each row of the sheet: the keys (any one works) and what they do. */
-const ROWS: readonly { readonly keys: readonly string[]; readonly label: string }[] = [
+/** A row of the sheet: the keys (any one works) and what they do. */
+interface ShortcutRow {
+  readonly keys: readonly string[]
+  readonly label: string
+}
+
+const ROWS: readonly ShortcutRow[] = [
   { keys: ['d'], label: 'Day view' },
   { keys: ['x'], label: '4-day view' },
   { keys: ['w'], label: 'Week view' },

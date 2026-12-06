@@ -204,6 +204,60 @@ async function swipeDayHeader(
   await touchDrag(page, from, { x: centre - half, y })
 }
 
+/**
+ * The box of `CalendarHeaderSkeleton` as the server draws it: measured on a
+ * page whose script chunks never load, so React never hydrates; the inline
+ * streaming scripts still swap the page's own server render in (with scripts
+ * off entirely, both skeletons stay hidden).
+ */
+async function serverHeaderSkeleton(page: Page, url: string): Promise<Box> {
+  const serverOnly = await page.context().newPage()
+  await serverOnly.route('**/_next/static/**/*.js', (route) => route.abort())
+  await serverOnly.goto(url)
+  const visibleSkeleton = serverOnly
+    .getByTestId('calendar-header-skeleton')
+    .filter({ visible: true })
+  await expect(visibleSkeleton).toHaveCount(1)
+  const skeleton = await visibleSkeleton.boundingBox()
+  await serverOnly.close()
+  if (skeleton === null) throw new Error('the header skeleton has no box')
+  return skeleton
+}
+
+interface Box {
+  readonly x: number
+  readonly y: number
+  readonly width: number
+  readonly height: number
+}
+
+async function boxOf(target: Locator, label: string): Promise<Box> {
+  const box = await target.boundingBox()
+  if (box === null) throw new Error(`${label} has no box`)
+  return box
+}
+
+// Sub-pixel layout can put touching edges a fraction apart.
+const EDGE_TOLERANCE_PX = 0.5
+
+function overlaps(a: Box, b: Box): boolean {
+  return (
+    a.x + a.width > b.x + EDGE_TOLERANCE_PX &&
+    b.x + b.width > a.x + EDGE_TOLERANCE_PX &&
+    a.y + a.height > b.y + EDGE_TOLERANCE_PX &&
+    b.y + b.height > a.y + EDGE_TOLERANCE_PX
+  )
+}
+
+function contains(outer: Box, inner: Box): boolean {
+  return (
+    inner.x >= outer.x - EDGE_TOLERANCE_PX &&
+    inner.y >= outer.y - EDGE_TOLERANCE_PX &&
+    inner.x + inner.width <= outer.x + outer.width + EDGE_TOLERANCE_PX &&
+    inner.y + inner.height <= outer.y + outer.height + EDGE_TOLERANCE_PX
+  )
+}
+
 async function expectUrlAt(page: Page, view: View, date: string): Promise<void> {
   await expect(page).toHaveURL(new RegExp(`[?&]view=${view}(&|$)`))
   await expect(page).toHaveURL(new RegExp(`[?&]date=${date}(&|$)`))
@@ -240,26 +294,14 @@ test.describe('at 375px', () => {
   }
 
   // The server and hydration draw CalendarHeaderSkeleton; the real header must
-  // take the same height, or the grid jumps when the navigator mounts. The
-  // skeleton is measured on a page whose script chunks never load, so React
-  // never hydrates; the inline streaming scripts still swap the page's own
-  // server render in (with scripts off entirely, both skeletons stay hidden).
+  // take the same height, or the grid jumps when the navigator mounts.
   for (const view of VIEWS) {
     test(`the ${view} header keeps the skeleton's height, even with the longest title`, async ({
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
       const url = `/calendar?view=${view}&date=${LONGEST_TITLE_DATE}`
-      const serverOnly = await page.context().newPage()
-      await serverOnly.route('**/_next/static/**/*.js', (route) => route.abort())
-      await serverOnly.goto(url)
-      const visibleSkeleton = serverOnly
-        .getByTestId('calendar-header-skeleton')
-        .filter({ visible: true })
-      await expect(visibleSkeleton).toHaveCount(1)
-      const skeleton = await visibleSkeleton.boundingBox()
-      await serverOnly.close()
-      if (skeleton === null) throw new Error('the header skeleton has no box')
+      const skeleton = await serverHeaderSkeleton(page, url)
 
       await page.goto(url)
       await expect(titleButton(page)).toBeVisible()
@@ -520,3 +562,54 @@ test.describe('at 800px', () => {
     expect(box?.width ?? 0).toBeGreaterThanOrEqual(MIN_WEEK_GRID_PX)
   })
 })
+
+// From md the app sidebar is expanded beside the calendar, so the header has
+// far less room than the viewport suggests (cybond-specs#18 review: the title
+// once wrapped to three lines between 768 and ~900 px).
+for (const width of [768, 800, 900]) {
+  test.describe(`at ${width}px with the sidebar expanded`, () => {
+    test.use({ viewport: { width, height: TABLET_VIEWPORT.height } })
+
+    test("every view's header keeps the skeleton's height, with nothing overlapping", async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS * VIEWS.length)
+      for (const view of VIEWS) {
+        const url = `/calendar?view=${view}&date=${LONGEST_TITLE_DATE}`
+        const skeleton = await serverHeaderSkeleton(page, url)
+        await page.goto(url)
+        await expect(titleButton(page)).toBeVisible()
+        await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeVisible()
+
+        const header = await boxOf(headerRow(page), 'the header')
+        expect(Math.round(header.height), `${view} header height`).toBe(Math.round(skeleton.height))
+        expect(Math.round(header.y), `${view} header top`).toBe(Math.round(skeleton.y))
+
+        const parts = {
+          steps: await boxOf(
+            page.getByRole('button', { name: /^Previous / }).locator('..'),
+            'steps',
+          ),
+          title: await boxOf(titleButton(page), 'the title'),
+          switcher: await boxOf(
+            page.getByRole('radiogroup', { name: 'Calendar view' }),
+            'switcher',
+          ),
+        }
+        for (const [name, box] of Object.entries(parts)) {
+          expect(contains(header, box), `${view}: ${name} inside the header`).toBe(true)
+        }
+        expect(overlaps(parts.steps, parts.title), `${view}: steps vs title`).toBe(false)
+        expect(overlaps(parts.title, parts.switcher), `${view}: title vs switcher`).toBe(false)
+        expect(overlaps(parts.steps, parts.switcher), `${view}: steps vs switcher`).toBe(false)
+        // The title's text stays inside its 44 px button.
+        const spill = await titleButton(page).evaluate((el) => [
+          el.scrollHeight - el.clientHeight,
+          el.scrollWidth - el.clientWidth,
+        ])
+        expect(spill, `${view}: title text spill`).toEqual([0, 0])
+        expect(parts.title.height, `${view}: title height`).toBe(MIN_TAP_TARGET_PX)
+      }
+    })
+  })
+}

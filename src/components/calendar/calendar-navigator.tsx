@@ -57,6 +57,23 @@ const STEP_NOUNS: Readonly<Record<CalendarView, string>> = {
 
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
+/** The view this device remembered; null when storage is blocked (Safari private, a policy). */
+function readStoredView(): string | null {
+  try {
+    return window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function rememberView(view: CalendarView): void {
+  try {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, view)
+  } catch {
+    // Unwritable storage: the view still holds for this page load.
+  }
+}
+
 function parseLocalDay(value: string | undefined): Date {
   if (value === undefined) return new Date()
   const [year, month, day] = value.split('-').map(Number)
@@ -95,16 +112,24 @@ export function CalendarNavigator({
 }: CalendarNavigatorProps): React.JSX.Element {
   const router = useRouter()
   const [view, setView] = React.useState<CalendarView>(() =>
-    initialView(urlView, window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY), isPhoneWidth()),
+    initialView(urlView, readStoredView(), isPhoneWidth()),
   )
   const [anchor, setAnchor] = React.useState<Date>(() => parseLocalDay(initialDate))
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
+  const titleRef = React.useRef<HTMLButtonElement>(null)
+  // Bumped by openDay: a Month day or pill opens Day view and unmounts with
+  // Month, so focus would fall to <body>; the title, naming the day, takes it.
+  const [titleFocusRequest, setTitleFocusRequest] = React.useState(0)
+
+  React.useEffect(() => {
+    if (titleFocusRequest > 0) titleRef.current?.focus()
+  }, [titleFocusRequest])
 
   function navigate(nextView: CalendarView, nextAnchor: Date): void {
     setView(nextView)
     setAnchor(nextAnchor)
-    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, nextView)
+    rememberView(nextView)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
@@ -112,6 +137,11 @@ export function CalendarNavigator({
     // Programmatic nav under experimental.viewTransition must run inside a
     // React transition or the browser aborts it (InvalidStateError).
     React.startTransition(() => router.replace(`?${params.toString()}`, { scroll: false }))
+  }
+
+  function openDay(date: Date): void {
+    setTitleFocusRequest((count) => count + 1)
+    navigate('day', date)
   }
 
   function pick(date: Date): void {
@@ -158,7 +188,9 @@ export function CalendarNavigator({
           markedDates={markedDates}
         />
       </aside>
-      <div className="min-w-0">
+      {/* The header lays out by its own width (a container query), not the
+          viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
+      <div className="@container min-w-0">
         <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
           <div className="flex items-center gap-1">
             <Button
@@ -191,12 +223,14 @@ export function CalendarNavigator({
             </Button>
           </div>
           {/* A zero-basis slot: a long title wraps inside its 44px button
-              instead of taking a row of its own, so the header keeps
-              CalendarHeaderSkeleton's height. */}
+              instead of taking a row of its own. Under a 600px header the
+              switcher takes the second row, so the title keeps ~150px (two
+              lines) or more and the header CalendarHeaderSkeleton's height. */}
           <div className="min-w-0 flex-1">
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
                 <Button
+                  ref={titleRef}
                   type="button"
                   variant="ghost"
                   className="h-11 max-w-full justify-start px-2 text-left text-base leading-tight font-semibold whitespace-normal"
@@ -224,14 +258,14 @@ export function CalendarNavigator({
             value={view}
             onValueChange={(next) => navigate(next, anchor)}
             size="lg"
-            className="max-sm:w-full sm:ml-auto [&>button]:px-3 max-sm:[&>button]:flex-1"
+            className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
           />
         </div>
         {children({
           view,
           anchor,
           goTo: (date) => navigate(view, date),
-          openDay: (date) => navigate('day', date),
+          openDay,
         })}
       </div>
       <CalendarShortcutSheet open={sheetOpen} onOpenChange={setSheetOpen} />

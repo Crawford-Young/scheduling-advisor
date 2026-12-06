@@ -120,6 +120,39 @@ describe('CalendarNavigator — first view and date', () => {
   })
 })
 
+describe('CalendarNavigator — blocked storage', () => {
+  it('opens on the width default when reading the remembered view throws', () => {
+    const getItem = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    stubPhone(true)
+    try {
+      renderNavigator()
+      expect(getItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY)
+      expect(grid()).toHaveAttribute('data-view', '4day')
+    } finally {
+      // happy-dom's Storage proxy: restoreAllMocks alone leaves the stub in place.
+      getItem.mockRestore()
+    }
+  })
+
+  it('still navigates when remembering the view throws', () => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    try {
+      renderNavigator({ view: 'week', date: '2026-12-09' })
+      // Called directly, so a throw from navigate fails this test rather than a listener.
+      act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+      expect(setItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY, 'week')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+})
+
 describe('CalendarNavigator — header', () => {
   it('switches view from the switcher, remembers it and writes view and date to the URL', async () => {
     window.history.replaceState({}, '', '/calendar?q=gym&week=2026-12-06')
@@ -213,6 +246,40 @@ describe('CalendarNavigator — grid callbacks', () => {
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+  })
+
+  it('openDay moves focus to the title, since the Month day that held it is gone', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(
+      <CalendarNavigator
+        initialView="month"
+        initialDate="2026-12-09"
+        eventStarts={[]}
+        onCreate={vi.fn()}
+      >
+        {(nav) =>
+          nav.view === 'month' ? (
+            <button type="button" onClick={() => nav.openDay(new Date(2026, 11, 3))}>
+              December 3
+            </button>
+          ) : (
+            <div data-testid="grid" />
+          )
+        }
+      </CalendarNavigator>,
+    )
+    screen.getByRole('button', { name: 'December 3' }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('grid')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveFocus()
+  })
+
+  it('goTo leaves focus where it is', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    const today = screen.getByRole('button', { name: 'Today' })
+    today.focus()
+    act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+    expect(today).toHaveFocus()
   })
 
   it('openDay switches to Day view on that day', () => {

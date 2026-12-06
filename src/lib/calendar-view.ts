@@ -1,4 +1,5 @@
 import type { CalendarViewKind, WeekCalendarDayCount } from '@crawfordyoung/ui'
+import { z } from 'zod'
 
 /**
  * The calendar's view kinds and the date arithmetic behind its header
@@ -12,7 +13,12 @@ export type CalendarView = CalendarViewKind
 /** localStorage key holding the view this device last picked. */
 export const CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
 
-const VIEWS: readonly CalendarView[] = ['day', '4day', 'week', 'month']
+const viewSchema = z.enum([
+  'day',
+  '4day',
+  'week',
+  'month',
+] as const satisfies readonly CalendarView[])
 const DAYS_PER_WEEK = 7
 const FOUR_DAYS = 4
 
@@ -28,7 +34,7 @@ export const VIEW_DAYS: Readonly<Record<ColumnView, WeekCalendarDayCount>> = {
 
 /** A `?view=` value, or `undefined` when it names no view. */
 export function parseViewParam(value: string | null | undefined): CalendarView | undefined {
-  return VIEWS.find((view) => view === value)
+  return viewSchema.safeParse(value).data
 }
 
 /**

@@ -88,18 +88,19 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
 /**
  * Zone-free stand-in for `CalendarNavigator`'s header row (step buttons and
  * Today, the range title, the view switcher; all 44 px), 16 px over the grid
- * as the header is. Below `sm` the switcher takes a full second row, 12 px
- * under the first, so the placeholder is two rows there.
+ * as the header is. Under a 600 px header (its `@container` parent's width:
+ * a phone, or a tablet beside the expanded app sidebar) the switcher takes a
+ * full second row, 12 px under the first, so the placeholder is two rows there.
  */
 export function CalendarHeaderSkeleton(): React.JSX.Element {
   return (
     <div
       data-testid="calendar-header-skeleton"
       aria-hidden="true"
-      className="mb-4 flex h-11 flex-wrap items-center gap-x-2 gap-y-3 max-sm:h-[100px]"
+      className="mb-4 flex h-11 flex-wrap items-center gap-x-2 gap-y-3 @max-[600px]:h-[100px]"
     >
       <Skeleton className="h-11 w-72" />
-      <Skeleton className="h-11 w-full sm:ml-auto sm:w-72" />
+      <Skeleton className="h-11 w-full @min-[600px]:ml-auto @min-[600px]:w-72" />
     </div>
   )
 }
@@ -115,7 +116,7 @@ export function CalendarViewSkeleton(props: WeekCalendarSkeletonProps): React.JS
       <div aria-hidden="true" className="hidden w-64 xl:block">
         <Skeleton className="h-64 w-full" />
       </div>
-      <div className="min-w-0">
+      <div className="@container min-w-0">
         <CalendarHeaderSkeleton />
         <WeekCalendarSkeleton {...props} hideNav />
       </div>

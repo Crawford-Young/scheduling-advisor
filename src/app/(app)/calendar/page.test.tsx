@@ -186,7 +186,7 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-03')
   })
 
-  // Search, session and chat links still carry the pre-views ?week=.
+  // Older links and bookmarks still carry the pre-views ?week=.
   it('falls back to a legacy ?week= for the date when ?date= is absent', async () => {
     const { getByTestId } = render(
       await CalendarPage({ searchParams: Promise.resolve({ week: '2026-06-01' }) }),

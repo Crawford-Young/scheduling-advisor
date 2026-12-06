@@ -4,7 +4,7 @@ import { WeekCalendarView, type WeekCalendarViewProps } from '@/lib/ui'
 import { useIsClient } from '@/hooks/use-is-client'
 import { WeekCalendarSkeleton } from '@/components/calendar/week-calendar-skeleton'
 
-export type ClientWeekCalendarProps = WeekCalendarViewProps
+export interface ClientWeekCalendarProps extends WeekCalendarViewProps {}
 
 /**
  * The ONE way the app renders `WeekCalendarView` (issue #98). Everything the
