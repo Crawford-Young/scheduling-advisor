@@ -21,8 +21,8 @@ export const remindMinutesBeforeSchema = z.literal(REMIND_MINUTES_OPTIONS).nulla
 
 /**
  * The reminder field shared by events and series. On a series it is a FILL
- * field like `tracked`: stamped onto each generated occurrence, never
- * retro-edited onto existing rows.
+ * field like `tracked`: stamped onto each generated occurrence. Like `fixed`,
+ * a changed lead time also reaches the series' future pending occurrences.
  */
 export const reminderShape = {
   remindMinutesBefore: remindMinutesBeforeSchema.optional(),
