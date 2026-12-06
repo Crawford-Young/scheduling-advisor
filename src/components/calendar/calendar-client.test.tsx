@@ -1253,11 +1253,13 @@ describe('CalendarClient — header Add menu', () => {
     expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
   })
 
-  it('keeps the sleep toggle and the Add menu in one cluster', () => {
+  // Spacing rule (3): the toggle and the menu are unrelated groups, gap-4.
+  it('keeps the sleep toggle and the Add menu in one cluster, 16px apart', () => {
     renderClient()
     const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
 
     expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
+    expect(actions).toHaveClass('gap-4')
   })
 })
 

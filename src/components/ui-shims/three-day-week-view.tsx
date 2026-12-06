@@ -151,8 +151,10 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
         <Button
           type="button"
           variant="outline"
-          className="h-11 shrink-0"
-          disabled={showsToday}
+          className="h-11 shrink-0 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+          // aria-disabled, not disabled: a natively disabled button drops the
+          // focus of the press that just landed on today's window.
+          aria-disabled={showsToday}
           onClick={goToToday}
         >
           Today

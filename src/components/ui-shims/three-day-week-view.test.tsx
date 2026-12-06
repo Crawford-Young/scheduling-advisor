@@ -163,14 +163,28 @@ describe('ThreeDayWeekView', () => {
     await userEvent.click(today)
     expect(onWeekChange).toHaveBeenCalledExactlyOnceWith('2026-12-06')
     expect(windowStart()).toBe('3')
-    expect(today).toBeDisabled()
+    expect(today).toHaveAttribute('aria-disabled', 'true')
 
     await userEvent.click(screen.getByRole('button', { name: 'Previous 3 days' }))
-    expect(today).toBeEnabled()
+    expect(today).toHaveAttribute('aria-disabled', 'false')
     await userEvent.click(today)
 
     expect(onWeekChange).toHaveBeenCalledTimes(1)
     expect(windowStart()).toBe('3')
+  })
+
+  // aria-disabled, not disabled: a natively disabled Today would drop the
+  // focus of the press that just landed on today's window. A press while it
+  // already shows today's window changes nothing, so needs no guard.
+  it("keeps Today focusable once it shows today's window", async () => {
+    render(<ThreeDayWeekView events={[]} defaultWeekStart="2026-12-13" />)
+    const today = within(screen.getByRole('navigation')).getByRole('button', { name: 'Today' })
+
+    await userEvent.click(today)
+
+    expect(today).toBeEnabled()
+    expect(today).toHaveFocus()
+    expect(today).toHaveClass('aria-disabled:opacity-50')
   })
 
   it('keeps 44px touch targets on the Days nav', () => {

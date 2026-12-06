@@ -116,21 +116,31 @@ describe('ClientWeekCalendar', () => {
     )
   })
 
-  it("sizes the skeleton's nav row to the phone Days nav for the three-day view", () => {
+  // As in ThreeDayWeekView, the phone Days nav sits above the bordered
+  // calendar, in place of the library's nav row inside it.
+  it('puts a phone Days nav row above the bordered skeleton for the three-day view', () => {
     const holder = document.createElement('div')
     holder.innerHTML = renderToString(<ClientWeekCalendar threeDayOnPhones events={[]} />)
-    const nav = holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')
+    const card = holder.querySelector('[data-testid="week-calendar-skeleton"]')
+    const daysNav = holder.querySelector('[data-testid="week-calendar-skeleton-days-nav"]')
 
-    expect(nav).toHaveClass('h-[45px]', 'max-md:h-[60px]')
+    expect(daysNav).toHaveClass('h-[60px]', 'md:hidden')
+    expect(daysNav?.nextElementSibling).toBe(card)
+    expect(card).toHaveClass('border')
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toHaveClass(
+      'h-[45px]',
+      'max-md:hidden',
+    )
   })
 
-  it("keeps the library's nav row height in the seven-day skeleton", () => {
+  it("keeps only the library's nav row in the seven-day skeleton", () => {
     const holder = document.createElement('div')
     holder.innerHTML = renderToString(<ClientWeekCalendar events={[]} />)
     const nav = holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')
 
     expect(nav).toHaveClass('h-[45px]')
-    expect(nav).not.toHaveClass('max-md:h-[60px]')
+    expect(nav).not.toHaveClass('max-md:hidden')
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-days-nav"]')).toBeNull()
   })
 
   it('sizes the skeleton grid to the library default of 14 hours', () => {

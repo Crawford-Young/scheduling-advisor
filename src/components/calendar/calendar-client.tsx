@@ -491,7 +491,7 @@ export function CalendarClient({
           </p>
         )}
         {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-3">
+        <div className="ml-auto flex items-center gap-4">
           <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>

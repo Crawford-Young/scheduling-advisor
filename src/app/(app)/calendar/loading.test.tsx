@@ -25,17 +25,21 @@ const HOUR_HEIGHT_PX = 56
 const DEFAULT_HOUR_COUNT = 8
 
 describe('CalendarLoading', () => {
-  // One 44px row: the sleep toggle beside the 44px Add button, 168px wide.
+  // One 44px row: the sleep toggle 16px from the 44px Add button, 172px wide
+  // (measured at 375 and 1280px).
   it('keeps the one-row toolbar 16px over the grid, as the page does (mb-4)', () => {
     const { container } = render(<CalendarLoading />)
     const toolbar = container.querySelector('.h-11.justify-end')
     expect(toolbar).toHaveClass('mb-4')
-    expect(toolbar?.firstElementChild).toHaveClass('h-11', 'w-42')
+    expect(toolbar?.firstElementChild).toHaveClass('h-11', 'w-43')
   })
 
-  it("matches the phone three-day view's Days nav height", () => {
+  it("matches the phone three-day view's Days nav, above the bordered calendar", () => {
     render(<CalendarLoading />)
-    expect(screen.getByTestId('week-calendar-skeleton-nav')).toHaveClass('max-md:h-[60px]')
+    expect(screen.getByTestId('week-calendar-skeleton-days-nav')).toHaveClass('h-[60px]')
+    expect(screen.getByTestId('week-calendar-skeleton-days-nav').nextElementSibling).toBe(
+      screen.getByTestId('week-calendar-skeleton'),
+    )
   })
 
   it('wraps the skeleton in an exit ViewTransition', () => {
