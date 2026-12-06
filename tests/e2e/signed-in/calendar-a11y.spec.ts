@@ -22,29 +22,38 @@ test.beforeAll(async () => {
   if (SIGNED_IN_ENABLED) await seedCalendarWeekChips()
 })
 
-async function openCalendar(page: Page, theme: string): Promise<void> {
+const DAY_MS = 86_400_000
+
+/**
+ * Opens the phone's 4-day view at `date` (the seeded day, or the Sunday of its
+ * week) on a clock fixed inside the seeded day, and waits for `title`.
+ */
+async function openCalendar(
+  page: Page,
+  theme: string,
+  from: 'seeded-day' | 'sunday',
+  title: string,
+): Promise<Date> {
   const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
   const day = seeded.toISOString().slice(0, 10)
+  const sunday = new Date(seeded.getTime() - seeded.getUTCDay() * DAY_MS)
+  const date = from === 'sunday' ? sunday.toISOString().slice(0, 10) : day
   await page.clock.setFixedTime(new Date(`${day}T${NOW_HOUR_UTC}:${NOW_MINUTE_UTC}:00Z`))
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-  await page.goto(`/calendar?week=${day}`)
+  await page.goto(`/calendar?view=4day&date=${date}`)
   await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-  await expect(page.getByText(SEEDED_TODAY_EVENT_TITLE).first()).toBeVisible()
+  await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
+  return seeded
 }
 
 test('every day column chip opens a popover fully inside a phone viewport', async ({ page }) => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-  await openCalendar(page, 'light')
-  // Phones show three days at a time: back to Sun–Tue, then step forward.
-  const days = page.getByRole('navigation', { name: 'Days' })
-  const windowStart = page.locator('[data-day-range-start]')
-  while ((await windowStart.getAttribute('data-day-range-start')) !== '0') {
-    await days.getByRole('button', { name: 'Previous 3 days' }).click()
-  }
+  await openCalendar(page, 'light', 'sunday', weekChipTitle(0))
+  // Phones show 4 days at a time: Sun–Wed, then Thu–Sun.
   for (let index = 0; index < DAYS_PER_WEEK; index++) {
     const title = weekChipTitle(index)
     if (!(await page.getByText(title, { exact: true }).isVisible())) {
-      await days.getByRole('button', { name: 'Next 3 days' }).click()
+      await page.getByRole('button', { name: 'Next 4 days' }).click()
     }
     await page.getByText(title, { exact: true }).click()
     const popover = page.getByRole('dialog', { name: title })
@@ -65,13 +74,14 @@ for (const theme of THEMES) {
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    await openCalendar(page, theme)
+    const seeded = await openCalendar(page, theme, 'seeded-day', SEEDED_TODAY_EVENT_TITLE)
+    const chip = weekChipTitle(seeded.getUTCDay())
     await expect(page.getByText('12:20 PM', { exact: true })).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })
-    await page.getByText(weekChipTitle(0), { exact: true }).click()
-    await expect(page.getByRole('dialog', { name: weekChipTitle(0) })).toBeVisible()
+    await page.getByText(chip, { exact: true }).click()
+    await expect(page.getByRole('dialog', { name: chip })).toBeVisible()
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })

@@ -95,7 +95,7 @@ const events = [
 function renderClient(use24h = false): void {
   render(
     <CalendarClient
-      weekStart="2026-05-25"
+      date="2026-05-25"
       events={events}
       wakeHour={9}
       sleepHour={17}
@@ -133,7 +133,7 @@ describe('CalendarClient (unit tree)', () => {
   it('passes axe', async () => {
     const { container } = render(
       <CalendarClient
-        weekStart="2026-05-25"
+        date="2026-05-25"
         events={events}
         wakeHour={9}
         sleepHour={17}
@@ -148,7 +148,7 @@ describe('CalendarClient (unit tree)', () => {
   it('passes axe with no events, while the first-run cue shows', async () => {
     const { container } = render(
       <CalendarClient
-        weekStart="2026-05-25"
+        date="2026-05-25"
         events={[]}
         wakeHour={9}
         sleepHour={17}

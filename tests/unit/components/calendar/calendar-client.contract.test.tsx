@@ -59,7 +59,8 @@ const events = [
 function renderClient(): void {
   render(
     <CalendarClient
-      weekStart="2026-01-04"
+      view="week"
+      date="2026-01-04"
       events={events}
       wakeHour={0}
       sleepHour={24}
@@ -172,16 +173,16 @@ describe('CalendarClient — library contract (real WeekCalendarView)', () => {
     expect(await screen.findByDisplayValue('Duplicated run')).toBeInTheDocument()
   })
 
-  it('navigating to the next week mirrors onWeekChange into the URL', async () => {
+  it("the header's Next week moves the controlled grid and writes ?view=&date=", async () => {
     const user = userEvent.setup()
     renderClient()
 
+    expect(screen.getByRole('button', { name: 'Sun 4' })).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Next week' }))
 
-    // 2026-01-04 is a Sunday; the next week's Sunday is 2026-01-11.
-    await waitFor(() =>
-      expect(replaceMock).toHaveBeenCalledWith('?week=2026-01-11', { scroll: false }),
-    )
+    // 2026-01-04 is a Sunday; a week later is 2026-01-11.
+    expect(await screen.findByRole('button', { name: 'Sun 11' })).toBeInTheDocument()
+    expect(replaceMock).toHaveBeenCalledWith('?view=week&date=2026-01-11', { scroll: false })
   })
 
   it('resyncToken re-seeds the calendar from the current events prop after a mutation settles', async () => {

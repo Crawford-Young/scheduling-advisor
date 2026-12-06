@@ -1,0 +1,149 @@
+import type { CalendarViewKind, WeekCalendarDayCount } from '@crawfordyoung/ui'
+import { z } from 'zod'
+
+/**
+ * The calendar's view kinds and the date arithmetic behind its header
+ * (cybond-specs#18). Pure and local-wall-clock throughout: every day is a
+ * local `Date` built from year/month/day parts, never an ISO substring or a
+ * multiple of 24h, so a DST change never shifts a day.
+ */
+
+export type CalendarView = CalendarViewKind
+
+/** localStorage key holding the view this device last picked. */
+export const CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
+
+const viewSchema = z.enum([
+  'day',
+  '4day',
+  'week',
+  'month',
+] as const satisfies readonly CalendarView[])
+const DAYS_PER_WEEK = 7
+const FOUR_DAYS = 4
+
+/** A view the library draws as day columns (`WeekCalendarView`), i.e. all but Month. */
+export type ColumnView = Exclude<CalendarView, 'month'>
+
+/** Days each column view steps and shows: the library's `dayCount`. */
+export const VIEW_DAYS: Readonly<Record<ColumnView, WeekCalendarDayCount>> = {
+  day: 1,
+  '4day': FOUR_DAYS,
+  week: DAYS_PER_WEEK,
+}
+
+/** A `?view=` value, or `undefined` when it names no view. */
+export function parseViewParam(value: string | null | undefined): CalendarView | undefined {
+  return viewSchema.safeParse(value).data
+}
+
+/**
+ * The view a fresh calendar opens in: the URL's, else the one this device
+ * remembered, else Week on desktop and 4 days on a phone.
+ */
+export function initialView(
+  urlView: CalendarView | undefined,
+  stored: string | null,
+  phone: boolean,
+): CalendarView {
+  return urlView ?? parseViewParam(stored) ?? (phone ? '4day' : 'week')
+}
+
+function localDay(date: Date, offsetDays = 0): Date {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays)
+}
+
+export interface ViewRange {
+  /** First shown local day (midnight). */
+  readonly start: Date
+  /** Last shown local day (midnight, inclusive). */
+  readonly end: Date
+}
+
+/** The local days a view shows around its anchor. */
+export function viewRange(view: CalendarView, anchor: Date): ViewRange {
+  if (view === 'month') {
+    return {
+      start: new Date(anchor.getFullYear(), anchor.getMonth(), 1),
+      end: new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0),
+    }
+  }
+  const start = view === 'week' ? localDay(anchor, -anchor.getDay()) : localDay(anchor)
+  return { start, end: localDay(start, VIEW_DAYS[view] - 1) }
+}
+
+/** The anchor one range earlier (`-1`) or later (`1`); a month step keeps the day, clamped. */
+export function stepAnchor(view: CalendarView, anchor: Date, direction: 1 | -1): Date {
+  if (view !== 'month') return localDay(anchor, VIEW_DAYS[view] * direction)
+  const month = anchor.getMonth() + direction
+  const lastDay = new Date(anchor.getFullYear(), month + 1, 0).getDate()
+  return new Date(anchor.getFullYear(), month, Math.min(anchor.getDate(), lastDay))
+}
+
+const LOCALE = 'en-US'
+const dayTitle = new Intl.DateTimeFormat(LOCALE, {
+  weekday: 'short',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+})
+const monthTitle = new Intl.DateTimeFormat(LOCALE, { month: 'long', year: 'numeric' })
+const monthDay = new Intl.DateTimeFormat(LOCALE, { month: 'short', day: 'numeric' })
+const monthDayYear = new Intl.DateTimeFormat(LOCALE, {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+})
+
+/** The header title: the day, the range (each month and year named once) or the month. */
+export function rangeTitle(view: CalendarView, anchor: Date): string {
+  if (view === 'day') return dayTitle.format(anchor)
+  if (view === 'month') return monthTitle.format(anchor)
+  const { start, end } = viewRange(view, anchor)
+  if (start.getFullYear() !== end.getFullYear()) {
+    return `${monthDayYear.format(start)} – ${monthDayYear.format(end)}`
+  }
+  const tail = start.getMonth() === end.getMonth() ? String(end.getDate()) : monthDay.format(end)
+  return `${monthDay.format(start)} – ${tail}, ${end.getFullYear()}`
+}
+
+export type ShortcutAction =
+  | { readonly type: 'view'; readonly view: CalendarView }
+  | { readonly type: 'today' }
+  | { readonly type: 'step'; readonly direction: 1 | -1 }
+  | { readonly type: 'create' }
+  | { readonly type: 'search' }
+  | { readonly type: 'help' }
+
+const NEXT: ShortcutAction = { type: 'step', direction: 1 }
+const PREVIOUS: ShortcutAction = { type: 'step', direction: -1 }
+
+/** Google-Calendar-style keys (Q7a). Lowercase only: Shift+letter is not a shortcut. */
+const SHORTCUTS: Readonly<Record<string, ShortcutAction>> = {
+  d: { type: 'view', view: 'day' },
+  x: { type: 'view', view: '4day' },
+  w: { type: 'view', view: 'week' },
+  m: { type: 'view', view: 'month' },
+  t: { type: 'today' },
+  j: NEXT,
+  n: NEXT,
+  ArrowRight: NEXT,
+  k: PREVIOUS,
+  p: PREVIOUS,
+  ArrowLeft: PREVIOUS,
+  c: { type: 'create' },
+  '/': { type: 'search' },
+  '?': { type: 'help' },
+}
+
+/** The action a `KeyboardEvent.key` triggers, if any. */
+export function shortcutFor(key: string): ShortcutAction | undefined {
+  return Object.hasOwn(SHORTCUTS, key) ? SHORTCUTS[key] : undefined
+}
+
+/** True when a key press is typing into a field, so no shortcut may claim it. */
+export function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false
+  if (target.isContentEditable) return true
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)
+}

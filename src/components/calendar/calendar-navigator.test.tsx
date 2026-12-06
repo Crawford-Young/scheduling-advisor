@@ -1,0 +1,385 @@
+import * as React from 'react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CalendarNavigator, type CalendarNav } from './calendar-navigator'
+import { CALENDAR_VIEW_STORAGE_KEY } from '@/lib/calendar-view'
+
+const replaceMock = vi.fn()
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ replace: replaceMock, refresh: vi.fn(), push: vi.fn() }),
+}))
+
+// Wed 9 Dec 2026, local noon.
+const TODAY = new Date(2026, 11, 9, 12)
+
+let lastNav: CalendarNav | null = null
+
+// A render prop, not a component: it records the nav the navigator handed it.
+function renderGrid(nav: CalendarNav): React.JSX.Element {
+  lastNav = nav
+  return (
+    <div
+      data-testid="grid"
+      data-view={nav.view}
+      data-anchor={`${nav.anchor.getFullYear()}-${nav.anchor.getMonth() + 1}-${nav.anchor.getDate()}`}
+    />
+  )
+}
+
+interface Options {
+  readonly view?: 'day' | '4day' | 'week' | 'month'
+  readonly date?: string
+  readonly eventStarts?: readonly string[]
+  readonly onCreate?: () => void
+}
+
+function renderNavigator(options: Options = {}): void {
+  render(
+    <CalendarNavigator
+      initialView={options.view}
+      initialDate={options.date}
+      eventStarts={options.eventStarts ?? []}
+      onCreate={options.onCreate ?? vi.fn()}
+    >
+      {renderGrid}
+    </CalendarNavigator>,
+  )
+}
+
+function grid(): HTMLElement {
+  return screen.getByTestId('grid')
+}
+
+function stubPhone(matches: boolean): void {
+  vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches,
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }) as unknown as MediaQueryList,
+  )
+}
+
+function press(key: string, init: KeyboardEventInit = {}, target: EventTarget = document.body) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  act(() => {
+    target.dispatchEvent(event)
+  })
+  return event
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(TODAY)
+  replaceMock.mockClear()
+  window.localStorage.clear()
+  window.history.replaceState({}, '', '/calendar')
+  lastNav = null
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('CalendarNavigator — first view and date', () => {
+  it('opens on the URL view and date', () => {
+    renderNavigator({ view: 'day', date: '2026-12-14' })
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-14')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Mon, Dec 14, 2026',
+    )
+  })
+
+  it('opens on the view this device remembered when the URL names none', () => {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, 'month')
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', 'month')
+  })
+
+  it('opens on Week on desktop and 4 days on a phone, at today', () => {
+    stubPhone(false)
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+  })
+
+  it('opens on 4 days on a phone', () => {
+    stubPhone(true)
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', '4day')
+  })
+
+  it('does not write the URL on mount', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('CalendarNavigator — blocked storage', () => {
+  it('opens on the width default when reading the remembered view throws', () => {
+    const getItem = vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    stubPhone(true)
+    try {
+      renderNavigator()
+      expect(getItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY)
+      expect(grid()).toHaveAttribute('data-view', '4day')
+    } finally {
+      // happy-dom's Storage proxy: restoreAllMocks alone leaves the stub in place.
+      getItem.mockRestore()
+    }
+  })
+
+  it('still navigates when remembering the view throws', () => {
+    const setItem = vi.spyOn(window.localStorage, 'setItem').mockImplementation(() => {
+      throw new DOMException('quota', 'QuotaExceededError')
+    })
+    try {
+      renderNavigator({ view: 'week', date: '2026-12-09' })
+      // Called directly, so a throw from navigate fails this test rather than a listener.
+      act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+      expect(setItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY, 'week')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+    } finally {
+      setItem.mockRestore()
+    }
+  })
+})
+
+describe('CalendarNavigator — header', () => {
+  it('switches view from the switcher, remembers it and writes view and date to the URL', async () => {
+    window.history.replaceState({}, '', '/calendar?q=gym&week=2026-12-06')
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    const switcher = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    await user.click(within(switcher).getByRole('radio', { name: 'Month' }))
+    expect(grid()).toHaveAttribute('data-view', 'month')
+    expect(window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY)).toBe('month')
+    expect(replaceMock).toHaveBeenLastCalledWith('?q=gym&view=month&date=2026-12-09', {
+      scroll: false,
+    })
+  })
+
+  it('offers 44px view, step and Today controls', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    for (const name of ['Previous week', 'Next week', 'Today']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('h-11')
+    }
+    for (const radio of screen.getAllByRole('radio')) expect(radio).toHaveClass('h-11')
+  })
+
+  it('steps by the view and names the step', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '4day', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: 'Next 4 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
+    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
+    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-5')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=4day&date=2026-12-05', { scroll: false })
+  })
+
+  it('names the day and month steps', () => {
+    renderNavigator({ view: 'day', date: '2026-12-09' })
+    expect(screen.getByRole('button', { name: 'Next day' })).toBeInTheDocument()
+    act(() => lastNav!.openDay(new Date(2026, 11, 1)))
+    act(() => {
+      fireEvent.click(screen.getByRole('radio', { name: 'Month' }))
+    })
+    // The sidebar mini-month's own month step shares the name, inside its landmark.
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    const steps = screen.getAllByRole('button', { name: 'Previous month' })
+    expect(steps.filter((b) => !aside.contains(b))).toHaveLength(1)
+  })
+
+  it('returns to today', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'day', date: '2027-03-01' })
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+  })
+
+  it('opens a mini-month from the title and jumps to the picked day', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: /December 24/ }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-24')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+  })
+})
+
+describe('CalendarNavigator — sidebar mini-month', () => {
+  it('jumps to the picked day and dots days with events', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({
+      view: 'week',
+      date: '2026-12-09',
+      eventStarts: [new Date(2026, 11, 17, 9).toISOString()],
+    })
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    expect(within(aside).getByRole('button', { name: /December 17/ })).toHaveAttribute(
+      'data-marked',
+      'true',
+    )
+    expect(within(aside).getByRole('button', { name: /December 16/ })).not.toHaveAttribute(
+      'data-marked',
+    )
+    await user.click(within(aside).getByRole('button', { name: /December 17/ }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-17')
+  })
+})
+
+describe('CalendarNavigator — grid callbacks', () => {
+  it('goTo moves the anchor in the current view', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=week&date=2026-12-16', { scroll: false })
+  })
+
+  it('openDay moves focus to the title, since the Month day that held it is gone', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    render(
+      <CalendarNavigator
+        initialView="month"
+        initialDate="2026-12-09"
+        eventStarts={[]}
+        onCreate={vi.fn()}
+      >
+        {(nav) =>
+          nav.view === 'month' ? (
+            <button type="button" onClick={() => nav.openDay(new Date(2026, 11, 3))}>
+              December 3
+            </button>
+          ) : (
+            <div data-testid="grid" />
+          )
+        }
+      </CalendarNavigator>,
+    )
+    screen.getByRole('button', { name: 'December 3' }).focus()
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('grid')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveFocus()
+  })
+
+  it('goTo leaves focus where it is', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    const today = screen.getByRole('button', { name: 'Today' })
+    today.focus()
+    act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+    expect(today).toHaveFocus()
+  })
+
+  it('openDay switches to Day view on that day', () => {
+    renderNavigator({ view: 'month', date: '2026-12-09' })
+    act(() => lastNav!.openDay(new Date(2026, 11, 3)))
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-3')
+  })
+})
+
+describe('CalendarNavigator — keyboard shortcuts', () => {
+  it('switches views with d, x, w and m', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    for (const [key, view] of [
+      ['d', 'day'],
+      ['x', '4day'],
+      ['m', 'month'],
+      ['w', 'week'],
+    ] as const) {
+      press(key)
+      expect(grid()).toHaveAttribute('data-view', view)
+    }
+  })
+
+  it('steps with j, k and the arrows, and t returns to today', () => {
+    renderNavigator({ view: 'day', date: '2026-12-20' })
+    press('j')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-21')
+    press('ArrowLeft')
+    press('k')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-19')
+    press('ArrowRight')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    const event = press('t')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+    expect(event.defaultPrevented).toBe(true)
+  })
+
+  it('c starts a new event', () => {
+    const onCreate = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onCreate })
+    press('c')
+    expect(onCreate).toHaveBeenCalledOnce()
+  })
+
+  it('/ opens the global search the way Ctrl+K does', () => {
+    const seen = vi.fn()
+    const listener = (e: KeyboardEvent): void => {
+      if (e.key === 'k' && e.ctrlKey) seen()
+    }
+    window.addEventListener('keydown', listener)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    press('/')
+    window.removeEventListener('keydown', listener)
+    expect(seen).toHaveBeenCalledOnce()
+  })
+
+  it('? opens the shortcut sheet, which lists every key', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    press('?')
+    const sheet = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
+    for (const label of ['Day view', '4-day view', 'Week view', 'Month view', 'Today']) {
+      expect(within(sheet).getByText(label)).toBeInTheDocument()
+    }
+    expect(within(sheet).getByText('New event')).toBeInTheDocument()
+    expect(within(sheet).getByText('Search')).toBeInTheDocument()
+    // A shortcut does nothing while a dialog is open.
+    press('m', {}, sheet)
+    expect(grid()).toHaveAttribute('data-view', 'week')
+  })
+
+  it('ignores keys typed into a field, with a modifier, or already handled', () => {
+    const onCreate = vi.fn()
+    renderNavigator({ view: 'week', date: '2026-12-09', onCreate })
+    const input = document.createElement('input')
+    document.body.append(input)
+    press('m', {}, input)
+    press('m', { ctrlKey: true })
+    press('m', { metaKey: true })
+    press('m', { altKey: true })
+    const handled = new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true })
+    handled.preventDefault()
+    act(() => {
+      document.body.dispatchEvent(handled)
+    })
+    press('Enter')
+    input.remove()
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(onCreate).not.toHaveBeenCalled()
+  })
+
+  it('stops listening once unmounted', () => {
+    const onCreate = vi.fn()
+    const view = render(
+      <CalendarNavigator eventStarts={[]} onCreate={onCreate}>
+        {renderGrid}
+      </CalendarNavigator>,
+    )
+    view.unmount()
+    press('c')
+    expect(onCreate).not.toHaveBeenCalled()
+  })
+})

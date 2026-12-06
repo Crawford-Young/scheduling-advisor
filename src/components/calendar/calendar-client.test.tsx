@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
@@ -34,6 +34,51 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
 }))
+
+// ── CalendarNavigator mock: the grid under a chosen view ────────────────────
+// The navigator's own header, URL and shortcuts are covered in its own test;
+// here it hands the grid a fixed range and records the callbacks.
+
+const nav = vi.hoisted(() => ({
+  view: 'week' as 'day' | '4day' | 'week' | 'month',
+  goTo: vi.fn<(date: Date) => void>(),
+  openDay: vi.fn<(date: Date) => void>(),
+  props: null as null | Record<string, unknown>,
+}))
+
+vi.mock('@/components/calendar/calendar-navigator', () => ({
+  CalendarNavigator: (props: {
+    readonly onCreate: () => void
+    readonly children: (n: unknown) => React.ReactNode
+  }) => {
+    nav.props = props
+    return (
+      <div data-testid="navigator">
+        <button type="button" onClick={props.onCreate}>
+          trigger-create-shortcut
+        </button>
+        {props.children({
+          view: nav.view,
+          anchor: new Date(2026, 0, 6),
+          goTo: nav.goTo,
+          openDay: nav.openDay,
+        })}
+      </div>
+    )
+  },
+}))
+
+interface MonthCalendarViewProps {
+  readonly date: Date
+  readonly events: ReadonlyArray<MockLibEvent>
+  readonly use24h?: boolean
+  readonly onDayClick?: (date: Date) => void
+  readonly onEventClick?: (e: MockLibEvent) => void
+  readonly onEventMove?: unknown
+  readonly onEventDelete?: unknown
+  readonly onEventEdit?: unknown
+  readonly selectionToolbar?: unknown
+}
 
 // ── @/lib/ui mock ──────────────────────────────────────────────────────────
 
@@ -90,7 +135,10 @@ interface WeekCalendarViewProps {
   readonly onEventToggleLock?: (e: MockLibEvent) => void
   readonly onCreateRequestDismiss?: () => void
   readonly createRequest?: MockCreateRequest | null
-  readonly onWeekChange?: (weekStart: string) => void
+  readonly dayCount?: number
+  readonly date?: Date
+  readonly hideNav?: boolean
+  readonly onDateChange?: (date: Date, source: string) => void
   readonly resyncToken?: string | number
   readonly hourStart?: number
   readonly hourCount?: number
@@ -278,6 +326,9 @@ vi.mock('@/lib/ui', () => {
         data-day-windows-length={String(props.dayWindows?.length ?? '')}
         data-day-windows-wake0={String(props.dayWindows?.[0]?.wake ?? '')}
         data-resync-token={String(props.resyncToken ?? '')}
+        data-day-count={String(props.dayCount ?? '')}
+        data-date={props.date?.toDateString() ?? ''}
+        data-hide-nav={String(props.hideNav ?? '')}
         // createRequest reopen contract (Duplicate).
         data-has-create-request={String(props.createRequest != null)}
         data-cr-start={props.createRequest?.slot.start ?? ''}
@@ -410,8 +461,30 @@ vi.mock('@/lib/ui', () => {
         >
           trigger-duplicate-min
         </button>
-        <button type="button" onClick={() => props.onWeekChange?.('2026-06-07')}>
-          trigger-week-change
+        <button type="button" onClick={() => props.onDateChange?.(new Date(2026, 5, 7), 'next')}>
+          trigger-date-change
+        </button>
+      </div>
+    ),
+    MonthCalendarView: (props: MonthCalendarViewProps) => (
+      <div
+        data-testid="month-calendar-view"
+        data-date={props.date.toDateString()}
+        data-event-count={String(props.events.length)}
+        data-evt0-color={props.events[0]?.color ?? ''}
+        data-use24h={String(props.use24h ?? '')}
+        data-read-only={String(
+          props.onEventMove === undefined &&
+            props.onEventDelete === undefined &&
+            props.onEventEdit === undefined &&
+            props.selectionToolbar === undefined,
+        )}
+      >
+        <button type="button" onClick={() => props.onDayClick?.(new Date(2026, 0, 9))}>
+          trigger-month-day
+        </button>
+        <button type="button" onClick={() => props.onEventClick?.(props.events[0]!)}>
+          trigger-month-event
         </button>
       </div>
     ),
@@ -635,7 +708,7 @@ const EVENTS = [
 function renderClient(): void {
   render(
     <CalendarClient
-      weekStart={WEEK_START}
+      date={WEEK_START}
       events={EVENTS}
       wakeHour={9}
       sleepHour={17}
@@ -672,7 +745,7 @@ describe('CalendarClient — empty calendar cue', () => {
   function renderWith(events: typeof EVENTS | []): void {
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={events}
         wakeHour={9}
         sleepHour={17}
@@ -815,7 +888,7 @@ describe('CalendarClient — create', () => {
     const user = userEvent.setup()
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={EVENTS}
         wakeHour={9}
         sleepHour={17}
@@ -1104,7 +1177,7 @@ describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
   function renderWithFixed(fixedRow: Record<string, unknown>): void {
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={[
           {
             id: 'evt-locked',
@@ -1634,19 +1707,100 @@ describe('CalendarClient — Add menu Habit', () => {
   })
 })
 
-describe('CalendarClient — navigation', () => {
-  beforeEach(resetMocks)
+describe('CalendarClient — views', () => {
+  beforeEach(() => {
+    resetMocks()
+    nav.view = 'week'
+    nav.goTo.mockClear()
+    nav.openDay.mockClear()
+    nav.props = null
+  })
 
-  it('writes ?week= via router.replace on week change, preserving other params', async () => {
-    window.history.replaceState({}, '', '/calendar?q=gym')
+  it('hands the navigator the URL view and date and the event starts', () => {
+    render(
+      <CalendarClient
+        view="month"
+        date={WEEK_START}
+        events={EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />,
+    )
+    expect(nav.props).toMatchObject({
+      initialView: 'month',
+      initialDate: WEEK_START,
+      eventStarts: EVENTS.map((e) => e.start),
+    })
+  })
+
+  it.each([
+    ['day', '1'],
+    ['4day', '4'],
+    ['week', '7'],
+  ] as const)('draws the %s view as a %s-day grid at the anchor, with no library nav', (v, n) => {
+    nav.view = v
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view.dataset.dayCount).toBe(n)
+    expect(view.dataset.date).toBe(new Date(2026, 0, 6).toDateString())
+    expect(view.dataset.hideNav).toBe('true')
+    expect(screen.queryByTestId('month-calendar-view')).not.toBeInTheDocument()
+  })
+
+  it('keeps the 640px sideways scroller for Week only', () => {
+    renderClient()
+    expect(screen.getByTestId('week-calendar')).toHaveClass('md:overflow-x-auto')
+    cleanupAndRender('4day')
+    expect(screen.getByTestId('week-calendar')).not.toHaveClass('md:overflow-x-auto')
+  })
+
+  it('moves the range through the navigator on a library nav or swipe, writing no URL itself', async () => {
     const user = userEvent.setup()
     renderClient()
-    await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
-    expect(replaceMock).toHaveBeenCalledWith('?q=gym&week=2026-06-07', { scroll: false })
+    await user.click(screen.getByRole('button', { name: 'trigger-date-change' }))
+    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 7))
+    expect(replaceMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
     expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
   })
+
+  it('draws Month read-only from the same events, mapped as on the grid', () => {
+    nav.view = 'month'
+    renderClient()
+    const month = screen.getByTestId('month-calendar-view')
+    expect(month.dataset.date).toBe(new Date(2026, 0, 6).toDateString())
+    expect(month.dataset.eventCount).toBe(String(EVENTS.length))
+    expect(month.dataset.evt0Color).toBe('default')
+    expect(month.dataset.readOnly).toBe('true')
+    expect(screen.queryByTestId('week-calendar-view')).not.toBeInTheDocument()
+  })
+
+  it("opens Day on a tapped month day, or on a tapped pill's day", async () => {
+    const user = userEvent.setup()
+    nav.view = 'month'
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-month-day' }))
+    expect(nav.openDay).toHaveBeenLastCalledWith(new Date(2026, 0, 9))
+    await user.click(screen.getByRole('button', { name: 'trigger-month-event' }))
+    expect(nav.openDay).toHaveBeenLastCalledWith(new Date(EVENTS[0]!.start))
+  })
+
+  it('opens the new event dialog from the c shortcut', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-create-shortcut' }))
+    expect(screen.getByRole('dialog', { name: 'event-form' })).toBeInTheDocument()
+  })
 })
+
+function cleanupAndRender(view: 'day' | '4day' | 'week' | 'month'): void {
+  cleanup()
+  nav.view = view
+  renderClient()
+}
 
 // ── sleep toggle ──────────────────────────────────────────────────────────────
 
@@ -1674,7 +1828,7 @@ describe('CalendarClient — session summary in the event popover', () => {
   function renderWithSummaries(sessionSummaries?: Readonly<Record<string, string>>): void {
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={EVENTS}
         wakeHour={9}
         sleepHour={17}
@@ -1711,7 +1865,7 @@ describe('CalendarClient — detail blocks in the event popover', () => {
   it('renders the event’s note, checklist and link read-only after the session block', () => {
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={EVENTS}
         wakeHour={9}
         sleepHour={17}
@@ -1746,7 +1900,7 @@ describe('CalendarClient — detail blocks in the event popover', () => {
   it('shows details alone for an event with no session plan', () => {
     render(
       <CalendarClient
-        weekStart={WEEK_START}
+        date={WEEK_START}
         events={EVENTS}
         wakeHour={9}
         sleepHour={17}

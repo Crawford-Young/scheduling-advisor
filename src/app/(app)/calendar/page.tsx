@@ -13,6 +13,7 @@ import {
   calendarDayWindows,
 } from '@/lib/calendar-windows'
 import { parseWeekParam } from '@/lib/calendar-week-param'
+import { parseViewParam } from '@/lib/calendar-view'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
@@ -21,7 +22,7 @@ import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 const MINUTES_PER_HOUR = 60
 
 interface CalendarPageProps {
-  readonly searchParams: Promise<{ week?: string }>
+  readonly searchParams: Promise<{ view?: string; date?: string; week?: string }>
 }
 
 export default async function CalendarPage({
@@ -30,11 +31,14 @@ export default async function CalendarPage({
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
 
-  const { week } = await searchParams
-  // Only an explicit ?week= is decided here. "This week" depends on the
-  // viewer's zone, which the server cannot know (issue #98), so without one
-  // the browser picks it (ClientWeekCalendar). Every event is fetched anyway.
-  const weekStart = parseWeekParam(week)
+  const params = await searchParams
+  // Only an explicit ?view= and ?date= (or a legacy ?week=, which older links
+  // carry) are decided here. "Today" depends on the viewer's zone, which the
+  // server cannot know (issue #98), and the default view on the device, so
+  // without them the browser picks (CalendarNavigator). Every event is
+  // fetched anyway.
+  const view = parseViewParam(params.view)
+  const date = parseWeekParam(params.date) ?? parseWeekParam(params.week)
 
   const prefs = await getCalendarPrefs()
   // Prefs are minutes-since-midnight; CalendarClient still consumes whole hours.
@@ -93,7 +97,8 @@ export default async function CalendarPage({
       <div className="mx-auto max-w-5xl space-y-6">
         <h1 className="sr-only">Calendar</h1>
         <CalendarClient
-          weekStart={weekStart}
+          view={view}
+          date={date}
           events={events}
           wakeHour={wakeHour}
           sleepHour={sleepHour}

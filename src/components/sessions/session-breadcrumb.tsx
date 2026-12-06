@@ -19,15 +19,15 @@ interface SessionBreadcrumbProps {
 }
 
 /**
- * "Calendar › <title>". The calendar link targets the week holding the
- * session's LOCAL day, which only the browser knows — the server render links
- * to the plain calendar and the browser adds `?week=` after hydration.
+ * "Calendar › <title>". The calendar link opens on the session's LOCAL day,
+ * which only the browser knows — the server render links to the plain
+ * calendar and the browser adds `?date=` after hydration.
  */
 export function SessionBreadcrumb({ startAt, title }: SessionBreadcrumbProps): React.JSX.Element {
   const isClient = useIsClient()
   const href =
     isClient && startAt !== null
-      ? `/calendar?week=${weekParamFromDate(new Date(startAt))}`
+      ? `/calendar?date=${weekParamFromDate(new Date(startAt))}`
       : '/calendar'
   return (
     <Breadcrumb aria-label="Breadcrumb">

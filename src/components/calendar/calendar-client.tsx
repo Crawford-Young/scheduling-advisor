@@ -20,6 +20,7 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
+  MonthCalendarView,
   type CalendarEvent as LibraryCalendarEvent,
   type CreateRequest,
   type DayWindow,
@@ -27,6 +28,11 @@ import {
 } from '@/lib/ui'
 import { EventFormDialog, type EventFormValues } from '@/components/forms/event-form-dialog'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
+import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
+import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
+import { useIsClient } from '@/hooks/use-is-client'
+import { VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
+import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
   editTimeFields,
@@ -135,8 +141,13 @@ function toEventFormValues(
 // ─── CalendarClient ───────────────────────────────────────────────────────────
 
 interface CalendarClientProps {
-  /** The validated `?week=`; absent means the browser picks the current week. */
-  readonly weekStart?: string
+  /** The validated `?view=`; absent means this device's last view, else the width default. */
+  readonly view?: CalendarView
+  /**
+   * The validated `?date=` (or a legacy `?week=`) as `YYYY-MM-DD`; absent
+   * means today, which the browser decides (the server's zone is not the viewer's).
+   */
+  readonly date?: string
   readonly events: readonly AppCalendarEvent[]
   readonly wakeHour: number
   readonly sleepHour: number
@@ -213,7 +224,8 @@ function SessionPopoverBlock({
 }
 
 export function CalendarClient({
-  weekStart,
+  view,
+  date,
   events,
   wakeHour,
   sleepHour,
@@ -259,6 +271,11 @@ export function CalendarClient({
   const [isRefreshing, startRefreshTransition] = useTransition()
   const refreshQueuedRef = React.useRef(false)
   const confirmedRef = React.useRef(false)
+  const isClient = useIsClient()
+  // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
+  // array's identity changes, so it changes only when a refresh delivers rows.
+  const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
+  const eventStarts = React.useMemo(() => events.map((e) => e.start), [events])
 
   // When the refresh transition settles, bump the token so WeekCalendarView
   // re-seeds from the freshly-arrived events prop.
@@ -446,6 +463,10 @@ export function CalendarClient({
     })
   }
 
+  function openNewEvent(): void {
+    setNewEventDefaults({ ...nextFullHourRange(), allDay: false })
+  }
+
   function handleNewEventOpenChange(open: boolean): void {
     if (!open) setNewEventDefaults(null)
   }
@@ -472,6 +493,80 @@ export function CalendarClient({
         description: libEvent.description,
       },
     })
+  }
+
+  // Month is read-only here (no drag, selection or toolbar): a tap on a day or
+  // a pill opens that day in Day view, where the grid's own actions live.
+  // resyncToken interaction: Month takes no token. It re-seeds from
+  // `libraryEvents` whenever a refresh delivers new rows (memoized identity).
+  // The column views keep the ONE WeekCalendarView mount across Day / 4 days /
+  // Week (same element, only `dayCount` and `date` change), so the token
+  // stays its only re-seed path; switching to Month and back remounts it,
+  // which seeds from the current events prop.
+  function renderView(nav: CalendarNav): React.ReactNode {
+    if (nav.view === 'month') {
+      return (
+        <MonthCalendarView
+          date={nav.anchor}
+          events={libraryEvents}
+          use24h={use24h}
+          onDayClick={nav.openDay}
+          onEventClick={(e) => nav.openDay(new Date(e.start))}
+        />
+      )
+    }
+    const isWeek = nav.view === 'week'
+    // Week keeps a sideways scroller from md (iPad portrait with the sidebar
+    // open squeezes seven columns); Day and 4 days fit any width.
+    return (
+      <div data-testid="week-calendar" className={cn(isWeek && 'md:overflow-x-auto')}>
+        <div className={cn(isWeek && 'md:min-w-[640px]')}>
+          <ClientWeekCalendar
+            dayCount={VIEW_DAYS[nav.view]}
+            date={nav.anchor}
+            hideNav
+            // The library's nav is hidden; this reports a swipe on Day / 4 days.
+            onDateChange={(next) => nav.goTo(next)}
+            resyncToken={resyncToken}
+            events={libraryEvents}
+            onEventMove={handleTimeChange}
+            onEventResize={handleTimeChange}
+            onEventDelete={(e) => setDeleteTarget(e)}
+            onEventEdit={(e) => setEditTarget(e)}
+            onEventDuplicate={handleEventDuplicate}
+            onEventCreate={handleEventCreate}
+            onEventToggleComplete={handleEventToggleComplete}
+            onEventToggleLock={handleToggleLock}
+            lockLabel="Mark fixed"
+            unlockLabel="Unmark fixed"
+            createRequest={createRequest}
+            onCreateRequestDismiss={handleCreateRequestDismiss}
+            hourStart={hourStart}
+            hourCount={hourCount}
+            sleepEnabled={sleepEnabled}
+            sleepStart={sleepStart}
+            sleepEnd={sleepEnd}
+            dayWindows={dayWindows}
+            use24h={use24h}
+            renderEventPopover={(e) => {
+              const summary = sessionSummaries[e.id]
+              const views = detailViews[e.id]
+              const fixed = e.locked === true
+              if (!fixed && summary === undefined && views === undefined) return null
+              return (
+                <>
+                  {fixed && <FixedPopoverRow />}
+                  {summary !== undefined && (
+                    <SessionPopoverBlock eventId={e.id} summary={summary} />
+                  )}
+                  {views !== undefined && <EventDetailsView views={views} />}
+                </>
+              )
+            }}
+          />
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -511,11 +606,7 @@ export function CalendarClient({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem
-                onSelect={() => setNewEventDefaults({ ...nextFullHourRange(), allDay: false })}
-              >
-                Event
-              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={openNewEvent}>Event</DropdownMenuItem>
               <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
                 Habit
               </DropdownMenuItem>
@@ -524,72 +615,25 @@ export function CalendarClient({
         </div>
       </div>
 
-      {/* Phones see three days at a time with a Days nav (ThreeDayWeekView);
-          md and up keep the full week. */}
-      <div data-testid="week-calendar" className="md:overflow-x-auto">
-        <div className="md:min-w-[640px]">
-          {/* resyncToken (habits slice 2): dropping the activity picker
-            (createActivityOptions), the "Edit activity" action
-            (onEventEditActivity) and the chip activityId mapping changes only
-            props and the shape of each library event — no new path writes to
-            the server without going through refreshAndResync(), so no token
-            bump is added or removed. ClientWeekCalendar (issue #98) mounts
-            the library once, on the client, and never remounts it, so this
-            token remains the only re-seed path. The three-day phone view
-            keeps that one mount: it hides columns with CSS and crosses weeks
-            through the library's own nav, so it adds no bump either. */}
-          <ClientWeekCalendar
-            threeDayOnPhones
-            defaultWeekStart={weekStart}
-            resyncToken={resyncToken}
-            events={events.map(toLibraryEvent)}
-            onWeekChange={(week) => {
-              const params = new URLSearchParams(window.location.search)
-              params.set('week', week)
-              // Programmatic nav under experimental.viewTransition must run inside a
-              // React transition or the browser aborts it (InvalidStateError) — see
-              // the AGENTS.md live-QA-only entry; same class as the gs-p1 router.push fix.
-              React.startTransition(() =>
-                router.replace(`?${params.toString()}`, { scroll: false }),
-              )
-            }}
-            onEventMove={handleTimeChange}
-            onEventResize={handleTimeChange}
-            onEventDelete={(e) => setDeleteTarget(e)}
-            onEventEdit={(e) => setEditTarget(e)}
-            onEventDuplicate={handleEventDuplicate}
-            onEventCreate={handleEventCreate}
-            onEventToggleComplete={handleEventToggleComplete}
-            onEventToggleLock={handleToggleLock}
-            lockLabel="Mark fixed"
-            unlockLabel="Unmark fixed"
-            createRequest={createRequest}
-            onCreateRequestDismiss={handleCreateRequestDismiss}
-            hourStart={hourStart}
-            hourCount={hourCount}
-            sleepEnabled={sleepEnabled}
-            sleepStart={sleepStart}
-            sleepEnd={sleepEnd}
-            dayWindows={dayWindows}
-            use24h={use24h}
-            renderEventPopover={(e) => {
-              const summary = sessionSummaries[e.id]
-              const views = detailViews[e.id]
-              const fixed = e.locked === true
-              if (!fixed && summary === undefined && views === undefined) return null
-              return (
-                <>
-                  {fixed && <FixedPopoverRow />}
-                  {summary !== undefined && (
-                    <SessionPopoverBlock eventId={e.id} summary={summary} />
-                  )}
-                  {views !== undefined && <EventDetailsView views={views} />}
-                </>
-              )
-            }}
-          />
-        </div>
-      </div>
+      {isClient ? (
+        <CalendarNavigator
+          initialView={view}
+          initialDate={date}
+          eventStarts={eventStarts}
+          onCreate={openNewEvent}
+        >
+          {renderView}
+        </CalendarNavigator>
+      ) : (
+        // Server render and hydration: the navigator reads localStorage and
+        // the width, and the grid the viewer's zone (issue #98).
+        <CalendarViewSkeleton
+          events={libraryEvents}
+          hourCount={hourCount}
+          sleepEnabled={sleepEnabled}
+          dayWindows={dayWindows}
+        />
+      )}
 
       {editTarget !== null && (
         <EventFormDialog

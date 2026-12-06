@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
@@ -82,65 +82,50 @@ describe('ClientWeekCalendar', () => {
     expect(screen.getByText('Standup')).toBeInTheDocument()
   })
 
-  it('renders the three-day phone view over the real library when asked', async () => {
+  it('draws a controlled day count at the given date, reporting navigation through onDateChange', async () => {
     const user = userEvent.setup()
-    const onWeekChange = vi.fn()
+    const onDateChange = vi.fn()
     render(
       <ClientWeekCalendar
-        threeDayOnPhones
-        defaultWeekStart="2026-05-31"
+        dayCount={4}
+        date={new Date(2026, 5, 1)}
         events={[EVENT]}
-        onWeekChange={onWeekChange}
+        onDateChange={onDateChange}
       />,
     )
-    const days = screen.getByRole('navigation', { name: 'Days' })
-    expect(screen.getByText('May 31 – Jun 2')).toBeInTheDocument()
 
-    // Sun → Wed → Thu (the last full window) → the next week, through the
-    // library's own (CSS-hidden) Next week button.
-    for (let i = 0; i < 3; i += 1) {
-      await user.click(within(days).getByRole('button', { name: 'Next 3 days' }))
-    }
-
-    expect(onWeekChange).toHaveBeenCalledExactlyOnceWith('2026-06-07')
-    expect(screen.getByText('Jun 7 – 9')).toBeInTheDocument()
-    expect(screen.queryByText('Standup')).not.toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '4-day calendar' })).toBeInTheDocument()
+    expect(screen.getByText('Standup')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /next/i }))
+    expect(onDateChange).toHaveBeenCalledWith(new Date(2026, 5, 5), 'next')
+    // Controlled: the range waits for the app to move `date`.
+    expect(screen.getByText('Standup')).toBeInTheDocument()
   })
 
-  it('keeps the seven-day view with no Days nav by default', () => {
-    render(<ClientWeekCalendar defaultWeekStart="2026-05-31" events={[EVENT]} />)
+  it('drops the library nav bar when hideNav is set', () => {
+    render(<ClientWeekCalendar hideNav date={new Date(2026, 5, 1)} events={[EVENT]} />)
 
-    expect(screen.queryByRole('navigation', { name: 'Days' })).not.toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Week calendar' }).parentElement).not.toHaveAttribute(
-      'data-day-range-start',
-    )
+    expect(screen.queryByRole('button', { name: 'Next week' })).not.toBeInTheDocument()
+    expect(screen.getByText('Standup')).toBeInTheDocument()
   })
 
-  // As in ThreeDayWeekView, the phone Days nav sits above the bordered
-  // calendar, in place of the library's nav row inside it.
-  it('puts a phone Days nav row above the bordered skeleton for the three-day view', () => {
-    const holder = document.createElement('div')
-    holder.innerHTML = renderToString(<ClientWeekCalendar threeDayOnPhones events={[]} />)
-    const card = holder.querySelector('[data-testid="week-calendar-skeleton"]')
-    const daysNav = holder.querySelector('[data-testid="week-calendar-skeleton-days-nav"]')
-
-    expect(daysNav).toHaveClass('h-[60px]', 'md:hidden')
-    expect(daysNav?.nextElementSibling).toBe(card)
-    expect(card).toHaveClass('border')
-    expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toHaveClass(
-      'h-[45px]',
-      'max-md:hidden',
-    )
-  })
-
-  it("keeps only the library's nav row in the seven-day skeleton", () => {
+  it("keeps the library's nav row in the skeleton by default", () => {
     const holder = document.createElement('div')
     holder.innerHTML = renderToString(<ClientWeekCalendar events={[]} />)
-    const nav = holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')
 
-    expect(nav).toHaveClass('h-[45px]')
-    expect(nav).not.toHaveClass('max-md:hidden')
-    expect(holder.querySelector('[data-testid="week-calendar-skeleton-days-nav"]')).toBeNull()
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toHaveClass(
+      'h-[45px]',
+    )
+  })
+
+  // The app's own header (CalendarNavigator) drives the range, so the
+  // library's nav row is neither drawn nor reserved.
+  it('drops the nav row from the skeleton when hideNav is set', () => {
+    const holder = document.createElement('div')
+    holder.innerHTML = renderToString(<ClientWeekCalendar hideNav events={[]} />)
+
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton"]')).toHaveClass('border')
+    expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toBeNull()
   })
 
   it('sizes the skeleton grid to the library default of 14 hours', () => {

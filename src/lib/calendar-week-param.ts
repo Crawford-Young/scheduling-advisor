@@ -55,9 +55,9 @@ export function resolveWeekStart(
 }
 
 /**
- * Formats a Date as the local-wall-clock YYYY-MM-DD string the calendar's
- * `?week=` param accepts (the calendar library snaps any in-week date to its
- * Sunday).
+ * Formats a Date as a local-wall-clock YYYY-MM-DD string, the shape of the
+ * calendar's `?date=` (any view: the day shown, the first of 4 days, a day in
+ * the week or month) and of the legacy `?week=`.
  * Local getters per the local-wall-clock invariant — never ISO substrings.
  */
 export function weekParamFromDate(date: Date): string {

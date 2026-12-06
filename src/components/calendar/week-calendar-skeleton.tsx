@@ -16,12 +16,8 @@ type SkeletonShapeProp =
   'events' | 'hourCount' | 'hourHeight' | 'sleepEnabled' | 'dayWindows' | 'className'
 
 export interface WeekCalendarSkeletonProps extends Pick<WeekCalendarViewProps, SkeletonShapeProp> {
-  /**
-   * The three-day phone view: below `md` its Days nav (44 px buttons + 8 px
-   * above and below, `ThreeDayWeekView`) sits above the bordered calendar in
-   * place of the library's 45 px nav bar inside it.
-   */
-  readonly threeDayOnPhones?: boolean
+  /** No library nav row: the app's own header (`CalendarNavigator`) drives the range. */
+  readonly hideNav?: boolean
 }
 
 /**
@@ -53,21 +49,20 @@ function effectiveHourCount({
 export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JSX.Element {
   const hourHeight = props.hourHeight ?? LIBRARY_HOUR_HEIGHT_PX
   const hasAllDay = props.events.some((e) => e.allDay)
-  const calendar = (
+  return (
     <div
       data-testid="week-calendar-skeleton"
       aria-hidden="true"
       className={cn('bg-card flex flex-col overflow-auto rounded-md border', props.className)}
     >
-      <div
-        data-testid="week-calendar-skeleton-nav"
-        className={cn(
-          'flex h-[45px] shrink-0 items-center border-b px-2',
-          props.threeDayOnPhones && 'max-md:hidden',
-        )}
-      >
-        <Skeleton className="h-6 w-40" />
-      </div>
+      {!props.hideNav && (
+        <div
+          data-testid="week-calendar-skeleton-nav"
+          className="flex h-[45px] shrink-0 items-center border-b px-2"
+        >
+          <Skeleton className="h-6 w-40" />
+        </div>
+      )}
       <div className="h-[49px] shrink-0 border-b p-2">
         <Skeleton className="h-full w-full" />
       </div>
@@ -88,17 +83,43 @@ export function WeekCalendarSkeleton(props: WeekCalendarSkeletonProps): React.JS
       </div>
     </div>
   )
-  if (!props.threeDayOnPhones) return calendar
+}
+
+/**
+ * Zone-free stand-in for `CalendarNavigator`'s header row (step buttons and
+ * Today, the range title, the view switcher; all 44 px), 16 px over the grid
+ * as the header is. Under a 600 px header (its `@container` parent's width:
+ * a phone, or a tablet beside the expanded app sidebar) the switcher takes a
+ * full second row, 12 px under the first, so the placeholder is two rows there.
+ */
+export function CalendarHeaderSkeleton(): React.JSX.Element {
   return (
-    <div>
-      <div
-        data-testid="week-calendar-skeleton-days-nav"
-        aria-hidden="true"
-        className="flex h-[60px] items-center md:hidden"
-      >
-        <Skeleton className="h-6 w-full" />
+    <div
+      data-testid="calendar-header-skeleton"
+      aria-hidden="true"
+      className="mb-4 flex h-11 flex-wrap items-center gap-x-2 gap-y-3 @max-[600px]:h-[100px]"
+    >
+      <Skeleton className="h-11 w-72" />
+      <Skeleton className="h-11 w-full @min-[600px]:ml-auto @min-[600px]:w-72" />
+    </div>
+  )
+}
+
+/**
+ * What the calendar page draws before hydration and while the route loads:
+ * `CalendarNavigator`'s shape (the xl mini-month column, 256 px like the
+ * library's `MiniMonth`, then the header over a nav-less grid).
+ */
+export function CalendarViewSkeleton(props: WeekCalendarSkeletonProps): React.JSX.Element {
+  return (
+    <div className="xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
+      <div aria-hidden="true" className="hidden w-64 xl:block">
+        <Skeleton className="h-64 w-full" />
       </div>
-      {calendar}
+      <div className="@container min-w-0">
+        <CalendarHeaderSkeleton />
+        <WeekCalendarSkeleton {...props} hideNav />
+      </div>
     </div>
   )
 }
