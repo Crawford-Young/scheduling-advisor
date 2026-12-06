@@ -1,6 +1,6 @@
-import { randomUUID } from 'node:crypto'
 import { reportError } from '@/lib/report-error'
 import type { SignupDeal } from '@/lib/signup-deal'
+import { uuidV5 } from '@/lib/uuid-v5'
 import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
 
 // A plain module (never 'use server'): grants dated token deals
@@ -12,10 +12,30 @@ import { dbPromotionStore, type PromotionStore } from '@/server/promotion-store'
 //   2. verify: count the promotion's grants, this one included; over the cap,
 //      release (delete) the row and refuse;
 //   3. credit: insert the ledger row under the pre-chosen id.
-// A credited grant always passed a verify that counted itself, and the last
-// of those verifies saw every credited row, so credits never exceed the cap
-// (a race can only under-grant). A grant with no ledger row is a failed step
-// 2 or 3: the next sign-in (or redeeming the code again) re-runs 2 and 3.
+// The id is derived from (user, promotion) (`promotionLedgerId`), so a user is
+// credited at most once per promotion under any interleaving: every claim of
+// the pair carries the same id and the ledger's primary key refuses a second.
+// The cap is NOT exact. Concurrent claims can all be released (under-grant).
+// And `release` (a DELETE guarded by "no ledger row yet", READ COMMITTED)
+// does not see a `credit` still in flight for the same grant: when two settles
+// for ONE user (two sign-ins at once, a heal and a redeem) get different cap
+// answers, both can commit, leaving a credit with no grant row. That slot is
+// then free for another user, so credits can exceed the cap by one per such
+// race (docs/agents/promotions.md, known gaps). A grant with no ledger row is
+// a failed step 2 or 3: the next sign-in (or redeeming the code again) re-runs
+// 2 and 3.
+
+// Fixed forever: a new namespace would let a re-claim carry a second id.
+const PROMOTION_LEDGER_NAMESPACE = '3f6c1d2e-8b47-4a9e-9c51-7d2a0e6b4f13'
+
+/**
+ * The ledger id of a user's credit for a promotion, fixed by the pair: every
+ * claim of it (a retry, or a re-claim after a release) carries the same id, so
+ * `credit`'s ON CONFLICT (id) makes a second credit a no-op.
+ */
+export function promotionLedgerId(userId: string, promotionId: string): string {
+  return uuidV5(PROMOTION_LEDGER_NAMESPACE, `promotion:${promotionId}:${userId}`)
+}
 
 export type GrantOutcome = 'granted' | 'already_granted' | 'not_available' | 'failed'
 
@@ -33,7 +53,7 @@ export interface PromotionService {
 
 export function createPromotionService(
   store: PromotionStore,
-  newId: () => string = randomUUID,
+  ledgerIdFor: (userId: string, promotionId: string) => string = promotionLedgerId,
 ): PromotionService {
   /** Steps 2 and 3 for a grant row that exists. */
   async function settle(userId: string, promotionId: string): Promise<GrantOutcome> {
@@ -46,7 +66,8 @@ export function createPromotionService(
   }
 
   async function grantOrThrow(userId: string, promotionId: string): Promise<GrantOutcome> {
-    if (await store.claim(userId, promotionId, newId())) return settle(userId, promotionId)
+    if (await store.claim(userId, promotionId, ledgerIdFor(userId, promotionId)))
+      return settle(userId, promotionId)
     const state = await store.grantState(userId, promotionId)
     if (state === 'uncredited') return settle(userId, promotionId)
     return state === 'credited' ? 'already_granted' : 'not_available'

@@ -5,8 +5,8 @@ import type { SignupDeal } from '@/lib/signup-deal'
 
 // A plain module (never 'use server'): the SQL behind the promotion service
 // (`@/server/promotions`). neon-http has no transactions, so every method is
-// ONE statement and atomic on its own; the service orders them so that no
-// interleaving of concurrent callers can over-grant or double-credit.
+// ONE statement and atomic on its own; the service orders them, and what that
+// order does and does not guarantee is in its header comment.
 
 /** Whether a user's grant has its ledger credit yet. */
 export type GrantState = 'credited' | 'uncredited'
@@ -55,7 +55,7 @@ export const dbPromotionStore: PromotionStore = {
   async claim(userId, promotionId, ledgerEntryId) {
     // The cap condition here only saves a doomed insert: concurrent claims
     // read the same snapshot and can all pass it. `withinCap`, run after the
-    // insert committed, is the check that holds (docs/agents/promotions.md).
+    // insert committed, is the real check (docs/agents/promotions.md).
     const rows = await db
       .insert(promotionGrants)
       .select((qb) =>

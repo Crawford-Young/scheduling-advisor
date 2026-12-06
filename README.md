@@ -83,7 +83,7 @@ Nothing is written without `--apply`: every run without it is a dry run that pri
   - `--label`, the name people see, as in "Launch week: 50 free tokens for new accounts" on the first run and in the out-of-tokens note while a signup deal is active (1 to 60 characters).
   - `--tokens`, the tokens each account gets.
   - `--starts` and `--ends`, ISO 8601 times with a zone, such as `2027-01-05T09:00:00Z` or `2027-01-05T09:00:00-05:00`; `--starts now` starts it at once. The start is included and the end is not.
-  - `--max-grants` (optional), the most accounts that can get it in total. A deal at its cap stops being shown and offered; without it there is no cap.
+  - `--max-grants` (optional), the most accounts that can get it in total. It is a limit, not an exact count: racing sign-ins can leave it a few grants under, or, rarely, one over per race (`docs/agents/promotions.md`, known gaps). A deal at its cap stops being shown and offered; without it there is no cap.
   - `--code` (code deals only), 8 to 64 letters, digits or dashes. Matching ignores case, and no two deals can share a code. Longer codes are harder to guess: redeeming is limited to 5 tries per account every 15 minutes.
 - **`end ID`** ends a deal now, to stop it early (a scheduled one then never starts). Tokens already granted stay with their accounts. Deals are never deleted.
 
