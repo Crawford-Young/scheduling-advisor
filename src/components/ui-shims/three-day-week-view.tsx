@@ -25,6 +25,32 @@ type LibraryNavLabel = 'Previous week' | 'Next week' | 'Today'
 
 const NAV_BUTTON_CLASS = 'h-11 w-11 shrink-0'
 const VISIBLE_DAYS = 3
+const DRAG_POINTER_EVENTS = ['pointermove', 'pointerup'] as const
+// The library hit-tests a day column as left <= x < right.
+const LAST_PIXEL_INSET = 1
+
+/**
+ * The library maps a drag pointer that is over no day column (the hour gutter,
+ * or past the last column) to Sunday, which a phone window may hide. Before
+ * its grid handlers read the pointer, clamp x to the shown day columns (the
+ * ones with a box), so a stray drag lands on the nearest shown day.
+ */
+function clampDragPointer(event: PointerEvent): void {
+  // A capture listener on the wrapper only sees targets inside it: elements.
+  const grid = (event.target as Element).closest('[role="region"] > .grid')
+  if (grid === null) return
+  const shown = Array.from(grid.children)
+    .slice(1)
+    .map((column) => column.getBoundingClientRect())
+    .filter((box) => box.width > 0)
+  if (shown.length === 0) return
+  const x = Math.min(
+    Math.max(event.clientX, shown[0]!.left),
+    shown[shown.length - 1]!.right - LAST_PIXEL_INSET,
+  )
+  // clientX is a read-only getter; an own property shadows it for this event.
+  if (x !== event.clientX) Object.defineProperty(event, 'clientX', { value: x })
+}
 
 export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Element {
   const { defaultWeekStart, onWeekChange } = props
@@ -39,6 +65,18 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
   )
   const [start, setStart] = React.useState(() => initialWindowStart(defaultWeekStart, new Date()))
 
+  React.useEffect(() => {
+    const wrapper = wrapperRef.current!
+    for (const type of DRAG_POINTER_EVENTS) {
+      wrapper.addEventListener(type, clampDragPointer, { capture: true })
+    }
+    return () => {
+      for (const type of DRAG_POINTER_EVENTS) {
+        wrapper.removeEventListener(type, clampDragPointer, { capture: true })
+      }
+    }
+  }, [])
+
   const now = new Date()
   const todaySunday = shownWeekSunday(undefined, now)
   const todayIndex = now.getDay()
@@ -49,10 +87,11 @@ export function ThreeDayWeekView(props: WeekCalendarViewProps): React.JSX.Elemen
     pendingStartRef.current = nextStart
     // The library's nav bar is the region's first child. Previous and Next
     // carry aria-labels; Today (0.43.0) has only its text, so match either.
-    const buttons = wrapperRef.current?.querySelectorAll<HTMLButtonElement>(
+    // Only clicks call this, so the wrapper is mounted.
+    const buttons = wrapperRef.current!.querySelectorAll<HTMLButtonElement>(
       ':scope > [role="region"] > div:first-child button',
     )
-    Array.from(buttons ?? [])
+    Array.from(buttons)
       .find(
         (button) =>
           button.getAttribute('aria-label') === label || button.textContent?.trim() === label,

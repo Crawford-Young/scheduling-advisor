@@ -15,6 +15,8 @@ const LIBRARY_WEEKS = {
   'Next week': '2026-12-13',
 } as const
 const received: { props?: WeekCalendarViewProps } = {}
+const DAY_COLUMNS = [0, 1, 2, 3, 4, 5, 6] as const
+const libraryPointerX: number[] = []
 
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -42,6 +44,21 @@ vi.mock('@/lib/ui', async (importOriginal) => ({
           >
             →
           </button>
+        </div>
+        {/* The time grid: the hour gutter, then seven day columns of drag
+            cells. Its handlers record the pointer x the library reads. */}
+        <div
+          className="relative grid"
+          data-testid="time-grid"
+          onPointerMove={(e) => libraryPointerX.push(e.clientX)}
+          onPointerUp={(e) => libraryPointerX.push(e.clientX)}
+        >
+          <div />
+          {DAY_COLUMNS.map((day) => (
+            <div key={day}>
+              <div data-drag-cell="true" data-testid={`cell-${day}`} />
+            </div>
+          ))}
         </div>
       </div>
     )
@@ -164,5 +181,76 @@ describe('ThreeDayWeekView', () => {
         'h-11',
       )
     }
+  })
+})
+
+// Phone layout, as the browser lays out a Wed–Fri window: the gutter spans
+// 17–65 and the three shown day columns 65–358; the hidden ones have no box.
+const SHOWN_COLUMNS: Readonly<Record<number, { left: number; right: number }>> = {
+  3: { left: 65, right: 163 },
+  4: { left: 163, right: 260 },
+  5: { left: 260, right: 358 },
+}
+const GUTTER_X = 30
+const PAST_LAST_COLUMN_X = 364
+const LAST_SHOWN_X = 357
+
+function layOutColumns(shown: Readonly<Record<number, { left: number; right: number }>>): void {
+  const columns = Array.from(screen.getByTestId('time-grid').children).slice(1)
+  columns.forEach((column, day) => {
+    const box = shown[day] ?? { left: 0, right: 0 }
+    vi.spyOn(column, 'getBoundingClientRect').mockReturnValue(
+      DOMRect.fromRect({ x: box.left, y: 0, width: box.right - box.left, height: 100 }),
+    )
+  })
+}
+
+function pointer(type: 'pointermove' | 'pointerup', day: number, clientX: number): void {
+  screen
+    .getByTestId(`cell-${day}`)
+    .dispatchEvent(new PointerEvent(type, { bubbles: true, clientX }))
+}
+
+describe('ThreeDayWeekView drag pointer', () => {
+  beforeEach(() => {
+    libraryPointerX.length = 0
+  })
+
+  it('keeps a drag that strays into the hour gutter on the first shown day', () => {
+    render(<ThreeDayWeekView events={[]} defaultWeekStart="2026-12-09" />)
+    layOutColumns(SHOWN_COLUMNS)
+
+    pointer('pointermove', 4, GUTTER_X)
+    pointer('pointerup', 4, GUTTER_X)
+
+    expect(libraryPointerX).toEqual([SHOWN_COLUMNS[3]!.left, SHOWN_COLUMNS[3]!.left])
+  })
+
+  it('keeps a drag past the last shown day on that day', () => {
+    render(<ThreeDayWeekView events={[]} defaultWeekStart="2026-12-09" />)
+    layOutColumns(SHOWN_COLUMNS)
+
+    pointer('pointermove', 4, PAST_LAST_COLUMN_X)
+    pointer('pointerup', 4, PAST_LAST_COLUMN_X)
+
+    expect(libraryPointerX).toEqual([LAST_SHOWN_X, LAST_SHOWN_X])
+  })
+
+  it('leaves a pointer over a shown day alone', () => {
+    render(<ThreeDayWeekView events={[]} defaultWeekStart="2026-12-09" />)
+    layOutColumns(SHOWN_COLUMNS)
+
+    pointer('pointermove', 4, 200)
+
+    expect(libraryPointerX).toEqual([200])
+  })
+
+  it('leaves the pointer alone before any day column has a box', () => {
+    render(<ThreeDayWeekView events={[]} defaultWeekStart="2026-12-09" />)
+    layOutColumns({})
+
+    pointer('pointermove', 4, GUTTER_X)
+
+    expect(libraryPointerX).toEqual([GUTTER_X])
   })
 })
