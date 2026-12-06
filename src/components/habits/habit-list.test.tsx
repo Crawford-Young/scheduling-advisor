@@ -1,14 +1,15 @@
 import { render, screen, within } from '@testing-library/react'
+import { axe } from 'jest-axe'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
 import {
-  HabitTable,
-  OneOffEventsTable,
-  SeriesTable,
+  HabitList,
+  OneOffEventList,
+  SeriesList,
   type HabitRow,
   type OneOffEventRow,
   type StandaloneSeriesRow,
-} from './habit-table'
+} from './habit-list'
 import type { SeriesActionsRow } from './use-row-actions'
 
 const refreshMock = vi.fn()
@@ -40,7 +41,7 @@ vi.mock('@/server/actions/series', () => ({
   deleteSeries: (input: unknown) => deleteSeriesMock(input),
 }))
 
-// Keep the real @/lib/ui (DataTable, Progress, Badge, Button, Table) but stub
+// Keep the real @/lib/ui (Progress, Badge, Button) but stub
 // toast and surface the dialogs' data props so seeding/deep-link contracts show.
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -138,46 +139,37 @@ function makeStandaloneSeriesRow(over: Partial<StandaloneSeriesRow> = {}): Stand
   }
 }
 
-// The sort toggle is a button inside the header cell; clicking the cell itself
-// does not sort. aria-sort proves the column actually sorted.
-async function sortBy(user: ReturnType<typeof userEvent.setup>, name: RegExp): Promise<void> {
-  const header = screen.getByRole('columnheader', { name })
-  await user.click(within(header).getByRole('button'))
-  // Numeric keys sort descending first, strings ascending; either way it sorted.
-  expect(header).not.toHaveAttribute('aria-sort', 'none')
-}
-
-describe('HabitTable', () => {
+describe('HabitList', () => {
   beforeEach(() => {
     refreshMock.mockClear()
     toastErrorMock.mockClear()
   })
 
   it('renders a series habit: title, color dot, pattern label', () => {
-    render(<HabitTable items={[makeSeriesHabit()]} />)
+    render(<HabitList items={[makeSeriesHabit()]} />)
     expect(screen.getByText('Stretch')).toBeInTheDocument()
     expect(document.querySelector('[data-color="#22c55e"]')).toBeInTheDocument()
     expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
   })
 
   it('marks a fixed habit with the lock, named "Fixed", beside its title', () => {
-    render(<HabitTable items={[makeSeriesHabit({ fixed: true })]} />)
-    const titleCell = screen.getByText('Stretch').closest('td')!
+    render(<HabitList items={[makeSeriesHabit({ fixed: true })]} />)
+    const titleCell = screen.getByText('Stretch').closest('li')!
     expect(within(titleCell).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
   })
 
   it('shows no lock on a habit that is not fixed', () => {
-    render(<HabitTable items={[makeSeriesHabit()]} />)
+    render(<HabitList items={[makeSeriesHabit()]} />)
     expect(screen.queryByRole('img', { name: 'Fixed' })).not.toBeInTheDocument()
   })
 
   it('appends the "ends" suffix when a series habit has an until date', () => {
-    render(<HabitTable items={[makeSeriesHabit({ until: '2026-12-31T18:00:00.000Z' })]} />)
+    render(<HabitList items={[makeSeriesHabit({ until: '2026-12-31T18:00:00.000Z' })]} />)
     expect(screen.getByText(/ends 12\/31\/2026/)).toBeInTheDocument()
   })
 
   it('renders the weekly-fit count and a progress bar', () => {
-    render(<HabitTable items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 2 })]} />)
+    render(<HabitList items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 2 })]} />)
     expect(screen.getByText('2 of 3')).toBeInTheDocument()
     // 2/3 → 67%.
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '67')
@@ -185,7 +177,7 @@ describe('HabitTable', () => {
 
   it('names the progress bar after its habit', () => {
     render(
-      <HabitTable
+      <HabitList
         items={[makeSeriesHabit({ title: 'Reading', weeklyTarget: 7 }, { completedThisWeek: 3 })]}
       />,
     )
@@ -195,35 +187,81 @@ describe('HabitTable', () => {
   })
 
   it('clamps the progress bar at 100% when over target', () => {
-    render(<HabitTable items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 5 })]} />)
+    render(<HabitList items={[makeSeriesHabit({ weeklyTarget: 3 }, { completedThisWeek: 5 })]} />)
     expect(screen.getByText('5 of 3')).toBeInTheDocument()
     expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '100')
   })
 
   it('shows a bare count and no progress bar when the habit has no weekly target', () => {
     render(
-      <HabitTable items={[makeSeriesHabit({ weeklyTarget: null }, { completedThisWeek: 2 })]} />,
+      <HabitList items={[makeSeriesHabit({ weeklyTarget: null }, { completedThisWeek: 2 })]} />,
     )
     expect(screen.getByText('2 done')).toBeInTheDocument()
     expect(screen.queryByRole('progressbar')).not.toBeInTheDocument()
   })
 
   it('formats the next event time, 12-hour by default and 24-hour on request', () => {
-    const { unmount } = render(<HabitTable items={[makeSeriesHabit()]} />)
+    const { unmount } = render(<HabitList items={[makeSeriesHabit()]} />)
     expect(screen.getAllByText(/Jul 2/).at(-1)).toHaveTextContent('4:00 PM')
     unmount()
-    render(<HabitTable items={[makeSeriesHabit()]} use24h />)
+    render(<HabitList items={[makeSeriesHabit()]} use24h />)
     expect(screen.getAllByText(/Jul 2/).at(-1)).toHaveTextContent('16:00')
   })
 
-  it('renders an em dash when the habit has no next event', () => {
-    render(<HabitTable items={[makeSeriesHabit({}, { nextEventIso: null })]} />)
-    expect(screen.getByText('—')).toBeInTheDocument()
+  it('names the next session in the meta line, and leaves it out when none is scheduled', () => {
+    const { unmount } = render(<HabitList items={[makeSeriesHabit()]} />)
+    expect(screen.getByText(/^Next /)).toHaveTextContent('Next Jul 2, 4:00 PM')
+    unmount()
+    render(<HabitList items={[makeSeriesHabit({}, { nextEventIso: null })]} />)
+    expect(screen.queryByText(/^Next /)).not.toBeInTheDocument()
+    expect(screen.queryByText('—')).not.toBeInTheDocument()
+  })
+
+  // Owner ruling (track 1b): rows in one hairline-divided list, never a card
+  // or a table per habit, so a phone reads them without sideways scrolling.
+  it('renders one list with one item per habit, in the order given, and no table', () => {
+    render(
+      <HabitList
+        items={[
+          makeSeriesHabit({ id: 'a', title: 'Archery' }),
+          makeSeriesHabit({ id: 'b', title: 'Run' }),
+        ]}
+      />,
+    )
+    const list = screen.getByRole('list')
+    expect(list).toHaveClass('divide-y')
+    const items = within(list).getAllByRole('listitem')
+    expect(items.map((item) => within(item).getByText(/^(Archery|Run)$/).textContent)).toEqual([
+      'Archery',
+      'Run',
+    ])
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+  })
+
+  it('gives every row action a 44px target', () => {
+    render(<HabitList items={[makeSeriesHabit()]} />)
+    for (const name of ['Edit habit: Stretch', 'Delete habit: Stretch']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('size-11')
+    }
+  })
+
+  it('passes axe', async () => {
+    const { container } = render(
+      <main>
+        <HabitList
+          items={[
+            makeSeriesHabit({ id: 'a', title: 'Run', fixed: true }),
+            makeSeriesHabit({ id: 'b', title: 'Read', weeklyTarget: null }),
+          ]}
+        />
+      </main>,
+    )
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('edits a series habit through the series dialog, Repeat left on', async () => {
     const user = userEvent.setup()
-    render(<HabitTable items={[makeSeriesHabit()]} />)
+    render(<HabitList items={[makeSeriesHabit()]} />)
     await user.click(screen.getByRole('button', { name: 'Edit habit: Stretch' }))
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog).toHaveAttribute('data-initial-title', 'Stretch')
@@ -232,7 +270,7 @@ describe('HabitTable', () => {
 
   it('deletes a series habit through the two-mode series confirm', async () => {
     const user = userEvent.setup()
-    render(<HabitTable items={[makeSeriesHabit()]} />)
+    render(<HabitList items={[makeSeriesHabit()]} />)
     await user.click(screen.getByRole('button', { name: 'Delete habit: Stretch' }))
     expect(screen.getByText('Delete this series?')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Keep events' }))
@@ -240,7 +278,7 @@ describe('HabitTable', () => {
   })
 
   it('gives a habit only edit and delete — no complete toggle (occurrences carry completion)', () => {
-    render(<HabitTable items={[makeSeriesHabit()]} />)
+    render(<HabitList items={[makeSeriesHabit()]} />)
     expect(screen.getByRole('button', { name: 'Edit habit: Stretch' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete habit: Stretch' })).toBeInTheDocument()
     expect(
@@ -250,7 +288,7 @@ describe('HabitTable', () => {
 
   it('auto-opens the edit dialog only for the series habit matching initialEditId', () => {
     render(
-      <HabitTable
+      <HabitList
         items={[
           makeSeriesHabit({ id: 'a', title: 'Run' }),
           makeSeriesHabit({ id: 'b', title: 'Swim' }),
@@ -264,89 +302,85 @@ describe('HabitTable', () => {
   })
 
   it('opens nothing without a matching initialEditId', () => {
-    render(<HabitTable items={[makeSeriesHabit({ id: 'a' })]} initialEditId="missing" />)
+    render(<HabitList items={[makeSeriesHabit({ id: 'a' })]} initialEditId="missing" />)
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
-  })
-
-  // Sorting invokes each column's accessorFn (derived sort keys).
-  it('sorts by the title, pattern, weekly-fit, and next-event columns', async () => {
-    const user = userEvent.setup()
-    render(
-      <HabitTable
-        items={[
-          makeSeriesHabit({ id: 'a', title: 'Run' }, { completedThisWeek: 1, nextEventIso: null }),
-          makeSeriesHabit(
-            { id: 'b', title: 'Archery', freq: 'daily', weekdays: null },
-            { completedThisWeek: 1 },
-          ),
-          makeSeriesHabit({ id: 'c', title: 'Swim' }, { completedThisWeek: 3 }),
-        ]}
-      />,
-    )
-    await sortBy(user, /Title/)
-    await sortBy(user, /Pattern/)
-    await sortBy(user, /This week/)
-    await sortBy(user, /Next event/)
-    expect(screen.getByText('Run')).toBeInTheDocument()
-    expect(screen.getByText('Swim')).toBeInTheDocument()
   })
 })
 
-describe('OneOffEventsTable', () => {
+describe('OneOffEventList', () => {
   beforeEach(() => {
     refreshMock.mockClear()
     toastErrorMock.mockClear()
   })
 
-  it('renders the event title, when, and status', () => {
-    render(<OneOffEventsTable items={[makeEventRow()]} />)
+  // Pending is every event's starting state, so only "completed" earns a badge.
+  it('renders the event title and when, with no badge while pending', () => {
+    render(<OneOffEventList items={[makeEventRow()]} />)
     expect(screen.getByText('Dentist')).toBeInTheDocument()
     expect(screen.getByText(/Jul 2/)).toHaveTextContent('4:00 PM')
-    expect(screen.getByText('pending')).toBeInTheDocument()
+    expect(screen.queryByText('pending')).not.toBeInTheDocument()
+  })
+
+  it('gives every row action a 44px target', () => {
+    render(<OneOffEventList items={[makeEventRow()]} />)
+    for (const name of ['Mark complete: Dentist', 'Edit event: Dentist', 'Delete event: Dentist']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('size-11')
+    }
+  })
+
+  it('passes axe', async () => {
+    const { container } = render(
+      <main>
+        <OneOffEventList
+          items={[makeEventRow(), makeEventRow({ id: 'b', title: 'Lunch', status: 'completed' })]}
+        />
+      </main>,
+    )
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('marks only the fixed event with the lock, beside its title', () => {
     render(
-      <OneOffEventsTable
+      <OneOffEventList
         items={[makeEventRow({ fixed: true }), makeEventRow({ id: 'evt-2', title: 'Lunch' })]}
       />,
     )
     const marks = screen.getAllByRole('img', { name: 'Fixed' })
     expect(marks).toHaveLength(1)
-    expect(marks[0]!.closest('td')).toHaveTextContent('Dentist')
+    expect(marks[0]!.closest('li')).toHaveTextContent('Dentist')
   })
 
   it('formats when as 24-hour and shows completed status', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} use24h />)
+    render(<OneOffEventList items={[makeEventRow({ status: 'completed' })]} use24h />)
     expect(screen.getByText(/Jul 2/)).toHaveTextContent('16:00')
     expect(screen.getByText('completed')).toBeInTheDocument()
   })
 
   it('shows "No time set" when the event has no start time', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ startAt: null })]} />)
+    render(<OneOffEventList items={[makeEventRow({ startAt: null })]} />)
     expect(screen.getByText('No time set')).toBeInTheDocument()
   })
 
   // Every row's icon buttons name their event, so a screen reader moving by
   // button hears which row each one acts on (as the habit rows already do).
   it('labels the complete toggle "Mark complete" with the event title for a pending event', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ status: 'pending' })]} />)
+    render(<OneOffEventList items={[makeEventRow({ status: 'pending' })]} />)
     expect(screen.getByRole('button', { name: 'Mark complete: Dentist' })).toBeInTheDocument()
   })
 
   it('labels the complete toggle "Mark pending" with the event title for a completed event', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} />)
+    render(<OneOffEventList items={[makeEventRow({ status: 'completed' })]} />)
     expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeInTheDocument()
   })
 
   it('renders edit and delete controls per event row, named for the event', () => {
-    render(<OneOffEventsTable items={[makeEventRow()]} />)
+    render(<OneOffEventList items={[makeEventRow()]} />)
     expect(screen.getByRole('button', { name: 'Edit event: Dentist' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete event: Dentist' })).toBeInTheDocument()
   })
 
   it('shows the completed status in the accent-subtle tone, not a raw palette colour', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ status: 'completed' })]} />)
+    render(<OneOffEventList items={[makeEventRow({ status: 'completed' })]} />)
     expect(screen.getByText('completed')).toHaveClass(
       'bg-accent-subtle',
       'text-accent-subtle-foreground',
@@ -355,7 +389,7 @@ describe('OneOffEventsTable', () => {
 
   it('renders one row per event', () => {
     render(
-      <OneOffEventsTable
+      <OneOffEventList
         items={[
           makeEventRow({ id: 'a', title: 'Dentist' }),
           makeEventRow({ id: 'b', title: 'Haircut' }),
@@ -368,34 +402,19 @@ describe('OneOffEventsTable', () => {
     expect(screen.getByText('Haircut')).toBeInTheDocument()
   })
 
-  it('sorts by the one-off "When" column (accessorFn)', async () => {
-    const user = userEvent.setup()
-    render(
-      <OneOffEventsTable
-        items={[
-          makeEventRow({ id: 'a', title: 'Dentist' }),
-          makeEventRow({ id: 'b', title: 'Haircut', startAt: null }),
-        ]}
-      />,
-    )
-    await sortBy(user, /When/)
-    expect(screen.getByText('Dentist')).toBeInTheDocument()
-    expect(screen.getByText('Haircut')).toBeInTheDocument()
-  })
-
   it('renders a color dot when the event carries a color', () => {
-    render(<OneOffEventsTable items={[makeEventRow()]} />)
+    render(<OneOffEventList items={[makeEventRow()]} />)
     expect(document.querySelector('[data-color="#ef4444"]')).toBeInTheDocument()
   })
 
   it('omits the color dot when the event has no color', () => {
-    render(<OneOffEventsTable items={[makeEventRow({ color: null })]} />)
+    render(<OneOffEventList items={[makeEventRow({ color: null })]} />)
     expect(screen.getByText('Dentist')).toBeInTheDocument()
     expect(document.querySelector('[data-color]')).toBeNull()
   })
 })
 
-describe('SeriesTable', () => {
+describe('SeriesList', () => {
   beforeEach(() => {
     refreshMock.mockClear()
     toastErrorMock.mockClear()
@@ -404,7 +423,7 @@ describe('SeriesTable', () => {
   })
 
   it('renders the series title, pattern label, and next occurrence', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} />)
     expect(screen.getByText('Stretch')).toBeInTheDocument()
     expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
     // 2026-07-06T13:00Z → 9:00 AM in America/New_York (EDT, UTC-4 in July).
@@ -413,7 +432,7 @@ describe('SeriesTable', () => {
 
   it('marks a fixed repeating event with the lock, and only that one', () => {
     render(
-      <SeriesTable
+      <SeriesList
         items={[
           makeStandaloneSeriesRow({ fixed: true }),
           makeStandaloneSeriesRow({ id: 'series-2', title: 'Walk' }),
@@ -422,38 +441,57 @@ describe('SeriesTable', () => {
     )
     const marks = screen.getAllByRole('img', { name: 'Fixed' })
     expect(marks).toHaveLength(1)
-    expect(marks[0]!.closest('td')).toHaveTextContent('Stretch')
+    expect(marks[0]!.closest('li')).toHaveTextContent('Stretch')
   })
 
   it('formats the next occurrence as 24-hour when use24h is set', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow()]} use24h />)
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} use24h />)
     expect(screen.getByText(/Jul 6/)).toHaveTextContent('9:00')
   })
 
-  it('renders an em dash when the series has no next occurrence', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow({ nextOccurrenceIso: null })]} />)
-    expect(screen.getByText('—')).toBeInTheDocument()
+  it('leaves the next part out of the meta line when the series has no next occurrence', () => {
+    render(<SeriesList items={[makeStandaloneSeriesRow({ nextOccurrenceIso: null })]} />)
+    expect(screen.getByText('Mon/Wed/Fri · 9:00 AM · 30m')).toBeInTheDocument()
+    expect(screen.queryByText(/^Next /)).not.toBeInTheDocument()
+  })
+
+  it('gives every row action a 44px target', () => {
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} />)
+    for (const name of ['Edit series: Stretch', 'Delete series: Stretch']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('size-11')
+    }
+  })
+
+  it('passes axe', async () => {
+    const { container } = render(
+      <main>
+        <SeriesList
+          items={[makeStandaloneSeriesRow(), makeStandaloneSeriesRow({ id: 'b', title: 'Walk' })]}
+        />
+      </main>,
+    )
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('renders a color dot when the series carries a color', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow({ color: '#22c55e' })]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow({ color: '#22c55e' })]} />)
     expect(document.querySelector('[data-color="#22c55e"]')).toBeInTheDocument()
   })
 
   it('omits the color dot when the series has no color', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow({ color: null })]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow({ color: null })]} />)
     expect(document.querySelector('[data-color]')).toBeNull()
   })
 
   it('renders edit and delete controls per series row, named for the series', () => {
-    render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} />)
     expect(screen.getByRole('button', { name: 'Edit series: Stretch' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete series: Stretch' })).toBeInTheDocument()
   })
 
   it('renders one row per series', () => {
     render(
-      <SeriesTable
+      <SeriesList
         items={[
           makeStandaloneSeriesRow({ id: 'a', title: 'Stretch' }),
           makeStandaloneSeriesRow({ id: 'b', title: 'Journal' }),
@@ -466,7 +504,7 @@ describe('SeriesTable', () => {
 
   it('opens the edit dialog for a series row', async () => {
     const user = userEvent.setup()
-    render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} />)
     await user.click(screen.getByRole('button', { name: 'Edit series: Stretch' }))
     const dialog = screen.getByRole('dialog', { name: 'event-form' })
     expect(dialog).toBeInTheDocument()
@@ -476,26 +514,10 @@ describe('SeriesTable', () => {
 
   it('opens the two-mode delete confirm and calls deleteSeries with the picked mode', async () => {
     const user = userEvent.setup()
-    render(<SeriesTable items={[makeStandaloneSeriesRow()]} />)
+    render(<SeriesList items={[makeStandaloneSeriesRow()]} />)
     await user.click(screen.getByRole('button', { name: 'Delete series: Stretch' }))
     await user.click(screen.getByRole('button', { name: 'Delete future events too' }))
     expect(deleteSeriesMock).toHaveBeenCalledWith({ id: 'series-1', mode: 'deleteFuture' })
-  })
-
-  it('sorts by the derived pattern and next-occurrence columns (accessorFn)', async () => {
-    const user = userEvent.setup()
-    render(
-      <SeriesTable
-        items={[
-          makeStandaloneSeriesRow({ id: 'a', title: 'Stretch', nextOccurrenceIso: null }),
-          makeStandaloneSeriesRow({ id: 'b', title: 'Journal' }),
-        ]}
-      />,
-    )
-    await sortBy(user, /Pattern/)
-    await sortBy(user, /Next occurrence/)
-    expect(screen.getByText('Stretch')).toBeInTheDocument()
-    expect(screen.getByText('Journal')).toBeInTheDocument()
   })
 })
 
@@ -504,7 +526,7 @@ describe('SeriesTable', () => {
 describe('shareDetailsByDefault threading', () => {
   it('reaches the habit edit dialog', async () => {
     const user = userEvent.setup()
-    render(<HabitTable items={[makeSeriesHabit()]} shareDetailsByDefault />)
+    render(<HabitList items={[makeSeriesHabit()]} shareDetailsByDefault />)
     await user.click(screen.getByRole('button', { name: 'Edit habit: Stretch' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
@@ -514,7 +536,7 @@ describe('shareDetailsByDefault threading', () => {
 
   it('reaches the one-off event edit dialog', async () => {
     const user = userEvent.setup()
-    render(<OneOffEventsTable items={[makeEventRow()]} shareDetailsByDefault />)
+    render(<OneOffEventList items={[makeEventRow()]} shareDetailsByDefault />)
     await user.click(screen.getByRole('button', { name: 'Edit event: Dentist' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',
@@ -528,7 +550,7 @@ describe('shareDetailsByDefault threading', () => {
       ...makeSeriesActionsRow({ tracked: false }),
       nextOccurrenceIso: null,
     }
-    render(<SeriesTable items={[row]} shareDetailsByDefault />)
+    render(<SeriesList items={[row]} shareDetailsByDefault />)
     await user.click(screen.getByRole('button', { name: 'Edit series: Stretch' }))
     expect(screen.getByRole('dialog', { name: 'event-form' })).toHaveAttribute(
       'data-share-details-by-default',

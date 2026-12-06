@@ -105,8 +105,8 @@ interface MockHabitRow {
   readonly nextEventIso: string | null
 }
 
-vi.mock('@/components/habits/habit-table', () => ({
-  HabitTable: ({
+vi.mock('@/components/habits/habit-list', () => ({
+  HabitList: ({
     items,
     use24h,
     initialEditId,
@@ -118,7 +118,7 @@ vi.mock('@/components/habits/habit-table', () => ({
     shareDetailsByDefault?: boolean
   }) => (
     <div
-      data-testid="habit-table"
+      data-testid="habit-list"
       data-use24h={String(use24h)}
       data-initial-edit-id={initialEditId ?? ''}
       data-share-details-by-default={String(shareDetailsByDefault)}
@@ -144,7 +144,7 @@ vi.mock('@/components/habits/habit-table', () => ({
       })}
     </div>
   ),
-  OneOffEventsTable: ({
+  OneOffEventList: ({
     items,
     use24h,
     shareDetailsByDefault,
@@ -161,7 +161,7 @@ vi.mock('@/components/habits/habit-table', () => ({
     shareDetailsByDefault?: boolean
   }) => (
     <div
-      data-testid="one-off-table"
+      data-testid="one-off-list"
       data-use24h={String(use24h)}
       data-share-details-by-default={String(shareDetailsByDefault)}
     >
@@ -180,7 +180,7 @@ vi.mock('@/components/habits/habit-table', () => ({
       ))}
     </div>
   ),
-  SeriesTable: ({
+  SeriesList: ({
     items,
     use24h,
     shareDetailsByDefault,
@@ -197,7 +197,7 @@ vi.mock('@/components/habits/habit-table', () => ({
     shareDetailsByDefault?: boolean
   }) => (
     <div
-      data-testid="series-table"
+      data-testid="series-list"
       data-use24h={String(use24h)}
       data-share-details-by-default={String(shareDetailsByDefault)}
     >
@@ -215,6 +215,12 @@ vi.mock('@/components/habits/habit-table', () => ({
         </div>
       ))}
     </div>
+  ),
+}))
+
+vi.mock('@/components/habits/show-all-events-switch', () => ({
+  ShowAllEventsSwitch: ({ checked }: { checked: boolean }) => (
+    <div data-testid="show-all-switch" data-checked={String(checked)} />
   ),
 }))
 
@@ -317,7 +323,7 @@ function makeSession() {
 
 const VALID_UUID = '11111111-1111-4111-8111-111111111111'
 
-async function renderPage(searchParams: { edit?: string } = {}) {
+async function renderPage(searchParams: { edit?: string; all?: string } = {}) {
   return render(await HabitsPage({ searchParams: Promise.resolve(searchParams) }))
 }
 
@@ -425,11 +431,10 @@ describe('HabitsPage', () => {
   it('shows the empty state with a chat entry point when there are no habits', async () => {
     await renderPage()
     // The assistant is named Cy everywhere, never "the AI".
-    expect(
-      screen.getByText('No habits yet. Add one or ask Cy to plan your week.'),
-    ).toBeInTheDocument()
+    expect(screen.getByText('No habits yet')).toBeInTheDocument()
+    expect(screen.getByText('Add one or ask Cy to plan your week.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Plan with Cy' })).toBeInTheDocument()
-    expect(screen.queryByTestId('habit-table')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('habit-list')).not.toBeInTheDocument()
   })
 
   it('renders a Habits heading and the New habit button with prefs threaded', async () => {
@@ -450,8 +455,8 @@ describe('HabitsPage', () => {
       makeSeries({ id: 'series-2', tracked: false }),
     ])
     getStandaloneEventsMock.mockResolvedValue([makeEvent()])
-    await renderPage()
-    for (const id of ['new-habit-button', 'habit-table', 'one-off-table', 'series-table']) {
+    await renderPage({ all: '1' })
+    for (const id of ['new-habit-button', 'habit-list', 'one-off-list', 'series-list']) {
       expect(screen.getByTestId(id)).toHaveAttribute('data-share-details-by-default', 'true')
     }
   })
@@ -477,7 +482,7 @@ describe('HabitsPage', () => {
     getStandaloneEventsMock.mockResolvedValue([
       makeEvent({ locationVisible: true, descriptionVisible: true }),
     ])
-    await renderPage()
+    await renderPage({ all: '1' })
     const habit = screen.getByTestId('habit-row')
     expect(habit).toHaveAttribute('data-location-visible', 'true')
     expect(habit).toHaveAttribute('data-description-visible', 'false')
@@ -492,7 +497,7 @@ describe('HabitsPage', () => {
   it('defaults use24h to false and visibility to private with no prefs row', async () => {
     getSeriesForUserMock.mockResolvedValue([makeSeries()])
     await renderPage()
-    expect(screen.getByTestId('habit-table')).toHaveAttribute('data-use24h', 'false')
+    expect(screen.getByTestId('habit-list')).toHaveAttribute('data-use24h', 'false')
     expect(screen.getByTestId('new-habit-button')).toHaveAttribute(
       'data-default-visibility',
       'private',
@@ -502,13 +507,13 @@ describe('HabitsPage', () => {
   it('passes a ?edit uuid naming one of the user’s tracked series as initialEditId', async () => {
     getSeriesForUserMock.mockResolvedValue([makeSeries({ id: VALID_UUID })])
     await renderPage({ edit: VALID_UUID })
-    expect(screen.getByTestId('habit-table')).toHaveAttribute('data-initial-edit-id', VALID_UUID)
+    expect(screen.getByTestId('habit-list')).toHaveAttribute('data-initial-edit-id', VALID_UUID)
   })
 
   it('ignores a non-uuid ?edit value', async () => {
     getSeriesForUserMock.mockResolvedValue([makeSeries({ id: VALID_UUID })])
     await renderPage({ edit: 'not-a-uuid' })
-    expect(screen.getByTestId('habit-table')).toHaveAttribute('data-initial-edit-id', '')
+    expect(screen.getByTestId('habit-list')).toHaveAttribute('data-initial-edit-id', '')
   })
 
   it('ignores a ?edit uuid the user does not own, or that names an untracked series', async () => {
@@ -517,7 +522,7 @@ describe('HabitsPage', () => {
       makeSeries({ id: VALID_UUID, tracked: false }),
     ])
     await renderPage({ edit: VALID_UUID })
-    expect(screen.getByTestId('habit-table')).toHaveAttribute('data-initial-edit-id', '')
+    expect(screen.getByTestId('habit-list')).toHaveAttribute('data-initial-edit-id', '')
   })
 
   it('lists untracked series under "Repeating events" with their next occurrence', async () => {
@@ -532,7 +537,7 @@ describe('HabitsPage', () => {
       makeEvent({ id: 'b', seriesId: 's-sync', startAt: new Date('2026-06-25T13:00:00.000Z') }),
     ])
 
-    await renderPage()
+    await renderPage({ all: '1' })
 
     expect(screen.getByRole('heading', { name: 'Repeating events' })).toBeInTheDocument()
     const rows = screen.getAllByTestId('series-row')
@@ -543,8 +548,8 @@ describe('HabitsPage', () => {
 
   it('omits "Repeating events" when every series is tracked', async () => {
     getSeriesForUserMock.mockResolvedValue([makeSeries()])
-    await renderPage()
-    expect(screen.queryByTestId('series-table')).not.toBeInTheDocument()
+    await renderPage({ all: '1' })
+    expect(screen.queryByTestId('series-list')).not.toBeInTheDocument()
   })
 
   it('renders the one-off section from getStandaloneEvents, past events included', async () => {
@@ -552,7 +557,7 @@ describe('HabitsPage', () => {
       makeEvent({ id: 'past', title: 'Old dentist', startAt: new Date('2020-01-01T10:00:00Z') }),
       makeEvent({ id: 'done', title: 'Done thing', status: 'completed' }),
     ])
-    await renderPage()
+    await renderPage({ all: '1' })
     expect(screen.getByRole('heading', { name: 'One-off events' })).toBeInTheDocument()
     expect(screen.getAllByTestId('one-off-row').map((r) => r.dataset.eventId)).toEqual([
       'past',
@@ -570,7 +575,7 @@ describe('HabitsPage', () => {
     ])
     getStandaloneEventsMock.mockResolvedValue([makeEvent({ id: 'one', details: [note] as never })])
 
-    await renderPage()
+    await renderPage({ all: '1' })
 
     expect(JSON.parse(screen.getByTestId('habit-row').dataset.details!)).toEqual([
       { ...link, shared: false },
@@ -583,27 +588,74 @@ describe('HabitsPage', () => {
   })
 
   it('omits the one-off section when there are no one-off events', async () => {
-    await renderPage()
-    expect(screen.queryByTestId('one-off-table')).not.toBeInTheDocument()
+    await renderPage({ all: '1' })
+    expect(screen.queryByTestId('one-off-list')).not.toBeInTheDocument()
   })
 
-  it('threads use24h into every table', async () => {
+  it('threads use24h into every list', async () => {
     getCalendarPrefsMock.mockResolvedValue({ use24h: true, defaultVisibility: 'private' })
     getSeriesForUserMock.mockResolvedValue([makeSeries(), makeSeries({ id: 's2', tracked: false })])
     getStandaloneEventsMock.mockResolvedValue([makeEvent()])
-    await renderPage()
-    for (const id of ['habit-table', 'series-table', 'one-off-table']) {
+    await renderPage({ all: '1' })
+    for (const id of ['habit-list', 'series-list', 'one-off-list']) {
       expect(screen.getByTestId(id)).toHaveAttribute('data-use24h', 'true')
     }
   })
 
-  it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {
+  // Owner ruling (track 1b): habits only by default, one inline switch in the
+  // header row shows every event, and the other events are not even read.
+  it('lists habits only by default: no other sections, standalone events not read', async () => {
+    getSeriesForUserMock.mockResolvedValue([makeSeries(), makeSeries({ id: 's2', tracked: false })])
+    getStandaloneEventsMock.mockResolvedValue([makeEvent()])
     await renderPage()
+    expect(screen.getByTestId('habit-list')).toBeInTheDocument()
+    expect(screen.queryByTestId('series-list')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('one-off-list')).not.toBeInTheDocument()
+    expect(getStandaloneEventsMock).not.toHaveBeenCalled()
+    expect(screen.getByTestId('show-all-switch')).toHaveAttribute('data-checked', 'false')
+  })
+
+  it('puts the switch in the header row, between the heading and New habit', async () => {
+    await renderPage()
+    const row = screen.getByRole('heading', { name: 'Habits', level: 1 }).parentElement!
+    const children = [...row.children]
+    expect(children.map((c) => c.getAttribute('data-testid') ?? c.tagName)).toEqual([
+      'H1',
+      'show-all-switch',
+      'new-habit-button',
+    ])
+  })
+
+  it('?all=1 turns the switch on and shows every section', async () => {
+    getSeriesForUserMock.mockResolvedValue([makeSeries(), makeSeries({ id: 's2', tracked: false })])
+    getStandaloneEventsMock.mockResolvedValue([makeEvent()])
+    await renderPage({ all: '1' })
+    expect(screen.getByTestId('show-all-switch')).toHaveAttribute('data-checked', 'true')
+    expect(screen.getByTestId('series-list')).toBeInTheDocument()
+    expect(screen.getByTestId('one-off-list')).toBeInTheDocument()
+  })
+
+  it('?all=1 with no other events says so in one line', async () => {
+    getSeriesForUserMock.mockResolvedValue([makeSeries()])
+    await renderPage({ all: '1' })
+    expect(screen.getByText('No repeating or one-off events.')).toBeInTheDocument()
+  })
+
+  it('?all=1 omits the line when there are other events', async () => {
+    getStandaloneEventsMock.mockResolvedValue([makeEvent()])
+    await renderPage({ all: '1' })
+    expect(screen.queryByText('No repeating or one-off events.')).not.toBeInTheDocument()
+  })
+
+  it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {
+    await renderPage({ all: '1' })
     const viewTransition = screen.getByTestId('view-transition')
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
     const staggerReveal = screen.getByTestId('stagger-reveal')
-    expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-10')
+    // Track 1b scale: 24px between sections, never the old 40px.
+    expect(staggerReveal).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
+    expect(staggerReveal).not.toHaveClass('space-y-10')
     expect(within(viewTransition).getByTestId('stagger-reveal')).toBe(staggerReveal)
   })
 
