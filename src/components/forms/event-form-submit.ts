@@ -6,6 +6,7 @@ import type { EventFormRecurrence, EventFormValues } from '@/components/forms/ev
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
+import { shiftLocalDays } from '@/lib/calendar-shift'
 
 const ONE_HOUR_MS = 60 * 60 * 1000
 const MINUTES_PER_HOUR = 60
@@ -113,6 +114,26 @@ export function toEventCreateInput(values: EventFormValues): EventCreateInput {
     details: values.details,
     remindMinutesBefore: values.remindMinutesBefore,
   }
+}
+
+/**
+ * A one-off create plus one copy per "Repeat on…" weekday (cybond-specs#19),
+ * each on that weekday of the event's Sunday-first week at the same local
+ * time, in day order. Every copy is an independent event, never a series.
+ */
+export function toRepeatOnCreateInputs(values: EventFormValues): EventCreateInput[] {
+  const base = toEventCreateInput(values)
+  const { startAt, endAt } = base
+  if (startAt === null || endAt === null) return [base]
+  const ownDay = new Date(startAt).getDay()
+  const offsets = [ownDay, ...(values.repeatOn ?? []).filter((day) => day !== ownDay)]
+    .map((day) => day - ownDay)
+    .sort((a, b) => a - b)
+  return offsets.map((offset) =>
+    offset === 0
+      ? base
+      : { ...base, startAt: shiftLocalDays(startAt, offset), endAt: shiftLocalDays(endAt, offset) },
+  )
 }
 
 export interface SeriesSubmitInput {

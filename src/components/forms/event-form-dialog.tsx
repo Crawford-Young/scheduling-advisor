@@ -115,6 +115,12 @@ export interface EventFormValues {
    * it is hidden never touches the stored value.
    */
   readonly remindMinutesBefore?: RemindMinutesBefore | null
+  /**
+   * "Repeat on…" (cybond-specs#19): extra Sunday-first weekdays of the event's
+   * own week, each saved as a separate one-off copy. Emitted only where
+   * `showRepeatOn` is set, the event does not repeat, and a day is picked.
+   */
+  readonly repeatOn?: readonly number[]
 }
 
 export interface EventFormDialogProps {
