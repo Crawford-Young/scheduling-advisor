@@ -22,9 +22,10 @@ const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAY_MS = 86_400_000
 const HOUR_MS = 3_600_000
-const HALF_HOUR_MS = 1_800_000
 const DAYS_PER_WEEK = 7
 const DRAG_STEPS = 10
+// A press this far in from a chip's left edge lands on its title.
+const CHIP_GRIP_INSET_PX = 12
 // Weeks after the seeded one: past the Habits fixtures (one and three weeks out)
 // and every other calendar spec's range.
 const FIRST_FREE_WEEK = 6
@@ -110,6 +111,11 @@ async function openCalendar(
   }
   const region = page.getByRole('region', { name: REGION_NAMES[view], exact: true })
   await expect(region).toBeVisible()
+  // The route's loading → page reveal is a view transition; while it runs the
+  // browser hit-tests every press to <html>, so a drag or click lands nowhere.
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+  )
   return region
 }
 
@@ -117,9 +123,12 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-/** A column view's chip for `title` (its name is the title, then the time). */
+/**
+ * A column view's chip for `title`: its name is the title, a space, then the
+ * start time ("<title> 10:00 , 10:00–10:30 AM", plus ", locked"/", selected").
+ */
 function chip(region: Locator, title: string): Locator {
-  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)},`) })
+  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
 }
 
 function toolbar(page: Page): Locator {
@@ -135,6 +144,29 @@ async function centreOf(target: Locator, label: string): Promise<Point> {
   const box = await target.boundingBox()
   if (box === null) throw new Error(`${label} has no box`)
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/**
+ * Where a person grabs a chip: near its left edge, half-way down. On desktop
+ * the chip's top 24px carry its quick-action cluster (Mark complete, lock, and
+ * on hover Quick edit/delete), which spans a whole 1280px Week column, so a
+ * press there hits the cluster; the hour-long seeded chips leave room below it.
+ */
+async function gripOf(target: Locator, label: string): Promise<Point> {
+  const box = await target.boundingBox()
+  if (box === null) throw new Error(`${label} has no box`)
+  return { x: box.x + CHIP_GRIP_INSET_PX, y: box.y + box.height / 2 }
+}
+
+/** Ctrl/Cmd+clicks `title`'s chip where a person would. */
+async function ctrlClickChip(region: Locator, title: string): Promise<void> {
+  const target = chip(region, title)
+  const box = await target.boundingBox()
+  if (box === null) throw new Error(`${title} has no box`)
+  await target.click({
+    modifiers: ['ControlOrMeta'],
+    position: { x: CHIP_GRIP_INSET_PX, y: box.height / 2 },
+  })
 }
 
 /** The middle of hour row `hour` (0 = the grid's first) in day column `day`. */
@@ -194,7 +226,10 @@ async function expectNoAxeViolations(page: Page): Promise<void> {
   })
 }
 
-/** Two events of the test's week: Monday morning and Tuesday afternoon (UTC). */
+/**
+ * Two hour-long events of the test's week, Monday morning and Tuesday
+ * afternoon (UTC): tall enough to grab below the chip's cluster.
+ */
 async function seedPair(
   prefix: string,
   sunday: number,
@@ -208,13 +243,13 @@ async function seedPair(
     {
       title: first,
       startAt: new Date(monday),
-      endAt: new Date(monday + HALF_HOUR_MS),
+      endAt: new Date(monday + HOUR_MS),
       fixed: fixed.first ?? false,
     },
     {
       title: second,
       startAt: new Date(tuesday),
-      endAt: new Date(tuesday + HALF_HOUR_MS),
+      endAt: new Date(tuesday + HOUR_MS),
       fixed: fixed.second ?? false,
     },
   ])
@@ -224,21 +259,25 @@ async function seedPair(
 /** Ctrl+clicks each chip and waits for the toolbar's count. */
 async function selectChips(page: Page, region: Locator, titles: readonly string[]): Promise<void> {
   for (const title of titles) {
-    await chip(region, title).click({ modifiers: ['ControlOrMeta'] })
+    await ctrlClickChip(region, title)
   }
   await expect(toolbar(page)).toContainText(`${titles.length} selected`)
 }
 
-/** Picks `day` in the toolbar's Move to… date picker. */
+/** 1st, 2nd, 3rd, 4th, …, 11th-13th, 21st, … */
+function ordinal(n: number): string {
+  const teens = n % 100 >= 11 && n % 100 <= 13
+  const suffix = teens ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')
+  return `${n}${suffix}`
+}
+
+/** Picks `day` in the toolbar's Move to… date picker (named "Thursday, February 11th, 2027"). */
 async function moveSelectionTo(page: Page, day: number): Promise<void> {
   await toolbar(page).getByRole('button', { name: 'Move to…' }).click()
-  const label = new Date(day).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-    timeZone: 'UTC',
-  })
+  const date = new Date(day)
+  const part = (options: Intl.DateTimeFormatOptions): string =>
+    date.toLocaleDateString('en-US', { ...options, timeZone: 'UTC' })
+  const label = `${part({ weekday: 'long' })}, ${part({ month: 'long' })} ${ordinal(date.getUTCDate())}, ${date.getUTCFullYear()}`
   await page.getByRole('dialog').getByRole('button', { name: label, exact: true }).click()
 }
 
@@ -264,8 +303,8 @@ test.describe('at 1280px', () => {
     await form.getByLabel('Event title').fill(prefix)
     await form.getByRole('button', { name: 'Create' }).click()
 
-    const [stored] = await expectStored(prefix, 1)
-    expect(dayOf(stored)).toBe(isoDay(sunday + DAY_MS))
+    const stored = await expectStored(prefix, 1)
+    expect(stored.map(dayOf)).toEqual([isoDay(sunday + DAY_MS)])
     await expect(chip(region, prefix)).toHaveCount(1)
     expect(calls).toHaveLength(1)
   })
@@ -353,7 +392,7 @@ test.describe('at 1280px', () => {
     const calls = recordServerActions(page)
 
     // One column right: Monday → Tuesday, at the same time.
-    const from = await centreOf(chip(region, first), first)
+    const from = await gripOf(chip(region, first), first)
     const monday = await cellCentre(region, 1, 1)
     const tuesday = await cellCentre(region, 2, 1)
     await mouseDrag(page, from, { x: from.x + (tuesday.x - monday.x), y: from.y })
@@ -376,7 +415,7 @@ test.describe('at 1280px', () => {
     const calls = recordServerActions(page)
 
     // A drag of the fixed chip asks first; Cancel puts it back.
-    const from = await centreOf(chip(region, fixed), fixed)
+    const from = await gripOf(chip(region, fixed), fixed)
     const monday = await cellCentre(region, 1, 1)
     const wednesday = await cellCentre(region, 3, 1)
     await mouseDrag(page, from, { x: from.x + (wednesday.x - monday.x), y: from.y })
@@ -545,7 +584,7 @@ test.describe('at 375px with touch', () => {
     const sunday = await sundayOf(WEEKS.longPress)
     const [first] = await seedPair(prefix, sunday)
     const region = await openCalendar(page, '4day', sunday + DAY_MS)
-    const point = await centreOf(chip(region, first), first)
+    const point = await gripOf(chip(region, first), first)
 
     const cdp = await page.context().newCDPSession(page)
     await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })
