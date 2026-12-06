@@ -12,6 +12,7 @@ import type {
 } from '@/components/chat/tool-result-renderer'
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
+import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
 
 /**
@@ -26,6 +27,12 @@ function toToolResultPart(part: UIMessage['parts'][number]): ToolResultPart | nu
   if (!isToolUIPart(part)) return null
   if (part.state !== TOOL_OUTPUT_AVAILABLE) return null
   return { toolCallId: part.toolCallId, toolName: getToolName(part), result: part.output }
+}
+
+/** A finished tool part the renderer draws: one that earns an assistant row its Cy. */
+function drawsSomething(part: UIMessage['parts'][number]): boolean {
+  const toolResult = toToolResultPart(part)
+  return toolResult !== null && rendersToolResult(toolResult.toolName)
 }
 
 const CHAT_ERROR_MESSAGE = "Cy couldn't respond. Try again."
@@ -113,7 +120,7 @@ export function ChatMessagesPanel({
         )}
         {messages.map((message) => {
           const text = extractText(message.parts)
-          if (message.role !== 'user' && !text && !message.parts.some(toToolResultPart)) return null
+          if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null
           return message.role === 'user' ? (
             <div key={message.id} className="flex justify-end">
               <div className="bg-accent max-w-[85%] rounded-lg px-3 py-2">

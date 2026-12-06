@@ -1,6 +1,7 @@
 import * as React from 'react'
 import { renderToString } from 'react-dom/server'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { ChatPopup } from './chat-popup'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
@@ -197,6 +198,15 @@ describe('ChatPopup', () => {
       )
     })
 
+    it('leaves a dragged fab without the sticky-bar margin (useFabPosition lifts it)', () => {
+      window.localStorage.setItem('chat-fab-position', JSON.stringify({ corner: 'bottom-right' }))
+      render(<ChatPopup />)
+      const fab = screen.getByRole('button', { name: 'Open Cy' })
+      // The stored corner is applied: the fab is placed by the wrapper's style.
+      expect(fab).toHaveClass('static')
+      expect(fab).not.toHaveClass('mb-(--sticky-action-bar-height)')
+    })
+
     it('opens the panel when the fab is clicked', async () => {
       render(<ChatPopup />)
       openFab()
@@ -259,21 +269,23 @@ describe('ChatPopup', () => {
   })
 
   describe('open panel layout', () => {
-    it('renders a fixed, sized panel with header controls and a title that wraps', async () => {
+    it('renders a fixed, sized panel with header controls and a title of at most two lines', async () => {
       render(<ChatPopup />)
       openFab()
       const panel = await screen.findByTestId('chat-popup-panel')
-      // 380x560 where it fits; on a phone it keeps the 24px open-edge gutter on
-      // both sides and stops 56px from the top (topbar + gap) above the 24px
-      // bottom gutter, so it never runs off-screen.
+      // From md: 380x560 where it fits, otherwise the 24px open-edge gutter on
+      // both sides and 56px from the top (topbar + gap) above the 24px bottom
+      // gutter, so it never runs off-screen. Below md it spans the viewport
+      // less a 16px gutter each side (343px at 375).
       expect(panel).toHaveClass('w-[min(380px,calc(100vw-3rem))]')
+      expect(panel).toHaveClass('max-md:w-[calc(100vw-2rem)]')
       expect(panel).toHaveClass('h-[min(560px,calc(100dvh-5rem))]')
       expect(panel).not.toHaveClass('w-[380px]')
       expect(panel).not.toHaveClass('h-[560px]')
 
+      // A long title wraps between words, then stops at two lines.
       const title = screen.getByTestId('chat-popup-title')
-      expect(title).toHaveClass('min-w-0')
-      expect(title).toHaveClass('break-words')
+      expect(title).toHaveClass('min-w-0', 'break-words', 'line-clamp-2')
       expect(title).not.toHaveClass('truncate')
 
       expect(screen.getByRole('button', { name: 'New chat' })).toBeInTheDocument()
@@ -283,8 +295,20 @@ describe('ChatPopup', () => {
       await screen.findByTestId('chat-surface')
     })
 
-    // The panel is 380px at most at every viewport, so the header leaves the
-    // title room only with an icon-only New chat and the compact model select.
+    it('shows the full title in a tooltip on hover, since a long one is clamped', async () => {
+      const longTitle = 'Planning the week around the marathon and the move across town'
+      getLatestConversationMock.mockResolvedValue({ id: 'c1', title: longTitle, model: 'sonnet' })
+      const user = userEvent.setup()
+      render(<ChatPopup />)
+      openFab()
+      await screen.findByTestId('chat-surface')
+      await user.hover(screen.getByTestId('chat-popup-title'))
+      expect(await screen.findByRole('tooltip')).toHaveTextContent(longTitle)
+    })
+
+    // The panel is 343px wide on a 375px phone and at most 380px from md up, so
+    // the header leaves the title room only with an icon-only New chat and the
+    // compact model select.
     it('names "New chat" by its aria-label and shows only its icon, at every width', async () => {
       render(<ChatPopup />)
       openFab()

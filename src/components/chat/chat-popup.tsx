@@ -2,7 +2,16 @@
 import * as React from 'react'
 import { usePathname, useRouter } from 'next/navigation'
 import { Maximize2, Plus } from 'lucide-react'
-import { Button, ChatFab, ChatPanel, Spinner } from '@/lib/ui'
+import {
+  Button,
+  ChatFab,
+  ChatPanel,
+  Spinner,
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/lib/ui'
 import { ChatSurface } from '@/components/chat/chat-surface'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
@@ -184,6 +193,8 @@ export function ChatPopup(): React.JSX.Element | null {
 
   if (pathname.startsWith(CHAT_ROUTE_PREFIX)) return null
 
+  const title = conversation?.title ?? UNTITLED_CONVERSATION_TITLE
+
   if (!isOpen) {
     return (
       <div
@@ -226,18 +237,26 @@ export function ChatPopup(): React.JSX.Element | null {
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* On a phone the header has no room for both: the title outranks the avatar. */}
           <CyAvatar size="sm" className="max-[420px]:hidden" />
-          <h2
-            data-testid="chat-popup-title"
-            className="min-w-0 flex-1 text-sm leading-tight font-semibold break-words"
-          >
-            {conversation?.title ?? UNTITLED_CONVERSATION_TITLE}
-          </h2>
+          {/* Wraps between words, at most two lines; the tooltip holds the rest. */}
+          <TooltipProvider>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <h2
+                  data-testid="chat-popup-title"
+                  className="line-clamp-2 min-w-0 flex-1 text-sm leading-tight font-semibold break-words"
+                >
+                  {title}
+                </h2>
+              </TooltipTrigger>
+              <TooltipContent>{title}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         </div>
       }
       actions={
         <>
-          {/* Icon-only, 32px and compact: the panel is at most 380px wide at
-              every viewport, and the title needs the room. */}
+          {/* Icon-only, 32px and compact: the panel is 343px wide on a 375px
+              phone and at most 380px from md up, and the title needs the room. */}
           <Button
             type="button"
             variant="ghost"

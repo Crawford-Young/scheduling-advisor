@@ -128,6 +128,18 @@ describe('ChatMessagesPanel', () => {
       expect(cyAvatars(container)).toHaveLength(0)
     })
 
+    // getWeekSchedule (like getHabits and the create/update/delete tools) feeds
+    // the model only: the renderer draws nothing for it, so neither does the row.
+    it('renders no row, and no Cy, for a step whose only output the renderer draws as nothing', () => {
+      const messages = [
+        textMessage('1', 'user', 'What is on this week?'),
+        toolMessage('2', 'getWeekSchedule', 'output-available'),
+      ]
+      const { container } = render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      expect(cyAvatars(container)).toHaveLength(0)
+      expect(container.querySelector('.flex.justify-start')).toBeNull()
+    })
+
     it('gives the loading dots the same avatar column as an assistant row', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
       const row = screen.getByTestId('loading-dots').closest('.flex.justify-start') as HTMLElement
