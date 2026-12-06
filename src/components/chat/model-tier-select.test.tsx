@@ -79,16 +79,9 @@ describe('ModelTierSelect', () => {
     expect(triggerAriaLabel).toBe('Model')
   })
 
-  it('gives the trigger a fixed width by default, so the label never shifts it', () => {
+  it('gives the trigger a fixed width, so the label never shifts it', () => {
     render(<ModelTierSelect value="sonnet" onChange={() => {}} />)
     expect(triggerClassName?.split(/\s+/)).toContain('w-[8.5rem]')
-  })
-
-  it('sizes a compact trigger to its label, in small text, for a narrow header', () => {
-    render(<ModelTierSelect value="sonnet" onChange={() => {}} compact />)
-    const classes = triggerClassName?.split(/\s+/)
-    expect(classes).toEqual(expect.arrayContaining(['h-8', 'w-auto', 'text-xs']))
-    expect(classes).not.toContain('w-[8.5rem]')
   })
 
   it('is enabled by default', () => {

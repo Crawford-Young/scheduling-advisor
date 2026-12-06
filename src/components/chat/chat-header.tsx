@@ -4,6 +4,7 @@ import { ArrowLeft } from 'lucide-react'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/lib/ui'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { ModelTierSelect } from '@/components/chat/model-tier-select'
+import { ChatOptionsMenu } from '@/components/chat/chat-options-menu'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ChatHeaderProps {
@@ -27,7 +28,7 @@ export function ChatHeader({
         size="sm"
         aria-label="Back to reflections"
         onClick={onBack}
-        className="h-8 w-auto gap-1 px-2"
+        className="h-8 w-auto gap-1 px-2 max-md:h-11"
       >
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
         <span className="text-xs">Reflections</span>
@@ -37,8 +38,9 @@ export function ChatHeader({
         <TooltipProvider>
           <Tooltip>
             <TooltipTrigger asChild>
-              {/* The conversation title is the /chat/<id> page heading. */}
-              <h1 className="text-foreground min-w-0 truncate text-sm font-medium">
+              {/* The conversation title is the /chat/<id> page heading. On a phone
+                  it wraps to two lines rather than losing words to an ellipsis. */}
+              <h1 className="text-foreground min-w-0 text-sm font-medium max-md:line-clamp-2 max-md:leading-tight max-md:break-words md:truncate">
                 {displayTitle}
               </h1>
             </TooltipTrigger>
@@ -46,7 +48,13 @@ export function ChatHeader({
           </Tooltip>
         </TooltipProvider>
       </div>
-      <ModelTierSelect value={model} onChange={onModelChange} />
+      {/* Phones get the picker in a menu, so the title keeps the header's width. */}
+      <div className="max-md:hidden">
+        <ModelTierSelect value={model} onChange={onModelChange} />
+      </div>
+      <div className="md:hidden">
+        <ChatOptionsMenu model={model} onModelChange={onModelChange} />
+      </div>
     </header>
   )
 }

@@ -1,8 +1,8 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
-// cybond-specs#12: the Cy popup's header holds the title and four controls (the
-// avatar too, above 420px). From md the panel is at most 380px wide; below md
+// cybond-specs#12: the Cy popup's header holds the title and three controls (the
+// avatar too, above 420px); New chat and the model tier sit in the Chat options menu. From md the panel is at most 380px wide; below md
 // it spans the viewport less a 16px gutter each side. Widths are layout, which
 // only a real browser computes.
 const PHONE_GUTTERS_PX = 32
@@ -17,7 +17,7 @@ const MIN_TITLE_PX = 40
 const MAX_TITLE_LINES = 2
 // Sub-pixel rounding between the box and the computed line height.
 const LAYOUT_SLACK_PX = 1
-const HEADER_CONTROLS = ['New chat', 'Model', 'Expand to full chat', 'Close panel'] as const
+const HEADER_CONTROLS = ['Chat options', 'Expand to full chat', 'Close panel'] as const
 
 // How long one `open-chat` dispatch gets to open the panel before it is resent.
 const OPEN_ATTEMPT_MS = 1_000
@@ -78,11 +78,7 @@ for (const viewport of VIEWPORTS) {
     )
 
     for (const name of HEADER_CONTROLS) {
-      const control =
-        name === 'Model'
-          ? panel.getByRole('combobox', { name })
-          : panel.getByRole('button', { name, exact: true })
-      const box = await control.boundingBox()
+      const box = await panel.getByRole('button', { name, exact: true }).boundingBox()
       if (box === null) throw new Error(`${name} not laid out`)
       expect(box.x + box.width, `${name} stays inside the panel`).toBeLessThanOrEqual(
         panelBox.x + panelBox.width,

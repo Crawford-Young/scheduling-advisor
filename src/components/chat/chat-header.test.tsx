@@ -15,6 +15,27 @@ vi.mock('./model-tier-select', () => ({
   ),
 }))
 
+vi.mock('./chat-options-menu', () => ({
+  ChatOptionsMenu: ({
+    model,
+    onModelChange,
+    onNewChat,
+  }: {
+    model: string
+    onModelChange: (tier: string) => void
+    onNewChat?: () => void
+  }) => (
+    <button
+      data-testid="chat-options-menu"
+      data-model={model}
+      data-new-chat={String(Boolean(onNewChat))}
+      onClick={() => onModelChange('opus')}
+    >
+      options:{model}
+    </button>
+  ),
+}))
+
 const baseProps = {
   onBack: () => {},
   model: 'sonnet' as const,
@@ -85,11 +106,20 @@ describe('ChatHeader', () => {
     expect(tooltip).toHaveTextContent(longTitle)
   })
 
-  it('truncates the title with a flexible width instead of a fixed max-width', () => {
+  it('truncates the title from md up with a flexible width instead of a fixed max-width', () => {
     render(<ChatHeader title="Chat" {...baseProps} />)
     const titleEl = screen.getByText('Chat')
-    expect(titleEl.className).toContain('truncate')
+    expect(titleEl).toHaveClass('md:truncate')
     expect(titleEl.className).not.toContain('max-w-xs')
+  })
+
+  // Beside the labelled back button, the avatar and the options menu, a 375px
+  // row leaves the title about 140px: it wraps between words, at most two lines.
+  it('wraps the title to at most two lines below md instead of cutting it off', () => {
+    render(<ChatHeader title="Chat" {...baseProps} />)
+    const titleEl = screen.getByText('Chat')
+    expect(titleEl).toHaveClass('max-md:line-clamp-2', 'max-md:break-words', 'max-md:leading-tight')
+    expect(titleEl.className.split(/\s+/)).not.toContain('truncate')
   })
 
   it('renders the model selector seeded with the current model', () => {
@@ -103,5 +133,36 @@ describe('ChatHeader', () => {
     render(<ChatHeader title="Chat" {...baseProps} onModelChange={onModelChange} />)
     await user.click(screen.getByTestId('model-tier-select'))
     expect(onModelChange).toHaveBeenCalledWith('opus')
+  })
+
+  // Phones: the picker moves into the overflow menu so the h1 keeps the row.
+  describe('phone width', () => {
+    it('shows the model select from md up only', () => {
+      render(<ChatHeader title="Chat" {...baseProps} />)
+      expect(screen.getByTestId('model-tier-select').parentElement).toHaveClass('max-md:hidden')
+    })
+
+    it('shows the overflow menu below md only, seeded with the current model', () => {
+      render(<ChatHeader title="Chat" {...baseProps} model="opus" />)
+      const menu = screen.getByTestId('chat-options-menu')
+      expect(menu.parentElement).toHaveClass('md:hidden')
+      expect(menu).toHaveAttribute('data-model', 'opus')
+      // The full page has no New chat action.
+      expect(menu).toHaveAttribute('data-new-chat', 'false')
+    })
+
+    it('changes the model from the overflow menu', async () => {
+      const user = userEvent.setup()
+      const onModelChange = vi.fn()
+      render(<ChatHeader title="Chat" {...baseProps} onModelChange={onModelChange} />)
+      await user.click(screen.getByTestId('chat-options-menu'))
+      expect(onModelChange).toHaveBeenCalledWith('opus')
+    })
+
+    // Its visible Reflections label already makes it wider than 44px.
+    it('gives the back button a 44px touch target below md', () => {
+      render(<ChatHeader title="Chat" {...baseProps} />)
+      expect(screen.getByRole('button', { name: 'Back to reflections' })).toHaveClass('max-md:h-11')
+    })
   })
 })

@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -190,6 +191,25 @@ describe('ToolResultRenderer', () => {
       />,
     )
     expect(onScheduleUpdate).toHaveBeenCalledWith('2026-06-02', expect.any(Array))
+  })
+
+  it('reports the week once from an effect, so a parent that stores it does not loop', () => {
+    const seen = vi.fn()
+    const invocation = makeInvocation('showWeekCalendar', { weekStart: '2026-06-02', events: [] })
+    function Parent(): React.JSX.Element {
+      const [, setState] = React.useState<object>({})
+      return (
+        <ToolResultRenderer
+          toolInvocation={invocation}
+          onScheduleUpdate={(weekStart, events) => {
+            seen(weekStart, events)
+            setState({ weekStart, events })
+          }}
+        />
+      )
+    }
+    render(<Parent />)
+    expect(seen).toHaveBeenCalledTimes(1)
   })
 
   it('renders showWeekCalendar with task/goal/habit event types', () => {

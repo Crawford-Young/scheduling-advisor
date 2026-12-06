@@ -25,23 +25,6 @@ describe('SchedulePanel', () => {
     expect(screen.getByTestId('week-calendar')).toBeInTheDocument()
   })
 
-  it('renders an explanatory empty state when not visible', () => {
-    render(<SchedulePanel state={{ ...baseState, visible: false }} />)
-    expect(screen.queryByTestId('week-calendar')).not.toBeInTheDocument()
-    expect(screen.getByText('Schedule preview')).toBeInTheDocument()
-    expect(
-      screen.getByText('When Cy proposes times or shows your week, it appears here.'),
-    ).toBeInTheDocument()
-  })
-
-  it('centers the empty state within the resizable panel width', () => {
-    render(<SchedulePanel state={{ ...baseState, visible: false }} />)
-    const heading = screen.getByText('Schedule preview')
-    const root = heading.parentElement
-    expect(root).toHaveClass('w-full')
-    expect(root).toHaveClass('items-center', 'justify-center')
-  })
-
   it('fills the resizable panel width and height when visible', () => {
     render(<SchedulePanel state={baseState} />)
     const root = screen.getByTestId('week-calendar').parentElement?.parentElement

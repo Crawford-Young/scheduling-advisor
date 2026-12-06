@@ -435,4 +435,64 @@ describe('ChatMessagesPanel', () => {
       expect(screen.queryByTestId('custom-replacement')).not.toBeInTheDocument()
     })
   })
+
+  // The composer is one 44px row (the library Textarea's own floor is 80px)
+  // and grows with what is typed, up to max-h-32, where it starts to scroll.
+  describe('composer size', () => {
+    const LINE_PX = 20
+    const PADDING_PX = 16
+    // happy-dom does no layout, so scrollHeight is derived from the line count.
+    beforeEach(() => {
+      Object.defineProperty(HTMLTextAreaElement.prototype, 'scrollHeight', {
+        configurable: true,
+        get(this: HTMLTextAreaElement) {
+          return this.value.split('\n').length * LINE_PX + PADDING_PX
+        },
+      })
+    })
+
+    afterEach(() => {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight
+    })
+
+    function composer(): HTMLTextAreaElement {
+      return screen.getByRole('textbox', { name: 'Message Cy' }) as HTMLTextAreaElement
+    }
+
+    it('starts as one 44px row that may grow to max-h-32', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} />)
+      expect(composer()).toHaveAttribute('rows', '1')
+      expect(composer()).toHaveClass('min-h-11', 'max-h-32')
+    })
+
+    it('grows to fit each new line', () => {
+      const { rerender } = render(<ChatMessagesPanel messages={[]} {...noopFns} input="one" />)
+      expect(composer().style.height).toBe(`${LINE_PX + PADDING_PX}px`)
+      rerender(<ChatMessagesPanel messages={[]} {...noopFns} input={'one\ntwo\nthree'} />)
+      expect(composer().style.height).toBe(`${3 * LINE_PX + PADDING_PX}px`)
+    })
+
+    // An empty box is never measured: the placeholder can wrap at the width the
+    // panel has before its first layout, which left a 58px box live. The CSS
+    // floor (min-h-11) owns the empty height.
+    it('drops the inline height once the input clears after a send', () => {
+      const { rerender } = render(
+        <ChatMessagesPanel messages={[]} {...noopFns} input={'one\ntwo'} />,
+      )
+      rerender(<ChatMessagesPanel messages={[]} {...noopFns} input="" />)
+      expect(composer().style.height).toBe('')
+    })
+
+    it('never sets an inline height while the input is empty', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="" />)
+      expect(composer().style.height).toBe('')
+    })
+
+    it('keeps a 44px Send button at the bottom edge as the composer grows', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="hi" />)
+      const send = screen.getByRole('button', { name: 'Send' })
+      expect(send).toHaveClass('size-11')
+      expect(send.parentElement).toHaveClass('items-end')
+    })
+  })
 })
