@@ -37,6 +37,18 @@ describe('nextFullHourRange', () => {
   })
 })
 
+describe('nextFullHourRange late at night', () => {
+  it('never crosses midnight: 23:xx starts at 23:00 and ends at 23:59 the same day', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 7, 22, 41))
+
+    const range = nextFullHourRange()
+    expect(range.startAt).toBe(new Date(2026, 0, 7, 23, 0).toISOString())
+    expect(range.endAt).toBe(new Date(2026, 0, 7, 23, 59).toISOString())
+    vi.useRealTimers()
+  })
+})
+
 describe('newHabitDefaults', () => {
   it('seeds tracking on and a weekly rule on the start day', () => {
     vi.useFakeTimers()
