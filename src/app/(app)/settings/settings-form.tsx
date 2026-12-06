@@ -140,7 +140,7 @@ export function SettingsForm({
 
   return (
     <div>
-      <StaggerReveal className="space-y-6">
+      <StaggerReveal className="space-y-6 pb-16">
         <ProfileSection
           draft={draft.profile}
           onChange={(profile) => edit({ profile })}

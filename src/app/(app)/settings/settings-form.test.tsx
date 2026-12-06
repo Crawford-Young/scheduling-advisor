@@ -140,6 +140,13 @@ describe('SettingsForm layout', () => {
     expect(document.getElementById('calendar')).toHaveAttribute('aria-labelledby')
   })
 
+  // The fixed Cy fab (bottom-6, 56px) ends 80px above the viewport; main's
+  // p-4 gives 16px, so 64px under the last row keeps its button tappable.
+  it('leaves room under the last section for the floating Cy button', () => {
+    renderForm({ children: <section aria-label="Extra">extra</section> })
+    expect(screen.getByRole('region', { name: 'Extra' }).parentElement).toHaveClass('pb-16')
+  })
+
   it('wraps no section in a card', () => {
     const { container } = renderForm()
     // The library Card's surface: rounded-xl border bg-card shadow.

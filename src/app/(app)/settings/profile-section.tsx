@@ -56,19 +56,33 @@ export function ProfileSection({
           />
         </div>
         <div className="space-y-2">
-          <Label htmlFor="bio">Bio</Label>
+          <div className="flex items-baseline justify-between gap-3">
+            <Label htmlFor="bio">Bio</Label>
+            <span className="text-muted-foreground text-xs">
+              {draft.bio.length}/{PROFILE_BIO_MAX}
+            </span>
+          </div>
           <Textarea
             id="bio"
             value={draft.bio}
             maxLength={PROFILE_BIO_MAX}
             onChange={(e) => onChange({ ...draft, bio: e.target.value })}
           />
-          <p className="text-muted-foreground text-xs">
-            {draft.bio.length}/{PROFILE_BIO_MAX}
-          </p>
         </div>
         <div className="space-y-2">
-          <Label htmlFor="username">Username</Label>
+          {/* The link rides the label line; -my-3 keeps its 44px target from
+              growing the line. */}
+          <div className="flex items-center justify-between gap-3">
+            <Label htmlFor="username">Username</Label>
+            {savedUsername !== '' && (
+              <Link
+                href={`/u/${savedUsername}`}
+                className="text-foreground -my-3 inline-flex min-h-11 items-center text-xs font-medium underline underline-offset-4"
+              >
+                View public profile
+              </Link>
+            )}
+          </div>
           <Input
             id="username"
             value={draft.username}
@@ -83,17 +97,12 @@ export function ProfileSection({
           <p id={USERNAME_HELP_ID} className="text-muted-foreground text-xs">
             Friends find you by username. 3–20 characters, lowercase letters, numbers, underscores.
           </p>
+          {savedUsername === '' && (
+            <p className="text-muted-foreground text-xs">
+              Set a username to get your profile page.
+            </p>
+          )}
         </div>
-        {savedUsername !== '' ? (
-          <Link
-            href={`/u/${savedUsername}`}
-            className="text-foreground inline-flex min-h-11 items-center text-xs font-medium underline underline-offset-4"
-          >
-            View public profile
-          </Link>
-        ) : (
-          <p className="text-muted-foreground text-xs">Set a username to get your profile page.</p>
-        )}
       </div>
       <IntroRow />
     </SettingsSection>

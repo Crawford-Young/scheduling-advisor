@@ -63,6 +63,22 @@ describe('ProfileSection', () => {
     expect(input).toHaveAccessibleDescription(expect.stringMatching(/underscores\. Taken\.$/))
   })
 
+  // Phone height budget: the count and the link ride their field's label line
+  // instead of taking lines of their own.
+  it('shows the bio count on the Bio label line', () => {
+    renderSection()
+    const label = screen.getByText('Bio', { selector: 'label' })
+    expect(label.parentElement).toHaveTextContent(/^Bio5\/280$/)
+  })
+
+  it('puts the public profile link on the Username label line', () => {
+    renderSection()
+    const label = screen.getByText('Username', { selector: 'label' })
+    expect(label.parentElement).toContainElement(
+      screen.getByRole('link', { name: 'View public profile' }),
+    )
+  })
+
   describe('public profile link', () => {
     it('links /u/<saved username>, even while the draft differs', () => {
       renderSection({ draft: { ...DRAFT, username: 'cy_new' } })
