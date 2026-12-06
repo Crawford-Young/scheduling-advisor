@@ -83,7 +83,7 @@ export async function setCalendarWindow(input: unknown) {
 /**
  * The reminders master switch (cybond-specs#5). Only the server flag: the
  * Settings switch subscribes the device to push BEFORE turning it on, and
- * turning it off leaves the device subscription alone. Upserts, since a user
+ * unsubscribes the device itself AFTER turning it off. Upserts, since a user
  * who never saved Settings has no prefs row.
  */
 export async function setRemindersEnabled(input: unknown): Promise<RemindersEnabledResult> {
