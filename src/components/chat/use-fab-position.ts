@@ -67,6 +67,8 @@ interface DragState {
   readonly originLeft: number
   readonly originTop: number
   readonly pointerId: number
+  // The fab started in a bottom corner, so it rests lifted above a sticky bar.
+  readonly lifted: boolean
   active: boolean
 }
 
@@ -282,7 +284,9 @@ export function useFabPosition(): UseFabPositionResult {
   const [storedPosition, setStoredPosition] = React.useState<FabPosition | null>(null)
   const [viewport, setViewport] = React.useState<ViewportSize>(EMPTY_VIEWPORT)
   const [sidebarWidth, setSidebarWidth] = React.useState(0)
-  const [liveDrag, setLiveDrag] = React.useState<FabPixelPosition | null>(null)
+  const [liveDrag, setLiveDrag] = React.useState<
+    (FabPixelPosition & { readonly lifted: boolean }) | null
+  >(null)
   // True only while the post-release glide into the snapped corner is
   // playing; gates the CSS `transition` on fabStyle. Never true on the
   // hydration/mount render -- only handlePointerUp sets it.
@@ -373,11 +377,12 @@ export function useFabPosition(): UseFabPositionResult {
         startY: event.clientY,
         originLeft: currentPixel.left,
         originTop: currentPixel.top,
+        lifted: (storedPosition ?? DEFAULT_POSITION).corner.startsWith('bottom'),
         pointerId: event.pointerId,
         active: false,
       }
     },
-    [currentPixel],
+    [currentPixel, storedPosition],
   )
 
   const handlePointerMove = React.useCallback(
@@ -391,8 +396,8 @@ export function useFabPosition(): UseFabPositionResult {
         event.currentTarget.setPointerCapture(drag.pointerId)
       }
       drag.active = true
-      setLiveDrag(
-        computeDragPixel(
+      setLiveDrag({
+        ...computeDragPixel(
           drag,
           event.clientX,
           event.clientY,
@@ -400,7 +405,8 @@ export function useFabPosition(): UseFabPositionResult {
           viewportHeight,
           sidebarWidth,
         ),
-      )
+        lifted: drag.lifted,
+      })
     },
     [viewportWidth, viewportHeight, sidebarWidth],
   )
@@ -465,7 +471,14 @@ export function useFabPosition(): UseFabPositionResult {
     // branches carry FAB_Z_INDEX so a custom-positioned fab never dips under
     // the calendar's sleep shading, dragging included.
     if (liveDrag) {
-      return { position: 'fixed', left: liveDrag.left, top: liveDrag.top, zIndex: FAB_Z_INDEX }
+      return {
+        position: 'fixed',
+        left: liveDrag.left,
+        top: liveDrag.top,
+        zIndex: FAB_Z_INDEX,
+        // Keep the resting lift, or the fab jumps by the bar height at drag start.
+        ...(liveDrag.lifted && { marginTop: STICKY_BAR_LIFT }),
+      }
     }
     if (!storedPosition) return undefined
     const settled: React.CSSProperties = {

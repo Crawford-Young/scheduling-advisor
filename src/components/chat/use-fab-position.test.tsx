@@ -260,6 +260,32 @@ describe('useFabPosition', () => {
       render(<Harness />)
       expect(fabStyleNow()).not.toHaveProperty('marginTop')
     })
+
+    it.each(['bottom-left', 'bottom-right'] as const)(
+      'keeps the lift while a %s fab is dragged, so grabbing it does not jump',
+      (corner) => {
+        storeCorner(corner)
+        render(<Harness />)
+        pointerDown(500, 500)
+        pointerMove(400, 400)
+        expect(fabStyleNow()).toMatchObject({ marginTop: LIFT })
+      },
+    )
+
+    it('keeps the lift when an unstored default fab is dragged', () => {
+      render(<Harness />)
+      pointerDown(500, 500)
+      pointerMove(400, 400)
+      expect(fabStyleNow()).toMatchObject({ marginTop: LIFT })
+    })
+
+    it('does not lift a top-corner fab mid-drag', () => {
+      storeCorner('top-left')
+      render(<Harness />)
+      pointerDown(500, 500)
+      pointerMove(400, 400)
+      expect(fabStyleNow()).not.toHaveProperty('marginTop')
+    })
   })
 
   describe('legacy {edge, offset} migration', () => {
