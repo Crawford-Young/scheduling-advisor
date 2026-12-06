@@ -388,6 +388,54 @@ export async function seedProfileFixtures(): Promise<void> {
     .onConflictDoNothing()
 }
 
+/** Fixed id of the conversation `seedChatFixtures` inserts, so a spec can open it. */
+export const CHAT_FIXTURE_ID = '00000000-0000-4000-8000-00000000c001'
+/** Short enough for the 375px header's two title lines beside Reflections, avatar and menu. */
+export const CHAT_FIXTURE_TITLE = 'Planning my calmer week'
+
+/**
+ * A general conversation with a long title and one exchange, plus a token
+ * grant so the composer shows (an empty balance swaps it for a top-up card),
+ * for the chat layout specs. Idempotent: fixed ids.
+ */
+export async function seedChatFixtures(): Promise<void> {
+  await db
+    .insert(schema.tokenLedger)
+    .values({
+      id: '00000000-0000-4000-8000-00000000c004',
+      userId: SEEDED_USER.id,
+      type: 'monthly_grant',
+      amount: GRANT_CREDITS,
+    })
+    .onConflictDoNothing()
+  await db
+    .insert(schema.conversations)
+    .values({
+      id: CHAT_FIXTURE_ID,
+      userId: SEEDED_USER.id,
+      type: 'general',
+      title: CHAT_FIXTURE_TITLE,
+    })
+    .onConflictDoNothing()
+  await db
+    .insert(schema.messages)
+    .values([
+      {
+        id: '00000000-0000-4000-8000-00000000c002',
+        conversationId: CHAT_FIXTURE_ID,
+        role: 'user',
+        content: 'Can you look at my week?',
+      },
+      {
+        id: '00000000-0000-4000-8000-00000000c003',
+        conversationId: CHAT_FIXTURE_ID,
+        role: 'assistant',
+        content: 'Your week has room on Thursday afternoon.',
+      },
+    ])
+    .onConflictDoNothing()
+}
+
 /** Title of the chip seeded on weekday `index` (0 = Sunday) by `seedCalendarWeekChips`. */
 export function weekChipTitle(index: number): string {
   return `E2E week chip ${index}`

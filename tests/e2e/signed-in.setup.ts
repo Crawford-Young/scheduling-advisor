@@ -1,10 +1,12 @@
 import { test as setup, expect } from '@playwright/test'
 import {
+  CHAT_FIXTURE_ID,
   createSession,
   deleteSession,
   executeRaw,
   resetDatabase,
   seedBaseline,
+  seedChatFixtures,
 } from './support/database'
 import {
   SEEDED_USER,
@@ -26,6 +28,7 @@ const WARM_ROUTES = [
   '/me',
   `/u/${SEEDED_USER.username}`,
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
+  `/chat/${CHAT_FIXTURE_ID}`,
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200
@@ -38,6 +41,7 @@ setup('reset, migrate, seed and warm the signed-in routes', async ({ request }) 
   setup.setTimeout(SETUP_TIMEOUT_MS)
   await resetDatabase()
   await seedBaseline()
+  await seedChatFixtures()
   const token = await createSession()
   try {
     for (const route of WARM_ROUTES) {

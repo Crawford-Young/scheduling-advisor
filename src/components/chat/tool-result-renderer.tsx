@@ -97,6 +97,32 @@ interface WeekCalendarProps {
   readonly events?: readonly AppEvent[]
 }
 
+interface WeekCalendarResultProps {
+  readonly weekStart: string
+  readonly events?: readonly AppEvent[]
+  readonly onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
+}
+
+/**
+ * Reports the week to the schedule column from an effect: calling the parent's
+ * setState while rendering looped forever once a parent stored the result. The
+ * callback is read through a ref so only a new week or event list re-reports.
+ */
+function WeekCalendarResult({
+  weekStart,
+  events,
+  onScheduleUpdate,
+}: WeekCalendarResultProps): React.JSX.Element {
+  const latest = React.useRef(onScheduleUpdate)
+  React.useEffect(() => {
+    latest.current = onScheduleUpdate
+  })
+  React.useEffect(() => {
+    latest.current?.(weekStart, events ?? [])
+  }, [weekStart, events])
+  return <WeekCalendarRenderer weekStart={weekStart} events={events} />
+}
+
 function WeekCalendarRenderer({ weekStart, events = [] }: WeekCalendarProps): React.JSX.Element {
   return <ClientWeekCalendar defaultWeekStart={weekStart} events={events.map(toLibraryEvent)} />
 }
@@ -282,8 +308,13 @@ export function ToolResultRenderer({
   if (toolInvocation.toolName === 'showWeekCalendar') {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const result = toolInvocation.result as any
-    onScheduleUpdate?.(result.weekStart, result.events ?? [])
-    return <WeekCalendarRenderer weekStart={result.weekStart} events={result.events} />
+    return (
+      <WeekCalendarResult
+        weekStart={result.weekStart}
+        events={result.events}
+        onScheduleUpdate={onScheduleUpdate}
+      />
+    )
   }
 
   if (toolInvocation.toolName === 'proposeAction') {

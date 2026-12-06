@@ -472,12 +472,20 @@ describe('ChatMessagesPanel', () => {
       expect(composer().style.height).toBe(`${3 * LINE_PX + PADDING_PX}px`)
     })
 
-    it('shrinks back once the input clears after a send', () => {
+    // An empty box is never measured: the placeholder can wrap at the width the
+    // panel has before its first layout, which left a 58px box live. The CSS
+    // floor (min-h-11) owns the empty height.
+    it('drops the inline height once the input clears after a send', () => {
       const { rerender } = render(
         <ChatMessagesPanel messages={[]} {...noopFns} input={'one\ntwo'} />,
       )
       rerender(<ChatMessagesPanel messages={[]} {...noopFns} input="" />)
-      expect(composer().style.height).toBe(`${LINE_PX + PADDING_PX}px`)
+      expect(composer().style.height).toBe('')
+    })
+
+    it('never sets an inline height while the input is empty', () => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} input="" />)
+      expect(composer().style.height).toBe('')
     })
 
     it('keeps a 44px Send button at the bottom edge as the composer grows', () => {
