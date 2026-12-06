@@ -57,6 +57,7 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
     tracked: event.tracked ?? false,
     weeklyTarget: event.weeklyTarget ?? null,
     fixed: event.fixed ?? false,
+    remindMinutesBefore: event.remindMinutesBefore ?? null,
     // Strictly validated per row above; one invalid list rejects the batch.
     details: event.details ?? [],
   }))
