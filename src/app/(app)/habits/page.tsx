@@ -28,11 +28,18 @@ import type { SeriesActionsRow } from '@/components/habits/use-row-actions'
 import { listHabits, nextSeriesStart, type Habit } from '@/lib/habits'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { isShowAllEvents } from '@/lib/habits-view'
+import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
 const editParamSchema = z.uuid()
 
 function toIso(date: Date | null): string | null {
   return date?.toISOString() ?? null
+}
+
+// A plain integer column, zod-validated at write time to one of the offered
+// lead times; the dialog contract narrows it to that union.
+function toRemindMinutes(value: number | null): RemindMinutesBefore | null {
+  return value as RemindMinutesBefore | null
 }
 
 function toEventRow(event: EventRowDb): OneOffEventRow {
@@ -51,6 +58,7 @@ function toEventRow(event: EventRowDb): OneOffEventRow {
     descriptionVisible: event.descriptionVisible,
     fixed: event.fixed,
     details: parseStoredDetails(event.details, 'event'),
+    remindMinutesBefore: toRemindMinutes(event.remindMinutesBefore),
   }
 }
 
@@ -79,6 +87,7 @@ function toSeriesActionsRow(series: SeriesRowDb): SeriesActionsRow {
     durationMin: series.durationMin,
     until: toIso(series.until),
     details: parseStoredDetails(series.details, 'series'),
+    remindMinutesBefore: toRemindMinutes(series.remindMinutesBefore),
   }
 }
 

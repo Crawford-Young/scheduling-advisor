@@ -16,6 +16,7 @@ import { parseWeekParam } from '@/lib/calendar-week-param'
 import { buildSessionSummaries } from '@/lib/session-plan-format'
 import { buildDetailViews } from '@/lib/detail-views'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 
 const MINUTES_PER_HOUR = 60
 
@@ -81,6 +82,10 @@ export default async function CalendarPage({
     locationVisible: e.locationVisible,
     descriptionVisible: e.descriptionVisible,
     details: e.details,
+    tracked: e.tracked,
+    // A plain integer column, zod-validated at write time to one of the offered
+    // lead times; the dialog contract narrows it to that union.
+    remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
   }))
 
   return (

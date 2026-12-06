@@ -31,6 +31,7 @@ interface MockValues {
   readonly weeklyTarget?: number | null
   readonly locationVisible?: boolean
   readonly descriptionVisible?: boolean
+  readonly remindMinutesBefore?: number | null
   readonly recurrence?: { readonly freq: string; readonly weekdays?: readonly number[] }
 }
 
@@ -44,6 +45,7 @@ const SERIES_SUBMIT: MockValues = {
   weeklyTarget: 2,
   locationVisible: true,
   descriptionVisible: false,
+  remindMinutesBefore: 30,
   recurrence: { freq: 'weekly', weekdays: [1, 3] },
 }
 // With Repeat turned off the dialog clears tracking (a habit is a tracked series).
@@ -53,6 +55,7 @@ const ONE_OFF_SUBMIT: MockValues = {
   endAt: END,
   tracked: false,
   weeklyTarget: null,
+  remindMinutesBefore: 0,
 }
 
 let mountCount = 0
@@ -140,6 +143,26 @@ describe('NewHabitButton', () => {
     await waitFor(() =>
       expect(createSeriesMock).toHaveBeenCalledWith(
         expect.objectContaining({ locationVisible: true, descriptionVisible: false }),
+      ),
+    )
+  })
+
+  // cybond-specs#5: the Remind me choice rides into either create action.
+  it('carries the reminder lead time into createSeries and createEvent', async () => {
+    const user = userEvent.setup()
+    render(<NewHabitButton />)
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'save-series' }))
+    await waitFor(() =>
+      expect(createSeriesMock).toHaveBeenCalledWith(
+        expect.objectContaining({ remindMinutesBefore: 30 }),
+      ),
+    )
+    await user.click(screen.getByRole('button', { name: 'New habit' }))
+    await user.click(screen.getByRole('button', { name: 'save-one-off' }))
+    await waitFor(() =>
+      expect(createEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({ remindMinutesBefore: 0 }),
       ),
     )
   })

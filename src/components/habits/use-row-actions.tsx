@@ -22,6 +22,7 @@ import { editTimeFields } from '@/components/forms/event-form-submit'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { updateEvent, deleteEvent } from '@/server/actions/events'
 import { updateSeries, deleteSeries } from '@/server/actions/series'
 
@@ -102,6 +103,19 @@ function fixedField(values: EventFormValues): { readonly fixed?: boolean } {
   return values.fixed !== undefined ? { fixed: values.fixed } : {}
 }
 
+/**
+ * The reminder lead time of a submit, present only when the dialog showed its
+ * Remind me select — so a save never clears a stored reminder by omission
+ * (cybond-specs#5).
+ */
+function reminderField(values: EventFormValues): {
+  readonly remindMinutesBefore?: RemindMinutesBefore | null
+} {
+  return values.remindMinutesBefore !== undefined
+    ? { remindMinutesBefore: values.remindMinutesBefore }
+    : {}
+}
+
 // ── Event rows (one-off events — never habits) ────────────────────────────────────────────────────────
 
 /** Serialized standalone-event row consumed by the one-off section controls. */
@@ -124,6 +138,8 @@ export interface EventActionsRow {
   readonly fixed: boolean
   /** Persisted detail blocks (validated server-side); seeds the edit dialog. */
   readonly details: readonly DetailBlock[]
+  /** Reminder lead time (cybond-specs#5); seeds the dialog's Remind me select. */
+  readonly remindMinutesBefore: RemindMinutesBefore | null
 }
 
 export interface UseEventActionsArgs {
@@ -187,6 +203,7 @@ export function useEventActions({
         ...fixedField(values),
         // Present only when the dialog's list changed; absent leaves it stored.
         ...(values.details !== undefined ? { details: values.details } : {}),
+        ...reminderField(values),
       })
       if ('error' in result) {
         toast.error('Could not save event')
@@ -233,6 +250,7 @@ export function useEventActions({
             descriptionVisible: event.descriptionVisible,
             fixed: event.fixed,
             details: event.details,
+            remindMinutesBefore: event.remindMinutesBefore,
           }}
         />
       )}
@@ -309,6 +327,11 @@ export interface SeriesActionsRow {
   readonly until: string | null
   /** A fill field: an edit applies to occurrences generated afterwards only. */
   readonly details: readonly DetailBlock[]
+  /**
+   * Reminder lead time (cybond-specs#5). A fill field, and like `fixed` a
+   * change also reaches the series' upcoming pending events.
+   */
+  readonly remindMinutesBefore: RemindMinutesBefore | null
 }
 
 export interface UseSeriesActionsArgs {
@@ -496,6 +519,7 @@ export function useSeriesActions({
         ...(values.details !== undefined ? { details: values.details } : {}),
         ...trackingFields(values),
         ...fixedField(values),
+        ...reminderField(values),
       })
       if ('error' in result) {
         toast.error('Could not save series')
@@ -544,6 +568,7 @@ export function useSeriesActions({
             fixed: series.fixed,
             recurrence: buildSeriesRecurrence(series),
             details: series.details,
+            remindMinutesBefore: series.remindMinutesBefore,
           }}
         />
       )}
