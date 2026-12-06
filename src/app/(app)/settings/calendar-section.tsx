@@ -15,6 +15,7 @@ import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
 import type { CalendarDayOverrides, UpdateWakeSleep } from '@/lib/schemas/calendar-prefs'
 import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
+import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { cn } from '@/lib/utils'
 import { SettingsSection } from './settings-section'
 
@@ -35,13 +36,6 @@ const TIME_PAD_LENGTH = 2
 const TTL_MIN_DAYS = 1
 const TTL_MAX_DAYS = 365
 const DEFAULT_TTL_DAYS = 30
-
-const VISIBILITY_OPTIONS: readonly { readonly value: Visibility; readonly label: string }[] = [
-  { value: 'public', label: 'Public' },
-  { value: 'friends', label: 'Friends' },
-  { value: 'busy', label: 'Busy (time only)' },
-  { value: 'private', label: 'Private' },
-]
 
 const SHARE_DETAILS_HELP_ID = 'share-details-by-default-help'
 
