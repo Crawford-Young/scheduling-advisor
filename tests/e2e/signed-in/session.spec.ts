@@ -94,6 +94,36 @@ test('a phone opens one row at a time, inline, and the bar sticks to the bottom'
   expect(Math.round(barBox.bottom)).toBe(PHONE.height)
 })
 
+// StaggerReveal wraps the page in transformed motion.divs (an 8px rise). A transform
+// makes a fixed descendant's containing block, but not a sticky one's: the bar must
+// stay on the viewport's bottom edge (within the rise) from its first painted frame.
+const STAGGER_RISE_PX = 8
+
+test('the bar sits on the bottom edge while the reveal animation runs', async ({ page }) => {
+  await page.setViewportSize(PHONE)
+  await page.addInitScript(() => {
+    const samples: number[] = []
+    Object.assign(window, { barBottoms: samples })
+    const sample = (): void => {
+      const bar = document.querySelector('[role="group"][aria-label="Session actions"]')
+      if (bar !== null) samples.push(bar.getBoundingClientRect().bottom)
+      requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  })
+  await openSession(page)
+  await page.waitForTimeout(SETTLE_TIMEOUT_MS / 10)
+  const raw = await page.evaluate(() => (window as unknown as { barBottoms: number[] }).barBottoms)
+  // A zero rect is the frame before the stylesheet laid the bar out.
+  const samples = raw.filter((bottom) => bottom > 0)
+  expect(samples.length).toBeGreaterThan(0)
+  for (const bottom of samples) {
+    expect(bottom).toBeGreaterThanOrEqual(PHONE.height - 1)
+    expect(bottom).toBeLessThanOrEqual(PHONE.height + STAGGER_RISE_PX + 1)
+  }
+  expect(Math.round(samples.at(-1) ?? 0)).toBe(PHONE.height)
+})
+
 test('from lg the first row with details shows in a column beside the list', async ({ page }) => {
   await page.setViewportSize(DESKTOP)
   await openSession(page)
