@@ -70,13 +70,34 @@ function makeRequest(overrides: Partial<FriendRequestEntry> = {}): FriendRequest
   }
 }
 
+// Enough non-matching friends to cross the threshold where the filter appears.
+const FILLERS: readonly FriendUser[] = Array.from({ length: 5 }, (_, i) =>
+  makeUser({
+    friendshipId: `fill-${i}`,
+    userId: `u-fill-${i}`,
+    name: `Zed Filler ${i}`,
+    username: `fill${i}`,
+  }),
+)
+
 describe('FriendsTabs', () => {
-  it('wraps the tabs row and Add friend button instead of overflowing at 390px', () => {
+  it('puts the title and Add friend on one row, with the tabs directly below', () => {
     render(<FriendsTabs friends={[]} incoming={[]} outgoing={[]} />)
 
-    const row = screen.getByRole('button', { name: /add friend/i }).parentElement as HTMLElement
-    expect(row).toContainElement(screen.getByRole('tablist'))
-    expect(row).toHaveClass('flex-wrap')
+    const heading = screen.getByRole('heading', { name: 'Friends' })
+    const addButton = screen.getByRole('button', { name: 'Add friend' })
+    expect(heading.parentElement).toContainElement(addButton)
+    expect(heading.parentElement).not.toContainElement(screen.getByRole('tablist'))
+  })
+
+  it('hides the filter for a short list and shows it once the total reaches six', () => {
+    const { rerender } = render(
+      <FriendsTabs friends={FILLERS.slice(0, 3)} incoming={[makeRequest()]} outgoing={[]} />,
+    )
+    expect(screen.queryByRole('searchbox')).not.toBeInTheDocument()
+
+    rerender(<FriendsTabs friends={FILLERS} incoming={[makeRequest()]} outgoing={[]} />)
+    expect(screen.getByRole('searchbox', { name: 'Search friends' })).toBeInTheDocument()
   })
 
   it('defaults to the Friends tab', () => {
@@ -119,7 +140,10 @@ describe('FriendsTabs', () => {
     const user = userEvent.setup()
     render(
       <FriendsTabs
-        friends={[makeUser({ friendshipId: 'f-1', name: 'Ada Lovelace', username: 'ada' })]}
+        friends={[
+          makeUser({ friendshipId: 'f-1', name: 'Ada Lovelace', username: 'ada' }),
+          ...FILLERS,
+        ]}
         incoming={[]}
         outgoing={[]}
       />,
@@ -138,6 +162,7 @@ describe('FriendsTabs', () => {
         friends={[
           makeUser({ friendshipId: 'f-1', name: 'Ada Lovelace', username: 'ada' }),
           makeUser({ friendshipId: 'f-2', name: 'Bob Marley', username: 'bob' }),
+          ...FILLERS,
         ]}
         incoming={[]}
         outgoing={[]}
@@ -147,14 +172,14 @@ describe('FriendsTabs', () => {
     await user.type(screen.getByRole('searchbox', { name: 'Search friends' }), 'ada')
 
     expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '1')
-    expect(screen.getByRole('tab', { name: 'Friends 2' })).toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'Friends 7' })).toBeInTheDocument()
   })
 
   it('matches on username as well as name', async () => {
     const user = userEvent.setup()
     render(
       <FriendsTabs
-        friends={[makeUser({ name: null, username: 'carol' })]}
+        friends={[makeUser({ name: null, username: 'carol' }), ...FILLERS]}
         incoming={[]}
         outgoing={[]}
       />,
@@ -169,7 +194,7 @@ describe('FriendsTabs', () => {
     const user = userEvent.setup()
     render(
       <FriendsTabs
-        friends={[makeUser({ name: 'Dana Scully', username: null })]}
+        friends={[makeUser({ name: 'Dana Scully', username: null }), ...FILLERS]}
         incoming={[]}
         outgoing={[]}
       />,
@@ -184,7 +209,7 @@ describe('FriendsTabs', () => {
     const user = userEvent.setup()
     render(
       <FriendsTabs
-        friends={[]}
+        friends={FILLERS}
         incoming={[makeRequest({ friendshipId: 'r-1', name: 'Ada Lovelace', username: 'ada' })]}
         outgoing={[makeRequest({ friendshipId: 'r-2', name: 'Bob Marley', username: 'bob' })]}
       />,
@@ -239,12 +264,16 @@ describe('FriendsTabs', () => {
   it('treats an empty or whitespace-only query as unfiltered', async () => {
     const user = userEvent.setup()
     render(
-      <FriendsTabs friends={[makeUser({ friendshipId: 'f-1' })]} incoming={[]} outgoing={[]} />,
+      <FriendsTabs
+        friends={[makeUser({ friendshipId: 'f-1' }), ...FILLERS]}
+        incoming={[]}
+        outgoing={[]}
+      />,
     )
 
     await user.type(screen.getByRole('searchbox', { name: 'Search friends' }), '   ')
 
     expect(screen.getByTestId('friends-list')).toHaveAttribute('data-filtered', 'false')
-    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '1')
+    expect(screen.getByTestId('friends-list')).toHaveAttribute('data-count', '6')
   })
 })

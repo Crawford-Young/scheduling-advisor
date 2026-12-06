@@ -1,12 +1,16 @@
 'use client'
 import * as React from 'react'
 import { UserPlus } from 'lucide-react'
-import { Button, Input, Tabs, TabsContent, TabsList, TabsTrigger } from '@/lib/ui'
+import { Button, Input, PageHeader, Tabs, TabsContent, TabsList, TabsTrigger } from '@/lib/ui'
 import { AddFriendDialog, SEARCH_PLACEHOLDER } from './add-friend-dialog'
 import { FriendsList } from './friends-list'
 import { IncomingRequestsList, OutgoingRequestsList } from './request-lists'
 import { buildRelationMap } from '@/lib/friendship-view'
 import type { FriendRequestEntry, FriendUser } from '@/server/queries/friends'
+
+// Below this many people in total a filter is a row of chrome with nothing to
+// narrow; the Add friend dialog already searches everyone.
+const FILTER_MIN_TOTAL = 6
 
 interface FriendsTabsProps {
   readonly friends: readonly FriendUser[]
@@ -26,14 +30,27 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
   const [addOpen, setAddOpen] = React.useState(false)
   const needle = query.trim().toLowerCase()
   const isFiltered = needle !== ''
+  const showFilter = friends.length + incoming.length + outgoing.length >= FILTER_MIN_TOTAL
   const relations = React.useMemo(
     () => buildRelationMap(friends, incoming, outgoing),
     [friends, incoming, outgoing],
   )
 
   return (
-    <Tabs defaultValue="friends" className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-6">
+      <PageHeader
+        title="Friends"
+        action={
+          <Button type="button" onClick={() => setAddOpen(true)}>
+            <UserPlus className="h-4 w-4" />
+            Add friend
+          </Button>
+        }
+      />
+      {/* Conditional mount per the repo's close→reopen-freshness idiom — a
+          persistently rendered dialog would serve the abandoned search on reopen. */}
+      {addOpen && <AddFriendDialog open onOpenChange={setAddOpen} relations={relations} />}
+      <Tabs defaultValue="friends" className="space-y-4">
         <TabsList>
           <TabsTrigger value="friends">
             Friends
@@ -48,39 +65,34 @@ export function FriendsTabs({ friends, incoming, outgoing }: FriendsTabsProps): 
             <span className="text-muted-foreground ml-1.5 text-xs">{outgoing.length}</span>
           </TabsTrigger>
         </TabsList>
-        <Button type="button" onClick={() => setAddOpen(true)}>
-          <UserPlus className="h-4 w-4" />
-          Add friend
-        </Button>
-      </div>
-      {/* Conditional mount per the repo's close→reopen-freshness idiom — a
-          persistently rendered dialog would serve the abandoned search on reopen. */}
-      {addOpen && <AddFriendDialog open onOpenChange={setAddOpen} relations={relations} />}
-      <Input
-        type="search"
-        value={query}
-        onChange={(event) => setQuery(event.target.value)}
-        placeholder={SEARCH_PLACEHOLDER}
-        aria-label="Search friends"
-      />
-      <TabsContent value="friends">
-        <FriendsList
-          friends={friends.filter((f) => matchesQuery(f, needle))}
-          isFiltered={isFiltered}
-        />
-      </TabsContent>
-      <TabsContent value="requests">
-        <IncomingRequestsList
-          requests={incoming.filter((r) => matchesQuery(r, needle))}
-          isFiltered={isFiltered}
-        />
-      </TabsContent>
-      <TabsContent value="sent">
-        <OutgoingRequestsList
-          requests={outgoing.filter((r) => matchesQuery(r, needle))}
-          isFiltered={isFiltered}
-        />
-      </TabsContent>
-    </Tabs>
+        {showFilter && (
+          <Input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={SEARCH_PLACEHOLDER}
+            aria-label="Search friends"
+          />
+        )}
+        <TabsContent value="friends">
+          <FriendsList
+            friends={friends.filter((f) => matchesQuery(f, needle))}
+            isFiltered={isFiltered}
+          />
+        </TabsContent>
+        <TabsContent value="requests">
+          <IncomingRequestsList
+            requests={incoming.filter((r) => matchesQuery(r, needle))}
+            isFiltered={isFiltered}
+          />
+        </TabsContent>
+        <TabsContent value="sent">
+          <OutgoingRequestsList
+            requests={outgoing.filter((r) => matchesQuery(r, needle))}
+            isFiltered={isFiltered}
+          />
+        </TabsContent>
+      </Tabs>
+    </div>
   )
 }
