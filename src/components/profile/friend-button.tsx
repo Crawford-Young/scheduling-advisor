@@ -21,6 +21,10 @@ import {
 } from '@/components/friends/use-friend-action'
 import type { FriendshipView } from '@/lib/friendship-view'
 
+// Phones: 44px touch targets sharing the full row; from sm, the library's
+// 40px buttons sized to their labels.
+const CONTROL_CLASS = 'h-11 flex-1 sm:h-10 sm:flex-none'
+
 export type { FriendshipView }
 
 interface FriendButtonProps {
@@ -57,24 +61,41 @@ export function FriendButton({
   }
 
   return (
-    <div className="flex flex-col items-end gap-1">
-      <div className="flex gap-2">
+    <div className="flex flex-col gap-1 sm:items-end">
+      <div className="flex w-full gap-2 sm:w-auto">
         {view === 'none' && (
-          <Button type="button" onClick={handleAdd} disabled={isPending}>
+          <Button type="button" className={CONTROL_CLASS} onClick={handleAdd} disabled={isPending}>
             Add friend
           </Button>
         )}
         {view === 'outgoing' && (
-          <Button type="button" variant="outline" onClick={handleCancel} disabled={isPending}>
+          <Button
+            type="button"
+            variant="outline"
+            className={CONTROL_CLASS}
+            onClick={handleCancel}
+            disabled={isPending}
+          >
             Requested
           </Button>
         )}
         {view === 'incoming' && (
           <>
-            <Button type="button" onClick={handleAccept} disabled={isPending}>
+            <Button
+              type="button"
+              className={CONTROL_CLASS}
+              onClick={handleAccept}
+              disabled={isPending}
+            >
               Accept
             </Button>
-            <Button type="button" variant="outline" onClick={handleDecline} disabled={isPending}>
+            <Button
+              type="button"
+              variant="outline"
+              className={CONTROL_CLASS}
+              onClick={handleDecline}
+              disabled={isPending}
+            >
               Decline
             </Button>
           </>
@@ -82,7 +103,12 @@ export function FriendButton({
         {view === 'friends' && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button type="button" variant="outline" disabled={isPending}>
+              <Button
+                type="button"
+                variant="outline"
+                className={CONTROL_CLASS}
+                disabled={isPending}
+              >
                 Friends
                 {/* The label alone states the relationship and reads as an inert
                     status pill — the caret is what says actions live behind it. */}

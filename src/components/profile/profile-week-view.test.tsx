@@ -71,17 +71,36 @@ describe('ProfileWeekView', () => {
     replaceMock.mockClear()
   })
 
-  it('threads defaultWeekStart and the full 24h window to WeekCalendarView', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+  it('threads defaultWeekStart and an 8am-6pm day to WeekCalendarView for an empty week', () => {
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const view = screen.getByTestId('week-calendar-view')
     expect(view).toHaveAttribute('data-default-week-start', '2026-07-19')
-    expect(view).toHaveAttribute('data-hour-start', '0')
-    expect(view).toHaveAttribute('data-hour-count', '24')
+    expect(view).toHaveAttribute('data-hour-start', '8')
+    expect(view).toHaveAttribute('data-hour-count', '10')
+  })
+
+  // The grid opens on the hours the week uses, not on empty night rows
+  // (the full 24h put the first event below the fold at 375 and 1280).
+  it('fits the hour window to the visible events, read in the viewer zone', () => {
+    const early: ProfileWeekEvent = {
+      kind: 'busy',
+      id: 'evt-early',
+      // 13:00 UTC is 06:00 in Los Angeles (PDT, UTC-7).
+      startAt: new Date('2026-07-21T13:00:00Z'),
+      endAt: new Date('2026-07-21T13:30:00Z'),
+    }
+    render(
+      <ProfileWeekView events={[early]} weekStart="2026-07-19" timeZone="America/Los_Angeles" />,
+    )
+
+    const view = screen.getByTestId('week-calendar-view')
+    expect(view).toHaveAttribute('data-hour-start', '6')
+    expect(view).toHaveAttribute('data-hour-count', '12')
   })
 
   it('with nothing visible, says only that nothing is shared this week', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const cue = screen.getByTestId('profile-week-empty')
     expect(within(cue).getByText('Nothing shared this week')).toBeInTheDocument()
@@ -95,7 +114,7 @@ describe('ProfileWeekView', () => {
   // sits outside the sideways scroller so it stays centred on a phone, and
   // lets pointer events through so nothing under it is blocked.
   it('centres the empty state over the grid without blocking it', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const overlay = screen.getByTestId('profile-week-empty').parentElement!
     expect(overlay).toHaveClass('pointer-events-none', 'absolute', 'justify-center')
@@ -109,7 +128,7 @@ describe('ProfileWeekView', () => {
 
   // A screen reader reaches the message before the empty grid, not after it.
   it('puts the empty state before the grid in reading order', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const cue = screen.getByTestId('profile-week-empty')
     const grid = screen.getByTestId('week-calendar-view')
@@ -121,7 +140,7 @@ describe('ProfileWeekView', () => {
   // are kept in their own stacking context so they can't cover the card; the
   // wrapper is isolated too, so the lift never reaches the page's chrome.
   it('stacks the empty state above the grid without lifting it over the page', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const overlay = screen.getByTestId('profile-week-empty').parentElement!
     expect(overlay).toHaveClass('z-10')
@@ -132,19 +151,19 @@ describe('ProfileWeekView', () => {
   })
 
   it('shows no empty cue when a busy block is visible', () => {
-    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" timeZone="UTC" />)
 
     expect(screen.queryByTestId('profile-week-empty')).not.toBeInTheDocument()
   })
 
   it('shows no empty cue when a public event is visible', () => {
-    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" timeZone="UTC" />)
 
     expect(screen.queryByTestId('profile-week-empty')).not.toBeInTheDocument()
   })
 
   it('threads resyncToken as weekStart, so a server-refetched week re-seeds localEvents', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     expect(screen.getByTestId('week-calendar-view')).toHaveAttribute(
       'data-resync-token',
@@ -153,7 +172,7 @@ describe('ProfileWeekView', () => {
   })
 
   it('wraps the week view in an overflow-x-auto scroller with a min-w guard', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const view = screen.getByTestId('week-calendar-view')
     const scroller = view.closest('.overflow-x-auto')
@@ -164,13 +183,13 @@ describe('ProfileWeekView', () => {
   })
 
   it('does not thread use24h (viewer default)', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     expect(screen.getByTestId('week-calendar-view')).toHaveAttribute('data-use24h', 'false')
   })
 
   it('passes no mutation handlers — genuinely read-only per the V1 lib gating', () => {
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const view = screen.getByTestId('week-calendar-view')
     expect(view).toHaveAttribute('data-has-event-edit', 'false')
@@ -183,7 +202,7 @@ describe('ProfileWeekView', () => {
   })
 
   it('maps a public event to a full library CalendarEvent', () => {
-    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[PUBLIC_EVENT]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const events: unknown = JSON.parse(
       screen.getByTestId('week-calendar-view').dataset.events ?? '[]',
@@ -205,7 +224,13 @@ describe('ProfileWeekView', () => {
   })
 
   it('falls back to the default color swatch when a public event has no color', () => {
-    render(<ProfileWeekView events={[{ ...PUBLIC_EVENT, color: null }]} weekStart="2026-07-19" />)
+    render(
+      <ProfileWeekView
+        events={[{ ...PUBLIC_EVENT, color: null }]}
+        weekStart="2026-07-19"
+        timeZone="UTC"
+      />,
+    )
 
     const events: Array<{ color: string }> = JSON.parse(
       screen.getByTestId('week-calendar-view').dataset.events ?? '[]',
@@ -214,7 +239,7 @@ describe('ProfileWeekView', () => {
   })
 
   it('maps a busy event to a sanitized "Busy" chip with no title/location/description leak', () => {
-    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[BUSY_EVENT]} weekStart="2026-07-19" timeZone="UTC" />)
 
     const events: unknown = JSON.parse(
       screen.getByTestId('week-calendar-view').dataset.events ?? '[]',
@@ -236,6 +261,7 @@ describe('ProfileWeekView', () => {
       <ProfileWeekView
         events={[{ ...PUBLIC_EVENT, location: null, description: null }]}
         weekStart="2026-07-19"
+        timeZone="UTC"
       />,
     )
 
@@ -249,7 +275,7 @@ describe('ProfileWeekView', () => {
   it('writes ?week= via router.replace inside a transition on week change, preserving other params', async () => {
     window.history.replaceState({}, '', '/u/ada?tab=week')
     const user = userEvent.setup()
-    render(<ProfileWeekView events={[]} weekStart="2026-07-19" />)
+    render(<ProfileWeekView events={[]} weekStart="2026-07-19" timeZone="UTC" />)
 
     await user.click(screen.getByRole('button', { name: 'trigger-week-change' }))
 
@@ -268,7 +294,7 @@ describe('ProfileWeekView', () => {
     }
 
     it('renders a public event’s shared blocks in its popover', () => {
-      render(<ProfileWeekView events={[SHARED]} weekStart="2026-07-19" />)
+      render(<ProfileWeekView events={[SHARED]} weekStart="2026-07-19" timeZone="UTC" />)
       const popover = screen.getByTestId('popover-evt-1')
       expect(within(popover).getByText('Bring a laptop')).toBeInTheDocument()
       expect(within(popover).getByRole('link', { name: /Agenda/ })).toHaveAttribute(
@@ -278,17 +304,26 @@ describe('ProfileWeekView', () => {
     })
 
     it('renders nothing extra for a public event with no shared blocks, or a busy one', () => {
-      render(<ProfileWeekView events={[PUBLIC_EVENT, BUSY_EVENT]} weekStart="2026-07-19" />)
+      render(
+        <ProfileWeekView
+          events={[PUBLIC_EVENT, BUSY_EVENT]}
+          weekStart="2026-07-19"
+          timeZone="UTC"
+        />,
+      )
       expect(screen.getByTestId('popover-evt-1')).toBeEmptyDOMElement()
       expect(screen.getByTestId('popover-evt-2')).toBeEmptyDOMElement()
     })
 
     it('reads fresh blocks from new props without a resync token change', () => {
-      const { rerender } = render(<ProfileWeekView events={[SHARED]} weekStart="2026-07-19" />)
+      const { rerender } = render(
+        <ProfileWeekView events={[SHARED]} weekStart="2026-07-19" timeZone="UTC" />,
+      )
       rerender(
         <ProfileWeekView
           events={[{ ...SHARED, details: [{ id: 'n2', kind: 'note', text: 'Room moved' }] }]}
           weekStart="2026-07-19"
+          timeZone="UTC"
         />,
       )
       expect(screen.getByTestId('week-calendar-view')).toHaveAttribute(

@@ -269,4 +269,41 @@ describe('FriendButton', () => {
       expect(removeFriend).not.toHaveBeenCalled()
     })
   })
+
+  // happy-dom does no layout: these pin the classes; the 375 px e2e
+  // (profile-layout.spec.ts) measures the real boxes.
+  describe('phone layout', () => {
+    const VIEWS = [
+      { view: 'none', labels: ['Add friend'] },
+      { view: 'outgoing', labels: ['Requested'] },
+      { view: 'incoming', labels: ['Accept', 'Decline'] },
+      { view: 'friends', labels: ['Friends'] },
+    ] as const
+
+    it.each(VIEWS)(
+      '$view: every control is a 44px touch target on phones, 40px from sm',
+      ({ view, labels }) => {
+        render(
+          <FriendButton profileUserId={PROFILE_USER_ID} view={view} friendshipId={FRIENDSHIP_ID} />,
+        )
+        for (const label of labels) {
+          expect(screen.getByRole('button', { name: label })).toHaveClass('h-11', 'sm:h-10')
+        }
+      },
+    )
+
+    it.each(VIEWS)(
+      '$view: the controls share the full width on phones, sized to content from sm',
+      ({ view, labels }) => {
+        render(
+          <FriendButton profileUserId={PROFILE_USER_ID} view={view} friendshipId={FRIENDSHIP_ID} />,
+        )
+        const row = screen.getByRole('button', { name: labels[0] }).parentElement as HTMLElement
+        expect(row).toHaveClass('w-full', 'sm:w-auto')
+        for (const label of labels) {
+          expect(screen.getByRole('button', { name: label })).toHaveClass('flex-1', 'sm:flex-none')
+        }
+      },
+    )
+  })
 })

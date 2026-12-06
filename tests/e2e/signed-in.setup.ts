@@ -6,7 +6,12 @@ import {
   resetDatabase,
   seedBaseline,
 } from './support/database'
-import { SESSION_COOKIE, SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from './support/e2e-config'
+import {
+  SEEDED_USER,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from './support/e2e-config'
 
 // Signed-in routes the specs visit. Requesting each once here compiles it in
 // the dev server, so no spec spends its own timeout on a cold compile.
@@ -18,6 +23,7 @@ const WARM_ROUTES = [
   '/tokens',
   '/reflections',
   '/me',
+  `/u/${SEEDED_USER.username}`,
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200
