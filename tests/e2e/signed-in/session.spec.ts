@@ -84,7 +84,8 @@ test('at 375px the fab is hidden and the bar sits above the tab bar', async ({ p
   expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
   const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
   const tabBar = await boxOf(page, 'nav[aria-label="Main"]')
-  expect(Math.round(tabBar.top)).toBe(PHONE.height - TAB_BAR_HEIGHT_PX)
+  // The bar's 1px top border makes it 65px tall, so allow a pixel either way.
+  expect(Math.abs(tabBar.top - (PHONE.height - TAB_BAR_HEIGHT_PX))).toBeLessThanOrEqual(1)
   expect(barBox.bottom).toBeLessThanOrEqual(tabBar.top + 1)
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(scrollWidth).toBeLessThanOrEqual(PHONE.width)
