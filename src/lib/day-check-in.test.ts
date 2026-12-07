@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   MAX_DAY_EVENTS,
   WHOLE_EVENT_ITEM_ID,
+  answerableEvents,
   buildReflectionPrompt,
   dailyCheckInTitle,
   formatDayLabel,
   formatEventTime,
+  isDayCheckedIn,
   readWholeEventCheckIn,
   saveDayCheckInSchema,
   sessionAnswer,
@@ -305,5 +307,38 @@ describe('toReflectionEvent', () => {
     expect(
       toReflectionEvent(row, { routeId: null, results: [{ itemId: 'x', status: 'done' }] }, zone),
     ).toEqual(unanswered)
+  })
+})
+
+describe('answerable events and the saved day', () => {
+  const unanswered = {
+    id: EVENT_A,
+    title: 'Walk',
+    timeLabel: '8:00 AM',
+    answer: null,
+    note: '',
+    checkedIn: false,
+    sessionCheckIn: false,
+  } as const
+  const session = {
+    ...unanswered,
+    id: EVENT_B,
+    title: 'Gym',
+    answer: 'did',
+    checkedIn: true,
+    sessionCheckIn: true,
+  } as const
+
+  it('answers every event a session check-in does not', () => {
+    const day: DayReflection = { dayLabel: 'Monday, December 7', events: [unanswered, session] }
+    expect(answerableEvents(day)).toEqual([unanswered])
+  })
+
+  it('counts the day as checked in once any answerable event is saved', () => {
+    expect(isDayCheckedIn([unanswered])).toBe(false)
+    expect(isDayCheckedIn([unanswered, { ...unanswered, answer: 'did', checkedIn: true }])).toBe(
+      true,
+    )
+    expect(isDayCheckedIn([])).toBe(false)
   })
 })
