@@ -3,7 +3,7 @@
 import { useReportBoundaryError } from '@/hooks/use-report-boundary-error'
 import { RouteErrorFallback } from '@/lib/ui'
 
-export default function HabitsError({
+export default function EventsError({
   error,
   reset,
 }: {
@@ -11,5 +11,5 @@ export default function HabitsError({
   reset: () => void
 }) {
   useReportBoundaryError(error)
-  return <RouteErrorFallback error={error} reset={reset} title="Failed to load habits" />
+  return <RouteErrorFallback error={error} reset={reset} title="Failed to load events" />
 }

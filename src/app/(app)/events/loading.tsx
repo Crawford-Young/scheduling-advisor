@@ -5,7 +5,7 @@ import { Skeleton } from '@/lib/ui'
 // Stand-in rows for the default (habits-only) list.
 const ROW_KEYS = ['row-1', 'row-2', 'row-3', 'row-4'] as const
 
-export default function HabitsLoading(): React.JSX.Element {
+export default function EventsLoading(): React.JSX.Element {
   return (
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6" aria-busy="true">
