@@ -67,6 +67,35 @@
   --tab-bar-clearance: calc(var(--tab-bar-height) + env(safe-area-inset-bottom));
 }
 
+/* Day ratings 1-5 (cybond-specs#34): a muted red to a calm green, never the
+   only cue (the number or an icon goes with it). Each fill clears 3:1 against
+   the page and the card (a non-text mark) and its foreground clears 4.5:1 on
+   it, in both themes: tests/unit/rating-tokens.test.ts computes the ratios. */
+:root {
+  --rating-1: 204 109 102;
+  --rating-2: 198 115 59;
+  --rating-3: 162 131 47;
+  --rating-4: 108 146 70;
+  --rating-5: 73 151 106;
+  --rating-1-foreground: 24 24 27;
+  --rating-2-foreground: 24 24 27;
+  --rating-3-foreground: 24 24 27;
+  --rating-4-foreground: 24 24 27;
+  --rating-5-foreground: 24 24 27;
+}
+.dark {
+  --rating-1: 186 70 62;
+  --rating-2: 158 91 46;
+  --rating-3: 130 106 38;
+  --rating-4: 87 117 56;
+  --rating-5: 58 120 84;
+  --rating-1-foreground: 250 250 250;
+  --rating-2-foreground: 250 250 250;
+  --rating-3-foreground: 250 250 250;
+  --rating-4-foreground: 250 250 250;
+  --rating-5-foreground: 250 250 250;
+}
+
 /* iOS Safari zooms the page when an editable control under 16px takes focus
    and leaves it zoomed, which strands the fixed tab bar off the visible bottom.
    Phones get 16px controls; unlayered, so it outranks a `text-sm` utility. */
