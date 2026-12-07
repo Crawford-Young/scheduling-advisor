@@ -116,6 +116,8 @@ export default async function CalendarPage({
     description: e.description ?? null,
     status: e.status,
     fixed: e.fixed,
+    // A series occurrence asks "This event / All in series" (cybond-specs#26).
+    seriesId: e.seriesId,
     visibility: e.visibility,
     locationVisible: e.locationVisible,
     descriptionVisible: e.descriptionVisible,

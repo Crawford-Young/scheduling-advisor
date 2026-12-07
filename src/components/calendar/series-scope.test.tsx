@@ -1,0 +1,152 @@
+import * as React from 'react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, describe, expect, it } from 'vitest'
+import { axe } from 'jest-axe'
+import { useSeriesScope, type SeriesScope, type SeriesScopeContext } from './series-scope'
+
+// cybond-specs#26 part 2: changing one occurrence of a series asks whether the
+// change is for "This event" or "All in series". `ask` resolves 'one', 'all',
+// or null for any other close (Cancel, Escape, a newer question, unmount).
+
+afterEach(cleanup)
+
+type Answer = SeriesScope | null
+
+const latest: { ask?: (ctx: SeriesScopeContext) => Promise<Answer> } = {}
+
+function Harness({
+  ctx,
+  onResult,
+}: {
+  readonly ctx: SeriesScopeContext
+  readonly onResult: (answer: Answer) => void
+}): React.JSX.Element {
+  const { ask, dialog } = useSeriesScope()
+  React.useEffect(() => {
+    latest.ask = ask
+  }, [ask])
+  return (
+    <main>
+      <button type="button" onClick={() => void ask(ctx).then(onResult)}>
+        ask
+      </button>
+      {dialog}
+    </main>
+  )
+}
+
+function setup(ctx: SeriesScopeContext): { readonly results: Answer[] } {
+  const results: Answer[] = []
+  render(<Harness ctx={ctx} onResult={(answer) => results.push(answer)} />)
+  return { results }
+}
+
+describe('useSeriesScope', () => {
+  it('asks about a move and resolves "one" on This event', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'move' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(dialog).toHaveAccessibleName('This event repeats')
+    expect(dialog).toHaveAccessibleDescription(
+      'Move only this "Run", or this one and every upcoming one in its series?',
+    )
+    await user.click(screen.getByRole('button', { name: 'This event' }))
+
+    await waitFor(() => expect(results).toEqual(['one']))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
+  it('asks about an edit and resolves "all" on All in series', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'edit' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+
+    expect(await screen.findByRole('alertdialog')).toHaveAccessibleDescription(
+      'Save the changes to only this "Run", or to this one and every upcoming one in its series?',
+    )
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() => expect(results).toEqual(['all']))
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
+  it('resolves null on Cancel', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'move' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(results).toEqual([null]))
+  })
+
+  it('resolves null on Escape and keeps the key from reaching the calendar', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'move' })
+    let calendarSawEscape = false
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape' && !e.defaultPrevented) calendarSawEscape = true
+    }
+    document.addEventListener('keydown', onKey)
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    await user.keyboard('{Escape}')
+    document.removeEventListener('keydown', onKey)
+
+    await waitFor(() => expect(results).toEqual([null]))
+    expect(calendarSawEscape).toBe(false)
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+  })
+
+  it('keeps all three buttons at the 44px hit area', async () => {
+    const user = userEvent.setup()
+    setup({ title: 'Run', action: 'move' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    for (const name of ['Cancel', 'This event', 'All in series']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('h-11')
+    }
+  })
+
+  it('declines a pending question when a new one replaces it', async () => {
+    const user = userEvent.setup()
+    const { results } = setup({ title: 'Run', action: 'move' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    let second: Answer | undefined
+    await act(async () => {
+      void latest.ask!({ title: 'Swim', action: 'edit' }).then((answer) => (second = answer))
+    })
+    await waitFor(() => expect(results).toEqual([null]))
+    expect(screen.getByRole('alertdialog')).toHaveAccessibleDescription(
+      'Save the changes to only this "Swim", or to this one and every upcoming one in its series?',
+    )
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+    await waitFor(() => expect(second).toBe('all'))
+  })
+
+  it('declines a pending question when the calendar unmounts', async () => {
+    const user = userEvent.setup()
+    const results: Answer[] = []
+    const { unmount } = render(
+      <Harness ctx={{ title: 'Run', action: 'move' }} onResult={(a) => results.push(a)} />,
+    )
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    unmount()
+    await waitFor(() => expect(results).toEqual([null]))
+  })
+
+  it('has no axe violations while open', async () => {
+    const user = userEvent.setup()
+    setup({ title: 'Run', action: 'edit' })
+    await user.click(screen.getByRole('button', { name: 'ask' }))
+    await screen.findByRole('alertdialog')
+    // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+    expect(
+      await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
+    ).toHaveNoViolations()
+  })
+})
