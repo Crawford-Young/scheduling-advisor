@@ -111,6 +111,19 @@ describe('google-calendar actions', () => {
       await disconnectGoogleCalendar()
       expect(mockSet).toHaveBeenCalled()
     })
+    it('clears fields and skips revoke when the stored token is undecryptable (rotated key)', async () => {
+      mockFindFirst.mockResolvedValue({
+        refresh_token: 'v1:AAAA:AAAA:AAAA', // malformed: still clears on disconnect
+        scope: `openid ${OWNED}`,
+      })
+      await disconnectGoogleCalendar()
+      expect(mockFetch).not.toHaveBeenCalled()
+      expect(mockSet.mock.calls[0]![0]).toMatchObject({
+        access_token: null,
+        refresh_token: null,
+        scope: 'openid',
+      })
+    })
     it('skips revoke call when no refresh token, still clears', async () => {
       mockFindFirst.mockResolvedValue({ refresh_token: null, scope: 'openid' })
       await disconnectGoogleCalendar()

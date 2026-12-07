@@ -14,6 +14,14 @@ function encryptionKey(): Buffer {
   return key
 }
 
+/** The stored ciphertext cannot be read with the current key (rotated key or corrupt row). */
+export class TokenDecryptError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'TokenDecryptError'
+  }
+}
+
 export function isEncrypted(value: string): boolean {
   return value.startsWith(ENCRYPTION_PREFIX)
 }
@@ -33,12 +41,17 @@ export function decryptToken(stored: string): string {
   const tagB64 = parts[2]
   const dataB64 = parts[3]
   if (!ivB64 || !tagB64 || !dataB64) {
-    throw new Error('Malformed encrypted token')
+    throw new TokenDecryptError('Malformed encrypted token')
   }
-  const decipher = createDecipheriv(ALGORITHM, encryptionKey(), Buffer.from(ivB64, 'base64'))
-  decipher.setAuthTag(Buffer.from(tagB64, 'base64'))
-  return Buffer.concat([
-    decipher.update(Buffer.from(dataB64, 'base64')),
-    decipher.final(),
-  ]).toString('utf8')
+  const key = encryptionKey() // a misconfigured key throws a plain Error, never TokenDecryptError
+  try {
+    const decipher = createDecipheriv(ALGORITHM, key, Buffer.from(ivB64, 'base64'))
+    decipher.setAuthTag(Buffer.from(tagB64, 'base64'))
+    return Buffer.concat([
+      decipher.update(Buffer.from(dataB64, 'base64')),
+      decipher.final(),
+    ]).toString('utf8')
+  } catch {
+    throw new TokenDecryptError('Stored token failed authentication')
+  }
 }

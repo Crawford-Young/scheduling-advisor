@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 
 const mockEventsInsert = vi.hoisted(() => vi.fn())
 
@@ -48,7 +48,17 @@ vi.mock('@/db', () => ({
 
 import { googleCalendarService } from '@/server/services/impl/google-calendar'
 import { CalendarNotConnectedError } from '@/server/services/errors'
+import { createCipheriv } from 'crypto'
+import { env } from '@/env'
 import { encryptToken, decryptToken } from '@/lib/token-crypto'
+
+/** A valid ciphertext made under a different key: what a rotated TOKEN_ENC_KEY leaves behind. */
+function encryptUnderOtherKey(plain: string): string {
+  const iv = Buffer.alloc(12, 3)
+  const c = createCipheriv('aes-256-gcm', Buffer.alloc(32, 1), iv)
+  const data = Buffer.concat([c.update(plain, 'utf8'), c.final()])
+  return `v1:${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${data.toString('base64')}`
+}
 import { logger } from '@/lib/logger'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
@@ -105,6 +115,53 @@ describe('googleCalendarService', () => {
         CalendarNotConnectedError,
       )
       expect(mockEventsInsert).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['access_token', { access_token: encryptUnderOtherKey('at'), refresh_token: null }],
+      [
+        'refresh_token',
+        { access_token: encryptToken('at'), refresh_token: encryptUnderOtherKey('rt') },
+      ],
+      ['malformed ciphertext', { access_token: 'v1:AAAA:AAAA:AAAA', refresh_token: null }],
+    ])(
+      'clears the connection and throws not-connected when %s is undecryptable',
+      async (_f, tokens) => {
+        mockFindFirst.mockResolvedValue({ ...tokens, expires_at: 1, scope: FULL_SCOPE })
+        await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+          CalendarNotConnectedError,
+        )
+        expect(mockSet).toHaveBeenCalledWith({
+          access_token: null,
+          refresh_token: null,
+          expires_at: null,
+          scope: 'openid email profile',
+        })
+        expect(mockEventsInsert).not.toHaveBeenCalled()
+        const warnArgs = JSON.stringify(vi.mocked(logger.warn).mock.calls)
+        expect(warnArgs).toContain(userId)
+        expect(warnArgs).not.toContain('AAAA')
+      },
+    )
+
+    it('does not clear tokens when TOKEN_ENC_KEY is misconfigured', async () => {
+      const mutableEnv = env as { TOKEN_ENC_KEY: string }
+      const good = mutableEnv.TOKEN_ENC_KEY
+      mockFindFirst.mockResolvedValue({
+        access_token: encryptToken('at'),
+        refresh_token: null,
+        expires_at: 1,
+        scope: FULL_SCOPE,
+      })
+      mutableEnv.TOKEN_ENC_KEY = Buffer.alloc(16, 7).toString('base64')
+      try {
+        await expect(googleCalendarService.createEvent(userId, input)).rejects.toThrow(
+          'TOKEN_ENC_KEY must decode',
+        )
+      } finally {
+        mutableEnv.TOKEN_ENC_KEY = good
+      }
+      expect(mockSet).not.toHaveBeenCalled()
     })
 
     it('uses undefined for null refresh_token and absent expires_at', async () => {
