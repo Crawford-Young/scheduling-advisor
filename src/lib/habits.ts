@@ -1,6 +1,6 @@
 // Pure habit derivation — no server imports. A habit is a tracked series; its
-// occurrences count toward it. Shared by the /habits page, the chat context block and the
-// getHabits chat tool, so all three report the same numbers.
+// occurrences count toward it. Shared by the chat context block and the getHabits chat tool,
+// so both report the same numbers (the Events page derives the same fit from computeWeeklyFit).
 import type { SeriesLabelInput } from '@/lib/pattern-label'
 import { computeWeeklyFit, type WeeklyFit, type WeeklyFitEvent } from '@/lib/weekly-fit'
 

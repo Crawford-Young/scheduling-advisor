@@ -162,7 +162,7 @@ describe('createEvents (mass tool)', () => {
     }
     expect(valuesArg[0]!.startAt).toEqual(new Date('2026-06-01T07:00:00.000Z'))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
   })
 

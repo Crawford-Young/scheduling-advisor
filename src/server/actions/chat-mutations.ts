@@ -67,7 +67,7 @@ export async function createEvents(input: unknown): Promise<CreateEventsResult> 
   const inserted = await db.insert(events).values(rows).returning()
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, count: inserted.length }, 'Events created (bulk)')
   return { data: inserted }
 }

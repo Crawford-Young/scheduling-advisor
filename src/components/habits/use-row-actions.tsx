@@ -338,7 +338,7 @@ export interface UseSeriesActionsArgs {
   readonly series: SeriesActionsRow
   /** Display series times as 24-hour in the edit dialog. */
   readonly use24h?: boolean
-  /** Auto-open the edit dialog on mount — the `/habits?edit=<seriesId>` deep link. */
+  /** Auto-open the edit dialog on mount — the `/events?edit=<seriesId>` deep link. */
   readonly initialEditOpen?: boolean
   /** Account default for the Shared flag of blocks added in the edit dialog. */
   readonly shareDetailsByDefault?: boolean

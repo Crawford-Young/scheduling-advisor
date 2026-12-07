@@ -192,7 +192,7 @@ describe('createEvent', () => {
       expect.not.objectContaining({ activityId: expect.anything() }),
     )
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
   })
 
@@ -666,11 +666,11 @@ describe('updateEvent', () => {
       )
     })
 
-    it('revalidates the habits page', async () => {
+    it('revalidates the events page', async () => {
       await updateEvent({ id: VALID_ID, tracked: true })
 
-      expect(revalidatePath).toHaveBeenCalledWith('/habits')
-      expect(revalidatePath).not.toHaveBeenCalledWith('/activities')
+      expect(revalidatePath).toHaveBeenCalledWith('/events')
+      expect(revalidatePath).not.toHaveBeenCalledWith('/habits')
     })
   })
 
@@ -852,7 +852,7 @@ describe('deleteEvent', () => {
 
     expect(mockDelete).toHaveBeenCalledWith(events)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: { success: true } })
   })
 

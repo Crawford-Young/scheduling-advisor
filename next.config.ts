@@ -42,15 +42,16 @@ const nextConfig: NextConfig = {
   turbopack: {
     root: path.join(import.meta.dirname, '..'),
   },
-  // Habits slice 2: /activities became /habits. Permanent, and Next passes the
-  // query through, so an old `/activities?edit=<id>` link lands on the habit
-  // edit deep link (an id that names no tracked series is ignored there).
-  // next.config redirects run before the proxy, so /activities needs no
-  // matcher entry. /feed (the People page) became /friends, whose Add friend
+  // /activities became /habits (habits slice 2), and /habits became /events
+  // (cybond-specs#30). Permanent, and Next passes the query through, so an old
+  // `?edit=<id>` link lands on the series edit deep link (an id that names no
+  // series of the viewer's is ignored there). next.config redirects run before
+  // the proxy, so neither old path needs a matcher entry. /feed (the People page) became /friends, whose Add friend
   // dialog holds the people search; same treatment.
   async redirects() {
     return [
-      { source: '/activities', destination: '/habits', permanent: true },
+      { source: '/habits', destination: '/events', permanent: true },
+      { source: '/activities', destination: '/events', permanent: true },
       { source: '/feed', destination: '/friends', permanent: true },
     ]
   },

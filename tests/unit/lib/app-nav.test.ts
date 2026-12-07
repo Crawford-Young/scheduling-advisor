@@ -5,7 +5,7 @@ describe('APP_NAV', () => {
   it('is the five primary destinations, in tab order', () => {
     expect(APP_NAV.map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
-      ['Habits', '/habits'],
+      ['Events', '/events'],
       ['Cy', '/chat'],
       ['Friends', '/friends'],
       ['Me', '/me'],
@@ -48,7 +48,7 @@ describe('isNavPathActive', () => {
 
   it('never matches a longer sibling segment', () => {
     expect(isNavPathActive('/u/adam', ['/u/ada'])).toBe(false)
-    expect(isNavPathActive('/habitsx', ['/habits'])).toBe(false)
+    expect(isNavPathActive('/eventsx', ['/events'])).toBe(false)
   })
 
   it('matches nothing for an unrelated path', () => {

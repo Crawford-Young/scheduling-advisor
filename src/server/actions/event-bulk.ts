@@ -53,7 +53,7 @@ async function ownedRows(
 
 function revalidateCalendar(): void {
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
 }
 
 /**

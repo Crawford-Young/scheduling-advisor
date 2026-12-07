@@ -6,7 +6,7 @@ import { generateEvents } from '@/server/generation'
 /**
  * Read-path-safe wrapper: never throws. Mirrors `safeExtendSeries`
  * (`src/server/actions/series-mutations.ts`) so a broken generation sweep
- * cannot crash a calendar/habits page render. Zero-arg by design — the
+ * cannot crash a calendar/events page render. Zero-arg by design — the
  * userId is derived from the session HERE, never accepted as an argument, so
  * this 'use server' export (client-callable as a POST endpoint) can never be
  * driven with an attacker-chosen identity. `generateEvents`/

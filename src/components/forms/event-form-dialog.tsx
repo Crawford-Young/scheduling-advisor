@@ -160,7 +160,7 @@ export interface EventFormDialogProps {
   readonly showRecurrence?: boolean
   /**
    * Shows the "Track as a habit" switch and "Weekly target" field. Defaults to
-   * create mode only; the Habits page's series edit site opts in. When hidden, the
+   * create mode only; the Events page's series edit site opts in. When hidden, the
    * payload omits `tracked` and `weeklyTarget` entirely.
    */
   readonly showTracking?: boolean

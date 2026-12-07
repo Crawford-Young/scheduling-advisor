@@ -5,7 +5,7 @@ import { adsDisabled, planSeesAds, resolveAdSlot } from '@/lib/adsense'
 import { AdUnit } from './ad-unit'
 
 /**
- * The ad unit for Habits and Reflections (#129), decided on the
+ * The ad unit for Events and Reflections (#129), decided on the
  * server: a signed-in member with no plan gets it; any plan, a signed-out
  * visitor or the kill switch gets nothing at all, so no ad script loads for
  * them. Identity and plan come only from `auth()` here, never from a prop.

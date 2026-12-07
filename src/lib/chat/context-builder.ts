@@ -71,8 +71,8 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
 
   // The week header, this-week fit and event window all use the viewer's
   // Sunday–Saturday week in `timezone` (the route passes the tz cookie's
-  // zone, #85), the same bounds the /habits page uses (listHabits →
-  // computeWeeklyFit), so the numbers Cy sees match what the user sees.
+  // zone, #85), the same bounds the Events page uses (computeWeeklyFit), so
+  // the numbers Cy sees match what the user sees.
   const { start: weekStart, end: weekEnd } = zonedWeekBounds(now, timezone)
   const lastDayOfWeek = new Date(weekEnd.getTime() - 1)
   const weekRange = `${dateFormatter.format(weekStart)} – ${dateFormatter.format(lastDayOfWeek)}`

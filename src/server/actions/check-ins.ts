@@ -176,7 +176,7 @@ export async function saveCheckIn(input: unknown): Promise<SaveCheckInResult> {
   }
 
   revalidatePath(`/sessions/${eventId}`)
-  revalidatePath('/habits')
+  revalidatePath('/events')
   revalidatePath('/calendar')
   return { data: { savedAt: now.toISOString() } }
 }

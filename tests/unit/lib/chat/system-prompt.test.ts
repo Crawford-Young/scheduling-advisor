@@ -54,4 +54,10 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/delet/i)
     expect(sys).toContain('[fixed]')
   })
+
+  it('points the user at the Events page (the old Habits page) to switch tracking on', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toContain('the Events page')
+    expect(sys).not.toContain('Habits page')
+  })
 })

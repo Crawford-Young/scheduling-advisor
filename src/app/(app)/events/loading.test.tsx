@@ -30,29 +30,40 @@ describe('EventsLoading', () => {
     const { container } = render(<EventsLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy).toHaveClass('mx-auto', 'max-w-5xl', 'space-y-6')
-    expect(busy).not.toHaveClass('space-y-10')
-    // The default view is one section: the Habits header row over its list.
+    // One section, like the page: header, toolbar and table 16px apart.
     expect(busy?.children).toHaveLength(1)
     expect(busy?.firstElementChild).toHaveClass('space-y-4')
   })
 
-  it('shapes the header as one 44px row: title, switch and New habit', () => {
+  it('shapes the header as one 44px row: the title and New habit', () => {
     const { container } = render(<EventsLoading />)
     const header = container.querySelector('[data-skeleton="header"]')
     expect(header).toHaveClass('flex', 'min-h-11', 'items-center')
-    expect(header?.children).toHaveLength(3)
+    expect(header?.children).toHaveLength(2)
   })
 
-  it('shapes the list as hairline-divided 48px rows, not table blocks', () => {
+  it('shapes the toolbar as 44px controls: search, then the Type and Tracking filters', () => {
     const { container } = render(<EventsLoading />)
-    const list = container.querySelector('[data-skeleton="list"]')
-    expect(list).toHaveClass('divide-border', 'divide-y')
-    const rows = list?.querySelectorAll(':scope > [data-skeleton="row"]') ?? []
+    const toolbar = container.querySelector('[data-skeleton="toolbar"]')
+    expect(toolbar).toHaveClass('flex', 'flex-wrap', 'gap-2')
+    expect(toolbar?.children).toHaveLength(3)
+    for (const control of toolbar?.children ?? []) expect(control).toHaveClass('h-11')
+  })
+
+  it('shapes the table as a 44px header row over hairline-ruled rows', () => {
+    const { container } = render(<EventsLoading />)
+    const table = container.querySelector('[data-skeleton="table"]')
+    expect(table).not.toBeNull()
+    const head = table?.querySelector(':scope > [data-skeleton="table-head"]')
+    expect(head).toHaveClass('h-11', 'border-b', 'border-border')
+    const rows = table?.querySelectorAll(':scope > [data-skeleton="row"]') ?? []
     expect(rows.length).toBeGreaterThanOrEqual(3)
-    for (const row of rows) {
-      expect(row).toHaveClass('flex', 'min-h-12', 'items-center', 'gap-3', 'px-2', 'py-1')
-    }
-    // No tall table-shaped block anywhere.
-    expect(container.querySelector('.h-48, .h-32')).toBeNull()
+    for (const row of rows) expect(row).toHaveClass('min-h-15', 'border-b', 'border-border')
+  })
+
+  it('stays inside a 375px viewport: the table placeholder never sets a fixed width', () => {
+    const { container } = render(<EventsLoading />)
+    const table = container.querySelector('[data-skeleton="table"]')
+    expect(table).toHaveClass('w-full', 'overflow-hidden')
   })
 })

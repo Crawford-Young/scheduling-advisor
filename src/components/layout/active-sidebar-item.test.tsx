@@ -46,7 +46,7 @@ describe('ActiveSidebarItem', () => {
   })
 
   it('is inactive elsewhere', () => {
-    pathname = '/habits'
+    pathname = '/events'
     render(<ActiveSidebarItem icon={null} label="Calendar" href="/calendar" />)
     expect(activeOf('Calendar')).toBe('false')
   })
