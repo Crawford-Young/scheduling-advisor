@@ -223,6 +223,21 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).not.toContain('h-screen')
   })
 
+  it('puts the quote in the left flank, before search, keeping the 1fr / search / 1fr grid (cybond-specs#35)', async () => {
+    await renderLayout()
+
+    const header = screen.getByRole('banner')
+    expect(header.className.split(/\s+/)).toContain('sm:grid-cols-[1fr_minmax(0,28rem)_1fr]')
+    const quote = within(header).getByRole('button', { name: /\(Next quote\)$/ })
+    const [flank, search] = Array.from(header.children)
+    expect(flank).toContainElement(quote)
+    expect(search).toBe(within(header).getByLabelText('Global search'))
+    // min-w-0 lets the 1fr track shrink below the quote's width, so search stays centred.
+    expect(flank!.className.split(/\s+/)).toEqual(
+      expect.arrayContaining(['hidden', 'sm:block', 'min-w-0']),
+    )
+  })
+
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
     await renderLayout()
 
