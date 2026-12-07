@@ -26,7 +26,7 @@ const PILL_PX = 32
 // reshaped route at 375 px, in both themes.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const PHONE_ROUTES = [
-  { path: '/calendar', ready: 'Sleep mode' },
+  { path: '/calendar', ready: 'Show sleeping hours' },
   { path: '/habits?all=1', ready: 'E2E completed errand' },
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },

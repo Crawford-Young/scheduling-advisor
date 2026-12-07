@@ -186,6 +186,9 @@ const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
 // Ctrl/Cmd+click and long-press toggle into a no-op.
 const NO_SELECTION: readonly string[] = []
 
+/** The sleep toggle's label: it reads as what it shows, on = the shaded sleeping hours are visible. */
+const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
+
 /**
  * Collects the items one task hands over and flushes them together in a
  * microtask. The library fires one callback per event in a single task (a
@@ -672,7 +675,7 @@ export function CalendarClient({
         )}
         {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
         <div className="ml-auto flex items-center gap-4">
-          <SleepToggle enabled={!showFullDay} onToggle={(windowed) => setShowFullDay(!windowed)} />
+          <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button type="button" size="icon" className="h-11 w-11" aria-label="Add">

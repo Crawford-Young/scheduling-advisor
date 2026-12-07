@@ -654,12 +654,19 @@ vi.mock('@/lib/ui', () => {
     SleepToggle: ({
       enabled,
       onToggle,
+      label,
     }: {
       enabled: boolean
       onToggle: (enabled: boolean) => void
+      label?: string
       className?: string
     }) => (
-      <button type="button" onClick={() => onToggle(!enabled)}>
+      <button
+        type="button"
+        data-label={label}
+        data-enabled={String(enabled)}
+        onClick={() => onToggle(!enabled)}
+      >
         sleep-toggle
       </button>
     ),
@@ -2324,7 +2331,17 @@ function cleanupAndRender(view: 'day' | '4day' | 'week' | 'month'): void {
 describe('CalendarClient — sleep toggle', () => {
   beforeEach(resetMocks)
 
-  it('switches to a full-day grid when the sleep toggle is turned off', async () => {
+  it('labels the toggle for what it shows, on when sleeping hours are visible', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const toggle = screen.getByRole('button', { name: 'sleep-toggle' })
+    expect(toggle.dataset.label).toBe('Show sleeping hours')
+    expect(toggle.dataset.enabled).toBe('false')
+    await user.click(toggle)
+    expect(toggle.dataset.enabled).toBe('true')
+  })
+
+  it('switches to a full-day grid when sleeping hours are shown', async () => {
     const user = userEvent.setup()
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
