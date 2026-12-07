@@ -5,9 +5,11 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { SettingsForm } from './settings-form'
 import * as calendarActions from '@/server/actions/calendar-prefs'
 import * as profileActions from '@/server/actions/profile'
+import * as dayRatingActions from '@/server/actions/day-ratings'
 
 vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: vi.fn() }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
+vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
 
 const mockRefresh = vi.hoisted(() => vi.fn())
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh }) }))
@@ -41,6 +43,7 @@ const DEFAULTS = {
   initialName: 'Ada Lovelace',
   initialBio: 'Hello',
   initialUsername: 'ada',
+  initialBirthYear: null,
   initialWakeMinutes: 540,
   initialSleepMinutes: 1020,
   initialUse24h: false,
@@ -116,6 +119,7 @@ beforeEach(() => {
   vi.mocked(calendarActions.setCalendarWindow).mockReset()
   vi.mocked(profileActions.updateProfile).mockReset()
   vi.mocked(profileActions.setUsername).mockReset()
+  vi.mocked(dayRatingActions.setBirthYear).mockReset()
   mockRefresh.mockReset()
   mockToastSuccess.mockReset()
 })
@@ -413,6 +417,89 @@ describe('the save bar', () => {
     await user.click(screen.getByLabelText('24-hour time'))
     await save(user)
     expect(within(bar()!).getByRole('alert')).toHaveTextContent(CALENDAR_ERROR)
+    expect(mockRefresh).not.toHaveBeenCalled()
+  })
+})
+
+// cybond-specs#34: the birth year rides the one Save, through setBirthYear.
+describe('Birth year', () => {
+  const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
+  // The allowed range moves with the clock; pin it.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-07T12:00:00Z'))
+  })
+  afterEach(() => vi.useRealTimers())
+
+  it('starts from the saved year', () => {
+    renderForm({ initialBirthYear: 1990 })
+    expect(screen.getByLabelText('Birth year')).toHaveValue('1990')
+  })
+
+  it('saves a typed year alone through setBirthYear, then toasts and refreshes', async () => {
+    const user = userEvent.setup()
+    vi.mocked(dayRatingActions.setBirthYear).mockResolvedValueOnce({ data: { birthYear: 1990 } })
+    renderForm()
+    await user.type(screen.getByLabelText('Birth year'), '1990')
+    await save(user)
+    expect(dayRatingActions.setBirthYear).toHaveBeenCalledWith(1990)
+    expect(profileActions.updateProfile).not.toHaveBeenCalled()
+    expect(profileActions.setUsername).not.toHaveBeenCalled()
+    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+    expect(bar()).toBeNull()
+  })
+
+  it('Clear then Save sends null', async () => {
+    const user = userEvent.setup()
+    vi.mocked(dayRatingActions.setBirthYear).mockResolvedValueOnce({ data: { birthYear: null } })
+    renderForm({ initialBirthYear: 1990 })
+    await user.click(screen.getByRole('button', { name: 'Clear birth year' }))
+    expect(screen.getByLabelText('Birth year')).toHaveValue('')
+    await save(user)
+    expect(dayRatingActions.setBirthYear).toHaveBeenCalledWith(null)
+    expect(bar()).toBeNull()
+  })
+
+  it('Discard brings the saved year back', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialBirthYear: 1990 })
+    await user.click(screen.getByRole('button', { name: 'Clear birth year' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.getByLabelText('Birth year')).toHaveValue('1990')
+    expect(bar()).toBeNull()
+  })
+
+  it('refuses a year out of range on the client, naming the range, and saves the rest', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    const input = screen.getByLabelText('Birth year')
+    await user.type(input, '2020')
+    await save(user)
+    expect(dayRatingActions.setBirthYear).not.toHaveBeenCalled()
+    expect(profileActions.updateProfile).toHaveBeenCalledTimes(1)
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent('Enter a year from 1906 to 2013.')
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(input).toHaveAccessibleDescription(
+      expect.stringContaining('Enter a year from 1906 to 2013.'),
+    )
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['refused', () => Promise.resolve({ error: 'Too many requests' })],
+    ['thrown', () => Promise.reject(new Error('down'))],
+  ])('shows a %s save in the bar and keeps the year', async (_kind, outcome) => {
+    const user = userEvent.setup()
+    vi.mocked(dayRatingActions.setBirthYear).mockImplementationOnce(outcome as never)
+    renderForm()
+    await user.type(screen.getByLabelText('Birth year'), '1990')
+    await save(user)
+    expect(within(bar()!).getByRole('alert')).toHaveTextContent(BIRTH_YEAR_ERROR)
+    expect(screen.getByLabelText('Birth year')).toHaveValue('1990')
     expect(mockRefresh).not.toHaveBeenCalled()
   })
 })

@@ -14,6 +14,7 @@ import {
   dayRatingDateError,
   daysBefore,
   isDayRating,
+  parseBirthYearInput,
   setDayRatingSchema,
   shiftDate,
 } from './day-rating'
@@ -138,6 +139,28 @@ describe('birth year', () => {
   it.each([[1905], [2014], [1990.5], ['1990'], [undefined]])('rejects %j', (value) => {
     expect(birthYearSchema(NOW).safeParse(value).success).toBe(false)
   })
+})
+
+// The Settings field holds text; Save turns it into what setBirthYear takes.
+describe('parseBirthYearInput', () => {
+  it.each([[''], ['   ']])('reads %j as no birth year (clears it)', (text) => {
+    expect(parseBirthYearInput(text, NOW)).toEqual({ birthYear: null })
+  })
+
+  it.each([
+    ['1906', 1906],
+    ['2013', 2013],
+    [' 1990 ', 1990],
+  ])('reads %j as %i', (text, year) => {
+    expect(parseBirthYearInput(text, NOW)).toEqual({ birthYear: year })
+  })
+
+  it.each([['1905'], ['2014'], ['199'], ['19900'], ['19a0'], ['-1990']])(
+    'refuses %j, naming the allowed years',
+    (text) => {
+      expect(parseBirthYearInput(text, NOW)).toEqual({ error: 'Enter a year from 1906 to 2013.' })
+    },
+  )
 })
 
 describe('HEATMAP_DAYS', () => {

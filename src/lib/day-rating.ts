@@ -104,3 +104,18 @@ export function birthYearSchema(now: Date): z.ZodNullable<z.ZodInt> {
   const { min, max } = birthYearBounds(now)
   return z.int().min(min).max(max).nullable()
 }
+
+/** What the Settings birth-year text means: a year (null clears it) or why not. */
+export type BirthYearInput = { readonly birthYear: number | null } | { readonly error: string }
+
+const BIRTH_YEAR_PATTERN = /^\d{4}$/
+
+/** Reads the Settings field: blank clears the year, else four digits within the bounds. */
+export function parseBirthYearInput(text: string, now: Date): BirthYearInput {
+  const trimmed = text.trim()
+  if (trimmed === '') return { birthYear: null }
+  const { min, max } = birthYearBounds(now)
+  const year = BIRTH_YEAR_PATTERN.test(trimmed) ? Number(trimmed) : Number.NaN
+  if (!(year >= min && year <= max)) return { error: `Enter a year from ${min} to ${max}.` }
+  return { birthYear: year }
+}

@@ -32,6 +32,7 @@ export default async function SettingsPage() {
           initialName={user?.name ?? ''}
           initialBio={user?.bio ?? ''}
           initialUsername={user?.username ?? ''}
+          initialBirthYear={user?.birthYear ?? null}
           initialWakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
           // TimeInput has no 24:00 representation; migrated hour-24 (1440) rows clamp to 23:59.
           initialSleepMinutes={Math.min(
