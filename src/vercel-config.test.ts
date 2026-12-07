@@ -12,11 +12,11 @@ const config = JSON.parse(
 ) as VercelConfig
 
 /** Vercel skips the build when the ignore command exits 0 and builds on any other code. */
-function exitCodeFor(branch: string): number {
+function exitCodeFor(branch: string | undefined): number {
+  const env = { ...process.env, VERCEL_GIT_COMMIT_REF: branch }
+  if (branch === undefined) delete env.VERCEL_GIT_COMMIT_REF
   try {
-    execFileSync('sh', ['-c', config.ignoreCommand], {
-      env: { ...process.env, VERCEL_GIT_COMMIT_REF: branch },
-    })
+    execFileSync('sh', ['-c', config.ignoreCommand], { env })
     return 0
   } catch (error) {
     return (error as { readonly status: number }).status
@@ -24,13 +24,17 @@ function exitCodeFor(branch: string): number {
 }
 
 describe('vercel.json ignoreCommand', () => {
-  it('skips builds for every branch except main', () => {
+  it('skips builds for every named branch except main', () => {
     expect(exitCodeFor('claude/some-feature')).toBe(0)
     expect(exitCodeFor('feature/main')).toBe(0)
-    expect(exitCodeFor('')).toBe(0)
   })
 
   it('builds main', () => {
     expect(exitCodeFor('main')).toBe(1)
+  })
+
+  it('builds when the ref is empty or unset, so a deploy without git metadata is never skipped', () => {
+    expect(exitCodeFor('')).toBe(1)
+    expect(exitCodeFor(undefined)).toBe(1)
   })
 })
