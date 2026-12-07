@@ -784,6 +784,9 @@ export function CalendarClient({
             onEventEdit={handleEventEdit}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
+            // A mouse or pen on a chip's right edge shrinks it, so a drag beside
+            // it creates (cybond-specs#32); touch is unchanged.
+            hoverShrinkCreate
             onEventToggleComplete={handleEventToggleComplete}
             onEventToggleLock={handleToggleLock}
             lockLabel="Mark fixed"
