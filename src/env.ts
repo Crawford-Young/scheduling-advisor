@@ -12,7 +12,6 @@ export const env = createEnv({
     UPSTASH_REDIS_REST_TOKEN: z.string().min(1),
     VAPID_PRIVATE_KEY: z.string().min(1),
     VAPID_EMAIL: z.email(),
-    TRIGGER_API_KEY: z.string().min(1),
     CALENDAR_SERVICE_IMPL: z.enum(['google-calendar']).default('google-calendar'),
     NOTIFICATION_SERVICE_IMPL: z.enum(['web-push']).default('web-push'),
     ANTHROPIC_API_KEY: z.string().min(1),
@@ -38,7 +37,6 @@ export const env = createEnv({
   client: {
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: z.string().min(1),
     NEXT_PUBLIC_APP_URL: z.url(),
-    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: z.string().min(1),
     // Ads (#129). Both optional: unset shows the Cybond unit to free members.
     // Empty or digits; empty falls back to the Cybond unit (src/lib/adsense.ts).
     NEXT_PUBLIC_ADSENSE_SLOT_CYBOND: z.string().regex(/^\d*$/).optional(),
@@ -55,7 +53,6 @@ export const env = createEnv({
     UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN,
     VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY,
     VAPID_EMAIL: process.env.VAPID_EMAIL,
-    TRIGGER_API_KEY: process.env.TRIGGER_API_KEY,
     CALENDAR_SERVICE_IMPL: process.env.CALENDAR_SERVICE_IMPL,
     NOTIFICATION_SERVICE_IMPL: process.env.NOTIFICATION_SERVICE_IMPL,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
@@ -76,7 +73,6 @@ export const env = createEnv({
     VERCEL_GIT_COMMIT_SHA: process.env.VERCEL_GIT_COMMIT_SHA,
     NEXT_PUBLIC_VAPID_PUBLIC_KEY: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
     NEXT_PUBLIC_APP_URL: process.env.NEXT_PUBLIC_APP_URL,
-    NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY: process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY,
     NEXT_PUBLIC_ADSENSE_SLOT_CYBOND: process.env.NEXT_PUBLIC_ADSENSE_SLOT_CYBOND,
     NEXT_PUBLIC_ADSENSE_DISABLED: process.env.NEXT_PUBLIC_ADSENSE_DISABLED,
   },

@@ -106,7 +106,6 @@ export default defineConfig({
         UPSTASH_REDIS_REST_TOKEN: process.env.UPSTASH_REDIS_REST_TOKEN ?? 'playwright-redis-token',
         VAPID_PRIVATE_KEY: process.env.VAPID_PRIVATE_KEY ?? 'playwright-vapid-private',
         VAPID_EMAIL: process.env.VAPID_EMAIL ?? 'playwright@example.com',
-        TRIGGER_API_KEY: process.env.TRIGGER_API_KEY ?? 'playwright-trigger-key',
         ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? 'sk-ant-playwright-test-key',
         // base64 of 32 zero bytes — valid key shape for the unauthenticated suite
         TOKEN_ENC_KEY: process.env.TOKEN_ENC_KEY ?? 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
@@ -127,8 +126,6 @@ export default defineConfig({
           process.env.STRIPE_PACK_PRICE_ID_MEDIUM ?? 'price_playwright_pack_medium',
         STRIPE_PACK_PRICE_ID_LARGE:
           process.env.STRIPE_PACK_PRICE_ID_LARGE ?? 'price_playwright_pack_large',
-        NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY:
-          process.env.NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY ?? 'pk_test_playwright',
         ...signedInServerEnv,
       },
     },
