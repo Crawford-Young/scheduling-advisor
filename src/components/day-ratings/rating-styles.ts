@@ -21,11 +21,11 @@ export const RATING_CHOSEN_CLASSES: Readonly<Record<DayRating, string>> = {
   5: 'data-[state=on]:bg-rating-5 data-[state=on]:text-rating-5-foreground data-[state=on]:hover:bg-rating-5 data-[state=on]:hover:text-rating-5-foreground',
 }
 
-/** A day or a lived week with no rating: one grey, in both themes. */
-export const NOT_RATED_CLASS = 'bg-muted-foreground/30'
+/** A day or a lived week with no rating: one neutral grey token, 3:1 in both themes. */
+export const NOT_RATED_CLASS = 'bg-rating-none'
 
-/** A week not yet lived: an empty outline. */
-export const AHEAD_CLASS = 'border border-muted-foreground/60'
+/** A week not yet lived: an empty outline, full muted-foreground for 3:1. */
+export const AHEAD_CLASS = 'border border-muted-foreground'
 
 /** A cell's focus mark: shown on tap too, so the readout line has a visible source. */
 export const CELL_FOCUS_CLASS = 'outline-offset-1 focus:outline-2 focus:outline-foreground'

@@ -70,8 +70,11 @@
 /* Day ratings 1-5 (cybond-specs#34): a muted red to a calm green, never the
    only cue (the number or an icon goes with it). Each fill clears 3:1 against
    the page and the card (a non-text mark) and its foreground clears 4.5:1 on
-   it, in both themes: tests/unit/rating-tokens.test.ts computes the ratios. */
+   it, in both themes: tests/unit/rating-tokens.test.ts computes the ratios.
+   --rating-none is the "not rated" square: a neutral grey (no hue, so it never
+   reads as a rating) that also clears 3:1 against the page and the card. */
 :root {
+  --rating-none: 134 134 141;
   --rating-1: 204 109 102;
   --rating-2: 198 115 59;
   --rating-3: 162 131 47;
@@ -84,6 +87,7 @@
   --rating-5-foreground: 24 24 27;
 }
 .dark {
+  --rating-none: 113 113 122;
   --rating-1: 186 70 62;
   --rating-2: 158 91 46;
   --rating-3: 130 106 38;

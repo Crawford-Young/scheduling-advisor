@@ -44,10 +44,10 @@ describe('LifeInWeeksView', () => {
     expect(rated).toHaveClass('bg-rating-4')
     expect(rated).toHaveAttribute('data-state', 'rated')
     const unrated = screen.getByRole('gridcell', { name: 'Week of January 1, 1990: not rated' })
-    expect(unrated).toHaveClass('bg-muted-foreground/30')
+    expect(unrated).toHaveClass('bg-rating-none')
     const ahead = screen.getByRole('gridcell', { name: 'Week of December 10, 2026: ahead' })
-    expect(ahead).toHaveClass('border')
-    expect(ahead).not.toHaveClass('bg-muted-foreground/30')
+    expect(ahead).toHaveClass('border', 'border-muted-foreground')
+    expect(ahead).not.toHaveClass('bg-rating-none')
   })
 
   it('makes this week the one tab stop', () => {

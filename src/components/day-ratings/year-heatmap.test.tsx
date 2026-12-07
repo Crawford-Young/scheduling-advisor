@@ -48,7 +48,7 @@ describe('YearHeatmapView', () => {
     const rough = screen.getByRole('gridcell', { name: /November 30, 2026/ })
     expect(rough).toHaveClass('bg-rating-1')
     const unrated = screen.getByRole('gridcell', { name: /December 2, 2026/ })
-    expect(unrated).toHaveClass('bg-muted-foreground/30')
+    expect(unrated).toHaveClass('bg-rating-none')
     expect(unrated).not.toHaveAttribute('data-rating')
   })
 

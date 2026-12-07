@@ -56,6 +56,7 @@ const config: Config = {
         'item-hover': 'rgb(var(--item-hover) / <alpha-value>)',
         // Day ratings 1-5 (cybond-specs#34), defined in globals.css.
         rating: {
+          none: 'rgb(var(--rating-none) / <alpha-value>)',
           '1': 'rgb(var(--rating-1) / <alpha-value>)',
           '1-foreground': 'rgb(var(--rating-1-foreground) / <alpha-value>)',
           '2': 'rgb(var(--rating-2) / <alpha-value>)',

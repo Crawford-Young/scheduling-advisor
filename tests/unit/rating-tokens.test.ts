@@ -18,6 +18,11 @@ const LIBRARY_CSS = readFileSync(
 
 const TEXT_CONTRAST = 4.5
 const NON_TEXT_CONTRAST = 3
+// "Not rated" is a neutral grey and every rating fill a clear hue, so the two
+// never read as each other: the spread between a colour's highest and lowest
+// channel.
+const NEUTRAL_SPREAD = 10
+const CHROMATIC_SPREAD = 50
 
 type Rgb = readonly [number, number, number]
 type Theme = 'light' | 'dark'
@@ -52,6 +57,10 @@ function contrast(a: Rgb, b: Rgb): number {
   return (hi! + 0.05) / (lo! + 0.05)
 }
 
+function spread(rgb: Rgb): number {
+  return Math.max(...rgb) - Math.min(...rgb)
+}
+
 function token(map: Map<string, Rgb>, name: string): Rgb {
   const value = map.get(name)
   if (value === undefined) throw new Error(`missing --${name}`)
@@ -83,6 +92,25 @@ describe.each(['light', 'dark'] as const)('rating tokens, %s theme', (theme) => 
     expect(contrast(fill, card)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
   })
 
+  it('not rated: its grey stands out from page and card at 3:1', () => {
+    const grey = token(app, 'rating-none')
+    expect(contrast(grey, page)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+    expect(contrast(grey, card)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+  })
+
+  it('not rated: a neutral grey, never one of the five hues', () => {
+    expect(spread(token(app, 'rating-none'))).toBeLessThanOrEqual(NEUTRAL_SPREAD)
+    for (const rating of DAY_RATINGS) {
+      expect(spread(token(app, `rating-${rating}`))).toBeGreaterThanOrEqual(CHROMATIC_SPREAD)
+    }
+  })
+
+  it('ahead: the muted-foreground outline stands out from page and card at 3:1', () => {
+    const outline = token(library, 'muted-foreground')
+    expect(contrast(outline, page)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+    expect(contrast(outline, card)).toBeGreaterThanOrEqual(NON_TEXT_CONTRAST)
+  })
+
   it('runs from a red to a green (hue order, low to high)', () => {
     const [r1, g1] = token(app, 'rating-1')
     const [r5, g5] = token(app, 'rating-5')
@@ -98,5 +126,10 @@ describe('Tailwind theme', () => {
     expect(colors.rating?.[`${rating}-foreground`]).toBe(
       `rgb(var(--rating-${rating}-foreground) / <alpha-value>)`,
     )
+  })
+
+  it('exposes rating-none from its CSS variable', () => {
+    const colors = tailwindConfig.theme?.extend?.colors as Record<string, Record<string, string>>
+    expect(colors.rating?.none).toBe('rgb(var(--rating-none) / <alpha-value>)')
   })
 })

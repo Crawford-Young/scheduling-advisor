@@ -151,7 +151,9 @@ async function tapRating(scope: Locator, rating: number): Promise<void> {
 async function saveCheckIn(page: Page): Promise<void> {
   await checkIn(page).getByRole('button', { name: 'Save check-in' }).click()
   await expect(checkIn(page).getByText('Saved.', { exact: true })).toBeVisible()
-  await expect(checkIn(page).getByRole('alert')).toBeEmpty()
+  // The card's error line is `empty:hidden`, so an empty one is out of the
+  // accessibility tree: query the element itself, not the role.
+  await expect(checkIn(page).locator('[role="alert"]')).toBeEmpty()
 }
 
 async function horizontalOverflow(page: Page): Promise<number> {
@@ -319,7 +321,7 @@ test.describe('the birth year', () => {
 
   /** Types the year until the save bar shows: typing before hydration does nothing. */
   async function enterBirthYear(page: Page, year: string): Promise<void> {
-    const field = page.getByLabel('Birth year')
+    const field = page.getByLabel('Birth year', { exact: true })
     await expect(async () => {
       await field.fill(year)
       await expect(page.getByRole('group', { name: 'Unsaved changes' })).toBeVisible({
@@ -343,7 +345,7 @@ test.describe('the birth year', () => {
     )
 
     await page.goto('/settings')
-    await expect(page.getByLabel('Birth year')).toHaveAccessibleDescription(
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveAccessibleDescription(
       'Used only to draw your life-in-weeks view. Private; never shared with friends or Cy.',
     )
     await enterBirthYear(page, String(BIRTH_YEAR))
@@ -354,14 +356,14 @@ test.describe('the birth year', () => {
     await expect(lifeGrid(page)).toBeVisible()
 
     await page.goto('/settings')
-    await expect(page.getByLabel('Birth year')).toHaveValue(String(BIRTH_YEAR))
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveValue(String(BIRTH_YEAR))
     await expect(async () => {
       await page.getByRole('button', { name: 'Clear birth year' }).click()
       await expect(page.getByRole('group', { name: 'Unsaved changes' })).toBeVisible({
         timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
       })
     }).toPass()
-    await expect(page.getByLabel('Birth year')).toHaveValue('')
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveValue('')
     await saveSettings(page)
 
     await openReflections(page)

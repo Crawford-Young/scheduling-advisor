@@ -16,7 +16,10 @@ const EPSILON_PX = 1
 // 2559px, 3.35), with the phone sidebar rail and the fab's 64px clearance.
 // Day overrides became its own section (cybond-specs#28): 1408px (1.84) in CI,
 // +162px for its heading, explanation and Add row. Headroom of about 3%.
-const MAX_SCREENS = 1.9
+// Birth year joined Profile (cybond-specs#34), measured 2026-12-07 at 375x812:
+// 1382px of a 700px scroller (1.97; 1.80 without it), +120px for its label,
+// field and two-line privacy note. No horizontal overflow. Headroom of about 4%.
+const MAX_SCREENS = 2.05
 
 test.use({ viewport: PHONE_VIEWPORT })
 

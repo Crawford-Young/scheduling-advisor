@@ -53,6 +53,13 @@ describe('YourDays', () => {
         .getAllByRole('listitem')
         .map((li) => li.textContent),
     ).toEqual(['Not rated', 'Ahead'])
+    // The key paints its swatches the way the grid paints its squares.
+    const [notRated, ahead] = within(key)
+      .getAllByRole('listitem')
+      .map((li) => li.querySelector('span'))
+    expect(notRated).toHaveClass('bg-rating-none')
+    expect(ahead).toHaveClass('border', 'border-muted-foreground')
+    expect(ahead).not.toHaveClass('bg-rating-none')
   })
 
   it('gives each tab a 44 px target', () => {
