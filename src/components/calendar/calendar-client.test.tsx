@@ -2917,6 +2917,27 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('names the fixed occurrence when "All in series" is refused for one', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error: 'A fixed event in this series would move — change it individually or unfix it first',
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'A fixed event in this series would move — change it individually or unfix it first',
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
   it('asks nothing for a group drag, even one holding a series occurrence', async () => {
     const user = userEvent.setup()
     renderSeries()
@@ -3068,6 +3089,28 @@ describe('CalendarClient — This event / All in series', () => {
     expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
     expect(refreshMock).not.toHaveBeenCalled()
     expect(token()).toBe('1')
+  })
+
+  it('says the series itself was not updated when only its write failed', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error:
+        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(token()).toBe('1'))
   })
 
   it('toasts and still refreshes when an "All in series" edit fails', async () => {

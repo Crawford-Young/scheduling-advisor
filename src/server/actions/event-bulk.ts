@@ -7,12 +7,16 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
+import { reportError } from '@/lib/report-error'
 import {
   deleteEventsSchema,
   editEventsSchema,
   moveEventsSchema,
+  SERIES_FIXED_ERROR,
+  SERIES_UPDATE_ERROR,
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
+import { shiftSeriesRule, type SeriesRulePatch } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -137,10 +141,13 @@ export async function deleteEvents(input: unknown): Promise<Result<{ count: numb
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new length, in ONE statement (neon-http has no
  * transactions, so one statement is the only all-or-nothing write). `fields`
- * are written as given, to those rows and to the series row, so occurrences
- * generated later carry them; the series' rule is not changed. Moving a fixed
- * row needs `allowFixed` (a person confirmed it) or `fields.fixed: false`,
- * like `updateEvent`; Cy never reaches this file.
+ * are written as given, to those rows and to the series row, and a time change
+ * moves the series' rule the same way (`shiftSeriesRule`), so occurrences
+ * generated later match; that series write is one more statement, and if it
+ * fails after the occurrences moved it is reported and the call says so.
+ * Moving a fixed row needs `allowFixed` (a person confirmed it) or
+ * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
+ * edited one gets its own message. Cy never reaches this file.
  */
 export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ count: number }>> {
   const userId = await sessionUserId()
@@ -155,6 +162,7 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
       startAt: events.startAt,
       endAt: events.endAt,
       allDay: events.allDay,
+      fixed: events.fixed,
     })
     .from(events)
     .where(and(eq(events.id, eventId), eq(events.userId, userId)))
@@ -165,7 +173,18 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
 
   const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
   const [series] = await db
-    .select({ timeZone: eventSeries.timeZone })
+    .select({
+      freq: eventSeries.freq,
+      weekdays: eventSeries.weekdays,
+      dayOfMonth: eventSeries.dayOfMonth,
+      nthOrdinal: eventSeries.nthOrdinal,
+      nthWeekday: eventSeries.nthWeekday,
+      month: eventSeries.month,
+      startMinutes: eventSeries.startMinutes,
+      durationMin: eventSeries.durationMin,
+      timeZone: eventSeries.timeZone,
+      until: eventSeries.until,
+    })
     .from(eventSeries)
     .where(seriesWhere)
     .limit(1)
@@ -179,6 +198,7 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
   )
 
   let time: Record<string, unknown> = {}
+  let rule: SeriesRulePatch | Record<string, never> = {}
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -189,12 +209,13 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
     if (changed) {
       if (edited.startAt === null) return { error: NO_TIME }
       if (fields.fixed !== false && allowFixed !== true) {
+        if (edited.fixed) return { error: FIXED_EVENT_ERROR }
         const fixedRows = await db
           .select({ id: events.id })
           .from(events)
           .where(and(targets, eq(events.fixed, true)))
           .limit(1)
-        if (fixedRows.length > 0) return { error: FIXED_EVENT_ERROR }
+        if (fixedRows.length > 0) return { error: SERIES_FIXED_ERROR }
       }
       const zone = series.timeZone ?? 'UTC'
       const shift = wallClockShiftSeconds(zone, edited.startAt, start)
@@ -208,6 +229,11 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
         // A moved start re-arms the reminder, as moveEvents and updateEvent do.
         ...(shift !== 0 ? { reminderSentAt: null } : {}),
       }
+      rule = shiftSeriesRule(series, {
+        shiftSeconds: shift,
+        lengthSeconds: length,
+        newStart: start,
+      })
     }
   }
   const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
@@ -218,11 +244,18 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
     .where(targets)
     .returning({ id: events.id })
 
-  if (Object.keys(fields).length > 0) {
-    await db
-      .update(eventSeries)
-      .set({ ...fields, updatedAt: now })
-      .where(seriesWhere)
+  const seriesValues = { ...fields, ...rule }
+  if (Object.keys(seriesValues).length > 0) {
+    try {
+      await db
+        .update(eventSeries)
+        .set({ ...seriesValues, updatedAt: now })
+        .where(seriesWhere)
+    } catch (err) {
+      reportError(err)
+      revalidateCalendar()
+      return { error: SERIES_UPDATE_ERROR }
+    }
   }
 
   revalidateCalendar()

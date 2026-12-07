@@ -118,3 +118,11 @@ export const updateSeriesOccurrencesSchema = z
   })
 
 export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
+
+/** "All in series" refused: an occurrence other than the edited one is fixed. */
+export const SERIES_FIXED_ERROR =
+  'A fixed event in this series would move — change it individually or unfix it first'
+
+/** "All in series" changed the occurrences, but the series row's write failed. */
+export const SERIES_UPDATE_ERROR =
+  "Upcoming events changed, but the series couldn't be updated — events added later may not match"

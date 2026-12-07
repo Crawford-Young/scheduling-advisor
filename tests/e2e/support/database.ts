@@ -692,6 +692,7 @@ export interface SeriesSeed {
 /** The series row as `seriesRow` reads it back. */
 export interface StoredSeries {
   readonly title: string
+  readonly weekdays: readonly number[] | null
   readonly startMinutes: number
   readonly durationMin: number
 }
@@ -728,6 +729,7 @@ export async function seriesRow(seriesId: string): Promise<StoredSeries | undefi
   const [row] = await db
     .select({
       title: schema.eventSeries.title,
+      weekdays: schema.eventSeries.weekdays,
       startMinutes: schema.eventSeries.startMinutes,
       durationMin: schema.eventSeries.durationMin,
     })

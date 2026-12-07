@@ -263,10 +263,12 @@ test.describe('at 1280px', () => {
     await expect
       .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })
       .toEqual(shifted(before, [seeded.editedId, ...seeded.upcomingIds], SHIFT_MS))
-    // The series' rule keeps its time: occurrences generated later keep the old one.
+    // The series' rule moves with them, so occurrences generated later land
+    // on Wednesday an hour later too.
     expect(await seriesRow(seeded.seriesId)).toEqual({
       title: prefix,
-      startMinutes: MORNING_HOUR_UTC * MINUTES_PER_HOUR,
+      weekdays: [WEDNESDAY],
+      startMinutes: (MORNING_HOUR_UTC + 1) * MINUTES_PER_HOUR,
       durationMin: MINUTES_PER_HOUR,
     })
     await expect(question(page)).toHaveCount(0)
