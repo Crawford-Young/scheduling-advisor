@@ -92,15 +92,17 @@ test('pages the table 20 rows at a time, sorted by title', async ({ page }) => {
   await openEvents(page)
   await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
   await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.reading)
-  await expect(page.getByText('Page 1 of 2')).toBeVisible()
+  await expect(page.getByText('Page 1 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Previous page' })).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Next page' }).click()
   await expect(page).toHaveURL(/\/events\?page=2$/)
   await expect(bodyRows(page)).toHaveCount(LAST_PAGE_ROWS)
-  await expect(page.getByText('Page 2 of 2')).toBeVisible()
+  await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0)
-  await expect(page.getByRole('cell', { name: EVENTS_TABLE_TITLES.standup })).toBeVisible()
+  await expect(
+    page.getByRole('cell', { name: EVENTS_TABLE_TITLES.standup, exact: true }),
+  ).toBeVisible()
 
   await page.getByRole('link', { name: 'Previous page' }).click()
   await expect(page).toHaveURL(/\/events$/)
@@ -109,7 +111,7 @@ test('pages the table 20 rows at a time, sorted by title', async ({ page }) => {
 
 test('a page past the last shows the last page', async ({ page }) => {
   await openEvents(page, '/events?page=9')
-  await expect(page.getByText('Page 2 of 2')).toBeVisible()
+  await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
   await expect(bodyRows(page)).toHaveCount(LAST_PAGE_ROWS)
 })
 
@@ -124,7 +126,7 @@ test('searches titles once typing pauses, back on page one', async ({ page }) =>
   }).toPass()
   await expect(bodyRows(page)).toHaveCount(SEARCH_MATCHES.length)
   for (const title of SEARCH_MATCHES) {
-    await expect(page.getByRole('cell', { name: title })).toBeVisible()
+    await expect(page.getByRole('cell', { name: title, exact: true })).toBeVisible()
   }
   await expect(page.getByRole('navigation', { name: 'Pages' })).toHaveCount(0)
 
@@ -140,7 +142,9 @@ test('filters by type and by tracking', async ({ page }) => {
   await openEvents(page)
   await choose(page, 'Type', 'Repeating', /[?&]type=repeating$/)
   await expect(bodyRows(page)).toHaveCount(Object.keys(EVENTS_TABLE_TITLES).length)
-  await expect(page.getByRole('cell', { name: eventsTableOneOffTitle(1) })).toHaveCount(0)
+  await expect(
+    page.getByRole('cell', { name: eventsTableOneOffTitle(1), exact: true }),
+  ).toHaveCount(0)
 
   await choose(page, 'Tracking', 'Not tracked', /[?&]type=repeating&tracking=untracked$/)
   await expect(bodyRows(page)).toHaveCount(1)
