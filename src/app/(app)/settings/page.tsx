@@ -6,6 +6,7 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
+import { ScrollToHash } from './scroll-to-hash'
 import { env } from '@/env'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
@@ -25,6 +26,7 @@ export default async function SettingsPage() {
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <div className="mx-auto max-w-2xl">
+        <ScrollToHash />
         <h1 className="text-foreground mb-6 text-2xl font-bold tracking-tight">Settings</h1>
         <SettingsForm
           initialName={user?.name ?? ''}
