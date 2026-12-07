@@ -161,7 +161,7 @@ export function SettingsForm({
 
   return (
     <div ref={formRef} tabIndex={-1} data-settings-form className="outline-none">
-      <StaggerReveal className="space-y-6 pb-16">
+      <StaggerReveal className="space-y-6">
         <ProfileSection
           draft={draft.profile}
           onChange={(profile) => edit({ profile })}
@@ -178,7 +178,9 @@ export function SettingsForm({
         {children}
       </StaggerReveal>
       {dirty && (
-        <StickyActionBar label="Unsaved changes" className="mt-6">
+        // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
+        // so from md the fab clearance moves above the bar (md:mt-24).
+        <StickyActionBar label="Unsaved changes" className="mt-6 md:mt-24">
           {errorLines.map((line) => (
             <p
               key={`${line.id}-${attempt}`}

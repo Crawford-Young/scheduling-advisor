@@ -150,7 +150,16 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </header>
           }
         >
-          <div className="h-full p-4 sm:p-6">{children}</div>
+          {/* Grows with its page (main is a column flex box around it, see
+              globals.css), so the bottom gutter follows long content. From md
+              it clears the fixed Cy fab: 96px, the fab's 56px, its 24px inset
+              and a 16px gap; chat hides the fab and opts out (data-no-fab). */}
+          <div
+            data-app-content
+            className="flex-[1_0_auto] p-4 sm:p-6 md:pb-24 md:has-[[data-no-fab]]:pb-6"
+          >
+            {children}
+          </div>
         </AppShell>
         <BottomTabBar
           tabs={navItems.map((item) => ({

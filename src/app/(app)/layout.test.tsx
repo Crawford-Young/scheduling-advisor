@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { render, screen, within } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -172,6 +174,41 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).toContain('sm:p-6')
     expect(tokens).not.toContain('p-3')
     expect(tokens).not.toContain('p-6')
+  })
+
+  it('grows the padded wrapper with its page, so the bottom gutter follows long content', async () => {
+    await renderLayout()
+
+    const body = screen.getByText('page body').parentElement as HTMLElement
+    expect(body.parentElement).toBe(screen.getByRole('main'))
+    expect(body).toHaveAttribute('data-app-content')
+    const tokens = body.className.split(/\s+/)
+    // At least main's height, never shrunk below its content: a fixed h-full
+    // let a long page overflow past its own bottom padding.
+    expect(tokens).toContain('flex-[1_0_auto]')
+    expect(tokens).not.toContain('h-full')
+  })
+
+  it('clears the desktop Cy fab under the last row, except where the fab is hidden', async () => {
+    await renderLayout()
+
+    const tokens = (screen.getByText('page body').parentElement as HTMLElement).className.split(
+      /\s+/,
+    )
+    // 96px: the fab's 56px, its 24px inset and a 16px gap. Phones have no fab.
+    expect(tokens).toContain('md:pb-24')
+    expect(tokens).toContain('md:has-[[data-no-fab]]:pb-6')
+  })
+
+  it('makes main a column flex box around the wrapper, so the wrapper fills it', () => {
+    const css = readFileSync(path.resolve(__dirname, '../globals.css'), 'utf8')
+    const rule = /main:has\(> \[data-app-content\]\)\s*\{([^}]*)\}/.exec(css)
+    expect(rule).not.toBeNull()
+    expect(rule![1]).toMatch(/display:\s*flex;/)
+    expect(rule![1]).toMatch(/flex-direction:\s*column;/)
+    // The scroller holds its absolute boxes (sr-only live regions), or they
+    // overflow the fixed shell and a scroll-into-view shifts the whole app.
+    expect(rule![1]).toMatch(/position:\s*relative;/)
   })
 
   it('pins the shell to the viewport by its insets, which AdSense never rewrites (#152)', async () => {
