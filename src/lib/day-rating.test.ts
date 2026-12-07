@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest'
+import {
+  DAY_RATINGS,
+  DAY_RATING_LABELS,
+  FUTURE_DATE_ERROR,
+  HEATMAP_DAYS,
+  MAX_BIRTH_AGE,
+  MIN_BIRTH_AGE,
+  RATING_WINDOW_DAYS,
+  STALE_DATE_ERROR,
+  birthYearBounds,
+  birthYearSchema,
+  clearDayRatingSchema,
+  dayRatingDateError,
+  daysBefore,
+  isDayRating,
+  setDayRatingSchema,
+} from './day-rating'
+
+const NOW = new Date('2026-12-07T12:00:00Z')
+
+describe('the rating scale', () => {
+  it('runs 1 to 5, each with a word', () => {
+    expect(DAY_RATINGS).toEqual([1, 2, 3, 4, 5])
+    expect(DAY_RATINGS.map((r) => DAY_RATING_LABELS[r])).toEqual([
+      'Rough',
+      'Hard',
+      'Okay',
+      'Good',
+      'Great',
+    ])
+  })
+
+  it.each([
+    [1, true],
+    [5, true],
+    [0, false],
+    [6, false],
+    [2.5, false],
+    ['3', false],
+    [null, false],
+  ])('isDayRating(%s) is %s', (value, expected) => {
+    expect(isDayRating(value)).toBe(expected)
+  })
+})
+
+describe('setDayRatingSchema', () => {
+  it('accepts a YYYY-MM-DD date and a whole rating 1-5', () => {
+    expect(setDayRatingSchema.parse({ date: '2026-12-07', rating: 4 })).toEqual({
+      date: '2026-12-07',
+      rating: 4,
+    })
+  })
+
+  it.each([
+    [{ date: '2026-12-07', rating: 0 }],
+    [{ date: '2026-12-07', rating: 6 }],
+    [{ date: '2026-12-07', rating: 3.5 }],
+    [{ date: '2026-12-07', rating: '3' }],
+    [{ date: '2026-12-07' }],
+    [{ rating: 3 }],
+    [{ date: '2026-13-01', rating: 3 }],
+    [{ date: '2026-02-30', rating: 3 }],
+    [{ date: '07/12/2026', rating: 3 }],
+    [{ date: '2026-12-07T00:00:00Z', rating: 3 }],
+    // Identity comes from auth(), never the payload.
+    [{ date: '2026-12-07', rating: 3, userId: 'someone-else' }],
+  ])('rejects %j', (input) => {
+    expect(setDayRatingSchema.safeParse(input).success).toBe(false)
+  })
+})
+
+describe('clearDayRatingSchema', () => {
+  it('takes only a date', () => {
+    expect(clearDayRatingSchema.parse({ date: '2026-12-01' })).toEqual({ date: '2026-12-01' })
+    expect(clearDayRatingSchema.safeParse({ date: '2026-12-01', rating: 3 }).success).toBe(false)
+    expect(clearDayRatingSchema.safeParse({ date: 'today' }).success).toBe(false)
+  })
+})
+
+describe('daysBefore', () => {
+  it('counts calendar days between two local dates, across months and years', () => {
+    expect(daysBefore('2026-12-07', '2026-12-07')).toBe(0)
+    expect(daysBefore('2026-12-01', '2026-12-07')).toBe(6)
+    expect(daysBefore('2026-12-31', '2027-01-01')).toBe(1)
+    expect(daysBefore('2026-12-08', '2026-12-07')).toBe(-1)
+  })
+
+  it('ignores DST: dates are calendar days, not 24 h spans', () => {
+    expect(daysBefore('2026-03-07', '2026-03-09')).toBe(2)
+    expect(daysBefore('2026-10-31', '2026-11-02')).toBe(2)
+  })
+})
+
+describe('dayRatingDateError', () => {
+  const TODAY = '2026-12-07'
+
+  it('allows today and up to RATING_WINDOW_DAYS before it', () => {
+    expect(RATING_WINDOW_DAYS).toBe(7)
+    expect(dayRatingDateError(TODAY, TODAY)).toBeNull()
+    expect(dayRatingDateError('2026-11-30', TODAY)).toBeNull()
+  })
+
+  it('refuses a future date', () => {
+    expect(dayRatingDateError('2026-12-08', TODAY)).toBe(FUTURE_DATE_ERROR)
+  })
+
+  it('refuses a date older than the window', () => {
+    expect(dayRatingDateError('2026-11-29', TODAY)).toBe(STALE_DATE_ERROR)
+  })
+})
+
+describe('birth year', () => {
+  it('runs from 120 to 13 years before the current year', () => {
+    expect(MIN_BIRTH_AGE).toBe(13)
+    expect(MAX_BIRTH_AGE).toBe(120)
+    expect(birthYearBounds(NOW)).toEqual({ min: 1906, max: 2013 })
+  })
+
+  it('accepts a year in bounds and null (clears it)', () => {
+    const schema = birthYearSchema(NOW)
+    expect(schema.parse(1906)).toBe(1906)
+    expect(schema.parse(2013)).toBe(2013)
+    expect(schema.parse(null)).toBeNull()
+  })
+
+  it.each([[1905], [2014], [1990.5], ['1990'], [undefined]])('rejects %j', (value) => {
+    expect(birthYearSchema(NOW).safeParse(value).success).toBe(false)
+  })
+})
+
+describe('HEATMAP_DAYS', () => {
+  it('covers 53 whole weeks, so a year always fills the grid', () => {
+    const DAYS_PER_WEEK = 7
+    expect(HEATMAP_DAYS).toBe(53 * DAYS_PER_WEEK)
+  })
+})

@@ -1,0 +1,99 @@
+// Pure core of day ratings (cybond-specs#34): one private 1-5 rating per local
+// day, plus the optional birth year that sizes the owner's life-in-weeks view.
+// No server dependencies, so the actions, the queries and the UI share it.
+//
+// A date is the viewer's LOCAL calendar date as `YYYY-MM-DD` (Postgres `date`,
+// read back as text). "Today" is `localDateKey(now, <tz cookie zone>)`; the
+// server never trusts a client's idea of today.
+import { z } from 'zod'
+
+export const MIN_DAY_RATING = 1
+export const MAX_DAY_RATING = 5
+
+export type DayRating = 1 | 2 | 3 | 4 | 5
+
+/** The scale, low to high. */
+export const DAY_RATINGS: readonly DayRating[] = [1, 2, 3, 4, 5]
+
+/** One word per rating; the legend and the rating control's hints read these. */
+export const DAY_RATING_LABELS: Readonly<Record<DayRating, string>> = {
+  1: 'Rough',
+  2: 'Hard',
+  3: 'Okay',
+  4: 'Good',
+  5: 'Great',
+}
+
+/** How many days back a rating may still be set or cleared (today is day 0). */
+export const RATING_WINDOW_DAYS = 7
+
+const DAYS_PER_WEEK = 7
+const HEATMAP_WEEKS = 53
+
+/** The year heatmap's span: 53 whole weeks, so a year always fills the grid. */
+export const HEATMAP_DAYS = HEATMAP_WEEKS * DAYS_PER_WEEK
+
+/** The youngest age the birth year allows (the app's minimum age). */
+export const MIN_BIRTH_AGE = 13
+/** The oldest age the birth year allows. */
+export const MAX_BIRTH_AGE = 120
+
+export const FUTURE_DATE_ERROR = 'You can only rate today or an earlier day'
+export const STALE_DATE_ERROR = `You can only rate the last ${RATING_WINDOW_DAYS} days`
+
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export function isDayRating(value: unknown): value is DayRating {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_DAY_RATING &&
+    value <= MAX_DAY_RATING
+  )
+}
+
+// `z.iso.date()` is strict `YYYY-MM-DD` and refuses impossible dates (Feb 30).
+const localDateSchema = z.iso.date()
+
+export const setDayRatingSchema = z.strictObject({
+  date: localDateSchema,
+  rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING),
+})
+export type SetDayRatingInput = z.infer<typeof setDayRatingSchema>
+
+export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })
+export type ClearDayRatingInput = z.infer<typeof clearDayRatingSchema>
+
+function dateToUtcMs(date: string): number {
+  return Date.parse(`${date}T00:00:00Z`)
+}
+
+/** Calendar days from `date` to `today` (both `YYYY-MM-DD`); negative when `date` is later. */
+export function daysBefore(date: string, today: string): number {
+  return Math.round((dateToUtcMs(today) - dateToUtcMs(date)) / DAY_MS)
+}
+
+/** Why `date` cannot be rated when it is `today`, or null when it can. */
+export function dayRatingDateError(date: string, today: string): string | null {
+  const back = daysBefore(date, today)
+  if (back < 0) return FUTURE_DATE_ERROR
+  if (back > RATING_WINDOW_DAYS) return STALE_DATE_ERROR
+  return null
+}
+
+export interface BirthYearBounds {
+  readonly min: number
+  readonly max: number
+}
+
+/** The allowed birth years at `now` (UTC year; a day either side of New Year is moot). */
+export function birthYearBounds(now: Date): BirthYearBounds {
+  const year = now.getUTCFullYear()
+  return { min: year - MAX_BIRTH_AGE, max: year - MIN_BIRTH_AGE }
+}
+
+/** A birth year within the bounds at `now`, or null to clear it. */
+export function birthYearSchema(now: Date): z.ZodNullable<z.ZodInt> {
+  const { min, max } = birthYearBounds(now)
+  return z.int().min(min).max(max).nullable()
+}
