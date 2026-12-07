@@ -16,13 +16,19 @@ describe('ScrollToHash', () => {
   it('scrolls the hashed section into view on mount', () => {
     window.location.hash = '#integrations'
     render(<ScrollToHash />)
-    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start' })
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' })
   })
 
   it('does nothing without a hash or for an unknown id', () => {
     render(<ScrollToHash />)
     window.location.hash = '#nope'
     render(<ScrollToHash />)
+    expect(scrollIntoView).not.toHaveBeenCalled()
+  })
+
+  it('ignores a malformed fragment instead of throwing', () => {
+    window.location.hash = '#%'
+    expect(() => render(<ScrollToHash />)).not.toThrow()
     expect(scrollIntoView).not.toHaveBeenCalled()
   })
 
