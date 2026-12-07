@@ -14,7 +14,7 @@ export default function GlobalError({
   useReportBoundaryError(error)
   return (
     <html lang="en" className="dark">
-      <body className="flex min-h-screen items-center justify-center">
+      <body className="flex min-h-dvh items-center justify-center">
         <RouteErrorFallback error={error} reset={reset} />
       </body>
     </html>

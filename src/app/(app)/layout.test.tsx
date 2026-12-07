@@ -244,9 +244,7 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     await renderLayout()
 
     const root = screen.getByRole('main').parentElement?.parentElement as HTMLElement
-    expect(root.className.split(/\s+/)).toContain(
-      'max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]',
-    )
+    expect(root.className.split(/\s+/)).toContain('max-md:bottom-(--tab-bar-clearance)')
   })
 
   it('keeps the shell out of the notch: top, left and right safe-area padding (landscape)', async () => {
@@ -266,7 +264,7 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     await renderLayout()
 
     expect(toasterProps.mobileOffset).toEqual({
-      bottom: 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)',
+      bottom: 'calc(var(--tab-bar-clearance) + 0.5rem)',
     })
   })
 

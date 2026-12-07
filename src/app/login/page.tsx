@@ -35,7 +35,7 @@ const POLICY_LINK_CLASS = 'inline-flex min-h-11 items-center underline-offset-4 
  */
 export default function LoginPage(): React.JSX.Element {
   return (
-    <main className="bg-background relative flex min-h-screen flex-col items-center justify-center px-4">
+    <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">
       <LoginAmbient />
       <div className="relative flex w-full max-w-sm flex-col items-center gap-8 py-12">
         <div className="flex flex-col items-center gap-3 text-center">

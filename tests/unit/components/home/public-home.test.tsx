@@ -20,6 +20,15 @@ describe('PublicHome', () => {
     expect(within(main).getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
   })
 
+  // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
+  // hidden, so a min-h-screen page always scrolls a little.
+  it('fills the dynamic viewport height, not the toolbar-hidden 100vh', () => {
+    renderHome()
+    const tokens = screen.getByRole('main').className.split(/\s+/)
+    expect(tokens).toContain('min-h-dvh')
+    expect(tokens).not.toContain('min-h-screen')
+  })
+
   it('has a Google Calendar h2', () => {
     renderHome()
     expect(screen.getByRole('heading', { level: 2, name: /google calendar/i })).toBeInTheDocument()

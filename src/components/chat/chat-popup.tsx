@@ -249,7 +249,7 @@ export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX
       id={PANEL_ID}
       data-testid="chat-popup-panel"
       style={isPhone ? undefined : panelStyle}
-      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)] max-md:h-[min(560px,calc(100dvh-9rem-env(safe-area-inset-bottom)))] max-md:w-[calc(100vw-2rem)]"
+      className="border-border bg-background inset-y-auto right-6 bottom-6 h-[min(560px,calc(100dvh-5rem))] w-[min(380px,calc(100vw-3rem))] rounded-lg border shadow-xl max-md:right-4 max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)] max-md:h-[min(560px,calc(100dvh-var(--tab-bar-clearance)-5rem))] max-md:w-[calc(100vw-2rem)]"
       header={
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {/* On a phone the header has no room for both: the title outranks the avatar. */}
