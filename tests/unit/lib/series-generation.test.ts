@@ -4,6 +4,7 @@ import {
   generateSeriesSeeds,
   nextGeneratedThrough,
   resolveGenerationWindow,
+  ruleEditWindow,
   type GenerationSeries,
   type GenerationWindow,
 } from '@/lib/series-generation'
@@ -451,6 +452,136 @@ describe('generateSeriesSeeds — DST (America/New_York)', () => {
       iso('2026-10-31T09:00:00.000Z'), // EDT (-4)
       iso('2026-11-01T10:00:00.000Z'), // EST (-5): still 05:00 local
       iso('2026-11-02T10:00:00.000Z'), // EST (-5)
+    ])
+  })
+})
+
+// #202: a rule edit regenerates from now, but never before the series' first
+// day (its stored start), and a series starting past the horizon keeps rows.
+describe('ruleEditWindow', () => {
+  // Thursday 2027-01-07, 12:00 New York.
+  const now = new Date('2027-01-07T17:00:00.000Z')
+
+  // A Shift drag over Mon–Wed 2027-01-18..20 at 09:00 New York (createDaySeries),
+  // as updateSeries sees it after a rule edit: mark reset to now.
+  function editedDaySeries(overrides: Partial<GenerationSeries> = {}): GenerationSeries {
+    return makeSeries({
+      freq: 'weekly',
+      weekdays: [1, 2, 3],
+      timeZone: NY,
+      startMinutes: 9 * 60,
+      until: new Date('2027-01-21T04:59:59.999Z'), // Wed 23:59:59.999 EST
+      generatedThrough: now,
+      ...overrides,
+    })
+  }
+  const DAY_START = new Date('2027-01-18T14:00:00.000Z') // Mon 09:00 EST
+
+  function seedsAfterEdit(series: GenerationSeries, startsAt: Date | null): string[] {
+    const window = ruleEditWindow(now, { startsAt, timeZone: series.timeZone })
+    return starts(generateSeriesSeeds({ series, window }))
+  }
+
+  it('null start: the plain sliding window from now (unchanged behaviour)', () => {
+    expect(ruleEditWindow(now, { startsAt: null, timeZone: NY })).toEqual(
+      resolveGenerationWindow(now),
+    )
+  })
+
+  it('a start already behind now: the plain sliding window from now', () => {
+    const startsAt = new Date('2026-12-01T14:00:00.000Z')
+    expect(ruleEditWindow(now, { startsAt, timeZone: NY })).toEqual(resolveGenerationWindow(now))
+  })
+
+  it('a time edit of a day series adds no days before the dragged span', () => {
+    const series = editedDaySeries({ startMinutes: 10 * 60 })
+    // Without a stored start the window from now also fills the week before.
+    expect(starts(generateSeriesSeeds({ series, window: resolveGenerationWindow(now) }))).toEqual(
+      expect.arrayContaining([iso('2027-01-11T15:00:00.000Z')]),
+    )
+    expect(seedsAfterEdit(series, DAY_START)).toEqual([
+      iso('2027-01-18T15:00:00.000Z'),
+      iso('2027-01-19T15:00:00.000Z'),
+      iso('2027-01-20T15:00:00.000Z'),
+    ])
+  })
+
+  it('an earlier-time edit keeps the first day (the floor is the local day, not the instant)', () => {
+    const series = editedDaySeries({ startMinutes: 8 * 60 })
+    expect(seedsAfterEdit(series, DAY_START)).toEqual([
+      iso('2027-01-18T13:00:00.000Z'),
+      iso('2027-01-19T13:00:00.000Z'),
+      iso('2027-01-20T13:00:00.000Z'),
+    ])
+  })
+
+  it('a series starting past the 8-week horizon keeps its rows', () => {
+    // Mon–Wed 2027-04-12..14 at 09:00 New York (EDT), 13+ weeks after now.
+    const startsAt = new Date('2027-04-12T13:00:00.000Z')
+    const series = editedDaySeries({
+      startMinutes: 10 * 60,
+      until: new Date('2027-04-15T03:59:59.999Z'),
+    })
+    // The window from now never reaches the dragged days (and fills the weeks
+    // before them instead).
+    const fromNow = starts(generateSeriesSeeds({ series, window: resolveGenerationWindow(now) }))
+    expect(fromNow).not.toContain(iso('2027-04-12T14:00:00.000Z'))
+    expect(fromNow).toContain(iso('2027-01-11T15:00:00.000Z'))
+    const window = ruleEditWindow(now, { startsAt, timeZone: NY })
+    expect(window.from.toISOString()).toBe(iso('2027-04-12T04:00:00.000Z'))
+    expect(window.to.getTime() - window.from.getTime()).toBe(HORIZON_WEEKS * MS_PER_WEEK)
+    expect(seedsAfterEdit(series, startsAt)).toEqual([
+      iso('2027-04-12T14:00:00.000Z'),
+      iso('2027-04-13T14:00:00.000Z'),
+      iso('2027-04-14T14:00:00.000Z'),
+    ])
+  })
+
+  it('an end-dated series that started before now regenerates exactly as before', () => {
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [1, 3, 5],
+      timeZone: NY,
+      until: new Date('2027-02-01T04:59:59.999Z'),
+      generatedThrough: now,
+    })
+    const startsAt = new Date('2026-12-07T15:00:00.000Z')
+    expect(seedsAfterEdit(series, startsAt)).toEqual(
+      starts(generateSeriesSeeds({ series, window: resolveGenerationWindow(now) })),
+    )
+    expect(seedsAfterEdit(series, startsAt)[0]).toBe(iso('2027-01-08T15:00:00.000Z'))
+  })
+
+  it("floors at the start's day in the series' zone, not the UTC day", () => {
+    // Mon 2027-01-18 23:30 New York is already Tuesday in UTC.
+    const startsAt = new Date('2027-01-19T04:30:00.000Z')
+    expect(ruleEditWindow(now, { startsAt, timeZone: NY }).from.toISOString()).toBe(
+      iso('2027-01-18T05:00:00.000Z'),
+    )
+    expect(ruleEditWindow(now, { startsAt, timeZone: null }).from.toISOString()).toBe(
+      iso('2027-01-19T00:00:00.000Z'),
+    )
+  })
+
+  it('a day series spanning the spring-forward change keeps every dragged day', () => {
+    // Shift drag Sat 2027-03-13 → Mon 2027-03-15 at 09:00 New York; clocks
+    // spring forward on Sunday 2027-03-14. Edited to 08:00.
+    const dstNow = new Date('2027-03-04T17:00:00.000Z')
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [6, 0, 1],
+      timeZone: NY,
+      startMinutes: 8 * 60,
+      until: new Date('2027-03-16T03:59:59.999Z'), // Mon 23:59:59.999 EDT
+      generatedThrough: dstNow,
+    })
+    const startsAt = new Date('2027-03-13T14:00:00.000Z') // Sat 09:00 EST
+    const window = ruleEditWindow(dstNow, { startsAt, timeZone: NY })
+    expect(window.from.toISOString()).toBe(iso('2027-03-13T05:00:00.000Z'))
+    expect(starts(generateSeriesSeeds({ series, window }))).toEqual([
+      iso('2027-03-13T13:00:00.000Z'), // EST (-5): 08:00 local
+      iso('2027-03-14T12:00:00.000Z'), // EDT (-4)
+      iso('2027-03-15T12:00:00.000Z'), // EDT (-4)
     ])
   })
 })

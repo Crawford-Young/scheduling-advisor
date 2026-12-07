@@ -1,0 +1,1 @@
+ALTER TABLE "event_series" ADD COLUMN "starts_at" timestamp with time zone;
