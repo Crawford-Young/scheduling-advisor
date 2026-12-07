@@ -58,9 +58,30 @@
   }
 }
 
+/* Phone tab bar (BottomTabBar). The ONE height every phone surface clearing the
+   bar reads: the bar itself, the shell's bottom inset, toasts, the Cy panel.
+   rem, so it grows with the reader's font size; the clearance adds the
+   home-indicator inset. Names mirrored in src/lib/tab-bar.ts. */
+:root {
+  --tab-bar-height: 4rem;
+  --tab-bar-clearance: calc(var(--tab-bar-height) + env(safe-area-inset-bottom));
+}
+
+/* iOS Safari zooms the page when an editable control under 16px takes focus
+   and leaves it zoomed, which strands the fixed tab bar off the visible bottom.
+   Phones get 16px controls; unlayered, so it outranks a `text-sm` utility. */
+@media (width < 48rem) {
+  input,
+  textarea,
+  select {
+    font-size: max(1rem, 16px);
+  }
+}
+
 /* In-page anchor navs (Settings section tabs) scroll AppShell's <main>, not the
-   document — the shell root is h-screen overflow-hidden. <main> is rendered by
-   the library and takes no className from the app, so the rule lives here. */
+   document — the shell root is fixed to the viewport with overflow hidden.
+   <main> is rendered by the library and takes no className from the app, so the
+   rule lives here. */
 @media (prefers-reduced-motion: no-preference) {
   main {
     scroll-behavior: smooth;

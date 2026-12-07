@@ -66,13 +66,15 @@ describe('BottomTabBar', () => {
         'bottom-0',
         'md:hidden',
         'pb-[env(safe-area-inset-bottom)]',
+        // One height shared with the shell inset: the bar ends where main does.
+        'h-(--tab-bar-clearance)',
       ]),
     )
   })
 
-  it('gives every tab a 64px-tall, full-cell target (at least 44px)', () => {
+  it('gives every tab a full-cell target that fills the bar', () => {
     render(<BottomTabBar tabs={TABS} />)
-    expect(tokens(screen.getByRole('list'))).toEqual(expect.arrayContaining(['grid', 'h-16']))
+    expect(tokens(screen.getByRole('list'))).toEqual(expect.arrayContaining(['grid', 'h-full']))
     for (const link of screen.getAllByRole('link')) {
       expect(tokens(link)).toEqual(expect.arrayContaining(['h-full', 'w-full']))
     }

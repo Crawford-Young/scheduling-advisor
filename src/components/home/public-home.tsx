@@ -18,7 +18,7 @@ const LINK_CLASS = 'underline-offset-4 hover:underline'
  */
 export function PublicHome(): React.JSX.Element {
   return (
-    <main className="bg-background min-h-screen px-4 py-16">
+    <main className="bg-background min-h-dvh px-4 py-16">
       <div className="mx-auto flex w-full max-w-2xl flex-col gap-10">
         <div className="flex flex-col items-center gap-3 text-center">
           <div className="bg-accent-subtle flex h-12 w-12 items-center justify-center rounded-full">

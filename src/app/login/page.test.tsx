@@ -23,6 +23,15 @@ describe('LoginPage', () => {
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
   })
 
+  // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
+  // hidden, so a min-h-screen page always scrolls a little.
+  it('fills the dynamic viewport height, not the toolbar-hidden 100vh', () => {
+    render(<LoginPage />)
+    const tokens = screen.getByRole('main').className.split(/\s+/)
+    expect(tokens).toContain('min-h-dvh')
+    expect(tokens).not.toContain('min-h-screen')
+  })
+
   // cybond-specs#16: the page says what the app is before asking for anything.
   it('shows the brand crest beside the wordmark', () => {
     const { container } = render(<LoginPage />)

@@ -8,9 +8,11 @@ import { isNavPathActive } from '@/lib/app-nav'
 import { cn } from '@/lib/utils'
 
 // App-side shim for the library's missing bottom tab bar
-// (Crawford-Young/component-library#245). Phones only: a 64px bar fixed to the
-// bottom, padded by the home-indicator inset, one equal cell per tab. Delete
-// once the library ships its own.
+// (Crawford-Young/component-library#245). Phones only: a bar fixed to the
+// bottom, one equal cell per tab. Its box is --tab-bar-clearance (globals.css:
+// the rem-sized --tab-bar-height plus the home-indicator inset, which it pads),
+// the same value the (app) shell's bottom inset reads, so the bar starts
+// exactly where main ends at any font size. Delete once the library ships its own.
 
 export interface BottomTab {
   readonly label: string
@@ -28,9 +30,9 @@ export function BottomTabBar({ tabs }: BottomTabBarProps): React.JSX.Element {
   return (
     <nav
       aria-label="Main"
-      className="bg-background border-border fixed inset-x-0 bottom-0 z-40 border-t pb-[env(safe-area-inset-bottom)] md:hidden"
+      className="bg-background border-border fixed inset-x-0 bottom-0 z-40 h-(--tab-bar-clearance) border-t pb-[env(safe-area-inset-bottom)] md:hidden"
     >
-      <ul className="grid h-16" style={{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }}>
+      <ul className="grid h-full" style={{ gridTemplateColumns: `repeat(${tabs.length}, 1fr)` }}>
         {tabs.map((tab) => {
           const current = isNavPathActive(pathname, tab.activePrefixes)
           return (
