@@ -175,6 +175,7 @@ interface WeekCalendarViewProps {
   readonly onEventEdit?: (e: MockLibEvent) => void
   readonly onEventDuplicate?: (e: MockLibEvent) => void
   readonly onEventCreate?: (e: MockCreatePayload) => void
+  readonly hoverShrinkCreate?: boolean
   readonly onEventToggleComplete?: (e: MockLibEvent) => void
   readonly onEventToggleLock?: (e: MockLibEvent) => void
   readonly onCreateRequestDismiss?: () => void
@@ -399,6 +400,9 @@ vi.mock('@/lib/ui', () => {
         data-day-count={String(props.dayCount ?? '')}
         data-date={props.date?.toDateString() ?? ''}
         data-hide-nav={String(props.hideNav ?? '')}
+        // Hover-shrink create works only with onEventCreate passed too.
+        data-hover-shrink-create={String(props.hoverShrinkCreate ?? '')}
+        data-has-event-create={String(props.onEventCreate !== undefined)}
         // createRequest reopen contract (Duplicate).
         data-has-create-request={String(props.createRequest != null)}
         data-cr-start={props.createRequest?.slot.start ?? ''}
@@ -2494,6 +2498,17 @@ describe('CalendarClient — views', () => {
     expect(view.dataset.hideNav).toBe('true')
     expect(screen.queryByTestId('month-calendar-view')).not.toBeInTheDocument()
   })
+
+  it.each(['day', '4day', 'week'] as const)(
+    'lets a mouse drag-create beside an event in the %s view (hover shrink)',
+    (v) => {
+      nav.view = v
+      renderClient()
+      const view = screen.getByTestId('week-calendar-view')
+      expect(view.dataset.hoverShrinkCreate).toBe('true')
+      expect(view.dataset.hasEventCreate).toBe('true')
+    },
+  )
 
   it('keeps the 640px sideways scroller for Week only', () => {
     renderClient()
