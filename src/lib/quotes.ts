@@ -147,11 +147,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     `Discourses III.23, ${LONG}`,
   ),
   real(
-    'The journey of a thousand li commences with a single step.',
-    LAO_TZU,
-    `${TAO_TE_CHING} 64, ${LEGGE}`,
-  ),
-  real(
     'He who knows other men is discerning; he who knows himself is intelligent.',
     LAO_TZU,
     `${TAO_TE_CHING} 33, ${LEGGE}`,
@@ -265,7 +260,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     FRANKLIN,
     POOR_RICHARD,
   ),
-  real('You may delay, but time will not.', FRANKLIN, 'The Way to Wealth'),
   real(
     'For one swallow does not make a summer, nor does one day.',
     'Aristotle',
