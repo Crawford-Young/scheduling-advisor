@@ -1,0 +1,256 @@
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { toast } from '@/lib/ui'
+import { updateEvent } from '@/server/actions/events'
+import { updateSeries } from '@/server/actions/series'
+import {
+  eventActionsRow,
+  eventTableRow,
+  seriesActionsRow,
+  seriesTableRow,
+} from '../../../tests/mocks/events-table-fixtures'
+import type { EventsTableRowData } from './event-table-rows'
+import { EventCard } from './event-card'
+
+const refreshMock = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: refreshMock }) }))
+
+vi.mock('@/server/actions/series', () => ({ updateSeries: vi.fn() }))
+vi.mock('@/server/actions/events', () => ({ updateEvent: vi.fn() }))
+
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  toast: { error: vi.fn() },
+}))
+
+// The edit/delete/complete wiring is the shared hooks' (tested on their own);
+// the card only has to call them and mount their dialogs.
+const seriesActions = vi.hoisted(() => ({
+  openEdit: vi.fn(),
+  openDelete: vi.fn(),
+  args: [] as unknown[],
+}))
+const eventActions = vi.hoisted(() => ({
+  openEdit: vi.fn(),
+  openDelete: vi.fn(),
+  handleComplete: vi.fn(),
+  completeLabel: 'Mark complete',
+  isPending: false,
+}))
+vi.mock('@/components/habits/use-row-actions', () => ({
+  useSeriesActions: (args: { series: { title: string } }) => {
+    seriesActions.args.push(args)
+    return {
+      isPending: false,
+      openEdit: seriesActions.openEdit,
+      openDelete: seriesActions.openDelete,
+      dialogs: <span data-testid="series-dialogs" data-title={args.series.title} />,
+    }
+  },
+  useEventActions: (args: { event: { title: string } }) => ({
+    isPending: eventActions.isPending,
+    isComplete: false,
+    completeLabel: eventActions.completeLabel,
+    handleComplete: eventActions.handleComplete,
+    openEdit: eventActions.openEdit,
+    openDelete: eventActions.openDelete,
+    dialogs: <span data-testid="event-dialogs" data-title={args.event.title} />,
+  }),
+}))
+
+function renderCard(row: EventsTableRowData): { readonly container: HTMLElement } {
+  return render(
+    <ul>
+      <EventCard row={row} use24h={false} shareDetailsByDefault />
+    </ul>,
+  )
+}
+
+function card(): HTMLElement {
+  return screen.getByRole('listitem')
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  seriesActions.args = []
+  eventActions.completeLabel = 'Mark complete'
+  eventActions.isPending = false
+  vi.mocked(updateSeries).mockResolvedValue({ data: {} } as never)
+  vi.mocked(updateEvent).mockResolvedValue({ data: {} } as never)
+})
+
+describe('EventCard — a series', () => {
+  it('heads the card with the title and stacks its type, pattern and next start', () => {
+    renderCard(seriesTableRow())
+    expect(within(card()).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
+    expect(card()).toHaveTextContent('Repeating')
+    expect(card()).toHaveTextContent(/Mon\/Wed\/Fri/)
+    expect(card()).toHaveTextContent(/Next Dec 9/)
+  })
+
+  it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
+    renderCard(seriesTableRow({ nextStartIso: null, series: seriesActionsRow({ fixed: true }) }))
+    expect(card()).not.toHaveTextContent('Next')
+    expect(within(card()).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it("shows a tracked series' fit, a named progress bar and its streak", () => {
+    renderCard(seriesTableRow({ completedThisWeek: 2, streak: 4 }))
+    expect(card()).toHaveTextContent('2 of 3')
+    expect(
+      within(card()).getByRole('progressbar', { name: 'Morning run: 2 of 3 sessions this week' }),
+    ).toBeInTheDocument()
+    expect(card()).toHaveTextContent('4-week streak')
+  })
+
+  it('shows "Not tracked" and no progress for an untracked series', () => {
+    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+    expect(card()).toHaveTextContent('Not tracked')
+    expect(within(card()).queryByRole('progressbar')).toBeNull()
+    expect(screen.getByRole('switch', { name: 'Track Morning run' })).not.toBeChecked()
+  })
+
+  it('labels the switch "Track" on screen, inside its accessible name and a 44px target', () => {
+    renderCard(seriesTableRow())
+    const target = screen.getByRole('switch', { name: 'Track Morning run' }).closest('label')
+    expect(target).toHaveClass('min-h-11')
+    expect(target).toHaveTextContent(/^Track Morning runTrack$/)
+  })
+
+  it('tracks a series through updateSeries, flipping the switch and the progress at once', async () => {
+    let resolve: (value: unknown) => void = () => undefined
+    vi.mocked(updateSeries).mockReturnValue(new Promise((r) => (resolve = r)) as never)
+    const user = userEvent.setup()
+    renderCard(seriesTableRow({ series: seriesActionsRow({ tracked: false }) }))
+
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+
+    expect(updateSeries).toHaveBeenCalledWith({ id: 'ser-1', tracked: true })
+    expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked()
+    expect(card()).toHaveTextContent('2 of 3')
+    await act(async () => resolve({ data: {} }))
+    expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('a refused change toasts and the switch goes back', async () => {
+    vi.mocked(updateSeries).mockResolvedValue({ error: 'Rate limited' } as never)
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Morning run' }))
+    expect(toast.error).toHaveBeenCalledWith('Could not update tracking for Morning run')
+    await waitFor(() =>
+      expect(screen.getByRole('switch', { name: 'Track Morning run' })).toBeChecked(),
+    )
+  })
+
+  it('edits and deletes through the shared series actions, with 44px buttons', async () => {
+    const user = userEvent.setup()
+    renderCard(seriesTableRow())
+    const edit = screen.getByRole('button', { name: 'Edit series: Morning run' })
+    const remove = screen.getByRole('button', { name: 'Delete series: Morning run' })
+    expect(edit).toHaveClass('size-11')
+    expect(remove).toHaveClass('size-11')
+    await user.click(edit)
+    expect(seriesActions.openEdit).toHaveBeenCalled()
+    await user.click(remove)
+    expect(seriesActions.openDelete).toHaveBeenCalled()
+    expect(screen.getByTestId('series-dialogs')).toHaveAttribute('data-title', 'Morning run')
+    expect(seriesActions.args[0]).toMatchObject({ use24h: false, shareDetailsByDefault: true })
+  })
+})
+
+describe('EventCard — a one-off event', () => {
+  it('heads the card with the title and says its type and time', () => {
+    renderCard(eventTableRow())
+    expect(within(card()).getByRole('heading', { name: 'Dentist' })).toBeInTheDocument()
+    expect(card()).toHaveTextContent('One-off')
+    expect(card()).toHaveTextContent(/Dec 9/)
+    expect(card()).toHaveTextContent('Not tracked')
+  })
+
+  it('says when an event has no time, and badges a completed, fixed one', () => {
+    renderCard(
+      eventTableRow({
+        event: eventActionsRow({ startAt: null, endAt: null, status: 'completed', fixed: true }),
+      }),
+    )
+    expect(card()).toHaveTextContent('No time set')
+    // The heading names the event alone; the badge and lock sit beside it.
+    expect(within(card()).getByRole('heading')).toHaveAccessibleName('Dentist')
+    expect(card()).toHaveTextContent('completed')
+    expect(within(card()).getByRole('img', { name: 'Fixed' })).toBeInTheDocument()
+  })
+
+  it('shows "Not done" for a tracked one-off still pending, and no streak', () => {
+    const { container } = renderCard(eventTableRow({ tracked: true }))
+    expect(container).toHaveTextContent('Not done')
+    expect(container).not.toHaveTextContent('streak')
+  })
+
+  it('shows "Done" for a tracked one-off that is completed', () => {
+    renderCard(eventTableRow({ tracked: true, event: eventActionsRow({ status: 'completed' }) }))
+    expect(card()).toHaveTextContent(/Done/)
+    expect(card()).not.toHaveTextContent('Not done')
+  })
+
+  it('tracks a one-off through updateEvent', async () => {
+    const user = userEvent.setup()
+    renderCard(eventTableRow())
+    await user.click(screen.getByRole('switch', { name: 'Track Dentist' }))
+    expect(updateEvent).toHaveBeenCalledWith({ id: 'evt-1', tracked: true })
+    expect(refreshMock).toHaveBeenCalled()
+  })
+
+  it('completes, edits and deletes through the shared event actions, with 44px buttons', async () => {
+    const user = userEvent.setup()
+    renderCard(eventTableRow())
+    for (const name of ['Mark complete: Dentist', 'Edit event: Dentist', 'Delete event: Dentist']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('size-11')
+    }
+    await user.click(screen.getByRole('button', { name: 'Mark complete: Dentist' }))
+    expect(eventActions.handleComplete).toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Edit event: Dentist' }))
+    expect(eventActions.openEdit).toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Delete event: Dentist' }))
+    expect(eventActions.openDelete).toHaveBeenCalled()
+    expect(screen.getByTestId('event-dialogs')).toHaveAttribute('data-title', 'Dentist')
+  })
+
+  it('holds the complete button while a change is saving', () => {
+    eventActions.isPending = true
+    eventActions.completeLabel = 'Mark pending'
+    renderCard(eventTableRow())
+    expect(screen.getByRole('button', { name: 'Mark pending: Dentist' })).toBeDisabled()
+  })
+})
+
+describe('EventCard — fitting a phone', () => {
+  it.each([
+    ['a series', seriesTableRow()],
+    ['a one-off', eventTableRow({ tracked: true })],
+  ])('sizes %s in rem tokens, never fixed px, and lets the title wrap', (_, row) => {
+    const { container } = renderCard(row)
+    expect(container.innerHTML).not.toMatch(/\[\d+px\]/)
+    const title = within(card()).getByRole('heading')
+    expect(title).toHaveClass('min-w-0', 'wrap-anywhere')
+  })
+
+  it('keeps the switch and every action from shrinking off the card', () => {
+    renderCard(eventTableRow())
+    expect(screen.getByRole('switch', { name: 'Track Dentist' }).closest('label')).toHaveClass(
+      'shrink-0',
+    )
+    const actions = screen.getByRole('button', { name: 'Edit event: Dentist' }).parentElement
+    expect(actions).toHaveClass('shrink-0')
+  })
+
+  it.each([
+    ['a series', seriesTableRow()],
+    ['a one-off', eventTableRow({ tracked: true })],
+  ])('has no axe violations for %s', async (_, row) => {
+    const { container } = renderCard(row)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})

@@ -105,6 +105,72 @@ describe('EventsTable', () => {
     expect(box).toHaveClass('relative')
   })
 
+  it('shows the table only from sm up: phones get the card list instead', () => {
+    render(<EventsTable {...props()} />)
+    const box = screen.getByRole('table').parentElement
+    expect(box?.parentElement).toHaveClass('hidden', 'sm:block')
+  })
+
+  it('on phones, lists one card per entry under the same name as the table', () => {
+    render(<EventsTable {...props({ total: 45, page: 2, pageCount: 3 })} />)
+    const list = screen.getByRole('list', {
+      name: 'Your events: 45, sorted by title, A to Z. Page 2 of 3.',
+    })
+    expect(list).toHaveClass('sm:hidden')
+    const cards = within(list).getAllByRole('listitem')
+    expect(cards).toHaveLength(2)
+    expect(within(cards[0]!).getByRole('heading', { name: 'Morning run' })).toBeInTheDocument()
+    expect(within(cards[1]!).getByRole('heading', { name: 'Dentist' })).toBeInTheDocument()
+    // Each card carries its own switch and actions, so nothing sits off-screen.
+    expect(within(cards[0]!).getByRole('switch', { name: 'Track Morning run' })).toBeInTheDocument()
+    expect(
+      within(cards[1]!).getByRole('button', { name: 'Delete event: Dentist' }),
+    ).toBeInTheDocument()
+  })
+
+  it('on phones, sorts from a row of links that flip the sorted key, like the headers', () => {
+    render(<EventsTable {...props({ page: 2, pageCount: 2 }, { sort: 'title', page: 2 })} />)
+    const nav = screen.getByRole('navigation', { name: 'Sort' })
+    expect(nav).toHaveClass('sm:hidden')
+    expect(within(nav).getByRole('link', { name: 'Title, A to Z' })).toHaveAttribute(
+      'href',
+      '/events?dir=desc',
+    )
+    expect(within(nav).getByRole('link', { name: 'Type' })).toHaveAttribute(
+      'href',
+      '/events?sort=type',
+    )
+    expect(within(nav).getByRole('link', { name: 'When' })).toHaveAttribute(
+      'href',
+      '/events?sort=when',
+    )
+  })
+
+  it('marks the phone sort link in use, with its direction in the name', () => {
+    render(<EventsTable {...props({}, { sort: 'when', dir: 'desc' })} />)
+    const nav = screen.getByRole('navigation', { name: 'Sort' })
+    const current = within(nav).getByRole('link', { name: 'When, latest first' })
+    expect(current).toHaveAttribute('aria-current', 'true')
+    expect(current).toHaveAttribute('href', '/events?sort=when')
+    expect(within(nav).getByRole('link', { name: 'Title' })).not.toHaveAttribute('aria-current')
+    expect(within(nav).getByRole('link', { name: 'Type' })).toHaveAttribute(
+      'href',
+      '/events?sort=type',
+    )
+  })
+
+  it('names the type direction on the phone sort link', () => {
+    render(<EventsTable {...props({}, { sort: 'type', dir: 'desc' })} />)
+    const nav = screen.getByRole('navigation', { name: 'Sort' })
+    expect(within(nav).getByRole('link', { name: 'Type, one-offs first' })).toBeInTheDocument()
+  })
+
+  it('gives every phone sort link a 44px target', () => {
+    render(<EventsTable {...props()} />)
+    const nav = screen.getByRole('navigation', { name: 'Sort' })
+    for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('min-h-11')
+  })
+
   it('links to the previous and next pages, keeping the view', () => {
     render(<EventsTable {...props({ total: 45, page: 2, pageCount: 3 }, { q: 'run', page: 2 })} />)
     const nav = screen.getByRole('navigation', { name: 'Pages' })
@@ -135,6 +201,8 @@ describe('EventsTable', () => {
   it('with nothing at all, invites a first event instead of a table', () => {
     render(<EventsTable {...props({ rows: [], total: 0 })} />)
     expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByRole('list')).toBeNull()
+    expect(screen.queryByRole('navigation', { name: 'Sort' })).toBeNull()
     expect(screen.getByText('No events yet')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Plan with Cy' })).toBeInTheDocument()
   })
