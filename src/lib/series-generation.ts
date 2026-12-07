@@ -98,7 +98,7 @@ export interface GenerateSeriesSeedsArgs {
   /**
    * Millisecond timestamps of the series' existing PENDING events. A slot
    * landing exactly on one is skipped, so a rule-edit regeneration (which
-   * resets `generatedThrough` to max(now, the first day)) never re-creates an event for a day that
+   * resets `generatedThrough` to the edit window's floor) never re-creates an event for a day that
    * already has one. Omit for the plain first-generation path.
    */
   readonly existingStartAtMs?: ReadonlySet<number>
