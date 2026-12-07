@@ -9,7 +9,13 @@ import type { SQL } from 'drizzle-orm'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
-import { createSeriesSchema, updateSeriesSchema, deleteSeriesSchema } from '@/lib/schemas/series'
+import {
+  createDaySeriesSchema,
+  createSeriesSchema,
+  updateSeriesSchema,
+  deleteSeriesSchema,
+  type CreateSeries,
+} from '@/lib/schemas/series'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -60,26 +66,22 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
 }
 
-export async function createSeries(input: unknown): Promise<SeriesActionResult> {
-  const session = await auth()
-  if (!session?.user?.id) return { error: 'Unauthorized' }
+// The mark that makes generation begin AT `anchor` (see the offset above).
+function anchorMark(anchor: Date): Date {
+  return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
+}
 
-  const limit = await checkRateLimit(session.user.id)
-  if (limit === 'limited') return { error: 'Too many requests' }
-
-  const parsed = createSeriesSchema.safeParse(input)
-  if (!parsed.success) return { error: z.flattenError(parsed.error) }
-
-  const data = parsed.data
-  const userId = session.user.id
-
-  // Start-anchor seeding: `anchorStartAt` is input-only (never a column, see
-  // src/lib/schemas/series.ts) — it is not referenced below, so it is
-  // implicitly stripped before insert.
-  const generatedThrough = data.anchorStartAt
-    ? new Date(data.anchorStartAt.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
-    : null
-
+/**
+ * Inserts one series row for `userId` (already derived from `auth()` by the
+ * caller). Shared by `createSeries` and `createDaySeries`. `anchorStartAt` is
+ * input-only (never a column, see src/lib/schemas/series.ts): it is not
+ * referenced here, so it is stripped before insert.
+ */
+async function insertSeries(
+  userId: string,
+  data: CreateSeries,
+  generatedThrough: Date | null,
+): Promise<SeriesRow | undefined> {
   // Omitted visibility / location / description flags follow the caller's
   // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
   const sharing = await resolveSharingFor(userId, data)
@@ -113,7 +115,25 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
       generatedThrough,
     })
     .returning()
+  return series
+}
 
+export async function createSeries(input: unknown): Promise<SeriesActionResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
+
+  const parsed = createSeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const data = parsed.data
+  const userId = session.user.id
+
+  // Start-anchor seeding: generation begins at the anchor, not today.
+  const generatedThrough = data.anchorStartAt ? anchorMark(data.anchorStartAt) : null
+  const series = await insertSeries(userId, data, generatedThrough)
   if (!series) return { error: 'Insert failed' }
 
   await generateEventsForSeries(series, new Date())
@@ -121,6 +141,43 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   revalidatePath('/calendar')
   revalidatePath('/habits')
   logger.info({ userId, seriesId: series.id }, 'Series created')
+  return { data: series }
+}
+
+/**
+ * A Shift drag across days (cybond-specs#26) as ONE weekly series on the
+ * dragged weekdays, same start and length, ending with the last dragged day.
+ * The client derives the rule (`deriveDaySeries`, src/lib/day-series.ts); a
+ * batch it rejects stays separate events via `createEvents`. Generation runs
+ * over the dragged span itself, not the sliding window from now, so dragged
+ * days already behind now (or past the 8-week horizon) are created too; the
+ * schema caps that span under a week.
+ */
+export async function createDaySeries(input: unknown): Promise<SeriesActionResult> {
+  const session = await auth()
+  if (!session?.user?.id) return { error: 'Unauthorized' }
+
+  const limit = await checkRateLimit(session.user.id)
+  if (limit === 'limited') return { error: 'Too many requests' }
+
+  const parsed = createDaySeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { anchorStartAt, ...rule } = parsed.data
+  const userId = session.user.id
+
+  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorMark(anchorStartAt))
+  if (!series) return { error: 'Insert failed' }
+
+  // `to` is exclusive and `until` inclusive: one past `until` covers the last day.
+  await generateEventsForSeries(series, new Date(), {
+    from: anchorStartAt,
+    to: new Date(rule.until.getTime() + 1),
+  })
+
+  revalidatePath('/calendar')
+  revalidatePath('/habits')
+  logger.info({ userId, seriesId: series.id }, 'Day series created')
   return { data: series }
 }
 

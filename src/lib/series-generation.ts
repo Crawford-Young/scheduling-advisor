@@ -114,12 +114,20 @@ export function resolveGenerationWindow(now: Date): GenerationWindow {
 
 /**
  * High-water mark to advance a series' `generatedThrough` to after a sweep:
- * min(window.to, until). A fully-elapsed bounded series pins its mark at
- * `until` and never generates again.
+ * min(window.to, until), but never behind `previous` (the current mark). A
+ * fully-elapsed bounded series pins its mark at `until` and never generates
+ * again; a series generated ahead of the sliding window (a Shift drag weeks
+ * out, or an anchor past the horizon, cybond-specs#26) keeps its mark, so a
+ * later sweep cannot regenerate an occurrence deleted there.
  */
-export function nextGeneratedThrough(window: GenerationWindow, until: Date | null): Date {
+export function nextGeneratedThrough(
+  window: GenerationWindow,
+  until: Date | null,
+  previous: Date | null = null,
+): Date {
   const to = window.to.getTime()
-  return new Date(until === null ? to : Math.min(to, until.getTime()))
+  const next = until === null ? to : Math.min(to, until.getTime())
+  return new Date(previous === null ? next : Math.max(next, previous.getTime()))
 }
 
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────

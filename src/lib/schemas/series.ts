@@ -150,6 +150,44 @@ export type CreateSeries = z.infer<typeof createSeriesSchema>
 export const updateSeriesSchema = seriesBaseShape.partial().extend({ id: z.uuid() })
 export type UpdateSeries = z.infer<typeof updateSeriesSchema>
 
+// A Shift drag across days (cybond-specs#26) spans under a week (the client's
+// `deriveDaySeries` rule); the server bound is one whole week, so a DST hour
+// inside the span never rejects a real drag.
+const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * `createDaySeries` input: weekly on the dragged weekdays, from the first
+ * dragged start (`anchorStartAt`) to the last dragged day's end (`until`).
+ * The span is bounded, so the generation window it sets stays small.
+ */
+export const createDaySeriesSchema = seriesBaseShape
+  .pick({
+    title: true,
+    description: true,
+    location: true,
+    color: true,
+    visibility: true,
+    startMinutes: true,
+    durationMin: true,
+  })
+  .extend({
+    weekdays: z
+      .array(z.number().int().min(MIN_WEEKDAY).max(MAX_WEEKDAY))
+      .nonempty()
+      .refine((days) => new Set(days).size === days.length, 'Weekdays must not repeat'),
+    timeZone: timeZoneSchema,
+    anchorStartAt: z.coerce.date(),
+    until: z.coerce.date(),
+  })
+  .refine(
+    ({ anchorStartAt, until }) => {
+      const span = until.getTime() - anchorStartAt.getTime()
+      return span >= 0 && span < MS_PER_WEEK
+    },
+    { message: 'A day series spans under a week, starting at its first day', path: ['until'] },
+  )
+export type CreateDaySeries = z.infer<typeof createDaySeriesSchema>
+
 export const deleteSeriesSchema = z.object({
   id: z.uuid(),
   mode: z.enum(['keep', 'deleteFuture']),

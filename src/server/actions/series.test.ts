@@ -72,7 +72,7 @@ vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
 }))
 
-import { createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
+import { createDaySeries, createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
 import { revalidatePath } from 'next/cache'
 import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
@@ -367,6 +367,136 @@ describe('createSeries', () => {
         expect.objectContaining({ visibility: 'private' }),
       )
     })
+  })
+})
+
+// ── createDaySeries: a Shift drag across days (cybond-specs#26) ──────────────
+
+const DAY_ANCHOR = '2026-01-05T14:00:00.000Z' // Mon 09:00 New York
+const DAY_UNTIL = '2026-01-08T04:59:59.999Z' // Wed 23:59:59.999 New York
+const VALID_DAY_SERIES = {
+  title: 'Span',
+  color: 'violet',
+  location: null,
+  description: null,
+  visibility: 'busy' as const,
+  weekdays: [1, 2, 3],
+  startMinutes: 540,
+  durationMin: 60,
+  timeZone: 'America/New_York',
+  anchorStartAt: DAY_ANCHOR,
+  until: DAY_UNTIL,
+}
+const MS_PER_DAY = 86_400_000
+
+describe('createDaySeries', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockInsertReturning.mockResolvedValue([seriesRow()])
+    mockGenerateEventsForSeries.mockResolvedValue(3)
+    mockSelectLimit.mockResolvedValue([])
+  })
+
+  it('returns Unauthorized when no session', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+
+    expect(await createDaySeries(VALID_DAY_SERIES)).toEqual({ error: 'Unauthorized' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('returns Too many requests when rate-limited', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+
+    expect(await createDaySeries(VALID_DAY_SERIES)).toEqual({ error: 'Too many requests' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an empty title', { title: '' }],
+    ['no weekdays', { weekdays: [] }],
+    ['a repeated weekday', { weekdays: [1, 1] }],
+    ['an out-of-range weekday', { weekdays: [7] }],
+    ['no time zone', { timeZone: undefined }],
+    ['an unknown time zone', { timeZone: 'Mars/Olympus' }],
+    ['until before the first day', { until: '2026-01-05T13:00:00.000Z' }],
+    [
+      'a span of a week or more',
+      { until: new Date(Date.parse(DAY_ANCHOR) + 7 * MS_PER_DAY).toISOString() },
+    ],
+    ['no until', { until: undefined }],
+    ['a zero duration', { durationMin: 0 }],
+  ])('rejects %s and writes nothing', async (_label, patch) => {
+    const result = await createDaySeries({ ...VALID_DAY_SERIES, ...patch })
+
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+  })
+
+  it('inserts ONE weekly series for the session user, anchored at the first dragged day', async () => {
+    const inserted = seriesRow({ id: 'series-day' })
+    mockInsertReturning.mockResolvedValueOnce([inserted])
+
+    // A client-supplied userId is ignored: identity comes from auth() alone.
+    const result = await createDaySeries({ ...VALID_DAY_SERIES, userId: 'someone-else' })
+
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+    expect(mockInsert).toHaveBeenCalledWith(eventSeries)
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'user-123',
+        title: 'Span',
+        color: 'violet',
+        visibility: 'busy',
+        tracked: false,
+        fixed: false,
+        weeklyTarget: null,
+        freq: 'weekly',
+        weekdays: [1, 2, 3],
+        dayOfMonth: null,
+        startMinutes: 540,
+        durationMin: 60,
+        timeZone: 'America/New_York',
+        until: new Date(DAY_UNTIL),
+        generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000),
+      }),
+    )
+    const values = mockInsertValues.mock.calls[0]![0] as Record<string, unknown>
+    expect(values).not.toHaveProperty('anchorStartAt')
+    expect(result).toEqual({ data: inserted })
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+  })
+
+  it('generates over the dragged span itself, so days already past still appear', async () => {
+    const inserted = seriesRow({ id: 'series-day' })
+    mockInsertReturning.mockResolvedValueOnce([inserted])
+
+    await createDaySeries(VALID_DAY_SERIES)
+
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date), {
+      from: new Date(DAY_ANCHOR),
+      to: new Date(Date.parse(DAY_UNTIL) + 1),
+    })
+  })
+
+  it('follows calendarPrefs.defaultVisibility when visibility is omitted', async () => {
+    mockSelectLimit.mockResolvedValueOnce([
+      { defaultVisibility: 'public', shareDetailsByDefault: false },
+    ])
+    await createDaySeries({ ...VALID_DAY_SERIES, visibility: undefined })
+
+    expect(mockSelectFrom).toHaveBeenCalledWith(calendarPrefs)
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ visibility: 'public' }))
+  })
+
+  it('returns Insert failed and generates nothing when the insert yields no row', async () => {
+    mockInsertReturning.mockResolvedValueOnce([])
+
+    expect(await createDaySeries(VALID_DAY_SERIES)).toEqual({ error: 'Insert failed' })
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
   })
 })
 
