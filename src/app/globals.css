@@ -93,8 +93,12 @@
    content instead of ending at main's height. A flexed item of a definite main
    is itself definite, so the full-height pages (chat's h-full, Month's
    min-h-full) still resolve against it. Never a height on the wrapper: AdSense
-   rewrites height and min-height on its slot's ancestors (#152). */
+   rewrites height and min-height on its slot's ancestors (#152). `relative`
+   keeps absolute boxes (empty sr-only live regions) inside the scroller: one
+   escaping to the fixed shell makes the shell scrollable, and a
+   scroll-into-view then shifts the whole app up the viewport. */
 main:has(> [data-app-content]) {
+  position: relative;
   display: flex;
   flex-direction: column;
 }

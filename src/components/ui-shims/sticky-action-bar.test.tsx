@@ -76,6 +76,17 @@ describe('StickyActionBar', () => {
     )
   })
 
+  it('keeps the fab clearance above itself from md, beside a page’s own top margin', () => {
+    render(
+      <StickyActionBar label="Unsaved changes" className="mt-6">
+        <button type="button">Save</button>
+      </StickyActionBar>,
+    )
+    // The fab lifts by the bar's height, so the 96px the bar cancels below
+    // must sit above it, or the fab covers the row before the bar.
+    expect(screen.getByRole('group', { name: 'Unsaved changes' })).toHaveClass('mt-6', 'md:mt-24')
+  })
+
   it('publishes its height for floating controls, follows resizes, and clears it on unmount', () => {
     const { unmount } = render(
       <StickyActionBar label="Session actions">

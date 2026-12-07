@@ -1,4 +1,4 @@
-import { test as base, expect, type Page } from '@playwright/test'
+import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import {
   LONG_CONVERSATION_TITLE,
@@ -10,6 +10,8 @@ import {
 } from '../support/database'
 import {
   E2E_TIMEZONE,
+  SEEDED_SESSION_EVENT_ID,
+  SEEDED_SESSION_EVENT_TITLE,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
@@ -48,6 +50,8 @@ const test = base.extend<{ readonly userId: string }>({
 
 const PHONE = { width: 375, height: 667 } as const
 const DESKTOP = { width: 1280, height: 800 } as const
+// Inside the band (md to 1088px) where the fab overlaps a page's last row.
+const TABLET = { width: 900, height: 800 } as const
 // The gap every long page keeps under its last element: the phone gutter.
 const MIN_CLEARANCE_PX = 16
 // The shell's gutters: `p-4` on phones, `p-6` from sm.
@@ -56,6 +60,8 @@ const DESKTOP_GUTTER_PX = 24
 // Layout rounds edges to fractions of a pixel.
 const SUBPIXEL_PX = 0.5
 const COLD_ROUTE_TIMEOUT_MS = 90_000
+// One try at a pre-hydration pick before retrying it.
+const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
 const TODAY = new Date().toISOString().slice(0, 10)
 const MONTH_ROUTE = `/calendar?view=month&date=${TODAY}`
 const LONG_ROUTES = ['/events', '/settings', MONTH_ROUTE] as const
@@ -180,6 +186,8 @@ test.describe('desktop 1280x800', () => {
           return fabTop - contentBottom
         })
         .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
+      // Only a page longer than the screen can show the bug.
+      expect((await measureClearance(page)).scrollRange).toBeGreaterThan(0)
       await capture(page, `content-clearance-1280-${slug(route)}`)
     })
   }
@@ -198,6 +206,139 @@ test.describe('desktop 1280x800', () => {
     await capture(page, 'content-clearance-1280-chat')
   })
 })
+
+// From md to the 1088px the sidebar and centred content leave, the fab sits
+// over a page's last row; a sticky action bar lifts the fab by its own height,
+// so the bar must keep the fab clearance above itself.
+test.describe('tablet 900x800, with a sticky action bar', () => {
+  test.use({ viewport: TABLET })
+
+  test('/settings, dirty: the lifted fab covers neither the last row nor Save and Discard', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.goto('/settings')
+    await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
+    await addDayAfterHydration(page, 'Wednesday')
+    await settle(page)
+    await expectBarClearsFab(page, 'Unsaved changes', ['Save', 'Discard'])
+    await capture(page, 'content-clearance-900-settings')
+  })
+
+  test('the session page: the lifted fab covers neither the plan nor its actions', async ({
+    page,
+    context,
+    baseURL,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    // The seeded session belongs to the baseline user, not this test's own.
+    const token = await createSession()
+    await context.addCookies([
+      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+    ])
+    try {
+      await page.goto(`/sessions/${SEEDED_SESSION_EVENT_ID}`)
+      await expect(
+        page.getByRole('heading', { level: 1, name: SEEDED_SESSION_EVENT_TITLE }),
+      ).toBeVisible()
+      await settle(page)
+      await expectBarClearsFab(page, 'Session actions', ['Start session', 'Save check-in'])
+      await capture(page, 'content-clearance-900-session')
+    } finally {
+      await deleteSession(token)
+    }
+  })
+})
+
+/**
+ * Adds a day override until the save bar appears: a pick before hydration
+ * does nothing, so the first bar is also the hydration proof.
+ */
+async function addDayAfterHydration(page: Page, day: string): Promise<void> {
+  const overrides = page.getByRole('list', { name: 'Day overrides' })
+  const saveBar = page.getByRole('group', { name: 'Unsaved changes' })
+  await expect(async () => {
+    if ((await overrides.getByText(day, { exact: true }).count()) === 0) {
+      await page.getByRole('combobox', { name: 'Add a day' }).click()
+      await page.getByRole('option', { name: day }).click({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    }
+    await expect(saveBar).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+}
+
+/**
+ * Scrolls `main` to its end, then checks the fab (lifted above the named bar)
+ * keeps a gutter above the content before the bar and covers none of its buttons.
+ */
+async function expectBarClearsFab(
+  page: Page,
+  barLabel: string,
+  buttons: readonly string[],
+): Promise<void> {
+  const fab = page.getByRole('button', { name: 'Open Cy' })
+  await expect(fab).toBeVisible()
+  const bar = page.getByRole('group', { name: barLabel })
+  // The fixed shell around main clips, but stays scrollable by script: an
+  // absolute box (an empty sr-only live region) escaping main would let a
+  // scroll-into-view shift the whole shell, bar and all, up the viewport.
+  expect(
+    await page.evaluate(() => {
+      const overflowing: string[] = []
+      for (let el = document.querySelector('main')!.parentElement; el; el = el.parentElement) {
+        if (el.scrollHeight > el.clientHeight) overflowing.push(el.tagName)
+      }
+      return overflowing
+    }),
+  ).toEqual([])
+  // The fab's lift lands from the bar's effect; wait until it rests on the bar.
+  await expect
+    .poll(async () => (await bar.boundingBox())!.y - (await boxBottom(fab)))
+    .toBeGreaterThanOrEqual(0)
+
+  // Polled: staggered reveals start translated, which moves boxes until they settle.
+  await expect
+    .poll(async () => {
+      const { scrollRange, contentBottom } = await bar.evaluate((el) => {
+        const main = document.querySelector('main')!
+        // Instant: the app scrolls smoothly, which would leave scrollTop at 0 here.
+        main.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+        let bottom = -Infinity
+        // What the eye sees before the bar: leaves and boxes that paint.
+        for (const node of el.previousElementSibling!.querySelectorAll('*')) {
+          const style = getComputedStyle(node)
+          if (style.visibility !== 'visible' || ['absolute', 'fixed'].includes(style.position)) {
+            continue
+          }
+          const paints =
+            node.childElementCount === 0 ||
+            style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+            parseFloat(style.borderBottomWidth) > 0
+          const box = node.getBoundingClientRect()
+          if (!paints || box.width === 0 || box.height === 0) continue
+          bottom = Math.max(bottom, box.bottom)
+        }
+        return { scrollRange: main.scrollHeight - main.clientHeight, contentBottom: bottom }
+      })
+      // Only a page longer than the screen can show the bug.
+      expect(scrollRange).toBeGreaterThan(0)
+      return (await fab.boundingBox())!.y - contentBottom
+    })
+    .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
+
+  for (const name of buttons) {
+    const box = (await bar.getByRole('button', { name, exact: true }).boundingBox())!
+    const hit = await page.evaluate(
+      ({ x, y }) => document.elementFromPoint(x, y)?.closest('button')?.textContent?.trim() ?? null,
+      { x: box.x + box.width / 2, y: box.y + box.height / 2 },
+    )
+    expect(hit).toBe(name)
+  }
+}
+
+async function boxBottom(locator: Locator): Promise<number> {
+  const box = (await locator.boundingBox())!
+  return box.y + box.height
+}
 
 /**
  * The chat surface (the shell wrapper's one child) ends one gutter above

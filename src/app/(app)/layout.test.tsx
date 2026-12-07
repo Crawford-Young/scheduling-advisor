@@ -206,6 +206,9 @@ describe('AppLayout topbar and shell', () => {
     expect(rule).not.toBeNull()
     expect(rule![1]).toMatch(/display:\s*flex;/)
     expect(rule![1]).toMatch(/flex-direction:\s*column;/)
+    // The scroller holds its absolute boxes (sr-only live regions), or they
+    // overflow the fixed shell and a scroll-into-view shifts the whole app.
+    expect(rule![1]).toMatch(/position:\s*relative;/)
   })
 
   it('pins the shell to the viewport by its insets, which AdSense never rewrites (#152)', async () => {
