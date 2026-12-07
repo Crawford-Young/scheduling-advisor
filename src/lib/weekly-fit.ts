@@ -92,3 +92,42 @@ export function computeWeeklyFit(
   ).length
   return { completed, target: habit.weeklyTarget }
 }
+
+/** The week a target of "none" asks for: at least one completed session. */
+const DEFAULT_WEEKLY_GOAL = 1
+
+/** The Sunday–Saturday week, in `timeZone`, just before `week`. */
+function previousWeek(week: WeekBounds, timeZone: string): WeekBounds {
+  return zonedWeekBounds(new Date(week.start.getTime() - 1), timeZone)
+}
+
+/**
+ * Consecutive weeks, counting back from the one that holds `now`, in which a
+ * habit met its weekly target (one completed session when it has none). The
+ * current week joins the streak once met, but a week still under way never
+ * breaks it: unmet, the count starts from the week before. Same occurrences
+ * and same viewer-zone weeks as `computeWeeklyFit`.
+ */
+export function computeWeeklyStreak(
+  habit: WeeklyFitHabit,
+  events: readonly WeeklyFitEvent[],
+  now: Date,
+  timeZone: string,
+): number {
+  const goal = habit.weeklyTarget ?? DEFAULT_WEEKLY_GOAL
+  const doneAt = events
+    .filter((event) => event.seriesId === habit.id && event.status === 'completed')
+    .flatMap((event) => (event.startAt === null ? [] : [event.startAt.getTime()]))
+  const metIn = ({ start, end }: WeekBounds): boolean =>
+    doneAt.filter((ms) => ms >= start.getTime() && ms < end.getTime()).length >= goal
+
+  let week = zonedWeekBounds(now, timeZone)
+  let streak = metIn(week) ? 1 : 0
+  week = previousWeek(week, timeZone)
+  // Ends at the first missed week; one with no sessions at all always misses.
+  while (metIn(week)) {
+    streak += 1
+    week = previousWeek(week, timeZone)
+  }
+  return streak
+}
