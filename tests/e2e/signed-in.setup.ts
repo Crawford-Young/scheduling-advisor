@@ -22,7 +22,7 @@ const WARM_ROUTES = [
   '/calendar',
   // Month renders MonthCalendarView, a client chunk the other views never load.
   '/calendar?view=month',
-  '/habits',
+  '/events',
   '/friends',
   '/settings',
   '/tokens',

@@ -51,7 +51,7 @@ async function openPopup(page: Page, phone: boolean): Promise<void> {
 for (const viewport of VIEWPORTS) {
   test(`the popup header leaves the title room on a ${viewport.name}`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    await page.goto('/habits')
+    await page.goto('/events')
     await openPopup(page, viewport.phone)
     const panel = page.getByRole('dialog', { name: 'Cy assistant' })
     // Loaded, so the header shows the latest conversation's own title: the
@@ -98,7 +98,7 @@ for (const viewport of VIEWPORTS) {
 for (const viewport of VIEWPORTS) {
   test(`New chat sits where a ${viewport.name} has room for it`, async ({ page }) => {
     await page.setViewportSize({ width: viewport.width, height: viewport.height })
-    await page.goto('/habits')
+    await page.goto('/events')
     await openPopup(page, viewport.phone)
     const panel = page.getByRole('dialog', { name: 'Cy assistant' })
     const button = panel.getByRole('button', { name: NEW_CHAT, exact: true })

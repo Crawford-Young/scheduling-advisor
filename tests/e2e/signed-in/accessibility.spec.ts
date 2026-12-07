@@ -6,9 +6,10 @@ import { SIGNED_IN_ENABLED } from '../support/e2e-config'
 // cybond-specs#11 WP4: the status tones moved from raw palette classes to the
 // library's tone-as-text tokens. jsdom/happy-dom compute no contrast, so the
 // proof is axe in a real browser, on each touched view, in BOTH themes.
-// Habits takes ?all=1: its completed one-off is hidden in the habits-only default.
+// Events searches for its completed one-off, which a 20-row page could otherwise push past.
+const EVENTS_PATH = '/events?q=completed+errand'
 const ROUTES = [
-  { path: '/habits?all=1', ready: 'E2E completed errand' },
+  { path: EVENTS_PATH, ready: 'E2E completed errand' },
   { path: '/reflections', ready: 'Planning the week' },
   { path: '/chat', ready: 'Reflections' },
   { path: '/tokens', ready: 'Cy chat' },
@@ -27,7 +28,7 @@ const PILL_PX = 32
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const PHONE_ROUTES = [
   { path: '/calendar', ready: 'Show sleeping hours' },
-  { path: '/habits?all=1', ready: 'E2E completed errand' },
+  { path: EVENTS_PATH, ready: 'E2E completed errand' },
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },
@@ -51,7 +52,7 @@ for (const theme of THEMES) {
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
       await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
       // Retried briefly: an element still mid reveal-fade reads as low contrast
-      // (seen once on /habits); a real violation persists and fails.
+      // (seen once on the old /habits); a real violation persists and fails.
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })
@@ -112,7 +113,7 @@ for (const theme of THEMES) {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-    await page.goto('/habits')
+    await page.goto('/events')
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     await page.getByRole('button', { name: 'Open Cy' }).click()
     const panel = page.getByRole('dialog', { name: 'Cy assistant' })
@@ -143,7 +144,7 @@ for (const theme of THEMES) {
 // 3px left of Monday is Monday, 5px left is Sunday's overhang.
 test('the Repeat day pills take a tap up to 4px outside their circle', async ({ page }) => {
   await page.setViewportSize(TALL_VIEWPORT)
-  await page.goto('/habits')
+  await page.goto('/events')
   await page.getByRole('button', { name: 'New habit' }).click()
   const monday = page.getByRole('group', { name: 'Repeat days' }).getByRole('button', {
     name: 'Monday',

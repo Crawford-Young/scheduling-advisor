@@ -26,8 +26,7 @@ const DAYS_PER_WEEK = 7
 const DRAG_STEPS = 10
 // A press this far in from a chip's left edge lands on its title.
 const CHIP_GRIP_INSET_PX = 12
-// Weeks after the seeded one: past the Habits fixtures (one and three weeks out)
-// and every other calendar spec's range.
+// Weeks after the seeded one: past every other calendar spec's range.
 const FIRST_FREE_WEEK = 6
 const THEMES = ['light', 'dark'] as const
 // A held touch longer than the library's 500 ms long-press.

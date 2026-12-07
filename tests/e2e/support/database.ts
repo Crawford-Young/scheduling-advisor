@@ -665,28 +665,32 @@ export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
     .orderBy(asc(schema.events.startAt))
 }
 
-/** Titles seeded by `seedHabitsLayoutFixtures`. */
-export const HABITS_LAYOUT_TITLES = {
-  mobility: 'Morning mobility routine',
+/** Titles seeded by `seedEventsTableUser`. */
+export const EVENTS_TABLE_TITLES = {
+  mobility: 'Morning mobility',
   reading: 'Evening reading',
-  standup: 'E2E team standup',
-  oneOff: 'E2E dentist appointment',
+  standup: 'Team standup',
 } as const
 
-const HABITS_LAYOUT_IDS = {
-  mobility: '00000000-0000-4000-8000-00000000b001',
-  reading: '00000000-0000-4000-8000-00000000b002',
-  standup: '00000000-0000-4000-8000-00000000b003',
-  mobilityDone: '00000000-0000-4000-8000-00000000b004',
-  mobilityNext: '00000000-0000-4000-8000-00000000b005',
-  readingNext: '00000000-0000-4000-8000-00000000b006',
-  standupNext: '00000000-0000-4000-8000-00000000b007',
-  oneOff: '00000000-0000-4000-8000-00000000b008',
-} as const
+/** The title of one-off `index` (1-based, zero-padded so title order is index order). */
+export function eventsTableOneOffTitle(index: number): string {
+  return `One-off ${String(index).padStart(2, '0')}`
+}
+
+/** One-offs `seedEventsTableUser` adds: with the three series, one row past a 20-row page. */
+export const EVENTS_TABLE_ONE_OFFS = 21
+
+/** What `seedEventsTableUser` made: the user and the ids a spec drives. */
+export interface EventsTableUser {
+  readonly id: string
+  readonly seriesIds: Readonly<Record<keyof typeof EVENTS_TABLE_TITLES, string>>
+  readonly firstOneOffId: string
+}
+
 const WEEKS_PAST_GENERATION_WINDOW = 10
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
-// Early on the seeded week's Sunday: clear of every calendar spec's chips.
+// Early on the current week's Sunday: this week's one completed mobility session.
 const DONE_HOUR_UTC = 6
 const MOBILITY_START_MINUTES = 7 * 60
 const READING_START_MINUTES = 21 * 60
@@ -696,120 +700,170 @@ const READING_DURATION_MIN = 20
 const STANDUP_DURATION_MIN = 15
 const MOBILITY_TARGET = 3
 const READING_TARGET = 5
-const NEXT_WEEK_DAYS = 8
-const ONE_OFF_DAYS = 21
+// Every series' next session is past the first one-offs, so "When" puts One-off 01 first.
+const NEXT_SESSION_DAYS = 8
 const MON_WED_FRI = [1, 3, 5]
 const WEEKDAYS = [1, 2, 3, 4, 5]
+// Mobility met its target in each of the two weeks before this one: a 2-week streak.
+const STREAK_WEEKS = 2
 
 /**
- * Two habits (tracked series) and one untracked series, each with a pending
- * occurrence next week, one completed habit session this week, and a one-off
- * event three weeks out: everything the Habits page lists, kept out of the
- * calendar week the other specs read. `generatedThrough` sits past the 8-week
- * window, so the page's generation sweep adds nothing near today. Idempotent.
+ * A fresh user (unique id, finished first run, answered sharing step) owning
+ * a full Events table: two habits (tracked series), one untracked series and
+ * `EVENTS_TABLE_ONE_OFFS` one-offs a day apart from tomorrow — 24 rows, two
+ * pages. Mobility met its weekly target in each of the two weeks before this
+ * one and has one session done this week. Every series has one pending
+ * session next week and a `generatedThrough` past the 8-week window, so the
+ * page's generation sweep adds nothing. Its own user, so a spec can toggle
+ * tracking without touching rows another spec reads; delete it with `deleteUser`.
  */
-export async function seedHabitsLayoutFixtures(): Promise<void> {
-  const noon = seededNoon()
+export async function seedEventsTableUser(): Promise<EventsTableUser> {
+  const id = `e2e-events-${randomUUID()}`
+  const now = new Date()
+  await db.insert(schema.users).values({
+    id,
+    email: `${id}@example.test`,
+    name: 'E2E Events',
+    username: `ev_${id.slice(-8).replace(/-/g, '0')}`,
+    firstRunDoneAt: now,
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: now })
+
+  const noon = seededNoon(now)
   const sunday = noon.getTime() - noon.getUTCDay() * DAY_MS - NOON_UTC_HOUR * MS_PER_HOUR
   const generatedThrough = new Date(
     noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
   )
-  const common = { userId: SEEDED_USER.id, timeZone: 'UTC', generatedThrough } as const
-  await db
-    .insert(schema.eventSeries)
-    .values([
-      {
-        ...common,
-        id: HABITS_LAYOUT_IDS.mobility,
-        title: HABITS_LAYOUT_TITLES.mobility,
-        color: '#10b981',
-        tracked: true,
-        weeklyTarget: MOBILITY_TARGET,
-        freq: 'weekly',
-        weekdays: MON_WED_FRI,
-        startMinutes: MOBILITY_START_MINUTES,
-        durationMin: MOBILITY_DURATION_MIN,
-      },
-      {
-        ...common,
-        id: HABITS_LAYOUT_IDS.reading,
-        title: HABITS_LAYOUT_TITLES.reading,
-        color: '#6366f1',
-        tracked: true,
-        weeklyTarget: READING_TARGET,
-        freq: 'daily',
-        startMinutes: READING_START_MINUTES,
-        durationMin: READING_DURATION_MIN,
-      },
-      {
-        ...common,
-        id: HABITS_LAYOUT_IDS.standup,
-        title: HABITS_LAYOUT_TITLES.standup,
-        freq: 'weekly',
-        weekdays: WEEKDAYS,
-        startMinutes: STANDUP_START_MINUTES,
-        durationMin: STANDUP_DURATION_MIN,
-      },
-    ])
-    .onConflictDoNothing()
+  const seriesIds = { mobility: randomUUID(), reading: randomUUID(), standup: randomUUID() }
+  const common = { userId: id, timeZone: 'UTC', generatedThrough } as const
+  await db.insert(schema.eventSeries).values([
+    {
+      ...common,
+      id: seriesIds.mobility,
+      title: EVENTS_TABLE_TITLES.mobility,
+      color: '#10b981',
+      tracked: true,
+      weeklyTarget: MOBILITY_TARGET,
+      freq: 'weekly',
+      weekdays: MON_WED_FRI,
+      startMinutes: MOBILITY_START_MINUTES,
+      durationMin: MOBILITY_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: seriesIds.reading,
+      title: EVENTS_TABLE_TITLES.reading,
+      color: '#6366f1',
+      tracked: true,
+      weeklyTarget: READING_TARGET,
+      freq: 'daily',
+      startMinutes: READING_START_MINUTES,
+      durationMin: READING_DURATION_MIN,
+    },
+    {
+      ...common,
+      id: seriesIds.standup,
+      title: EVENTS_TABLE_TITLES.standup,
+      freq: 'weekly',
+      weekdays: WEEKDAYS,
+      startMinutes: STANDUP_START_MINUTES,
+      durationMin: STANDUP_DURATION_MIN,
+    },
+  ])
+
   const occurrence = (
-    id: string,
     seriesId: string,
     title: string,
     startAt: Date,
     durationMin: number,
+    tracked: boolean,
   ): typeof schema.events.$inferInsert => ({
-    id,
-    userId: SEEDED_USER.id,
+    userId: id,
     seriesId,
     title,
     startAt,
     endAt: new Date(startAt.getTime() + durationMin * MS_PER_MINUTE),
-    tracked: seriesId !== HABITS_LAYOUT_IDS.standup,
+    tracked,
   })
+  const mobility = (startAt: Date): typeof schema.events.$inferInsert => ({
+    ...occurrence(
+      seriesIds.mobility,
+      EVENTS_TABLE_TITLES.mobility,
+      startAt,
+      MOBILITY_DURATION_MIN,
+      true,
+    ),
+    status: 'completed',
+  })
+  const streakSessions = Array.from({ length: STREAK_WEEKS }, (_, back) =>
+    MON_WED_FRI.map((weekday) =>
+      mobility(
+        new Date(
+          sunday -
+            (back + 1) * DAYS_PER_WEEK * DAY_MS +
+            weekday * DAY_MS +
+            MOBILITY_START_MINUTES * MS_PER_MINUTE,
+        ),
+      ),
+    ),
+  ).flat()
   const nextWeek = (startMinutes: number): Date =>
-    new Date(sunday + NEXT_WEEK_DAYS * DAY_MS + startMinutes * MS_PER_MINUTE)
+    new Date(sunday + NEXT_SESSION_DAYS * DAY_MS + startMinutes * MS_PER_MINUTE)
+  const oneOffs = Array.from({ length: EVENTS_TABLE_ONE_OFFS }, (_, index) => {
+    const startAt = new Date(noon.getTime() + (index + 1) * DAY_MS)
+    return {
+      id: randomUUID(),
+      userId: id,
+      title: eventsTableOneOffTitle(index + 1),
+      startAt,
+      endAt: new Date(startAt.getTime() + HALF_HOUR_MS),
+    }
+  })
   await db
     .insert(schema.events)
     .values([
-      {
-        ...occurrence(
-          HABITS_LAYOUT_IDS.mobilityDone,
-          HABITS_LAYOUT_IDS.mobility,
-          HABITS_LAYOUT_TITLES.mobility,
-          new Date(sunday + DONE_HOUR_UTC * MS_PER_HOUR),
-          MOBILITY_DURATION_MIN,
-        ),
-        status: 'completed',
-      },
+      ...streakSessions,
+      mobility(new Date(sunday + DONE_HOUR_UTC * MS_PER_HOUR)),
       occurrence(
-        HABITS_LAYOUT_IDS.mobilityNext,
-        HABITS_LAYOUT_IDS.mobility,
-        HABITS_LAYOUT_TITLES.mobility,
+        seriesIds.mobility,
+        EVENTS_TABLE_TITLES.mobility,
         nextWeek(MOBILITY_START_MINUTES),
         MOBILITY_DURATION_MIN,
+        true,
       ),
       occurrence(
-        HABITS_LAYOUT_IDS.readingNext,
-        HABITS_LAYOUT_IDS.reading,
-        HABITS_LAYOUT_TITLES.reading,
+        seriesIds.reading,
+        EVENTS_TABLE_TITLES.reading,
         nextWeek(READING_START_MINUTES),
         READING_DURATION_MIN,
+        true,
       ),
       occurrence(
-        HABITS_LAYOUT_IDS.standupNext,
-        HABITS_LAYOUT_IDS.standup,
-        HABITS_LAYOUT_TITLES.standup,
+        seriesIds.standup,
+        EVENTS_TABLE_TITLES.standup,
         nextWeek(STANDUP_START_MINUTES),
         STANDUP_DURATION_MIN,
+        false,
       ),
-      {
-        id: HABITS_LAYOUT_IDS.oneOff,
-        userId: SEEDED_USER.id,
-        title: HABITS_LAYOUT_TITLES.oneOff,
-        startAt: new Date(noon.getTime() + ONE_OFF_DAYS * DAY_MS),
-        endAt: new Date(noon.getTime() + ONE_OFF_DAYS * DAY_MS + HALF_HOUR_MS),
-      },
+      ...oneOffs,
     ])
-    .onConflictDoNothing()
+  const [firstOneOff] = oneOffs
+  if (!firstOneOff) throw new Error('seedEventsTableUser seeds at least one one-off')
+  return { id, seriesIds, firstOneOffId: firstOneOff.id }
+}
+
+/** The stored `tracked` flags of a series and of an event, read back for a spec. */
+export async function trackedFlags(
+  seriesId: string,
+  eventId: string,
+): Promise<{ readonly series: boolean | undefined; readonly event: boolean | undefined }> {
+  const [series] = await db
+    .select({ tracked: schema.eventSeries.tracked })
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.id, seriesId))
+  const [event] = await db
+    .select({ tracked: schema.events.tracked })
+    .from(schema.events)
+    .where(eq(schema.events.id, eventId))
+  return { series: series?.tracked, event: event?.tracked }
 }

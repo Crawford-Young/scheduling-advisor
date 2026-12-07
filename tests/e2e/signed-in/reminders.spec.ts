@@ -15,7 +15,7 @@ for (const theme of THEMES) {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await page.setViewportSize(TALL_VIEWPORT)
     await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-    await page.goto('/habits')
+    await page.goto('/events')
     await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
     // Retried: a click before hydration opens nothing.
     const remind = page.getByRole('combobox', { name: 'Remind me' })

@@ -11,7 +11,7 @@ const MIN_TAP_TARGET_PX = 44
 // Layout rounds to fractions of a pixel (a 44px box can measure 43.99998).
 const SUBPIXEL_PX = 0.5
 const TAB_COUNT = 5
-const TAB_LABELS = ['Calendar', 'Habits', 'Cy', 'Friends', 'Me']
+const TAB_LABELS = ['Calendar', 'Events', 'Cy', 'Friends', 'Me']
 // Each Ctrl+K attempt waits this long for focus before retrying.
 const FOCUS_ATTEMPT_TIMEOUT_MS = 500
 const CLICK_TIMEOUT_MS = 5000
@@ -19,7 +19,7 @@ const CLICK_TIMEOUT_MS = 5000
 const EDGE_TOLERANCE_PX = 1
 const OVERFLOW_ROUTES = [
   '/calendar',
-  '/habits',
+  '/events',
   '/friends',
   '/settings',
   '/tokens',
@@ -44,7 +44,7 @@ async function waitForHydration(page: Page): Promise<void> {
   await page.keyboard.press('Escape')
 }
 
-for (const path of ['/calendar', '/habits']) {
+for (const path of ['/calendar', '/events']) {
   test(`${path}: no sidebar, and main keeps ${MIN_MAIN_WIDTH_PX}px`, async ({ page }) => {
     await page.goto(path)
     const main = page.locator('main')

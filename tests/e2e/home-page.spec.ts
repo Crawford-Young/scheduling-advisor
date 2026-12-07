@@ -28,21 +28,24 @@ test.describe('Home page', () => {
     await expect(page).toHaveURL(/\/login/)
   })
 
-  test('unauthenticated user redirected to login from /habits', async ({ page }) => {
-    await page.goto('/habits')
+  test('unauthenticated user redirected to login from /events', async ({ page }) => {
+    await page.goto('/events')
     await expect(page).toHaveURL(/\/login/)
   })
 
-  // /activities became /habits (habits slice 2): a permanent redirect that keeps
-  // the query, so an old ?edit= deep link still lands on the habit editor.
-  test('/activities permanently redirects to /habits, keeping the query', async ({ request }) => {
-    const response = await request.get('/activities?edit=abc', { maxRedirects: 0 })
-    expect(response.status()).toBe(308)
-    expect(response.headers()['location']).toBe('/habits?edit=abc')
-  })
+  // /activities became /habits (habits slice 2), which became /events
+  // (cybond-specs#30): permanent redirects that keep the query, so an old
+  // ?edit= deep link still lands on the series editor.
+  for (const path of ['/habits', '/activities']) {
+    test(`${path} permanently redirects to /events, keeping the query`, async ({ request }) => {
+      const response = await request.get(`${path}?edit=abc`, { maxRedirects: 0 })
+      expect(response.status()).toBe(308)
+      expect(response.headers()['location']).toBe('/events?edit=abc')
+    })
+  }
 
   // Goals/Tasks were unified into /activities (Wave 2), since renamed /habits
-  // (which is why /habits left this list). These used to
+  // and then /events (which is why neither is in this list). These used to
   // assert a redirect to /login, because the auth proxy's catch-all matcher
   // swallowed every unrouted path and a 404 was genuinely unobservable — the
   // assertion was encoding that soft-404 bug as the expected behavior. The
