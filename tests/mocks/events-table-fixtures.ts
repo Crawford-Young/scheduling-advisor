@@ -32,6 +32,7 @@ export function seriesRowDb(overrides: Partial<SeriesRowDb> = {}): SeriesRowDb {
     startMinutes: 420,
     durationMin: 30,
     timeZone: 'UTC',
+    startsAt: null,
     until: null,
     generatedThrough: null,
     createdAt: CREATED,
