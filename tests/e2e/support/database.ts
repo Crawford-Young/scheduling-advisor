@@ -939,6 +939,37 @@ export async function trackedFlags(
   return { series: series?.tracked, event: event?.tracked }
 }
 
+/** Title of the conversation `seedLongConversation` inserts. */
+export const LONG_CONVERSATION_TITLE = 'A long planning thread'
+const LONG_CONVERSATION_EXCHANGES = 20
+const MESSAGE_SPACING_MS = 1_000
+
+/**
+ * A general conversation for `userId` whose history is several screens tall,
+ * so a spec can tell the chat surface fills the shell (its message list
+ * scrolls) from one that grows with its history (the shell's `main` scrolls).
+ * Returns the conversation id; `deleteUser` removes it with the user.
+ */
+export async function seedLongConversation(userId: string): Promise<string> {
+  const id = randomUUID()
+  await db
+    .insert(schema.conversations)
+    .values({ id, userId, type: 'general', title: LONG_CONVERSATION_TITLE })
+  const start = Date.now() - LONG_CONVERSATION_EXCHANGES * 2 * MESSAGE_SPACING_MS
+  await db.insert(schema.messages).values(
+    Array.from({ length: LONG_CONVERSATION_EXCHANGES * 2 }, (_, index) => ({
+      conversationId: id,
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content:
+        index % 2 === 0
+          ? `Question ${index / 2 + 1}: where does my week have room?`
+          : `Answer ${(index - 1) / 2 + 1}: Thursday afternoon has a free hour after lunch.`,
+      createdAt: new Date(start + index * MESSAGE_SPACING_MS),
+    })),
+  )
+  return id
+}
+
 /** Titles of the events `seedReflectionUser` puts on today, in time order. */
 export const REFLECTION_EVENT_TITLES = {
   walk: 'Reflection morning walk',

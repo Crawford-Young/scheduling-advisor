@@ -61,6 +61,21 @@ describe('StickyActionBar', () => {
     expect(bar).toHaveClass('sticky', 'bottom-0')
   })
 
+  it('cancels the shell padding under it too, so it rests on main’s bottom at the scroll end', () => {
+    render(
+      <StickyActionBar label="Session actions">
+        <button type="button">Go</button>
+      </StickyActionBar>,
+    )
+    // The (app) wrapper pads `p-4 sm:p-6 md:pb-24`; without these the bar
+    // would float that far above the bottom once the page is scrolled out.
+    expect(screen.getByRole('group', { name: 'Session actions' })).toHaveClass(
+      '-mb-4',
+      'sm:-mb-6',
+      'md:-mb-24',
+    )
+  })
+
   it('publishes its height for floating controls, follows resizes, and clears it on unmount', () => {
     const { unmount } = render(
       <StickyActionBar label="Session actions">

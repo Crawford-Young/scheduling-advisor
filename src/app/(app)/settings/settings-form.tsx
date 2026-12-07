@@ -161,7 +161,7 @@ export function SettingsForm({
 
   return (
     <div ref={formRef} tabIndex={-1} data-settings-form className="outline-none">
-      <StaggerReveal className="space-y-6 pb-16">
+      <StaggerReveal className="space-y-6">
         <ProfileSection
           draft={draft.profile}
           onChange={(profile) => edit({ profile })}

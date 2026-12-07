@@ -1,0 +1,217 @@
+import { test as base, expect, type Page } from '@playwright/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import {
+  LONG_CONVERSATION_TITLE,
+  createSession,
+  deleteSession,
+  deleteUser,
+  seedEventsTableUser,
+  seedLongConversation,
+} from '../support/database'
+import {
+  E2E_TIMEZONE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from '../support/e2e-config'
+
+// Owner phone QA: "can scroll under the bottom navigation". The (app) shell's
+// content padding must follow a long page's content, so its last element ends
+// a full gutter above the phone tab bar (or the desktop Cy fab) once `main` is
+// scrolled to the end, while the surfaces that fill the shell (chat, Month)
+// still end exactly one gutter above `main`'s bottom. Each test signs in as
+// its own fresh user (`seedEventsTableUser`, 24 rows: /events has a pager).
+const AD_NETWORK = /googlesyndication\.com|doubleclick\.net|googletagservices\.com/
+const test = base.extend<{ readonly userId: string }>({
+  timezoneId: E2E_TIMEZONE,
+  userId: [
+    async ({ context, baseURL }, use, testInfo) => {
+      testInfo.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+      // A blocked ad leaves no box (#129); a live one holds an invisible,
+      // network-timed box at the page's end that would stand in for padding.
+      await context.route(AD_NETWORK, (route) => route.abort())
+      const user = await seedEventsTableUser()
+      const token = await createSession(user.id)
+      await context.addCookies([
+        { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+      ])
+      await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+        INTRO_STORAGE_KEY,
+      ] as const)
+      await use(user.id)
+      await deleteSession(token)
+      await deleteUser(user.id)
+    },
+    { auto: true },
+  ],
+})
+
+const PHONE = { width: 375, height: 667 } as const
+const DESKTOP = { width: 1280, height: 800 } as const
+// The gap every long page keeps under its last element: the phone gutter.
+const MIN_CLEARANCE_PX = 16
+// The shell's gutters: `p-4` on phones, `p-6` from sm.
+const PHONE_GUTTER_PX = 16
+const DESKTOP_GUTTER_PX = 24
+// Layout rounds edges to fractions of a pixel.
+const SUBPIXEL_PX = 0.5
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+const TODAY = new Date().toISOString().slice(0, 10)
+const MONTH_ROUTE = `/calendar?view=month&date=${TODAY}`
+const LONG_ROUTES = ['/events', '/settings', MONTH_ROUTE] as const
+const TAB_BAR = 'nav[aria-label="Main"]'
+const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
+
+interface Clearance {
+  /** How far main can scroll; above zero means the page is longer than the screen. */
+  readonly scrollRange: number
+  /** The lowest bottom edge of any visible box in the page, scrolled to the end. */
+  readonly contentBottom: number
+  readonly mainBottom: number
+}
+
+/** Scrolls `main` to its end and finds where the page's visible content stops. */
+function measureClearance(page: Page): Promise<Clearance> {
+  return page.evaluate(() => {
+    const main = document.querySelector('main')!
+    // Instant: the app scrolls smoothly, which would leave scrollTop at 0 here.
+    main.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+    let contentBottom = -Infinity
+    for (const el of main.querySelectorAll('*')) {
+      const style = getComputedStyle(el)
+      // In-flow boxes only: an absolute box (sr-only text, a Select's hidden
+      // native select) may hang off a containing block outside the scroller.
+      if (style.visibility !== 'visible' || ['absolute', 'fixed'].includes(style.position)) {
+        continue
+      }
+      // What the eye sees: leaves, and boxes that paint a background or a
+      // bottom border. A plain container's bottom padding is empty space.
+      const paints =
+        el.childElementCount === 0 ||
+        style.backgroundColor !== 'rgba(0, 0, 0, 0)' ||
+        style.backgroundImage !== 'none' ||
+        parseFloat(style.borderBottomWidth) > 0
+      if (!paints) continue
+      const box = el.getBoundingClientRect()
+      if (box.width === 0 || box.height === 0) continue
+      contentBottom = Math.max(contentBottom, box.bottom)
+    }
+    return {
+      scrollRange: main.scrollHeight - main.clientHeight,
+      contentBottom,
+      mainBottom: main.getBoundingClientRect().bottom,
+    }
+  })
+}
+
+async function settle(page: Page): Promise<void> {
+  // The route's reveal is a view transition; measure once it has finished.
+  await page.waitForFunction(
+    () => !(document as Document & { activeViewTransition?: unknown }).activeViewTransition,
+  )
+}
+
+async function capture(page: Page, name: string): Promise<void> {
+  if (SCREENSHOT_DIR === undefined) return
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png`, caret: 'initial' })
+}
+
+function slug(route: string): string {
+  return route.split('?')[0]!.replace(/\W+/g, '-').replace(/^-|-$/g, '')
+}
+
+test.describe('phone 375x667', () => {
+  test.use({ viewport: PHONE })
+
+  for (const route of LONG_ROUTES) {
+    test(`${route}: scrolled to the end, the last element sits a gutter above the tab bar`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await page.goto(route)
+      const tabBar = page.locator(TAB_BAR)
+      await expect(tabBar).toBeVisible()
+      await settle(page)
+      const navTop = (await tabBar.boundingBox())!.y
+
+      // Polled: staggered reveals start translated, which moves boxes until they settle.
+      await expect
+        .poll(async () => {
+          const { contentBottom } = await measureClearance(page)
+          return navTop - contentBottom
+        })
+        .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
+      const clearance = await measureClearance(page)
+      // Only a page longer than the screen can show the bug.
+      expect(clearance.scrollRange).toBeGreaterThan(0)
+      await capture(page, `content-clearance-375-${slug(route)}`)
+    })
+  }
+
+  test('chat with a long history fills the shell instead of growing it', async ({
+    page,
+    userId,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const conversationId = await seedLongConversation(userId)
+    await page.goto(`/chat/${conversationId}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(LONG_CONVERSATION_TITLE)
+    await settle(page)
+    await expectChatFills(page, PHONE_GUTTER_PX)
+    await capture(page, 'content-clearance-375-chat')
+  })
+})
+
+test.describe('desktop 1280x800', () => {
+  test.use({ viewport: DESKTOP })
+
+  for (const route of ['/events', MONTH_ROUTE]) {
+    test(`${route}: scrolled to the end, the Cy fab covers nothing`, async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await page.goto(route)
+      const fab = page.getByRole('button', { name: 'Open Cy' })
+      await expect(fab).toBeVisible()
+      await settle(page)
+      const fabTop = (await fab.boundingBox())!.y
+
+      await expect
+        .poll(async () => {
+          const { contentBottom } = await measureClearance(page)
+          return fabTop - contentBottom
+        })
+        .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
+      await capture(page, `content-clearance-1280-${slug(route)}`)
+    })
+  }
+
+  test('chat with a long history fills the shell, with no fab clearance under it', async ({
+    page,
+    userId,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const conversationId = await seedLongConversation(userId)
+    await page.goto(`/chat/${conversationId}`)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(LONG_CONVERSATION_TITLE)
+    await settle(page)
+    // The fab is hidden on /chat, so chat keeps the plain gutter.
+    await expectChatFills(page, DESKTOP_GUTTER_PX)
+    await capture(page, 'content-clearance-1280-chat')
+  })
+})
+
+/**
+ * The chat surface (the shell wrapper's one child) ends one gutter above
+ * main's bottom and main has nothing to scroll: the history scrolls inside.
+ */
+async function expectChatFills(page: Page, gutterPx: number): Promise<void> {
+  const layout = await page.evaluate(() => {
+    const main = document.querySelector('main')!
+    const surface = main.firstElementChild!.firstElementChild!
+    return {
+      scrollRange: main.scrollHeight - main.clientHeight,
+      gap: main.getBoundingClientRect().bottom - surface.getBoundingClientRect().bottom,
+    }
+  })
+  expect(layout.scrollRange).toBeLessThanOrEqual(SUBPIXEL_PX)
+  expect(Math.abs(layout.gap - gutterPx)).toBeLessThanOrEqual(SUBPIXEL_PX)
+}

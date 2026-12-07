@@ -41,9 +41,9 @@ for (const path of ['/events', '/reflections']) {
 }
 
 // Pixel geometry read off the real layout once the page column is scrolled to
-// its end. Measured, not read from classes: the column is a fixed-height box
-// whose overflow scrolls, and only what is inside a box's border edge (never a
-// margin below it) reaches the end of that scroll.
+// its end. Measured, not read from classes: only a real browser lays out where
+// the scroll ends. The slot is the last child of the (app) shell's content
+// wrapper, whose bottom padding (`md:pb-24`) is the space under it.
 interface ScrollEndGeometry {
   readonly contentBottom: number
   readonly adTop: number
@@ -60,6 +60,8 @@ const FILLED_AD_PX = 90
 // The floating Cy button: 56 px tall, 24 px above the viewport's bottom edge.
 const CY_BUTTON_CLEARANCE_PX = 80
 const SECTION_GAP_PX = 40
+// The shell's own bottom padding from md: the button's 80 px plus a 16 px gap.
+const SHELL_BOTTOM_PX = 96
 
 // Makes the page longer than the viewport (as a member with many events would
 // see it), optionally stands in for AdSense's verdict, scrolls the page column
@@ -71,13 +73,12 @@ async function measureAtScrollEnd(
   return page.evaluate(
     ({ status, tallPx, adPx }) => {
       const ins = document.querySelector<HTMLElement>('ins.adsbygoogle')
-      const unit = ins?.parentElement
       const scroller = ins?.closest('main')
       const cyButton = document.querySelector('button[aria-label="Open Cy"]')
-      if (!ins || !unit || !scroller || !cyButton) throw new Error('page shape changed')
+      if (!ins || !scroller || !cyButton) throw new Error('page shape changed')
       const tall = document.createElement('div')
       tall.style.height = `${tallPx}px`
-      unit.before(tall)
+      ins.before(tall)
       if (status) ins.setAttribute('data-ad-status', status)
       if (status === 'filled') ins.style.height = `${adPx}px`
       // globals.css scrolls smoothly; the measurement needs the end at once.
@@ -87,7 +88,7 @@ async function measureAtScrollEnd(
         contentBottom: tall.getBoundingClientRect().bottom,
         adTop: ad.top,
         adBottom: ad.bottom,
-        unitHeight: unit.getBoundingClientRect().height,
+        unitHeight: ins.getBoundingClientRect().height,
         scrollerBottom: scroller.getBoundingClientRect().bottom,
         viewportBottom: window.innerHeight,
         cyButtonTop: cyButton.getBoundingClientRect().top,
@@ -102,10 +103,11 @@ test('a unit the loader never reached leaves no space at the end of a long page'
 }) => {
   await openPage(page, '/events')
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
-  // The loader is blocked, as an ad blocker would: no dead space is left behind.
+  // The loader is blocked, as an ad blocker would: no dead space is left behind,
+  // only the shell's own bottom padding.
   const end = await measureAtScrollEnd(page, null)
   expect(end.unitHeight).toBe(0)
-  expect(end.scrollerBottom - end.contentBottom).toBeLessThanOrEqual(1)
+  expect(Math.abs(end.scrollerBottom - end.contentBottom - SHELL_BOTTOM_PX)).toBeLessThanOrEqual(1)
 })
 
 test('a filled unit at the end of a long page scrolls clear of the Cy button', async ({ page }) => {
@@ -125,7 +127,7 @@ test('an unfilled unit at the end of a long page leaves no space', async ({ page
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
   const end = await measureAtScrollEnd(page, 'unfilled')
   expect(end.unitHeight).toBe(0)
-  expect(end.scrollerBottom - end.contentBottom).toBeLessThanOrEqual(1)
+  expect(Math.abs(end.scrollerBottom - end.contentBottom - SHELL_BOTTOM_PX)).toBeLessThanOrEqual(1)
 })
 
 // #152: once the loader runs, AdSense writes `height: auto !important` on every
@@ -157,7 +159,7 @@ async function measureShellAfterAdSenseRewrite(
     }
     const extra = document.createElement('div')
     extra.style.height = `${px}px`
-    ins.parentElement?.before(extra)
+    ins.before(extra)
     return {
       rootHeight: root.getBoundingClientRect().height,
       mainBottom: main.getBoundingClientRect().bottom,

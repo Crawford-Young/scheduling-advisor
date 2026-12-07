@@ -25,14 +25,10 @@ interface AdUnitProps {
  * member's page. It takes no space until AdSense marks it filled: no reserved
  * height (it is the last thing in the column, so filling it shifts nothing,
  * and a reserve would stay behind as dead space whenever the loader is
- * blocked), and the 40 px section gap above it arrives with the ad. So does
- * 80 px of bottom PADDING on a plain wrapper, turned on only while it holds a
- * filled slot, which keeps the floating Cy button (56 px plus its 24 px inset)
- * off the ad at the end of the scroll. Padding, not a margin on the slot: the
- * page column is a fixed-height box whose content overflows into the scroller,
- * and only what lies inside a box's border edge extends that scrollable
- * overflow, so a bottom margin (and the column's own padding) is cut off. An
- * unfilled slot is hidden outright, leaving the wrapper with no height. Until
+ * blocked), and the 40 px section gap above it arrives with the ad. The space
+ * under it, clear of the floating Cy button, is the app shell's bottom padding
+ * (`md:pb-24` in the (app) layout), which grows with the page. An unfilled
+ * slot is hidden outright. Until
  * AdSense reports a verdict the slot is invisible but keeps its box: AdSense
  * sizes it (and drops in a blank iframe) about two seconds before it says
  * filled or unfilled, and it still needs the slot's width to size the unit
@@ -60,16 +56,14 @@ export function AdUnit({ slot }: AdUnitProps): React.JSX.Element {
         strategy="afterInteractive"
         crossOrigin="anonymous"
       />
-      <div className="md:has-[ins[data-ad-status=filled]]:pb-20">
-        <ins
-          ref={insRef}
-          className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:invisible data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
-          data-ad-client={ADSENSE_CLIENT}
-          data-ad-slot={slot}
-          data-ad-format="auto"
-          data-full-width-responsive="true"
-        />
-      </div>
+      <ins
+        ref={insRef}
+        className="adsbygoogle mx-auto block max-w-5xl not-data-[ad-status=filled]:invisible data-[ad-status=filled]:mt-10 data-[ad-status=unfilled]:hidden!"
+        data-ad-client={ADSENSE_CLIENT}
+        data-ad-slot={slot}
+        data-ad-format="auto"
+        data-full-width-responsive="true"
+      />
     </>
   )
 }

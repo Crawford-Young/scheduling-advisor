@@ -13,9 +13,10 @@ const TALL_DESKTOP_VIEWPORT = { width: 1438, height: 1134 }
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
-// The (app) shell pads its scroller 24px from sm (`sm:p-6`), so a filling
-// grid ends that far above the scroller's bottom.
-const SHELL_PADDING_PX = 24
+// From md the (app) shell pads its content 96px at the bottom (`md:pb-24`):
+// the Cy fab's 80px (56px plus its 24px inset) and a 16px gap, so a filling
+// grid ends that far above the scroller's bottom and the fab covers no cell.
+const SHELL_PADDING_PX = 96
 // The library's week cells are `min-h-28`.
 const MIN_WEEK_ROW_PX = 112
 // Subpixel rounding between boxes.

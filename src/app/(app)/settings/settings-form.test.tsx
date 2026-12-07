@@ -141,11 +141,11 @@ describe('SettingsForm layout', () => {
     expect(document.getElementById('day-overrides')).toHaveAttribute('aria-labelledby')
   })
 
-  // The fixed Cy fab (bottom-6, 56px) ends 80px above the viewport; main's
-  // p-4 gives 16px, so 64px under the last row keeps its button tappable.
-  it('leaves room under the last section for the floating Cy button', () => {
+  // The (app) shell pads every page's end for the fixed Cy fab (`md:pb-24`),
+  // so a page-level clearance would only stack a second gap on top.
+  it('leaves clearing the floating Cy button to the app shell', () => {
     renderForm({ children: <section aria-label="Extra">extra</section> })
-    expect(screen.getByRole('region', { name: 'Extra' }).parentElement).toHaveClass('pb-16')
+    expect(screen.getByRole('region', { name: 'Extra' }).parentElement).not.toHaveClass('pb-16')
   })
 
   it('wraps no section in a card', () => {

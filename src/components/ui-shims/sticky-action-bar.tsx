@@ -22,8 +22,10 @@ interface StickyActionBarProps {
 
 /**
  * A full-bleed bar pinned to the bottom of the page's scroller. It cancels the
- * app's `p-4 sm:p-6` content padding sideways, so it must sit directly in a
- * page's top-level container.
+ * app's `p-4 sm:p-6` content padding sideways and its bottom padding (`md:pb-24`
+ * from md) below, so at the scroll end it rests on main's bottom edge rather
+ * than floating over empty padding; it must be the last thing in a page's
+ * top-level container.
  */
 export function StickyActionBar({
   label,
@@ -59,7 +61,7 @@ export function StickyActionBar({
       role="group"
       aria-label={label}
       className={cn(
-        'border-border bg-background sticky bottom-0 z-20 -mx-4 border-t px-4 py-3 sm:-mx-6 sm:px-6 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 -mb-4 border-t px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 md:-mb-24 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
         className,
       )}
     >
