@@ -90,6 +90,38 @@ describe('CheckInPrompt', () => {
     expect(card()).toBeNull()
   })
 
+  it('moves focus on to the first control after the card when dismissed', () => {
+    render(
+      <>
+        <CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />
+        <div>
+          <p>Week of December 7</p>
+          <button type="button" disabled>
+            Previous
+          </button>
+          <button type="button">Today</button>
+        </div>
+      </>,
+    )
+    fireEvent.click(dismissButton())
+    expect(card()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Today' })).toHaveFocus()
+  })
+
+  it('leaves focus where it was when nothing after the card can take it', () => {
+    render(
+      <>
+        <CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />
+        <p>Nothing to focus</p>
+      </>,
+    )
+    const button = dismissButton()
+    button.focus()
+    fireEvent.click(button)
+    expect(card()).toBeNull()
+    expect(document.body).toHaveFocus()
+  })
+
   it('shows again the next evening after a dismissal', () => {
     window.localStorage.setItem(`${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-06`, '1')
     renderPrompt()

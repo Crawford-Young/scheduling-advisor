@@ -20,6 +20,10 @@ import {
 
 const MINUTE_MS = 60_000
 const DISMISSED_VALUE = '1'
+// What Tab could land on, for handing focus on once the card is gone.
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
+  'textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
 // The clock is minute-grained: the snapshot holds still within a minute, and
 // the card appears at most a minute after its time.
@@ -76,6 +80,7 @@ export function CheckInPrompt({
   checkedIn,
 }: CheckInPromptProps): React.JSX.Element | null {
   const headingId = React.useId()
+  const sectionRef = React.useRef<HTMLElement>(null)
   const minute = React.useSyncExternalStore<number | null>(
     subscribeMinute,
     currentMinute,
@@ -90,12 +95,17 @@ export function CheckInPrompt({
   if (!shouldPromptCheckIn(now, timeZone, events, checkedIn, dismissed ? today : null)) return null
 
   function dismiss(): void {
+    // The focused X is about to unmount; hand focus on to the calendar after
+    // the card (the next Tab stop) rather than let it drop to <body>.
+    const next = sectionRef.current?.nextElementSibling?.querySelector<HTMLElement>(FOCUSABLE)
     storeDismissal(today)
     setDismissedHere(today)
+    next?.focus()
   }
 
   return (
     <section
+      ref={sectionRef}
       aria-labelledby={headingId}
       className="border-border bg-card flex items-center gap-3 rounded-lg border py-2 pr-1 pl-4"
     >
