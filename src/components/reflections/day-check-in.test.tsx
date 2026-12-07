@@ -306,6 +306,80 @@ describe('DayCheckIn', () => {
     expect(status()).toHaveTextContent('Saved.')
   })
 
+  it('shows a revalidated server answer on an untouched row and reads "Saved."', () => {
+    const { rerender } = renderDay([WALK, READ])
+    rerender(
+      <DayCheckIn
+        reflection={reflection([{ ...WALK, answer: 'didnt', note: 'x', checkedIn: true }, READ])}
+        canTalkToCy={false}
+      />,
+    )
+    expect(choice('Walk', "Didn't")).toHaveAttribute('aria-checked', 'true')
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('never sends a stale or untouched row when props changed under the user', async () => {
+    const walkDid = { ...WALK, answer: 'did', checkedIn: true } as const
+    const { rerender } = renderDay([walkDid, READ])
+    fireEvent.click(choice('Read', 'Did'))
+    rerender(
+      <DayCheckIn
+        reflection={reflection([{ ...walkDid, answer: 'didnt', note: 'other tab' }, READ])}
+        canTalkToCy={false}
+      />,
+    )
+    expect(choice('Walk', "Didn't")).toHaveAttribute('aria-checked', 'true')
+    expect(status()).toHaveTextContent('Not saved yet.')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+    })
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('keeps an unsaved edit while another row changes on the server', async () => {
+    const { rerender } = renderDay([WALK, READ])
+    fireEvent.click(choice('Walk', 'Did'))
+    rerender(
+      <DayCheckIn
+        reflection={reflection([WALK, { ...READ, answer: 'didnt', checkedIn: true }])}
+        canTalkToCy={false}
+      />,
+    )
+    expect(choice('Walk', 'Did')).toHaveAttribute('aria-checked', 'true')
+    expect(choice('Read', "Didn't")).toHaveAttribute('aria-checked', 'true')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+    })
+  })
+
+  it('does not throw or send an event that disappears after an edit', async () => {
+    const { rerender } = renderDay([WALK, READ])
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', 'Did'))
+    rerender(<DayCheckIn reflection={reflection([READ])} canTalkToCy={false} />)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+    })
+  })
+
+  it('sends nothing when the user pressed Save without editing', async () => {
+    renderDay([{ ...WALK, answer: 'did', checkedIn: true }])
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(alertText()).toBe("Choose Did or Didn't for at least one event.")
+  })
+
   it('shows no Save button or status for a day of only session rows', () => {
     renderDay([GYM])
     expect(screen.queryByRole('button', { name: 'Save check-in' })).toBeNull()

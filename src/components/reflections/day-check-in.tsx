@@ -51,11 +51,7 @@ function isAnswer(value: string): value is DayAnswer {
   return value === 'did' || value === 'didnt'
 }
 
-function draftsOf(events: readonly DayReflectionEvent[]): Drafts {
-  return Object.fromEntries(events.map((e) => [e.id, { answer: e.answer, note: e.note }]))
-}
-
-/** The draft for an event: the user's edit, else the event's own saved values. */
+/** The draft for an event: the user's edit, else the event's current server values. */
 function draftFor(drafts: Drafts, event: DayReflectionEvent): Draft {
   return drafts[event.id] ?? { answer: event.answer, note: event.note }
 }
@@ -199,8 +195,11 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   const router = useRouter()
   const headingId = React.useId()
   const editable = reflection.events.filter((e) => !e.sessionCheckIn)
-  const [drafts, setDrafts] = React.useState<Drafts>(() => draftsOf(reflection.events))
-  const [saved, setSaved] = React.useState<Drafts>(() => draftsOf(reflection.events))
+  // Only the user's own edits and their last-saved snapshot live in state; an
+  // untouched row always reads the current props, so a revalidation shows through
+  // and is never overwritten by a stale mount-time copy.
+  const [drafts, setDrafts] = React.useState<Drafts>({})
+  const [saved, setSaved] = React.useState<Drafts>({})
   const [error, setError] = React.useState<ShownError | null>(null)
   const [pending, startTransition] = React.useTransition()
   // A save and a chat start share one in-flight guard; the ref closes the gap
@@ -222,11 +221,12 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   async function persist(): Promise<boolean> {
     const current = editable.map((e) => ({ event: e, draft: draftFor(drafts, e) }))
     const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
+    const changed = current.filter(({ event, draft }) => !sameDraft(draft, draftFor(saved, event)))
     if (orphan !== undefined) {
       showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`)
       return false
     }
-    const entries = current.flatMap(({ event, draft: { answer, note } }) =>
+    const entries = changed.flatMap(({ event, draft: { answer, note } }) =>
       answer === null ? [] : [{ eventId: event.id, answer, note }],
     )
     if (entries.length === 0) {
@@ -234,14 +234,14 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
       return false
     }
     const snapshot: Drafts = Object.fromEntries(
-      current.map(({ event, draft }) => [event.id, draft]),
+      entries.map(({ eventId, answer, note }) => [eventId, { answer, note }]),
     )
     const result = await saveDayCheckIn({ entries })
     if ('error' in result) {
       showError(typeof result.error === 'string' ? result.error : SAVE_FAILED)
       return false
     }
-    setSaved(snapshot)
+    setSaved((prev) => ({ ...prev, ...snapshot }))
     setError(null)
     return true
   }
