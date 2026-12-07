@@ -8,10 +8,14 @@ import { getPendingFirstRun } from '@/server/queries/first-run'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
+import { getDayReflection } from '@/server/queries/day-reflection'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
+import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { FirstRun } from '@/components/first-run/first-run'
+import { answerableEvents, isDayCheckedIn } from '@/lib/day-check-in'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -91,7 +95,15 @@ export default async function CalendarPage({
   await safeDeleteExpiredEvents()
   await safeGenerateEvents()
 
-  const dbEvents = await getUserEvents()
+  // Today's day check-in (the read /reflections makes) decides whether the
+  // evening prompt can show at all; the browser decides when (CheckInPrompt).
+  const [dbEvents, reflection, timeZone] = await Promise.all([
+    getUserEvents(),
+    getDayReflection(),
+    getViewerTimeZone(),
+  ])
+  const answerable = reflection === null ? [] : answerableEvents(reflection)
+  const dayEventIds = new Set(reflection?.events.map((e) => e.id))
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   // Each event's details are validated once here (an invalid list is reported
@@ -134,6 +146,15 @@ export default async function CalendarPage({
           (cybond-specs#25); the other views keep their own height. */}
       <div className="mx-auto flex min-h-full max-w-5xl flex-col space-y-6">
         <h1 className="sr-only">Calendar</h1>
+        {answerable.length > 0 && (
+          <CheckInPrompt
+            timeZone={timeZone}
+            events={events
+              .filter((e) => dayEventIds.has(e.id))
+              .map((e) => ({ start: e.start, end: e.end }))}
+            checkedIn={isDayCheckedIn(answerable)}
+          />
+        )}
         <CalendarClient
           view={view}
           date={date}

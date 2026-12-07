@@ -12,6 +12,8 @@ const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
+const getDayReflectionMock = vi.fn()
+const getViewerTimeZoneMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -82,6 +84,20 @@ vi.mock('@/server/queries/tokens', () => ({
 
 vi.mock('@/server/promotions', () => ({
   getActiveSignupDeal: () => getActiveSignupDealMock(),
+}))
+
+vi.mock('@/server/queries/day-reflection', () => ({
+  getDayReflection: () => getDayReflectionMock(),
+}))
+
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: () => getViewerTimeZoneMock(),
+}))
+
+vi.mock('@/components/calendar/check-in-prompt', () => ({
+  CheckInPrompt: (props: Record<string, unknown>) => (
+    <div data-testid="check-in-prompt" data-props={JSON.stringify(props)} />
+  ),
 }))
 
 vi.mock('@/components/first-run/first-run', () => ({
@@ -184,6 +200,8 @@ describe('CalendarPage', () => {
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
+    getDayReflectionMock.mockReset().mockResolvedValue(null)
+    getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
   })
 
   it('sweeps TTL then generation before reading events', async () => {
@@ -396,6 +414,110 @@ describe('CalendarPage', () => {
     expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
     expect(viewTransition).toHaveAttribute('data-default', 'none')
     expect(within(viewTransition).getByTestId('calendar-client')).toBeInTheDocument()
+  })
+
+  // The evening "Check in on today" card: today's day check-in, from the same
+  // read as /reflections, decides whether it can show at all.
+  describe('check-in prompt', () => {
+    function reflectionEvent(id: string, overrides: Record<string, unknown> = {}) {
+      return {
+        id,
+        title: id,
+        timeLabel: '9:00 AM',
+        answer: null,
+        note: '',
+        checkedIn: false,
+        sessionCheckIn: false,
+        ...overrides,
+      }
+    }
+
+    function promptProps(): Record<string, unknown> {
+      return JSON.parse(screen.getByTestId('check-in-prompt').getAttribute('data-props')!)
+    }
+
+    const WALK = makeEvent({
+      id: 'walk',
+      startAt: new Date('2026-12-07T14:00:00.000Z'),
+      endAt: new Date('2026-12-07T15:00:00.000Z'),
+    })
+    const GYM = makeEvent({
+      id: 'gym',
+      startAt: new Date('2026-12-07T23:00:00.000Z'),
+      endAt: new Date('2026-12-08T00:00:00.000Z'),
+    })
+    const TOMORROW = makeEvent({
+      id: 'tomorrow',
+      startAt: new Date('2026-12-08T14:00:00.000Z'),
+      endAt: new Date('2026-12-08T15:00:00.000Z'),
+    })
+
+    it('hands the card today’s events, the viewer’s zone and the unsaved day, above the grid', async () => {
+      getUserEventsMock.mockResolvedValue([WALK, GYM, TOMORROW])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        events: [
+          reflectionEvent('walk'),
+          reflectionEvent('gym', { answer: 'did', checkedIn: true, sessionCheckIn: true }),
+        ],
+      })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(promptProps()).toEqual({
+        timeZone: 'America/New_York',
+        events: [
+          { start: '2026-12-07T14:00:00.000Z', end: '2026-12-07T15:00:00.000Z' },
+          { start: '2026-12-07T23:00:00.000Z', end: '2026-12-08T00:00:00.000Z' },
+        ],
+        checkedIn: false,
+      })
+      const prompt = screen.getByTestId('check-in-prompt')
+      expect(prompt.compareDocumentPosition(screen.getByTestId('calendar-client'))).toBe(
+        Node.DOCUMENT_POSITION_FOLLOWING,
+      )
+    })
+
+    it('reads the day only after the sweeps, like the events', async () => {
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      const generateOrder = safeGenerateEventsMock.mock.invocationCallOrder[0]!
+      expect(getDayReflectionMock.mock.invocationCallOrder[0]).toBeGreaterThan(generateOrder)
+    })
+
+    it('marks the day checked in once an answerable event is saved', async () => {
+      getUserEventsMock.mockResolvedValue([WALK])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        events: [reflectionEvent('walk', { answer: 'did', checkedIn: true })],
+      })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(promptProps()).toMatchObject({ checkedIn: true })
+    })
+
+    it('renders no card without a day to answer', async () => {
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.queryByTestId('check-in-prompt')).not.toBeInTheDocument()
+    })
+
+    it('renders no card when a session check-in answers every event of the day', async () => {
+      getUserEventsMock.mockResolvedValue([GYM])
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        events: [reflectionEvent('gym', { sessionCheckIn: true })],
+      })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(screen.queryByTestId('check-in-prompt')).not.toBeInTheDocument()
+    })
+
+    it('reads no day during the first run', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce({
+        name: 'Maya',
+        username: 'maya_4821',
+        image: null,
+        bio: null,
+        canRename: true,
+      })
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      expect(getDayReflectionMock).not.toHaveBeenCalled()
+    })
   })
 
   // cybond-specs#16: a new user with no events sees the first run instead of
