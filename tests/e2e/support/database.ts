@@ -618,6 +618,7 @@ export interface StoredUserEvent {
   readonly color: string | null
   readonly fixed: boolean
   readonly seriesId: string | null
+  readonly status: 'pending' | 'completed'
 }
 
 /**
@@ -659,10 +660,80 @@ export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
       color: schema.events.color,
       fixed: schema.events.fixed,
       seriesId: schema.events.seriesId,
+      status: schema.events.status,
     })
     .from(schema.events)
     .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))
     .orderBy(asc(schema.events.startAt))
+}
+
+/** One occurrence `seedSeries` inserts. */
+export interface SeriesOccurrenceSeed {
+  readonly startAt: Date
+  readonly endAt: Date
+  readonly status?: 'pending' | 'completed'
+}
+
+/** A weekly UTC series `seedSeries` inserts for the seeded user. */
+export interface SeriesSeed {
+  readonly title: string
+  /** Sunday-first weekdays of the rule. */
+  readonly weekdays: readonly number[]
+  readonly startMinutes: number
+  readonly durationMin: number
+  /**
+   * The generation mark. Set it past the sliding window (8 weeks from now) so a
+   * calendar load's generation sweep adds no occurrence of its own.
+   */
+  readonly generatedThrough: Date
+  readonly occurrences: readonly SeriesOccurrenceSeed[]
+}
+
+/** The series row as `seriesRow` reads it back. */
+export interface StoredSeries {
+  readonly title: string
+  readonly startMinutes: number
+  readonly durationMin: number
+}
+
+/**
+ * Inserts a weekly series for the seeded user and its occurrences exactly as
+ * given (title and rule copied onto each), and returns their ids, in order.
+ */
+export async function seedSeries(
+  seed: SeriesSeed,
+): Promise<{ readonly seriesId: string; readonly eventIds: string[] }> {
+  const { occurrences, ...rule } = seed
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({ ...rule, userId: SEEDED_USER.id, freq: 'weekly', timeZone: 'UTC' })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error(`Could not seed the series ${seed.title}`)
+  const inserted = await db
+    .insert(schema.events)
+    .values(
+      occurrences.map((occurrence) => ({
+        ...occurrence,
+        title: seed.title,
+        userId: SEEDED_USER.id,
+        seriesId: series.id,
+      })),
+    )
+    .returning({ id: schema.events.id })
+  return { seriesId: series.id, eventIds: inserted.map((row) => row.id) }
+}
+
+/** The seeded user's series `seriesId`, or undefined when it is gone. */
+export async function seriesRow(seriesId: string): Promise<StoredSeries | undefined> {
+  const [row] = await db
+    .select({
+      title: schema.eventSeries.title,
+      startMinutes: schema.eventSeries.startMinutes,
+      durationMin: schema.eventSeries.durationMin,
+    })
+    .from(schema.eventSeries)
+    .where(and(eq(schema.eventSeries.id, seriesId), eq(schema.eventSeries.userId, SEEDED_USER.id)))
+  return row
 }
 
 /** Titles seeded by `seedHabitsLayoutFixtures`. */
