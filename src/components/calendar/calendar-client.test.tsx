@@ -115,6 +115,7 @@ interface MonthCalendarViewProps {
   readonly onEventEdit?: unknown
   readonly selectionToolbar?: unknown
   readonly selectedEventIds?: readonly string[]
+  readonly className?: string
 }
 
 // ── @/lib/ui mock ──────────────────────────────────────────────────────────
@@ -656,6 +657,7 @@ vi.mock('@/lib/ui', () => {
     MonthCalendarView: (props: MonthCalendarViewProps) => (
       <div
         data-testid="month-calendar-view"
+        data-class-name={props.className ?? ''}
         data-date={props.date.toDateString()}
         data-event-count={String(props.events.length)}
         data-evt0-color={props.events[0]?.color ?? ''}
@@ -2410,6 +2412,32 @@ describe('CalendarClient — views', () => {
     expect(month.dataset.evt0Color).toBe('default')
     expect(month.dataset.readOnly).toBe('true')
     expect(screen.queryByTestId('week-calendar-view')).not.toBeInTheDocument()
+  })
+
+  // cybond-specs#25: Month fills the page's height. The library's grid and
+  // week rows take no prop for it, so the region's className reaches them by
+  // structure; the rows keep the library's own min height (no squeeze).
+  it('lets Month fill the height: the wrapper grows and the week rows share it', () => {
+    nav.view = 'month'
+    renderClient()
+    expect(screen.getByTestId('month-calendar')).toHaveClass('flex', 'grow', 'flex-col')
+    const classes = screen.getByTestId('month-calendar-view').dataset.className!.split(' ')
+    expect(classes).toEqual(
+      expect.arrayContaining([
+        'grow',
+        '[&>[role=grid]]:flex',
+        '[&>[role=grid]]:grow',
+        '[&>[role=grid]]:flex-col',
+        '[&>[role=grid]>[role=row]:not(:first-child)]:grow',
+        '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
+      ]),
+    )
+  })
+
+  it.each(['day', '4day', 'week'] as const)('leaves the %s grid at its own height', (v) => {
+    nav.view = v
+    renderClient()
+    expect(screen.getByTestId('week-calendar')).not.toHaveClass('grow')
   })
 
   // Month has no prop that turns selection off: a controlled, always-empty

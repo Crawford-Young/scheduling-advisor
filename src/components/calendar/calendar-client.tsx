@@ -186,6 +186,18 @@ const NO_DETAIL_VIEWS: Readonly<Record<string, readonly DetailView[]>> = {}
 // Month is read-only: a controlled, always-empty selection turns its
 // Ctrl/Cmd+click and long-press toggle into a no-op.
 const NO_SELECTION: readonly string[] = []
+// Month fills its wrapper (cybond-specs#25). `MonthCalendarView` (0.45) takes
+// a className on its region only, so the rest reaches its DOM by structure,
+// like the picked-day rules in globals.css: the region grows, its
+// `[role=grid]` becomes a growing column, and the week rows (every row after
+// the weekday header) grow from a zero basis, so they share the height
+// equally and never drop under the cells' own `min-h-28`.
+const MONTH_FILL_CLASS = cn(
+  'grow',
+  '[&>[role=grid]]:flex [&>[role=grid]]:grow [&>[role=grid]]:flex-col',
+  '[&>[role=grid]>[role=row]:not(:first-child)]:grow',
+  '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
+)
 
 /** The sleep toggle's label: it reads as what it shows, on = the shaded sleeping hours are visible. */
 const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
@@ -599,6 +611,11 @@ export function CalendarClient({
   // A mini-month pick (cybond-specs#27) is marked by CSS alone: the wrapper
   // names the picked day's column (and Month row) and globals.css tints the
   // library's matching cells. No prop of either view changes, so no re-seed.
+  //
+  // Month fills the page's height (cybond-specs#25): the wrapper grows into
+  // the navigator's column, and MONTH_FILL_CLASS stretches the library's grid
+  // and shares the height between its week rows. Each row keeps the library's
+  // own min height, so a short viewport (a phone) scrolls instead of squeezing.
   function renderView(nav: CalendarNav): React.ReactNode {
     const cell = nav.picked === null ? null : pickedCell(nav.view, nav.anchor, nav.picked)
     if (nav.view === 'month') {
@@ -607,8 +624,10 @@ export function CalendarClient({
           data-testid="month-calendar"
           data-picked-row={cell?.row}
           data-picked-column={cell?.column}
+          className="flex grow flex-col"
         >
           <MonthCalendarView
+            className={MONTH_FILL_CLASS}
             date={nav.anchor}
             events={libraryEvents}
             use24h={use24h}

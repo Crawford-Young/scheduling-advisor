@@ -203,6 +203,14 @@ describe('CalendarPage', () => {
     expect(heading).toHaveClass('sr-only')
   })
 
+  // cybond-specs#25: a min-full flex column, so a growing view (Month) fills
+  // the scroller's height; content taller than it still scrolls.
+  it('lays the page out as a column at least as tall as the scroller', async () => {
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    const page = screen.getByRole('heading', { level: 1 }).parentElement
+    expect(page).toHaveClass('mx-auto', 'flex', 'min-h-full', 'max-w-5xl', 'flex-col')
+  })
+
   it('redirects to /login when unauthenticated', async () => {
     authMock.mockResolvedValueOnce(null as never)
     await expect(CalendarPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')

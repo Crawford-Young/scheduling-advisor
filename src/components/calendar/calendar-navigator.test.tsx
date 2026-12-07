@@ -158,6 +158,17 @@ describe('CalendarNavigator — blocked storage', () => {
   })
 })
 
+// cybond-specs#25: the navigator passes the page's height down to the grid, so
+// a grid that grows (Month) fills it; a grid that does not keeps its own height.
+describe('CalendarNavigator — height', () => {
+  it('grows into the page and hands the extra height to the grid column', () => {
+    renderNavigator()
+    const column = grid().parentElement!
+    expect(column).toHaveClass('@container', 'flex', 'grow', 'flex-col')
+    expect(column.parentElement).toHaveClass('flex', 'grow', 'flex-col', 'xl:grid')
+  })
+})
+
 describe('CalendarNavigator — header', () => {
   it('switches view from the switcher, remembers it and writes view and date to the URL', async () => {
     window.history.replaceState({}, '', '/calendar?q=gym&week=2026-12-06')
