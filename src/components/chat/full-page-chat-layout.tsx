@@ -81,6 +81,8 @@ export interface FullPageChatLayoutProps {
   readonly tokenBalance: number
   /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
   readonly signupDeal?: SignupDeal | null
+  /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
+  readonly prefill?: string
 }
 
 export function FullPageChatLayout({
@@ -88,6 +90,7 @@ export function FullPageChatLayout({
   initialMessages,
   tokenBalance: initialBalance,
   signupDeal,
+  prefill,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   const isPhone = React.useSyncExternalStore(
@@ -261,6 +264,7 @@ export function FullPageChatLayout({
               inlineDayPreview={isPhone}
               onTitleGenerated={setTitle}
               signupDeal={signupDeal}
+              prefill={prefill}
             />
           </div>
         </Panel>

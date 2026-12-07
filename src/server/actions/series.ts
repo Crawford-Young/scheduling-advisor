@@ -16,6 +16,7 @@ import {
   deleteSeriesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
+import { ruleEditWindow } from '@/lib/series-generation'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -73,14 +74,15 @@ function anchorMark(anchor: Date): Date {
 
 /**
  * Inserts one series row for `userId` (already derived from `auth()` by the
- * caller). Shared by `createSeries` and `createDaySeries`. `anchorStartAt` is
- * input-only (never a column, see src/lib/schemas/series.ts): it is not
- * referenced here, so it is stripped before insert.
+ * caller). Shared by `createSeries` and `createDaySeries`. `anchor` (the
+ * input's `anchorStartAt`, never itself a column) is stored as `startsAt`, so a
+ * rule edit never regenerates before it (#202), and seeds `generatedThrough`
+ * so generation begins AT it; null leaves both null.
  */
 async function insertSeries(
   userId: string,
   data: CreateSeries,
-  generatedThrough: Date | null,
+  anchor: Date | null,
 ): Promise<SeriesRow | undefined> {
   // Omitted visibility / location / description flags follow the caller's
   // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
@@ -112,7 +114,8 @@ async function insertSeries(
       durationMin: data.durationMin,
       timeZone: data.timeZone ?? null,
       until: data.until ?? null,
-      generatedThrough,
+      startsAt: anchor,
+      generatedThrough: anchor ? anchorMark(anchor) : null,
     })
     .returning()
   return series
@@ -132,8 +135,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   const userId = session.user.id
 
   // Start-anchor seeding: generation begins at the anchor, not today.
-  const generatedThrough = data.anchorStartAt ? anchorMark(data.anchorStartAt) : null
-  const series = await insertSeries(userId, data, generatedThrough)
+  const series = await insertSeries(userId, data, data.anchorStartAt ?? null)
   if (!series) return { error: 'Insert failed' }
 
   await generateEventsForSeries(series, new Date())
@@ -166,7 +168,7 @@ export async function createDaySeries(input: unknown): Promise<SeriesActionResul
   const { anchorStartAt, ...rule } = parsed.data
   const userId = session.user.id
 
-  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorMark(anchorStartAt))
+  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorStartAt)
   if (!series) return { error: 'Insert failed' }
 
   // `to` is exclusive and `until` inclusive: one past `until` covers the last day.
@@ -350,8 +352,10 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     // Only this series' FUTURE PENDING occurrences are invalidated — past and
     // completed rows, and any other series' rows, are untouched. The rebuilt
     // rows carry the series' new fill fields, `fixed` and the reminder included.
+    // Never before the series' first day; one starting past the horizon is
+    // rebuilt there instead of lost (#202).
     await db.delete(events).where(futurePendingOccurrences(id, userId, now))
-    await generateEventsForSeries(updated, now)
+    await generateEventsForSeries(updated, now, ruleEditWindow(now, updated))
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder

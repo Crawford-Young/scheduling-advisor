@@ -283,6 +283,10 @@ export const eventSeries = pgTable('event_series', {
   durationMin: integer('duration_min').notNull(),
   timeZone: text('time_zone'),
   until: timestamp('until', { withTimezone: true, mode: 'date' }),
+  // The anchored first start (createDaySeries, or createSeries given an anchor);
+  // a rule edit never regenerates before its local day (#202). Null = no anchor:
+  // a rule edit regenerates from now.
+  startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }),
   generatedThrough: timestamp('generated_through', { withTimezone: true, mode: 'date' }),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),

@@ -1,0 +1,205 @@
+// Pure core of the daily reflection (cybond-specs#29): the viewer's day, the
+// "did / didn't" check-in on each of its events, and the prompt that hands the
+// day to Cy. No server dependencies, so the query, the action and the UI share it.
+//
+// Storage (no migration): a day check-in is one `check_ins` row per event with
+// `route_id` NULL and exactly one result for the whole event,
+// `{ itemId: WHOLE_EVENT_ITEM_ID, status: 'done' | 'skipped', note? }`. A row
+// with a route is a detailed session check-in, shown read-only here.
+import { z } from 'zod'
+import { addCalendarDays, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
+import { MAX_NOTE_LENGTH, type CheckInResults } from '@/lib/schemas/session-plan'
+
+/** Most events one day check-in lists and saves. */
+export const MAX_DAY_EVENTS = 50
+
+/** The single result id of a whole-event (day) check-in. */
+export const WHOLE_EVENT_ITEM_ID = '__event__'
+
+/** `startReflectionChat`'s refusal without a token; the chat route's own code for it. */
+export const NO_TOKENS_ERROR = 'insufficient_tokens'
+
+/** `saveDayCheckIn`'s refusal for an event a detailed session check-in answers. */
+export const SESSION_CHECK_IN_ERROR = 'Check this session in on its session page'
+
+export type DayAnswer = 'did' | 'didnt'
+
+export interface DayBounds {
+  readonly start: Date
+  readonly end: Date
+}
+
+export interface DayReflectionEvent {
+  readonly id: string
+  readonly title: string
+  readonly timeLabel: string
+  readonly answer: DayAnswer | null
+  readonly note: string
+  /** A saved check-in (day or session) answers this event. */
+  readonly checkedIn: boolean
+  /** Answered by a detailed session check-in: read-only here, never overwritten. */
+  readonly sessionCheckIn: boolean
+}
+
+export interface DayReflection {
+  readonly dayLabel: string
+  readonly events: readonly DayReflectionEvent[]
+}
+
+/** One of the viewer's events on the day, as the query reads it. */
+export interface DayEventRow {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date
+  readonly allDay: boolean
+}
+
+/** A stored check-in; `results` is null when the stored value no longer parses. */
+export interface StoredCheckIn {
+  readonly routeId: string | null
+  readonly results: CheckInResults | null
+}
+
+/** The viewer's local midnight to the next local midnight (23 or 25 h across DST). */
+export function zonedDayBounds(now: Date, timeZone: string): DayBounds {
+  const today = zonedWallClock(timeZone, now)
+  const next = addCalendarDays(today.year, today.month, today.day, 1)
+  return {
+    start: wallClockToUtc(timeZone, today.year, today.month, today.day, 0, 0, 0, 0),
+    end: wallClockToUtc(timeZone, next.year, next.month, next.day, 0, 0, 0, 0),
+  }
+}
+
+// ICU puts a narrow no-break space before AM/PM; prompts and tests want plain ones.
+function plainSpaces(text: string): string {
+  return text.replace(/\s/g, ' ')
+}
+
+/** "Monday, December 7" in the viewer's zone. */
+export function formatDayLabel(now: Date, timeZone: string): string {
+  return now.toLocaleDateString('en-US', {
+    timeZone,
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+  })
+}
+
+/** "9:30 AM" in the viewer's zone, or "All day". */
+export function formatEventTime(startAt: Date, allDay: boolean, timeZone: string): string {
+  if (allDay) return 'All day'
+  return plainSpaces(
+    startAt.toLocaleTimeString('en-US', { timeZone, hour: 'numeric', minute: '2-digit' }),
+  )
+}
+
+/** The chat title, matching other daily check-ins but dated in the viewer's zone. */
+export function dailyCheckInTitle(now: Date, timeZone: string): string {
+  const date = now.toLocaleDateString('en-US', {
+    timeZone,
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  })
+  return `${date} daily check-in`
+}
+
+const dayEntrySchema = z.strictObject({
+  eventId: z.guid(),
+  answer: z.enum(['did', 'didnt']),
+  note: z.string().trim().max(MAX_NOTE_LENGTH).optional(),
+})
+
+export const saveDayCheckInSchema = z.strictObject({
+  entries: z
+    .array(dayEntrySchema)
+    .min(1)
+    .max(MAX_DAY_EVENTS)
+    .refine(
+      (entries) => new Set(entries.map((e) => e.eventId)).size === entries.length,
+      'Each event may appear at most once',
+    ),
+})
+export type SaveDayCheckInInput = z.infer<typeof saveDayCheckInSchema>
+
+/** The stored results of a whole-event check-in; an empty note is dropped. */
+export function wholeEventResults(answer: DayAnswer, note: string | undefined): CheckInResults {
+  const status = answer === 'did' ? 'done' : 'skipped'
+  return [
+    note === undefined || note === ''
+      ? { itemId: WHOLE_EVENT_ITEM_ID, status }
+      : { itemId: WHOLE_EVENT_ITEM_ID, status, note },
+  ]
+}
+
+/** A whole-event check-in read back, or null for any other shape. */
+export function readWholeEventCheckIn(
+  routeId: string | null,
+  results: CheckInResults,
+): { readonly answer: DayAnswer; readonly note: string } | null {
+  const [only] = results
+  if (routeId !== null || results.length !== 1 || only!.itemId !== WHOLE_EVENT_ITEM_ID) return null
+  return { answer: only!.status === 'skipped' ? 'didnt' : 'did', note: only!.note ?? '' }
+}
+
+/** A session check-in counts as did when any item was done or partly done. */
+export function sessionAnswer(results: CheckInResults): DayAnswer {
+  return results.some((r) => r.status !== 'skipped') ? 'did' : 'didnt'
+}
+
+const UNANSWERED = { answer: null, note: '', checkedIn: false } as const
+
+/** One event of the day with what its stored check-in (if any) says. */
+export function toReflectionEvent(
+  row: DayEventRow,
+  checkIn: StoredCheckIn | null,
+  timeZone: string,
+): DayReflectionEvent {
+  const base = {
+    id: row.id,
+    title: row.title,
+    timeLabel: formatEventTime(row.startAt, row.allDay, timeZone),
+  }
+  if (checkIn === null) return { ...base, ...UNANSWERED, sessionCheckIn: false }
+  if (checkIn.routeId !== null) {
+    return checkIn.results === null
+      ? { ...base, ...UNANSWERED, sessionCheckIn: true }
+      : {
+          ...base,
+          answer: sessionAnswer(checkIn.results),
+          note: '',
+          checkedIn: true,
+          sessionCheckIn: true,
+        }
+  }
+  const whole = checkIn.results === null ? null : readWholeEventCheckIn(null, checkIn.results)
+  if (whole === null) return { ...base, ...UNANSWERED, sessionCheckIn: false }
+  return { ...base, ...whole, checkedIn: true, sessionCheckIn: false }
+}
+
+// Titles and notes are the person's own text; one line each keeps the list a list.
+function oneLine(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function describeEvent(event: DayReflectionEvent): string {
+  const head = `- ${event.timeLabel} ${oneLine(event.title)}: `
+  if (!event.checkedIn || event.answer === null) return `${head}not checked in.`
+  const done = event.answer === 'did' ? 'did it.' : "didn't do it."
+  const note = oneLine(event.note)
+  return note === '' ? `${head}${done}` : `${head}${done} Note: ${note}`
+}
+
+const REFLECTION_ASK =
+  'Help me improve my schedule going forward, and help me work through anything that frustrated me today.'
+
+/** The first message of the reflection chat: the day, event by event, then the ask. */
+export function buildReflectionPrompt(reflection: DayReflection): string {
+  const lines =
+    reflection.events.length === 0
+      ? ['- Nothing was on my calendar.']
+      : reflection.events.map(describeEvent)
+  return [`Here is how my day went (${reflection.dayLabel}):`, ...lines, '', REFLECTION_ASK].join(
+    '\n',
+  )
+}
