@@ -690,8 +690,6 @@ export interface EventsTableUser {
 const WEEKS_PAST_GENERATION_WINDOW = 10
 const MS_PER_HOUR = 3_600_000
 const MS_PER_MINUTE = 60_000
-// Early on the current week's Sunday: this week's one completed mobility session.
-const DONE_HOUR_UTC = 6
 const MOBILITY_START_MINUTES = 7 * 60
 const READING_START_MINUTES = 21 * 60
 const STANDUP_START_MINUTES = 9 * 60 + 30
@@ -819,34 +817,34 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
       endAt: new Date(startAt.getTime() + HALF_HOUR_MS),
     }
   })
-  await db
-    .insert(schema.events)
-    .values([
-      ...streakSessions,
-      mobility(new Date(sunday + DONE_HOUR_UTC * MS_PER_HOUR)),
-      occurrence(
-        seriesIds.mobility,
-        EVENTS_TABLE_TITLES.mobility,
-        nextWeek(MOBILITY_START_MINUTES),
-        MOBILITY_DURATION_MIN,
-        true,
-      ),
-      occurrence(
-        seriesIds.reading,
-        EVENTS_TABLE_TITLES.reading,
-        nextWeek(READING_START_MINUTES),
-        READING_DURATION_MIN,
-        true,
-      ),
-      occurrence(
-        seriesIds.standup,
-        EVENTS_TABLE_TITLES.standup,
-        nextWeek(STANDUP_START_MINUTES),
-        STANDUP_DURATION_MIN,
-        false,
-      ),
-      ...oneOffs,
-    ])
+  await db.insert(schema.events).values([
+    ...streakSessions,
+    // This week's one completed session, at the week's first instant: inside the
+    // week and never after now on any weekday or hour, so it is never a next start.
+    mobility(new Date(sunday)),
+    occurrence(
+      seriesIds.mobility,
+      EVENTS_TABLE_TITLES.mobility,
+      nextWeek(MOBILITY_START_MINUTES),
+      MOBILITY_DURATION_MIN,
+      true,
+    ),
+    occurrence(
+      seriesIds.reading,
+      EVENTS_TABLE_TITLES.reading,
+      nextWeek(READING_START_MINUTES),
+      READING_DURATION_MIN,
+      true,
+    ),
+    occurrence(
+      seriesIds.standup,
+      EVENTS_TABLE_TITLES.standup,
+      nextWeek(STANDUP_START_MINUTES),
+      STANDUP_DURATION_MIN,
+      false,
+    ),
+    ...oneOffs,
+  ])
   const [firstOneOff] = oneOffs
   if (!firstOneOff) throw new Error('seedEventsTableUser seeds at least one one-off')
   return { id, seriesIds, firstOneOffId: firstOneOff.id }

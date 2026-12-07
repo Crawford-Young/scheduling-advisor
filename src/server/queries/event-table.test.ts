@@ -258,6 +258,19 @@ describe('getEventTable', () => {
     expect(keysCall().sql.replace(/\s+/g, ' ')).toContain(`${orderBy} limit $`)
   })
 
+  it('never splices the direction into the SQL as raw text', async () => {
+    serve({ seriesCount: 1 })
+    const { getEventTable } = await import('./event-table')
+    // A value the schema can never produce, forced past the type to prove the mapping.
+    const injected = 'desc; drop table events' as EventsView['dir']
+
+    await getEventTable(view({ sort: 'title', dir: injected }), NOW)
+
+    const sql = keysCall().sql.replace(/\s+/g, ' ')
+    expect(sql).not.toContain('drop table')
+    expect(sql).toContain('order by "sort_title" asc, "id" asc limit $')
+  })
+
   it('pages 20 rows at a time and clamps a page past the end to the last one', async () => {
     serve({ seriesCount: 5, eventCount: 20 })
     const { getEventTable } = await import('./event-table')

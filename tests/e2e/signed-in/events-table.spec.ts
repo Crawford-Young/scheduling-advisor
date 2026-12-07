@@ -214,7 +214,11 @@ test('the track switch saves for a series and a one-off, and survives a reload',
     trackedFlags(eventsUser.seriesIds.reading, eventsUser.firstOneOffId)
   await expect(async () => {
     await reading.click()
-    await expect.poll(async () => (await flags()).series, { timeout: 2_000 }).toBe(false)
+    await expect
+      .poll(async () => (await flags()).series, {
+        timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+      })
+      .toBe(false)
   }).toPass()
   await oneOff.click()
   await expect.poll(async () => (await flags()).event).toBe(true)

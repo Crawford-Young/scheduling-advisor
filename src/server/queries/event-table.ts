@@ -66,7 +66,8 @@ function trackingCondition(
 
 /** The ORDER BY of the page query, over the union's output columns; `id` keeps pages stable. */
 function orderBy(view: EventsView): SQL[] {
-  const dir = sql.raw(view.dir)
+  // Mapped, never spliced: no text from the view reaches the SQL.
+  const dir = view.dir === 'desc' ? sql`desc` : sql`asc`
   const byTitle = sql`"sort_title" asc`
   const byId = sql`"id" asc`
   if (view.sort === 'type') return [sql`"type_rank" ${dir}`, byTitle, byId]

@@ -100,7 +100,11 @@ function Pager({ view, page, pageCount }: PagerProps): React.JSX.Element {
   )
 }
 
-function NoResults({ view }: { readonly view: EventsView }): React.JSX.Element {
+interface NoResultsProps {
+  readonly view: EventsView
+}
+
+function NoResults({ view }: NoResultsProps): React.JSX.Element {
   const cleared = patchEventsView(view, {
     q: DEFAULT_EVENTS_VIEW.q,
     type: DEFAULT_EVENTS_VIEW.type,
