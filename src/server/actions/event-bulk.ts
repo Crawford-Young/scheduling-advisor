@@ -1,13 +1,19 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, inArray } from 'drizzle-orm'
+import { and, eq, gt, inArray, or, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events } from '@/db/schema'
+import { events, eventSeries } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
-import { deleteEventsSchema, editEventsSchema, moveEventsSchema } from '@/lib/schemas/event-bulk'
+import {
+  deleteEventsSchema,
+  editEventsSchema,
+  moveEventsSchema,
+  updateSeriesOccurrencesSchema,
+} from '@/lib/schemas/event-bulk'
+import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
 // is a client-callable POST: identity comes only from auth() inside, and every
@@ -26,6 +32,9 @@ interface StoredRow {
 
 const NOT_FOUND = 'Not found'
 const FIXED_EVENT_ERROR = 'This event is fixed'
+const NOT_IN_SERIES = 'This event is not in a series'
+const NO_TIME = 'This event has no time'
+const MS_PER_SECOND = 1000
 
 async function sessionUserId(): Promise<string | { error: string }> {
   const session = await auth()
@@ -118,6 +127,107 @@ export async function deleteEvents(input: unknown): Promise<Result<{ count: numb
   revalidateCalendar()
   logger.info({ userId, count: deleted.length }, 'Events deleted')
   return { data: { count: deleted.length } }
+}
+
+/**
+ * "All in series" (cybond-specs#26 part 2): one occurrence's move, resize or
+ * edit applied to it AND its series' future pending occurrences (`start_at >
+ * now`, not completed), for the session user only; past and completed
+ * occurrences and other series are never touched. A new time travels as a
+ * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
+ * plus the edited event's new length, in ONE statement (neon-http has no
+ * transactions, so one statement is the only all-or-nothing write). `fields`
+ * are written as given, to those rows and to the series row, so occurrences
+ * generated later carry them; the series' rule is not changed. Moving a fixed
+ * row needs `allowFixed` (a person confirmed it) or `fields.fixed: false`,
+ * like `updateEvent`; Cy never reaches this file.
+ */
+export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ count: number }>> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  const parsed = updateSeriesOccurrencesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { eventId, startAt, endAt, allDay, fields = {}, allowFixed } = parsed.data
+  const [edited] = await db
+    .select({
+      seriesId: events.seriesId,
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+    })
+    .from(events)
+    .where(and(eq(events.id, eventId), eq(events.userId, userId)))
+    .limit(1)
+  if (!edited) return { error: NOT_FOUND }
+  if (edited.seriesId === null) return { error: NOT_IN_SERIES }
+  const seriesId = edited.seriesId
+
+  const seriesWhere = and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+  const [series] = await db
+    .select({ timeZone: eventSeries.timeZone })
+    .from(eventSeries)
+    .where(seriesWhere)
+    .limit(1)
+  if (!series) return { error: NOT_FOUND }
+
+  const now = new Date()
+  const targets = and(
+    eq(events.userId, userId),
+    eq(events.seriesId, seriesId),
+    or(eq(events.id, eventId), and(eq(events.status, 'pending'), gt(events.startAt, now))),
+  )
+
+  let time: Record<string, unknown> = {}
+  if (startAt !== undefined && endAt !== undefined) {
+    const start = new Date(startAt)
+    const end = new Date(endAt)
+    const changed =
+      start.getTime() !== edited.startAt?.getTime() ||
+      end.getTime() !== edited.endAt?.getTime() ||
+      (allDay !== undefined && allDay !== edited.allDay)
+    if (changed) {
+      if (edited.startAt === null) return { error: NO_TIME }
+      if (fields.fixed !== false && allowFixed !== true) {
+        const fixedRows = await db
+          .select({ id: events.id })
+          .from(events)
+          .where(and(targets, eq(events.fixed, true)))
+          .limit(1)
+        if (fixedRows.length > 0) return { error: FIXED_EVENT_ERROR }
+      }
+      const zone = series.timeZone ?? 'UTC'
+      const shift = wallClockShiftSeconds(zone, edited.startAt, start)
+      const length = (end.getTime() - start.getTime()) / MS_PER_SECOND
+      // timestamptz AT TIME ZONE → the wall clock; + the shift; back to an instant.
+      const newStart = sql`((${events.startAt} AT TIME ZONE ${zone}) + make_interval(secs => ${shift})) AT TIME ZONE ${zone}`
+      time = {
+        startAt: newStart,
+        endAt: sql`${newStart} + make_interval(secs => ${length})`,
+        ...(allDay !== undefined ? { allDay } : {}),
+        // A moved start re-arms the reminder, as moveEvents and updateEvent do.
+        ...(shift !== 0 ? { reminderSentAt: null } : {}),
+      }
+    }
+  }
+  const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
+
+  const updated = await db
+    .update(events)
+    .set({ ...fields, ...time, ...rearm, updatedAt: now })
+    .where(targets)
+    .returning({ id: events.id })
+
+  if (Object.keys(fields).length > 0) {
+    await db
+      .update(eventSeries)
+      .set({ ...fields, updatedAt: now })
+      .where(seriesWhere)
+  }
+
+  revalidateCalendar()
+  logger.info({ userId, seriesId, count: updated.length }, 'Series occurrences updated')
+  return { data: { count: updated.length } }
 }
 
 /** Applies the same colour / visibility / fixed patch to every selected event. */
