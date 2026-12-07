@@ -30,6 +30,7 @@ type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 // sweep's strict `startAt > generatedThrough` check makes the anchor
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
+const RULE_FLOOR_OFFSET_MS = 1
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -345,7 +346,14 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     until: merged.until ?? null,
     updatedAt: now,
   }
-  if (ruleChanged) updateValues.generatedThrough = editWindow.from
+  if (ruleChanged) {
+    // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
+    // strict `startAt > generatedThrough` check keeps a 00:00 first slot.
+    const floored = editWindow.from.getTime() > now.getTime()
+    updateValues.generatedThrough = floored
+      ? new Date(editWindow.from.getTime() - RULE_FLOOR_OFFSET_MS)
+      : editWindow.from
+  }
 
   const [updated] = await db
     .update(eventSeries)

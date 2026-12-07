@@ -1348,7 +1348,7 @@ describe('updateSeries', () => {
       // The stored mark carries the floor too, so a failed regeneration cannot
       // let a later sweep generate before the first day.
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
-        expect.objectContaining({ generatedThrough: firstDay }),
+        expect.objectContaining({ generatedThrough: new Date(firstDay.getTime() - 1) }),
       )
     })
 

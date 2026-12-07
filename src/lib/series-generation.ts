@@ -98,7 +98,7 @@ export interface GenerateSeriesSeedsArgs {
   /**
    * Millisecond timestamps of the series' existing PENDING events. A slot
    * landing exactly on one is skipped, so a rule-edit regeneration (which
-   * resets `generatedThrough` to now) never re-creates an event for a day that
+   * resets `generatedThrough` to max(now, the first day)) never re-creates an event for a day that
    * already has one. Omit for the plain first-generation path.
    */
   readonly existingStartAtMs?: ReadonlySet<number>
@@ -116,7 +116,7 @@ export function resolveGenerationWindow(now: Date): GenerationWindow {
  * High-water mark to advance a series' `generatedThrough` to after a sweep:
  * min(window.to, until), but never behind `previous` (the current mark). A
  * fully-elapsed bounded series never generates again: its mark stays at
- * `until`, or at `previous` when that is later (a rule edit's reset to now
+ * `until`, or at `previous` when that is later (a rule edit's reset (to now, or the first day)
  * with `until` already past); a series generated ahead of the sliding window (a Shift drag weeks
  * out, or an anchor past the horizon, cybond-specs#26) keeps its mark, so a
  * later sweep cannot regenerate an occurrence deleted there.
