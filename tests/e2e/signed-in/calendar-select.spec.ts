@@ -58,6 +58,8 @@ const WEEKS = {
   month: 8,
   longPress: 9,
   axe: 10,
+  shiftChipDrag: 11,
+  shiftChipClick: 12,
 } as const
 
 /** The Sunday (00:00 UTC) of the test's own week. */
@@ -342,6 +344,68 @@ test.describe('at 1280px', () => {
     expect(calls).toHaveLength(1)
     const [payload] = calls[0] as [{ readonly events?: readonly unknown[] }]
     expect(payload.events).toHaveLength(3)
+  })
+
+  // cybond-specs#26: the library turns a Shift press on a chip into a silent
+  // "recurrence select" that drew copies tied to the first event; the app makes
+  // that press a plain one, so a Shift drag on an event is an ordinary move.
+  test('a Shift drag on an existing event moves it, with no copies', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('shift chip drag')
+    const sunday = await sundayOf(WEEKS.shiftChipDrag)
+    const [first] = await seedPair(prefix, sunday)
+    const region = await openCalendar(page, 'week', sunday)
+    const before = await expectStored(prefix, 2)
+    await page.waitForLoadState('networkidle')
+    const calls = recordServerActions(page)
+
+    // Two columns right: Monday → Wednesday, at the same time.
+    const from = await gripOf(chip(region, first), first)
+    const monday = await cellCentre(region, 1, 1)
+    const wednesday = await cellCentre(region, 3, 1)
+    await mouseDrag(page, from, { x: from.x + (wednesday.x - monday.x), y: from.y }, true)
+
+    // Still two rows: the dragged one two days later, the other untouched.
+    const startsByTitle = async (): Promise<Record<string, number>> =>
+      Object.fromEntries((await eventsTitled(prefix)).map((e) => [e.title, startOf(e)]))
+    await expect
+      .poll(startsByTitle)
+      .toEqual(
+        Object.fromEntries(
+          before.map((e) => [e.title, startOf(e) + (e.title === first ? 2 * DAY_MS : 0)]),
+        ),
+      )
+    expect(await eventsTitled(prefix)).toHaveLength(2)
+    await expect(page.getByRole('dialog', { name: 'Edit event' })).toHaveCount(0)
+    await page.waitForLoadState('networkidle')
+    await expect(chip(region, first)).toHaveCount(1)
+    expect(calls).toHaveLength(1)
+    const [payload] = calls[0] as [{ readonly moves?: readonly unknown[] }]
+    expect(payload.moves).toHaveLength(1)
+  })
+
+  test('a Shift click on an event opens its popover and changes nothing', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('shift chip click')
+    const sunday = await sundayOf(WEEKS.shiftChipClick)
+    const [first] = await seedPair(prefix, sunday)
+    const region = await openCalendar(page, 'week', sunday)
+    await expectStored(prefix, 2)
+    await page.waitForLoadState('networkidle')
+    const calls = recordServerActions(page)
+
+    const box = await chip(region, first).boundingBox()
+    if (box === null) throw new Error(`${first} has no box`)
+    await chip(region, first).click({
+      modifiers: ['Shift'],
+      position: { x: CHIP_GRIP_INSET_PX, y: box.height / 2 },
+    })
+
+    // The chip's popover (Radix: role dialog, with its Edit action); never the edit form.
+    await expect(page.getByRole('dialog').getByRole('button', { name: 'Edit' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Edit event' })).toHaveCount(0)
+    await expect(chip(region, first)).toHaveCount(1)
+    expect(calls).toHaveLength(0)
   })
 
   test('Ctrl+click selects two events; Move to…, Edit and Delete each make one call', async ({

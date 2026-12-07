@@ -66,6 +66,8 @@ vi.mock('@/components/calendar/selection-toolbar', () => ({
 
 // Answers the page's confirmLockedChange gave the library, in order.
 const lockedAnswers = vi.hoisted(() => [] as boolean[])
+// The Shift flag each press on the mock chip delivered (cybond-specs#26).
+const chipPressShift = vi.hoisted(() => [] as boolean[])
 
 // ── CalendarNavigator mock: the grid under a chosen view ────────────────────
 // The navigator's own header, URL and shortcuts are covered in its own test;
@@ -129,6 +131,8 @@ interface MockLibEvent {
   readonly completed?: boolean
   readonly completable?: boolean
   readonly locked?: boolean
+  readonly recurrenceDays?: readonly string[]
+  readonly recurrenceFrequency?: string
 }
 
 interface MockDayWindow {
@@ -537,6 +541,27 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventEdit?.(STUB_EDIT_LIB_EVENT)}>
           trigger-edit
         </button>
+        {/* The library's Shift-press "recurrence select" release (cybond-specs#26). */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onEventEdit?.({
+              ...STUB_EDIT_LIB_EVENT,
+              recurrenceDays: ['Tue', 'Wed'],
+              recurrenceFrequency: 'weekly',
+            })
+          }
+        >
+          trigger-edit-recurrence
+        </button>
+        {/* A chip trigger as the library renders it: a Radix PopoverTrigger. */}
+        <button
+          type="button"
+          aria-haspopup="dialog"
+          onPointerDown={(e) => chipPressShift.push(e.shiftKey)}
+        >
+          mock-chip
+        </button>
         <button
           type="button"
           onClick={() => props.onEventToggleComplete?.({ ...STUB_EDIT_LIB_EVENT, completed: true })}
@@ -837,6 +862,16 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => props.onSubmit(STUB_TRACKED_RECURRING_VALUES)}>
           event-form-save-tracked-recurring
+        </button>
+        {/* A save whose dialog also reports the close (Radix closing after submit). */}
+        <button
+          type="button"
+          onClick={() => {
+            props.onSubmit(STUB_EDIT_VALUES)
+            props.onOpenChange(false)
+          }}
+        >
+          event-form-save-then-close
         </button>
         <button type="button" onClick={() => props.onOpenChange(false)}>
           event-form-close
@@ -1299,6 +1334,86 @@ describe('CalendarClient — edit persistence', () => {
     await user.click(screen.getByRole('button', { name: 'event-form-close' }))
     expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
     expect(updateEventMock).not.toHaveBeenCalled()
+  })
+})
+
+// ── Shift on a chip (cybond-specs#26) ─────────────────────────────────────────
+// The library's Shift-press "recurrence select" edits its own copy of the event
+// with recurrenceDays and draws phantom copies tied to the first event. The app
+// has no such feature: the press is made plain, and anything that still
+// arrives is dropped and the grid re-seeded.
+
+describe('CalendarClient — Shift on a chip and edit-dialog cancel', () => {
+  beforeEach(() => {
+    resetMocks()
+    chipPressShift.length = 0
+  })
+
+  it('delivers a Shift press on a chip without Shift', () => {
+    renderClient()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'mock-chip' }), { shiftKey: true })
+
+    expect(chipPressShift).toEqual([false])
+  })
+
+  it('ignores a recurrence edit from the library and re-seeds the grid at once', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-recurrence' }))
+
+    // resyncToken: an immediate bump (no refresh) drops the phantom copies.
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    expect(updateEventMock).not.toHaveBeenCalled()
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('re-seeds the grid when the edit dialog closes without saving', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    expect(view.dataset.resyncToken).toBe('0')
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+
+    // resyncToken: Cancel reverts the library's optimistic popover edit.
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
+  it('bumps the token once for a save whose dialog also reports the close', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save-then-close' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    // The refresh path's one bump; no immediate cancel bump on top of it.
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(view.dataset.resyncToken).toBe('1')
+  })
+
+  it('still re-seeds on a later Cancel after a save that reported no close', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-save' }))
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('2'))
   })
 })
 

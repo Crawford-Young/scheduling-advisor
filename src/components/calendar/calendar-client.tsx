@@ -32,6 +32,7 @@ import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calen
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
+import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
 import { pickedCell, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
@@ -302,6 +303,8 @@ export function CalendarClient({
   const [isRefreshing, startRefreshTransition] = useTransition()
   const refreshQueuedRef = React.useRef(false)
   const confirmedRef = React.useRef(false)
+  // The edit dialog's twin of confirmedRef: a save vs a close without saving.
+  const editSavedRef = React.useRef(false)
   const isClient = useIsClient()
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
@@ -329,16 +332,31 @@ export function CalendarClient({
     })
   }
 
-  // Immediate token bump, no refresh round-trip — the delete-cancel path, where
-  // the props already hold server truth and only the library's own optimistic
-  // delete needs reverting.
+  // Immediate token bump, no refresh round-trip — delete cancel, edit-dialog
+  // cancel and a dropped recurrence edit, where the props already hold server
+  // truth and only the library's own optimistic change needs reverting.
   function resyncNow(): void {
     setResyncToken((t) => t + 1)
   }
 
   // The library popover's Edit action fires onEventEdit; the app opens its own
-  // EventFormDialog seeded from the event, and this persists the finished edit.
+  // EventFormDialog seeded from the event. An event carrying `recurrenceDays`
+  // is the library's Shift-press "recurrence select" (cybond-specs#26), which
+  // the app does not offer (`guardShiftOnChips` makes the press plain): it is
+  // dropped. resyncToken interaction: the library has already drawn phantom
+  // copies from its own optimistic edit, so resyncNow() re-seeds them away.
+  function handleEventEdit(libEvent: LibraryCalendarEvent): void {
+    if (libEvent.recurrenceDays !== undefined) {
+      resyncNow()
+      return
+    }
+    editSavedRef.current = false
+    setEditTarget(libEvent)
+  }
+
+  // Persists the finished edit.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
+    editSavedRef.current = true
     setEditTarget(null)
     // Server truth: the PERSISTED row's flag, not the library's optimistic event.
     const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
@@ -375,8 +393,16 @@ export function CalendarClient({
     })
   }
 
+  // Closing without saving re-seeds the grid (resyncToken interaction: an
+  // immediate bump, no refresh): the library already applied the popover's
+  // inline edit to its own copy, and the stored row is unchanged. A save ends
+  // in refreshAndResync(), so editSavedRef keeps a close reported after it
+  // from bumping a second time; opening the dialog resets the ref.
   function handleEditOpenChange(open: boolean): void {
-    if (!open) setEditTarget(null)
+    if (open) return
+    setEditTarget(null)
+    if (!editSavedRef.current) resyncNow()
+    editSavedRef.current = false
   }
 
   function deleteNow(target: LibraryCalendarEvent): void {
@@ -597,7 +623,10 @@ export function CalendarClient({
     // Week keeps a sideways scroller from md (iPad portrait with the sidebar
     // open squeezes seven columns); Day and 4 days fit any width.
     return (
+      // guardShiftOnChips: Shift on a chip is a plain press (cybond-specs#26);
+      // Shift on an empty cell still spans days.
       <div
+        ref={guardShiftOnChips}
         data-testid="week-calendar"
         data-picked-column={cell?.column}
         className={cn(isWeek && 'md:overflow-x-auto')}
@@ -614,7 +643,7 @@ export function CalendarClient({
             onEventMove={handleTimeChange}
             onEventResize={handleTimeChange}
             onEventDelete={handleEventDelete}
-            onEventEdit={(e) => setEditTarget(e)}
+            onEventEdit={handleEventEdit}
             onEventDuplicate={handleEventDuplicate}
             onEventCreate={handleEventCreate}
             onEventToggleComplete={handleEventToggleComplete}
