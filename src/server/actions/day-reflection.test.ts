@@ -217,7 +217,7 @@ describe('saveDayCheckIn', () => {
     )
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
   it('skips the status update nobody needs', async () => {

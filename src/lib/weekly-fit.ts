@@ -114,7 +114,7 @@ export function computeWeeklyStreak(
   now: Date,
   timeZone: string,
 ): number {
-  const goal = habit.weeklyTarget ?? DEFAULT_WEEKLY_GOAL
+  const goal = Math.max(1, habit.weeklyTarget ?? DEFAULT_WEEKLY_GOAL)
   const doneAt = events
     .filter((event) => event.seriesId === habit.id && event.status === 'completed')
     .flatMap((event) => (event.startAt === null ? [] : [event.startAt.getTime()]))

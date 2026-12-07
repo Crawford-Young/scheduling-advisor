@@ -216,6 +216,10 @@ describe('computeWeeklyStreak', () => {
     expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 2 }, [], now, 'UTC')).toBe(0)
   })
 
+  it('treats a stored target of 0 as 1, so the count always ends', () => {
+    expect(computeWeeklyStreak({ id: 'ser-1', weeklyTarget: 0 }, [], now, 'UTC')).toBe(0)
+  })
+
   it('is 1 when only this week has met its target', () => {
     const events = [done('2026-01-05T09:00:00.000Z'), done('2026-01-06T09:00:00.000Z')]
 
