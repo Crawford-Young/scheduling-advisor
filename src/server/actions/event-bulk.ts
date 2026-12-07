@@ -12,6 +12,7 @@ import {
   deleteEventsSchema,
   editEventsSchema,
   moveEventsSchema,
+  SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
   updateSeriesOccurrencesSchema,
@@ -147,14 +148,16 @@ export async function deleteEvents(input: unknown): Promise<Result<{ count: numb
  * occurrences and other series are never touched. A new time travels as a
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
  * plus the edited event's new length, in ONE statement (neon-http has no
- * transactions, so one statement is the only all-or-nothing write). `fields`
- * are written as given, to those rows and to the series row, and a time change
- * moves the series' rule the same way (`shiftSeriesRule`), so occurrences
- * generated later match, and its `startsAt` and `generatedThrough` by the same
- * wall-clock shift, so no slot between the new time and the old mark is lost
- * and a later rule edit is not floored after the first occurrence. That series
- * write is one more statement; if it fails after the occurrences moved it is
- * reported and the call says so.
+ * transactions, so one statement is the only all-or-nothing write); a resize
+ * with no shift leaves each start as stored. `fields` are written as given, to
+ * those rows and to the series row, and a time change moves the series' rule
+ * the same way (`shiftSeriesRule`), so occurrences generated later match, and
+ * its `startsAt` and `generatedThrough` by the same wall-clock shift, so no
+ * slot between the new time and the old mark is lost and a later rule edit is
+ * not floored after the first occurrence. A monthly or yearly series moved to
+ * another day is refused (`SERIES_DAYS_ERROR`) before anything is written.
+ * That series write is one more statement; if it fails after the occurrences
+ * moved it is reported and the call says so.
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this file.
@@ -218,6 +221,12 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
       (allDay !== undefined && allDay !== edited.allDay)
     if (changed) {
       if (edited.startAt === null) return { error: NO_TIME }
+      const zone = series.timeZone ?? 'UTC'
+      const shift = wallClockShiftSeconds(zone, edited.startAt, start)
+      const length = (end.getTime() - start.getTime()) / MS_PER_SECOND
+      const rulePatch = shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length })
+      // A monthly or yearly rule cannot follow a move to another day.
+      if (rulePatch === null) return { error: SERIES_DAYS_ERROR }
       if (fields.fixed !== false && allowFixed !== true) {
         if (edited.fixed) return { error: FIXED_EVENT_ERROR }
         const fixedRows = await db
@@ -227,21 +236,24 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
           .limit(1)
         if (fixedRows.length > 0) return { error: SERIES_FIXED_ERROR }
       }
-      const zone = series.timeZone ?? 'UTC'
-      const shift = wallClockShiftSeconds(zone, edited.startAt, start)
-      const length = (end.getTime() - start.getTime()) / MS_PER_SECOND
-      const newStart = wallClockShifted(events.startAt, zone, shift)
-      time = {
-        startAt: newStart,
-        endAt: sql`${newStart} + make_interval(secs => ${length})`,
-        ...(allDay !== undefined ? { allDay } : {}),
-        // A moved start re-arms the reminder, as moveEvents and updateEvent do.
-        ...(shift !== 0 ? { reminderSentAt: null } : {}),
+      if (shift === 0) {
+        // A plain resize never rewrites start_at through AT TIME ZONE: Postgres
+        // reads an ambiguous fall-back hour as standard time and would move it.
+        time = { endAt: sql`${events.startAt} + make_interval(secs => ${length})` }
+      } else {
+        const newStart = wallClockShifted(events.startAt, zone, shift)
+        time = {
+          startAt: newStart,
+          endAt: sql`${newStart} + make_interval(secs => ${length})`,
+          // A moved start re-arms the reminder, as moveEvents and updateEvent do.
+          reminderSentAt: null,
+        }
       }
+      if (allDay !== undefined) time = { ...time, allDay }
       rule = {
-        ...shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length }),
+        ...rulePatch,
         // The series' first start and its high-water mark move with the
-        // occurrences, so generation picks up exactly where they left off.
+        // occurrences, so generation picks up where they left off.
         ...(shift !== 0
           ? {
               startsAt: wallClockShifted(eventSeries.startsAt, zone, shift),

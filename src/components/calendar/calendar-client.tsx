@@ -51,12 +51,23 @@ import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
-import { SERIES_FIXED_ERROR, SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import {
+  SERIES_DAYS_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_UPDATE_ERROR,
+} from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
+
+/** "All in series" refusals toasted as they are, instead of the generic failure. */
+const SERIES_REFUSALS: readonly string[] = [
+  SERIES_FIXED_ERROR,
+  SERIES_DAYS_ERROR,
+  SERIES_UPDATE_ERROR,
+]
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -383,15 +394,16 @@ export function CalendarClient({
 
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
-  // server-mutating path it ends in refreshAndResync(), success or error. Two
-  // refusals say what happened instead of the generic failure: another
-  // occurrence is fixed, or the occurrences changed but the series did not.
+  // server-mutating path it ends in refreshAndResync(), success or error.
+  // Three refusals say what happened instead of the generic failure: another
+  // occurrence is fixed, a monthly or yearly series would change day, or the
+  // occurrences changed but the series did not.
   function saveAllInSeries(input: Readonly<Record<string, unknown>>, failure: string): void {
     startTransition(async () => {
       const result = await updateSeriesOccurrences(input)
       if ('error' in result) {
         const { error } = result
-        toast.error(error === SERIES_FIXED_ERROR || error === SERIES_UPDATE_ERROR ? error : failure)
+        toast.error(typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure)
       }
       refreshAndResync()
     })

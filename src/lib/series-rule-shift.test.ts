@@ -151,122 +151,39 @@ describe('shiftSeriesRule — daily', () => {
   })
 })
 
-// Monthly and yearly rules move from the STORED rule by the whole days the
-// shift crosses — never from the edited occurrence's own date, which says
-// nothing about the rule (a 31st clamped to Feb 28, a 2nd Tuesday that is
-// also the 14th).
-describe('shiftSeriesRule — monthly nth weekday', () => {
-  const monthly = { freq: 'monthly' as const, weekdays: null }
+// A monthly or yearly rule cannot follow a move to another day: the nth
+// ordinal, month-length clamps and leap years make any moved rule disagree
+// with the moved occurrences, so the shift says it cannot be expressed.
+describe('shiftSeriesRule — monthly and yearly', () => {
+  const MONTHLY_DAY = { freq: 'monthly' as const, weekdays: null, dayOfMonth: 31 }
+  const MONTHLY_NTH = { freq: 'monthly' as const, weekdays: null, nthOrdinal: 2, nthWeekday: 2 }
+  const YEARLY = { freq: 'yearly' as const, weekdays: null, month: 2, dayOfMonth: 29 }
 
-  // The patch never writes the ordinal: the stored one stays.
-  it('keeps the ordinal and moves only the weekday', () => {
-    // "2nd Tuesday" a day later is "2nd Wednesday", whatever date it was edited on.
-    expect(
-      shiftSeriesRule(rule({ ...monthly, nthOrdinal: 2, nthWeekday: 2 }), {
-        shiftSeconds: DAY_S + HOUR_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 660, durationMin: 60, nthWeekday: 3 })
+  it.each([
+    ['a monthly day of month a day later', MONTHLY_DAY, DAY_S],
+    ['a monthly nth weekday a day earlier', MONTHLY_NTH, -DAY_S],
+    ['a yearly date a week later', YEARLY, 7 * DAY_S],
+  ])('cannot move %s', (_, fields, shiftSeconds) => {
+    expect(shiftSeriesRule(rule(fields), { shiftSeconds, lengthSeconds: HOUR_S })).toBeNull()
   })
 
-  it('keeps a "last" rule the last one, wrapping Saturday to Sunday', () => {
+  it('cannot move one past midnight by its time alone', () => {
+    // 22:00 + 3h = 01:00 the next day.
     expect(
-      shiftSeriesRule(rule({ ...monthly, nthOrdinal: -1, nthWeekday: 6 }), {
-        shiftSeconds: DAY_S,
+      shiftSeriesRule(rule({ ...MONTHLY_DAY, startMinutes: 22 * 60 }), {
+        shiftSeconds: 3 * HOUR_S,
         lengthSeconds: HOUR_S,
       }),
-    ).toEqual({ startMinutes: 600, durationMin: 60, nthWeekday: 0 })
+    ).toBeNull()
   })
 
-  it('keeps a 4th weekday the 4th, wrapping Sunday back to Saturday', () => {
+  it.each([
+    ['monthly', MONTHLY_NTH],
+    ['yearly', YEARLY],
+  ])('moves a %s rule within the day, leaving its days alone', (_, fields) => {
     expect(
-      shiftSeriesRule(rule({ ...monthly, nthOrdinal: 4, nthWeekday: 0 }), {
-        shiftSeconds: -DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 600, durationMin: 60, nthWeekday: 6 })
-  })
-
-  it('moves the weekday by a multi-day shift modulo the week', () => {
-    expect(
-      shiftSeriesRule(rule({ ...monthly, nthOrdinal: 3, nthWeekday: 1 }), {
-        shiftSeconds: 9 * DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 600, durationMin: 60, nthWeekday: 3 })
-  })
-})
-
-describe('shiftSeriesRule — monthly day of month', () => {
-  const monthly = { freq: 'monthly' as const, weekdays: null }
-
-  it('moves the stored day of month by the days, not to the edited date', () => {
-    // A 31st edited on Feb 28 (clamped) and moved a day earlier is the 30th.
-    expect(
-      shiftSeriesRule(rule({ ...monthly, dayOfMonth: 31 }), {
-        shiftSeconds: -DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 600, durationMin: 60, dayOfMonth: 30 })
-  })
-
-  it('clamps a day moved past the 31st to the 31st', () => {
-    expect(
-      shiftSeriesRule(rule({ ...monthly, dayOfMonth: 30 }), {
-        shiftSeconds: 3 * DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toMatchObject({ dayOfMonth: 31 })
-  })
-
-  it('clamps a day moved before the 1st to the 1st', () => {
-    expect(
-      shiftSeriesRule(rule({ ...monthly, dayOfMonth: 2 }), {
-        shiftSeconds: -3 * DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toMatchObject({ dayOfMonth: 1 })
-  })
-})
-
-describe('shiftSeriesRule — yearly', () => {
-  const yearly = { freq: 'yearly' as const, weekdays: null }
-
-  it('moves the stored month and day by the days as a calendar date', () => {
-    expect(
-      shiftSeriesRule(rule({ ...yearly, month: 2, dayOfMonth: 28 }), {
-        shiftSeconds: 17 * DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 600, durationMin: 60, month: 3, dayOfMonth: 17 })
-  })
-
-  it('rolls Dec 31 a day later into Jan 1', () => {
-    expect(
-      shiftSeriesRule(rule({ ...yearly, month: 12, dayOfMonth: 31 }), {
-        shiftSeconds: DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toMatchObject({ month: 1, dayOfMonth: 1 })
-  })
-
-  it('reads a day past the month (Feb 29) as its last day, as generation does', () => {
-    // Generation clamps Feb 29 to Feb 28 in three years of four; a day later is Mar 1.
-    expect(
-      shiftSeriesRule(rule({ ...yearly, month: 2, dayOfMonth: 29 }), {
-        shiftSeconds: DAY_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toMatchObject({ month: 3, dayOfMonth: 1 })
-  })
-
-  it('leaves a monthly or yearly date alone on a move within the day', () => {
-    expect(
-      shiftSeriesRule(rule({ ...yearly, month: 2, dayOfMonth: 28 }), {
-        shiftSeconds: HOUR_S,
-        lengthSeconds: HOUR_S,
-      }),
-    ).toEqual({ startMinutes: 660, durationMin: 60 })
+      shiftSeriesRule(rule(fields), { shiftSeconds: HOUR_S, lengthSeconds: 2 * HOUR_S }),
+    ).toEqual({ startMinutes: 660, durationMin: 120 })
   })
 })
 

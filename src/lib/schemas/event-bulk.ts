@@ -123,6 +123,13 @@ export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSche
 export const SERIES_FIXED_ERROR =
   'A fixed event in this series would move — change it individually or unfix it first'
 
+/**
+ * "All in series" refused: a monthly or yearly series moved to another day
+ * (its rule cannot follow the moved occurrences exactly).
+ */
+export const SERIES_DAYS_ERROR =
+  'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day'
+
 /** "All in series" changed the occurrences, but the series row's write failed. */
 export const SERIES_UPDATE_ERROR =
   "Upcoming events changed, but the series couldn't be updated — events added later may not match"

@@ -81,7 +81,11 @@ vi.mock('drizzle-orm', () => ({
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { revalidatePath } from 'next/cache'
 import { reportError } from '@/lib/report-error'
-import { SERIES_FIXED_ERROR, SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import {
+  SERIES_DAYS_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_UPDATE_ERROR,
+} from '@/lib/schemas/event-bulk'
 
 const EVENT = '550e8400-e29b-41d4-a716-446655440000'
 const SERIES = '550e8400-e29b-41d4-a716-4466554400aa'
@@ -114,7 +118,10 @@ function edited(overrides: Partial<EditedRow> = {}): EditedRow {
  * The series' stored rule, matching the edited row: weekly on Mondays at 04:00
  * New York time (09:00 UTC in January) for an hour.
  */
-function storedRule(timeZone: string | null): Record<string, unknown> {
+function storedRule(
+  timeZone: string | null,
+  overrides: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> {
   return {
     freq: 'weekly',
     weekdays: [1],
@@ -126,6 +133,7 @@ function storedRule(timeZone: string | null): Record<string, unknown> {
     durationMin: 60,
     timeZone,
     until: null,
+    ...overrides,
   }
 }
 
@@ -137,10 +145,11 @@ function reads(
   row: EditedRow | null = edited(),
   timeZone: string | null = 'America/New_York',
   fixedRows: readonly { id: string }[] = [],
+  rule: Readonly<Record<string, unknown>> = {},
 ): void {
   mockSelectLimit
     .mockResolvedValueOnce(row === null ? [] : [row])
-    .mockResolvedValueOnce([storedRule(timeZone)])
+    .mockResolvedValueOnce([storedRule(timeZone, rule)])
     .mockResolvedValueOnce(fixedRows)
 }
 
@@ -303,8 +312,14 @@ describe('updateSeriesOccurrences — time', () => {
     reads()
     await updateSeriesOccurrences({ ...MOVE, startAt: STORED_START })
     const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
-    expect((set.startAt as { values: unknown[] }).values[2]).toBe(0)
-    expect((set.endAt as { values: unknown[] }).values[1]).toBe(HOUR_S * 2.5)
+    // No shift: start_at is never rewritten through AT TIME ZONE (Postgres
+    // reads an ambiguous fall-back hour as standard time and would move the
+    // row an hour); each end is the row's own start plus the new length.
+    expect(set).not.toHaveProperty('startAt')
+    expect(set.endAt).toEqual(
+      expect.objectContaining({ op: 'sql', values: ['events.startAt', HOUR_S * 2.5] }),
+    )
+    expect((set.endAt as { text: string }).text).not.toMatch(/AT TIME ZONE/)
     expect(set).not.toHaveProperty('reminderSentAt')
     // No shift: the series' start and mark stay where they are.
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
@@ -454,6 +469,78 @@ describe('updateSeriesOccurrences — the series rule', () => {
     // The occurrences did move: the calendar still refreshes.
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/habits')
+  })
+})
+
+// A monthly or yearly rule cannot follow a day-crossing move: the nth
+// ordinal, month-length clamps and leap years make the moved rule disagree
+// with the moved rows. Such a move is refused before anything is written.
+describe('updateSeriesOccurrences — monthly and yearly series', () => {
+  const MONTHLY_DAY = { freq: 'monthly', weekdays: null, dayOfMonth: 5 }
+  const MONTHLY_NTH = { freq: 'monthly', weekdays: null, nthOrdinal: 1, nthWeekday: 1 }
+  const YEARLY = { freq: 'yearly', weekdays: null, month: 1, dayOfMonth: 5 }
+  // Monday 04:00 EST → Tuesday 08:00 EST.
+  const NEXT_DAY = {
+    eventId: EVENT,
+    startAt: '2026-01-06T13:00:00.000Z',
+    endAt: '2026-01-06T14:00:00.000Z',
+  }
+  // Monday 04:00 EST → Sunday 04:00 EST.
+  const DAY_BEFORE = {
+    eventId: EVENT,
+    startAt: '2026-01-04T09:00:00.000Z',
+    endAt: '2026-01-04T10:00:00.000Z',
+  }
+
+  it.each([
+    ['a monthly day of month', MONTHLY_DAY, NEXT_DAY],
+    ['a monthly nth weekday', MONTHLY_NTH, DAY_BEFORE],
+    ['a yearly date', YEARLY, NEXT_DAY],
+  ])('refuses to move %s to another day, writing nothing', async (_, rule, move) => {
+    reads(edited(), 'America/New_York', [], rule)
+    expect(await updateSeriesOccurrences({ ...move, fields: { title: 'Gym' } })).toEqual({
+      error: SERIES_DAYS_ERROR,
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    // Refused before the fixed probe: only the edited row and series were read.
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts a time move past midnight as another day', async () => {
+    // Monthly 23:00 EST + 2h = 01:00 the next day.
+    reads(edited(), 'America/New_York', [], { ...MONTHLY_DAY, startMinutes: 23 * 60 })
+    expect(
+      await updateSeriesOccurrences({
+        eventId: EVENT,
+        startAt: '2026-01-05T11:00:00.000Z',
+        endAt: '2026-01-05T12:00:00.000Z',
+      }),
+    ).toEqual({ error: SERIES_DAYS_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('says where to change the repeat rule instead', () => {
+    expect(SERIES_DAYS_ERROR).toMatch(/monthly or yearly/)
+    expect(SERIES_DAYS_ERROR).toMatch(/Habits page/)
+  })
+
+  it.each([
+    ['monthly', MONTHLY_NTH],
+    ['yearly', YEARLY],
+  ])('moves a %s series within the day, keeping its days', async (_, rule) => {
+    reads(edited(), 'America/New_York', [], rule)
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ data: { count: 2 } })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 300,
+      durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
+      updatedAt: NOW,
+    })
   })
 })
 

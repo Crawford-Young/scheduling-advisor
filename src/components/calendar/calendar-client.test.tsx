@@ -2938,6 +2938,28 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('says a monthly or yearly series cannot move to another day here', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error:
+        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
   it('asks nothing for a group drag, even one holding a series occurrence', async () => {
     const user = userEvent.setup()
     renderSeries()
