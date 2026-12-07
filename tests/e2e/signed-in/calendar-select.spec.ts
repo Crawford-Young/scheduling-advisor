@@ -318,7 +318,8 @@ test.describe('at 1280px', () => {
     expect(calls).toHaveLength(1)
   })
 
-  test('a Shift drag across three days saves three separate events in one call', async ({
+  // cybond-specs#26: the same start and length on each dragged day is one weekly series.
+  test('a Shift drag across three days saves one series of three events in one call', async ({
     page,
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -335,15 +336,17 @@ test.describe('at 1280px', () => {
 
     const stored = await expectStored(prefix, 3)
     expect(stored.map(dayOf)).toEqual([1, 2, 3].map((d) => isoDay(sunday + d * DAY_MS)))
-    // Same time of day on each, and three independent rows.
+    // Same time of day on each: three rows of ONE series.
     const times = stored.map((e) => startOf(e) % DAY_MS)
     expect(new Set(times).size).toBe(1)
     expect(new Set(stored.map((e) => e.id)).size).toBe(3)
+    expect(new Set(stored.map((e) => e.seriesId)).size).toBe(1)
+    expect(stored[0]?.seriesId).toEqual(expect.any(String))
     await expect(chip(region, prefix)).toHaveCount(3)
-    // One createEvents call carrying all three.
+    // One createDaySeries call: weekly on Monday to Wednesday.
     expect(calls).toHaveLength(1)
-    const [payload] = calls[0] as [{ readonly events?: readonly unknown[] }]
-    expect(payload.events).toHaveLength(3)
+    const [payload] = calls[0] as [{ readonly weekdays?: readonly number[] }]
+    expect(payload.weekdays).toEqual([1, 2, 3])
   })
 
   // cybond-specs#26: the library turns a Shift press on a chip into a silent

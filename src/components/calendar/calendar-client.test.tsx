@@ -14,6 +14,7 @@ const createEventMock = vi.fn()
 const updateEventMock = vi.fn()
 const deleteEventMock = vi.fn()
 const createSeriesMock = vi.fn()
+const createDaySeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const moveEventsMock = vi.fn()
 const toastErrorMock = vi.fn()
@@ -34,6 +35,7 @@ vi.mock('@/server/actions/events', () => ({
 
 vi.mock('@/server/actions/series', () => ({
   createSeries: (input: unknown) => createSeriesMock(input),
+  createDaySeries: (input: unknown) => createDaySeriesMock(input),
 }))
 
 vi.mock('@/server/actions/chat-mutations', () => ({
@@ -298,6 +300,9 @@ function untouchedSubmit(initial: Partial<MockEventFormValues> | undefined): Moc
 // A minimal edit (all optional fields omitted) → exercises the ?? fallbacks.
 const STUB_EDIT_VALUES_MIN: MockEventFormValues = { title: 'Minimal edit' }
 
+// The days of January 2026 a Shift drag-create spans: Monday 5 to Wednesday 7.
+const SPAN_DAYS = [5, 6, 7] as const
+
 // A recurring "New event" submit. Times are built via the local Date
 // constructor (9:30-10:15 LOCAL) rather than a fixed UTC instant, so the
 // component's local-wall-clock derivation (`localMinutesSinceMidnight`)
@@ -451,20 +456,38 @@ vi.mock('@/lib/ui', () => {
         <button type="button" onClick={() => props.onEventResize?.(STUB_EDIT_LIB_EVENT)}>
           trigger-resize
         </button>
-        {/* A Shift drag-create across three days: one onEventCreate per day, in one task. */}
+        {/* A Shift drag-create across three days (Mon 5 – Wed 7 Jan 2026, 09:00–10:00
+            LOCAL, so the derived rule holds in any host TZ): one onEventCreate per day,
+            in one task. */}
         <button
           type="button"
           onClick={() => {
-            for (const day of ['05', '06', '07']) {
+            for (const day of SPAN_DAYS) {
               props.onEventCreate?.({
                 title: 'Span',
-                start: `2026-01-${day}T09:00:00.000Z`,
-                end: `2026-01-${day}T10:00:00.000Z`,
+                start: new Date(2026, 0, day, 9).toISOString(),
+                end: new Date(2026, 0, day, 10).toISOString(),
               })
             }
           }}
         >
           trigger-create-span
+        </button>
+        {/* The same span with the last day starting later: not one rule. */}
+        <button
+          type="button"
+          onClick={() => {
+            for (const day of SPAN_DAYS) {
+              const hour = day === SPAN_DAYS[2] ? 11 : 9
+              props.onEventCreate?.({
+                title: 'Span',
+                start: new Date(2026, 0, day, hour).toISOString(),
+                end: new Date(2026, 0, day, hour + 1).toISOString(),
+              })
+            }
+          }}
+        >
+          trigger-create-span-mismatched
         </button>
         {/* A group drag of two selected events, then a resize of the first, in one task. */}
         <button
@@ -955,6 +978,8 @@ function resetMocks(): void {
   deleteEventMock.mockResolvedValue({ data: { success: true } })
   createSeriesMock.mockClear()
   createSeriesMock.mockResolvedValue({ data: { id: 'series-1' } })
+  createDaySeriesMock.mockClear()
+  createDaySeriesMock.mockResolvedValue({ data: { id: 'series-2' } })
   createEventsMock.mockClear()
   createEventsMock.mockResolvedValue({ data: [] })
   moveEventsMock.mockClear()
@@ -1167,11 +1192,80 @@ describe('CalendarClient — create', () => {
     expect(refreshMock).toHaveBeenCalled()
   })
 
-  it('saves a Shift drag across days as ONE createEvents call, one event per day', async () => {
+  it('saves a Shift drag across days as ONE weekly series on the dragged weekdays', async () => {
     const user = userEvent.setup()
     renderClient()
 
     await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    expect(createDaySeriesMock).toHaveBeenCalledWith({
+      title: 'Span',
+      color: null,
+      location: null,
+      description: null,
+      visibility: 'busy',
+      // Mon–Wed, 09:00 local for an hour, from Monday's start to Wednesday's end of day.
+      weekdays: [1, 2, 3],
+      startMinutes: 540,
+      durationMin: 60,
+      anchorStartAt: new Date(2026, 0, 5, 9).toISOString(),
+      until: new Date(2026, 0, 7, 23, 59, 59, 999),
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    })
+    expect(createEventsMock).not.toHaveBeenCalled()
+    expect(createEventMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+  })
+
+  it('bumps the resync token only after the day series has saved', async () => {
+    let resolveSave: (value: unknown) => void = () => undefined
+    createDaySeriesMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveSave = resolve
+      }),
+    )
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+    await waitFor(() => expect(createDaySeriesMock).toHaveBeenCalledTimes(1))
+    // Still saving: the library's optimistic chips stay, nothing re-seeds yet.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(view.dataset.resyncToken).toBe('0')
+
+    resolveSave({ data: { id: 'series-2' } })
+
+    // Saved: ONE refresh, then ONE bump re-seeds the grid from the series' rows.
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(view.dataset.resyncToken).toBe('1')
+  })
+
+  it('toasts and still resyncs when the day series fails to save', async () => {
+    createDaySeriesMock.mockResolvedValueOnce({ error: 'Too many requests' })
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not create events — calendar restored'),
+    )
+    expect(createEventsMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(view.dataset.resyncToken).toBe('1'))
+    expect(refreshMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('saves a span whose days differ as ONE createEvents call, one event per day', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span-mismatched' }))
 
     await waitFor(() => expect(createEventsMock).toHaveBeenCalledTimes(1))
     const shared = {
@@ -1183,12 +1277,19 @@ describe('CalendarClient — create', () => {
       visibility: 'busy',
     }
     expect(createEventsMock).toHaveBeenCalledWith({
-      events: ['05', '06', '07'].map((day) => ({
+      events: (
+        [
+          [5, 9],
+          [6, 9],
+          [7, 11],
+        ] as const
+      ).map(([day, hour]) => ({
         ...shared,
-        startAt: `2026-01-${day}T09:00:00.000Z`,
-        endAt: `2026-01-${day}T10:00:00.000Z`,
+        startAt: new Date(2026, 0, day, hour).toISOString(),
+        endAt: new Date(2026, 0, day, hour + 1).toISOString(),
       })),
     })
+    expect(createDaySeriesMock).not.toHaveBeenCalled()
     expect(createEventMock).not.toHaveBeenCalled()
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
   })
@@ -1199,7 +1300,7 @@ describe('CalendarClient — create', () => {
     renderClient()
     const view = screen.getByTestId('week-calendar-view')
 
-    await user.click(screen.getByRole('button', { name: 'trigger-create-span' }))
+    await user.click(screen.getByRole('button', { name: 'trigger-create-span-mismatched' }))
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith('Could not create events — calendar restored'),

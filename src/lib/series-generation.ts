@@ -115,8 +115,9 @@ export function resolveGenerationWindow(now: Date): GenerationWindow {
 /**
  * High-water mark to advance a series' `generatedThrough` to after a sweep:
  * min(window.to, until), but never behind `previous` (the current mark). A
- * fully-elapsed bounded series pins its mark at `until` and never generates
- * again; a series generated ahead of the sliding window (a Shift drag weeks
+ * fully-elapsed bounded series never generates again: its mark stays at
+ * `until`, or at `previous` when that is later (a rule edit's reset to now
+ * with `until` already past); a series generated ahead of the sliding window (a Shift drag weeks
  * out, or an anchor past the horizon, cybond-specs#26) keeps its mark, so a
  * later sweep cannot regenerate an occurrence deleted there.
  */

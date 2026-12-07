@@ -47,7 +47,8 @@ import {
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { moveEvents } from '@/server/actions/event-bulk'
-import { createSeries } from '@/server/actions/series'
+import { createDaySeries, createSeries } from '@/server/actions/series'
+import { deriveDaySeries } from '@/lib/day-series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
@@ -495,13 +496,35 @@ export function CalendarClient({
   }
 
   // A plain drag-create stays inside one day and fires one onEventCreate; a
-  // Shift drag across days fires one per day in the same task (independent
-  // one-offs, cybond-specs#19). Batched per task: one payload persists via
-  // createEvent, several via ONE createEvents call. No activity picker is
-  // wired, so every row is a plain, untracked event carrying the account
-  // default visibility, like the "New event" dialog's seeded Visibility
-  // select. resyncToken: refreshAndResync() once per batch.
+  // Shift drag across days fires one per day in the same task. Batched per
+  // task: a batch that is one weekly rule (`deriveDaySeries`: same title,
+  // fields, start and length on distinct days spanning under a week) persists
+  // as ONE series via createDaySeries (cybond-specs#26); any other batch of
+  // several via ONE createEvents call, a single payload via createEvent. No
+  // activity picker is wired, so every row is plain and untracked, carrying
+  // the account default visibility like the "New event" dialog's seeded
+  // Visibility select. resyncToken: refreshAndResync() once per batch, so the
+  // library's N optimistic chips re-seed from the fresh rows (the series'
+  // generated occurrences, or the one-offs).
   const handleEventCreate = useMicrotaskBatch<EventCreateSubmitPayload>((payloads) => {
+    const rule = deriveDaySeries(payloads)
+    if (rule) {
+      const first = payloads[0]!
+      startTransition(async () => {
+        const result = await createDaySeries({
+          title: first.title,
+          color: first.color ?? null,
+          location: first.location ?? null,
+          description: first.description ?? null,
+          visibility: defaultVisibility,
+          ...rule,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        })
+        if ('error' in result) toast.error('Could not create events — calendar restored')
+        refreshAndResync()
+      })
+      return
+    }
     const inputs = payloads.map((payload) => ({
       title: payload.title,
       startAt: new Date(payload.start).toISOString(),
