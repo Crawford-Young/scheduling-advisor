@@ -171,6 +171,15 @@ describe('the save bar', () => {
     expect(buttons.map((b) => b.textContent)).toEqual(['Save', 'Discard'])
   })
 
+  it('keeps the Cy fab clearance above itself from md', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await user.type(screen.getByLabelText('Name'), '!')
+    // The bar cancels the shell's md:pb-24 and the fab lifts above the bar,
+    // so the 96px moves above the bar or the fab covers the last row.
+    expect(bar()).toHaveClass('mt-6', 'md:mt-24')
+  })
+
   it('sits after every section, outside the staggered reveal', async () => {
     const user = userEvent.setup()
     renderForm({ children: <section aria-label="Extra">extra</section> })

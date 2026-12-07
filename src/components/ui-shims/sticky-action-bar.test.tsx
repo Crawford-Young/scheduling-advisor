@@ -76,15 +76,27 @@ describe('StickyActionBar', () => {
     )
   })
 
-  it('keeps the fab clearance above itself from md, beside a page’s own top margin', () => {
+  it('leaves its top margin to the page, alongside its own offsets', () => {
     render(
-      <StickyActionBar label="Unsaved changes" className="mt-6">
+      <StickyActionBar label="Unsaved changes" className="mt-6 md:mt-24">
         <button type="button">Save</button>
       </StickyActionBar>,
     )
-    // The fab lifts by the bar's height, so the 96px the bar cancels below
-    // must sit above it, or the fab covers the row before the bar.
-    expect(screen.getByRole('group', { name: 'Unsaved changes' })).toHaveClass('mt-6', 'md:mt-24')
+    const group = screen.getByRole('group', { name: 'Unsaved changes' })
+    // A fab clearance above the bar is the page's call (Settings takes it;
+    // the session page's sticky details column would clip at short heights).
+    expect(group).toHaveClass('mt-6', 'md:mt-24', 'md:-mb-24')
+  })
+
+  it('adds no top margin of its own', () => {
+    render(
+      <StickyActionBar label="Session actions">
+        <button type="button">Go</button>
+      </StickyActionBar>,
+    )
+    expect(screen.getByRole('group', { name: 'Session actions' }).className).not.toMatch(
+      /(^|\s)(\w+:)*mt-/,
+    )
   })
 
   it('publishes its height for floating controls, follows resizes, and clears it on unmount', () => {

@@ -25,9 +25,9 @@ interface StickyActionBarProps {
  * app's `p-4 sm:p-6` content padding sideways and its bottom padding (`md:pb-24`
  * from md) below, so at the scroll end it rests on main's bottom edge rather
  * than floating over empty padding; it must be the last thing in a page's
- * top-level container. That padding is the Cy fab's clearance, and the fab
- * lifts above the bar by its height, so from md the bar carries the clearance
- * above itself (`md:mt-24`) and the fab never covers the row before it.
+ * top-level container. That padding is the Cy fab's clearance and the fab
+ * lifts above the bar by its height, so a page that needs the clearance above
+ * the bar passes it (Settings: `md:mt-24`); the bar adds no top margin itself.
  */
 export function StickyActionBar({
   label,
@@ -63,7 +63,7 @@ export function StickyActionBar({
       role="group"
       aria-label={label}
       className={cn(
-        'border-border bg-background sticky bottom-0 z-20 -mx-4 -mb-4 border-t px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 md:mt-24 md:-mb-24 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
+        'border-border bg-background sticky bottom-0 z-20 -mx-4 -mb-4 border-t px-4 py-3 sm:-mx-6 sm:-mb-6 sm:px-6 md:-mb-24 md:pb-[max(0.75rem,env(safe-area-inset-bottom))]',
         className,
       )}
     >

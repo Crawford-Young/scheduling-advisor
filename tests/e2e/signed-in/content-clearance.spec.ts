@@ -10,8 +10,6 @@ import {
 } from '../support/database'
 import {
   E2E_TIMEZONE,
-  SEEDED_SESSION_EVENT_ID,
-  SEEDED_SESSION_EVENT_TITLE,
   SESSION_COOKIE,
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
@@ -209,7 +207,8 @@ test.describe('desktop 1280x800', () => {
 
 // From md to the 1088px the sidebar and centred content leave, the fab sits
 // over a page's last row; a sticky action bar lifts the fab by its own height,
-// so the bar must keep the fab clearance above itself.
+// so Settings keeps the fab clearance above its bar. The session page does
+// not (its sticky details column would clip at short heights, #215).
 test.describe('tablet 900x800, with a sticky action bar', () => {
   test.use({ viewport: TABLET })
 
@@ -223,30 +222,6 @@ test.describe('tablet 900x800, with a sticky action bar', () => {
     await settle(page)
     await expectBarClearsFab(page, 'Unsaved changes', ['Save', 'Discard'])
     await capture(page, 'content-clearance-900-settings')
-  })
-
-  test('the session page: the lifted fab covers neither the plan nor its actions', async ({
-    page,
-    context,
-    baseURL,
-  }) => {
-    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    // The seeded session belongs to the baseline user, not this test's own.
-    const token = await createSession()
-    await context.addCookies([
-      { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
-    ])
-    try {
-      await page.goto(`/sessions/${SEEDED_SESSION_EVENT_ID}`)
-      await expect(
-        page.getByRole('heading', { level: 1, name: SEEDED_SESSION_EVENT_TITLE }),
-      ).toBeVisible()
-      await settle(page)
-      await expectBarClearsFab(page, 'Session actions', ['Start session', 'Save check-in'])
-      await capture(page, 'content-clearance-900-session')
-    } finally {
-      await deleteSession(token)
-    }
   })
 })
 
