@@ -15,6 +15,10 @@ const TODAY = new Date(2026, 11, 9, 12)
 
 let lastNav: CalendarNav | null = null
 
+function localDayKey(date: Date): string {
+  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
+}
+
 // A render prop, not a component: it records the nav the navigator handed it.
 function renderGrid(nav: CalendarNav): React.JSX.Element {
   lastNav = nav
@@ -22,7 +26,8 @@ function renderGrid(nav: CalendarNav): React.JSX.Element {
     <div
       data-testid="grid"
       data-view={nav.view}
-      data-anchor={`${nav.anchor.getFullYear()}-${nav.anchor.getMonth() + 1}-${nav.anchor.getDate()}`}
+      data-anchor={localDayKey(nav.anchor)}
+      data-picked={nav.picked === null ? 'none' : localDayKey(nav.picked)}
     />
   )
 }
@@ -236,6 +241,92 @@ describe('CalendarNavigator — sidebar mini-month', () => {
     )
     await user.click(within(aside).getByRole('button', { name: /December 17/ }))
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-17')
+  })
+})
+
+// cybond-specs#27: a mini-month pick keeps the view, jumps there and marks the
+// picked day for the grid; any other move clears the mark.
+describe('CalendarNavigator — picked day', () => {
+  async function pickInSidebar(dayName: RegExp): Promise<void> {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const aside = screen.getByRole('complementary', { name: 'Mini calendar' })
+    await user.click(within(aside).getByRole('button', { name: dayName }))
+  }
+
+  it('marks no day on open', () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+    expect(lastNav!.picked).toBeNull()
+  })
+
+  it('marks a day picked in the sidebar mini-month, inside the week already shown', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-11')
+  })
+
+  it('marks a day picked in the title mini-month, keeping Month view', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'month', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: /December 24/ }))
+    expect(grid()).toHaveAttribute('data-view', 'month')
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-24')
+  })
+
+  it('moves the mark to the next picked day', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    await pickInSidebar(/December 7/)
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-7')
+  })
+
+  it.each([
+    ['Today', 'Today'],
+    ['Next', 'Next week'],
+    ['Previous', 'Previous week'],
+  ])('clears the mark on %s', async (_label, name) => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    await user.click(screen.getByRole('button', { name }))
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+  })
+
+  it('clears the mark on a view switch, even though the day stays in range', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    await user.click(screen.getByRole('radio', { name: 'Day' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-11')
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+  })
+
+  it.each(['j', 'k', 't', 'm'])('clears the mark on the %s shortcut', async (key) => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    press(key)
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+  })
+
+  it('clears the mark on a library swipe (goTo) and on openDay', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+    await pickInSidebar(/December 11/)
+    act(() => lastNav!.openDay(new Date(2026, 11, 11)))
+    expect(grid()).toHaveAttribute('data-picked', 'none')
+  })
+
+  it('keeps the mark while a shortcut that does not navigate runs', async () => {
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await pickInSidebar(/December 11/)
+    press('c')
+    expect(grid()).toHaveAttribute('data-picked', '2026-12-11')
   })
 })
 

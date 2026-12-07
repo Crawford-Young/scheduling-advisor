@@ -1,5 +1,6 @@
 import type { CalendarViewKind, WeekCalendarDayCount } from '@crawfordyoung/ui'
 import { z } from 'zod'
+import { localDayDiff } from '@/lib/calendar-shift'
 
 /**
  * The calendar's view kinds and the date arithmetic behind its header
@@ -70,6 +71,28 @@ export function viewRange(view: CalendarView, anchor: Date): ViewRange {
   }
   const start = view === 'week' ? localDay(anchor, -anchor.getDay()) : localDay(anchor)
   return { start, end: localDay(start, VIEW_DAYS[view] - 1) }
+}
+
+/** Where a day sits in a view's grid: its week row (Month only, else 0) and day column. */
+export interface PickedCell {
+  readonly row: number
+  readonly column: number
+}
+
+/**
+ * The cell `day` takes in the grid the library draws for `view` at `anchor`
+ * (cybond-specs#27), or null when that grid does not show it. Column views
+ * count columns from the range's first day (Week starts on Sunday, as the
+ * library's does); Month places it in the library's Sunday-first grid, whose
+ * leading and trailing days of other months never count.
+ */
+export function pickedCell(view: CalendarView, anchor: Date, day: Date): PickedCell | null {
+  const { start, end } = viewRange(view, anchor)
+  const offset = localDayDiff(start, day)
+  if (offset < 0 || localDayDiff(day, end) < 0) return null
+  if (view !== 'month') return { row: 0, column: offset }
+  const index = start.getDay() + offset
+  return { row: Math.floor(index / DAYS_PER_WEEK), column: index % DAYS_PER_WEEK }
 }
 
 /** The anchor one range earlier (`-1`) or later (`1`); a month step keeps the day, clamped. */

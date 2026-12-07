@@ -73,6 +73,7 @@ const lockedAnswers = vi.hoisted(() => [] as boolean[])
 
 const nav = vi.hoisted(() => ({
   view: 'week' as 'day' | '4day' | 'week' | 'month',
+  picked: null as Date | null,
   goTo: vi.fn<(date: Date) => void>(),
   openDay: vi.fn<(date: Date) => void>(),
   props: null as null | Record<string, unknown>,
@@ -92,6 +93,7 @@ vi.mock('@/components/calendar/calendar-navigator', () => ({
         {props.children({
           view: nav.view,
           anchor: new Date(2026, 0, 6),
+          picked: nav.picked,
           goTo: nav.goTo,
           openDay: nav.openDay,
         })}
@@ -2227,6 +2229,7 @@ describe('CalendarClient — views', () => {
   beforeEach(() => {
     resetMocks()
     nav.view = 'week'
+    nav.picked = null
     nav.goTo.mockClear()
     nav.openDay.mockClear()
     nav.props = null
@@ -2310,6 +2313,53 @@ describe('CalendarClient — views', () => {
     expect(nav.openDay).toHaveBeenLastCalledWith(new Date(2026, 0, 9))
     await user.click(screen.getByRole('button', { name: 'trigger-month-event' }))
     expect(nav.openDay).toHaveBeenLastCalledWith(new Date(EVENTS[0]!.start))
+  })
+
+  // cybond-specs#27: the picked day's column (or Month cell) is named on a
+  // wrapper; globals.css tints it. The grid's props, token included, are untouched.
+  it('names no picked column while no day is picked', () => {
+    renderClient()
+    expect(screen.getByTestId('week-calendar')).not.toHaveAttribute('data-picked-column')
+    expect(screen.getByTestId('week-calendar')).not.toHaveAttribute('data-picked-row')
+  })
+
+  it.each([
+    // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan.
+    ['week', new Date(2026, 0, 8), '4'],
+    ['4day', new Date(2026, 0, 8), '2'],
+    ['day', new Date(2026, 0, 6), '0'],
+  ] as const)('names the picked day column in the %s view', (v, picked, column) => {
+    nav.view = v
+    nav.picked = picked
+    renderClient()
+    const wrapper = screen.getByTestId('week-calendar')
+    expect(wrapper).toHaveAttribute('data-picked-column', column)
+    expect(wrapper).not.toHaveAttribute('data-picked-row')
+    expect(screen.getByTestId('week-calendar-view').dataset.resyncToken).toBe('0')
+  })
+
+  it('names no column for a picked day outside the drawn range', () => {
+    nav.picked = new Date(2026, 0, 12)
+    renderClient()
+    expect(screen.getByTestId('week-calendar')).not.toHaveAttribute('data-picked-column')
+  })
+
+  it("names the picked day's week row and weekday column in Month", () => {
+    nav.view = 'month'
+    // 1 Jan 2026 is a Thursday, so Thu 8 Jan sits in the grid's second row.
+    nav.picked = new Date(2026, 0, 8)
+    renderClient()
+    const wrapper = screen.getByTestId('month-calendar')
+    expect(wrapper).toContainElement(screen.getByTestId('month-calendar-view'))
+    expect(wrapper).toHaveAttribute('data-picked-row', '1')
+    expect(wrapper).toHaveAttribute('data-picked-column', '4')
+  })
+
+  it('names no Month cell while no day is picked', () => {
+    nav.view = 'month'
+    renderClient()
+    expect(screen.getByTestId('month-calendar')).not.toHaveAttribute('data-picked-row')
+    expect(screen.getByTestId('month-calendar')).not.toHaveAttribute('data-picked-column')
   })
 
   it('opens the new event dialog from the c shortcut', async () => {

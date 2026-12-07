@@ -4,6 +4,7 @@ import {
   initialView,
   isTypingTarget,
   parseViewParam,
+  pickedCell,
   rangeTitle,
   shortcutFor,
   stepAnchor,
@@ -143,6 +144,80 @@ describe('stepAnchor', () => {
       const { start, end } = viewRange('week', day('2026-11-04'))
       expect([iso(start), iso(end)]).toEqual(['2026-11-01', '2026-11-07'])
       expect(end.getHours()).toBe(0)
+    })
+  })
+})
+
+describe('pickedCell', () => {
+  it('is the first and only column in Day view', () => {
+    expect(pickedCell('day', day('2026-12-09'), day('2026-12-09', 0))).toEqual({
+      row: 0,
+      column: 0,
+    })
+  })
+
+  it('counts columns from the anchor in 4-day view, across New Year', () => {
+    expect(pickedCell('4day', day('2026-12-30'), day('2027-01-01'))).toEqual({
+      row: 0,
+      column: 2,
+    })
+  })
+
+  it('is the weekday column (Sunday first) in Week view', () => {
+    // Wed 9 Dec 2026 in the week of Sun 6 Dec.
+    expect(pickedCell('week', day('2026-12-07'), day('2026-12-09'))).toEqual({
+      row: 0,
+      column: 3,
+    })
+    expect(pickedCell('week', day('2026-12-09'), day('2026-12-12'))).toEqual({
+      row: 0,
+      column: 6,
+    })
+  })
+
+  it("is the day's week row and weekday column of the Sunday-first Month grid", () => {
+    // 1 Dec 2026 is a Tuesday: the grid's first row starts on Sun 29 Nov.
+    expect(pickedCell('month', day('2026-12-20'), day('2026-12-01'))).toEqual({
+      row: 0,
+      column: 2,
+    })
+    expect(pickedCell('month', day('2026-12-20'), day('2026-12-09'))).toEqual({
+      row: 1,
+      column: 3,
+    })
+    expect(pickedCell('month', day('2026-12-20'), day('2026-12-31'))).toEqual({
+      row: 4,
+      column: 4,
+    })
+  })
+
+  it('is null for a day the view does not show', () => {
+    expect(pickedCell('day', day('2026-12-09'), day('2026-12-10'))).toBeNull()
+    expect(pickedCell('4day', day('2026-12-09'), day('2026-12-08'))).toBeNull()
+    expect(pickedCell('4day', day('2026-12-09'), day('2026-12-13'))).toBeNull()
+    expect(pickedCell('week', day('2026-12-09'), day('2026-12-13'))).toBeNull()
+    expect(pickedCell('week', day('2026-12-09'), day('2026-12-05'))).toBeNull()
+    // The Month grid's leading and trailing days belong to other months.
+    expect(pickedCell('month', day('2026-12-09'), day('2026-11-30'))).toBeNull()
+    expect(pickedCell('month', day('2026-12-09'), day('2027-01-01'))).toBeNull()
+    expect(pickedCell('month', day('2026-12-09'), day('2025-12-09'))).toBeNull()
+  })
+
+  describe('across a DST change (America/New_York)', () => {
+    beforeEach(() => {
+      vi.stubEnv('TZ', 'America/New_York')
+    })
+
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('counts local days, not 24-hour spans', () => {
+      // 1 Nov 2026 is 25h long; Saturday 7 Nov is still the seventh column.
+      expect(pickedCell('week', day('2026-11-04'), day('2026-11-07', 0))).toEqual({
+        row: 0,
+        column: 6,
+      })
     })
   })
 })

@@ -167,3 +167,52 @@ html[data-intro='pending'] [data-intro-cover] {
     animation-duration: var(--motion-slow);
   }
 }
+
+/* The day a mini-month pick jumped to (cybond-specs#27). CalendarClient's
+   wrapper names its column (and, in Month, its week row); the library takes no
+   prop for it, so these rules reach its cells by structure: in Day / 4 days /
+   Week the region's grids (day header, all-day row, body) each hold a gutter
+   then one child per day; in Month each week row holds seven gridcells. The
+   header button and the Month cell get a 2px inset ring in --ring (3:1 or more
+   on the card, the today tint and the page in both themes); the all-day cell
+   and the body column get --accent-subtle, which carries no text there (chips
+   are opaque), so the header's text and today tint keep their own colours.
+   Unlayered, so a ring here wins over the library's expanded-day ring. */
+[data-picked-column='0'] [role='region'] > .grid > button:nth-child(2),
+[data-picked-column='1'] [role='region'] > .grid > button:nth-child(3),
+[data-picked-column='2'] [role='region'] > .grid > button:nth-child(4),
+[data-picked-column='3'] [role='region'] > .grid > button:nth-child(5),
+[data-picked-column='4'] [role='region'] > .grid > button:nth-child(6),
+[data-picked-column='5'] [role='region'] > .grid > button:nth-child(7),
+[data-picked-column='6'] [role='region'] > .grid > button:nth-child(8) {
+  box-shadow: inset 0 0 0 2px rgb(var(--ring));
+}
+[data-picked-column='0'] [role='region'] > .grid > div:nth-child(2),
+[data-picked-column='1'] [role='region'] > .grid > div:nth-child(3),
+[data-picked-column='2'] [role='region'] > .grid > div:nth-child(4),
+[data-picked-column='3'] [role='region'] > .grid > div:nth-child(5),
+[data-picked-column='4'] [role='region'] > .grid > div:nth-child(6),
+[data-picked-column='5'] [role='region'] > .grid > div:nth-child(7),
+[data-picked-column='6'] [role='region'] > .grid > div:nth-child(8) {
+  background-color: rgb(var(--accent-subtle));
+}
+/* Month: the row rule lends the picked week its ring and the column rule draws
+   it (other weeks' cells there draw none), so 6 + 7 rules mark one of 42 cells
+   (row 1 is the weekdays). */
+[data-picked-row='0'] [role='grid'] > [role='row']:nth-child(2),
+[data-picked-row='1'] [role='grid'] > [role='row']:nth-child(3),
+[data-picked-row='2'] [role='grid'] > [role='row']:nth-child(4),
+[data-picked-row='3'] [role='grid'] > [role='row']:nth-child(5),
+[data-picked-row='4'] [role='grid'] > [role='row']:nth-child(6),
+[data-picked-row='5'] [role='grid'] > [role='row']:nth-child(7) {
+  --picked-day-ring: inset 0 0 0 2px rgb(var(--ring));
+}
+[data-picked-row][data-picked-column='0'] [role='row'] > [role='gridcell']:nth-child(1),
+[data-picked-row][data-picked-column='1'] [role='row'] > [role='gridcell']:nth-child(2),
+[data-picked-row][data-picked-column='2'] [role='row'] > [role='gridcell']:nth-child(3),
+[data-picked-row][data-picked-column='3'] [role='row'] > [role='gridcell']:nth-child(4),
+[data-picked-row][data-picked-column='4'] [role='row'] > [role='gridcell']:nth-child(5),
+[data-picked-row][data-picked-column='5'] [role='row'] > [role='gridcell']:nth-child(6),
+[data-picked-row][data-picked-column='6'] [role='row'] > [role='gridcell']:nth-child(7) {
+  box-shadow: var(--picked-day-ring, none);
+}
