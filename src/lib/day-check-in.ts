@@ -177,6 +177,16 @@ export function toReflectionEvent(
   return { ...base, ...whole, checkedIn: true, sessionCheckIn: false }
 }
 
+/** The events the day check-in answers: every one a session check-in does not. */
+export function answerableEvents(reflection: DayReflection): readonly DayReflectionEvent[] {
+  return reflection.events.filter((e) => !e.sessionCheckIn)
+}
+
+/** Today's check-in is saved once any answerable event has a stored answer. */
+export function isDayCheckedIn(answerable: readonly DayReflectionEvent[]): boolean {
+  return answerable.some((e) => e.checkedIn)
+}
+
 // Titles and notes are the person's own text; one line each keeps the list a list.
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim()

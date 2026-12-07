@@ -15,6 +15,7 @@ import {
 } from '@/lib/ui'
 import {
   NO_TOKENS_ERROR,
+  answerableEvents,
   type DayAnswer,
   type DayReflection,
   type DayReflectionEvent,
@@ -196,7 +197,7 @@ export interface DayCheckInProps {
 export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
   const headingId = React.useId()
-  const editable = reflection.events.filter((e) => !e.sessionCheckIn)
+  const editable = answerableEvents(reflection)
   // Only the user's own edits and their last-saved snapshot live in state; an
   // untouched row always reads the current props, so a revalidation shows through
   // and is never overwritten by a stale mount-time copy.
@@ -286,7 +287,8 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   const hasEditable = editable.length > 0
 
   return (
-    <section aria-labelledby={headingId} className="space-y-4">
+    // `#day-check-in` is the anchor the calendar's evening prompt and Me link to.
+    <section id="day-check-in" aria-labelledby={headingId} className="scroll-mt-4 space-y-4">
       <h2 id={headingId} className="text-lg font-semibold">
         Today · {reflection.dayLabel}
       </h2>

@@ -2,7 +2,7 @@ import * as React from 'react'
 import { ViewTransition } from 'react'
 import { redirect } from 'next/navigation'
 import { eq } from 'drizzle-orm'
-import { Coins, LogOut, Plug, Settings } from 'lucide-react'
+import { ClipboardCheck, Coins, LogOut, Plug, Settings } from 'lucide-react'
 import { auth, signOut } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
@@ -62,6 +62,12 @@ export default async function MePage(): Promise<React.JSX.Element> {
           </section>
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
+              {/* The day check-in lives on /reflections, which no tab reaches. */}
+              <ListRowLink
+                href="/reflections#day-check-in"
+                icon={<ClipboardCheck className={ICON_CLASS} />}
+                label="Daily check-in"
+              />
               <ListRowLink
                 href="/settings"
                 icon={<Settings className={ICON_CLASS} />}

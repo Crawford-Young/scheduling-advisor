@@ -80,6 +80,13 @@ describe('DayCheckIn', () => {
     )
   })
 
+  it('is the #day-check-in anchor the calendar prompt and Me link to', () => {
+    renderDay()
+    const section = screen.getByRole('region', { name: 'Today · Monday, December 7' })
+    expect(section).toHaveAttribute('id', 'day-check-in')
+    expect(section).toHaveClass('scroll-mt-4')
+  })
+
   it('lists one row per event with its title and time', () => {
     renderDay()
     const rows = within(screen.getByRole('list')).getAllByRole('listitem')
