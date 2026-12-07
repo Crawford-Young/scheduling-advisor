@@ -6,7 +6,7 @@ import { calendarDayWindows } from '@/lib/calendar-windows'
 const NO_EVENTS: readonly never[] = []
 
 // The page's shape with no prefs row: the one-row toolbar (the sleep toggle
-// 16px from the 44px Add button, 172px together), then what CalendarClient
+// 16px from the 44px Add button, 220px together), then what CalendarClient
 // renders before hydration (the view header's placeholder over a nav-less
 // grid), at the default 07:00–23:00 windows. A user whose saved hours (or an
 // all-day event) differ from that still sees the grid resize once when the
@@ -16,7 +16,7 @@ export default function CalendarLoading() {
     <ViewTransition exit="reveal-exit">
       <div className="mx-auto max-w-5xl space-y-6">
         <div className="mb-4 flex h-11 justify-end">
-          <Skeleton className="h-11 w-43" />
+          <Skeleton className="h-11 w-55" />
         </div>
         <CalendarViewSkeleton events={NO_EVENTS} dayWindows={calendarDayWindows(null)} />
       </div>
