@@ -16,6 +16,7 @@ import {
   generateSeriesSeeds,
   nextGeneratedThrough,
   resolveGenerationWindow,
+  type GenerationWindow,
 } from '@/lib/series-generation'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
@@ -34,10 +35,16 @@ type SeriesRow = (typeof eventSeries)['$inferSelect']
  * 0021-transition `activityId` arm went with the column in migration 0028:
  * rows from the retired activity-schedule sweep all lie months in the past,
  * outside any window this sweep generates into.)
+ *
+ * `window` overrides the sliding window: `createDaySeries` passes the dragged
+ * span itself (cybond-specs#26), so dragged days already behind `now`, or
+ * past the 8-week horizon, still generate. The mark never moves backwards.
  */
-export async function generateEventsForSeries(series: SeriesRow, now: Date): Promise<number> {
-  const window = resolveGenerationWindow(now)
-
+export async function generateEventsForSeries(
+  series: SeriesRow,
+  now: Date,
+  window: GenerationWindow = resolveGenerationWindow(now),
+): Promise<number> {
   const existingRows = await db
     .select({ startAt: events.startAt })
     .from(events)
@@ -86,7 +93,10 @@ export async function generateEventsForSeries(series: SeriesRow, now: Date): Pro
 
   await db
     .update(eventSeries)
-    .set({ generatedThrough: nextGeneratedThrough(window, series.until), updatedAt: new Date() })
+    .set({
+      generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
+      updatedAt: new Date(),
+    })
     .where(eq(eventSeries.id, series.id))
 
   return seeds.length

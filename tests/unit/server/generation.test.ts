@@ -39,7 +39,7 @@ vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 import { generateEventsForSeries, generateEvents } from '@/server/generation'
 import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, gte, lt } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
@@ -288,6 +288,46 @@ describe('generateEventsForSeries', () => {
       (mockInsertValues.mock.calls[0]?.[0] as Array<Record<string, unknown>> | undefined) ?? []
     const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-05T10:00:00.000Z')
+  })
+
+  it('generates into a caller-supplied window, past days included (#26 day series)', async () => {
+    // Thursday: the Mon–Wed days a drag covered are already behind now.
+    const now = new Date('2026-01-08T12:00:00.000Z')
+    const until = new Date('2026-01-07T23:59:59.999Z')
+    const series = makeSeriesRow({
+      weekdays: [1, 2, 3],
+      startMinutes: 540,
+      until,
+      generatedThrough: new Date('2026-01-05T08:59:00.000Z'),
+    })
+    const window = {
+      from: new Date('2026-01-05T09:00:00.000Z'),
+      to: new Date('2026-01-08T00:00:00.000Z'),
+    }
+
+    const count = await generateEventsForSeries(series, now, window)
+
+    expect(count).toBe(3)
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect(insertedRows.map((r) => (r.startAt as Date).toISOString())).toEqual([
+      '2026-01-05T09:00:00.000Z',
+      '2026-01-06T09:00:00.000Z',
+      '2026-01-07T09:00:00.000Z',
+    ])
+    // The dedupe read covers the same window.
+    expect(gte).toHaveBeenCalledWith(events.startAt, window.from)
+    expect(lt).toHaveBeenCalledWith(events.startAt, window.to)
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ generatedThrough: until }))
+  })
+
+  it('keeps a mark already past the sliding window end', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z')
+    const ahead = new Date('2026-05-01T00:00:00.000Z')
+
+    await generateEventsForSeries(makeSeriesRow({ generatedThrough: ahead }), now)
+
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ generatedThrough: ahead }))
   })
 })
 

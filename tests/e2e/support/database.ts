@@ -617,16 +617,26 @@ export interface StoredUserEvent {
   readonly endAt: Date | null
   readonly color: string | null
   readonly fixed: boolean
+  readonly seriesId: string | null
 }
 
 /**
- * Deletes the seeded user's events whose title starts with `prefix`, so a
- * retried test that creates or seeds rows under its own prefix starts clean.
+ * Deletes the seeded user's events, then series, whose title starts with
+ * `prefix`, so a retried test that creates or seeds rows under its own prefix
+ * starts clean (a Shift drag across days saves a series, cybond-specs#26).
  */
 export async function deleteEventsTitled(prefix: string): Promise<void> {
   await db
     .delete(schema.events)
     .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))
+  await db
+    .delete(schema.eventSeries)
+    .where(
+      and(
+        eq(schema.eventSeries.userId, SEEDED_USER.id),
+        like(schema.eventSeries.title, `${prefix}%`),
+      ),
+    )
 }
 
 /** Inserts events for the seeded user and returns their ids, in order. */
@@ -648,6 +658,7 @@ export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
       endAt: schema.events.endAt,
       color: schema.events.color,
       fixed: schema.events.fixed,
+      seriesId: schema.events.seriesId,
     })
     .from(schema.events)
     .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))

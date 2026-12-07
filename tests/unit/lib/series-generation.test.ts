@@ -85,6 +85,20 @@ describe('nextGeneratedThrough', () => {
     const until = new Date('2026-04-01T00:00:00.000Z')
     expect(nextGeneratedThrough(window, until).toISOString()).toBe(window.to.toISOString())
   })
+
+  it('never moves a mark already past the window end backwards (#26)', () => {
+    // A series generated ahead of the sliding window (a drag weeks out, or an
+    // anchor past the horizon) keeps its mark, so a later sweep cannot
+    // regenerate a deleted occurrence there.
+    const previous = new Date('2026-05-01T00:00:00.000Z')
+    expect(nextGeneratedThrough(window, null, previous).toISOString()).toBe(previous.toISOString())
+  })
+
+  it('advances past an earlier or missing previous mark', () => {
+    const previous = new Date('2026-01-01T00:00:00.000Z')
+    expect(nextGeneratedThrough(window, null, previous).toISOString()).toBe(window.to.toISOString())
+    expect(nextGeneratedThrough(window, null, null).toISOString()).toBe(window.to.toISOString())
+  })
 })
 
 describe('generateSeriesSeeds — seed shape', () => {
