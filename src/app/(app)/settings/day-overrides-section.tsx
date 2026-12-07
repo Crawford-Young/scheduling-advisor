@@ -35,24 +35,39 @@ export function DayOverridesSection({
   onChange,
 }: DayOverridesSectionProps): React.JSX.Element {
   const days = WEEKDAYS.map((name, index) => ({ name, key: String(index) }))
-  const listed = days.filter((day) => overrides[day.key] != null)
+  const listed = days
+    .map((day) => ({ ...day, hours: overrides[day.key] }))
+    .filter((day): day is typeof day & { hours: DayHours } => day.hours != null)
   const addable = days.filter((day) => overrides[day.key] == null)
 
+  // Clear, Clear all and the seventh add unmount the control that was just
+  // pressed; focus moves to the picker (or the list container when the picker
+  // is gone too) so keyboard and screen-reader users are not dropped on <body>.
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  const refocusRef = React.useRef(false)
+  React.useEffect(() => {
+    if (!refocusRef.current) return
+    refocusRef.current = false
+    const picker = document.getElementById(ADD_DAY_ID)
+    ;(picker ?? containerRef.current)?.focus()
+  }, [overrides])
+
   function setDay(key: string, hours: DayHours | null): void {
+    if (hours === null || addable.length === 1) refocusRef.current = true
     onChange({ ...overrides, [key]: hours })
   }
 
   function clearAll(): void {
+    refocusRef.current = true
     onChange(Object.fromEntries(days.map((day) => [day.key, null])))
   }
 
   return (
     <SettingsSection id="day-overrides" title="Day overrides" description={EXPLANATION}>
-      <div className="divide-border divide-y">
+      <div ref={containerRef} tabIndex={-1} className="divide-border divide-y outline-none">
         {listed.length > 0 ? (
           <ul aria-label="Day overrides" className="divide-border divide-y">
-            {listed.map(({ name, key }) => {
-              const hours = overrides[key]!
+            {listed.map(({ name, key, hours }) => {
               const id = `day-${key}-hours`
               return (
                 <li key={key}>

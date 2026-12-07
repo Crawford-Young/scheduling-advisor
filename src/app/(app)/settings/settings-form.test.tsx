@@ -725,6 +725,31 @@ describe('Day overrides section', () => {
     })
   })
 
+  it('Clear and Clear all move focus to the picker instead of dropping it on the body', async () => {
+    const user = userEvent.setup()
+    renderForm({
+      initialDayOverrides: {
+        '1': { wake: 360, sleep: 1200 },
+        '3': { wake: 420, sleep: 1260 },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Clear Monday' }))
+    expect(screen.getByRole('combobox', { name: 'Add a day' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Clear all overrides' }))
+    expect(screen.getByRole('combobox', { name: 'Add a day' })).toHaveFocus()
+  })
+
+  it('Clear on a fully overridden week brings the picker back and focuses it', async () => {
+    const user = userEvent.setup()
+    const all = Object.fromEntries(
+      ['0', '1', '2', '3', '4', '5', '6'].map((k) => [k, { wake: 420, sleep: 1380 }]),
+    )
+    renderForm({ initialDayOverrides: all })
+    expect(screen.queryByRole('combobox', { name: 'Add a day' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Clear Sunday' }))
+    expect(screen.getByRole('combobox', { name: 'Add a day' })).toHaveFocus()
+  })
+
   it('Clear all removes every override and saves none', async () => {
     const user = userEvent.setup()
     vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
