@@ -17,10 +17,9 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
-import { cn } from '@/lib/utils'
 import { SettingsSection } from './settings-section'
 
-const WEEKDAYS = [
+export const WEEKDAYS = [
   'Sunday',
   'Monday',
   'Tuesday',
@@ -29,7 +28,6 @@ const WEEKDAYS = [
   'Friday',
   'Saturday',
 ] as const
-const WEEKDAY_SHORT_LENGTH = 3
 
 const TTL_MIN_DAYS = 1
 const TTL_MAX_DAYS = 365
@@ -37,13 +35,13 @@ const DEFAULT_TTL_DAYS = 30
 
 const SHARE_DETAILS_HELP_ID = 'share-details-by-default-help'
 
-interface DayHours {
+export interface DayHours {
   readonly wake: number
   readonly sleep: number
 }
 
 /** Keyed '0' (Sunday) to '6'; null when the day uses the daily hours. */
-type DayOverrideState = Readonly<Record<string, DayHours | null>>
+export type DayOverrideState = Readonly<Record<string, DayHours | null>>
 
 export interface CalendarDraft {
   readonly wake: number
@@ -118,21 +116,17 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
     onChange({ ...draft, ...patch })
   }
 
-  function setDay(key: string, hours: DayHours | null): void {
-    update({ dayOverrides: { ...draft.dayOverrides, [key]: hours } })
-  }
-
   return (
     <SettingsSection id="calendar" title="Calendar">
       <div className="divide-border divide-y">
         <Row
-          label="Day"
+          label="Default hours"
           htmlFor="day-hours"
-          description="Wake to sleep"
+          description="Wake to sleep on days without an override"
           trailing={
             <TimeRangeInput
               id="day-hours"
-              label="Day"
+              label="Default hours"
               startLabel="Wake"
               endLabel="Sleep"
               start={minutesToTimeString(draft.wake)}
@@ -143,75 +137,6 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
             />
           }
         />
-        <Row
-          label="Different hours on"
-          trailing={
-            <div
-              role="group"
-              aria-label="Different hours on"
-              className="flex w-full max-w-80 flex-wrap justify-between sm:w-80"
-            >
-              {WEEKDAYS.map((day, index) => {
-                const key = String(index)
-                const pressed = draft.dayOverrides[key] != null
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    aria-label={day}
-                    aria-pressed={pressed}
-                    onClick={() =>
-                      setDay(key, pressed ? null : { wake: draft.wake, sleep: draft.sleep })
-                    }
-                    className="group flex h-11 min-w-11 items-center justify-center focus-visible:outline-none"
-                  >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        'group-focus-visible:ring-ring flex size-9 items-center justify-center rounded-full text-xs font-medium group-focus-visible:ring-2',
-                        pressed
-                          ? 'bg-primary text-primary-foreground'
-                          : 'border-border text-foreground border',
-                      )}
-                    >
-                      {day.slice(0, WEEKDAY_SHORT_LENGTH)}
-                    </span>
-                  </button>
-                )
-              })}
-            </div>
-          }
-        />
-        {WEEKDAYS.map((day, index) => {
-          const key = String(index)
-          const override = draft.dayOverrides[key]
-          if (!override) return null
-          const id = `day-${key}-hours`
-          return (
-            <Row
-              key={key}
-              label={day}
-              htmlFor={id}
-              trailing={
-                <TimeRangeInput
-                  id={id}
-                  label={day}
-                  startLabel="Wake"
-                  endLabel="Sleep"
-                  start={minutesToTimeString(override.wake)}
-                  end={minutesToTimeString(override.sleep)}
-                  onStartChange={(next) =>
-                    setDay(key, { wake: timeStringToMinutes(next), sleep: override.sleep })
-                  }
-                  onEndChange={(next) =>
-                    setDay(key, { wake: override.wake, sleep: timeStringToMinutes(next) })
-                  }
-                  use24h={draft.use24h}
-                />
-              }
-            />
-          )
-        })}
         <Row
           label="24-hour time"
           htmlFor="use-24h"

@@ -15,6 +15,7 @@ import {
   type CalendarDraft,
   type CalendarInitial,
 } from './calendar-section'
+import { DayOverridesSection } from './day-overrides-section'
 import { ProfileSection, type ProfileDraft } from './profile-section'
 
 const PROFILE_ERROR = 'Could not save profile — try again.'
@@ -168,6 +169,12 @@ export function SettingsForm({
           usernameErrorId={errors.username ? USERNAME_ERROR_ID : undefined}
         />
         <CalendarSection draft={draft.calendar} onChange={(calendar) => edit({ calendar })} />
+        <DayOverridesSection
+          overrides={draft.calendar.dayOverrides}
+          defaults={{ wake: draft.calendar.wake, sleep: draft.calendar.sleep }}
+          use24h={draft.calendar.use24h}
+          onChange={(dayOverrides) => edit({ calendar: { ...draft.calendar, dayOverrides } })}
+        />
         {children}
       </StaggerReveal>
       {dirty && (
