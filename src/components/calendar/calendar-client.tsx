@@ -33,7 +33,7 @@ import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skelet
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { useIsClient } from '@/hooks/use-is-client'
-import { VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
+import { pickedCell, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -569,24 +569,39 @@ export function CalendarClient({
   // Week (same element, only `dayCount` and `date` change), so the token
   // stays its only re-seed path; switching to Month and back remounts it,
   // which seeds from the current events prop.
+  //
+  // A mini-month pick (cybond-specs#27) is marked by CSS alone: the wrapper
+  // names the picked day's column (and Month row) and globals.css tints the
+  // library's matching cells. No prop of either view changes, so no re-seed.
   function renderView(nav: CalendarNav): React.ReactNode {
+    const cell = nav.picked === null ? null : pickedCell(nav.view, nav.anchor, nav.picked)
     if (nav.view === 'month') {
       return (
-        <MonthCalendarView
-          date={nav.anchor}
-          events={libraryEvents}
-          use24h={use24h}
-          selectedEventIds={NO_SELECTION}
-          onDayClick={nav.openDay}
-          onEventClick={(e) => nav.openDay(new Date(e.start))}
-        />
+        <div
+          data-testid="month-calendar"
+          data-picked-row={cell?.row}
+          data-picked-column={cell?.column}
+        >
+          <MonthCalendarView
+            date={nav.anchor}
+            events={libraryEvents}
+            use24h={use24h}
+            selectedEventIds={NO_SELECTION}
+            onDayClick={nav.openDay}
+            onEventClick={(e) => nav.openDay(new Date(e.start))}
+          />
+        </div>
       )
     }
     const isWeek = nav.view === 'week'
     // Week keeps a sideways scroller from md (iPad portrait with the sidebar
     // open squeezes seven columns); Day and 4 days fit any width.
     return (
-      <div data-testid="week-calendar" className={cn(isWeek && 'md:overflow-x-auto')}>
+      <div
+        data-testid="week-calendar"
+        data-picked-column={cell?.column}
+        className={cn(isWeek && 'md:overflow-x-auto')}
+      >
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
             dayCount={VIEW_DAYS[nav.view]}

@@ -25,7 +25,13 @@ vi.mock('@/components/calendar/client-week-calendar', () => ({
 vi.mock('@/components/calendar/calendar-navigator', () => ({
   CalendarNavigator: ({ children }: { children: (nav: unknown) => React.ReactNode }) => (
     <div data-testid="navigator">
-      {children({ view: 'week', anchor: new Date(2026, 0, 4), goTo: vi.fn(), openDay: vi.fn() })}
+      {children({
+        view: 'week',
+        anchor: new Date(2026, 0, 4),
+        picked: null,
+        goTo: vi.fn(),
+        openDay: vi.fn(),
+      })}
     </div>
   ),
 }))

@@ -30,6 +30,11 @@ export interface CalendarNav {
   readonly view: CalendarView
   /** The range's anchor (local day): the shown day, the first of 4, a day in the week or month. */
   readonly anchor: Date
+  /**
+   * The day a mini-month pick jumped to (cybond-specs#27), which the grid
+   * marks; null until a pick and again after any other move.
+   */
+  readonly picked: Date | null
   /** Moves the range to `date`, keeping the view (a library nav or swipe). */
   readonly goTo: (date: Date) => void
   /** Opens `date` in Day view (a Month day or pill). */
@@ -101,7 +106,8 @@ function openGlobalSearch(): void {
  * mount on the client only (its first state reads localStorage and the width).
  *
  * resyncToken interaction: none. It only moves the range the grid draws (the
- * library's controlled `date` and `dayCount`); it never touches events.
+ * library's controlled `date` and `dayCount`) and names the picked day, which
+ * the page marks with CSS alone; it never touches events.
  */
 export function CalendarNavigator({
   initialView: urlView,
@@ -115,6 +121,7 @@ export function CalendarNavigator({
     initialView(urlView, readStoredView(), isPhoneWidth()),
   )
   const [anchor, setAnchor] = React.useState<Date>(() => parseLocalDay(initialDate))
+  const [picked, setPicked] = React.useState<Date | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
   const titleRef = React.useRef<HTMLButtonElement>(null)
@@ -126,9 +133,15 @@ export function CalendarNavigator({
     if (titleFocusRequest > 0) titleRef.current?.focus()
   }, [titleFocusRequest])
 
-  function navigate(nextView: CalendarView, nextAnchor: Date): void {
+  // Every move clears the picked day except a mini-month pick, which marks it.
+  function navigate(
+    nextView: CalendarView,
+    nextAnchor: Date,
+    nextPicked: Date | null = null,
+  ): void {
     setView(nextView)
     setAnchor(nextAnchor)
+    setPicked(nextPicked)
     rememberView(nextView)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
@@ -146,7 +159,7 @@ export function CalendarNavigator({
 
   function pick(date: Date): void {
     setPickerOpen(false)
-    navigate(view, date)
+    navigate(view, date, date)
   }
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
@@ -264,6 +277,7 @@ export function CalendarNavigator({
         {children({
           view,
           anchor,
+          picked,
           goTo: (date) => navigate(view, date),
           openDay,
         })}
