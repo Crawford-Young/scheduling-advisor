@@ -278,6 +278,48 @@ describe('DayCheckIn', () => {
     expect(screen.queryByRole('button', { name: 'Save check-in' })).toBeNull()
   })
 
+  it('shows and saves an event that arrives after mount, without throwing', async () => {
+    const { rerender } = renderDay([WALK])
+    rerender(<DayCheckIn reflection={reflection([WALK, READ])} canTalkToCy={false} />)
+    expect(choice('Read', 'Did')).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(choice('Read', 'Did'))
+    expect(choice('Read', 'Did')).toHaveAttribute('aria-checked', 'true')
+    expect(status()).toHaveTextContent('Not saved yet.')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: READ_ID, answer: 'did', note: '' }],
+    })
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('treats a late-arriving answered event as already saved', () => {
+    const { rerender } = renderDay([WALK])
+    rerender(
+      <DayCheckIn
+        reflection={reflection([WALK, { ...READ, answer: 'did', checkedIn: true }])}
+        canTalkToCy={false}
+      />,
+    )
+    expect(choice('Read', 'Did')).toHaveAttribute('aria-checked', 'true')
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('shows no Save button or status for a day of only session rows', () => {
+    renderDay([GYM])
+    expect(screen.queryByRole('button', { name: 'Save check-in' })).toBeNull()
+    expect(screen.queryByText('Not saved yet.')).toBeNull()
+  })
+
+  it('shows no answer for a session row whose answer is unknown', () => {
+    renderDay([{ ...GYM, answer: null, checkedIn: false }])
+    const row = within(screen.getByRole('list')).getAllByRole('listitem')[0]!
+    expect(row).not.toHaveTextContent("Didn't")
+    expect(row).not.toHaveTextContent('Did it')
+    expect(within(row).getByRole('link', { name: /session check-in/i })).toBeInTheDocument()
+  })
+
   it('hides "Talk it through with Cy" without a token', () => {
     renderDay()
     expect(screen.queryByRole('button', { name: 'Talk it through with Cy' })).toBeNull()

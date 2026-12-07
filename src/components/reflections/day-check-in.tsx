@@ -55,6 +55,11 @@ function draftsOf(events: readonly DayReflectionEvent[]): Drafts {
   return Object.fromEntries(events.map((e) => [e.id, { answer: e.answer, note: e.note }]))
 }
 
+/** The draft for an event: the user's edit, else the event's own saved values. */
+function draftFor(drafts: Drafts, event: DayReflectionEvent): Draft {
+  return drafts[event.id] ?? { answer: event.answer, note: event.note }
+}
+
 function sameDraft(a: Draft, b: Draft): boolean {
   return a.answer === b.answer && a.note.trim() === b.note.trim()
 }
@@ -137,7 +142,11 @@ function NoteField({
   )
 }
 
-function EventTitle({ event }: { readonly event: DayReflectionEvent }): React.JSX.Element {
+interface EventRowProps {
+  readonly event: DayReflectionEvent
+}
+
+function EventTitle({ event }: EventRowProps): React.JSX.Element {
   return (
     <div className="min-w-0 flex-1">
       <p className="font-medium break-words">{event.title}</p>
@@ -146,13 +155,17 @@ function EventTitle({ event }: { readonly event: DayReflectionEvent }): React.JS
   )
 }
 
-function SessionRow({ event }: { readonly event: DayReflectionEvent }): React.JSX.Element {
+function SessionRow({ event }: EventRowProps): React.JSX.Element {
   return (
     <li className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
       <EventTitle event={event} />
       <p className="text-sm">
-        <span className="font-medium">{event.answer === 'did' ? 'Did it' : "Didn't"}</span>
-        {' · '}
+        {event.answer !== null && (
+          <>
+            <span className="font-medium">{event.answer === 'did' ? 'Did it' : "Didn't"}</span>
+            {' · '}
+          </>
+        )}
         <Link
           href={`/sessions/${event.id}`}
           className="inline-flex min-h-11 items-center underline underline-offset-4"
@@ -165,13 +178,12 @@ function SessionRow({ event }: { readonly event: DayReflectionEvent }): React.JS
   )
 }
 
-function SaveStatus({
-  pending,
-  saved,
-}: {
+interface SaveStatusProps {
   readonly pending: boolean
   readonly saved: boolean
-}): React.JSX.Element {
+}
+
+function SaveStatus({ pending, saved }: SaveStatusProps): React.JSX.Element {
   if (pending) return <span className="text-muted-foreground">Saving…</span>
   if (!saved) return <span className="text-muted-foreground">Not saved yet.</span>
   return <span className="font-medium">Saved.</span>
@@ -195,35 +207,35 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   // before `pending` re-renders.
   const busy = React.useRef(false)
 
-  const dirty = editable.some((e) => !sameDraft(drafts[e.id]!, saved[e.id]!))
-  const anySaved = editable.some((e) => saved[e.id]!.answer !== null)
+  const dirty = editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)))
+  const anySaved = editable.some((e) => draftFor(saved, e).answer !== null)
 
   function showError(text: string): void {
     setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
   }
 
-  function update(id: string, change: Partial<Draft>): void {
-    setDrafts((prev) => ({ ...prev, [id]: { ...prev[id]!, ...change } }))
+  function update(event: DayReflectionEvent, change: Partial<Draft>): void {
+    setDrafts((prev) => ({ ...prev, [event.id]: { ...draftFor(prev, event), ...change } }))
   }
 
   /** Saves the answered drafts; true on success, else the error is shown. */
   async function persist(): Promise<boolean> {
-    const orphan = editable.find(
-      (e) => drafts[e.id]!.answer === null && drafts[e.id]!.note.trim() !== '',
-    )
+    const current = editable.map((e) => ({ event: e, draft: draftFor(drafts, e) }))
+    const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
     if (orphan !== undefined) {
-      showError(`Choose Did or Didn't for “${orphan.title}” to keep its note.`)
+      showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`)
       return false
     }
-    const entries = editable.flatMap((e) => {
-      const { answer, note } = drafts[e.id]!
-      return answer === null ? [] : [{ eventId: e.id, answer, note }]
-    })
+    const entries = current.flatMap(({ event, draft: { answer, note } }) =>
+      answer === null ? [] : [{ eventId: event.id, answer, note }],
+    )
     if (entries.length === 0) {
       showError(NOTHING_ANSWERED)
       return false
     }
-    const snapshot = drafts
+    const snapshot: Drafts = Object.fromEntries(
+      current.map(({ event, draft }) => [event.id, draft]),
+    )
     const result = await saveDayCheckIn({ entries })
     if ('error' in result) {
       showError(typeof result.error === 'string' ? result.error : SAVE_FAILED)
@@ -264,6 +276,8 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
     })
   }
 
+  const hasEditable = editable.length > 0
+
   return (
     <section aria-labelledby={headingId} className="space-y-4">
       <h2 id={headingId} className="text-lg font-semibold">
@@ -273,31 +287,31 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
         <p className="text-muted-foreground text-sm">Nothing on your calendar today.</p>
       ) : (
         <ul className="divide-border divide-y border-y">
-          {reflection.events.map((event) =>
-            event.sessionCheckIn ? (
-              <SessionRow key={event.id} event={event} />
-            ) : (
+          {reflection.events.map((event) => {
+            if (event.sessionCheckIn) return <SessionRow key={event.id} event={event} />
+            const draft = draftFor(drafts, event)
+            return (
               <li key={event.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
                 <EventTitle event={event} />
                 <AnswerChoice
                   title={event.title}
-                  answer={drafts[event.id]!.answer}
-                  onChange={(answer) => update(event.id, { answer })}
+                  answer={draft.answer}
+                  onChange={(answer) => update(event, { answer })}
                 />
                 <NoteField
                   eventId={event.id}
                   title={event.title}
-                  note={drafts[event.id]!.note}
+                  note={draft.note}
                   startOpen={event.note !== ''}
-                  onChange={(note) => update(event.id, { note })}
+                  onChange={(note) => update(event, { note })}
                 />
               </li>
-            ),
-          )}
+            )
+          })}
         </ul>
       )}
       <div className="flex flex-wrap items-center gap-3">
-        {reflection.events.length > 0 && (
+        {hasEditable && (
           <Button type="button" size="lg" aria-disabled={pending} onClick={save}>
             Save check-in
           </Button>
@@ -313,7 +327,7 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
             Talk it through with Cy
           </Button>
         )}
-        {reflection.events.length > 0 && (
+        {hasEditable && (
           <p aria-live="polite" className="text-sm">
             <SaveStatus pending={pending} saved={anySaved && !dirty} />
           </p>
