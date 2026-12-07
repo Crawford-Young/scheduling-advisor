@@ -7,7 +7,12 @@ const mockInsertValues = vi.hoisted(() =>
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
+const mockSelectWhere = vi.hoisted(() =>
+  vi.fn().mockReturnValue({
+    limit: mockSelectLimit,
+    orderBy: () => ({ limit: mockSelectLimit }),
+  }),
+)
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
@@ -66,6 +71,7 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
 }))
 
 vi.mock('@/server/generation', () => ({
@@ -692,7 +698,11 @@ describe('updateSeries', () => {
       expect(result).toEqual({ data: updatedRow })
       expect(mockDelete).toHaveBeenCalledWith(events)
       // Generation stamps the series' (new) fixed flag onto every rebuilt row.
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        expect.any(Date),
+        expect.anything(),
+      )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
@@ -829,7 +839,11 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, startMinutes: 600, remindMinutesBefore: 10 })
 
       expect(mockDelete).toHaveBeenCalledWith(events)
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        expect.any(Date),
+        expect.anything(),
+      )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
@@ -1148,8 +1162,29 @@ describe('updateSeries', () => {
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.seriesId, VALID_ID])
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.status, 'pending'])
     expect(vi.mocked(gt).mock.calls).toContainEqual([events.startAt, expect.any(Date)])
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      expect.objectContaining({ from: expect.any(Date), to: expect.any(Date) }),
+    )
     expect(result).toEqual({ data: updatedRow })
+  })
+
+  it('rule edit on a finite series floors regeneration at its first future occurrence (#26)', async () => {
+    const until = new Date('2026-12-18T23:59:00Z')
+    const first = new Date('2026-12-16T15:00:00Z')
+    const current = seriesRow({ weekdays: [3, 4, 5], until, generatedThrough: until })
+    mockSelectLimit.mockResolvedValueOnce([current]).mockResolvedValueOnce([{ startAt: first }])
+    const updatedRow = seriesRow({ weekdays: [3, 4, 5], until, startMinutes: 600 })
+    mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+
+    await updateSeries({ id: VALID_ID, startMinutes: 600 })
+
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      expect.objectContaining({ from: first }),
+    )
   })
 
   it('rule edit (freq change, daily → weekly) also deletes future-pending-only and regenerates', async () => {
@@ -1166,7 +1201,11 @@ describe('updateSeries', () => {
 
     expect(result).toEqual({ data: updatedRow })
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      expect.anything(),
+    )
   })
 
   it('preserves current visibility through a freq-change edit that omits it (V3)', async () => {
@@ -1185,7 +1224,11 @@ describe('updateSeries', () => {
       expect.objectContaining({ visibility: 'public', freq: 'weekly', weekdays: [2, 4] }),
     )
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      expect.anything(),
+    )
     expect(result).toEqual({ data: updatedRow })
   })
 
