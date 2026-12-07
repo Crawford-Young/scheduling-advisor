@@ -104,3 +104,43 @@ test('nothing in Calendar runs past its right edge with a day open for editing',
   await saveBar(page).getByRole('button', { name: 'Discard' }).click()
   await expect(saveBar(page)).toHaveCount(0)
 })
+
+// cybond-specs#23: the Integrations link on /me opened the top of Settings. A soft
+// navigation renders loading.tsx first and Next drops the hash, so ScrollToHash
+// does the scroll. Both links are followed as real soft navigations, then the
+// reveal (an 8px rise) is allowed to settle before the heading's place is checked.
+const SETTLE_SAMPLES = 3
+
+async function settledTop(page: Page, id: string): Promise<number> {
+  const heading = page.locator(`#${id}-heading`)
+  let last = Number.NaN
+  let stable = 0
+  await expect(async () => {
+    const y = (await heading.boundingBox())?.y ?? Number.NaN
+    stable = Math.abs(y - last) < 0.5 ? stable + 1 : 0
+    last = y
+    expect(stable).toBeGreaterThanOrEqual(SETTLE_SAMPLES)
+  }).toPass()
+  return last
+}
+
+for (const [link, hash] of [
+  ['Integrations', 'integrations'],
+  ['Edit profile', 'profile'],
+] as const) {
+  test(`following "${link}" from /me brings /settings#${hash} into view`, async ({ page }) => {
+    await page.goto('/me')
+    await page.getByRole('link', { name: link, exact: true }).click()
+    await expect(page).toHaveURL(new RegExp(`/settings#${hash}$`))
+    const top = await settledTop(page, hash)
+    const main = await page.locator('main').boundingBox()
+    expect(main).not.toBeNull()
+    expect(top).toBeGreaterThanOrEqual(main!.y - EPSILON_PX)
+    expect(top).toBeLessThan(main!.y + main!.height)
+    if (hash === 'integrations') {
+      // The last section only reaches the top of a scroller that actually scrolled.
+      const scrolled = await page.locator('main').evaluate((el) => el.scrollTop)
+      expect(scrolled).toBeGreaterThan(0)
+    }
+  })
+}
