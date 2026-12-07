@@ -377,7 +377,52 @@ describe('DayCheckIn', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
     })
     expect(saveMock).not.toHaveBeenCalled()
-    expect(alertText()).toBe("Choose Did or Didn't for at least one event.")
+    expect(alertText()).toBe('Nothing new to save.')
+  })
+
+  it('says nothing new to save after an edit is reverted', async () => {
+    renderDay([{ ...WALK, answer: 'did', checkedIn: true }])
+    fireEvent.click(choice('Walk', "Didn't"))
+    fireEvent.click(choice('Walk', 'Did'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+    })
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(alertText()).toBe('Nothing new to save.')
+  })
+
+  it('shows a thrown save as a failure, keeps drafts and allows a retry', async () => {
+    saveMock.mockRejectedValueOnce(new Error('fetch failed'))
+    renderDay()
+    fireEvent.click(choice('Walk', 'Did'))
+    const save = screen.getByRole('button', { name: 'Save check-in' })
+    await act(async () => {
+      fireEvent.click(save)
+    })
+    expect(alertText()).toBe('Failed to save check-in')
+    expect(choice('Walk', 'Did')).toHaveAttribute('aria-checked', 'true')
+    expect(status()).toHaveTextContent('Not saved yet.')
+    await act(async () => {
+      fireEvent.click(save)
+    })
+    expect(saveMock).toHaveBeenCalledTimes(2)
+    expect(alertText()).toBe('')
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('shows a thrown chat start as a failure and allows a retry', async () => {
+    startMock.mockRejectedValueOnce(new Error('fetch failed'))
+    renderDay([], true)
+    const talk = screen.getByRole('button', { name: 'Talk it through with Cy' })
+    await act(async () => {
+      fireEvent.click(talk)
+    })
+    expect(alertText()).toBe('Could not start the chat. Try again.')
+    expect(pushMock).not.toHaveBeenCalled()
+    await act(async () => {
+      fireEvent.click(talk)
+    })
+    expect(pushMock).toHaveBeenCalledWith('/chat/conv-9?seed=day')
   })
 
   it('shows no Save button or status for a day of only session rows', () => {

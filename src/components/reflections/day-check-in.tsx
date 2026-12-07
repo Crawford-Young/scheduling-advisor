@@ -28,6 +28,8 @@ import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflec
 
 const SAVE_FAILED = 'Failed to save check-in'
 const NOTHING_ANSWERED = "Choose Did or Didn't for at least one event."
+const NOTHING_NEW = 'Nothing new to save.'
+const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 
 const ANSWER_OPTIONS = [
@@ -230,15 +232,16 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
       answer === null ? [] : [{ eventId: event.id, answer, note }],
     )
     if (entries.length === 0) {
-      showError(NOTHING_ANSWERED)
+      showError(current.some(({ draft }) => draft.answer !== null) ? NOTHING_NEW : NOTHING_ANSWERED)
       return false
     }
     const snapshot: Drafts = Object.fromEntries(
       entries.map(({ eventId, answer, note }) => [eventId, { answer, note }]),
     )
-    const result = await saveDayCheckIn({ entries })
-    if ('error' in result) {
-      showError(typeof result.error === 'string' ? result.error : SAVE_FAILED)
+    // A thrown action (network) reads as a failed save, never a crash.
+    const result = await saveDayCheckIn({ entries }).catch(() => null)
+    if (result === null || 'error' in result) {
+      showError(typeof result?.error === 'string' ? result.error : SAVE_FAILED)
       return false
     }
     setSaved((prev) => ({ ...prev, ...snapshot }))
@@ -267,7 +270,11 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   function talkToCy(): void {
     run(async () => {
       if (dirty && !(await persist())) return
-      const result = await startReflectionChat()
+      const result = await startReflectionChat().catch(() => null)
+      if (result === null) {
+        showError(START_FAILED)
+        return
+      }
       if ('error' in result) {
         showError(result.error === NO_TOKENS_ERROR ? NO_TOKENS_MESSAGE : result.error)
         return
