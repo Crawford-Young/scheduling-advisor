@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, asc, eq, gt } from 'drizzle-orm'
+import { and, eq, gt } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
@@ -16,7 +16,6 @@ import {
   deleteSeriesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
-import { resolveGenerationWindow } from '@/lib/series-generation'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -351,22 +350,8 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     // Only this series' FUTURE PENDING occurrences are invalidated — past and
     // completed rows, and any other series' rows, are untouched. The rebuilt
     // rows carry the series' new fill fields, `fixed` and the reminder included.
-    // A finite series already generated through its `until` (a Shift-drag day
-    // series, cybond-specs#26) has no stored start: its first remaining future
-    // occurrence is the floor, so an edit never adds days before what was made.
-    const finite = current.until != null && (current.generatedThrough ?? now) >= current.until
-    let window = resolveGenerationWindow(now)
-    if (finite) {
-      const [first] = await db
-        .select({ startAt: events.startAt })
-        .from(events)
-        .where(futurePendingOccurrences(id, userId, now))
-        .orderBy(asc(events.startAt))
-        .limit(1)
-      if (first?.startAt) window = { from: first.startAt, to: window.to }
-    }
     await db.delete(events).where(futurePendingOccurrences(id, userId, now))
-    await generateEventsForSeries(updated, now, window)
+    await generateEventsForSeries(updated, now)
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
