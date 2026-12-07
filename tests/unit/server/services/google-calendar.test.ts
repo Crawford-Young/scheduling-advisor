@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 vi.mock('@/env', () => ({ env: { TOKEN_ENC_KEY: Buffer.alloc(32, 7).toString('base64') } }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() } }))
 
 const mockEventsInsert = vi.hoisted(() => vi.fn())
 
@@ -106,6 +106,29 @@ describe('googleCalendarService', () => {
       )
       expect(mockEventsInsert).not.toHaveBeenCalled()
     })
+
+    it.each([
+      ['access_token', { access_token: 'v1:AAAA:AAAA:AAAA', refresh_token: null }],
+      ['refresh_token', { access_token: encryptToken('at'), refresh_token: 'v1:AAAA:AAAA:AAAA' }],
+    ])(
+      'clears the connection and throws not-connected when %s is undecryptable',
+      async (_f, tokens) => {
+        mockFindFirst.mockResolvedValue({ ...tokens, expires_at: 1, scope: FULL_SCOPE })
+        await expect(googleCalendarService.createEvent(userId, input)).rejects.toBeInstanceOf(
+          CalendarNotConnectedError,
+        )
+        expect(mockSet).toHaveBeenCalledWith({
+          access_token: null,
+          refresh_token: null,
+          expires_at: null,
+          scope: 'openid email profile',
+        })
+        expect(mockEventsInsert).not.toHaveBeenCalled()
+        const warnArgs = JSON.stringify(vi.mocked(logger.warn).mock.calls)
+        expect(warnArgs).toContain(userId)
+        expect(warnArgs).not.toContain('AAAA')
+      },
+    )
 
     it('uses undefined for null refresh_token and absent expires_at', async () => {
       mockFindFirst.mockResolvedValueOnce({

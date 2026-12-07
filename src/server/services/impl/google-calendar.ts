@@ -58,9 +58,21 @@ async function getClient(userId: string) {
     process.env.AUTH_GOOGLE_ID,
     process.env.AUTH_GOOGLE_SECRET,
   )
+  let accessToken: string
+  let refreshToken: string | undefined
+  try {
+    accessToken = decryptToken(account.access_token)
+    refreshToken = account.refresh_token ? decryptToken(account.refresh_token) : undefined
+  } catch {
+    // TOKEN_ENC_KEY was rotated (or the row is corrupt): the stored tokens can never be
+    // read again, so treat the calendar as not connected and let the user reconnect.
+    logger.warn({ userId }, 'Stored Google tokens are undecryptable; clearing calendar connection')
+    await clearCalendarConnection(userId)
+    throw new CalendarNotConnectedError()
+  }
   oauth2Client.setCredentials({
-    access_token: decryptToken(account.access_token),
-    refresh_token: account.refresh_token ? decryptToken(account.refresh_token) : undefined,
+    access_token: accessToken,
+    refresh_token: refreshToken,
     expiry_date: account.expires_at ? account.expires_at * MS_PER_SECOND : undefined,
   })
   oauth2Client.on('tokens', (tokens) => {
