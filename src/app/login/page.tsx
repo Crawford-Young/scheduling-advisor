@@ -16,7 +16,7 @@ export const metadata: Metadata = publicPageMetadata({
 })
 
 // Each line must stay true to the code (cybond-specs#16): Cy plans around
-// fixed events, habits carry a weekly target (there are no streaks), event
+// fixed events, habits carry a weekly target (a streak only counts met weeks), event
 // visibility decides what friends see, and reminders arrive as push messages.
 const FEATURES = [
   { icon: CalendarClock, text: 'Plans your week around your fixed events' },
