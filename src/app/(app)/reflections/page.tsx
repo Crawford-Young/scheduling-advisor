@@ -9,6 +9,8 @@ import { NewConversationButton } from '@/components/reflections/new-conversation
 import { DayCheckIn } from '@/components/reflections/day-check-in'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getAllDayRatings, getYourDays } from '@/server/queries/day-ratings'
+import { YourDays } from '@/components/day-ratings/your-days'
 import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
@@ -46,11 +48,16 @@ export default async function ReflectionsPage({
   const { type, q } = await searchParams
   const filter = resolveFilter(type)
 
-  const [allConversations, reflection, offerCy] = await Promise.all([
+  const [allConversations, reflection, offerCy, yourDays] = await Promise.all([
     listConversations(),
     getDayReflection(),
     canTalkToCy(session.user.id),
+    getYourDays(),
   ])
+  // The whole history feeds only the life-in-weeks grid, so it is read only
+  // once a birth year is set; the year heatmap needs the year alone.
+  const lifeRatings =
+    yourDays !== null && yourDays.birthYear !== null ? await getAllDayRatings() : null
   const conversations = allConversations
     .filter((c) => filter === 'all' || c.type === filter)
     .filter((c) => !q || (c.title ?? '').toLowerCase().includes(q.toLowerCase()))
@@ -73,6 +80,14 @@ export default async function ReflectionsPage({
               </div>
               <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
             </div>
+            {/* The owner's private ratings over time (cybond-specs#34) close the page. */}
+            {yourDays !== null && (
+              <YourDays
+                today={yourDays.today}
+                birthYear={yourDays.birthYear}
+                ratings={lifeRatings ?? yourDays.ratings}
+              />
+            )}
           </StaggerReveal>
         </div>
       </ViewTransition>

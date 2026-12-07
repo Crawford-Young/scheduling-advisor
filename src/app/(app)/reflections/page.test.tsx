@@ -6,6 +6,8 @@ const authMock = vi.hoisted(() => vi.fn())
 const listConversationsMock = vi.hoisted(() => vi.fn())
 const getDayReflectionMock = vi.hoisted(() => vi.fn())
 const getTokenBalanceMock = vi.hoisted(() => vi.fn())
+const getYourDaysMock = vi.hoisted(() => vi.fn())
+const getAllDayRatingsMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -29,6 +31,25 @@ vi.mock('@/server/queries/day-reflection', () => ({
 }))
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: (userId: string) => getTokenBalanceMock(userId),
+}))
+vi.mock('@/server/queries/day-ratings', () => ({
+  getYourDays: () => getYourDaysMock(),
+  getAllDayRatings: () => getAllDayRatingsMock(),
+}))
+vi.mock('@/components/day-ratings/your-days', () => ({
+  YourDays: ({
+    today,
+    birthYear,
+    ratings,
+  }: {
+    readonly today: string
+    readonly birthYear: number | null
+    readonly ratings: readonly { readonly date: string; readonly rating: number }[]
+  }) => (
+    <section data-testid="your-days">
+      {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
+    </section>
+  ),
 }))
 vi.mock('@/components/reflections/day-check-in', () => ({
   DayCheckIn: ({
@@ -88,6 +109,16 @@ describe('ReflectionsPage', () => {
       .mockReset()
       .mockResolvedValue({ dayLabel: 'Monday, December 7', events: [{}, {}] })
     getTokenBalanceMock.mockReset().mockResolvedValue(3)
+    getYourDaysMock.mockReset().mockResolvedValue({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-06', rating: 4 }],
+      birthYear: null,
+    })
+    getAllDayRatingsMock.mockReset().mockResolvedValue([
+      { date: '2019-03-02', rating: 2 },
+      { date: '2026-12-06', rating: 4 },
+    ])
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -146,6 +177,48 @@ describe('ReflectionsPage', () => {
     getDayReflectionMock.mockResolvedValueOnce(null)
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
     expect(screen.queryByTestId('day-check-in')).toBeNull()
+    expect(screen.getByText('filters')).toBeInTheDocument()
+  })
+
+  // cybond-specs#34: "Your days" closes the page's stagger, under the table.
+  it('ends the stagger with Your days: the year of ratings without a birth year', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    const yourDays = screen.getByTestId('your-days')
+    expect(yourDays).toHaveTextContent('2026-12-07, born null: 2026-12-06=4')
+    expect(screen.getByTestId('stagger-reveal').lastElementChild).toContainElement(yourDays)
+    // The whole history is read only for the life-in-weeks grid.
+    expect(getAllDayRatingsMock).not.toHaveBeenCalled()
+  })
+
+  it('with a birth year, hands Your days every rating for the life in weeks', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-06', rating: 4 }],
+      birthYear: 1990,
+    })
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('your-days')).toHaveTextContent(
+      '2026-12-07, born 1990: 2019-03-02=2 2026-12-06=4',
+    )
+  })
+
+  it('falls back to the year of ratings when the full history reads as signed out', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-06', rating: 4 }],
+      birthYear: 1990,
+    })
+    getAllDayRatingsMock.mockResolvedValueOnce(null)
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('your-days')).toHaveTextContent('2026-12-07, born 1990: 2026-12-06=4')
+  })
+
+  it('leaves Your days out when the ratings cannot be read', async () => {
+    getYourDaysMock.mockResolvedValueOnce(null)
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('your-days')).toBeNull()
     expect(screen.getByText('filters')).toBeInTheDocument()
   })
 
