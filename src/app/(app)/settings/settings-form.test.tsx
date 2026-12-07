@@ -125,19 +125,20 @@ afterEach(() => {
 })
 
 describe('SettingsForm layout', () => {
-  it('titles its sections Profile and Calendar, with the given children after them', () => {
+  it('titles its sections Profile, Calendar and Day overrides, with the children after', () => {
     renderForm({ children: <section aria-label="Extra">extra</section> })
     const headings = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
-    expect(headings).toEqual(['Profile', 'Calendar'])
-    const calendar = screen.getByRole('heading', { name: 'Calendar' })
+    expect(headings).toEqual(['Profile', 'Calendar', 'Day overrides'])
+    const overrides = screen.getByRole('heading', { name: 'Day overrides' })
     const extra = screen.getByRole('region', { name: 'Extra' })
-    expect(calendar.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(overrides.compareDocumentPosition(extra) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('keeps the section anchors other pages link to', () => {
     renderForm()
     expect(document.getElementById('profile')).toHaveAttribute('aria-labelledby')
     expect(document.getElementById('calendar')).toHaveAttribute('aria-labelledby')
+    expect(document.getElementById('day-overrides')).toHaveAttribute('aria-labelledby')
   })
 
   // The fixed Cy fab (bottom-6, 56px) ends 80px above the viewport; main's
@@ -448,28 +449,30 @@ describe('Profile fields', () => {
 })
 
 describe('Calendar fields', () => {
-  it('shows the day as one range button, "9:00 AM – 5:00 PM"', () => {
+  it('shows the default hours as one range button, "9:00 AM – 5:00 PM"', () => {
     renderForm()
-    expect(screen.getByRole('button', { name: 'Day, 9:00 AM – 5:00 PM' })).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: 'Default hours, 9:00 AM – 5:00 PM' }),
+    ).toBeInTheDocument()
   })
 
   it('switches the range to 24-hour time with the 24-hour switch', async () => {
     const user = userEvent.setup()
     renderForm()
     await user.click(screen.getByLabelText('24-hour time'))
-    expect(screen.getByRole('button', { name: 'Day, 09:00 – 17:00' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Default hours, 09:00 – 17:00' })).toBeInTheDocument()
   })
 
   it('shows a 1439-minute sleep as 23:59', () => {
     renderForm({ initialUse24h: true, initialSleepMinutes: 1439 })
-    expect(screen.getByRole('button', { name: 'Day, 09:00 – 23:59' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Default hours, 09:00 – 23:59' })).toBeInTheDocument()
   })
 
   it('edits wake in the range popover and saves workingHoursStart 390', async () => {
     const user = userEvent.setup()
     vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm()
-    await openRange(user, /^Day,/)
+    await openRange(user, /^Default hours,/)
     const wakeHour = screen.getByLabelText('Wake hour')
     await user.clear(wakeHour)
     await user.type(wakeHour, '6{Enter}')
@@ -488,7 +491,7 @@ describe('Calendar fields', () => {
     const user = userEvent.setup()
     vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
     renderForm({ initialUse24h: true })
-    await openRange(user, /^Day,/)
+    await openRange(user, /^Default hours,/)
     const sleepHour = screen.getByLabelText('Sleep hour')
     await user.clear(sleepHour)
     await user.type(sleepHour, '22{Enter}')
@@ -501,92 +504,10 @@ describe('Calendar fields', () => {
     })
   })
 
-  describe('weekday overrides', () => {
-    function pill(day: string): HTMLElement {
-      return within(screen.getByRole('group', { name: 'Different hours on' })).getByRole('button', {
-        name: day,
-      })
-    }
-
-    it('offers one pill per weekday, named in full, none pressed', () => {
-      renderForm()
-      const group = screen.getByRole('group', { name: 'Different hours on' })
-      const pills = within(group).getAllByRole('button')
-      expect(pills.map((p) => p.getAttribute('aria-label'))).toEqual([...WEEKDAYS])
-      pills.forEach((p) => expect(p).toHaveAttribute('aria-pressed', 'false'))
-    })
-
-    it('makes each pill at least 44px square, wrapping instead of shrinking', () => {
-      renderForm()
-      const group = screen.getByRole('group', { name: 'Different hours on' })
-      expect(group).toHaveClass('flex', 'flex-wrap')
-      expect(pill('Monday')).toHaveClass('h-11', 'min-w-11')
-    })
-
-    it('pressing a day adds its own range row, seeded from the daily range', async () => {
-      const user = userEvent.setup()
-      renderForm()
-      expect(screen.queryByRole('button', { name: /^Monday,/ })).toBeNull()
-      await user.click(pill('Monday'))
-      expect(pill('Monday')).toHaveAttribute('aria-pressed', 'true')
-      expect(screen.getByRole('button', { name: 'Monday, 9:00 AM – 5:00 PM' })).toBeInTheDocument()
-    })
-
-    it('saves only the pressed day, with its edited hours', async () => {
-      const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
-      renderForm({ initialUse24h: true })
-      await user.click(pill('Monday'))
-      await openRange(user, /^Monday,/)
-      const wakeHour = screen.getByLabelText('Wake hour')
-      await user.clear(wakeHour)
-      await user.type(wakeHour, '7{Enter}')
-      const sleepHour = screen.getByLabelText('Sleep hour')
-      await user.clear(sleepHour)
-      await user.type(sleepHour, '20{Enter}')
-      await user.keyboard('{Escape}')
-      await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
-        use24h: true,
-        dayOverrides: { '1': { wake: 420, sleep: 1200 } },
-      })
-    })
-
-    it('clamps a migrated 1440-minute override sleep to 23:59', () => {
-      renderForm({
-        initialUse24h: true,
-        initialDayOverrides: { '1': { wake: 360, sleep: 1440 } },
-      })
-      expect(pill('Monday')).toHaveAttribute('aria-pressed', 'true')
-      expect(screen.getByRole('button', { name: 'Monday, 06:00 – 23:59' })).toBeInTheDocument()
-    })
-
-    it('unpressing a saved day omits it from the save', async () => {
-      const user = userEvent.setup()
-      vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
-      renderForm({
-        initialDayOverrides: {
-          '1': { wake: 360, sleep: 1200 },
-          '3': { wake: 420, sleep: 1260 },
-        },
-      })
-      await user.click(pill('Monday'))
-      expect(screen.queryByRole('button', { name: /^Monday,/ })).toBeNull()
-      await save(user)
-      expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
-        ...CALENDAR_PAYLOAD,
-        dayOverrides: { '3': { wake: 420, sleep: 1260 } },
-      })
-    })
-
-    it('pressing then unpressing a day leaves nothing to save', async () => {
-      const user = userEvent.setup()
-      renderForm()
-      await user.click(pill('Friday'))
-      await user.click(pill('Friday'))
-      expect(bar()).toBeNull()
-    })
+  it('describes the default hours as the ones days without an override use', () => {
+    renderForm()
+    const calendar = screen.getByRole('region', { name: 'Calendar' })
+    expect(within(calendar).getByText('Wake to sleep on days without an override')).toBeVisible()
   })
 
   describe('auto-delete', () => {
@@ -688,6 +609,174 @@ describe('Calendar fields', () => {
   })
 })
 
+describe('Day overrides section', () => {
+  const EXPLANATION =
+    'Use different wake and sleep hours on specific days. Days without an override use your default hours.'
+
+  function section(): HTMLElement {
+    return screen.getByRole('region', { name: 'Day overrides' })
+  }
+
+  function overrideList(): HTMLElement {
+    return within(section()).getByRole('list', { name: 'Day overrides' })
+  }
+
+  function listedDays(): string[] {
+    return within(overrideList())
+      .getAllByRole('listitem')
+      .map((item) => within(item).getByText(/day$/).textContent ?? '')
+  }
+
+  async function addDay(user: ReturnType<typeof userEvent.setup>, day: string): Promise<void> {
+    await selectOption(user, 'Add a day', day)
+  }
+
+  it('says what an override does, in its own section and not in Calendar', () => {
+    renderForm()
+    expect(within(section()).getByText(EXPLANATION)).toBeVisible()
+    expect(section()).toHaveAccessibleDescription(EXPLANATION)
+    const calendar = screen.getByRole('region', { name: 'Calendar' })
+    expect(within(calendar).queryByRole('combobox', { name: 'Add a day' })).toBeNull()
+    expect(within(calendar).queryByRole('group', { name: 'Different hours on' })).toBeNull()
+  })
+
+  it('with no overrides says so, offers every weekday to add and no Clear all', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    expect(within(section()).getByText('No overrides yet.')).toBeVisible()
+    expect(within(section()).queryByRole('list')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear all overrides' })).toBeNull()
+    await user.click(screen.getByRole('combobox', { name: 'Add a day' }))
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option')
+    expect(options.map((o) => o.textContent)).toEqual([...WEEKDAYS])
+  })
+
+  it('lists saved overrides Sunday-first, each with its hours and its own Clear', () => {
+    renderForm({
+      initialDayOverrides: {
+        '3': { wake: 420, sleep: 1260 },
+        '1': { wake: 360, sleep: 1200 },
+      },
+    })
+    expect(listedDays()).toEqual(['Monday', 'Wednesday'])
+    const monday = within(overrideList()).getAllByRole('listitem')[0]!
+    expect(within(monday).getByRole('button', { name: 'Monday, 6:00 AM – 8:00 PM' })).toBeVisible()
+    expect(within(monday).getByRole('button', { name: 'Clear Monday' })).toHaveTextContent('Clear')
+    expect(within(section()).queryByText('No overrides yet.')).toBeNull()
+  })
+
+  it('adding a day lists it with the default hours and drops it from the add options', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await addDay(user, 'Monday')
+    expect(listedDays()).toEqual(['Monday'])
+    expect(screen.getByRole('button', { name: 'Monday, 9:00 AM – 5:00 PM' })).toBeVisible()
+    expect(bar()).not.toBeNull()
+    await user.click(screen.getByRole('combobox', { name: 'Add a day' }))
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option')
+    expect(options.map((o) => o.textContent)).not.toContain('Monday')
+    expect(options).toHaveLength(WEEKDAYS.length - 1)
+  })
+
+  it('saves only the added day, with its edited hours', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+    renderForm({ initialUse24h: true })
+    await addDay(user, 'Monday')
+    await openRange(user, /^Monday,/)
+    const wakeHour = screen.getByLabelText('Wake hour')
+    await user.clear(wakeHour)
+    await user.type(wakeHour, '7{Enter}')
+    const sleepHour = screen.getByLabelText('Sleep hour')
+    await user.clear(sleepHour)
+    await user.type(sleepHour, '20{Enter}')
+    await user.keyboard('{Escape}')
+    await save(user)
+    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
+      ...CALENDAR_PAYLOAD,
+      use24h: true,
+      dayOverrides: { '1': { wake: 420, sleep: 1200 } },
+    })
+  })
+
+  it('clamps a migrated 1440-minute override sleep to 23:59', () => {
+    renderForm({
+      initialUse24h: true,
+      initialDayOverrides: { '1': { wake: 360, sleep: 1440 } },
+    })
+    expect(screen.getByRole('button', { name: 'Monday, 06:00 – 23:59' })).toBeVisible()
+  })
+
+  it('Clear on a row removes just that day from the list and the save', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+    renderForm({
+      initialDayOverrides: {
+        '1': { wake: 360, sleep: 1200 },
+        '3': { wake: 420, sleep: 1260 },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Clear Monday' }))
+    expect(listedDays()).toEqual(['Wednesday'])
+    await save(user)
+    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
+      ...CALENDAR_PAYLOAD,
+      dayOverrides: { '3': { wake: 420, sleep: 1260 } },
+    })
+  })
+
+  it('Clear all removes every override and saves none', async () => {
+    const user = userEvent.setup()
+    vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)
+    renderForm({
+      initialDayOverrides: {
+        '0': { wake: 600, sleep: 1380 },
+        '6': { wake: 600, sleep: 1380 },
+      },
+    })
+    await user.click(screen.getByRole('button', { name: 'Clear all overrides' }))
+    expect(within(section()).getByText('No overrides yet.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Clear all overrides' })).toBeNull()
+    await save(user)
+    expect(calendarActions.setCalendarWindow).toHaveBeenCalledWith({
+      ...CALENDAR_PAYLOAD,
+      dayOverrides: {},
+    })
+  })
+
+  it('Discard brings back overrides cleared with Clear all', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialDayOverrides: { '2': { wake: 480, sleep: 1200 } } })
+    await user.click(screen.getByRole('button', { name: 'Clear all overrides' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(listedDays()).toEqual(['Tuesday'])
+  })
+
+  it('adding then clearing a day leaves nothing to save', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await addDay(user, 'Friday')
+    await user.click(screen.getByRole('button', { name: 'Clear Friday' }))
+    expect(bar()).toBeNull()
+  })
+
+  it('hides Add a day once every weekday has an override', () => {
+    const all = Object.fromEntries(
+      WEEKDAYS.map((_, index) => [String(index), { wake: 480, sleep: 1200 }]),
+    )
+    renderForm({ initialDayOverrides: all })
+    expect(listedDays()).toEqual([...WEEKDAYS])
+    expect(screen.queryByRole('combobox', { name: 'Add a day' })).toBeNull()
+  })
+
+  it('gives Add a day, each Clear and Clear all a 44px-tall target', () => {
+    renderForm({ initialDayOverrides: { '1': { wake: 360, sleep: 1200 } } })
+    expect(screen.getByRole('combobox', { name: 'Add a day' })).toHaveClass('h-11')
+    expect(screen.getByRole('button', { name: 'Clear Monday' })).toHaveClass('h-11')
+    expect(screen.getByRole('button', { name: 'Clear all overrides' })).toHaveClass('h-11')
+  })
+})
+
 describe('accessibility', () => {
   it('has no axe violations in either theme with an error in the bar', async () => {
     const user = userEvent.setup()
@@ -701,10 +790,18 @@ describe('accessibility', () => {
     }
   })
 
+  it('has no axe violations in either theme with no day overrides', async () => {
+    renderForm()
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body)).toHaveNoViolations()
+    }
+  })
+
   it('has no axe violations with a range popover open', async () => {
     const user = userEvent.setup()
     renderForm()
-    await openRange(user, /^Day,/)
+    await openRange(user, /^Default hours,/)
     for (const theme of ['dark', 'light']) {
       document.documentElement.className = theme
       expect(await axe(document.body)).toHaveNoViolations()

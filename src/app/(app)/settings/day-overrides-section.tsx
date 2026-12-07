@@ -1,0 +1,136 @@
+'use client'
+
+import * as React from 'react'
+import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/lib/ui'
+import { Row } from '@/components/ui-shims/row'
+import { TimeRangeInput } from '@/components/ui-shims/time-range-input'
+import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import { SettingsSection } from './settings-section'
+import { WEEKDAYS, type DayHours, type DayOverrideState } from './calendar-section'
+
+const EXPLANATION =
+  'Use different wake and sleep hours on specific days. Days without an override use your default hours.'
+const ADD_DAY_ID = 'add-day-override'
+// Radix Select shows its placeholder for an empty value, so the picker resets after each pick.
+const NO_DAY = ''
+
+interface DayOverridesSectionProps {
+  readonly overrides: DayOverrideState
+  /** The default hours a newly added day starts from. */
+  readonly defaults: DayHours
+  readonly use24h: boolean
+  readonly onChange: (next: DayOverrideState) => void
+}
+
+/**
+ * Per-day wake and sleep hours (`calendarPrefs.dayOverrides`) in their own
+ * section: what an override does, the days that have one, a picker to add a
+ * day, and Clear per day or all at once. Every change is a draft the page's
+ * one Save sends, so Discard undoes a Clear all.
+ */
+export function DayOverridesSection({
+  overrides,
+  defaults,
+  use24h,
+  onChange,
+}: DayOverridesSectionProps): React.JSX.Element {
+  const days = WEEKDAYS.map((name, index) => ({ name, key: String(index) }))
+  const listed = days.filter((day) => overrides[day.key] != null)
+  const addable = days.filter((day) => overrides[day.key] == null)
+
+  function setDay(key: string, hours: DayHours | null): void {
+    onChange({ ...overrides, [key]: hours })
+  }
+
+  function clearAll(): void {
+    onChange(Object.fromEntries(days.map((day) => [day.key, null])))
+  }
+
+  return (
+    <SettingsSection id="day-overrides" title="Day overrides" description={EXPLANATION}>
+      <div className="divide-border divide-y">
+        {listed.length > 0 ? (
+          <ul aria-label="Day overrides" className="divide-border divide-y">
+            {listed.map(({ name, key }) => {
+              const hours = overrides[key]!
+              const id = `day-${key}-hours`
+              return (
+                <li key={key}>
+                  <Row
+                    label={name}
+                    htmlFor={id}
+                    trailing={
+                      <div className="flex items-center gap-1">
+                        <TimeRangeInput
+                          id={id}
+                          label={name}
+                          startLabel="Wake"
+                          endLabel="Sleep"
+                          start={minutesToTimeString(hours.wake)}
+                          end={minutesToTimeString(hours.sleep)}
+                          onStartChange={(next) =>
+                            setDay(key, { wake: timeStringToMinutes(next), sleep: hours.sleep })
+                          }
+                          onEndChange={(next) =>
+                            setDay(key, { wake: hours.wake, sleep: timeStringToMinutes(next) })
+                          }
+                          use24h={use24h}
+                        />
+                        <Button
+                          size="lg"
+                          variant="ghost"
+                          aria-label={`Clear ${name}`}
+                          className="h-11 px-3"
+                          onClick={() => setDay(key, null)}
+                        >
+                          Clear
+                        </Button>
+                      </div>
+                    }
+                  />
+                </li>
+              )
+            })}
+          </ul>
+        ) : null}
+        {addable.length > 0 ? (
+          <Row
+            label="Add a day"
+            htmlFor={ADD_DAY_ID}
+            description={listed.length === 0 ? 'No overrides yet.' : undefined}
+            trailing={
+              <Select
+                value={NO_DAY}
+                onValueChange={(key) => setDay(key, { wake: defaults.wake, sleep: defaults.sleep })}
+              >
+                <SelectTrigger id={ADD_DAY_ID} aria-label="Add a day" className="h-11 w-44">
+                  <SelectValue placeholder="Choose a day" />
+                </SelectTrigger>
+                <SelectContent>
+                  {addable.map(({ name, key }) => (
+                    <SelectItem key={key} value={key}>
+                      {name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            }
+          />
+        ) : null}
+        {listed.length > 0 ? (
+          <div className="flex justify-end py-2">
+            <Button
+              size="lg"
+              variant="outline"
+              aria-label="Clear all overrides"
+              className="h-11"
+              onClick={clearAll}
+            >
+              Clear all
+            </Button>
+          </div>
+        ) : null}
+      </div>
+    </SettingsSection>
+  )
+}
