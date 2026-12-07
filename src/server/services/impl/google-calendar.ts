@@ -3,7 +3,7 @@ import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { eq, and } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
-import { decryptToken, encryptToken } from '@/lib/token-crypto'
+import { decryptToken, encryptToken, TokenDecryptError } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
 import { CalendarNotConnectedError } from '../errors'
 import type { CalendarService } from '../interfaces/calendar'
@@ -63,7 +63,9 @@ async function getClient(userId: string) {
   try {
     accessToken = decryptToken(account.access_token)
     refreshToken = account.refresh_token ? decryptToken(account.refresh_token) : undefined
-  } catch {
+  } catch (err) {
+    // Only an unreadable ciphertext clears; a misconfigured key must surface as a 500.
+    if (!(err instanceof TokenDecryptError)) throw err
     // TOKEN_ENC_KEY was rotated (or the row is corrupt): the stored tokens can never be
     // read again, so treat the calendar as not connected and let the user reconnect.
     logger.warn({ userId }, 'Stored Google tokens are undecryptable; clearing calendar connection')

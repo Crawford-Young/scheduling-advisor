@@ -113,7 +113,7 @@ describe('google-calendar actions', () => {
     })
     it('clears fields and skips revoke when the stored token is undecryptable (rotated key)', async () => {
       mockFindFirst.mockResolvedValue({
-        refresh_token: 'v1:AAAA:AAAA:AAAA',
+        refresh_token: 'v1:AAAA:AAAA:AAAA', // malformed: still clears on disconnect
         scope: `openid ${OWNED}`,
       })
       await disconnectGoogleCalendar()
