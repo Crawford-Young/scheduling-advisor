@@ -55,6 +55,19 @@ describe('checkRateLimit', () => {
     await expect(checkRateLimit('u', { failClosed: true })).resolves.toBeDefined()
   })
 
+  it('uses a dedicated limiter when given one, never the shared limiter', async () => {
+    const dedicated = { limit: vi.fn().mockResolvedValue({ success: false }) }
+    expect(await checkRateLimit('promo:user-1', { limiter: dedicated })).toBe('limited')
+    expect(dedicated.limit).toHaveBeenCalledWith('promo:user-1')
+    expect(mockLimit).not.toHaveBeenCalled()
+  })
+
+  it('applies the outage rules to a dedicated limiter too', async () => {
+    const dedicated = { limit: vi.fn().mockRejectedValue(OUTAGE) }
+    expect(await checkRateLimit('u', { limiter: dedicated, failClosed: true })).toBe('unavailable')
+    expect(mockReportError).toHaveBeenCalledWith(OUTAGE)
+  })
+
   it('has the shared unavailable copy', () => {
     expect(UNAVAILABLE_MESSAGE).toBe('Service unavailable, try again')
   })

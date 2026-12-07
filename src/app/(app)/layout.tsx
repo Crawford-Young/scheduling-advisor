@@ -15,6 +15,7 @@ import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { ensureDefaultUsername } from '@/server/default-username'
+import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import React from 'react'
@@ -39,7 +40,12 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
 
-  const tokenBalance = await getTokenBalance(session.user.id)
+  // The deal is named in the chat popup's out-of-tokens note (cybond-specs#21);
+  // getActiveSignupDeal never throws.
+  const [tokenBalance, signupDeal] = await Promise.all([
+    getTokenBalance(session.user.id),
+    getActiveSignupDeal(),
+  ])
   // Lazy path for users created before generated usernames (cybond-specs#15):
   // a null username gets one here, on the first signed-in page they open.
   const username = await ensureDefaultUsername(session.user.id)
@@ -155,7 +161,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
           }))}
         />
       </NavProgressProvider>
-      <ChatPopup />
+      <ChatPopup signupDeal={signupDeal} />
       {/* The one-time sharing setup step (cybond-specs#8). Public pages never
           reach this layout. */}
       <SharingSetupGate />

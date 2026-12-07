@@ -67,6 +67,34 @@ Migrations are applied by the **Run migrations** GitHub Actions workflow (`.gith
 
 A dry run that lists `0000_…` as pending against an existing database means drizzle's tracking table is missing there: do not apply. Production is migrated only through the workflow. Locally, against a development or scratch database only, `just migrate` (dry run) and `just migrate-apply` read `DATABASE_URL` from `.env.local`, or from the environment when it is already set there. Never type a production connection string into a shell.
 
+## Scheduling a deal
+
+A deal grants a number of tokens once per account, inside a window. There is no admin page: deals are rows in the `promotions` table (migration `0035_promotions`, which must be applied first), managed with `scripts/db/promotions.mjs`. The script reads `DATABASE_URL` from the environment only and never prints it, so keep the connection string in a git-ignored env file (every `.env*` file except `.env.example` is ignored) and pass that file, never the string itself:
+
+```sh
+node --env-file=.env.production.local scripts/db/promotions.mjs --help
+```
+
+Nothing is written without `--apply`: every run without it is a dry run that prints what it would do. Dry-run first, read the line it prints, then run the same command again with `--apply`.
+
+- **`list`** shows every deal with its id, status (`scheduled`, `active`, `full` or `ended`), window in UTC, tokens and how many accounts have it so far.
+- **`create`** takes:
+  - `--kind signup` (every account created inside the window gets it on its first sign-in) or `--kind code` (anyone who types its code under **Redeem a code** on the Tokens page inside the window gets it, new account or not).
+  - `--label`, the name people see, as in "Launch week: 50 free tokens for new accounts" on the first run and in the out-of-tokens note while a signup deal is active (1 to 60 characters).
+  - `--tokens`, the tokens each account gets.
+  - `--starts` and `--ends`, ISO 8601 times with a zone, such as `2027-01-05T09:00:00Z` or `2027-01-05T09:00:00-05:00`; `--starts now` starts it at once. The start is included and the end is not.
+  - `--max-grants` (optional), the most accounts that can get it in total. It is a limit, not an exact count: racing sign-ins can leave it a few grants under, or, rarely, one over per race (`docs/agents/promotions.md`, known gaps). A deal at its cap stops being shown and offered; without it there is no cap.
+  - `--code` (code deals only), 8 to 64 letters, digits or dashes. Matching ignores case, and no two deals can share a code. Longer codes are harder to guess: redeeming is limited to 5 tries per account every 15 minutes.
+- **`end ID`** ends a deal now, to stop it early (a scheduled one then never starts). Tokens already granted stay with their accounts. Deals are never deleted.
+
+```sh
+node --env-file=.env.production.local scripts/db/promotions.mjs create --kind signup \
+  --label "Launch week" --tokens 50 --starts 2027-01-05T09:00:00Z --ends 2027-01-12T09:00:00Z \
+  --max-grants 500
+```
+
+Two signup deals with overlapping windows both go to a new account (the dry run warns about the overlap). A database error during a grant never blocks sign-in; it is reported to error tracking. A grant recorded without its tokens is finished on that account's next sign-in, but a signup grant that could not be recorded at all is not retried. Details and the other known gaps: `docs/agents/promotions.md`.
+
 ## Architecture notes
 
 - Mutations are Server Actions with Zod validation at every boundary; API routes exist only for externally-consumed endpoints (chat, webhooks, health).

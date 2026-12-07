@@ -9,6 +9,7 @@ import type { AppEvent, CreatedEvent, EventProposal } from '@/components/chat/to
 import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { extractText } from '@/lib/chat/message-content'
+import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 import { getTokenBalanceAction } from '@/server/actions/tokens'
 import { setConversationTitle } from '@/server/actions/conversations'
 
@@ -43,6 +44,8 @@ export interface ChatSurfaceProps {
   // Fired with the auto-generated title so the host header can show it at once
   // instead of "Untitled" (the title otherwise only arrives on the next load).
   readonly onTitleGenerated?: (title: string) => void
+  // The active signup deal (cybond-specs#21), named in the out-of-tokens note.
+  readonly signupDeal?: SignupDeal | null
 }
 
 export function ChatSurface({
@@ -58,6 +61,7 @@ export function ChatSurface({
   carriedProposals,
   inlineDayPreview,
   onTitleGenerated,
+  signupDeal,
 }: ChatSurfaceProps): React.JSX.Element {
   const [tokenBalance, setTokenBalance] = React.useState(initialTokenBalance)
   const [conversationId, setConversationId] = React.useState<string | null>(
@@ -172,6 +176,11 @@ export function ChatSurface({
         Cy plans your schedule, reschedules what slipped, and reflects on your day with you. Top up
         to keep going.
       </p>
+      {signupDeal && (
+        <p className="text-foreground max-w-sm text-sm font-medium">
+          {formatSignupDeal(signupDeal)}
+        </p>
+      )}
       <Link
         href="/tokens"
         className="bg-primary text-primary-foreground inline-flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-semibold transition-all hover:opacity-90 active:scale-[0.98]"

@@ -16,6 +16,7 @@ import { createSeries } from '@/server/actions/series'
 import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 import { HABIT_SUGGESTIONS, PLAN_MY_WEEK_PROMPT } from '@/lib/first-run'
 import type { Visibility } from '@/lib/schemas/visibility'
+import { formatSignupDeal, type SignupDeal } from '@/lib/signup-deal'
 
 const SAVE_ERROR = {
   habit: 'Could not create the habit. Try again.',
@@ -34,6 +35,8 @@ export interface FirstRunStartStepProps {
   readonly shareDetailsByDefault: boolean
   /** Cy needs tokens: without any, adding a first event takes Ask Cy's place. */
   readonly hasTokens: boolean
+  /** The active signup deal (cybond-specs#21), named above the options; null when none. */
+  readonly signupDeal: SignupDeal | null
 }
 
 /** The open create dialog: what it makes (for the error) and its seed. */
@@ -58,6 +61,7 @@ export function FirstRunStartStep({
   defaultVisibility,
   shareDetailsByDefault,
   hasTokens,
+  signupDeal,
 }: FirstRunStartStepProps): React.JSX.Element {
   const [showSuggestions, setShowSuggestions] = useState(false)
   // null = dialog closed; a fresh seed per open (conditional mount).
@@ -106,6 +110,9 @@ export function FirstRunStartStep({
 
   return (
     <div className="flex flex-col gap-3">
+      {signupDeal !== null && (
+        <p className="text-accent-text text-sm font-medium">{formatSignupDeal(signupDeal)}</p>
+      )}
       <button
         type="button"
         className={OPTION_CLASS}

@@ -11,6 +11,7 @@ const getSeriesForUserMock = vi.fn()
 const getPendingFirstRunMock = vi.fn()
 const getCalendarConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
+const getActiveSignupDealMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -77,6 +78,10 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
 
 vi.mock('@/server/queries/tokens', () => ({
   getTokenBalance: (...args: unknown[]) => getTokenBalanceMock(...args),
+}))
+
+vi.mock('@/server/promotions', () => ({
+  getActiveSignupDeal: () => getActiveSignupDealMock(),
 }))
 
 vi.mock('@/components/first-run/first-run', () => ({
@@ -176,6 +181,7 @@ describe('CalendarPage', () => {
     getPendingFirstRunMock.mockReset().mockResolvedValue(null)
     getCalendarConnectionMock.mockReset().mockResolvedValue('not_connected')
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
+    getActiveSignupDealMock.mockReset().mockResolvedValue(null)
   })
 
   it('sweeps TTL then generation before reading events', async () => {
@@ -407,7 +413,20 @@ describe('CalendarPage', () => {
         defaultVisibility: 'private',
         shareDetailsByDefault: false,
         hasTokens: false,
+        signupDeal: null,
       })
+    })
+
+    it('passes the active signup deal to the first run (cybond-specs#21)', async () => {
+      getPendingFirstRunMock.mockResolvedValueOnce(PROFILE)
+      getActiveSignupDealMock.mockResolvedValueOnce({ label: 'Launch week', tokens: 50 })
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(firstRunProps()).toMatchObject({ signupDeal: { label: 'Launch week', tokens: 50 } })
+    })
+
+    it('reads no signup deal when the calendar shows instead', async () => {
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      expect(getActiveSignupDealMock).not.toHaveBeenCalled()
     })
 
     // A new user starts with no tokens, and Cy needs them: the start step

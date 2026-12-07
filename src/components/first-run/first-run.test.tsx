@@ -57,6 +57,7 @@ const PROPS: FirstRunProps = {
   defaultVisibility: 'private',
   shareDetailsByDefault: false,
   hasTokens: false,
+  signupDeal: null,
 }
 
 function renderFirstRun(props: Partial<FirstRunProps> = {}) {
@@ -296,6 +297,14 @@ describe('FirstRun skip and finish', () => {
     await screen.findByRole('heading', { level: 2, name: 'Start' })
     expect(screen.getByRole('button', { name: /Ask Cy to plan my week/ })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /Add your first event/ })).not.toBeInTheDocument()
+  })
+
+  it('shows the active signup deal on step 3', async () => {
+    const { user } = renderFirstRun({ signupDeal: { label: 'Launch week', tokens: 50 } })
+    await user.click(screen.getByRole('button', { name: 'Next' }))
+    await user.click(await screen.findByRole('button', { name: 'Next' }))
+    await screen.findByRole('heading', { level: 2, name: 'Start' })
+    expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
   })
 
   it('offers adding a first event on step 3 instead when the user has no tokens', async () => {

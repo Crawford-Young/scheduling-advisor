@@ -31,6 +31,7 @@ import { getTokenBalanceAction } from '@/server/actions/tokens'
 import type { ConversationMessage } from '@/server/queries/conversations'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
 import { isPhoneWidth, isPhoneWidthOnServer, subscribeToPhoneWidth } from '@/lib/phone-width'
+import type { SignupDeal } from '@/lib/signup-deal'
 
 const CHAT_ROUTE_PREFIX = '/chat'
 const UNTITLED_CONVERSATION_TITLE = 'Untitled'
@@ -52,7 +53,12 @@ interface OpenChatEventDetail {
   readonly prefill?: string
 }
 
-export function ChatPopup(): React.JSX.Element | null {
+export interface ChatPopupProps {
+  /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
+  readonly signupDeal?: SignupDeal | null
+}
+
+export function ChatPopup({ signupDeal = null }: ChatPopupProps = {}): React.JSX.Element | null {
   const pathname = usePathname()
   const router = useRouter()
 
@@ -316,6 +322,7 @@ export function ChatPopup(): React.JSX.Element | null {
           onEventResolved={handleEventResolved}
           onTitleGenerated={handleTitleGenerated}
           inlineDayPreview
+          signupDeal={signupDeal}
         />
       )}
     </ChatPanel>

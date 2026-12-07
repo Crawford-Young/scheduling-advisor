@@ -5,6 +5,7 @@ import { conversations } from '@/db/schema'
 import { eq, and, isNull } from 'drizzle-orm'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
+import { getActiveSignupDeal } from '@/server/promotions'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
 import React from 'react'
 
@@ -31,9 +32,10 @@ export default async function ChatPage({ params }: PageProps): Promise<React.JSX
 
   if (!conversation) notFound()
 
-  const [initialMessages, tokenBalance] = await Promise.all([
+  const [initialMessages, tokenBalance, signupDeal] = await Promise.all([
     getConversationMessages(conversationId),
     getTokenBalance(session.user.id),
+    getActiveSignupDeal(),
   ])
 
   return (
@@ -49,6 +51,7 @@ export default async function ChatPage({ params }: PageProps): Promise<React.JSX
       }}
       initialMessages={initialMessages}
       tokenBalance={tokenBalance}
+      signupDeal={signupDeal}
     />
   )
 }

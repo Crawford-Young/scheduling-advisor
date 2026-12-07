@@ -19,6 +19,17 @@ interface RateLimitOptions {
    * must not stop a person saving their own data.
    */
   readonly failClosed?: boolean
+  /**
+   * A dedicated limiter with its own, stricter window (`@/lib/redis`), in place
+   * of the shared one. Only for a site whose calls must stay few, such as
+   * guessing a promotion code.
+   */
+  readonly limiter?: RateLimiter
+}
+
+/** The one method of `@upstash/ratelimit`'s `Ratelimit` this guard calls. */
+export interface RateLimiter {
+  limit(identifier: string): Promise<{ readonly success: boolean; readonly reason?: string }>
 }
 
 /**
@@ -31,7 +42,7 @@ export async function checkRateLimit(
   options: RateLimitOptions = {},
 ): Promise<RateLimitOutcome> {
   try {
-    const result = await ratelimit.limit(identifier)
+    const result = await (options.limiter ?? ratelimit).limit(identifier)
     // @upstash/ratelimit races every call against a timeout and, when the
     // timeout wins, RESOLVES `{ success: true, reason: 'timeout' }` instead of
     // throwing: a hanging limiter is an outage too.

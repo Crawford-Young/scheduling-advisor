@@ -96,6 +96,7 @@ const PROPS: FirstRunStartStepProps = {
   defaultVisibility: 'friends',
   shareDetailsByDefault: true,
   hasTokens: true,
+  signupDeal: null,
 }
 
 function renderStep(props: Partial<FirstRunStartStepProps> = {}) {
@@ -363,6 +364,23 @@ describe('FirstRunStartStep: no tokens', () => {
 
   it('has no axe violations', async () => {
     const { container } = renderStep({ hasTokens: false })
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('FirstRunStartStep: the signup deal (cybond-specs#21)', () => {
+  it('names the active signup deal and its tokens', () => {
+    renderStep({ signupDeal: { label: 'Launch week', tokens: 50 } })
+    expect(screen.getByText('Launch week: 50 free tokens for new accounts')).toBeInTheDocument()
+  })
+
+  it('shows no deal note while none is active', () => {
+    renderStep({ signupDeal: null })
+    expect(screen.queryByText(/free tokens/)).not.toBeInTheDocument()
+  })
+
+  it('has no axe violations with the deal shown', async () => {
+    const { container } = renderStep({ signupDeal: { label: 'Launch week', tokens: 50 } })
     expect(await axe(container)).toHaveNoViolations()
   })
 })

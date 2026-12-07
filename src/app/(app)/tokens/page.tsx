@@ -18,9 +18,10 @@ import {
   TableRow,
 } from '@/lib/ui'
 import { getTokenBalance } from '@/server/queries/tokens'
-import { getTokenLedger } from '@/server/queries/token-ledger'
+import { getTokenLedger, type LedgerEntry } from '@/server/queries/token-ledger'
 import { CheckoutButton, ManageSubscriptionButton } from './purchase-buttons'
 import { TokenBanners } from './token-banners'
+import { RedeemForm } from './redeem-form'
 import { CARD_TITLE_CLASS } from '@/lib/card-heading'
 import { cn } from '@/lib/utils'
 
@@ -36,10 +37,11 @@ const PACKS = [
   { pack: 'large', name: 'Large pack', price: '$18', credits: 750 },
 ] as const
 
-const LEDGER_TYPE_LABELS: Record<'monthly_grant' | 'purchase' | 'usage', string> = {
+const LEDGER_TYPE_LABELS: Record<LedgerEntry['type'], string> = {
   monthly_grant: 'Monthly grant',
   purchase: 'Purchase',
   usage: 'Cy chat',
+  promotion: 'Promotion',
 }
 
 // Dense data rows (design system: rows h-12, cells px-3); the library's
@@ -158,6 +160,14 @@ export default async function TokensPage({ searchParams }: TokensPageProps) {
                 </li>
               ))}
             </ul>
+          </section>
+
+          {/* Promotion codes (cybond-specs#21) */}
+          <section aria-labelledby="redeem-heading">
+            <h2 id="redeem-heading" className="text-foreground mb-2 text-lg font-semibold">
+              Redeem a code
+            </h2>
+            <RedeemForm />
           </section>
 
           {/* Ledger */}

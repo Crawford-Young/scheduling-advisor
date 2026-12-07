@@ -32,7 +32,13 @@ vi.mock('@/components/layout/brand-mark', async (importOriginal) => ({
   BrandMark: () => <span>Cybond</span>,
 }))
 vi.mock('@/components/layout/token-chip-live', () => ({ TokenChipLive: () => <span>tokens</span> }))
-vi.mock('@/components/chat/chat-popup', () => ({ ChatPopup: () => null }))
+const dealMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: () => dealMock() }))
+vi.mock('@/components/chat/chat-popup', () => ({
+  ChatPopup: ({ signupDeal }: { readonly signupDeal?: { readonly label: string } | null }) => (
+    <p data-testid="chat-popup">{signupDeal ? signupDeal.label : 'no-deal'}</p>
+  ),
+}))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
 vi.mock('@/components/layout/pwa-bootstrap', () => ({
@@ -71,6 +77,7 @@ async function renderLayout(): Promise<void> {
 }
 
 beforeEach(() => {
+  dealMock.mockReset().mockResolvedValue(null)
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
@@ -266,6 +273,19 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
   it('lets the page run under the iOS home indicator so the safe-area inset is real', async () => {
     const { viewport } = await import('./layout')
     expect(viewport).toEqual({ viewportFit: 'cover' })
+  })
+})
+
+describe('AppLayout chat popup signup deal (cybond-specs#21)', () => {
+  it('hands the chat popup the active signup deal for its top-up note', async () => {
+    dealMock.mockResolvedValue({ label: 'Launch week', tokens: 50 })
+    await renderLayout()
+    expect(screen.getByTestId('chat-popup')).toHaveTextContent('Launch week')
+  })
+
+  it('hands the chat popup no deal when none is active', async () => {
+    await renderLayout()
+    expect(screen.getByTestId('chat-popup')).toHaveTextContent('no-deal')
   })
 })
 
