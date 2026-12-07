@@ -74,6 +74,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onTitleGenerated,
     onEnsureConversation,
     signupDeal,
+    prefill,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -96,6 +97,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onTitleGenerated?: (title: string) => void
     onEnsureConversation?: () => Promise<{ id: string }>
     signupDeal?: { readonly label: string; readonly tokens: number } | null
+    prefill?: string
   }) => {
     capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
@@ -119,6 +121,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
         data-message-count={initialMessages.length}
         data-carried-count={carriedProposals?.length ?? 0}
         data-inline-preview={String(inlineDayPreview)}
+        data-prefill={prefill ?? 'none'}
       />
     )
   },
@@ -396,6 +399,28 @@ describe('FullPageChatLayout', () => {
         />,
       )
       expect(capturedSignupDeal).toEqual(deal)
+    })
+
+    // cybond-specs#29: the server-built day reflection seeds the composer; the
+    // user sends it themselves.
+    it('hands ChatSurface a prefill for the composer', () => {
+      render(
+        <FullPageChatLayout
+          conversation={conversation}
+          initialMessages={[]}
+          tokenBalance={5}
+          prefill="Here is how my day went"
+        />,
+      )
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute(
+        'data-prefill',
+        'Here is how my day went',
+      )
+    })
+
+    it('passes no prefill by default', () => {
+      renderLayout()
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-prefill', 'none')
     })
   })
 
