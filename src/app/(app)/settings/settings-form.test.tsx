@@ -750,6 +750,24 @@ describe('Day overrides section', () => {
     expect(screen.getByRole('combobox', { name: 'Add a day' })).toHaveFocus()
   })
 
+  it('adding the seventh day focuses the list, and editing a row at six days leaves focus alone', async () => {
+    const user = userEvent.setup()
+    const six = Object.fromEntries(
+      ['0', '1', '2', '3', '4', '5'].map((k) => [k, { wake: 420, sleep: 1380 }]),
+    )
+    renderForm({ initialDayOverrides: six, initialUse24h: true })
+    await openRange(user, /^Sunday,/)
+    const wakeHour = screen.getByLabelText('Wake hour')
+    await user.clear(wakeHour)
+    await user.type(wakeHour, '8')
+    await user.tab()
+    expect(screen.getByRole('combobox', { name: 'Add a day' })).not.toHaveFocus()
+    await user.keyboard('{Escape}')
+    await addDay(user, 'Saturday')
+    expect(screen.queryByRole('combobox', { name: 'Add a day' })).toBeNull()
+    expect(overrideList()).toHaveFocus()
+  })
+
   it('Clear all removes every override and saves none', async () => {
     const user = userEvent.setup()
     vi.mocked(calendarActions.setCalendarWindow).mockResolvedValueOnce({ data: null } as never)

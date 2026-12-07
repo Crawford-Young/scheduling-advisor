@@ -44,16 +44,19 @@ export function DayOverridesSection({
   // pressed; focus moves to the picker (or the list container when the picker
   // is gone too) so keyboard and screen-reader users are not dropped on <body>.
   const containerRef = React.useRef<HTMLDivElement>(null)
+  const listRef = React.useRef<HTMLUListElement>(null)
   const refocusRef = React.useRef(false)
   React.useEffect(() => {
     if (!refocusRef.current) return
     refocusRef.current = false
     const picker = document.getElementById(ADD_DAY_ID)
-    ;(picker ?? containerRef.current)?.focus()
+    ;(picker ?? listRef.current ?? containerRef.current)?.focus()
   }, [overrides])
 
   function setDay(key: string, hours: DayHours | null): void {
-    if (hours === null || addable.length === 1) refocusRef.current = true
+    if (hours === null || (overrides[key] == null && addable.length === 1)) {
+      refocusRef.current = true
+    }
     onChange({ ...overrides, [key]: hours })
   }
 
@@ -66,7 +69,12 @@ export function DayOverridesSection({
     <SettingsSection id="day-overrides" title="Day overrides" description={EXPLANATION}>
       <div ref={containerRef} tabIndex={-1} className="divide-border divide-y outline-none">
         {listed.length > 0 ? (
-          <ul aria-label="Day overrides" className="divide-border divide-y">
+          <ul
+            ref={listRef}
+            tabIndex={-1}
+            aria-label="Day overrides"
+            className="divide-border divide-y outline-none"
+          >
             {listed.map(({ name, key, hours }) => {
               const id = `day-${key}-hours`
               return (
