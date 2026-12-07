@@ -253,6 +253,13 @@
       "when": 1796596434343,
       "tag": "0035_promotions",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796654418309,
+      "tag": "0036_series_starts_at",
+      "breakpoints": true
     }
   ]
 }

@@ -91,6 +91,10 @@ const VALID_WEEKLY_CREATE = {
   durationMin: 30,
 }
 
+// The rule-edit window for a series with no stored start: the sliding window
+// from now (ruleEditWindow, src/lib/series-generation.ts).
+const SLIDING_WINDOW = { from: expect.any(Date), to: expect.any(Date) }
+
 function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: VALID_ID,
@@ -114,6 +118,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     durationMin: 30,
     timeZone: null,
     until: null,
+    startsAt: null,
     generatedThrough: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -204,6 +209,7 @@ describe('createSeries', () => {
         freq: 'weekly',
         weekdays: [1, 3, 5],
         generatedThrough: null,
+        startsAt: null,
         tracked: false,
         weeklyTarget: null,
       }),
@@ -226,6 +232,14 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.objectContaining({ generatedThrough: expectedMark }),
     )
+  })
+
+  it('stores anchorStartAt as the series start (#202)', async () => {
+    const anchor = new Date('2026-09-03T13:00:00.000Z')
+
+    await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ startsAt: anchor }))
   })
 
   it('strips anchorStartAt from the inserted row (input-only, not a column)', async () => {
@@ -460,6 +474,9 @@ describe('createDaySeries', () => {
         durationMin: 60,
         timeZone: 'America/New_York',
         until: new Date(DAY_UNTIL),
+        // The first dragged start is stored, so a rule edit never regenerates
+        // before it (#202).
+        startsAt: new Date(DAY_ANCHOR),
         generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000),
       }),
     )
@@ -692,7 +709,11 @@ describe('updateSeries', () => {
       expect(result).toEqual({ data: updatedRow })
       expect(mockDelete).toHaveBeenCalledWith(events)
       // Generation stamps the series' (new) fixed flag onto every rebuilt row.
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        expect.any(Date),
+        SLIDING_WINDOW,
+      )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
@@ -829,7 +850,11 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, startMinutes: 600, remindMinutesBefore: 10 })
 
       expect(mockDelete).toHaveBeenCalledWith(events)
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        expect.any(Date),
+        SLIDING_WINDOW,
+      )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
@@ -1148,7 +1173,11 @@ describe('updateSeries', () => {
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.seriesId, VALID_ID])
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.status, 'pending'])
     expect(vi.mocked(gt).mock.calls).toContainEqual([events.startAt, expect.any(Date)])
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      SLIDING_WINDOW,
+    )
     expect(result).toEqual({ data: updatedRow })
   })
 
@@ -1166,7 +1195,11 @@ describe('updateSeries', () => {
 
     expect(result).toEqual({ data: updatedRow })
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      SLIDING_WINDOW,
+    )
   })
 
   it('preserves current visibility through a freq-change edit that omits it (V3)', async () => {
@@ -1185,7 +1218,11 @@ describe('updateSeries', () => {
       expect.objectContaining({ visibility: 'public', freq: 'weekly', weekdays: [2, 4] }),
     )
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      updatedRow,
+      expect.any(Date),
+      SLIDING_WINDOW,
+    )
     expect(result).toEqual({ data: updatedRow })
   })
 
@@ -1273,6 +1310,54 @@ describe('updateSeries', () => {
 
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.seriesId, OTHER_SERIES_ID])
     expect(vi.mocked(eq).mock.calls.some((call) => call[1] === VALID_ID)).toBe(false)
+  })
+
+  describe('stored start floors the rule-edit regeneration (#202)', () => {
+    const NOW = new Date('2026-01-01T17:00:00.000Z') // before the dragged Mon–Wed
+    const EIGHT_WEEKS_MS = 8 * 7 * MS_PER_DAY
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(NOW)
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('regenerates a day series from its first local day, never before it', async () => {
+      const dayRow = {
+        freq: 'weekly',
+        weekdays: [1, 2, 3],
+        timeZone: 'America/New_York',
+        until: new Date(DAY_UNTIL),
+        startsAt: new Date(DAY_ANCHOR),
+      }
+      mockSelectLimit.mockResolvedValueOnce([seriesRow(dayRow)])
+      const updatedRow = seriesRow({ ...dayRow, startMinutes: 480 })
+      mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+
+      await updateSeries({ id: VALID_ID, startMinutes: 480 })
+
+      const firstDay = new Date('2026-01-05T05:00:00.000Z') // Mon 00:00 New York
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, NOW, {
+        from: firstDay,
+        to: new Date(firstDay.getTime() + EIGHT_WEEKS_MS),
+      })
+      // The edit never moves the stored start.
+      expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('startsAt')
+    })
+
+    it('regenerates a series with no stored start over the sliding window from now', async () => {
+      const updatedRow = seriesRow({ startMinutes: 600 })
+      mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+
+      await updateSeries({ id: VALID_ID, startMinutes: 600 })
+
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, NOW, {
+        from: NOW,
+        to: new Date(NOW.getTime() + EIGHT_WEEKS_MS),
+      })
+    })
   })
 })
 

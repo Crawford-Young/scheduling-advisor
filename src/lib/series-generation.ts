@@ -131,6 +131,24 @@ export function nextGeneratedThrough(
   return new Date(previous === null ? next : Math.max(next, previous.getTime()))
 }
 
+/**
+ * Window a rule edit regenerates over (#202): the sliding window from
+ * max(now, local midnight of the series' first day). Flooring at the start's
+ * local DAY, not its instant, keeps the first day when the edit moves the time
+ * earlier; a start past the horizon shifts the whole window, so its rows are
+ * rebuilt rather than lost. A null start (no anchor) is the window from now.
+ */
+export function ruleEditWindow(
+  now: Date,
+  series: { readonly startsAt: Date | null; readonly timeZone: string | null },
+): GenerationWindow {
+  if (series.startsAt === null) return resolveGenerationWindow(now)
+  const timeZone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(timeZone, series.startsAt)
+  const firstDay = wallClockToUtc(timeZone, day.year, day.month, day.day, 0, 0, 0, 0)
+  return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
+}
+
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────
 // Ported VERBATIM from src/lib/event-generation.ts:93-173 (retired at A3). No
 // new dependency: Intl.DateTimeFormat (Node ships full ICU) resolves a zone's

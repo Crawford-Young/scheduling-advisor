@@ -82,7 +82,8 @@ const seriesBaseShape = z.object({
   durationMin: z.number().int().positive(),
   timeZone: timeZoneSchema.nullable().optional(),
   until: z.coerce.date().nullable().optional(),
-  // Input-only: A4's createSeries strips this before insert and uses it to seed
+  // Not itself a column: createSeries stores it as `startsAt` (a rule edit never
+  // regenerates before its local day, #202) and uses it to seed
   // `generatedThrough` so generation begins AT the anchor, not today.
   anchorStartAt: z.coerce.date().optional(),
 })
