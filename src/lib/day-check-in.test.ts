@@ -17,6 +17,7 @@ import {
   type DayReflection,
 } from './day-check-in'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
+import { DAY_RATINGS, DAY_RATING_LABELS } from '@/lib/day-rating'
 
 const EVENT_A = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const EVENT_B = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
@@ -169,6 +170,8 @@ describe('whole-event check-ins', () => {
 describe('buildReflectionPrompt', () => {
   const reflection: DayReflection = {
     dayLabel: 'Monday, December 7',
+    date: '2026-12-07',
+    rating: null,
     events: [
       {
         id: EVENT_A,
@@ -225,14 +228,14 @@ describe('buildReflectionPrompt', () => {
 
   it('reads a checked-in event with no readable answer as not checked in', () => {
     const prompt = buildReflectionPrompt({
-      dayLabel: 'Monday, December 7',
+      ...reflection,
       events: [{ ...reflection.events[0]!, answer: null }],
     })
     expect(prompt.split('\n')[1]).toBe('- 9:00 AM Gym: not checked in.')
   })
 
   it('still asks when the day had no events', () => {
-    expect(buildReflectionPrompt({ dayLabel: 'Monday, December 7', events: [] })).toBe(
+    expect(buildReflectionPrompt({ ...reflection, events: [] })).toBe(
       [
         'Here is how my day went (Monday, December 7):',
         '- Nothing was on my calendar.',
@@ -240,6 +243,15 @@ describe('buildReflectionPrompt', () => {
         'Help me improve my schedule going forward, and help me work through anything that frustrated me today.',
       ].join('\n'),
     )
+  })
+
+  // cybond-specs#34: the day rating is private; Cy reads it only in a later,
+  // user-asked slice. The seeded prompt is the same whatever the rating.
+  it.each(DAY_RATINGS)('never includes the day rating (%i)', (rating) => {
+    const prompt = buildReflectionPrompt({ ...reflection, rating })
+    expect(prompt).toBe(buildReflectionPrompt(reflection))
+    expect(prompt).not.toMatch(/\brat(ed|ing)\b|\/ ?5\b|\bof 5\b/i)
+    expect(prompt).not.toContain(DAY_RATING_LABELS[rating])
   })
 })
 
@@ -330,7 +342,12 @@ describe('answerable events and the saved day', () => {
   } as const
 
   it('answers every event a session check-in does not', () => {
-    const day: DayReflection = { dayLabel: 'Monday, December 7', events: [unanswered, session] }
+    const day: DayReflection = {
+      dayLabel: 'Monday, December 7',
+      date: '2026-12-07',
+      rating: null,
+      events: [unanswered, session],
+    }
     expect(answerableEvents(day)).toEqual([unanswered])
   })
 

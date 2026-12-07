@@ -1,0 +1,139 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mockRatingOrderBy = vi.hoisted(() => vi.fn())
+const mockRatingWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockRatingOrderBy }))
+const mockUserLimit = vi.hoisted(() => vi.fn())
+const mockUserWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockUserLimit }))
+const mockFrom = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
+
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
+vi.mock('@/db', () => ({ db: { select: mockSelect } }))
+vi.mock('@/db/schema', () => ({
+  dayRatings: {
+    userId: 'dayRatings.userId',
+    date: 'dayRatings.date',
+    rating: 'dayRatings.rating',
+  },
+  users: { id: 'users.id', birthYear: 'users.birthYear' },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
+  asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
+}))
+
+import { auth } from '@/auth'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { reportMessage } from '@/lib/report-error'
+import { dayRatings, users } from '@/db/schema'
+import { and, asc, eq, gte, lte } from 'drizzle-orm'
+import { getAllDayRatings, getYourDays } from './day-ratings'
+
+const USER_ID = 'user-1'
+// 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
+const NOW = new Date('2026-12-08T03:00:00Z')
+const TODAY = '2026-12-07'
+// HEATMAP_DAYS (371) back, today included.
+const FIRST_DAY = '2025-12-02'
+
+function signIn(id: string | null = USER_ID): void {
+  vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+  signIn()
+  vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
+  mockFrom.mockImplementation((table: unknown) =>
+    table === users ? { where: mockUserWhere } : { where: mockRatingWhere },
+  )
+  mockRatingOrderBy.mockResolvedValue([
+    { date: '2026-12-01', rating: 2 },
+    { date: TODAY, rating: 5 },
+  ])
+  mockUserLimit.mockResolvedValue([{ birthYear: 1990 }])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('getYourDays', () => {
+  it('returns null when signed out, before any read', async () => {
+    signIn(null)
+    expect(await getYourDays()).toBeNull()
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reads only the session user’s ratings for the last year of local days, oldest first', async () => {
+    await getYourDays()
+    expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, rating: dayRatings.rating })
+    expect(mockRatingWhere).toHaveBeenCalledWith(
+      and(
+        eq(dayRatings.userId, USER_ID),
+        gte(dayRatings.date, FIRST_DAY),
+        lte(dayRatings.date, TODAY),
+      ),
+    )
+    expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
+  })
+
+  it('reads only the session user’s birth year', async () => {
+    await getYourDays()
+    expect(mockSelect).toHaveBeenCalledWith({ birthYear: users.birthYear })
+    expect(mockUserWhere).toHaveBeenCalledWith(eq(users.id, USER_ID))
+    expect(mockUserLimit).toHaveBeenCalledWith(1)
+  })
+
+  it('returns today, the span start, the ratings and the birth year', async () => {
+    expect(await getYourDays()).toEqual({
+      today: TODAY,
+      from: FIRST_DAY,
+      ratings: [
+        { date: '2026-12-01', rating: 2 },
+        { date: TODAY, rating: 5 },
+      ],
+      birthYear: 1990,
+    })
+  })
+
+  it('reads a missing user row or unset birth year as null', async () => {
+    mockUserLimit.mockResolvedValue([])
+    expect(await getYourDays()).toMatchObject({ birthYear: null })
+    mockUserLimit.mockResolvedValue([{ birthYear: null }])
+    expect(await getYourDays()).toMatchObject({ birthYear: null })
+  })
+
+  it('drops and reports a stored rating out of range', async () => {
+    mockRatingOrderBy.mockResolvedValue([
+      { date: '2026-12-01', rating: 0 },
+      { date: TODAY, rating: 3 },
+    ])
+    expect((await getYourDays())!.ratings).toEqual([{ date: TODAY, rating: 3 }])
+    expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('2026-12-01'))
+  })
+})
+
+describe('getAllDayRatings', () => {
+  it('returns null when signed out, before any read', async () => {
+    signIn(null)
+    expect(await getAllDayRatings()).toBeNull()
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reads every rating of the session user only, oldest first', async () => {
+    expect(await getAllDayRatings()).toEqual([
+      { date: '2026-12-01', rating: 2 },
+      { date: TODAY, rating: 5 },
+    ])
+    expect(mockRatingWhere).toHaveBeenCalledWith(eq(dayRatings.userId, USER_ID))
+    expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
+  })
+})

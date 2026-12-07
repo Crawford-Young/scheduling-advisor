@@ -15,6 +15,7 @@ import {
   daysBefore,
   isDayRating,
   setDayRatingSchema,
+  shiftDate,
 } from './day-rating'
 
 const NOW = new Date('2026-12-07T12:00:00Z')
@@ -89,6 +90,16 @@ describe('daysBefore', () => {
   it('ignores DST: dates are calendar days, not 24 h spans', () => {
     expect(daysBefore('2026-03-07', '2026-03-09')).toBe(2)
     expect(daysBefore('2026-10-31', '2026-11-02')).toBe(2)
+  })
+})
+
+describe('shiftDate', () => {
+  it('moves a local date by whole calendar days', () => {
+    expect(shiftDate('2026-12-07', 0)).toBe('2026-12-07')
+    expect(shiftDate('2026-12-07', -6)).toBe('2026-12-01')
+    expect(shiftDate('2026-12-31', 1)).toBe('2027-01-01')
+    expect(shiftDate('2024-03-01', -1)).toBe('2024-02-29')
+    expect(shiftDate('2026-12-07', -(HEATMAP_DAYS - 1))).toBe('2025-12-02')
   })
 })
 

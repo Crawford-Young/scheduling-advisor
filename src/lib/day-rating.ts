@@ -73,6 +73,13 @@ export function daysBefore(date: string, today: string): number {
   return Math.round((dateToUtcMs(today) - dateToUtcMs(date)) / DAY_MS)
 }
 
+const ISO_DATE_LENGTH = 10
+
+/** `date` (`YYYY-MM-DD`) moved by `days` whole calendar days. */
+export function shiftDate(date: string, days: number): string {
+  return new Date(dateToUtcMs(date) + days * DAY_MS).toISOString().slice(0, ISO_DATE_LENGTH)
+}
+
 /** Why `date` cannot be rated when it is `today`, or null when it can. */
 export function dayRatingDateError(date: string, today: string): string | null {
   const back = daysBefore(date, today)

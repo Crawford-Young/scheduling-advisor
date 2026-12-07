@@ -1,7 +1,7 @@
 import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { checkIns, events } from '@/db/schema'
+import { checkIns, dayRatings, events } from '@/db/schema'
 import { reportMessage } from '@/lib/report-error'
 import { checkInResultsSchema } from '@/lib/schemas/session-plan'
 import {
@@ -12,16 +12,31 @@ import {
   type DayReflection,
   type StoredCheckIn,
 } from '@/lib/day-check-in'
+import { isDayRating, type DayRating } from '@/lib/day-rating'
+import { localDateKey } from '@/lib/check-in-prompt'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // Plain module, not `'use server'`: called from server components only, never
 // client-reachable. Owner-only: identity comes from `auth()`, and both reads
 // bind the session user.
 
+/** The session user's rating for one local date; an out-of-range row reads as none. */
+async function readDayRating(userId: string, date: string): Promise<DayRating | null> {
+  const [row] = await db
+    .select({ rating: dayRatings.rating })
+    .from(dayRatings)
+    .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, date)))
+  if (row === undefined) return null
+  if (isDayRating(row.rating)) return row.rating
+  reportMessage(`Invalid day rating on ${date}`)
+  return null
+}
+
 /**
  * The session user's day in their own zone (the `tz` cookie): their events
  * starting in it, oldest first, capped at `MAX_DAY_EVENTS`, each with what its
- * check-in says. Null when signed out.
+ * check-in says, plus the local date (`YYYY-MM-DD`) and its private rating.
+ * Null when signed out.
  */
 export async function getDayReflection(): Promise<DayReflection | null> {
   const session = await auth()
@@ -68,8 +83,11 @@ export async function getDayReflection(): Promise<DayReflection | null> {
     }
   }
 
+  const date = localDateKey(now, timeZone)
   return {
     dayLabel: formatDayLabel(now, timeZone),
+    date,
+    rating: await readDayRating(userId, date),
     events: rows.map((row) =>
       toReflectionEvent(
         // The range filter excludes a null start in SQL.

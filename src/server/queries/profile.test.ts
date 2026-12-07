@@ -124,6 +124,28 @@ describe('getProfileByUsername', () => {
     })
   })
 
+  // cybond-specs#34: the full users row carries the private birth year; the
+  // profile shape is built field by field, so it never leaves the server.
+  it('never returns the private birth year, though the row carries it', async () => {
+    mockLimit.mockResolvedValueOnce([
+      {
+        id: 'user-2',
+        name: 'Bob',
+        username: 'bob',
+        image: null,
+        bio: null,
+        birthYear: 1990,
+        createdAt: new Date('2026-02-02T00:00:00Z'),
+      },
+    ])
+    const { getProfileByUsername } = await import('./profile')
+
+    const result = await getProfileByUsername('viewer-1', 'bob')
+
+    expect(result).not.toHaveProperty('birthYear')
+    expect(JSON.stringify(result)).not.toContain('1990')
+  })
+
   it('queries users where username equals the requested username', async () => {
     const { users } = await import('@/db/schema')
     const { eq } = await import('drizzle-orm')
@@ -214,6 +236,17 @@ describe('searchUsers', () => {
     await searchUsers('viewer-1', 'view', { excludeSelf: true })
 
     expect(vi.mocked(ne)).toHaveBeenCalledWith(users.id, 'viewer-1')
+  })
+
+  it('never returns the private birth year of a search hit', async () => {
+    mockLimit.mockResolvedValueOnce([
+      { id: 'user-2', username: 'carol', name: 'Carol', image: null, birthYear: 1990 },
+    ])
+    const { searchUsers } = await import('./profile')
+
+    const [hit] = await searchUsers('viewer-1', 'car')
+
+    expect(hit).toEqual({ id: 'user-2', username: 'carol', name: 'Carol', image: null })
   })
 
   it('maps rows to id/username/name/image shape', async () => {

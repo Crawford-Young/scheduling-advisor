@@ -42,7 +42,7 @@ const GYM = event({
 })
 
 function reflection(events: readonly DayReflectionEvent[]): DayReflection {
-  return { dayLabel: 'Monday, December 7', events }
+  return { dayLabel: 'Monday, December 7', date: '2026-12-07', rating: null, events }
 }
 
 function renderDay(
