@@ -107,25 +107,40 @@ test('nothing in Calendar runs past its right edge with a day open for editing',
 
 // cybond-specs#23: the Integrations link on /me opened the top of Settings. A soft
 // navigation renders loading.tsx first and Next drops the hash, so ScrollToHash
-// does the scroll; the section's heading must land inside the scroller's view.
-for (const [label, hash] of [
+// does the scroll. Both links are followed as real soft navigations, then the
+// reveal (an 8px rise) is allowed to settle before the heading's place is checked.
+const SETTLE_SAMPLES = 3
+
+async function settledTop(page: Page, id: string): Promise<number> {
+  const heading = page.locator(`#${id}-heading`)
+  let last = Number.NaN
+  let stable = 0
+  await expect(async () => {
+    const y = (await heading.boundingBox())?.y ?? Number.NaN
+    stable = Math.abs(y - last) < 0.5 ? stable + 1 : 0
+    last = y
+    expect(stable).toBeGreaterThanOrEqual(SETTLE_SAMPLES)
+  }).toPass()
+  return last
+}
+
+for (const [link, hash] of [
   ['Integrations', 'integrations'],
-  ['Settings', 'profile'],
+  ['Edit profile', 'profile'],
 ] as const) {
-  test(`/settings#${hash} brings that section into view`, async ({ page }) => {
+  test(`following "${link}" from /me brings /settings#${hash} into view`, async ({ page }) => {
     await page.goto('/me')
-    if (hash === 'integrations') {
-      await page.getByRole('link', { name: label, exact: true }).click()
-    } else {
-      await page.goto(`/settings#${hash}`)
-    }
+    await page.getByRole('link', { name: link, exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`/settings#${hash}$`))
-    const heading = page.locator(`#${hash}-heading`)
-    await expect(heading).toBeVisible()
-    await expect(async () => {
-      const box = await heading.boundingBox()
-      const main = await page.locator('main').boundingBox()
-      expect(box && main && box.y >= main.y - EPSILON_PX).toBe(true)
-    }).toPass()
+    const top = await settledTop(page, hash)
+    const main = await page.locator('main').boundingBox()
+    expect(main).not.toBeNull()
+    expect(top).toBeGreaterThanOrEqual(main!.y - EPSILON_PX)
+    expect(top).toBeLessThan(main!.y + main!.height)
+    if (hash === 'integrations') {
+      // The last section only reaches the top of a scroller that actually scrolled.
+      const scrolled = await page.locator('main').evaluate((el) => el.scrollTop)
+      expect(scrolled).toBeGreaterThan(0)
+    }
   })
 }
