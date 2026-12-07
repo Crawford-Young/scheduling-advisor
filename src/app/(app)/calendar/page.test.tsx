@@ -104,6 +104,7 @@ interface MockClientEvent {
   readonly details?: readonly unknown[]
   readonly tracked?: boolean
   readonly remindMinutesBefore?: number | null
+  readonly seriesId?: string | null
 }
 
 vi.mock('@/components/calendar/calendar-client', () => ({
@@ -138,6 +139,7 @@ vi.mock('@/components/calendar/calendar-client', () => ({
       data-evt0-fixed={String(events[0]?.fixed ?? '')}
       data-evt0-tracked={String(events[0]?.tracked ?? '')}
       data-evt0-remind={String(events[0]?.remindMinutesBefore ?? '')}
+      data-evt0-series-id={String(events[0]?.seriesId)}
       data-evt0-location-visible={String(events[0]?.locationVisible ?? '')}
       data-evt0-description-visible={String(events[0]?.descriptionVisible ?? '')}
       data-share-details-by-default={String(shareDetailsByDefault ?? '')}
@@ -295,6 +297,18 @@ describe('CalendarPage', () => {
     const client = getByTestId('calendar-client')
     expect(client).toHaveAttribute('data-evt0-tracked', 'true')
     expect(client).toHaveAttribute('data-evt0-remind', '0')
+  })
+
+  // cybond-specs#26 part 2: a series occurrence asks "This event / All in series".
+  it('threads each event’s seriesId, null for a one-off', async () => {
+    getUserEventsMock.mockResolvedValueOnce([makeEvent({ seriesId: 'series-9' })])
+    const first = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(first.getByTestId('calendar-client')).toHaveAttribute('data-evt0-series-id', 'series-9')
+    first.unmount()
+
+    getUserEventsMock.mockResolvedValueOnce([makeEvent()])
+    const second = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(second.getByTestId('calendar-client')).toHaveAttribute('data-evt0-series-id', 'null')
   })
 
   it('defaults shareDetailsByDefault to false with no prefs row', async () => {
