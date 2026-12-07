@@ -152,21 +152,27 @@ test('from lg the first row with details shows in a column beside the list', asy
   await expect(page.getByRole('list', { name: 'Plan items' }).locator(column)).toHaveCount(0)
 })
 
-// A short desktop window stands in for a long plan: the lower rows sit below the fold.
-const SHORT_DESKTOP = { width: 1280, height: 480 }
+// A short desktop window stands in for a long plan: the lower rows sit below
+// the fold. Tall enough for the details column to fit between main's top and
+// the bar's fab clearance; at 480 it is clipped under the topbar.
+const SHORT_DESKTOP = { width: 1280, height: 640 }
 
 test('from lg a lower row opens its details in view, beside the list', async ({ page }) => {
   await page.setViewportSize(SHORT_DESKTOP)
   await openSession(page)
   const button = page.getByRole('button', { name: 'Details, Finisher' })
+  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
+  // The row starts below the fold, so opening it proves the column follows.
+  expect(await button.evaluate((el) => el.getBoundingClientRect().top)).toBeGreaterThan(barBox.top)
   await button.scrollIntoViewIfNeeded()
   await button.click()
   const column = page.getByRole('group', { name: 'Details, Finisher' })
   await expect(column).toBeVisible()
   const box = await boxOf(page, '[role="group"][aria-label="Details, Finisher"]')
-  const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
-  expect(box.top).toBeGreaterThanOrEqual(0)
-  expect(box.top).toBeLessThan(barBox.top)
+  // In view means inside main's box (under the topbar) and above the bar.
+  const main = await boxOf(page, 'main')
+  expect(box.top).toBeGreaterThanOrEqual(main.top)
+  expect(box.bottom).toBeLessThanOrEqual(barBox.top)
 })
 
 test('a timer opened on a lower row scrolls clear of the sticky bar', async ({ page }) => {
