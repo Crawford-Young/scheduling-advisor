@@ -83,7 +83,7 @@ export async function createEvent(input: unknown): Promise<EventActionResult> {
   if (!event) return { error: 'Insert failed' }
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, eventId: event.id }, 'Event created')
   return { data: event }
 }
@@ -186,7 +186,7 @@ export async function updateEvent(input: unknown): Promise<EventActionResult> {
   if (!updated) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, eventId: id }, 'Event updated')
   return { data: updated }
 }
@@ -213,7 +213,7 @@ export async function deleteEvent(input: unknown): Promise<DeleteEventResult> {
   if (deleted.length === 0) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, eventId: id }, 'Event deleted')
   return { data: { success: true } }
 }

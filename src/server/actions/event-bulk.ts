@@ -74,7 +74,7 @@ function wallClockShifted(column: Column, zone: string, shift: number): SQL {
 
 function revalidateCalendar(): void {
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
 }
 
 /**

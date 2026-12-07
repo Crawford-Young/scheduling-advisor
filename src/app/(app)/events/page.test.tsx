@@ -1,0 +1,264 @@
+import { render, screen, within } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { eventRowDb, seriesRowDb } from '../../../../tests/mocks/events-table-fixtures'
+import type { EventTableData } from '@/server/queries/event-table'
+import type { EventsView } from '@/lib/events-view'
+import EventsPage from './page'
+
+const authMock = vi.fn()
+const getEventTableMock = vi.fn()
+const getSeriesByIdForUserMock = vi.fn()
+const sweepOrder: string[] = []
+const getCalendarPrefsMock = vi.fn()
+const getViewerTimeZoneMock = vi.fn()
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    ViewTransition: ({
+      children,
+      enter,
+      default: defaultTransition,
+    }: {
+      readonly children: React.ReactNode
+      readonly enter?: string
+      readonly default?: string
+    }) => (
+      <div data-testid="view-transition" data-enter={enter} data-default={defaultTransition}>
+        {children}
+      </div>
+    ),
+  }
+})
+
+vi.mock('@/auth', () => ({ auth: () => authMock() }))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+}))
+vi.mock('@/server/queries/event-table', () => ({
+  getEventTable: (view: EventsView, now: Date) => {
+    sweepOrder.push('read')
+    return getEventTableMock(view, now)
+  },
+}))
+vi.mock('@/server/queries/series', () => ({
+  getSeriesByIdForUser: (userId: string, id: string) => getSeriesByIdForUserMock(userId, id),
+}))
+vi.mock('@/server/actions/event-ttl', () => ({
+  safeDeleteExpiredEvents: async () => void sweepOrder.push('ttl'),
+}))
+vi.mock('@/server/actions/event-generation', () => ({
+  safeGenerateEvents: async () => void sweepOrder.push('generate'),
+}))
+vi.mock('@/server/queries/calendar-prefs', () => ({
+  getCalendarPrefs: () => getCalendarPrefsMock(),
+}))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: () => getViewerTimeZoneMock() }))
+
+vi.mock('@/components/habits/new-habit-button', () => ({
+  NewHabitButton: (props: Record<string, unknown>) => (
+    <button data-props={JSON.stringify(props)}>New habit</button>
+  ),
+}))
+vi.mock('@/components/events/events-toolbar', () => ({
+  EventsToolbar: ({ view }: { view: EventsView }) => (
+    <div data-testid="toolbar" data-view={JSON.stringify(view)} />
+  ),
+}))
+vi.mock('@/components/events/events-table', () => ({
+  EventsTable: ({
+    rows,
+    view,
+    ...rest
+  }: {
+    rows: readonly { kind: string; series?: { title: string }; event?: { title: string } }[]
+    view: EventsView
+  }) => (
+    <div data-testid="table" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
+      {rows.map((row) => (
+        <p key={row.series?.title ?? row.event?.title}>
+          {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
+        </p>
+      ))}
+    </div>
+  ),
+}))
+vi.mock('@/components/events/edit-series-deep-link', () => ({
+  EditSeriesDeepLink: ({ series }: { series: { id: string; title: string } }) => (
+    <div data-testid="deep-link" data-id={series.id}>{`Editing ${series.title}`}</div>
+  ),
+}))
+vi.mock('@/components/ads/member-ad', () => ({ MemberAd: () => <div data-testid="member-ad" /> }))
+vi.mock('@/lib/ui', () => ({
+  StaggerReveal: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <div data-testid="stagger-reveal" className={className}>
+      {children}
+    </div>
+  ),
+}))
+
+const VALID_UUID = '11111111-1111-4111-8111-111111111111'
+
+function table(patch: Partial<EventTableData> = {}): EventTableData {
+  return {
+    entries: [
+      { kind: 'series', series: seriesRowDb({ title: 'Morning run' }) },
+      { kind: 'event', event: eventRowDb({ title: 'Dentist' }) },
+    ],
+    occurrences: [],
+    total: 2,
+    page: 1,
+    pageCount: 1,
+    ...patch,
+  }
+}
+
+type Params = Record<string, string | string[]>
+
+async function renderPage(searchParams: Params = {}): Promise<ReturnType<typeof render>> {
+  return render(await EventsPage({ searchParams: Promise.resolve(searchParams) }))
+}
+
+function dataOf(testId: string, attr: string): Record<string, unknown> {
+  return JSON.parse(screen.getByTestId(testId).getAttribute(attr) ?? '{}') as Record<
+    string,
+    unknown
+  >
+}
+
+beforeEach(() => {
+  sweepOrder.length = 0
+  authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
+  getEventTableMock.mockReset().mockResolvedValue(table())
+  getSeriesByIdForUserMock.mockReset().mockResolvedValue(null)
+  getCalendarPrefsMock.mockReset().mockResolvedValue(null)
+  getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
+})
+
+describe('EventsPage', () => {
+  it('redirects to /login when signed out', async () => {
+    authMock.mockResolvedValue(null)
+    await expect(EventsPage({ searchParams: Promise.resolve({}) })).rejects.toThrow('REDIRECT')
+  })
+
+  it('sweeps TTL, then generation, then reads the table', async () => {
+    await renderPage()
+    expect(sweepOrder).toEqual(['ttl', 'generate', 'read'])
+  })
+
+  it('reads the page the URL asks for, and hands that view to the toolbar', async () => {
+    await renderPage({ q: 'run', type: 'repeating', sort: 'when', dir: 'desc', page: '2' })
+    const [view, now] = getEventTableMock.mock.calls[0] as [EventsView, Date]
+    expect(view).toEqual({
+      q: 'run',
+      type: 'repeating',
+      tracking: 'all',
+      sort: 'when',
+      dir: 'desc',
+      page: 2,
+    })
+    expect(now).toBeInstanceOf(Date)
+    expect(dataOf('toolbar', 'data-view')).toMatchObject({ q: 'run', sort: 'when' })
+  })
+
+  it("gives the table the page's rows in order, the clamped page and the counts", async () => {
+    getEventTableMock.mockResolvedValue(table({ total: 45, page: 3, pageCount: 3 }))
+    await renderPage({ page: '9' })
+    const rows = within(screen.getByTestId('table')).getAllByText(/: /)
+    expect(rows.map((row) => row.textContent)).toEqual(['series: Morning run', 'event: Dentist'])
+    expect(dataOf('table', 'data-view')).toMatchObject({ page: 3 })
+    expect(dataOf('table', 'data-rest')).toEqual({
+      total: 45,
+      page: 3,
+      pageCount: 3,
+      use24h: false,
+      shareDetailsByDefault: false,
+    })
+  })
+
+  it('threads the calendar prefs to the table and the New habit button', async () => {
+    getCalendarPrefsMock.mockResolvedValue({
+      use24h: true,
+      shareDetailsByDefault: true,
+      defaultVisibility: 'friends',
+    })
+    await renderPage()
+    expect(dataOf('table', 'data-rest')).toMatchObject({
+      use24h: true,
+      shareDetailsByDefault: true,
+    })
+    const button = screen.getByRole('button', { name: 'New habit' })
+    expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toEqual({
+      use24h: true,
+      defaultVisibility: 'friends',
+      shareDetailsByDefault: true,
+    })
+  })
+
+  it('defaults visibility to private with no prefs row', async () => {
+    await renderPage()
+    const button = screen.getByRole('button', { name: 'New habit' })
+    expect(JSON.parse(button.getAttribute('data-props') ?? '{}')).toMatchObject({
+      defaultVisibility: 'private',
+    })
+  })
+
+  it('is headed "Events"', async () => {
+    await renderPage()
+    expect(screen.getByRole('heading', { level: 1, name: 'Events' })).toBeInTheDocument()
+  })
+
+  it('hides the toolbar while there is nothing at all to search', async () => {
+    getEventTableMock.mockResolvedValue(table({ entries: [], total: 0 }))
+    await renderPage()
+    expect(screen.queryByTestId('toolbar')).toBeNull()
+    expect(screen.getByTestId('table')).toBeInTheDocument()
+  })
+
+  it('keeps the toolbar when a search or filter found nothing', async () => {
+    getEventTableMock.mockResolvedValue(table({ entries: [], total: 0 }))
+    await renderPage({ q: 'zzz' })
+    expect(screen.getByTestId('toolbar')).toBeInTheDocument()
+  })
+
+  it('opens ?edit= on a series the user owns, looked up by the session user', async () => {
+    getSeriesByIdForUserMock.mockResolvedValue(seriesRowDb({ id: VALID_UUID, title: 'Swim' }))
+    await renderPage({ edit: VALID_UUID })
+    expect(getSeriesByIdForUserMock).toHaveBeenCalledWith('user-1', VALID_UUID)
+    expect(screen.getByTestId('deep-link')).toHaveAttribute('data-id', VALID_UUID)
+  })
+
+  it('ignores ?edit= naming no series of theirs', async () => {
+    await renderPage({ edit: VALID_UUID })
+    expect(screen.queryByTestId('deep-link')).toBeNull()
+  })
+
+  it('ignores a non-uuid or repeated ?edit= without a lookup', async () => {
+    await renderPage({ edit: 'not-a-uuid' })
+    await renderPage({ edit: [VALID_UUID, VALID_UUID] })
+    expect(getSeriesByIdForUserMock).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('deep-link')).toBeNull()
+  })
+
+  it('wraps the page in a reveal ViewTransition with a StaggerReveal container', async () => {
+    await renderPage()
+    const viewTransition = screen.getByTestId('view-transition')
+    expect(viewTransition).toHaveAttribute('data-enter', 'reveal-enter')
+    expect(viewTransition).toHaveAttribute('data-default', 'none')
+    expect(within(viewTransition).getByTestId('stagger-reveal')).toHaveClass(
+      'mx-auto',
+      'max-w-5xl',
+      'space-y-6',
+    )
+  })
+
+  it('ends the page with the member ad, outside the stagger', async () => {
+    const { container } = await renderPage()
+    const ad = screen.getByTestId('member-ad')
+    expect(screen.getByTestId('stagger-reveal')).not.toContainElement(ad)
+    expect(container.lastElementChild).toBe(ad)
+  })
+})

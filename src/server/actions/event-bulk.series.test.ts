@@ -298,7 +298,7 @@ describe('updateSeriesOccurrences — time', () => {
     expect(set).not.toHaveProperty('allDay')
     expect(set.updatedAt).toEqual(NOW)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
   it('shifts in UTC when the series has no zone', async () => {
@@ -468,7 +468,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
     expect(reportError).toHaveBeenCalledWith(failure)
     // The occurrences did move: the calendar still refreshes.
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 })
 
@@ -521,7 +521,7 @@ describe('updateSeriesOccurrences — monthly and yearly series', () => {
 
   it('says where to change the repeat rule instead', () => {
     expect(SERIES_DAYS_ERROR).toMatch(/monthly or yearly/)
-    expect(SERIES_DAYS_ERROR).toMatch(/Habits page/)
+    expect(SERIES_DAYS_ERROR).toMatch(/Events page/)
   })
 
   it.each([

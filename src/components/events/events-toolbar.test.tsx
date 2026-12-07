@@ -1,0 +1,131 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_EVENTS_VIEW, type EventsView } from '@/lib/events-view'
+import { EventsToolbar } from './events-toolbar'
+
+const replaceMock = vi.fn()
+vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: replaceMock }) }))
+
+const DEBOUNCE_MS = 300
+
+function view(patch: Partial<EventsView> = {}): EventsView {
+  return { ...DEFAULT_EVENTS_VIEW, ...patch }
+}
+
+function search(): HTMLInputElement {
+  return screen.getByRole('searchbox', { name: 'Search events' })
+}
+
+async function choose(
+  user: ReturnType<typeof userEvent.setup>,
+  name: string,
+  option: string,
+): Promise<void> {
+  await user.click(screen.getByRole('combobox', { name }))
+  const listbox = await screen.findByRole('listbox')
+  await user.click(within(listbox).getByRole('option', { name: option }))
+}
+
+beforeEach(() => {
+  replaceMock.mockClear()
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('EventsToolbar', () => {
+  it('shows the view it was given', () => {
+    render(<EventsToolbar view={view({ q: 'run', type: 'repeating', tracking: 'untracked' })} />)
+    expect(search()).toHaveValue('run')
+    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveTextContent('Repeating')
+    expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveTextContent('Not tracked')
+  })
+
+  it('searches once typing pauses, from page one, keeping sort and scroll', () => {
+    vi.useFakeTimers()
+    render(<EventsToolbar view={view({ sort: 'when', dir: 'desc', page: 3 })} />)
+    fireEvent.change(search(), { target: { value: 'r' } })
+    fireEvent.change(search(), { target: { value: 'run' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS - 1))
+    expect(replaceMock).not.toHaveBeenCalled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(replaceMock).toHaveBeenCalledTimes(1)
+    expect(replaceMock).toHaveBeenCalledWith('/events?q=run&sort=when&dir=desc', { scroll: false })
+  })
+
+  it('does not navigate when the trimmed search already matches the URL', () => {
+    vi.useFakeTimers()
+    render(<EventsToolbar view={view({ q: 'run' })} />)
+    fireEvent.change(search(), { target: { value: 'run  ' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    expect(replaceMock).not.toHaveBeenCalled()
+  })
+
+  it('clearing the box drops the search', () => {
+    vi.useFakeTimers()
+    render(<EventsToolbar view={view({ q: 'run' })} />)
+    fireEvent.change(search(), { target: { value: '' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    expect(replaceMock).toHaveBeenCalledWith('/events', { scroll: false })
+  })
+
+  it('keeps what is typed while its own search comes back', () => {
+    vi.useFakeTimers()
+    const { rerender } = render(<EventsToolbar view={view()} />)
+    fireEvent.change(search(), { target: { value: 'ru' } })
+    act(() => vi.advanceTimersByTime(DEBOUNCE_MS))
+    fireEvent.change(search(), { target: { value: 'run' } })
+    rerender(<EventsToolbar view={view({ q: 'ru' })} />)
+    expect(search()).toHaveValue('run')
+  })
+
+  it('takes a search changed elsewhere (Clear filters, Back)', () => {
+    const { rerender } = render(<EventsToolbar view={view({ q: 'run' })} />)
+    rerender(<EventsToolbar view={view()} />)
+    expect(search()).toHaveValue('')
+  })
+
+  it('filters by type from page one', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view({ page: 2 })} />)
+    await choose(user, 'Type', 'One-off')
+    expect(replaceMock).toHaveBeenCalledWith('/events?type=one-off', { scroll: false })
+  })
+
+  it('filters by tracking, and back to everything', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<EventsToolbar view={view()} />)
+    await choose(user, 'Tracking', 'Tracked')
+    expect(replaceMock).toHaveBeenLastCalledWith('/events?tracking=tracked', { scroll: false })
+    rerender(<EventsToolbar view={view({ tracking: 'tracked' })} />)
+    await choose(user, 'Tracking', 'Any tracking')
+    expect(replaceMock).toHaveBeenLastCalledWith('/events', { scroll: false })
+  })
+
+  it('offers every type option', async () => {
+    const user = userEvent.setup()
+    render(<EventsToolbar view={view()} />)
+    await user.click(screen.getByRole('combobox', { name: 'Type' }))
+    const options = within(await screen.findByRole('listbox')).getAllByRole('option')
+    expect(options.map((option) => option.textContent)).toEqual([
+      'All types',
+      'Repeating',
+      'One-off',
+    ])
+  })
+
+  it('gives every control a 44px height', () => {
+    render(<EventsToolbar view={view()} />)
+    expect(search()).toHaveClass('h-11')
+    expect(screen.getByRole('combobox', { name: 'Type' })).toHaveClass('h-11')
+    expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveClass('h-11')
+  })
+
+  it('has no axe violations', async () => {
+    const { container } = render(<EventsToolbar view={view()} />)
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})

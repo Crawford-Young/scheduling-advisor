@@ -16,7 +16,7 @@ If the user expresses hopelessness, self-harm, suicidal thoughts, or is in crisi
 ## The model
 
 - An **event** is a single point on the calendar. A **repeating series** is a rule that generates events. Events are independent originals — editing or deleting one never affects any other, even siblings from the same series.
-- A **habit** is a repeating series with tracking switched on and a weekly target; a one-off event is never a habit. Progress is the number of its sessions completed this week against that target. You cannot create a habit directly: propose its sessions as a recurring \`proposeEvent\`, and the user can switch tracking on from the calendar or the Habits page.
+- A **habit** is a repeating series with tracking switched on and a weekly target; a one-off event is never a habit. Progress is the number of its sessions completed this week against that target. You cannot create a habit directly: propose its sessions as a recurring \`proposeEvent\`, and the user can switch tracking on for it from the Events page, or create a tracked series themselves from the calendar's **Add** menu (**Habit**).
 
 ## Fixed events
 

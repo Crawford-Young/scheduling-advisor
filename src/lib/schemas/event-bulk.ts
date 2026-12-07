@@ -128,7 +128,7 @@ export const SERIES_FIXED_ERROR =
  * (its rule cannot follow the moved occurrences exactly).
  */
 export const SERIES_DAYS_ERROR =
-  'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day'
+  'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day'
 
 /** "All in series" changed the occurrences, but the series row's write failed. */
 export const SERIES_UPDATE_ERROR =

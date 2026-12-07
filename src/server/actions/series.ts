@@ -142,7 +142,7 @@ export async function createSeries(input: unknown): Promise<SeriesActionResult> 
   await generateEventsForSeries(series, new Date())
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, seriesId: series.id }, 'Series created')
   return { data: series }
 }
@@ -179,7 +179,7 @@ export async function createDaySeries(input: unknown): Promise<SeriesActionResul
   })
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, seriesId: series.id }, 'Day series created')
   return { data: series }
 }
@@ -406,13 +406,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
         reportError(revertErr)
       }
       revalidatePath('/calendar')
-      revalidatePath('/habits')
+      revalidatePath('/events')
       return { error: OCCURRENCES_UPDATE_ERROR }
     }
   }
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info(
     { userId, seriesId: id, ruleChanged, fixedChanged, reminderChanged },
     'Series updated',
@@ -452,7 +452,7 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   if (deleted.length === 0) return { error: 'Not found' }
 
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   logger.info({ userId, seriesId: id, mode }, 'Series deleted')
   return { data: { success: true } }
 }

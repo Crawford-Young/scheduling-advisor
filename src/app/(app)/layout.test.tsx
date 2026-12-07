@@ -198,7 +198,7 @@ describe('AppLayout topbar and shell', () => {
 describe('AppLayout navigation (company-ops#31 track 1b)', () => {
   const NAV = [
     ['Calendar', '/calendar'],
-    ['Habits', '/habits'],
+    ['Events', '/events'],
     ['Cy', '/chat'],
     ['Friends', '/friends'],
     ['Me', '/me'],

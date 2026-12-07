@@ -216,7 +216,7 @@ describe('GlobalSearch', () => {
     await typeQuery('dinner')
     expect(screen.getByText('Habits')).toBeInTheDocument()
     fireEvent.click(screen.getByText('Dinner prep'))
-    expect(pushMock).toHaveBeenCalledWith('/habits?edit=ser-1')
+    expect(pushMock).toHaveBeenCalledWith('/events?edit=ser-1')
   })
 
   it('renders a Reflections group and navigates to the conversation on select', async () => {
@@ -260,7 +260,7 @@ describe('GlobalSearch', () => {
     const input = getInput()
     fireEvent.keyDown(input, { key: 'ArrowDown' })
     fireEvent.keyDown(input, { key: 'Enter' })
-    expect(pushMock).toHaveBeenCalledWith('/habits')
+    expect(pushMock).toHaveBeenCalledWith('/events')
   })
 
   it('fetches fresh after Escape-close then reopen — no stale results, input reset', async () => {

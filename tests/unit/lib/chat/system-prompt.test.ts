@@ -54,4 +54,20 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/delet/i)
     expect(sys).toContain('[fixed]')
   })
+
+  it('points the user at the Events page (the old Habits page) to switch tracking on', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).toContain('the Events page')
+    expect(sys).not.toContain('Habits page')
+  })
+
+  // The calendar's Edit dialog hides the tracking fields; only its Add menu's
+  // "Habit" entry creates a tracked series, so Cy must not claim tracking can
+  // be switched on "from the calendar".
+  it('says tracking is switched on from the Events page and created via the Add menu Habit', () => {
+    const sys = buildSystemPrompt()
+    expect(sys).not.toMatch(/switch tracking on from the calendar/i)
+    expect(sys).toMatch(/switch tracking on[^.]*from the Events page/i)
+    expect(sys).toMatch(/calendar's \*\*Add\*\* menu[^.]*\*\*Habit\*\*/)
+  })
 })

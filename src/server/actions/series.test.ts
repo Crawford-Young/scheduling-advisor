@@ -219,7 +219,7 @@ describe('createSeries', () => {
     )
     expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
   })
 
@@ -484,7 +484,7 @@ describe('createDaySeries', () => {
     expect(values).not.toHaveProperty('anchorStartAt')
     expect(result).toEqual({ data: inserted })
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
   it('generates over the dragged span itself, so days already past still appear', async () => {
@@ -661,7 +661,7 @@ describe('updateSeries', () => {
           updatedAt: expect.any(Date),
         })
         expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-        expect(revalidatePath).toHaveBeenCalledWith('/habits')
+        expect(revalidatePath).toHaveBeenCalledWith('/events')
       },
     )
 
@@ -737,7 +737,7 @@ describe('updateSeries', () => {
       expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.userId, val: 'user-123' })
       // The series' other fields did save.
       expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-      expect(revalidatePath).toHaveBeenCalledWith('/habits')
+      expect(revalidatePath).toHaveBeenCalledWith('/events')
     })
 
     it('still returns the error, and reports both, when the revert fails too', async () => {
@@ -1415,7 +1415,7 @@ describe('deleteSeries', () => {
     expect(mockDelete).toHaveBeenCalledTimes(1)
     expect(mockDelete).toHaveBeenCalledWith(eventSeries)
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: { success: true } })
   })
 

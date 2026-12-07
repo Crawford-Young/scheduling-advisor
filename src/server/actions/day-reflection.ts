@@ -133,7 +133,7 @@ export async function saveDayCheckIn(input: unknown): Promise<SaveDayCheckInResu
 
   revalidatePath('/reflections')
   revalidatePath('/calendar')
-  revalidatePath('/habits')
+  revalidatePath('/events')
   return { data: { savedAt: now.toISOString() } }
 }
 

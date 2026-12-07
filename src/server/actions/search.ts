@@ -50,7 +50,7 @@ export async function globalSearch(input: unknown): Promise<GlobalSearchResult> 
         sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${now})))`,
       )
       .limit(GROUP_RESULT_LIMIT),
-    // Habits are tracked series; a result deep-links to /habits?edit=<seriesId>.
+    // Habits are tracked series; a result deep-links to /events?edit=<seriesId>.
     db
       .select({ id: eventSeries.id, title: eventSeries.title })
       .from(eventSeries)

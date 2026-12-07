@@ -264,7 +264,7 @@ export function GlobalSearch({ username }: GlobalSearchProps): React.JSX.Element
                       <CommandItem
                         key={habit.id}
                         value={`habit:${habit.id}`}
-                        onSelect={() => navigate(`/habits?edit=${habit.id}`)}
+                        onSelect={() => navigate(`/events?edit=${habit.id}`)}
                       >
                         {habit.title}
                       </CommandItem>

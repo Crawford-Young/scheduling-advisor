@@ -170,7 +170,7 @@ describe('moveEvents', () => {
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, rowOwnedBy(A))
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, rowOwnedBy(B))
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
   it('moves a stored-fixed row when allowFixed is set (a human confirmed it)', async () => {

@@ -56,8 +56,8 @@ const PUBLIC_PATHS = [
 ]
 
 const PROTECTED_PATHS = [
-  '/habits',
-  '/habits/anything',
+  '/events',
+  '/events/anything',
   '/calendar',
   '/calendar/anything',
   '/chat/abc123',
@@ -90,11 +90,14 @@ describe('proxy matcher', () => {
     expect(matches(pathname)).toBe(true)
   })
 
-  // /activities is a permanent next.config redirect to /habits, which runs
-  // before the proxy — the proxy then guards /habits itself.
-  it('leaves the retired /activities path to the next.config redirect', () => {
-    expect(matches('/activities')).toBe(false)
-  })
+  // /habits and /activities are permanent next.config redirects to /events,
+  // which run before the proxy — the proxy then guards /events itself.
+  it.each(['/habits', '/activities'])(
+    'leaves the retired %s path to the next.config redirect',
+    (pathname) => {
+      expect(matches(pathname)).toBe(false)
+    },
+  )
 
   // /feed is a permanent next.config redirect to /friends, which runs before
   // the proxy — the proxy then guards /friends itself.
@@ -103,10 +106,10 @@ describe('proxy matcher', () => {
   })
 
   it.each([
-    '/habits.rsc',
-    '/habits/anything.rsc',
-    '/habits.segments/_tree.segment.rsc',
-    '/_next/data/build-id/habits.json',
+    '/events.rsc',
+    '/events/anything.rsc',
+    '/events.segments/_tree.segment.rsc',
+    '/_next/data/build-id/events.json',
     '/api/calendar/events.rsc',
   ])('still intercepts the transport variant %s', (pathname) => {
     expect(matches(pathname)).toBe(true)

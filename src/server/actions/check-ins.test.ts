@@ -619,10 +619,10 @@ describe('saveCheckIn — the write', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
   })
 
-  it('revalidates the session page, habits and calendar', async () => {
+  it('revalidates the session page, events and calendar', async () => {
     await saveCheckIn({ eventId: EVENT_ID, results: DONE_RESULTS })
     expect(revalidatePath).toHaveBeenCalledWith(`/sessions/${EVENT_ID}`)
-    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+    expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
   })
 

@@ -5,7 +5,7 @@ describe('PAGE_INDEX', () => {
   it('indexes the five nav destinations first, in nav order, then Tokens and Settings', () => {
     expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
       ['Calendar', '/calendar'],
-      ['Habits', '/habits'],
+      ['Events', '/events'],
       ['Cy', '/chat'],
       ['Friends', '/friends'],
       ['Me', '/me'],
@@ -54,9 +54,10 @@ describe('filterPages', () => {
     expect(filterPages('c', PAGE_INDEX).map((p) => p.label)).toContain('Calendar')
   })
 
-  it('finds Habits by its label and by the old "activities" name', () => {
-    expect(filterPages('habit', PAGE_INDEX).map((p) => p.route)).toEqual(['/habits'])
-    expect(filterPages('activities', PAGE_INDEX).map((p) => p.route)).toEqual(['/habits'])
+  it('finds Events by its label and by the old "habits" and "activities" names', () => {
+    expect(filterPages('events', PAGE_INDEX).map((p) => p.route)).toContain('/events')
+    expect(filterPages('habit', PAGE_INDEX).map((p) => p.route)).toEqual(['/events'])
+    expect(filterPages('activities', PAGE_INDEX).map((p) => p.route)).toEqual(['/events'])
   })
 
   it('matches on keywords', () => {

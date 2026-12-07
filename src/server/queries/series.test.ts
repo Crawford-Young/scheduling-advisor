@@ -12,12 +12,14 @@ vi.mock('@/db', () => ({
 
 vi.mock('@/db/schema', () => ({
   eventSeries: {
+    id: Symbol('eventSeries.id'),
     userId: Symbol('eventSeries.userId'),
   },
 }))
 
 vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  and: vi.fn((...conditions: unknown[]) => ({ op: 'and', conditions })),
 }))
 
 beforeEach(() => {
@@ -57,5 +59,43 @@ describe('getSeriesForUser', () => {
     const result = await getSeriesForUser('user-1')
 
     expect(result).toEqual([])
+  })
+})
+
+describe('getSeriesByIdForUser', () => {
+  const mockLimit = vi.fn()
+
+  beforeEach(() => {
+    mockLimit.mockResolvedValue([])
+    mockWhere.mockReturnValue({ limit: mockLimit })
+  })
+
+  it('returns the one row owned by the user with that id', async () => {
+    const row = { id: 's1', userId: 'user-1' }
+    mockLimit.mockResolvedValueOnce([row])
+    const { getSeriesByIdForUser } = await import('./series')
+
+    await expect(getSeriesByIdForUser('user-1', 's1')).resolves.toEqual(row)
+    expect(mockLimit).toHaveBeenCalledWith(1)
+  })
+
+  it('scopes the read to BOTH the user and the id', async () => {
+    const { eventSeries } = await import('@/db/schema')
+    const { and } = await import('drizzle-orm')
+    const { getSeriesByIdForUser } = await import('./series')
+
+    await getSeriesByIdForUser('user-1', 's1')
+
+    expect(mockFrom).toHaveBeenCalledWith(eventSeries)
+    expect(vi.mocked(and)).toHaveBeenCalledWith(
+      { op: 'eq', col: eventSeries.userId, val: 'user-1' },
+      { op: 'eq', col: eventSeries.id, val: 's1' },
+    )
+  })
+
+  it('returns null when no row of theirs has that id', async () => {
+    const { getSeriesByIdForUser } = await import('./series')
+
+    await expect(getSeriesByIdForUser('user-1', 'someone-elses')).resolves.toBeNull()
   })
 })

@@ -26,10 +26,10 @@ export const APP_NAV: readonly AppNavItem[] = [
     keywords: ['week', 'schedule', 'events'],
   },
   {
-    label: 'Habits',
-    href: '/habits',
+    label: 'Events',
+    href: '/events',
     icon: ListChecks,
-    keywords: ['tracking', 'sessions', 'activities'],
+    keywords: ['habits', 'series', 'tracking', 'streaks', 'sessions', 'activities'],
   },
   {
     label: 'Cy',

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 
-// #129: the seeded user has no plan, so Habits and Reflections end
+// #129: the seeded user has no plan, so Events and Reflections end
 // with one AdSense unit and its loader; other pages carry neither. Google is
 // blocked here so the spec is hermetic: what it checks is our markup, the
 // one push per mount (dev runs StrictMode) and the unfilled collapse.
@@ -11,7 +11,7 @@ const CYBOND_SLOT = '2520849293'
 // Each page's h1: once it shows, the streamed page has replaced its loading
 // state (until then the content waits in a hidden streaming container).
 const HEADINGS: Readonly<Record<string, string>> = {
-  '/habits': 'Habits',
+  '/events': 'Events',
   '/reflections': 'Reflections',
   '/calendar': 'Calendar',
 }
@@ -27,7 +27,7 @@ test.beforeEach(async ({ page }) => {
   )
 })
 
-for (const path of ['/habits', '/reflections']) {
+for (const path of ['/events', '/reflections']) {
   test(`${path}: a free member gets one ad unit and the loader`, async ({ page }) => {
     await openPage(page, path)
     const slot = page.locator(AD_SLOT)
@@ -61,7 +61,7 @@ const FILLED_AD_PX = 90
 const CY_BUTTON_CLEARANCE_PX = 80
 const SECTION_GAP_PX = 40
 
-// Makes the page longer than the viewport (as a member with many habits would
+// Makes the page longer than the viewport (as a member with many events would
 // see it), optionally stands in for AdSense's verdict, scrolls the page column
 // to its end and measures.
 async function measureAtScrollEnd(
@@ -100,7 +100,7 @@ async function measureAtScrollEnd(
 test('a unit the loader never reached leaves no space at the end of a long page', async ({
   page,
 }) => {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
   // The loader is blocked, as an ad blocker would: no dead space is left behind.
   const end = await measureAtScrollEnd(page, null)
@@ -109,7 +109,7 @@ test('a unit the loader never reached leaves no space at the end of a long page'
 })
 
 test('a filled unit at the end of a long page scrolls clear of the Cy button', async ({ page }) => {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
   const end = await measureAtScrollEnd(page, 'filled')
   expect(end.adBottom - end.adTop).toBe(FILLED_AD_PX)
@@ -121,7 +121,7 @@ test('a filled unit at the end of a long page scrolls clear of the Cy button', a
 })
 
 test('an unfilled unit at the end of a long page leaves no space', async ({ page }) => {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
   const end = await measureAtScrollEnd(page, 'unfilled')
   expect(end.unitHeight).toBe(0)
@@ -144,7 +144,7 @@ async function measureShellAfterAdSenseRewrite(
   page: Page,
   extraPx: number,
 ): Promise<ShellGeometry> {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   await expect(page.locator(AD_SLOT)).toHaveCount(1)
   return page.evaluate((px) => {
     const ins = document.querySelector<HTMLElement>('ins.adsbygoogle')
@@ -191,7 +191,7 @@ test('a long page still scrolls inside main after AdSense rewrites its ancestors
 // The blank box in #152: AdSense sizes the slot (inline height plus a white
 // iframe) about two seconds before it reports filled or unfilled.
 test('a pending unit AdSense has sized but not filled shows nothing', async ({ page }) => {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   const slot = page.locator(AD_SLOT)
   await expect(slot).toHaveCount(1)
   await slot.evaluate((ins) => {
@@ -203,7 +203,7 @@ test('a pending unit AdSense has sized but not filled shows nothing', async ({ p
 })
 
 test('an unfilled unit collapses to nothing', async ({ page }) => {
-  await openPage(page, '/habits')
+  await openPage(page, '/events')
   const slot = page.locator(AD_SLOT)
   await expect(slot).toHaveCount(1)
   await slot.evaluate((ins) => ins.setAttribute('data-ad-status', 'unfilled'))

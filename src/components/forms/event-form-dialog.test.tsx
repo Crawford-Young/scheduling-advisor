@@ -1012,7 +1012,7 @@ describe('habit tracking', () => {
     expect(payload).toMatchObject({ tracked: false, weeklyTarget: null })
     expect('recurrence' in payload).toBe(false)
 
-    // Repeat back on: the switch keeps its state, so a Repeat round trip in the /habits edit
+    // Repeat back on: the switch keeps its state, so a Repeat round trip in the /events edit
     // dialog never silently untracks a habit.
     await selectComboboxOption(user, 'Repeat', 'Weekly')
     expect(screen.getByRole('switch', { name: 'Track as a habit' })).toBeChecked()

@@ -2,14 +2,13 @@ import { describe, expect, it } from 'vitest'
 import nextConfig from '../../next.config'
 
 describe('next.config redirects', () => {
-  it('permanently redirects /activities to /habits (query, incl. ?edit=, passes through)', async () => {
-    const redirects = await nextConfig.redirects!()
-    expect(redirects).toContainEqual({
-      source: '/activities',
-      destination: '/habits',
-      permanent: true,
-    })
-  })
+  it.each(['/habits', '/activities'])(
+    'permanently redirects %s to /events (query, incl. ?edit=, passes through)',
+    async (source) => {
+      const redirects = await nextConfig.redirects!()
+      expect(redirects).toContainEqual({ source, destination: '/events', permanent: true })
+    },
+  )
 
   it('permanently redirects /feed to /friends, where people search now lives', async () => {
     const redirects = await nextConfig.redirects!()

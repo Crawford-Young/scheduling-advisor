@@ -2941,7 +2941,7 @@ describe('CalendarClient — This event / All in series', () => {
   it('says a monthly or yearly series cannot move to another day here', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({
       error:
-        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+        'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day',
     })
     const user = userEvent.setup()
     renderSeries()
@@ -2952,7 +2952,7 @@ describe('CalendarClient — This event / All in series', () => {
 
     await waitFor(() =>
       expect(toastErrorMock).toHaveBeenCalledWith(
-        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+        'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day',
       ),
     )
     expect(toastErrorMock).toHaveBeenCalledTimes(1)
