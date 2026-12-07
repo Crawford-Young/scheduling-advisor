@@ -1,7 +1,7 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gt, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
@@ -16,7 +16,7 @@ import {
   SERIES_UPDATE_ERROR,
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
-import { shiftSeriesRule, type SeriesRulePatch } from '@/lib/series-rule-shift'
+import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -62,6 +62,13 @@ async function ownedRows(
   if (rows.length !== ids.length) return { error: NOT_FOUND }
   if (allowFixed !== true && rows.some((r) => r.fixed)) return { error: FIXED_EVENT_ERROR }
   return rows
+}
+
+// A timestamptz column moved by `shift` seconds on the wall clock in `zone`:
+// AT TIME ZONE gives the wall clock, + the shift, back to an instant. 9:00 →
+// 10:00 stays 10:00 across DST, and NULL stays NULL.
+function wallClockShifted(column: Column, zone: string, shift: number): SQL {
+  return sql`((${column} AT TIME ZONE ${zone}) + make_interval(secs => ${shift})) AT TIME ZONE ${zone}`
 }
 
 function revalidateCalendar(): void {
@@ -143,8 +150,11 @@ export async function deleteEvents(input: unknown): Promise<Result<{ count: numb
  * transactions, so one statement is the only all-or-nothing write). `fields`
  * are written as given, to those rows and to the series row, and a time change
  * moves the series' rule the same way (`shiftSeriesRule`), so occurrences
- * generated later match; that series write is one more statement, and if it
- * fails after the occurrences moved it is reported and the call says so.
+ * generated later match, and its `startsAt` and `generatedThrough` by the same
+ * wall-clock shift, so no slot between the new time and the old mark is lost
+ * and a later rule edit is not floored after the first occurrence. That series
+ * write is one more statement; if it fails after the occurrences moved it is
+ * reported and the call says so.
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this file.
@@ -198,7 +208,7 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
   )
 
   let time: Record<string, unknown> = {}
-  let rule: SeriesRulePatch | Record<string, never> = {}
+  let rule: Record<string, unknown> = {}
   if (startAt !== undefined && endAt !== undefined) {
     const start = new Date(startAt)
     const end = new Date(endAt)
@@ -220,8 +230,7 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
       const zone = series.timeZone ?? 'UTC'
       const shift = wallClockShiftSeconds(zone, edited.startAt, start)
       const length = (end.getTime() - start.getTime()) / MS_PER_SECOND
-      // timestamptz AT TIME ZONE → the wall clock; + the shift; back to an instant.
-      const newStart = sql`((${events.startAt} AT TIME ZONE ${zone}) + make_interval(secs => ${shift})) AT TIME ZONE ${zone}`
+      const newStart = wallClockShifted(events.startAt, zone, shift)
       time = {
         startAt: newStart,
         endAt: sql`${newStart} + make_interval(secs => ${length})`,
@@ -229,11 +238,17 @@ export async function updateSeriesOccurrences(input: unknown): Promise<Result<{ 
         // A moved start re-arms the reminder, as moveEvents and updateEvent do.
         ...(shift !== 0 ? { reminderSentAt: null } : {}),
       }
-      rule = shiftSeriesRule(series, {
-        shiftSeconds: shift,
-        lengthSeconds: length,
-        newStart: start,
-      })
+      rule = {
+        ...shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length }),
+        // The series' first start and its high-water mark move with the
+        // occurrences, so generation picks up exactly where they left off.
+        ...(shift !== 0
+          ? {
+              startsAt: wallClockShifted(eventSeries.startsAt, zone, shift),
+              generatedThrough: wallClockShifted(eventSeries.generatedThrough, zone, shift),
+            }
+          : {}),
+      }
     }
   }
   const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}

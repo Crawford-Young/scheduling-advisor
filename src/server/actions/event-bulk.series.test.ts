@@ -61,6 +61,8 @@ vi.mock('@/db/schema', () => ({
     durationMin: 'eventSeries.durationMin',
     timeZone: 'eventSeries.timeZone',
     until: 'eventSeries.until',
+    startsAt: 'eventSeries.startsAt',
+    generatedThrough: 'eventSeries.generatedThrough',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -164,6 +166,11 @@ const TARGETS = {
       ],
     },
   ],
+}
+
+/** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
+function wallClockShifted(column: string, zone: string, secs: number): unknown {
+  return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
 }
 
 const MOVE = {
@@ -299,6 +306,12 @@ describe('updateSeriesOccurrences — time', () => {
     expect((set.startAt as { values: unknown[] }).values[2]).toBe(0)
     expect((set.endAt as { values: unknown[] }).values[1]).toBe(HOUR_S * 2.5)
     expect(set).not.toHaveProperty('reminderSentAt')
+    // No shift: the series' start and mark stay where they are.
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 240,
+      durationMin: 150,
+      updatedAt: NOW,
+    })
   })
 
   it('carries All day to every row when the edit sends it', async () => {
@@ -353,9 +366,39 @@ describe('updateSeriesOccurrences — the series rule', () => {
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       startMinutes: 300,
       durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
       updatedAt: NOW,
     })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_WHERE)
+  })
+
+  it('moves the mark and the start with the same SQL as the occurrences', async () => {
+    // Moving earlier without moving the mark loses the slot between the new
+    // time and the old mark for good; a start left behind floors a later
+    // rule edit after the first occurrence. NULL + an interval stays NULL.
+    reads(edited(), null)
+    await updateSeriesOccurrences({
+      eventId: EVENT,
+      startAt: '2026-01-05T08:00:00.000Z',
+      endAt: '2026-01-05T09:00:00.000Z',
+    })
+    const occurrence = mockUpdateSet.mock.calls[0]![0].startAt as { text: string }
+    const series = mockUpdateSet.mock.calls[1]![0] as Record<string, { text: string }>
+    expect(series.generatedThrough).toEqual({
+      op: 'sql',
+      text: occurrence.text,
+      values: ['eventSeries.generatedThrough', 'UTC', -HOUR_S, 'UTC'],
+    })
+    expect(series.startsAt).toEqual({
+      op: 'sql',
+      text: occurrence.text,
+      values: ['eventSeries.startsAt', 'UTC', -HOUR_S, 'UTC'],
+    })
   })
 
   it("moves the rule's weekdays when the move changes the day, in the series' zone", async () => {
@@ -370,6 +413,12 @@ describe('updateSeriesOccurrences — the series rule', () => {
       startMinutes: 480,
       durationMin: 60,
       weekdays: [2],
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', 28 * HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        28 * HOUR_S,
+      ),
       updatedAt: NOW,
     })
   })
@@ -382,6 +431,12 @@ describe('updateSeriesOccurrences — the series rule', () => {
       title: 'Gym',
       startMinutes: 300,
       durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
       updatedAt: NOW,
     })
   })
