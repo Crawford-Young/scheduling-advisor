@@ -43,9 +43,6 @@ env:
   - variable: VAPID_PRIVATE_KEY
     secret: vapid-private-key
     availability: [BUILD, RUNTIME]
-  - variable: TRIGGER_API_KEY
-    secret: trigger-api-key
-    availability: [BUILD, RUNTIME]
   - variable: ANTHROPIC_API_KEY
     secret: anthropic-api-key
     availability: [BUILD, RUNTIME]
@@ -84,9 +81,6 @@ env:
     availability: [BUILD, RUNTIME]
   - variable: NEXT_PUBLIC_VAPID_PUBLIC_KEY
     secret: next-public-vapid-public-key
-    availability: [BUILD, RUNTIME]
-  - variable: NEXT_PUBLIC_STRIPE_PUBLISHABLE_KEY
-    secret: next-public-stripe-publishable-key
     availability: [BUILD, RUNTIME]
 
 # NEXT_PUBLIC_APP_URL builds the Stripe success/cancel/return URLs, so it must be
