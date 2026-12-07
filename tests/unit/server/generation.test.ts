@@ -68,6 +68,7 @@ interface SeriesRow {
   durationMin: number
   timeZone: string | null
   until: Date | null
+  startsAt: Date | null
   generatedThrough: Date | null
   createdAt: Date
   updatedAt: Date
@@ -99,6 +100,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     durationMin: 60,
     timeZone: null,
     until: null,
+    startsAt: null,
     generatedThrough: null,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
