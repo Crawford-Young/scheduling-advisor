@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
@@ -55,6 +56,8 @@ describe('RatingChoice', () => {
     expect(chosen.className).toContain('data-[state=on]:bg-rating-4')
     expect(chosen.className).toContain('data-[state=on]:text-rating-4-foreground')
     expect(chosen.className).not.toContain('data-[state=on]:bg-accent')
+    // tailwind-merge must drop the library's base pair, not keep both.
+    expect(chosen.className).not.toContain('data-[state=on]:text-accent-foreground')
   })
 
   it('reports a tap as the rating number', () => {
@@ -93,6 +96,26 @@ describe('RatingChoice', () => {
     expect(onClear).toHaveBeenCalledTimes(1)
     rerender(<RatingChoice label="How was today?" value={5} onChange={vi.fn()} />)
     expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+  })
+
+  it('hands focus to the first rating when "Clear rating" goes away', () => {
+    function Harness(): React.JSX.Element {
+      const [value, setValue] = React.useState<1 | 2 | 3 | 4 | 5 | null>(4)
+      return (
+        <RatingChoice
+          label="How was today?"
+          value={value}
+          onChange={setValue}
+          onClear={() => setValue(null)}
+        />
+      )
+    }
+    render(<Harness />)
+    const clear = screen.getByRole('button', { name: 'Clear rating' })
+    clear.focus()
+    fireEvent.click(clear)
+    expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+    expect(screen.getByRole('radio', { name: 'Rate today 1 of 5' })).toHaveFocus()
   })
 
   it('marks itself busy without dropping focus (aria-disabled, never disabled)', () => {

@@ -28,8 +28,17 @@ export function RatingChoice({
   onClear,
   busy = false,
 }: RatingChoiceProps): React.JSX.Element {
+  const ref = React.useRef<HTMLDivElement>(null)
+
+  function clear(handler: () => void): void {
+    handler()
+    // The focused "Clear rating" unmounts; hand focus to the scale rather than
+    // let it drop to <body>.
+    ref.current?.querySelector<HTMLElement>('[role="radio"]')?.focus()
+  }
+
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div ref={ref} className="flex flex-wrap items-center gap-2">
       <ToggleGroup
         type="single"
         role="radiogroup"
@@ -60,7 +69,13 @@ export function RatingChoice({
         })}
       </ToggleGroup>
       {value !== null && onClear !== undefined && (
-        <Button type="button" variant="ghost" size="sm" className="min-h-11" onClick={onClear}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="min-h-11"
+          onClick={() => clear(onClear)}
+        >
           Clear rating
         </Button>
       )}

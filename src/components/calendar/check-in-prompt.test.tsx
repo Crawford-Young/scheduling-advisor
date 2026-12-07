@@ -1,11 +1,17 @@
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { renderToString } from 'react-dom/server'
 import { axe } from 'jest-axe'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CHECK_IN_PROMPT_DISMISSED_PREFIX, type CheckInPromptEvent } from '@/lib/check-in-prompt'
+import type { DayRating } from '@/lib/day-rating'
 import { CheckInPrompt } from './check-in-prompt'
 
 vi.mock('@/components/layout/nav-progress', () => ({ LinkPendingReporter: () => null }))
+
+const setRatingMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/day-ratings', () => ({
+  setDayRating: (input: unknown) => setRatingMock(input),
+}))
 
 const ZONE = 'America/New_York'
 const DISMISSED_TODAY = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-07`
@@ -20,8 +26,42 @@ const EVENTS: readonly CheckInPromptEvent[] = [
 const LUNCHTIME = '2026-12-07T18:30:00.000Z' // 13:30 local, reading still on
 const EVENING = '2026-12-08T00:00:00.000Z' // 19:00 local
 
-function renderPrompt(checkedIn = false): ReturnType<typeof render> {
-  return render(<CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={checkedIn} />)
+const DATE = '2026-12-07'
+
+function prompt(checkedIn = false, rating: DayRating | null = null): React.JSX.Element {
+  return (
+    <CheckInPrompt
+      timeZone={ZONE}
+      events={EVENTS}
+      checkedIn={checkedIn}
+      date={DATE}
+      rating={rating}
+    />
+  )
+}
+
+function renderPrompt(
+  checkedIn = false,
+  rating: DayRating | null = null,
+): ReturnType<typeof render> {
+  return render(prompt(checkedIn, rating))
+}
+
+function ratingGroup(): HTMLElement {
+  return screen.getByRole('radiogroup', { name: 'How was today?' })
+}
+
+function chosenRating(): string | null {
+  const chosen = within(ratingGroup())
+    .getAllByRole('radio')
+    .find((radio) => radio.getAttribute('aria-checked') === 'true')
+  return chosen?.getAttribute('aria-label') ?? null
+}
+
+async function tapRating(rating: DayRating): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('radio', { name: `Rate today ${rating} of 5` }))
+  })
 }
 
 function card(): HTMLElement | null {
@@ -37,6 +77,7 @@ describe('CheckInPrompt', () => {
     vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
     vi.setSystemTime(new Date(EVENING))
     window.localStorage.clear()
+    setRatingMock.mockReset().mockResolvedValue({ data: { date: DATE, rating: 4 } })
   })
 
   afterEach(() => {
@@ -45,7 +86,7 @@ describe('CheckInPrompt', () => {
   })
 
   it('renders nothing on the server, so hydration never depends on the clock', () => {
-    const html = renderToString(<CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />)
+    const html = renderToString(prompt())
     expect(html).toBe('')
   })
 
@@ -93,7 +134,7 @@ describe('CheckInPrompt', () => {
   it('moves focus on to the first control after the card when dismissed', () => {
     render(
       <>
-        <CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />
+        {prompt()}
         <div>
           <p>Week of December 7</p>
           <button type="button" disabled>
@@ -111,7 +152,7 @@ describe('CheckInPrompt', () => {
   it('leaves focus where it was when nothing after the card can take it', () => {
     render(
       <>
-        <CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />
+        {prompt()}
         <p>Nothing to focus</p>
       </>,
     )
@@ -192,11 +233,108 @@ describe('CheckInPrompt', () => {
     vi.useRealTimers()
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(EVENING))
-    const { container } = render(
-      <main>
-        <CheckInPrompt timeZone={ZONE} events={EVENTS} checkedIn={false} />
-      </main>,
-    )
+    const { container } = render(<main>{prompt()}</main>)
     expect(await axe(container)).toHaveNoViolations()
+  })
+
+  describe('day rating (cybond-specs#34)', () => {
+    it('offers "How was today?" with the day’s saved rating chosen', () => {
+      renderPrompt(false, 2)
+      expect(chosenRating()).toBe('Rate today 2 of 5')
+    })
+
+    it('starts unrated, with no clear control on the card', () => {
+      renderPrompt()
+      expect(chosenRating()).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+    })
+
+    it('saves a tap at once for the reflection’s date and says so', async () => {
+      renderPrompt()
+      await tapRating(4)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4 })
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      expect(screen.getByText('Rating saved.').closest('[aria-live]')).toHaveAttribute(
+        'aria-live',
+        'polite',
+      )
+      expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    })
+
+    it('edits the same day’s rating with another tap', async () => {
+      renderPrompt(false, 2)
+      await tapRating(5)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 5 })
+      expect(chosenRating()).toBe('Rate today 5 of 5')
+    })
+
+    it('shows the tap at once and marks the group busy while it saves', async () => {
+      let resolveSave: (value: unknown) => void = () => {}
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
+      renderPrompt()
+      await tapRating(3)
+      expect(chosenRating()).toBe('Rate today 3 of 5')
+      expect(ratingGroup()).toHaveAttribute('aria-busy', 'true')
+      // A second tap while the first is in flight is ignored, so writes never race.
+      await tapRating(1)
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(chosenRating()).toBe('Rate today 3 of 5')
+      await act(async () => resolveSave({ data: { date: DATE, rating: 3 } }))
+      expect(ratingGroup()).toHaveAttribute('aria-busy', 'false')
+      expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+    })
+
+    it('puts the old rating back and shows the server’s refusal', async () => {
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      renderPrompt(false, 2)
+      await tapRating(5)
+      expect(chosenRating()).toBe('Rate today 2 of 5')
+      expect(screen.getByRole('alert')).toHaveTextContent('Too many requests')
+      expect(screen.queryByText('Rating saved.')).toBeNull()
+    })
+
+    it('reads a thrown or non-text failure as "Failed to save rating"', async () => {
+      setRatingMock.mockRejectedValueOnce(new Error('fetch failed'))
+      renderPrompt()
+      await tapRating(4)
+      expect(chosenRating()).toBeNull()
+      expect(screen.getByRole('alert')).toHaveTextContent('Failed to save rating')
+      setRatingMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+      await tapRating(4)
+      expect(screen.getByRole('alert')).toHaveTextContent('Failed to save rating')
+    })
+
+    it('clears a shown error once a later tap saves', async () => {
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      renderPrompt()
+      await tapRating(4)
+      await tapRating(4)
+      expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+    })
+
+    it('shows a revalidated rating once the server sends a new one', async () => {
+      const { rerender } = renderPrompt(false, 2)
+      await tapRating(4)
+      rerender(prompt(false, 1))
+      expect(chosenRating()).toBe('Rate today 1 of 5')
+    })
+
+    it('wraps the rating onto its own full-width row, so the card fits 375 px', () => {
+      renderPrompt()
+      expect(card()).toHaveClass('flex-wrap')
+      expect(ratingGroup().closest('[data-slot="check-in-rating"]')).toHaveClass('basis-full')
+    })
+
+    it('has no axe violations with a rating chosen', async () => {
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(EVENING))
+      const { container } = render(<main>{prompt(false, 4)}</main>)
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(container)).toHaveNoViolations()
+      }
+    })
   })
 })

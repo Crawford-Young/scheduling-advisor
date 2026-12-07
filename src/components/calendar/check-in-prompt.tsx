@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { X } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
+import { RatingChoice } from '@/components/day-ratings/rating-choice'
 import {
   CHECK_IN_PROMPT_DISMISSED_PREFIX,
   checkInPromptDismissedKey,
@@ -12,13 +13,29 @@ import {
   shouldPromptCheckIn,
   type CheckInPromptEvent,
 } from '@/lib/check-in-prompt'
+import type { DayRating } from '@/lib/day-rating'
+import { setDayRating } from '@/server/actions/day-ratings'
 
 // The calendar's evening "Check in on today" card: the day check-in lives on
 // /reflections, which no nav tab reaches, so the main screen points at it once
-// the day is done. Visibility depends on the browser's clock and storage, so
-// nothing renders on the server or during hydration.
+// the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
+// on tap. Visibility depends on the browser's clock and storage, so nothing
+// renders on the server or during hydration.
 
 const MINUTE_MS = 60_000
+const RATING_LABEL = 'How was today?'
+const RATING_FAILED = 'Failed to save rating'
+
+/** A tapped rating, and the server's rating it replaced (a new server value wins). */
+interface RatingPick {
+  readonly value: DayRating
+  readonly from: DayRating | null
+}
+
+interface ShownError {
+  readonly id: number
+  readonly text: string
+}
 const DISMISSED_VALUE = '1'
 // What Tab could land on, for handing focus on once the card is gone.
 const FOCUSABLE =
@@ -72,12 +89,18 @@ export interface CheckInPromptProps {
   readonly events: readonly CheckInPromptEvent[]
   /** Today's day check-in is already saved. */
   readonly checkedIn: boolean
+  /** The viewer's local date (`YYYY-MM-DD`) the server read the day for. */
+  readonly date: string
+  /** That day's saved rating, if any. */
+  readonly rating: DayRating | null
 }
 
 export function CheckInPrompt({
   timeZone,
   events,
   checkedIn,
+  date,
+  rating,
 }: CheckInPromptProps): React.JSX.Element | null {
   const headingId = React.useId()
   const sectionRef = React.useRef<HTMLElement>(null)
@@ -87,6 +110,38 @@ export function CheckInPrompt({
     serverMinute,
   )
   const [dismissedHere, setDismissedHere] = React.useState<string | null>(null)
+  const [pick, setPick] = React.useState<RatingPick | null>(null)
+  const [saving, setSaving] = React.useState(false)
+  // One write at a time, so two quick taps never land out of order; the ref
+  // closes the gap before `saving` re-renders.
+  const savingRef = React.useRef(false)
+  const [ratingSaved, setRatingSaved] = React.useState(false)
+  const [error, setError] = React.useState<ShownError | null>(null)
+  const shownRating = pick !== null && pick.from === rating ? pick.value : rating
+
+  function rate(value: DayRating): void {
+    if (savingRef.current) return
+    savingRef.current = true
+    const previous = pick
+    setPick({ value, from: rating })
+    setSaving(true)
+    setRatingSaved(false)
+    // A thrown action (network) reads as a failed save, never a crash.
+    void setDayRating({ date, rating: value })
+      .catch(() => null)
+      .then((result) => {
+        savingRef.current = false
+        setSaving(false)
+        if (result !== null && !('error' in result)) {
+          setRatingSaved(true)
+          setError(null)
+          return
+        }
+        setPick(previous)
+        const text = typeof result?.error === 'string' ? result.error : RATING_FAILED
+        setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+      })
+  }
 
   if (minute === null) return null
   const now = new Date(minute * MINUTE_MS)
@@ -107,7 +162,7 @@ export function CheckInPrompt({
     <section
       ref={sectionRef}
       aria-labelledby={headingId}
-      className="border-border bg-card flex items-center gap-3 rounded-lg border py-2 pr-1 pl-4"
+      className="border-border bg-card flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border py-2 pr-1 pl-4"
     >
       <div className="min-w-0 flex-1">
         <h2 id={headingId} className="text-sm font-semibold">
@@ -131,6 +186,18 @@ export function CheckInPrompt({
       >
         <X aria-hidden="true" className="size-4" />
       </Button>
+      {/* Its own full-width row, so the card wraps rather than overflows at 375px. */}
+      <div data-slot="check-in-rating" className="basis-full space-y-1 pr-3 pb-1">
+        <RatingChoice label={RATING_LABEL} value={shownRating} onChange={rate} busy={saving} />
+        <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
+          {ratingSaved && 'Rating saved.'}
+        </p>
+        {/* Always mounted so it is a live region before text arrives; keyed so the
+            same message twice is a new node, announced again. */}
+        <p role="alert" className="text-destructive-text text-sm empty:hidden">
+          {error !== null && <span key={error.id}>{error.text}</span>}
+        </p>
+      </div>
     </section>
   )
 }
