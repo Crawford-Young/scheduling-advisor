@@ -1109,7 +1109,7 @@ describe('ChatPopup', () => {
       expect(renderToString(<ChatPopup />)).toContain('Open Cy')
     })
 
-    it('lifts the open panel above the 64px tab bar and its safe-area inset', async () => {
+    it('lifts the open panel above the tab bar clearance (bar and safe-area inset)', async () => {
       stubPhone(true)
       window.localStorage.setItem('chat-fab-position', JSON.stringify({ corner: 'top-left' }))
       render(<ChatPopup />)
@@ -1117,9 +1117,7 @@ describe('ChatPopup', () => {
         window.dispatchEvent(new CustomEvent('open-chat'))
       })
       const panel = await screen.findByTestId('chat-popup-panel')
-      expect(panel.className).toContain(
-        'max-md:bottom-[calc(4rem+env(safe-area-inset-bottom)+0.5rem)]',
-      )
+      expect(panel.className).toContain('max-md:bottom-[calc(var(--tab-bar-clearance)+0.5rem)]')
       // The stored desktop corner must not override the phone placement inline.
       expect(panel.style.top).toBe('')
       expect(panel.style.left).toBe('')

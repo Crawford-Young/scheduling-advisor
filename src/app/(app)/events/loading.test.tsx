@@ -61,6 +61,23 @@ describe('EventsLoading', () => {
     for (const row of rows) expect(row).toHaveClass('min-h-15', 'border-b', 'border-border')
   })
 
+  it('shows the table placeholder only from sm up', () => {
+    const { container } = render(<EventsLoading />)
+    expect(container.querySelector('[data-skeleton="table"]')).toHaveClass('hidden', 'sm:block')
+  })
+
+  it('on phones, shapes the sort row and stacked cards like the page', () => {
+    const { container } = render(<EventsLoading />)
+    const sort = container.querySelector('[data-skeleton="sort"]')
+    expect(sort).toHaveClass('flex', 'min-h-11', 'sm:hidden')
+    const cards = container.querySelector('[data-skeleton="cards"]')
+    expect(cards).toHaveClass('sm:hidden')
+    const items = cards?.querySelectorAll(':scope > [data-skeleton="card"]') ?? []
+    expect(items.length).toBeGreaterThanOrEqual(3)
+    for (const item of items) expect(item).toHaveClass('border-b', 'border-border')
+    expect(cards?.innerHTML).not.toMatch(/\[\d+px\]/)
+  })
+
   it('stays inside a 375px viewport: the table placeholder never sets a fixed width', () => {
     const { container } = render(<EventsLoading />)
     const table = container.querySelector('[data-skeleton="table"]')

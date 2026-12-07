@@ -21,14 +21,12 @@ import type { Viewport } from 'next'
 import React from 'react'
 import { navItemsFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
+import { TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
 
 // Lets app pages run under the iOS home indicator, so the tab bar's
 // env(safe-area-inset-bottom) padding is non-zero there.
 export const viewport: Viewport = { viewportFit: 'cover' }
-
-// Clears the 64px phone tab bar, its safe-area inset and a small gap.
-const TOAST_MOBILE_BOTTOM = 'calc(4rem + env(safe-area-inset-bottom) + 0.5rem)'
 
 const SIDEBAR_CREST_CLASS = 'text-accent-text size-7 shrink-0'
 
@@ -116,9 +114,11 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <SplashAnimationClient />
       <NavProgressProvider>
         {/* Sized by its insets, not h-screen: AdSense rewrites `height` (and a
-            min-height) on every ancestor of its slot (#152), never the insets. */}
+            min-height) on every ancestor of its slot (#152), never the insets.
+            On phones it ends where the tab bar starts: both read the one
+            --tab-bar-clearance (globals.css, src/lib/tab-bar.ts). */}
         <AppShell
-          className="fixed inset-0 h-auto pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:bottom-[calc(4rem+env(safe-area-inset-bottom))]"
+          className="fixed inset-0 h-auto pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] max-md:bottom-(--tab-bar-clearance)"
           sidebar={
             <ResponsiveSidebar
               className="max-md:hidden"

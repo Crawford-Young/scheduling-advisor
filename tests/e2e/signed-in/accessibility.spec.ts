@@ -50,7 +50,11 @@ for (const theme of THEMES) {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await page.goto(path)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
+      // The visible match: /events renders each entry twice, a phone card and a
+      // table row, and shows one per width.
+      await expect(
+        page.getByText(ready, { exact: true }).filter({ visible: true }).first(),
+      ).toBeVisible()
       // Retried briefly: an element still mid reveal-fade reads as low contrast
       // (seen once on the old /habits); a real violation persists and fails.
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
@@ -68,7 +72,11 @@ for (const theme of THEMES) {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await page.goto(path)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      await expect(page.getByText(ready, { exact: true }).first()).toBeVisible()
+      // The visible match: /events renders each entry twice, a phone card and a
+      // table row, and shows one per width.
+      await expect(
+        page.getByText(ready, { exact: true }).filter({ visible: true }).first(),
+      ).toBeVisible()
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
       })

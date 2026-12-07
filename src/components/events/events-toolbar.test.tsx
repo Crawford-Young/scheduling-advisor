@@ -124,6 +124,15 @@ describe('EventsToolbar', () => {
     expect(screen.getByRole('combobox', { name: 'Tracking' })).toHaveClass('h-11')
   })
 
+  it('wraps on phones: the search takes its own row and the filters share the next', () => {
+    render(<EventsToolbar view={view()} />)
+    expect(search().parentElement).toHaveClass('flex', 'flex-wrap')
+    expect(search()).toHaveClass('w-full', 'sm:w-auto', 'sm:flex-1')
+    for (const name of ['Type', 'Tracking']) {
+      expect(screen.getByRole('combobox', { name })).toHaveClass('flex-1', 'sm:flex-none')
+    }
+  })
+
   it('has no axe violations', async () => {
     const { container } = render(<EventsToolbar view={view()} />)
     expect(await axe(container)).toHaveNoViolations()

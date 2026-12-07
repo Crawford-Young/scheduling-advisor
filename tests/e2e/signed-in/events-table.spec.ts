@@ -45,8 +45,12 @@ const test = base.extend<{ readonly eventsUser: EventsTableUser }>({
   ],
 })
 
-const PHONE = { width: 375, height: 812 } as const
+const PHONE_HEIGHT = 812
+const PHONE = { width: 375, height: PHONE_HEIGHT } as const
+// Narrow Android, iPhone mini/SE-class and Plus/Max-class widths, all below `sm`.
+const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
+const MIN_TAP_PX = 44
 const THEMES = ['light', 'dark'] as const
 const PAGE_SIZE = 20
 const TOTAL_ROWS = EVENTS_TABLE_ONE_OFFS + Object.keys(EVENTS_TABLE_TITLES).length
@@ -79,6 +83,48 @@ async function choose(page: Page, filter: string, option: string, url: RegExp): 
   }).toPass()
 }
 
+/**
+ * Clicks a link (a sort header or the pager) until the URL matches: a click
+ * landing mid-hydration can be lost (seen on real Postgres runs). A repeat is
+ * safe, because the link's href comes from the render the URL check still sees.
+ */
+async function follow(page: Page, link: Locator, url: RegExp): Promise<void> {
+  await expect(async () => {
+    await link.click()
+    await expect(page).toHaveURL(url, { timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+}
+
+/** The phone layout's entries: one card per row, in the list named like the table. */
+function cards(page: Page): Locator {
+  return page.getByRole('list', { name: /^Your events: / }).getByRole('listitem')
+}
+
+/** The phone's card for `title`. */
+function card(page: Page, title: string): Locator {
+  return cards(page).filter({ has: page.getByRole('heading', { name: title, exact: true }) })
+}
+
+/** Whether the document and `main` both fit their width (no sideways scroll). */
+async function fitsWidth(page: Page): Promise<readonly boolean[]> {
+  return page.evaluate(() =>
+    [document.documentElement, document.querySelector('main')].map((el) =>
+      el ? el.scrollWidth <= el.clientWidth : false,
+    ),
+  )
+}
+
+/** Asserts `target` lies wholly inside the viewport's width and is at least 44px both ways. */
+async function expectTapTargetInView(page: Page, target: Locator): Promise<void> {
+  const box = await target.boundingBox()
+  const width = page.viewportSize()?.width ?? 0
+  expect(box).not.toBeNull()
+  expect(box!.x).toBeGreaterThanOrEqual(0)
+  expect(box!.x + box!.width).toBeLessThanOrEqual(width)
+  expect(box!.width).toBeGreaterThanOrEqual(MIN_TAP_PX)
+  expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX)
+}
+
 /** Overflowing px of the document and of the `main` scroller (0 when none). */
 async function horizontalOverflow(page: Page): Promise<readonly number[]> {
   return page.evaluate(() =>
@@ -95,8 +141,7 @@ test('pages the table 20 rows at a time, sorted by title', async ({ page }) => {
   await expect(page.getByText('Page 1 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Previous page' })).toHaveCount(0)
 
-  await page.getByRole('link', { name: 'Next page' }).click()
-  await expect(page).toHaveURL(/\/events\?page=2$/)
+  await follow(page, page.getByRole('link', { name: 'Next page' }), /\/events\?page=2$/)
   await expect(bodyRows(page)).toHaveCount(LAST_PAGE_ROWS)
   await expect(page.getByText('Page 2 of 2', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Next page' })).toHaveCount(0)
@@ -166,9 +211,8 @@ test('sorts from the column header links, with aria-sort on the sorted column', 
   await expect(header('Title')).toHaveAttribute('aria-sort', 'ascending')
   await expect(header('When')).not.toHaveAttribute('aria-sort')
 
-  // A sort header is a link (it works before hydration and keeps the URL state).
-  await header('Title').getByRole('link').click()
-  await expect(page).toHaveURL(/[?&]dir=desc$/)
+  // A sort header is a link (it keeps the URL state).
+  await follow(page, header('Title').getByRole('link'), /[?&]dir=desc$/)
   await expect(header('Title')).toHaveAttribute('aria-sort', 'descending')
   await expect(firstTitle(page)).toHaveText(EVENTS_TABLE_TITLES.standup)
 
@@ -249,15 +293,107 @@ test('an ?edit= id that is not one of the viewer’s series is ignored', async (
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
 
+for (const width of PHONE_WIDTHS) {
+  test.describe(`on a ${width}px phone`, () => {
+    test.use({ viewport: { width, height: PHONE_HEIGHT } })
+
+    test('shows each entry as a card with its switch and actions in view, no sideways scroll', async ({
+      page,
+    }) => {
+      await openEvents(page)
+      await expect(cards(page)).toHaveCount(PAGE_SIZE)
+      await expect(page.locator('table')).toBeHidden()
+      expect(await fitsWidth(page)).toEqual([true, true])
+
+      const habit = card(page, EVENTS_TABLE_TITLES.mobility)
+      await expect(habit.getByText('1 of 3')).toBeVisible()
+      await expect(habit.getByText('2-week streak')).toBeVisible()
+      const habitSwitch = habit.getByRole('switch', {
+        name: `Track ${EVENTS_TABLE_TITLES.mobility}`,
+      })
+      await expectTapTargetInView(page, habitSwitch.locator('xpath=ancestor::label'))
+      for (const name of ['Edit series', 'Delete series']) {
+        await expectTapTargetInView(
+          page,
+          habit.getByRole('button', { name: `${name}: ${EVENTS_TABLE_TITLES.mobility}` }),
+        )
+      }
+      const oneOff = card(page, eventsTableOneOffTitle(1))
+      for (const name of ['Edit event', 'Delete event']) {
+        await expectTapTargetInView(
+          page,
+          oneOff.getByRole('button', { name: `${name}: ${eventsTableOneOffTitle(1)}` }),
+        )
+      }
+    })
+
+    // A middle page's Previous, count and Next need ~300px, over a 320px phone's
+    // 288: the count gets its own line above the links, so no width squeezes it.
+    test('puts the pager’s page count on its own line above the page links', async ({ page }) => {
+      await openEvents(page, '/events?page=2')
+      const pager = page.getByRole('navigation', { name: 'Pages' })
+      const count = await pager.getByText('Page 2 of 2', { exact: true }).boundingBox()
+      const previous = pager.getByRole('link', { name: 'Previous page' })
+      const link = await previous.boundingBox()
+      expect(count).not.toBeNull()
+      expect(link).not.toBeNull()
+      expect(count!.y + count!.height).toBeLessThanOrEqual(link!.y)
+      await expectTapTargetInView(page, previous)
+      expect(await fitsWidth(page)).toEqual([true, true])
+    })
+  })
+}
+
+test.describe('on a 375px phone', () => {
+  test.use({ viewport: PHONE })
+
+  test('the card switch saves and survives a reload', async ({ page, eventsUser }) => {
+    await openEvents(page)
+    const oneOff = page.getByRole('switch', { name: `Track ${eventsTableOneOffTitle(1)}` })
+    await expect(oneOff).toHaveAttribute('aria-checked', 'false')
+    await expect(async () => {
+      await oneOff.click()
+      await expect
+        .poll(
+          async () =>
+            (await trackedFlags(eventsUser.seriesIds.reading, eventsUser.firstOneOffId)).event,
+          { timeout: HYDRATION_ATTEMPT_TIMEOUT_MS },
+        )
+        .toBe(true)
+    }).toPass()
+    await page.reload()
+    await expect(oneOff).toHaveAttribute('aria-checked', 'true')
+    await expect(card(page, eventsTableOneOffTitle(1)).getByText('Not done')).toBeVisible()
+  })
+
+  test('sorts from the sort row and filters from the wrapped toolbar', async ({ page }) => {
+    await openEvents(page)
+    const sort = page.getByRole('navigation', { name: 'Sort' })
+    await expect(sort.getByRole('link', { name: 'Title, A to Z' })).toHaveAttribute(
+      'aria-current',
+      'true',
+    )
+    await follow(page, sort.getByRole('link', { name: 'When' }), /[?&]sort=when$/)
+    await expect(sort.getByRole('link', { name: 'When, soonest first' })).toBeVisible()
+    await expect(cards(page).first().getByRole('heading')).toHaveText(eventsTableOneOffTitle(1))
+
+    await choose(page, 'Type', 'Repeating', /[?&]type=repeating&sort=when$/)
+    await expect(cards(page)).toHaveCount(Object.keys(EVENTS_TABLE_TITLES).length)
+    expect(await fitsWidth(page)).toEqual([true, true])
+  })
+})
+
 for (const viewport of [PHONE, DESKTOP]) {
   test.describe(`at ${viewport.width}px`, () => {
     test.use({ viewport })
 
-    test('has no sideways page overflow; the table scrolls in its own box', async ({ page }) => {
-      await openEvents(page)
-      await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
-      expect(await horizontalOverflow(page)).toEqual([0, 0])
-    })
+    if (viewport === DESKTOP) {
+      test('has no sideways page overflow; the table scrolls in its own box', async ({ page }) => {
+        await openEvents(page)
+        await expect(bodyRows(page)).toHaveCount(PAGE_SIZE)
+        expect(await horizontalOverflow(page)).toEqual([0, 0])
+      })
+    }
 
     for (const theme of THEMES) {
       test(`has no WCAG AA axe violations in the ${theme} theme`, async ({ page }) => {
