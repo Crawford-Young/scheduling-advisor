@@ -12,6 +12,9 @@ import {
   uniqueIndex,
   boolean,
   check,
+  date,
+  smallint,
+  unique,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -42,6 +45,9 @@ export const users = pgTable('users', {
   // When the first run (cybond-specs#16) was finished or skipped; null = not
   // yet. It shows only while this is null AND the user has no events.
   firstRunDoneAt: timestamp('first_run_done_at', { withTimezone: true, mode: 'date' }),
+  // Optional, private (cybond-specs#34): sizes the owner's life-in-weeks view
+  // only. Never in a friend/profile shape and never sent to Cy.
+  birthYear: smallint('birth_year'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 })
 
@@ -365,6 +371,28 @@ export const checkIns = pgTable(
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
   (t) => [index('check_ins_user_id_occurred_at_idx').on(t.userId, t.occurredAt)],
+)
+
+// ── Day ratings (cybond-specs#34) ────────────────────────────────────────────
+// One private 1-5 rating per person per LOCAL date (the viewer's `tz` cookie
+// zone, read back as `YYYY-MM-DD` text). Owner-only: never in a friend or
+// profile shape, never sent to Cy. Account deletion cascades.
+export const dayRatings = pgTable(
+  'day_ratings',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    date: date('date', { mode: 'string' }).notNull(),
+    rating: smallint('rating').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('day_ratings_user_date_unique').on(t.userId, t.date),
+    check('day_ratings_rating_range', sql`${t.rating} BETWEEN 1 AND 5`),
+  ],
 )
 
 // ── Friends (friends-w1) ─────────────────────────────────────────────────────
