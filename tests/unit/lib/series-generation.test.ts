@@ -585,3 +585,21 @@ describe('ruleEditWindow', () => {
     ])
   })
 })
+
+describe('rule-edit mark floor keeps a midnight first slot', () => {
+  it('generates the 00:00 first day when the mark is the floor minus 1 ms', () => {
+    const now = new Date('2026-01-01T17:00:00.000Z')
+    const startsAt = new Date('2026-01-05T05:00:00.000Z') // Mon 00:00 New York
+    const timeZone = 'America/New_York'
+    const window = ruleEditWindow(now, { startsAt, timeZone })
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [1],
+      startMinutes: 0,
+      timeZone,
+      generatedThrough: new Date(window.from.getTime() - 1),
+    })
+    const seeds = generateSeriesSeeds({ series, window })
+    expect(seeds[0]!.startAt.toISOString()).toBe('2026-01-05T05:00:00.000Z')
+  })
+})
