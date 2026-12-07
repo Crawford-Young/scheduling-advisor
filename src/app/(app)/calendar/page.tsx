@@ -128,7 +128,9 @@ export default async function CalendarPage({
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
-      <div className="mx-auto max-w-5xl space-y-6">
+      {/* A column at least the scroller's height: Month grows into it
+          (cybond-specs#25); the other views keep their own height. */}
+      <div className="mx-auto flex min-h-full max-w-5xl flex-col space-y-6">
         <h1 className="sr-only">Calendar</h1>
         <CalendarClient
           view={view}

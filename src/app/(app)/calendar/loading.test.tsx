@@ -42,6 +42,17 @@ describe('CalendarLoading', () => {
     expect(screen.queryByTestId('week-calendar-skeleton-nav')).not.toBeInTheDocument()
   })
 
+  // cybond-specs#25: the same height chain as the page and CalendarNavigator,
+  // so the toolbar and header sit where they will when the page streams in.
+  it('fills the height as the page does, with the navigator-shaped skeleton growing', () => {
+    render(<CalendarLoading />)
+    const page = screen.getByTestId('view-transition').firstElementChild
+    expect(page).toHaveClass('mx-auto', 'flex', 'min-h-full', 'max-w-5xl', 'flex-col')
+    const column = screen.getByTestId('calendar-header-skeleton').parentElement!
+    expect(column).toHaveClass('@container', 'flex', 'grow', 'flex-col')
+    expect(column.parentElement).toHaveClass('flex', 'grow', 'flex-col', 'xl:grid')
+  })
+
   it('wraps the skeleton in an exit ViewTransition', () => {
     render(<CalendarLoading />)
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')

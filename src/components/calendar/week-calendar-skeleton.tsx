@@ -112,11 +112,11 @@ export function CalendarHeaderSkeleton(): React.JSX.Element {
  */
 export function CalendarViewSkeleton(props: WeekCalendarSkeletonProps): React.JSX.Element {
   return (
-    <div className="xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
+    <div className="flex grow flex-col xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
       <div aria-hidden="true" className="hidden w-64 xl:block">
         <Skeleton className="h-64 w-full" />
       </div>
-      <div className="@container min-w-0">
+      <div className="@container flex min-w-0 grow flex-col">
         <CalendarHeaderSkeleton />
         <WeekCalendarSkeleton {...props} hideNav />
       </div>

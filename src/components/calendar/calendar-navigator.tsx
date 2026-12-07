@@ -192,7 +192,9 @@ export function CalendarNavigator({
   )
 
   return (
-    <div className="xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
+    // Grows into the page's height and hands it to the grid column, so a grid
+    // that grows (Month, cybond-specs#25) fills it; the others keep theirs.
+    <div className="flex grow flex-col xl:grid xl:grid-cols-[auto_minmax(0,1fr)] xl:gap-6">
       <aside aria-label="Mini calendar" className="hidden xl:block">
         <MiniMonth
           value={anchor}
@@ -203,7 +205,7 @@ export function CalendarNavigator({
       </aside>
       {/* The header lays out by its own width (a container query), not the
           viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
-      <div className="@container min-w-0">
+      <div className="@container flex min-w-0 grow flex-col">
         <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
           <div className="flex items-center gap-1">
             <Button
