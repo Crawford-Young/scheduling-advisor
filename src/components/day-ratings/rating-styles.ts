@@ -21,6 +21,28 @@ export const RATING_CHOSEN_CLASSES: Readonly<Record<DayRating, string>> = {
   5: 'data-[state=on]:bg-rating-5 data-[state=on]:text-rating-5-foreground data-[state=on]:hover:bg-rating-5 data-[state=on]:hover:text-rating-5-foreground',
 }
 
+/** A day or a lived week with no rating: one grey, in both themes. */
+export const NOT_RATED_CLASS = 'bg-muted-foreground/30'
+
+/** A week not yet lived: an empty outline. */
+export const AHEAD_CLASS = 'border border-muted-foreground/60'
+
+/** A cell's focus mark: shown on tap too, so the readout line has a visible source. */
+export const CELL_FOCUS_CLASS = 'outline-offset-1 focus:outline-2 focus:outline-foreground'
+
+/** A cell the grid's keyboard can land on: its position and its tab stop. */
+export interface GridCellProps {
+  readonly 'data-cell': ''
+  readonly 'data-row': number
+  readonly 'data-col': number
+  readonly tabIndex: 0 | -1
+}
+
+/** Marks a grid cell for `RatingGrid`'s roving focus; `current` is the one tab stop. */
+export function gridCellProps(row: number, col: number, current: boolean): GridCellProps {
+  return { 'data-cell': '', 'data-row': row, 'data-col': col, tabIndex: current ? 0 : -1 }
+}
+
 export const RATING_ICONS: Readonly<Record<DayRating, LucideIcon>> = {
   1: Frown,
   2: Annoyed,
