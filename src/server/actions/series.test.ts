@@ -1345,6 +1345,11 @@ describe('updateSeries', () => {
       })
       // The edit never moves the stored start.
       expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('startsAt')
+      // The stored mark carries the floor too, so a failed regeneration cannot
+      // let a later sweep generate before the first day.
+      expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({ generatedThrough: new Date(firstDay.getTime() - 1) }),
+      )
     })
 
     it('regenerates a series with no stored start over the sliding window from now', async () => {
@@ -1357,6 +1362,9 @@ describe('updateSeries', () => {
         from: NOW,
         to: new Date(NOW.getTime() + EIGHT_WEEKS_MS),
       })
+      expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({ generatedThrough: NOW }),
+      )
     })
   })
 })
