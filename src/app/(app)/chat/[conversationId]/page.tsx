@@ -6,14 +6,35 @@ import { eq, and, isNull } from 'drizzle-orm'
 import { getConversationMessages } from '@/server/queries/conversations'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
+import { getDayReflection } from '@/server/queries/day-reflection'
+import { buildReflectionPrompt } from '@/lib/day-check-in'
 import { FullPageChatLayout } from '@/components/chat/full-page-chat-layout'
 import React from 'react'
 
 interface PageProps {
   readonly params: Promise<{ conversationId: string }>
+  readonly searchParams: Promise<{ seed?: string | string[] }>
 }
 
-export default async function ChatPage({ params }: PageProps): Promise<React.JSX.Element> {
+/**
+ * The day reflection (cybond-specs#29) for an empty check-in chat opened with
+ * `?seed=day`: built on the server from the caller's own day, put in the
+ * composer as plain text, and sent (and paid for) only by the user.
+ */
+async function dayPrefill(
+  seed: string | string[] | undefined,
+  type: string,
+  messageCount: number,
+): Promise<string | undefined> {
+  if (seed !== 'day' || type !== 'check_in' || messageCount > 0) return undefined
+  const reflection = await getDayReflection()
+  return reflection === null ? undefined : buildReflectionPrompt(reflection)
+}
+
+export default async function ChatPage({
+  params,
+  searchParams,
+}: PageProps): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
 
@@ -37,6 +58,8 @@ export default async function ChatPage({ params }: PageProps): Promise<React.JSX
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
   ])
+  const { seed } = await searchParams
+  const prefill = await dayPrefill(seed, conversation.type, initialMessages.length)
 
   return (
     <FullPageChatLayout
@@ -52,6 +75,7 @@ export default async function ChatPage({ params }: PageProps): Promise<React.JSX
       initialMessages={initialMessages}
       tokenBalance={tokenBalance}
       signupDeal={signupDeal}
+      prefill={prefill}
     />
   )
 }

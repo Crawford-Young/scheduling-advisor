@@ -4,6 +4,8 @@ import ReflectionsPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
 const listConversationsMock = vi.hoisted(() => vi.fn())
+const getDayReflectionMock = vi.hoisted(() => vi.fn())
+const getTokenBalanceMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -21,6 +23,25 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/server/queries/conversations', () => ({
   listConversations: () => listConversationsMock(),
+}))
+vi.mock('@/server/queries/day-reflection', () => ({
+  getDayReflection: () => getDayReflectionMock(),
+}))
+vi.mock('@/server/queries/tokens', () => ({
+  getTokenBalance: (userId: string) => getTokenBalanceMock(userId),
+}))
+vi.mock('@/components/reflections/day-check-in', () => ({
+  DayCheckIn: ({
+    reflection,
+    canTalkToCy,
+  }: {
+    readonly reflection: { readonly dayLabel: string; readonly events: readonly unknown[] }
+    readonly canTalkToCy: boolean
+  }) => (
+    <section data-testid="day-check-in">
+      {reflection.dayLabel}: {reflection.events.length} events, Cy: {String(canTalkToCy)}
+    </section>
+  ),
 }))
 vi.mock('@/components/reflections/conversation-table', () => ({
   ConversationTable: ({
@@ -63,6 +84,10 @@ describe('ReflectionsPage', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
     listConversationsMock.mockReset().mockResolvedValue([])
+    getDayReflectionMock
+      .mockReset()
+      .mockResolvedValue({ dayLabel: 'Monday, December 7', events: [{}, {}] })
+    getTokenBalanceMock.mockReset().mockResolvedValue(3)
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -83,11 +108,45 @@ describe('ReflectionsPage', () => {
     expect(screen.getByTestId('stagger-reveal')).toHaveClass('mx-auto', 'max-w-5xl')
   })
 
-  // Data surface: the filter row sits 16px over the table it filters.
-  it('keeps the filter row tight to the table (space-y-4)', async () => {
+  // Sections sit 24px apart; within the list section the filter row sits
+  // 16px over the table it filters (data surface).
+  it('spaces the sections 24px apart and keeps the filter row tight to the table', async () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
-    expect(screen.getByTestId('stagger-reveal')).toHaveClass('space-y-4')
-    expect(screen.getByTestId('stagger-reveal')).not.toHaveClass('space-y-6')
+    const stagger = screen.getByTestId('stagger-reveal')
+    expect(stagger).toHaveClass('space-y-6')
+    const list = screen.getByText('filters').closest('.space-y-4')
+    expect(list).not.toBeNull()
+    expect(list).toHaveTextContent('0 conversations')
+    expect(stagger).toContainElement(list as HTMLElement)
+  })
+
+  // cybond-specs#29: today's check-in leads the page, above the filters.
+  it('leads with the Today check-in, above the filters', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    const today = screen.getByTestId('day-check-in')
+    expect(today).toHaveTextContent('Monday, December 7: 2 events, Cy: true')
+    expect(screen.getByTestId('stagger-reveal').firstElementChild).toContainElement(today)
+    expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
+  })
+
+  it('offers Cy only with at least one token', async () => {
+    getTokenBalanceMock.mockResolvedValueOnce(0)
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveTextContent('Cy: false')
+  })
+
+  it('hides Cy when the balance cannot be read, and still renders the page', async () => {
+    getTokenBalanceMock.mockRejectedValueOnce(new Error('db down'))
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveTextContent('Cy: false')
+    expect(screen.getByText('0 conversations, filtered: false')).toBeInTheDocument()
+  })
+
+  it('leaves the Today section out when the day cannot be read', async () => {
+    getDayReflectionMock.mockResolvedValueOnce(null)
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.queryByTestId('day-check-in')).toBeNull()
+    expect(screen.getByText('filters')).toBeInTheDocument()
   })
 
   // F-02: the table tells "nothing yet" apart from "nothing matches".
