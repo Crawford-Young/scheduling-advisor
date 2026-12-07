@@ -17,6 +17,7 @@ const createSeriesMock = vi.fn()
 const createDaySeriesMock = vi.fn()
 const createEventsMock = vi.fn()
 const moveEventsMock = vi.fn()
+const updateSeriesOccurrencesMock = vi.fn()
 const toastErrorMock = vi.fn()
 
 const onOpenChangeSpy = vi.fn<(open: boolean) => void>()
@@ -44,6 +45,7 @@ vi.mock('@/server/actions/chat-mutations', () => ({
 
 vi.mock('@/server/actions/event-bulk', () => ({
   moveEvents: (input: unknown) => moveEventsMock(input),
+  updateSeriesOccurrences: (input: unknown) => updateSeriesOccurrencesMock(input),
 }))
 
 // The props CalendarClient hands SelectionToolbar (rendered by the grid mock).
@@ -283,7 +285,7 @@ const STUB_UNFIXED_MOVED_VALUES: MockEventFormValues = {
  * What the real dialog emits on an UNTOUCHED save: its date/time fields hold
  * minutes, so a timed value is re-built without seconds, and an all-day value
  * is re-built as local 00:00–23:59 (cybond-specs#9). Neither need equal the
- * stored instants.
+ * stored instants. The seeded details are not emitted (unchanged list).
  */
 function untouchedSubmit(initial: Partial<MockEventFormValues> | undefined): MockEventFormValues {
   const start = new Date(initial!.startAt!)
@@ -292,6 +294,10 @@ function untouchedSubmit(initial: Partial<MockEventFormValues> | undefined): Moc
     new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, m).toISOString()
   return {
     ...initial,
+    // Edit mode emits `details` only when the list changed.
+    details: undefined,
+    // The library's 'default' colour is emitted as null (no colour).
+    color: initial!.color === 'default' ? null : initial!.color,
     title: initial!.title!,
     startAt: initial!.allDay ? day(start, 0, 0) : day(start, start.getHours(), start.getMinutes()),
     endAt: initial!.allDay ? day(end, 23, 59) : day(end, end.getHours(), end.getMinutes()),
@@ -986,6 +992,8 @@ function resetMocks(): void {
   createEventsMock.mockResolvedValue({ data: [] })
   moveEventsMock.mockClear()
   moveEventsMock.mockResolvedValue({ data: [] })
+  updateSeriesOccurrencesMock.mockClear()
+  updateSeriesOccurrencesMock.mockResolvedValue({ data: { count: 3 } })
   toastErrorMock.mockClear()
   onOpenChangeSpy.mockClear()
   lockedAnswers.length = 0
@@ -2741,5 +2749,406 @@ describe('CalendarClient — detail blocks in the event popover', () => {
     const extra = screen.getByTestId('popover-extra-evt-1')
     expect(extra).toHaveTextContent('Bring chalk')
     expect(within(extra).queryByRole('link', { name: 'Open session' })).not.toBeInTheDocument()
+  })
+})
+
+// ── This event / All in series (cybond-specs#26 part 2) ─────────────────────
+
+describe('CalendarClient — This event / All in series', () => {
+  beforeEach(resetMocks)
+
+  // evt-1 and evt-locked are occurrences of one series; evt-done is a one-off.
+  const SERIES_EVENTS = EVENTS.map((e) =>
+    e.id === 'evt-done' ? e : { ...e, seriesId: 'series-1' },
+  )
+
+  const MOVE_QUESTION =
+    'Move only this "Test event", or this one and every upcoming one in its series?'
+  const EDIT_QUESTION =
+    'Save the changes to only this "Test event", or to this one and every upcoming one in its series?'
+
+  function renderSeries(): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={SERIES_EVENTS}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        shareDetailsByDefault
+      />,
+    )
+  }
+
+  function token(): string | undefined {
+    return screen.getByTestId('week-calendar-view').dataset.resyncToken
+  }
+
+  async function settle(): Promise<void> {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  it('asks before saving a move, and "This event" moves only it via moveEvents', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+
+    expect(await screen.findByText(MOVE_QUESTION)).toBeInTheDocument()
+    await settle()
+    expect(moveEventsMock).not.toHaveBeenCalled()
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'This event' }))
+
+    await waitFor(() =>
+      expect(moveEventsMock).toHaveBeenCalledWith({
+        moves: [
+          { id: 'evt-1', startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' },
+        ],
+      }),
+    )
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('"All in series" moves it and the upcoming occurrences in one call', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-resize' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        startAt: '2026-01-06T09:00:00.000Z',
+        endAt: '2026-01-06T10:00:00.000Z',
+      }),
+    )
+    expect(moveEventsMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('sends allowFixed for a series occurrence the library confirmed as fixed', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move-fixed' }))
+    await screen.findByText(
+      'Move only this "Locked event", or this one and every upcoming one in its series?',
+    )
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+        eventId: 'evt-locked',
+        startAt: '2026-01-06T20:00:00.000Z',
+        endAt: '2026-01-06T21:00:00.000Z',
+        allowFixed: true,
+      }),
+    )
+  })
+
+  // resyncToken: Cancel undoes the library's optimistic move with an immediate
+  // bump and no refresh, since the stored rows never changed.
+  it('Cancel saves nothing and re-seeds the grid at once', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    expect(token()).toBe('0')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(token()).toBe('1'))
+    await settle()
+    expect(moveEventsMock).not.toHaveBeenCalled()
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(token()).toBe('1')
+  })
+
+  // resyncToken: the bump waits on the pending call. While the question is open
+  // or the series call is in flight the library keeps its optimistic move;
+  // only after the call settles does refreshAndResync() refresh and then bump.
+  it('bumps the token only after the series call settles', async () => {
+    let resolveCall: (value: unknown) => void = () => {}
+    updateSeriesOccurrencesMock.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCall = resolve
+      }),
+    )
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+    await waitFor(() => expect(updateSeriesOccurrencesMock).toHaveBeenCalledTimes(1))
+    await settle()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(token()).toBe('0')
+
+    resolveCall({ data: { count: 2 } })
+
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('toasts and still refreshes and re-seeds when "All in series" fails', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'This event is fixed' })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not reschedule — calendar restored'),
+    )
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('names the fixed occurrence when "All in series" is refused for one', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error: 'A fixed event in this series would move — change it individually or unfix it first',
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'A fixed event in this series would move — change it individually or unfix it first',
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('says a monthly or yearly series cannot move to another day here', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error:
+        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day',
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('asks nothing for a group drag, even one holding a series occurrence', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-group-move' }))
+
+    await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(/every upcoming one in its series/)).not.toBeInTheDocument()
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+  })
+
+  it('asks nothing when moving an event that is not in a series', async () => {
+    const user = userEvent.setup()
+    renderClient()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+
+    await waitFor(() => expect(moveEventsMock).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(/every upcoming one in its series/)).not.toBeInTheDocument()
+  })
+
+  it('asks after an edit Save, and "This event" saves it via updateEvent as before', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+
+    expect(await screen.findByText(EDIT_QUESTION)).toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+    await settle()
+    expect(updateEventMock).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'This event' }))
+
+    await waitFor(() =>
+      expect(updateEventMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          id: 'evt-1',
+          title: 'Edited title',
+          startAt: '2026-01-06T09:30:00.000Z',
+          endAt: '2026-01-06T10:30:00.000Z',
+        }),
+      ),
+    )
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('"All in series" sends only what the edit changed, with the new time', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    // evt-1 is stored public with no colour, so visibility stays out.
+    await waitFor(() =>
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        startAt: '2026-01-06T09:30:00.000Z',
+        endAt: '2026-01-06T10:30:00.000Z',
+        allDay: false,
+        fields: {
+          title: 'Edited title',
+          color: 'violet',
+          location: 'Office',
+          description: 'notes',
+          locationVisible: false,
+          descriptionVisible: true,
+          details: [{ id: 'n9', kind: 'note', text: 'Edited note', shared: false }],
+          remindMinutesBefore: 30,
+        },
+      }),
+    )
+    expect(updateEventMock).not.toHaveBeenCalled()
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('sends a fields-only edit without a time', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-min' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+        eventId: 'evt-1',
+        fields: { title: 'Minimal edit', location: null, description: null },
+      }),
+    )
+  })
+
+  it('turns Fixed off and moves the whole series, allowed by the library confirm', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-unfixed-moved' }))
+    await screen.findByText(
+      'Save the changes to only this "Locked event", or to this one and every upcoming one in its series?',
+    )
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(updateSeriesOccurrencesMock).toHaveBeenCalledWith({
+        eventId: 'evt-locked',
+        startAt: '2026-01-06T22:00:00.000Z',
+        endAt: '2026-01-06T23:00:00.000Z',
+        allDay: false,
+        fields: { fixed: false },
+        allowFixed: true,
+      }),
+    )
+  })
+
+  it('saves an unchanged edit as before, asking nothing', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    // Seeded from the props-mapped library event, so the seed equals the row.
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed-mapped' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-untouched' }))
+
+    await waitFor(() => expect(updateEventMock).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText(/every upcoming one in its series/)).not.toBeInTheDocument()
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+  })
+
+  it('Cancel after an edit Save saves nothing and re-seeds the grid once', async () => {
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save-then-close' }))
+    await screen.findByText(EDIT_QUESTION)
+    expect(token()).toBe('0')
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(token()).toBe('1'))
+    await settle()
+    expect(updateEventMock).not.toHaveBeenCalled()
+    expect(updateSeriesOccurrencesMock).not.toHaveBeenCalled()
+    expect(refreshMock).not.toHaveBeenCalled()
+    expect(token()).toBe('1')
+  })
+
+  it('says the series itself was not updated when only its write failed', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error:
+        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Upcoming events changed, but the series couldn't be updated — events added later may not match",
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(token()).toBe('1'))
+  })
+
+  it('toasts and still refreshes when an "All in series" edit fails', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({ error: 'Not found' })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    await user.click(await screen.findByRole('button', { name: 'event-form-save' }))
+    await screen.findByText(EDIT_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith('Could not save event — calendar restored'),
+    )
+    await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(token()).toBe('1'))
   })
 })

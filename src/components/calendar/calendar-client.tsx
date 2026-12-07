@@ -31,6 +31,7 @@ import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
 import { CalendarNavigator, type CalendarNav } from '@/components/calendar/calendar-navigator'
 import { CalendarViewSkeleton } from '@/components/calendar/week-calendar-skeleton'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
@@ -46,14 +47,27 @@ import {
 } from '@/components/forms/event-form-submit'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
-import { moveEvents } from '@/server/actions/event-bulk'
+import { moveEvents, updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { createDaySeries, createSeries } from '@/server/actions/series'
 import { deriveDaySeries } from '@/lib/day-series'
+import { seriesScopeEdit } from '@/lib/series-scope-edit'
+import {
+  SERIES_DAYS_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_UPDATE_ERROR,
+} from '@/lib/schemas/event-bulk'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
+
+/** "All in series" refusals toasted as they are, instead of the generic failure. */
+const SERIES_REFUSALS: readonly string[] = [
+  SERIES_FIXED_ERROR,
+  SERIES_DAYS_ERROR,
+  SERIES_UPDATE_ERROR,
+]
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -84,6 +98,11 @@ interface AppCalendarEvent {
   readonly tracked?: boolean
   /** Reminder lead time (cybond-specs#5); seeds the edit dialog's Remind me select. */
   readonly remindMinutesBefore?: RemindMinutesBefore | null
+  /**
+   * The series this occurrence belongs to (null/absent: a one-off). A change to
+   * one asks "This event / All in series" (cybond-specs#26 part 2).
+   */
+  readonly seriesId?: string | null
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -199,6 +218,9 @@ const MONTH_FILL_CLASS = cn(
   '[&>[role=grid]>[role=row]:not(:first-child)]:grow',
   '[&>[role=grid]>[role=row]:not(:first-child)]:basis-0',
 )
+
+const EDIT_FAILED = 'Could not save event — calendar restored'
+const MOVE_FAILED = 'Could not reschedule — calendar restored'
 
 /** The sleep toggle's label: it reads as what it shows, on = the shaded sleeping hours are visible. */
 const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
@@ -322,6 +344,9 @@ export function CalendarClient({
   // "This is a fixed event. Move anyway?" (cybond-specs#19): the library asks
   // it before a drag, resize, popover edit or delete touches a fixed event.
   const fixed = useFixedConfirm()
+  // "This event / All in series" (cybond-specs#26 part 2): asked when a single
+  // move/resize or an edit Save changes one occurrence of a series.
+  const seriesScope = useSeriesScope()
   // Memoized on the persisted rows: MonthCalendarView re-seeds whenever this
   // array's identity changes, so it changes only when a refresh delivers rows.
   const libraryEvents = React.useMemo(() => events.map(toLibraryEvent), [events])
@@ -367,10 +392,60 @@ export function CalendarClient({
     setEditTarget(libEvent)
   }
 
-  // Persists the finished edit.
+  // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
+  // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
+  // server-mutating path it ends in refreshAndResync(), success or error.
+  // Three refusals say what happened instead of the generic failure: another
+  // occurrence is fixed, a monthly or yearly series would change day, or the
+  // occurrences changed but the series did not.
+  function saveAllInSeries(input: Readonly<Record<string, unknown>>, failure: string): void {
+    startTransition(async () => {
+      const result = await updateSeriesOccurrences(input)
+      if ('error' in result) {
+        const { error } = result
+        toast.error(typeof error === 'string' && SERIES_REFUSALS.includes(error) ? error : failure)
+      }
+      refreshAndResync()
+    })
+  }
+
+  // Persists the finished edit. A save that changes a series occurrence asks
+  // "This event / All in series" first; an unchanged one (or a one-off) saves
+  // as before. resyncToken interaction: while the question is open the grid
+  // keeps the library's optimistic copy; Cancel re-seeds it at once
+  // (resyncNow(), nothing was stored), and both scopes bump only after their
+  // pending call settles (refreshAndResync()). editSavedRef is already set, so
+  // the edit dialog's close never adds a bump of its own.
   function handleEditSubmit(target: LibraryCalendarEvent, values: EventFormValues): void {
     editSavedRef.current = true
     setEditTarget(null)
+    const persisted = events.find((e) => e.id === target.id)
+    const seriesEdit = persisted?.seriesId == null ? null : seriesScopeEdit(values, persisted)
+    if (seriesEdit === null) {
+      saveEdit(target, values)
+      return
+    }
+    void seriesScope.ask({ title: target.title, action: 'edit' }).then((scope) => {
+      if (scope === null) resyncNow()
+      else if (scope === 'one') saveEdit(target, values)
+      else {
+        const { fields, ...time } = seriesEdit
+        saveAllInSeries(
+          {
+            eventId: target.id,
+            ...time,
+            ...(Object.keys(fields).length > 0 ? { fields } : {}),
+            // The library asked "Edit anyway?" before opening a locked event.
+            ...(target.locked === true ? { allowFixed: true } : {}),
+          },
+          EDIT_FAILED,
+        )
+      }
+    })
+  }
+
+  // The single-event save: one updateEvent call.
+  function saveEdit(target: LibraryCalendarEvent, values: EventFormValues): void {
     // Server truth: the PERSISTED row's flag, not the library's optimistic event.
     const storedFixed = events.find((e) => e.id === target.id)?.fixed ?? false
     startTransition(async () => {
@@ -400,7 +475,7 @@ export function CalendarClient({
           : {}),
       })
       if ('error' in result) {
-        toast.error('Could not save event — calendar restored')
+        toast.error(EDIT_FAILED)
       }
       refreshAndResync()
     })
@@ -457,7 +532,10 @@ export function CalendarClient({
   // call (one move per id; a later callback for the same id wins). The library
   // has already asked before touching a locked event (confirmLockedChange), so
   // a library-locked event (the flag it confirmed on) sends allowFixed.
-  // resyncToken: refreshAndResync() once.
+  // A single series occurrence asks "This event / All in series" first; a group
+  // drag and a one-off do not. resyncToken: refreshAndResync() once per saved
+  // scope, after its pending call settles; Cancel resyncNow() (the library
+  // already moved the chip, the stored row is unchanged).
   const handleTimeChange = useMicrotaskBatch<LibraryCalendarEvent>((moved) => {
     const byId = new Map(moved.map((e) => [e.id, e]))
     const latest = [...byId.values()]
@@ -467,12 +545,30 @@ export function CalendarClient({
       endAt: new Date(e.end).toISOString(),
     }))
     const anyFixed = latest.some((e) => e.locked === true)
-    startTransition(async () => {
-      const result = await moveEvents({ moves, ...(anyFixed ? { allowFixed: true } : {}) })
-      if ('error' in result) {
-        toast.error('Could not reschedule — calendar restored')
-      }
-      refreshAndResync()
+    const allowFixed = anyFixed ? { allowFixed: true } : {}
+    const saveMoves = (): void => {
+      startTransition(async () => {
+        const result = await moveEvents({ moves, ...allowFixed })
+        if ('error' in result) {
+          toast.error(MOVE_FAILED)
+        }
+        refreshAndResync()
+      })
+    }
+    const [only] = moves
+    const persisted = moves.length === 1 ? events.find((e) => e.id === only!.id) : undefined
+    if (persisted?.seriesId == null) {
+      saveMoves()
+      return
+    }
+    void seriesScope.ask({ title: persisted.title, action: 'move' }).then((scope) => {
+      if (scope === null) resyncNow()
+      else if (scope === 'one') saveMoves()
+      else
+        saveAllInSeries(
+          { eventId: only!.id, startAt: only!.startAt, endAt: only!.endAt, ...allowFixed },
+          MOVE_FAILED,
+        )
     })
   })
 
@@ -849,6 +945,7 @@ export function CalendarClient({
       </AlertDialog>
 
       {fixed.dialog}
+      {seriesScope.dialog}
     </>
   )
 }

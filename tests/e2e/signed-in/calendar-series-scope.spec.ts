@@ -1,0 +1,391 @@
+import type { Locator, Page } from '@playwright/test'
+import { test, expect } from '../support/signed-in'
+import { axeViolations } from '../support/axe'
+import {
+  deleteEventsTitled,
+  eventsTitled,
+  seededEventStart,
+  seedSeries,
+  seedUserEvents,
+  seriesRow,
+  type StoredUserEvent,
+} from '../support/database'
+import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+
+// "This event / All in series" (cybond-specs#26 part 2). Happy-dom has no
+// pointer layout and the unit suites mock the database, so the real drag, the
+// question, and updateSeriesOccurrences' one-statement shift (AT TIME ZONE and
+// make_interval on Postgres) are proven here. Every test seeds its own series
+// under its own title prefix in its own week, far past every other calendar
+// spec's range; its past occurrence sits weeks behind today, out of their way.
+const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+const SETTLE_TIMEOUT_MS = 10_000
+const DAY_MS = 86_400_000
+const HOUR_MS = 3_600_000
+const MINUTES_PER_HOUR = 60
+const DAYS_PER_WEEK = 7
+const WEEK_MS = DAYS_PER_WEEK * DAY_MS
+const DRAG_STEPS = 10
+// A press this far in from a chip's left edge lands on its title, below the
+// quick-action cluster across the chip's top.
+const CHIP_GRIP_INSET_PX = 12
+const FIRST_FREE_WEEK = 30
+// The past occurrence: this many weeks before the current one.
+const PAST_WEEKS_BACK = 3
+// Mid-morning UTC, inside the default 9-17 window.
+const MORNING_HOUR_UTC = 10
+const TUESDAY = 2
+const WEDNESDAY = 3
+const THEMES = ['light', 'dark'] as const
+const QUESTION_NAME = 'This event repeats'
+
+type Theme = (typeof THEMES)[number]
+
+/** Each test's week, as an offset from FIRST_FREE_WEEK, so no two tests share one. */
+const WEEKS = {
+  all: 0,
+  cancel: 1,
+  one: 2,
+  edit: 3,
+  oneOff: 4,
+  axe: 5,
+} as const
+
+/** The Sunday (00:00 UTC) of the current week. */
+async function thisSunday(): Promise<number> {
+  const seeded = await seededEventStart(SEEDED_TODAY_EVENT_TITLE)
+  const day = Date.UTC(seeded.getUTCFullYear(), seeded.getUTCMonth(), seeded.getUTCDate())
+  return day - seeded.getUTCDay() * DAY_MS
+}
+
+/** The Sunday (00:00 UTC) of the test's own week. */
+async function sundayOf(week: number): Promise<number> {
+  return (await thisSunday()) + (FIRST_FREE_WEEK + week) * WEEK_MS
+}
+
+function isoDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10)
+}
+
+function startOf(event: StoredUserEvent): number {
+  if (event.startAt === null) throw new Error(`${event.title} has no start`)
+  return event.startAt.getTime()
+}
+
+function endOf(event: StoredUserEvent): number {
+  if (event.endAt === null) throw new Error(`${event.title} has no end`)
+  return event.endAt.getTime()
+}
+
+/** A prefix unique to this test, cleared first so a retry starts over. */
+async function freshPrefix(slug: string): Promise<string> {
+  const prefix = `E2E scope ${slug}`
+  await deleteEventsTitled(prefix)
+  return prefix
+}
+
+interface SeededSeries {
+  readonly seriesId: string
+  /** The Tuesday-morning occurrence of the test's week: the one a test changes. */
+  readonly editedId: string
+  /** A pending occurrence weeks in the past. */
+  readonly pastId: string
+  /** A completed occurrence the week after the edited one. */
+  readonly completedId: string
+  /** Pending occurrences two and three weeks after the edited one. */
+  readonly upcomingIds: readonly string[]
+}
+
+/**
+ * A weekly Tuesday 10:00-11:00 UTC series: one occurrence weeks in the past,
+ * the edited one in the test's week, a completed one a week later, then two
+ * upcoming pending ones. Its generation mark sits past them all (and past the
+ * 8-week sliding window), so a calendar load generates nothing more.
+ */
+async function seedTuesdaySeries(title: string, sunday: number): Promise<SeededSeries> {
+  const tuesday = (weekStart: number): { startAt: Date; endAt: Date } => {
+    const start = weekStart + TUESDAY * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
+    return { startAt: new Date(start), endAt: new Date(start + HOUR_MS) }
+  }
+  const past = (await thisSunday()) - PAST_WEEKS_BACK * WEEK_MS
+  const { seriesId, eventIds } = await seedSeries({
+    title,
+    weekdays: [TUESDAY],
+    startMinutes: MORNING_HOUR_UTC * MINUTES_PER_HOUR,
+    durationMin: MINUTES_PER_HOUR,
+    generatedThrough: new Date(sunday + 4 * WEEK_MS),
+    occurrences: [
+      tuesday(past),
+      tuesday(sunday),
+      { ...tuesday(sunday + WEEK_MS), status: 'completed' },
+      tuesday(sunday + 2 * WEEK_MS),
+      tuesday(sunday + 3 * WEEK_MS),
+    ],
+  })
+  const [pastId, editedId, completedId, ...upcomingIds] = eventIds
+  if (pastId === undefined || editedId === undefined || completedId === undefined) {
+    throw new Error(`${title} was not seeded`)
+  }
+  return { seriesId, editedId, pastId, completedId, upcomingIds }
+}
+
+/** Each stored row's [start, end] by id. */
+async function timesById(prefix: string): Promise<Record<string, readonly [number, number]>> {
+  return Object.fromEntries(
+    (await eventsTitled(prefix)).map((e) => [e.id, [startOf(e), endOf(e)] as const]),
+  )
+}
+
+/** `before` with the rows in `moved` shifted by `deltaMs`. */
+function shifted(
+  before: Record<string, readonly [number, number]>,
+  moved: readonly string[],
+  deltaMs: number,
+): Record<string, readonly [number, number]> {
+  return Object.fromEntries(
+    Object.entries(before).map(([id, [start, end]]) =>
+      moved.includes(id) ? [id, [start + deltaMs, end + deltaMs]] : [id, [start, end]],
+    ),
+  )
+}
+
+async function openWeek(page: Page, sunday: number, theme?: Theme): Promise<Locator> {
+  if (theme !== undefined) {
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+  }
+  await page.goto(`/calendar?view=week&date=${isoDay(sunday + DAY_MS)}`)
+  if (theme !== undefined) {
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+  }
+  const region = page.getByRole('region', { name: 'Week calendar', exact: true })
+  await expect(region).toBeVisible()
+  // The route's reveal is a view transition; while it runs every press hits <html>.
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+  )
+  await page.waitForLoadState('networkidle')
+  return region
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** A column view's chip for `title` (its name is the title, a space, then the start time). */
+function chip(region: Locator, title: string): Locator {
+  return region.getByRole('button', { name: new RegExp(`^${escapeRegExp(title)} \\d`) })
+}
+
+function question(page: Page): Locator {
+  return page.getByRole('alertdialog', { name: QUESTION_NAME })
+}
+
+interface Point {
+  readonly x: number
+  readonly y: number
+}
+
+async function gripOf(target: Locator, label: string): Promise<Point> {
+  const box = await target.boundingBox()
+  if (box === null) throw new Error(`${label} has no box`)
+  return { x: box.x + CHIP_GRIP_INSET_PX, y: box.y + box.height / 2 }
+}
+
+async function cellCentre(region: Locator, day: number, hour: number): Promise<Point> {
+  const column = region.locator('div:has(> [data-drag-cell])').nth(day)
+  const box = await column.locator(':scope > [data-drag-cell]').nth(hour).boundingBox()
+  if (box === null) throw new Error(`cell ${day}/${hour} has no box`)
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+}
+
+/**
+ * Drags `title`'s Tuesday chip one column right and one hour row down:
+ * Wednesday, an hour later (a 25-hour shift).
+ */
+async function dragOneDayOneHourLater(page: Page, region: Locator, title: string): Promise<void> {
+  const from = await gripOf(chip(region, title), title)
+  const tuesdayCell = await cellCentre(region, TUESDAY, 1)
+  const wednesdayCellBelow = await cellCentre(region, WEDNESDAY, 2)
+  const to = {
+    x: from.x + (wednesdayCellBelow.x - tuesdayCell.x),
+    y: from.y + (wednesdayCellBelow.y - tuesdayCell.y),
+  }
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let step = 1; step <= DRAG_STEPS; step++) {
+    await page.mouse.move(
+      from.x + ((to.x - from.x) * step) / DRAG_STEPS,
+      from.y + ((to.y - from.y) * step) / DRAG_STEPS,
+    )
+  }
+  await page.mouse.up()
+}
+
+const SHIFT_MS = DAY_MS + HOUR_MS
+
+/**
+ * Every server action the page calls from now on, as its argument list (a POST
+ * carrying a `Next-Action` header, its arguments the JSON body).
+ */
+function recordServerActions(page: Page): unknown[][] {
+  const calls: unknown[][] = []
+  page.on('request', (request) => {
+    if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) return
+    calls.push(JSON.parse(request.postData() ?? '[]') as unknown[])
+  })
+  return calls
+}
+
+async function expectNoAxeViolations(page: Page): Promise<void> {
+  await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
+}
+
+test.describe('at 1280px', () => {
+  test.use({ viewport: DESKTOP_VIEWPORT })
+
+  test('"All in series" on a drag shifts the upcoming pending occurrences, never past or completed ones', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('all')
+    const sunday = await sundayOf(WEEKS.all)
+    const seeded = await seedTuesdaySeries(prefix, sunday)
+    const before = await timesById(prefix)
+    const region = await openWeek(page, sunday)
+
+    await dragOneDayOneHourLater(page, region, prefix)
+    await expect(question(page)).toContainText('every upcoming one in its series')
+    await question(page).getByRole('button', { name: 'All in series' }).click()
+
+    await expect
+      .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })
+      .toEqual(shifted(before, [seeded.editedId, ...seeded.upcomingIds], SHIFT_MS))
+    // The series' rule moves with them, so occurrences generated later land
+    // on Wednesday an hour later too.
+    expect(await seriesRow(seeded.seriesId)).toEqual({
+      title: prefix,
+      weekdays: [WEDNESDAY],
+      startMinutes: (MORNING_HOUR_UTC + 1) * MINUTES_PER_HOUR,
+      durationMin: MINUTES_PER_HOUR,
+    })
+    await expect(question(page)).toHaveCount(0)
+    await expect(chip(region, prefix)).toHaveCount(1)
+  })
+
+  test('Cancel leaves every occurrence, and the dragged chip, where they were', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('cancel')
+    const sunday = await sundayOf(WEEKS.cancel)
+    await seedTuesdaySeries(prefix, sunday)
+    const before = await timesById(prefix)
+    const region = await openWeek(page, sunday)
+    const startBox = await chip(region, prefix).boundingBox()
+    const calls = recordServerActions(page)
+
+    await dragOneDayOneHourLater(page, region, prefix)
+    await expect(question(page)).toBeVisible()
+    await question(page).getByRole('button', { name: 'Cancel' }).click()
+
+    await expect(question(page)).toHaveCount(0)
+    await expect.poll(async () => chip(region, prefix).boundingBox()).toEqual(startBox)
+    await page.waitForLoadState('networkidle')
+    expect(await timesById(prefix)).toEqual(before)
+    expect(calls).toEqual([])
+  })
+
+  test('"This event" moves only the dragged occurrence', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('one')
+    const sunday = await sundayOf(WEEKS.one)
+    const seeded = await seedTuesdaySeries(prefix, sunday)
+    const before = await timesById(prefix)
+    const region = await openWeek(page, sunday)
+
+    await dragOneDayOneHourLater(page, region, prefix)
+    await question(page).getByRole('button', { name: 'This event' }).click()
+
+    await expect
+      .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })
+      .toEqual(shifted(before, [seeded.editedId], SHIFT_MS))
+    await expect(question(page)).toHaveCount(0)
+  })
+
+  test('an edit-dialog Save on an occurrence asks, and "All in series" renames the upcoming ones and the series', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('edit')
+    const sunday = await sundayOf(WEEKS.edit)
+    const seeded = await seedTuesdaySeries(prefix, sunday)
+    const before = await timesById(prefix)
+    const region = await openWeek(page, sunday)
+    const renamed = `${prefix} renamed`
+
+    const grip = await gripOf(chip(region, prefix), prefix)
+    await page.mouse.click(grip.x, grip.y)
+    // The popover's Edit turns it into the library's short form; its Save opens
+    // the app's full edit dialog, seeded from it.
+    const popover = page.getByRole('dialog', { name: prefix, exact: true })
+    await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+    await popover.getByRole('button', { name: 'Save', exact: true }).click()
+    const edit = page.getByRole('dialog', { name: 'Edit event' })
+    await edit.getByLabel('Title').fill(renamed)
+    await edit.getByRole('button', { name: 'Save' }).click()
+    await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)
+    await question(page).getByRole('button', { name: 'All in series' }).click()
+
+    const titlesById = async (): Promise<Record<string, string>> =>
+      Object.fromEntries((await eventsTitled(prefix)).map((e) => [e.id, e.title]))
+    await expect.poll(titlesById, { timeout: SETTLE_TIMEOUT_MS }).toEqual({
+      [seeded.pastId]: prefix,
+      [seeded.editedId]: renamed,
+      [seeded.completedId]: prefix,
+      ...Object.fromEntries(seeded.upcomingIds.map((id) => [id, renamed])),
+    })
+    // Fill fields reach the series row too; nothing moved.
+    expect((await seriesRow(seeded.seriesId))?.title).toBe(renamed)
+    expect(await timesById(prefix)).toEqual(before)
+  })
+
+  test('dragging a one-off event asks nothing', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const prefix = await freshPrefix('one-off')
+    const sunday = await sundayOf(WEEKS.oneOff)
+    const start = sunday + TUESDAY * DAY_MS + MORNING_HOUR_UTC * HOUR_MS
+    await seedUserEvents([
+      { title: prefix, startAt: new Date(start), endAt: new Date(start + HOUR_MS) },
+    ])
+    const before = await timesById(prefix)
+    const region = await openWeek(page, sunday)
+
+    await dragOneDayOneHourLater(page, region, prefix)
+
+    await expect
+      .poll(() => timesById(prefix), { timeout: SETTLE_TIMEOUT_MS })
+      .toEqual(shifted(before, Object.keys(before), SHIFT_MS))
+    await expect(question(page)).toHaveCount(0)
+  })
+
+  for (const [themeIndex, theme] of THEMES.entries()) {
+    test(`the question has no axe violations in the ${theme} theme`, async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const prefix = await freshPrefix(`axe ${theme}`)
+      const sunday = await sundayOf(WEEKS.axe + themeIndex)
+      await seedTuesdaySeries(prefix, sunday)
+      const before = await timesById(prefix)
+      const region = await openWeek(page, sunday, theme)
+
+      await dragOneDayOneHourLater(page, region, prefix)
+      await expect(question(page)).toBeVisible()
+      await expectNoAxeViolations(page)
+      await question(page).getByRole('button', { name: 'Cancel' }).click()
+      await expect(question(page)).toHaveCount(0)
+      expect(await timesById(prefix)).toEqual(before)
+    })
+  }
+})

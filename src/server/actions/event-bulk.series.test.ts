@@ -1,0 +1,634 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+// cybond-specs#26 part 2: "All in series" applies one occurrence's edit to the
+// edited event and its series' FUTURE PENDING occurrences, for the session
+// user only. The drizzle-orm mock builds plain objects, so each test can read
+// back exactly which rows a WHERE names.
+
+// Reads: select(...).from(table).where(...).limit(1)
+const mockSelectLimit = vi.hoisted(() => vi.fn())
+const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
+const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
+const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
+
+// Writes: update(table).set(values).where(...)[.returning(...)]
+const mockUpdateReturning = vi.hoisted(() => vi.fn())
+const mockUpdateWhere = vi.hoisted(() =>
+  vi
+    .fn()
+    .mockImplementation(() =>
+      Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+    ),
+)
+const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
+const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+
+const mockLimit = vi.hoisted(() => vi.fn().mockResolvedValue({ success: true }))
+
+vi.mock('@/auth', () => ({
+  auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
+}))
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/db', () => ({
+  db: { select: mockSelect, update: mockUpdate, delete: vi.fn() },
+}))
+vi.mock('@/db/schema', () => ({
+  events: {
+    _: 'events',
+    id: 'events.id',
+    userId: 'events.userId',
+    seriesId: 'events.seriesId',
+    status: 'events.status',
+    fixed: 'events.fixed',
+    startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    allDay: 'events.allDay',
+  },
+  eventSeries: {
+    _: 'eventSeries',
+    id: 'eventSeries.id',
+    userId: 'eventSeries.userId',
+    freq: 'eventSeries.freq',
+    weekdays: 'eventSeries.weekdays',
+    dayOfMonth: 'eventSeries.dayOfMonth',
+    nthOrdinal: 'eventSeries.nthOrdinal',
+    nthWeekday: 'eventSeries.nthWeekday',
+    month: 'eventSeries.month',
+    startMinutes: 'eventSeries.startMinutes',
+    durationMin: 'eventSeries.durationMin',
+    timeZone: 'eventSeries.timeZone',
+    until: 'eventSeries.until',
+    startsAt: 'eventSeries.startsAt',
+    generatedThrough: 'eventSeries.generatedThrough',
+  },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  inArray: vi.fn((col: unknown, vals: unknown) => ({ op: 'inArray', col, vals })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
+}))
+
+import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
+import { revalidatePath } from 'next/cache'
+import { reportError } from '@/lib/report-error'
+import {
+  SERIES_DAYS_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_UPDATE_ERROR,
+} from '@/lib/schemas/event-bulk'
+
+const EVENT = '550e8400-e29b-41d4-a716-446655440000'
+const SERIES = '550e8400-e29b-41d4-a716-4466554400aa'
+const NOW = new Date('2026-01-01T12:00:00.000Z')
+// The edited occurrence, stored Monday 09:00–10:00 UTC.
+const STORED_START = '2026-01-05T09:00:00.000Z'
+const STORED_END = '2026-01-05T10:00:00.000Z'
+const HOUR_S = 3600
+
+interface EditedRow {
+  readonly seriesId: string | null
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+  readonly fixed: boolean
+}
+
+function edited(overrides: Partial<EditedRow> = {}): EditedRow {
+  return {
+    seriesId: SERIES,
+    startAt: new Date(STORED_START),
+    endAt: new Date(STORED_END),
+    allDay: false,
+    fixed: false,
+    ...overrides,
+  }
+}
+
+/**
+ * The series' stored rule, matching the edited row: weekly on Mondays at 04:00
+ * New York time (09:00 UTC in January) for an hour.
+ */
+function storedRule(
+  timeZone: string | null,
+  overrides: Readonly<Record<string, unknown>> = {},
+): Record<string, unknown> {
+  return {
+    freq: 'weekly',
+    weekdays: [1],
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
+    startMinutes: 240,
+    durationMin: 60,
+    timeZone,
+    until: null,
+    ...overrides,
+  }
+}
+
+/**
+ * Queues the reads in call order: the edited row, its series (rule), then —
+ * only for a time change without allowFixed — the fixed probe.
+ */
+function reads(
+  row: EditedRow | null = edited(),
+  timeZone: string | null = 'America/New_York',
+  fixedRows: readonly { id: string }[] = [],
+  rule: Readonly<Record<string, unknown>> = {},
+): void {
+  mockSelectLimit
+    .mockResolvedValueOnce(row === null ? [] : [row])
+    .mockResolvedValueOnce([storedRule(timeZone, rule)])
+    .mockResolvedValueOnce(fixedRows)
+}
+
+const USER = { op: 'eq', col: 'events.userId', val: 'user-123' }
+
+/** The rows "All in series" may touch: the edited one, or this series' future pending ones. */
+const TARGETS = {
+  op: 'and',
+  args: [
+    USER,
+    { op: 'eq', col: 'events.seriesId', val: SERIES },
+    {
+      op: 'or',
+      args: [
+        { op: 'eq', col: 'events.id', val: EVENT },
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'events.status', val: 'pending' },
+            { op: 'gt', col: 'events.startAt', val: NOW },
+          ],
+        },
+      ],
+    },
+  ],
+}
+
+/** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
+function wallClockShifted(column: string, zone: string, secs: number): unknown {
+  return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
+}
+
+const MOVE = {
+  eventId: EVENT,
+  startAt: '2026-01-05T10:00:00.000Z',
+  endAt: '2026-01-05T11:30:00.000Z',
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+  for (const m of [mockSelectLimit, mockUpdateReturning, mockLimit, mockUpdateWhere]) m.mockReset()
+  mockUpdateWhere.mockImplementation(() =>
+    Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+  )
+  mockLimit.mockResolvedValue({ success: true })
+  mockUpdateReturning.mockResolvedValue([{ id: EVENT }, { id: 'other' }])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('updateSeriesOccurrences guards', () => {
+  it('returns Unauthorized without a session and never reads', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'Unauthorized' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('returns Too many requests when rate limited', async () => {
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'Too many requests' })
+    expect(mockLimit).toHaveBeenCalledWith('user-123')
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid input before reading anything', async () => {
+    for (const input of [
+      { ...MOVE, eventId: 'nope' },
+      { ...MOVE, userId: 'other-user' },
+      { eventId: EVENT, startAt: MOVE.startAt },
+      { eventId: EVENT, endAt: MOVE.endAt },
+      { ...MOVE, endAt: MOVE.startAt },
+      { eventId: EVENT, allDay: true },
+      { eventId: EVENT },
+      { eventId: EVENT, fields: {} },
+      { eventId: EVENT, fields: { title: '' } },
+      { eventId: EVENT, fields: { tracked: true } },
+      { eventId: EVENT, fields: { startAt: MOVE.startAt } },
+    ]) {
+      const result = await updateSeriesOccurrences(input)
+      expect(result, JSON.stringify(input)).toHaveProperty('error')
+      expect((result as { error: unknown }).error).not.toBe('Not found')
+    }
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it("reads the edited event by id AND the session user, and refuses another user's", async () => {
+    reads(null)
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'Not found' })
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(1, {
+      op: 'and',
+      args: [{ op: 'eq', col: 'events.id', val: EVENT }, USER],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses an event that belongs to no series', async () => {
+    reads(edited({ seriesId: null }))
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'This event is not in a series' })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it("reads the series by id AND the session user, and refuses one that isn't theirs", async () => {
+    mockSelectLimit.mockResolvedValueOnce([edited()]).mockResolvedValueOnce([])
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'Not found' })
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'eventSeries.id', val: SERIES },
+        { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+      ],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses a time change for an event with no stored time', async () => {
+    reads(edited({ startAt: null, endAt: null }))
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'This event has no time' })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrences — time', () => {
+  it("shifts the edited event and the series' future pending occurrences in one statement", async () => {
+    reads()
+    const result = await updateSeriesOccurrences(MOVE)
+    expect(result).toEqual({ data: { count: 2 } })
+
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    // Start: one wall-clock hour later in the series' zone, on every row.
+    const start = set.startAt as { text: string; values: unknown[] }
+    expect(start.text).toMatch(/AT TIME ZONE/)
+    expect(start.text).toMatch(/make_interval\(secs => \?/)
+    expect(start.values).toEqual(['events.startAt', 'America/New_York', HOUR_S, 'America/New_York'])
+    // End: the new start plus the edited event's new length (1.5 h).
+    const end = set.endAt as { values: unknown[] }
+    expect(end.values).toEqual([start, HOUR_S * 1.5])
+    // A moved start re-arms each reminder; allDay was not sent, so it stays.
+    expect(set.reminderSentAt).toBeNull()
+    expect(set).not.toHaveProperty('allDay')
+    expect(set.updatedAt).toEqual(NOW)
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+  })
+
+  it('shifts in UTC when the series has no zone', async () => {
+    reads(edited(), null)
+    await updateSeriesOccurrences(MOVE)
+    const start = mockUpdateSet.mock.calls[0]![0].startAt as { values: unknown[] }
+    expect(start.values).toEqual(['events.startAt', 'UTC', HOUR_S, 'UTC'])
+  })
+
+  it('keeps the reminder armed on a resize that leaves the start alone', async () => {
+    reads()
+    await updateSeriesOccurrences({ ...MOVE, startAt: STORED_START })
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    // No shift: start_at is never rewritten through AT TIME ZONE (Postgres
+    // reads an ambiguous fall-back hour as standard time and would move the
+    // row an hour); each end is the row's own start plus the new length.
+    expect(set).not.toHaveProperty('startAt')
+    expect(set.endAt).toEqual(
+      expect.objectContaining({ op: 'sql', values: ['events.startAt', HOUR_S * 2.5] }),
+    )
+    expect((set.endAt as { text: string }).text).not.toMatch(/AT TIME ZONE/)
+    expect(set).not.toHaveProperty('reminderSentAt')
+    // No shift: the series' start and mark stay where they are.
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 240,
+      durationMin: 150,
+      updatedAt: NOW,
+    })
+  })
+
+  it('carries All day to every row when the edit sends it', async () => {
+    reads()
+    await updateSeriesOccurrences({ ...MOVE, allDay: true })
+    expect(mockUpdateSet.mock.calls[0]![0]).toMatchObject({ allDay: true })
+  })
+
+  it('writes no time when the edit sends the stored one', async () => {
+    reads()
+    await updateSeriesOccurrences({
+      eventId: EVENT,
+      startAt: STORED_START,
+      endAt: STORED_END,
+      allDay: false,
+      fields: { color: 'blue' },
+    })
+    const set = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(set).not.toHaveProperty('startAt')
+    expect(set).not.toHaveProperty('endAt')
+    expect(set).not.toHaveProperty('allDay')
+    // No time change: no fixed probe (only the edited row and series reads ran).
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+    // ...and the series row gets the fields, never its rule.
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { color: 'blue', updatedAt: NOW })
+  })
+})
+
+describe('updateSeriesOccurrences — the series rule', () => {
+  it('writes no series row when the sent time is the stored one and no field changes', async () => {
+    reads()
+    await updateSeriesOccurrences({ eventId: EVENT, startAt: STORED_START, endAt: STORED_END })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ _: 'events' }))
+  })
+
+  const SERIES_WHERE = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'eventSeries.id', val: SERIES },
+      { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+    ],
+  }
+
+  it("moves the series' rule with its occurrences, in one more user-scoped statement", async () => {
+    reads()
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ data: { count: 2 } })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ _: 'eventSeries' }))
+    // Monday 04:00 for an hour → Monday 05:00 for an hour and a half.
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 300,
+      durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
+      updatedAt: NOW,
+    })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_WHERE)
+  })
+
+  it('moves the mark and the start with the same SQL as the occurrences', async () => {
+    // Moving earlier without moving the mark loses the slot between the new
+    // time and the old mark for good; a start left behind floors a later
+    // rule edit after the first occurrence. NULL + an interval stays NULL.
+    reads(edited(), null)
+    await updateSeriesOccurrences({
+      eventId: EVENT,
+      startAt: '2026-01-05T08:00:00.000Z',
+      endAt: '2026-01-05T09:00:00.000Z',
+    })
+    const occurrence = mockUpdateSet.mock.calls[0]![0].startAt as { text: string }
+    const series = mockUpdateSet.mock.calls[1]![0] as Record<string, { text: string }>
+    expect(series.generatedThrough).toEqual({
+      op: 'sql',
+      text: occurrence.text,
+      values: ['eventSeries.generatedThrough', 'UTC', -HOUR_S, 'UTC'],
+    })
+    expect(series.startsAt).toEqual({
+      op: 'sql',
+      text: occurrence.text,
+      values: ['eventSeries.startsAt', 'UTC', -HOUR_S, 'UTC'],
+    })
+  })
+
+  it("moves the rule's weekdays when the move changes the day, in the series' zone", async () => {
+    reads()
+    // Monday 04:00 EST → Tuesday 08:00 EST: 28 wall-clock hours later.
+    await updateSeriesOccurrences({
+      eventId: EVENT,
+      startAt: '2026-01-06T13:00:00.000Z',
+      endAt: '2026-01-06T14:00:00.000Z',
+    })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 480,
+      durationMin: 60,
+      weekdays: [2],
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', 28 * HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        28 * HOUR_S,
+      ),
+      updatedAt: NOW,
+    })
+  })
+
+  it('writes the fields and the rule together', async () => {
+    reads()
+    await updateSeriesOccurrences({ ...MOVE, fields: { title: 'Gym' } })
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      title: 'Gym',
+      startMinutes: 300,
+      durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
+      updatedAt: NOW,
+    })
+  })
+
+  it('reports a failed series write after the occurrences moved, and says so', async () => {
+    reads()
+    const failure = new Error('neon down')
+    mockUpdateWhere
+      .mockImplementationOnce(() =>
+        Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+      )
+      .mockImplementationOnce(() => Promise.reject(failure))
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_UPDATE_ERROR })
+    expect(reportError).toHaveBeenCalledWith(failure)
+    // The occurrences did move: the calendar still refreshes.
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    expect(revalidatePath).toHaveBeenCalledWith('/habits')
+  })
+})
+
+// A monthly or yearly rule cannot follow a day-crossing move: the nth
+// ordinal, month-length clamps and leap years make the moved rule disagree
+// with the moved rows. Such a move is refused before anything is written.
+describe('updateSeriesOccurrences — monthly and yearly series', () => {
+  const MONTHLY_DAY = { freq: 'monthly', weekdays: null, dayOfMonth: 5 }
+  const MONTHLY_NTH = { freq: 'monthly', weekdays: null, nthOrdinal: 1, nthWeekday: 1 }
+  const YEARLY = { freq: 'yearly', weekdays: null, month: 1, dayOfMonth: 5 }
+  // Monday 04:00 EST → Tuesday 08:00 EST.
+  const NEXT_DAY = {
+    eventId: EVENT,
+    startAt: '2026-01-06T13:00:00.000Z',
+    endAt: '2026-01-06T14:00:00.000Z',
+  }
+  // Monday 04:00 EST → Sunday 04:00 EST.
+  const DAY_BEFORE = {
+    eventId: EVENT,
+    startAt: '2026-01-04T09:00:00.000Z',
+    endAt: '2026-01-04T10:00:00.000Z',
+  }
+
+  it.each([
+    ['a monthly day of month', MONTHLY_DAY, NEXT_DAY],
+    ['a monthly nth weekday', MONTHLY_NTH, DAY_BEFORE],
+    ['a yearly date', YEARLY, NEXT_DAY],
+  ])('refuses to move %s to another day, writing nothing', async (_, rule, move) => {
+    reads(edited(), 'America/New_York', [], rule)
+    expect(await updateSeriesOccurrences({ ...move, fields: { title: 'Gym' } })).toEqual({
+      error: SERIES_DAYS_ERROR,
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+    // Refused before the fixed probe: only the edited row and series were read.
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts a time move past midnight as another day', async () => {
+    // Monthly 23:00 EST + 2h = 01:00 the next day.
+    reads(edited(), 'America/New_York', [], { ...MONTHLY_DAY, startMinutes: 23 * 60 })
+    expect(
+      await updateSeriesOccurrences({
+        eventId: EVENT,
+        startAt: '2026-01-05T11:00:00.000Z',
+        endAt: '2026-01-05T12:00:00.000Z',
+      }),
+    ).toEqual({ error: SERIES_DAYS_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('says where to change the repeat rule instead', () => {
+    expect(SERIES_DAYS_ERROR).toMatch(/monthly or yearly/)
+    expect(SERIES_DAYS_ERROR).toMatch(/Habits page/)
+  })
+
+  it.each([
+    ['monthly', MONTHLY_NTH],
+    ['yearly', YEARLY],
+  ])('moves a %s series within the day, keeping its days', async (_, rule) => {
+    reads(edited(), 'America/New_York', [], rule)
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ data: { count: 2 } })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      startMinutes: 300,
+      durationMin: 90,
+      startsAt: wallClockShifted('eventSeries.startsAt', 'America/New_York', HOUR_S),
+      generatedThrough: wallClockShifted(
+        'eventSeries.generatedThrough',
+        'America/New_York',
+        HOUR_S,
+      ),
+      updatedAt: NOW,
+    })
+  })
+})
+
+describe('updateSeriesOccurrences — fixed', () => {
+  it('refuses to move a fixed edited event nobody confirmed, without probing the rest', async () => {
+    reads(edited({ fixed: true }), 'UTC', [{ id: EVENT }])
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: 'This event is fixed' })
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('refuses, naming the series, when ANOTHER occurrence it would move is fixed', async () => {
+    reads(edited(), 'UTC', [{ id: 'fixed-one' }])
+    expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_FIXED_ERROR })
+    expect(SERIES_FIXED_ERROR).toMatch(/fixed event in this series/i)
+    // The probe looks for a fixed row among exactly the target rows.
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(3, {
+      op: 'and',
+      args: [TARGETS, { op: 'eq', col: 'events.fixed', val: true }],
+    })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('moves fixed rows when allowFixed says a person confirmed', async () => {
+    reads(edited(), 'UTC', [{ id: 'fixed-one' }])
+    expect(await updateSeriesOccurrences({ ...MOVE, allowFixed: true })).toEqual({
+      data: { count: 2 },
+    })
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+
+  it('moves fixed rows when the same call un-fixes them', async () => {
+    reads(edited(), 'UTC', [{ id: 'fixed-one' }])
+    const result = await updateSeriesOccurrences({ ...MOVE, fields: { fixed: false } })
+    expect(result).toEqual({ data: { count: 2 } })
+    expect(mockUpdateSet.mock.calls[0]![0]).toMatchObject({ fixed: false })
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+
+  it('lets a non-time edit through on fixed rows, as updateEvent does', async () => {
+    reads(edited(), 'UTC', [{ id: 'fixed-one' }])
+    const result = await updateSeriesOccurrences({ eventId: EVENT, fields: { title: 'Gym' } })
+    expect(result).toEqual({ data: { count: 2 } })
+    expect(mockSelect).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('updateSeriesOccurrences — fields', () => {
+  it('writes the fields to the target rows and to the series row, both user-scoped', async () => {
+    reads()
+    const fields = {
+      title: 'Gym',
+      color: null,
+      location: 'Hall',
+      description: null,
+      visibility: 'friends',
+      locationVisible: true,
+      descriptionVisible: false,
+      fixed: true,
+      details: [{ kind: 'note', id: 'n1', text: 'Bring water', shared: false }],
+    }
+    const result = await updateSeriesOccurrences({ eventId: EVENT, fields })
+    expect(result).toEqual({ data: { count: 2 } })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, expect.objectContaining({ _: 'events' }))
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, { ...fields, updatedAt: NOW })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
+    // The series' fill fields follow, so occurrences generated later match.
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ _: 'eventSeries' }))
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { ...fields, updatedAt: NOW })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'eventSeries.id', val: SERIES },
+        { op: 'eq', col: 'eventSeries.userId', val: 'user-123' },
+      ],
+    })
+  })
+
+  it('re-arms the reminders when the lead time changes', async () => {
+    reads()
+    await updateSeriesOccurrences({ eventId: EVENT, fields: { remindMinutesBefore: 10 } })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
+      remindMinutesBefore: 10,
+      reminderSentAt: null,
+      updatedAt: NOW,
+    })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { remindMinutesBefore: 10, updatedAt: NOW })
+  })
+})

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { visibilitySchema } from '@/lib/schemas/visibility'
+import { updateEventSchema } from '@/lib/schemas/event'
 
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
@@ -59,3 +60,76 @@ export type SharedEventPatch = z.infer<typeof sharedEventPatchSchema>
 export const editEventsSchema = z
   .object({ ids: idsSchema, patch: sharedEventPatchSchema, allowFixed })
   .strict()
+
+/**
+ * What "All in series" (cybond-specs#26 part 2) can carry from one edited
+ * occurrence to the rest: the edit dialog's fields, never its time (the time
+ * travels as a shift, below) and never tracking (a series setting).
+ */
+export const seriesOccurrenceFieldsSchema = updateEventSchema
+  .pick({
+    title: true,
+    description: true,
+    location: true,
+    color: true,
+    visibility: true,
+    locationVisible: true,
+    descriptionVisible: true,
+    fixed: true,
+    details: true,
+    remindMinutesBefore: true,
+  })
+  .strict()
+
+export type SeriesOccurrenceFields = z.infer<typeof seriesOccurrenceFieldsSchema>
+
+/**
+ * One occurrence's edit applied to it and its series' upcoming occurrences:
+ * its new `startAt`/`endAt` (always together; `allDay` only with them) become
+ * a wall-clock shift and a length, and/or `fields` are written as they are.
+ */
+export const updateSeriesOccurrencesSchema = z
+  .object({
+    eventId: z.uuid(),
+    startAt: z.iso.datetime().optional(),
+    endAt: z.iso.datetime().optional(),
+    allDay: z.boolean().optional(),
+    fields: seriesOccurrenceFieldsSchema.optional(),
+    allowFixed,
+  })
+  .strict()
+  .refine((u) => (u.startAt === undefined) === (u.endAt === undefined), {
+    message: 'startAt and endAt go together',
+    path: ['endAt'],
+  })
+  .refine((u) => u.allDay === undefined || u.startAt !== undefined, {
+    message: 'allDay needs startAt and endAt',
+    path: ['allDay'],
+  })
+  .refine(
+    (u) =>
+      u.startAt === undefined ||
+      u.endAt === undefined ||
+      new Date(u.endAt).getTime() > new Date(u.startAt).getTime(),
+    { message: 'endAt must be after startAt', path: ['endAt'] },
+  )
+  .refine((u) => u.startAt !== undefined || Object.keys(u.fields ?? {}).length > 0, {
+    message: 'Nothing to change',
+  })
+
+export type UpdateSeriesOccurrences = z.infer<typeof updateSeriesOccurrencesSchema>
+
+/** "All in series" refused: an occurrence other than the edited one is fixed. */
+export const SERIES_FIXED_ERROR =
+  'A fixed event in this series would move — change it individually or unfix it first'
+
+/**
+ * "All in series" refused: a monthly or yearly series moved to another day
+ * (its rule cannot follow the moved occurrences exactly).
+ */
+export const SERIES_DAYS_ERROR =
+  'This series repeats monthly or yearly — change its repeat rule on the Habits page to move it to another day'
+
+/** "All in series" changed the occurrences, but the series row's write failed. */
+export const SERIES_UPDATE_ERROR =
+  "Upcoming events changed, but the series couldn't be updated — events added later may not match"
