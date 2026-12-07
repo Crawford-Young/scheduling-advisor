@@ -313,6 +313,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
 
   const now = new Date()
+  // The regeneration window, floored at the series' first day (#202). The stored
+  // mark carries the same floor, so a regeneration that fails after the UPDATE
+  // cannot let a later sweep generate before the first day.
+  const editWindow = ruleEditWindow(now, {
+    startsAt: current.startsAt,
+    timeZone: merged.timeZone ?? null,
+  })
   const updateValues: Partial<SeriesInsert> = {
     title: merged.title,
     description: merged.description ?? null,
@@ -338,7 +345,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     until: merged.until ?? null,
     updatedAt: now,
   }
-  if (ruleChanged) updateValues.generatedThrough = now
+  if (ruleChanged) updateValues.generatedThrough = editWindow.from
 
   const [updated] = await db
     .update(eventSeries)
@@ -355,7 +362,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     // Never before the series' first day; one starting past the horizon is
     // rebuilt there instead of lost (#202).
     await db.delete(events).where(futurePendingOccurrences(id, userId, now))
-    await generateEventsForSeries(updated, now, ruleEditWindow(now, updated))
+    await generateEventsForSeries(updated, now, editWindow)
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
