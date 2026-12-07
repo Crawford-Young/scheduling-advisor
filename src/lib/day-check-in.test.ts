@@ -1,0 +1,309 @@
+import { describe, expect, it } from 'vitest'
+import {
+  MAX_DAY_EVENTS,
+  WHOLE_EVENT_ITEM_ID,
+  buildReflectionPrompt,
+  dailyCheckInTitle,
+  formatDayLabel,
+  formatEventTime,
+  readWholeEventCheckIn,
+  saveDayCheckInSchema,
+  sessionAnswer,
+  toReflectionEvent,
+  wholeEventResults,
+  zonedDayBounds,
+  type DayReflection,
+} from './day-check-in'
+import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
+
+const EVENT_A = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const EVENT_B = '1c9e2b7a-3d4f-4a5b-8c6d-7e8f9a0b1c2d'
+
+describe('zonedDayBounds', () => {
+  it('is the viewer’s own midnight to midnight, not the host’s', () => {
+    // 03:00 UTC on Dec 8 is still Dec 7 in New York (UTC-5).
+    const bounds = zonedDayBounds(new Date('2026-12-08T03:00:00Z'), 'America/New_York')
+    expect(bounds.start.toISOString()).toBe('2026-12-07T05:00:00.000Z')
+    expect(bounds.end.toISOString()).toBe('2026-12-08T05:00:00.000Z')
+  })
+
+  it('is 23 hours on a spring-forward day', () => {
+    const bounds = zonedDayBounds(new Date('2026-03-08T15:00:00Z'), 'America/New_York')
+    expect(bounds.end.getTime() - bounds.start.getTime()).toBe(23 * 60 * 60 * 1000)
+  })
+
+  it('is the UTC day in UTC', () => {
+    const bounds = zonedDayBounds(new Date('2026-12-07T23:59:00Z'), 'UTC')
+    expect(bounds.start.toISOString()).toBe('2026-12-07T00:00:00.000Z')
+    expect(bounds.end.toISOString()).toBe('2026-12-08T00:00:00.000Z')
+  })
+})
+
+describe('labels', () => {
+  it('names the day in the viewer’s zone', () => {
+    expect(formatDayLabel(new Date('2026-12-08T03:00:00Z'), 'America/New_York')).toBe(
+      'Monday, December 7',
+    )
+  })
+
+  it('formats a timed event’s start with plain spaces', () => {
+    expect(formatEventTime(new Date('2026-12-07T14:30:00Z'), false, 'America/New_York')).toBe(
+      '9:30 AM',
+    )
+  })
+
+  it('reads an all-day event as All day', () => {
+    expect(formatEventTime(new Date('2026-12-07T05:00:00Z'), true, 'America/New_York')).toBe(
+      'All day',
+    )
+  })
+
+  it('titles the chat with the viewer’s date, like other daily check-ins', () => {
+    expect(dailyCheckInTitle(new Date('2026-12-08T03:00:00Z'), 'America/New_York')).toBe(
+      'December 7, 2026 daily check-in',
+    )
+  })
+})
+
+describe('saveDayCheckInSchema', () => {
+  it('accepts did and didn’t answers with an optional note, trimmed', () => {
+    const parsed = saveDayCheckInSchema.parse({
+      entries: [
+        { eventId: EVENT_A, answer: 'did', note: '  felt strong  ' },
+        { eventId: EVENT_B, answer: 'didnt' },
+      ],
+    })
+    expect(parsed.entries[0]!.note).toBe('felt strong')
+    expect(parsed.entries[1]!.note).toBeUndefined()
+  })
+
+  it('rejects an extra key such as userId', () => {
+    expect(
+      saveDayCheckInSchema.safeParse({
+        entries: [{ eventId: EVENT_A, answer: 'did' }],
+        userId: 'someone-else',
+      }).success,
+    ).toBe(false)
+    expect(
+      saveDayCheckInSchema.safeParse({
+        entries: [{ eventId: EVENT_A, answer: 'did', userId: 'someone-else' }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it('rejects a malformed id, an unknown answer, an empty list and duplicates', () => {
+    const bad = [
+      { entries: [{ eventId: 'not-a-uuid', answer: 'did' }] },
+      { entries: [{ eventId: EVENT_A, answer: 'maybe' }] },
+      { entries: [] },
+      {
+        entries: [
+          { eventId: EVENT_A, answer: 'did' },
+          { eventId: EVENT_A, answer: 'didnt' },
+        ],
+      },
+    ]
+    for (const input of bad) expect(saveDayCheckInSchema.safeParse(input).success).toBe(false)
+  })
+
+  it('caps the list and the note', () => {
+    const tooMany = Array.from({ length: MAX_DAY_EVENTS + 1 }, (_, i) => ({
+      eventId: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+      answer: 'did',
+    }))
+    expect(saveDayCheckInSchema.safeParse({ entries: tooMany }).success).toBe(false)
+    expect(
+      saveDayCheckInSchema.safeParse({
+        entries: [{ eventId: EVENT_A, answer: 'did', note: 'x'.repeat(MAX_NOTE_LENGTH + 1) }],
+      }).success,
+    ).toBe(false)
+  })
+})
+
+describe('whole-event check-ins', () => {
+  it('stores one result for the whole event: done, or skipped', () => {
+    expect(wholeEventResults('did', 'felt strong')).toEqual([
+      { itemId: WHOLE_EVENT_ITEM_ID, status: 'done', note: 'felt strong' },
+    ])
+    expect(wholeEventResults('didnt', undefined)).toEqual([
+      { itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' },
+    ])
+    expect(wholeEventResults('didnt', '')).toEqual([
+      { itemId: WHOLE_EVENT_ITEM_ID, status: 'skipped' },
+    ])
+  })
+
+  it('reads its own shape back, and nothing else', () => {
+    expect(readWholeEventCheckIn(null, wholeEventResults('did', 'ok'))).toEqual({
+      answer: 'did',
+      note: 'ok',
+    })
+    expect(readWholeEventCheckIn(null, wholeEventResults('didnt', undefined))).toEqual({
+      answer: 'didnt',
+      note: '',
+    })
+    // A session check-in names its route and its items.
+    expect(readWholeEventCheckIn('main', wholeEventResults('did', undefined))).toBeNull()
+    expect(readWholeEventCheckIn(null, [{ itemId: 'squat', status: 'done' }])).toBeNull()
+    expect(
+      readWholeEventCheckIn(null, [
+        ...wholeEventResults('did', undefined),
+        { itemId: 'squat', status: 'done' },
+      ]),
+    ).toBeNull()
+  })
+
+  it('reads a session check-in as did when anything was done or partly done', () => {
+    expect(sessionAnswer([{ itemId: 'a', status: 'skipped' }])).toBe('didnt')
+    expect(
+      sessionAnswer([
+        { itemId: 'a', status: 'skipped' },
+        { itemId: 'b', status: 'partial' },
+      ]),
+    ).toBe('did')
+  })
+})
+
+describe('buildReflectionPrompt', () => {
+  const reflection: DayReflection = {
+    dayLabel: 'Monday, December 7',
+    events: [
+      {
+        id: EVENT_A,
+        title: 'Gym',
+        timeLabel: '9:00 AM',
+        answer: 'did',
+        note: 'felt\n strong',
+        checkedIn: true,
+        sessionCheckIn: false,
+      },
+      {
+        id: EVENT_B,
+        title: 'Deep work',
+        timeLabel: '2:00 PM',
+        answer: 'didnt',
+        note: '',
+        checkedIn: true,
+        sessionCheckIn: false,
+      },
+      {
+        id: 'c',
+        title: 'Review',
+        timeLabel: 'All day',
+        answer: null,
+        note: '',
+        checkedIn: false,
+        sessionCheckIn: false,
+      },
+      {
+        id: 'd',
+        title: 'Errand',
+        timeLabel: '5:00 PM',
+        answer: 'did',
+        note: '',
+        checkedIn: false,
+        sessionCheckIn: false,
+      },
+    ],
+  }
+
+  it('lists every event with what happened and asks for help going forward', () => {
+    expect(buildReflectionPrompt(reflection)).toBe(
+      [
+        'Here is how my day went (Monday, December 7):',
+        '- 9:00 AM Gym: did it. Note: felt strong',
+        "- 2:00 PM Deep work: didn't do it.",
+        '- All day Review: not checked in.',
+        '- 5:00 PM Errand: not checked in.',
+        '',
+        'Help me improve my schedule going forward, and help me work through anything that frustrated me today.',
+      ].join('\n'),
+    )
+  })
+
+  it('reads a checked-in event with no readable answer as not checked in', () => {
+    const prompt = buildReflectionPrompt({
+      dayLabel: 'Monday, December 7',
+      events: [{ ...reflection.events[0]!, answer: null }],
+    })
+    expect(prompt.split('\n')[1]).toBe('- 9:00 AM Gym: not checked in.')
+  })
+
+  it('still asks when the day had no events', () => {
+    expect(buildReflectionPrompt({ dayLabel: 'Monday, December 7', events: [] })).toBe(
+      [
+        'Here is how my day went (Monday, December 7):',
+        '- Nothing was on my calendar.',
+        '',
+        'Help me improve my schedule going forward, and help me work through anything that frustrated me today.',
+      ].join('\n'),
+    )
+  })
+})
+
+describe('toReflectionEvent', () => {
+  const row = {
+    id: EVENT_A,
+    title: 'Gym',
+    startAt: new Date('2026-12-07T14:00:00Z'),
+    allDay: false,
+  }
+  const base = { id: EVENT_A, title: 'Gym', timeLabel: '9:00 AM' }
+  const zone = 'America/New_York'
+
+  it('leaves an event with no check-in unanswered', () => {
+    expect(toReflectionEvent(row, null, zone)).toEqual({
+      ...base,
+      answer: null,
+      note: '',
+      checkedIn: false,
+      sessionCheckIn: false,
+    })
+  })
+
+  it('reads a day check-in back with its note', () => {
+    const checkIn = { routeId: null, results: wholeEventResults('didnt', 'too tired') }
+    expect(toReflectionEvent(row, checkIn, zone)).toEqual({
+      ...base,
+      answer: 'didnt',
+      note: 'too tired',
+      checkedIn: true,
+      sessionCheckIn: false,
+    })
+  })
+
+  it('marks a session check-in read-only and answers it from its items', () => {
+    const checkIn = { routeId: 'main', results: [{ itemId: 'squat', status: 'partial' as const }] }
+    expect(toReflectionEvent(row, checkIn, zone)).toEqual({
+      ...base,
+      answer: 'did',
+      note: '',
+      checkedIn: true,
+      sessionCheckIn: true,
+    })
+  })
+
+  it('keeps an unreadable session check-in read-only but unanswered', () => {
+    expect(toReflectionEvent(row, { routeId: 'main', results: null }, zone)).toEqual({
+      ...base,
+      answer: null,
+      note: '',
+      checkedIn: false,
+      sessionCheckIn: true,
+    })
+  })
+
+  it('treats an unreadable or foreign route-less row as unanswered', () => {
+    const unanswered = {
+      ...base,
+      answer: null,
+      note: '',
+      checkedIn: false,
+      sessionCheckIn: false,
+    }
+    expect(toReflectionEvent(row, { routeId: null, results: null }, zone)).toEqual(unanswered)
+    expect(
+      toReflectionEvent(row, { routeId: null, results: [{ itemId: 'x', status: 'done' }] }, zone),
+    ).toEqual(unanswered)
+  })
+})

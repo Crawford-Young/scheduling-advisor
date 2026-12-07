@@ -1,0 +1,160 @@
+import { render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import ChatPage from './page'
+
+const authMock = vi.hoisted(() => vi.fn())
+const whereMock = vi.hoisted(() => vi.fn())
+const messagesMock = vi.hoisted(() => vi.fn())
+const balanceMock = vi.hoisted(() => vi.fn())
+const reflectionMock = vi.hoisted(() => vi.fn())
+
+vi.mock('@/auth', () => ({ auth: () => authMock() }))
+vi.mock('next/navigation', () => ({
+  redirect: vi.fn(() => {
+    throw new Error('REDIRECT')
+  }),
+  notFound: vi.fn(() => {
+    throw new Error('NOT_FOUND')
+  }),
+}))
+vi.mock('@/db', () => ({
+  db: { select: () => ({ from: () => ({ where: (cond: unknown) => whereMock(cond) }) }) },
+}))
+vi.mock('@/server/queries/conversations', () => ({
+  getConversationMessages: (id: string) => messagesMock(id),
+}))
+vi.mock('@/server/queries/tokens', () => ({
+  getTokenBalance: (userId: string) => balanceMock(userId),
+}))
+vi.mock('@/server/queries/day-reflection', () => ({
+  getDayReflection: () => reflectionMock(),
+}))
+vi.mock('@/server/promotions', () => ({ getActiveSignupDeal: async () => null }))
+vi.mock('@/components/chat/full-page-chat-layout', () => ({
+  FullPageChatLayout: ({
+    conversation,
+    tokenBalance,
+    prefill,
+  }: {
+    readonly conversation: { readonly id: string; readonly type: string }
+    readonly tokenBalance: number
+    readonly prefill?: string
+  }) => (
+    <div
+      data-testid="layout"
+      data-id={conversation.id}
+      data-type={conversation.type}
+      data-balance={tokenBalance}
+      data-prefill={prefill ?? 'none'}
+    />
+  ),
+}))
+
+const NOW = new Date('2026-12-07T20:00:00Z')
+
+function row(type: 'check_in' | 'general'): Record<string, unknown> {
+  return {
+    id: 'conv-1',
+    type,
+    model: null,
+    title: 'December 7, 2026 daily check-in',
+    createdAt: NOW,
+    updatedAt: NOW,
+  }
+}
+
+const REFLECTION = {
+  dayLabel: 'Monday, December 7',
+  events: [
+    {
+      id: 'e1',
+      title: 'Walk',
+      timeLabel: '8:00 AM',
+      answer: 'did',
+      note: 'Felt good',
+      checkedIn: true,
+      sessionCheckIn: false,
+    },
+  ],
+}
+
+function renderPage(seed?: string): Promise<void> {
+  return ChatPage({
+    params: Promise.resolve({ conversationId: 'conv-1' }),
+    searchParams: Promise.resolve(seed === undefined ? {} : { seed }),
+  }).then((ui) => {
+    render(ui)
+  })
+}
+
+function prefill(): string | null {
+  return screen.getByTestId('layout').getAttribute('data-prefill')
+}
+
+describe('ChatPage', () => {
+  beforeEach(() => {
+    authMock.mockReset().mockResolvedValue({ user: { id: 'user-1' } })
+    whereMock.mockReset().mockResolvedValue([row('check_in')])
+    messagesMock.mockReset().mockResolvedValue([])
+    balanceMock.mockReset().mockResolvedValue(4)
+    reflectionMock.mockReset().mockResolvedValue(REFLECTION)
+  })
+
+  it('redirects to /login when signed out', async () => {
+    authMock.mockResolvedValueOnce(null as never)
+    await expect(renderPage()).rejects.toThrow('REDIRECT')
+  })
+
+  it('is not found when the conversation is not the caller’s', async () => {
+    whereMock.mockResolvedValueOnce([])
+    await expect(renderPage()).rejects.toThrow('NOT_FOUND')
+  })
+
+  it('renders the conversation with the caller’s balance and no prefill', async () => {
+    await renderPage()
+    const layout = screen.getByTestId('layout')
+    expect(layout).toHaveAttribute('data-id', 'conv-1')
+    expect(layout).toHaveAttribute('data-balance', '4')
+    expect(balanceMock).toHaveBeenCalledWith('user-1')
+    expect(prefill()).toBe('none')
+    expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#29: the day reflection seeds an empty check-in chat; the
+  // prompt is built on the server from the caller's own day.
+  it('seeds an empty check-in chat with the day when seed=day', async () => {
+    await renderPage('day')
+    expect(prefill()).toBe(
+      [
+        'Here is how my day went (Monday, December 7):',
+        '- 8:00 AM Walk: did it. Note: Felt good',
+        '',
+        'Help me improve my schedule going forward, and help me work through anything that frustrated me today.',
+      ].join('\n'),
+    )
+  })
+
+  it('does not seed a chat that already has messages', async () => {
+    messagesMock.mockResolvedValueOnce([{ id: 'm1', role: 'user', content: 'hi' }])
+    await renderPage('day')
+    expect(prefill()).toBe('none')
+    expect(reflectionMock).not.toHaveBeenCalled()
+  })
+
+  it('does not seed a general chat', async () => {
+    whereMock.mockResolvedValueOnce([row('general')])
+    await renderPage('day')
+    expect(prefill()).toBe('none')
+  })
+
+  it('ignores any other seed value', async () => {
+    await renderPage('week')
+    expect(prefill()).toBe('none')
+  })
+
+  it('does not seed when the day cannot be read', async () => {
+    reflectionMock.mockResolvedValueOnce(null)
+    await renderPage('day')
+    expect(prefill()).toBe('none')
+  })
+})

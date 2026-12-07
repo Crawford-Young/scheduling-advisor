@@ -6,12 +6,28 @@ import { listConversations, type ConversationRow } from '@/server/queries/conver
 import { ConversationTable } from '@/components/reflections/conversation-table'
 import { ConversationFilters } from '@/components/reflections/conversation-filters'
 import { NewConversationButton } from '@/components/reflections/new-conversation-button'
+import { DayCheckIn } from '@/components/reflections/day-check-in'
+import { getDayReflection } from '@/server/queries/day-reflection'
+import { getTokenBalance } from '@/server/queries/tokens'
+import { logger } from '@/lib/logger'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 
 type ConversationType = ConversationRow['type']
 
 const FILTER_TYPES: readonly ConversationType[] = ['check_in', 'general']
+// The chat route refuses a run below one credit, so the Cy hand-off needs one.
+const MIN_CHAT_CREDITS = 1
+
+/** Whether to offer the Cy hand-off; a failed balance read hides it. */
+async function canTalkToCy(userId: string): Promise<boolean> {
+  try {
+    return (await getTokenBalance(userId)) >= MIN_CHAT_CREDITS
+  } catch (error) {
+    logger.error({ error }, 'reflections balance read failed')
+    return false
+  }
+}
 
 function resolveFilter(type: string | undefined): ConversationType | 'all' {
   return FILTER_TYPES.includes(type as ConversationType) ? (type as ConversationType) : 'all'
@@ -30,7 +46,11 @@ export default async function ReflectionsPage({
   const { type, q } = await searchParams
   const filter = resolveFilter(type)
 
-  const allConversations = await listConversations()
+  const [allConversations, reflection, offerCy] = await Promise.all([
+    listConversations(),
+    getDayReflection(),
+    canTalkToCy(session.user.id),
+  ])
   const conversations = allConversations
     .filter((c) => filter === 'all' || c.type === filter)
     .filter((c) => !q || (c.title ?? '').toLowerCase().includes(q.toLowerCase()))
@@ -42,13 +62,17 @@ export default async function ReflectionsPage({
             in-flow box and open a space-y gap for it. */}
         <div>
           <h1 className="sr-only">Reflections</h1>
-          {/* Data surface: the control row sits 16px over the table it filters. */}
-          <StaggerReveal className="mx-auto max-w-5xl space-y-4">
-            <div className="flex flex-wrap items-center gap-3">
-              <ConversationFilters />
-              <NewConversationButton />
+          {/* Sections 24px apart; today's check-in (cybond-specs#29) leads. */}
+          <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+            {reflection !== null && <DayCheckIn reflection={reflection} canTalkToCy={offerCy} />}
+            {/* Data surface: the control row sits 16px over the table it filters. */}
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center gap-3">
+                <ConversationFilters />
+                <NewConversationButton />
+              </div>
+              <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
             </div>
-            <ConversationTable conversations={conversations} filtered={filter !== 'all' || !!q} />
           </StaggerReveal>
         </div>
       </ViewTransition>

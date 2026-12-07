@@ -30,6 +30,7 @@ type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 // sweep's strict `startAt > generatedThrough` check makes the anchor
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
+const RULE_FLOOR_OFFSET_MS = 1
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -313,6 +314,13 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
 
   const now = new Date()
+  // The regeneration window, floored at the series' first day (#202). The stored
+  // mark carries the same floor, so a regeneration that fails after the UPDATE
+  // cannot let a later sweep generate before the first day.
+  const editWindow = ruleEditWindow(now, {
+    startsAt: current.startsAt,
+    timeZone: merged.timeZone ?? null,
+  })
   const updateValues: Partial<SeriesInsert> = {
     title: merged.title,
     description: merged.description ?? null,
@@ -338,7 +346,14 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     until: merged.until ?? null,
     updatedAt: now,
   }
-  if (ruleChanged) updateValues.generatedThrough = now
+  if (ruleChanged) {
+    // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
+    // strict `startAt > generatedThrough` check keeps a 00:00 first slot.
+    const floored = editWindow.from.getTime() > now.getTime()
+    updateValues.generatedThrough = floored
+      ? new Date(editWindow.from.getTime() - RULE_FLOOR_OFFSET_MS)
+      : editWindow.from
+  }
 
   const [updated] = await db
     .update(eventSeries)
@@ -355,7 +370,7 @@ export async function updateSeries(input: unknown): Promise<SeriesActionResult> 
     // Never before the series' first day; one starting past the horizon is
     // rebuilt there instead of lost (#202).
     await db.delete(events).where(futurePendingOccurrences(id, userId, now))
-    await generateEventsForSeries(updated, now, ruleEditWindow(now, updated))
+    await generateEventsForSeries(updated, now, editWindow)
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder

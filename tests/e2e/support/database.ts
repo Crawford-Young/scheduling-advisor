@@ -5,7 +5,7 @@ import { and, asc, eq, like, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
-import type { SessionPlan } from '@/lib/schemas/session-plan'
+import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
@@ -885,4 +885,87 @@ export async function seedHabitsLayoutFixtures(): Promise<void> {
       },
     ])
     .onConflictDoNothing()
+}
+
+/** Titles of the events `seedReflectionUser` puts on today, in time order. */
+export const REFLECTION_EVENT_TITLES = {
+  walk: 'Reflection morning walk',
+  read: 'Reflection evening reading',
+  gym: 'Reflection gym session',
+} as const
+
+/** A fresh reflection user and the ids of today's three events. */
+export interface ReflectionUser {
+  readonly id: string
+  readonly walkId: string
+  readonly readId: string
+  readonly gymId: string
+}
+
+/** The session check-in `seedReflectionUser` stores for the gym event. */
+export const REFLECTION_SESSION_RESULTS = [{ itemId: 'warm-up', status: 'done' }] as const
+
+/**
+ * A fresh user for the day check-in (cybond-specs#29): first run done and the
+ * sharing step answered (so neither covers the page), no tokens, and three
+ * events today (UTC): a walk, a reading block, and a gym session that already
+ * has a detailed session check-in (a row WITH a route), which the day must
+ * show read-only and never overwrite. Delete it with `deleteUser`.
+ */
+export async function seedReflectionUser(): Promise<ReflectionUser> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
+  const noon = seededNoon()
+  const at = (offsetMs: number): Date => new Date(noon.getTime() + offsetMs)
+  const [walk, read, gym] = await db
+    .insert(schema.events)
+    .values([
+      {
+        userId: id,
+        title: REFLECTION_EVENT_TITLES.walk,
+        startAt: at(-TWO_HOURS_MS),
+        endAt: at(-TWO_HOURS_MS + HALF_HOUR_MS),
+      },
+      { userId: id, title: REFLECTION_EVENT_TITLES.read, startAt: noon, endAt: at(HALF_HOUR_MS) },
+      {
+        userId: id,
+        title: REFLECTION_EVENT_TITLES.gym,
+        startAt: at(TWO_HOURS_MS),
+        endAt: at(TWO_HOURS_MS + SESSION_LENGTH_MS),
+        details: [{ id: 'plan', kind: 'exercise', plan: SEEDED_SESSION_PLAN, shared: false }],
+      },
+    ])
+    .returning({ id: schema.events.id })
+  if (!walk || !read || !gym) throw new Error('seedReflectionUser: events were not inserted')
+  await db.insert(schema.checkIns).values({
+    userId: id,
+    eventId: gym.id,
+    routeId: 'main',
+    occurredAt: at(TWO_HOURS_MS),
+    results: [...REFLECTION_SESSION_RESULTS],
+  })
+  return { id, walkId: walk.id, readId: read.id, gymId: gym.id }
+}
+
+/** A stored check-in row, as `checkInsOf` reads it back. */
+export interface StoredCheckInRow {
+  readonly id: string
+  readonly eventId: string | null
+  readonly routeId: string | null
+  readonly results: CheckInResults
+}
+
+/** Every check-in row of a user, oldest event first. */
+export async function checkInsOf(userId: string): Promise<StoredCheckInRow[]> {
+  return db
+    .select({
+      id: schema.checkIns.id,
+      eventId: schema.checkIns.eventId,
+      routeId: schema.checkIns.routeId,
+      results: schema.checkIns.results,
+    })
+    .from(schema.checkIns)
+    .where(eq(schema.checkIns.userId, userId))
+    .orderBy(asc(schema.checkIns.occurredAt))
 }
