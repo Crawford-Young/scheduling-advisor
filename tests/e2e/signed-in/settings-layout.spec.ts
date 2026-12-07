@@ -14,7 +14,9 @@ const EPSILON_PX = 1
 // The pristine page fits within this many screens of the scroller. Measured
 // 2026-12-06 at 375x812: 1246px of a 764px scroller (1.63; the card layout was
 // 2559px, 3.35), with the phone sidebar rail and the fab's 64px clearance.
-const MAX_SCREENS = 1.75
+// Day overrides became its own section (cybond-specs#28): 1408px (1.84) in CI,
+// +162px for its heading, explanation and Add row. Headroom of about 3%.
+const MAX_SCREENS = 1.9
 
 test.use({ viewport: PHONE_VIEWPORT })
 
