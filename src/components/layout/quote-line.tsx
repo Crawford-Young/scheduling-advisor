@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useEffect, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { QUOTES, quoteLabel } from '@/lib/quotes'
 import {
   newSeed,
@@ -39,14 +40,36 @@ function storeRotation(rotation: QuoteRotation): void {
   }
 }
 
+/** Focused flows the quote line stays out of: the chat page and a session. */
+const FOCUSED_ROUTE_PATTERN = /^\/(?:chat(?:\/|$)|sessions\/)/
+
 /**
- * The top bar's quote (cybond-specs#35): one whole line at a time, swapped every
- * QUOTE_INTERVAL_MS with a fade (a plain swap under reduced motion); a tap shows
- * the next. A button, not a live region, so a screen reader is never interrupted.
- * The timer stops while the tab is hidden. Below sm, and wherever its slot is
- * too narrow to read, it does not show.
+ * The quote line under the top bar (cybond-specs#35), on every main screen at
+ * every width but never in a focused flow. It shows one whole line at a time,
+ * wrapped rather than cut off, swapped every QUOTE_INTERVAL_MS with a fade (a
+ * plain swap under reduced motion); a tap shows the next. A button, not a live
+ * region, so a screen reader is never interrupted. The timer stops while the
+ * tab is hidden.
  */
-export function TopbarQuote(): React.JSX.Element {
+export function QuoteLine(): React.JSX.Element | null {
+  return FOCUSED_ROUTE_PATTERN.test(usePathname()) ? null : <RotatingQuote />
+}
+
+/** Every line, stacked invisibly in the shown line's grid cell to hold its tallest height. */
+const QUOTE_SIZER = (
+  <span aria-hidden="true" className="invisible grid [grid-area:1/1]">
+    {QUOTES.map((quote) => {
+      const label = quoteLabel(quote)
+      return (
+        <span key={label} className="self-start [grid-area:1/1]">
+          {label}
+        </span>
+      )
+    })}
+  </span>
+)
+
+function RotatingQuote(): React.JSX.Element {
   const [rotation, setRotation] = useState<QuoteRotation>(() => startRotation(SSR_QUOTE_SEED))
   // False until the session's rotation is in, so the server's quote never flashes.
   const [ready, setReady] = useState(false)
@@ -117,16 +140,16 @@ export function TopbarQuote(): React.JSX.Element {
   const hidden = !ready || fading
 
   return (
-    <div className="@container hidden min-w-0 sm:block">
+    <div data-quote-line className="border-border shrink-0 border-b px-4 py-0.5">
       <button
         type="button"
         onClick={handleClick}
         aria-label={`${label} (Next quote)`}
-        title={label}
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring hidden min-h-10 w-full min-w-0 items-center rounded-md text-left text-sm transition-colors focus-visible:ring-2 focus-visible:outline-none @min-[10rem]:flex"
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring grid w-full rounded-sm py-1 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
       >
+        {QUOTE_SIZER}
         <span
-          className={`${hidden ? 'opacity-0' : 'opacity-100'} block min-w-0 truncate transition-opacity duration-(--motion-base) motion-reduce:transition-none`}
+          className={`${hidden ? 'opacity-0' : 'opacity-100'} self-start transition-opacity duration-(--motion-base) [grid-area:1/1] motion-reduce:transition-none`}
         >
           {label}
         </span>
