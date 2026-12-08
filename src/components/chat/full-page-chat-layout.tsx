@@ -32,6 +32,8 @@ const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> =
 // the split at SSR so the panels render at 60/40 immediately instead of flashing as
 // slivers until the client measures.
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
+// A fresh chat (the Cy tab) is headed as one until its first exchange titles it.
+const NEW_CHAT_TITLE = 'New chat'
 const CHAT_PANEL_ID = 'chat-panel'
 const SCHEDULE_PANEL_ID = 'schedule-panel'
 const CHAT_DEFAULT_SIZE = '60%'
@@ -83,6 +85,8 @@ export interface FullPageChatLayoutProps {
   readonly signupDeal?: SignupDeal | null
   /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
   readonly prefill?: string
+  /** Under the greeting until the first message: the Cy tab's recent conversations. */
+  readonly emptyState?: React.ReactNode
 }
 
 export function FullPageChatLayout({
@@ -91,6 +95,7 @@ export function FullPageChatLayout({
   tokenBalance: initialBalance,
   signupDeal,
   prefill,
+  emptyState,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   const isPhone = React.useSyncExternalStore(
@@ -243,7 +248,7 @@ export function FullPageChatLayout({
   return (
     <div className="flex h-full flex-col">
       <ChatHeader
-        title={title}
+        title={title ?? (conversation ? null : NEW_CHAT_TITLE)}
         onBack={() => router.push('/reflections')}
         model={model}
         onModelChange={handleModelChange}
@@ -265,6 +270,7 @@ export function FullPageChatLayout({
               onTitleGenerated={setTitle}
               signupDeal={signupDeal}
               prefill={prefill}
+              emptyState={emptyState}
             />
           </div>
         </Panel>

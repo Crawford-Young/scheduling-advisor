@@ -73,6 +73,8 @@ export interface ChatMessagesPanelProps {
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
   readonly inputReplacement?: React.ReactNode
+  /** Shown under the greeting until the first message (the Cy tab's recent conversations). */
+  readonly emptyState?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void
 }
@@ -91,6 +93,7 @@ export function ChatMessagesPanel({
   carriedProposals,
   inlineDayPreview,
   inputReplacement,
+  emptyState,
   error,
   onRetry,
 }: ChatMessagesPanelProps): React.JSX.Element {
@@ -130,6 +133,7 @@ export function ChatMessagesPanel({
             </p>
           </div>
         )}
+        {messages.length === 0 && emptyState}
         {messages.map((message) => {
           const text = extractText(message.parts)
           if (message.role !== 'user' && !text && !message.parts.some(drawsSomething)) return null

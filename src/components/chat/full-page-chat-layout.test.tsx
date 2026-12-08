@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { render, screen, fireEvent, act } from '@testing-library/react'
+import { render, screen, fireEvent, act, within } from '@testing-library/react'
 import { hydrateRoot } from 'react-dom/client'
 import { renderToString } from 'react-dom/server'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
@@ -75,6 +75,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation,
     signupDeal,
     prefill,
+    emptyState,
   }: {
     conversation: { id: string; title: string | null } | null
     initialMessages: readonly ConversationMessage[]
@@ -98,6 +99,7 @@ vi.mock('@/components/chat/chat-surface', () => ({
     onEnsureConversation?: () => Promise<{ id: string }>
     signupDeal?: { readonly label: string; readonly tokens: number } | null
     prefill?: string
+    emptyState?: React.ReactNode
   }) => {
     capturedSignupDeal = signupDeal
     capturedOnTitleGenerated = onTitleGenerated
@@ -122,7 +124,9 @@ vi.mock('@/components/chat/chat-surface', () => ({
         data-carried-count={carriedProposals?.length ?? 0}
         data-inline-preview={String(inlineDayPreview)}
         data-prefill={prefill ?? 'none'}
-      />
+      >
+        {emptyState}
+      </div>
     )
   },
 }))
@@ -493,6 +497,26 @@ describe('FullPageChatLayout', () => {
       renderFresh()
       expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'null')
       expect(createConversationMock).not.toHaveBeenCalled()
+    })
+
+    // The Cy tab's general page reads as a new chat, never as an untitled conversation.
+    it('heads the page "New chat"', () => {
+      renderFresh()
+      expect(screen.getByTestId('chat-header')).toHaveTextContent('New chat')
+    })
+
+    it('hands ChatSurface the empty-state extra (the recent conversations)', () => {
+      render(
+        <FullPageChatLayout
+          conversation={null}
+          initialMessages={[]}
+          tokenBalance={42}
+          emptyState={<p data-testid="empty-extra">Recent</p>}
+        />,
+      )
+      expect(
+        within(screen.getByTestId('chat-surface')).getByTestId('empty-extra'),
+      ).toHaveTextContent('Recent')
     })
 
     it('creates the conversation lazily with the chosen tier and re-seeds the surface', async () => {
