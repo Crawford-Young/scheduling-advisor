@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mockEventLimit = vi.hoisted(() => vi.fn())
 const mockOrderBy = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockEventLimit }))
 const mockCheckInWhere = vi.hoisted(() => vi.fn())
+const mockRatingWhere = vi.hoisted(() => vi.fn())
 const mockEventWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mockOrderBy }))
 const mockFrom = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
@@ -25,6 +26,11 @@ vi.mock('@/db/schema', () => ({
     routeId: 'checkIns.routeId',
     results: 'checkIns.results',
   },
+  dayRatings: {
+    userId: 'dayRatings.userId',
+    date: 'dayRatings.date',
+    rating: 'dayRatings.rating',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -38,7 +44,7 @@ vi.mock('drizzle-orm', () => ({
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { reportMessage } from '@/lib/report-error'
-import { checkIns, events } from '@/db/schema'
+import { checkIns, dayRatings, events } from '@/db/schema'
 import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm'
 import { MAX_DAY_EVENTS, wholeEventResults } from '@/lib/day-check-in'
 import { getDayReflection } from './day-reflection'
@@ -74,11 +80,14 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   signIn()
   vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
-  mockFrom.mockImplementation((table: unknown) =>
-    table === events ? { where: mockEventWhere } : { where: mockCheckInWhere },
-  )
+  mockFrom.mockImplementation((table: unknown) => {
+    if (table === events) return { where: mockEventWhere }
+    if (table === dayRatings) return { where: mockRatingWhere }
+    return { where: mockCheckInWhere }
+  })
   mockEventLimit.mockResolvedValue(eventRows)
   mockCheckInWhere.mockResolvedValue([])
+  mockRatingWhere.mockResolvedValue([])
 })
 
 afterEach(() => {
@@ -115,6 +124,8 @@ describe('getDayReflection', () => {
     ])
     expect(await getDayReflection()).toEqual({
       dayLabel: 'Monday, December 7',
+      date: '2026-12-07',
+      rating: null,
       events: [
         {
           id: EVENT_A,
@@ -162,7 +173,33 @@ describe('getDayReflection', () => {
 
   it('skips the check-in read on an empty day', async () => {
     mockEventLimit.mockResolvedValue([])
-    expect(await getDayReflection()).toEqual({ dayLabel: 'Monday, December 7', events: [] })
+    expect(await getDayReflection()).toEqual({
+      dayLabel: 'Monday, December 7',
+      date: '2026-12-07',
+      rating: null,
+      events: [],
+    })
     expect(mockCheckInWhere).not.toHaveBeenCalled()
+  })
+
+  it('reads the session user’s rating for the viewer’s local date, not the UTC one', async () => {
+    mockRatingWhere.mockResolvedValue([{ rating: 4 }])
+    const reflection = await getDayReflection()
+    expect(mockRatingWhere).toHaveBeenCalledWith(
+      and(eq(dayRatings.userId, USER_ID), eq(dayRatings.date, '2026-12-07')),
+    )
+    expect(reflection).toMatchObject({ date: '2026-12-07', rating: 4 })
+  })
+
+  it('reads the rating on an empty day too', async () => {
+    mockEventLimit.mockResolvedValue([])
+    mockRatingWhere.mockResolvedValue([{ rating: 2 }])
+    expect(await getDayReflection()).toMatchObject({ rating: 2, events: [] })
+  })
+
+  it('reports a stored rating out of range and reads it as unrated', async () => {
+    mockRatingWhere.mockResolvedValue([{ rating: 9 }])
+    expect(await getDayReflection()).toMatchObject({ rating: null })
+    expect(reportMessage).toHaveBeenCalledWith(expect.stringContaining('day rating'))
   })
 })

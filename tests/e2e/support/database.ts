@@ -1052,3 +1052,23 @@ export async function checkInsOf(userId: string): Promise<StoredCheckInRow[]> {
     .where(eq(schema.checkIns.userId, userId))
     .orderBy(asc(schema.checkIns.occurredAt))
 }
+
+/** A stored day rating (cybond-specs#34), as `dayRatingsOf` reads it back. */
+export interface StoredDayRating {
+  readonly date: string
+  readonly rating: number
+}
+
+/** Every day rating of a user, oldest day first. */
+export async function dayRatingsOf(userId: string): Promise<StoredDayRating[]> {
+  return db
+    .select({ date: schema.dayRatings.date, rating: schema.dayRatings.rating })
+    .from(schema.dayRatings)
+    .where(eq(schema.dayRatings.userId, userId))
+    .orderBy(asc(schema.dayRatings.date))
+}
+
+/** Sets a user's private birth year directly (null clears it). */
+export async function setBirthYearOf(userId: string, birthYear: number | null): Promise<void> {
+  await db.update(schema.users).set({ birthYear }).where(eq(schema.users.id, userId))
+}

@@ -17,6 +17,10 @@ export default function ReflectionsLoading() {
             ))}
           </div>
         </div>
+        <div data-testid="your-days-skeleton" className="space-y-4">
+          <Skeleton className="h-7 w-32" />
+          <Skeleton className="h-40 w-full" />
+        </div>
       </div>
     </ViewTransition>
   )

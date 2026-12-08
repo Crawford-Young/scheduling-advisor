@@ -20,16 +20,23 @@ import {
   type DayReflection,
   type DayReflectionEvent,
 } from '@/lib/day-check-in'
+import type { DayRating } from '@/lib/day-rating'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
+import { RatingChoice } from '@/components/day-ratings/rating-choice'
 import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
+import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 
 // The "Today" check-in on /reflections (cybond-specs#29): did / didn't and an
-// optional note per event, ONE save for the day, and an optional hand-off to Cy.
-// Session check-ins are shown read-only; they are answered on the session page.
+// optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
+// the day, and an optional hand-off to Cy. Session check-ins are shown
+// read-only; they are answered on the session page.
 
 const SAVE_FAILED = 'Failed to save check-in'
-const NOTHING_ANSWERED = "Choose Did or Didn't for at least one event."
+const RATING_FAILED = 'Failed to save rating'
+const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
+const NOTHING_RATED = 'Choose a rating for today.'
 const NOTHING_NEW = 'Nothing new to save.'
+const RATING_LABEL = 'How was today?'
 const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 
@@ -61,6 +68,27 @@ function draftFor(drafts: Drafts, event: DayReflectionEvent): Draft {
 
 function sameDraft(a: Draft, b: Draft): boolean {
   return a.answer === b.answer && a.note.trim() === b.note.trim()
+}
+
+/** A rating the user chose (or cleared) here, for the local date it was chosen on. */
+interface RatingEdit {
+  readonly date: string
+  readonly value: DayRating | null
+}
+
+type ActionResult = { readonly data: unknown } | { readonly error: unknown }
+
+/** Null when the action succeeded, else the message to show. */
+function failureText(result: ActionResult | null, fallback: string): string | null {
+  if (result !== null && !('error' in result)) return null
+  return typeof result?.error === 'string' ? result.error : fallback
+}
+
+/** Writes the day's rating (null clears it); null on success, else the message. */
+async function writeRating(date: string, rating: DayRating | null): Promise<string | null> {
+  const action = rating === null ? clearDayRating({ date }) : setDayRating({ date, rating })
+  // A thrown action (network) reads as a failed save, never a crash.
+  return failureText(await action.catch(() => null), RATING_FAILED)
 }
 
 interface AnswerChoiceProps {
@@ -203,14 +231,30 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   // and is never overwritten by a stale mount-time copy.
   const [drafts, setDrafts] = React.useState<Drafts>({})
   const [saved, setSaved] = React.useState<Drafts>({})
+  // The rating follows the same rule; an edit for another date (the day turned
+  // over under an open page) is ignored rather than saved against today.
+  const [ratingDraft, setRatingDraft] = React.useState<RatingEdit | null>(null)
+  const [ratingSaved, setRatingSaved] = React.useState<RatingEdit | null>(null)
+  // A save landed on this page, so "Saved." holds even after clearing the rating.
+  const [savedHere, setSavedHere] = React.useState(false)
   const [error, setError] = React.useState<ShownError | null>(null)
   const [pending, startTransition] = React.useTransition()
   // A save and a chat start share one in-flight guard; the ref closes the gap
   // before `pending` re-renders.
   const busy = React.useRef(false)
 
-  const dirty = editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)))
-  const anySaved = editable.some((e) => draftFor(saved, e).answer !== null)
+  const { date } = reflection
+  function ratingOf(edit: RatingEdit | null): DayRating | null {
+    return edit !== null && edit.date === date ? edit.value : reflection.rating
+  }
+  const rating = ratingOf(ratingDraft)
+  const storedRating = ratingOf(ratingSaved)
+  const ratingDirty = rating !== storedRating
+
+  const dirty =
+    ratingDirty || editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)))
+  const anySaved =
+    savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
 
   function showError(text: string): void {
     setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
@@ -220,7 +264,13 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
     setDrafts((prev) => ({ ...prev, [event.id]: { ...draftFor(prev, event), ...change } }))
   }
 
-  /** Saves the answered drafts; true on success, else the error is shown. */
+  /** Why there is nothing to send: the save is unchanged, or nothing is chosen yet. */
+  function nothingToSave(answered: boolean): string {
+    if (answered || rating !== null) return NOTHING_NEW
+    return editable.length > 0 ? NOTHING_ANSWERED : NOTHING_RATED
+  }
+
+  /** Saves the answered drafts and a changed rating; true on success, else the error is shown. */
   async function persist(): Promise<boolean> {
     const current = editable.map((e) => ({ event: e, draft: draftFor(drafts, e) }))
     const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
@@ -232,20 +282,42 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
     const entries = changed.flatMap(({ event, draft: { answer, note } }) =>
       answer === null ? [] : [{ eventId: event.id, answer, note }],
     )
-    if (entries.length === 0) {
-      showError(current.some(({ draft }) => draft.answer !== null) ? NOTHING_NEW : NOTHING_ANSWERED)
+    if (entries.length === 0 && !ratingDirty) {
+      showError(nothingToSave(current.some(({ draft }) => draft.answer !== null)))
       return false
     }
     const snapshot: Drafts = Object.fromEntries(
       entries.map(({ eventId, answer, note }) => [eventId, { answer, note }]),
     )
-    // A thrown action (network) reads as a failed save, never a crash.
-    const result = await saveDayCheckIn({ entries }).catch(() => null)
-    if (result === null || 'error' in result) {
-      showError(typeof result?.error === 'string' ? result.error : SAVE_FAILED)
+    // The two writes are independent: each one that lands is marked saved, so a
+    // retry resends only what failed.
+    const writes: Promise<string | null>[] = []
+    if (entries.length > 0) {
+      writes.push(
+        saveDayCheckIn({ entries })
+          // A thrown action (network) reads as a failed save, never a crash.
+          .catch(() => null)
+          .then((result) => {
+            const failure = failureText(result, SAVE_FAILED)
+            if (failure === null) setSaved((prev) => ({ ...prev, ...snapshot }))
+            return failure
+          }),
+      )
+    }
+    if (ratingDirty) {
+      writes.push(
+        writeRating(date, rating).then((failure) => {
+          if (failure === null) setRatingSaved({ date, value: rating })
+          return failure
+        }),
+      )
+    }
+    const failure = (await Promise.all(writes)).find((text): text is string => text !== null)
+    if (failure !== undefined) {
+      showError(failure)
       return false
     }
-    setSaved((prev) => ({ ...prev, ...snapshot }))
+    setSavedHere(true)
     setError(null)
     return true
   }
@@ -284,8 +356,6 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
     })
   }
 
-  const hasEditable = editable.length > 0
-
   return (
     // `#day-check-in` is the anchor the calendar's evening prompt and Me link to.
     <section id="day-check-in" aria-labelledby={headingId} className="scroll-mt-4 space-y-4">
@@ -319,12 +389,20 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
           })}
         </ul>
       )}
+      <div className="space-y-2">
+        <p className="text-sm font-medium">{RATING_LABEL}</p>
+        <RatingChoice
+          label={RATING_LABEL}
+          value={rating}
+          onChange={(value) => setRatingDraft({ date, value })}
+          onClear={() => setRatingDraft({ date, value: null })}
+        />
+      </div>
       <div className="flex flex-wrap items-center gap-3">
-        {hasEditable && (
-          <Button type="button" size="lg" aria-disabled={pending} onClick={save}>
-            Save check-in
-          </Button>
-        )}
+        {/* Always offered: even an empty day can be rated. */}
+        <Button type="button" size="lg" aria-disabled={pending} onClick={save}>
+          Save check-in
+        </Button>
         {canTalkToCy && (
           <Button
             type="button"
@@ -336,11 +414,9 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
             Talk it through with Cy
           </Button>
         )}
-        {hasEditable && (
-          <p aria-live="polite" className="text-sm">
-            <SaveStatus pending={pending} saved={anySaved && !dirty} />
-          </p>
-        )}
+        <p aria-live="polite" className="text-sm">
+          <SaveStatus pending={pending} saved={anySaved && !dirty} />
+        </p>
         {/* Always mounted so it is a live region before text arrives; keyed so the
             same message twice is a new node, announced again. */}
         <p role="alert" className="text-destructive-text w-full text-sm empty:hidden">

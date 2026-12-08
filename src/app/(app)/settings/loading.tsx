@@ -2,7 +2,7 @@ import { ViewTransition } from 'react'
 import { Skeleton } from '@/lib/ui'
 
 // Mirrors the page: a title, then three flat sections of 48px rows.
-const SECTION_ROWS = [4, 6, 1] as const
+const SECTION_ROWS = [5, 6, 1] as const
 
 export default function SettingsLoading() {
   return (

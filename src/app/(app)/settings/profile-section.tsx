@@ -3,7 +3,7 @@
 import * as React from 'react'
 import { useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { Input, Label, Switch, Textarea } from '@/lib/ui'
+import { Button, Input, Label, Switch, Textarea } from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import {
   getIntroServerSnapshot,
@@ -19,6 +19,8 @@ export interface ProfileDraft {
   readonly name: string
   readonly bio: string
   readonly username: string
+  /** The birth year as typed: digits only, '' for none (cybond-specs#34). */
+  readonly birthYear: string
 }
 
 interface ProfileSectionProps {
@@ -28,6 +30,8 @@ interface ProfileSectionProps {
   readonly savedUsername: string
   /** Set while the save bar shows a username error; the field points at it. */
   readonly usernameErrorId?: string
+  /** Set while the save bar shows a birth-year error; the field points at it. */
+  readonly birthYearErrorId?: string
 }
 
 const USERNAME_HELP_ID = 'username-help'
@@ -38,6 +42,7 @@ export function ProfileSection({
   onChange,
   savedUsername,
   usernameErrorId,
+  birthYearErrorId,
 }: ProfileSectionProps): React.JSX.Element {
   const usernameDescribedBy = usernameErrorId
     ? `${USERNAME_HELP_ID} ${usernameErrorId}`
@@ -103,9 +108,72 @@ export function ProfileSection({
             </p>
           )}
         </div>
+        <BirthYearField
+          value={draft.birthYear}
+          onChange={(birthYear) => onChange({ ...draft, birthYear })}
+          errorId={birthYearErrorId}
+        />
       </div>
       <IntroRow />
     </SettingsSection>
+  )
+}
+
+const BIRTH_YEAR_ID = 'birth-year'
+const BIRTH_YEAR_HELP_ID = 'birth-year-help'
+const BIRTH_YEAR_DIGITS = 4
+
+interface BirthYearFieldProps {
+  readonly value: string
+  readonly onChange: (next: string) => void
+  readonly errorId?: string
+}
+
+/**
+ * Optional, private birth year (cybond-specs#34): it only draws the
+ * life-in-weeks view on /reflections. Digits only; the page's one Save checks
+ * the range and sends it. Clear empties it and keeps focus on the field, since
+ * the button goes away with the value.
+ */
+function BirthYearField({ value, onChange, errorId }: BirthYearFieldProps): React.JSX.Element {
+  const inputRef = React.useRef<HTMLInputElement>(null)
+  const describedBy = errorId ? `${BIRTH_YEAR_HELP_ID} ${errorId}` : BIRTH_YEAR_HELP_ID
+
+  return (
+    <div className="space-y-2">
+      <Label htmlFor={BIRTH_YEAR_ID}>Birth year</Label>
+      <div className="flex items-center gap-3">
+        <Input
+          ref={inputRef}
+          id={BIRTH_YEAR_ID}
+          className="w-28"
+          value={value}
+          inputMode="numeric"
+          autoComplete="bday-year"
+          aria-invalid={errorId ? true : undefined}
+          aria-describedby={describedBy}
+          onChange={(e) => onChange(e.target.value.replace(/\D/g, '').slice(0, BIRTH_YEAR_DIGITS))}
+        />
+        {value !== '' && (
+          <Button
+            type="button"
+            size="lg"
+            variant="ghost"
+            aria-label="Clear birth year"
+            className="min-h-11 px-3"
+            onClick={() => {
+              inputRef.current!.focus()
+              onChange('')
+            }}
+          >
+            Clear
+          </Button>
+        )}
+      </div>
+      <p id={BIRTH_YEAR_HELP_ID} className="text-muted-foreground text-xs">
+        Used only to draw your life-in-weeks view. Private; never shared with friends or Cy.
+      </p>
+    </div>
   )
 }
 

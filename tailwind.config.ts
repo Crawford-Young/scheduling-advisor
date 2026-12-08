@@ -54,6 +54,20 @@ const config: Config = {
           text: 'rgb(var(--info-text) / <alpha-value>)',
         },
         'item-hover': 'rgb(var(--item-hover) / <alpha-value>)',
+        // Day ratings 1-5 (cybond-specs#34), defined in globals.css.
+        rating: {
+          none: 'rgb(var(--rating-none) / <alpha-value>)',
+          '1': 'rgb(var(--rating-1) / <alpha-value>)',
+          '1-foreground': 'rgb(var(--rating-1-foreground) / <alpha-value>)',
+          '2': 'rgb(var(--rating-2) / <alpha-value>)',
+          '2-foreground': 'rgb(var(--rating-2-foreground) / <alpha-value>)',
+          '3': 'rgb(var(--rating-3) / <alpha-value>)',
+          '3-foreground': 'rgb(var(--rating-3-foreground) / <alpha-value>)',
+          '4': 'rgb(var(--rating-4) / <alpha-value>)',
+          '4-foreground': 'rgb(var(--rating-4-foreground) / <alpha-value>)',
+          '5': 'rgb(var(--rating-5) / <alpha-value>)',
+          '5-foreground': 'rgb(var(--rating-5-foreground) / <alpha-value>)',
+        },
         card: {
           DEFAULT: 'rgb(var(--surface) / <alpha-value>)',
           foreground: 'rgb(var(--foreground) / <alpha-value>)',

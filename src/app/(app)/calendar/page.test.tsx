@@ -456,6 +456,8 @@ describe('CalendarPage', () => {
       getUserEventsMock.mockResolvedValue([WALK, GYM, TOMORROW])
       getDayReflectionMock.mockResolvedValue({
         dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: 4,
         events: [
           reflectionEvent('walk'),
           reflectionEvent('gym', { answer: 'did', checkedIn: true, sessionCheckIn: true }),
@@ -469,6 +471,9 @@ describe('CalendarPage', () => {
           { start: '2026-12-07T23:00:00.000Z', end: '2026-12-08T00:00:00.000Z' },
         ],
         checkedIn: false,
+        // The day's rating (cybond-specs#34), saved on the card against this date.
+        date: '2026-12-07',
+        rating: 4,
       })
       const prompt = screen.getByTestId('check-in-prompt')
       expect(prompt.compareDocumentPosition(screen.getByTestId('calendar-client'))).toBe(

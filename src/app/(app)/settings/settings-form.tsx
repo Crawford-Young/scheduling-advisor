@@ -7,6 +7,8 @@ import { Button, StaggerReveal, toast } from '@/lib/ui'
 import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { setUsername, updateProfile } from '@/server/actions/profile'
+import { setBirthYear } from '@/server/actions/day-ratings'
+import { parseBirthYearInput } from '@/lib/day-rating'
 import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
 import {
   buildCalendarDraft,
@@ -20,7 +22,9 @@ import { ProfileSection, type ProfileDraft } from './profile-section'
 
 const PROFILE_ERROR = 'Could not save profile — try again.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
+const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
 const USERNAME_ERROR_ID = 'username-error'
+const BIRTH_YEAR_ERROR_ID = 'birth-year-error'
 
 interface SettingsDraft {
   readonly profile: ProfileDraft
@@ -30,6 +34,7 @@ interface SettingsDraft {
 interface SaveErrors {
   readonly profile?: string
   readonly username?: string
+  readonly birthYear?: string
   readonly calendar?: string
 }
 
@@ -42,6 +47,7 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialName: string
   readonly initialBio: string
   readonly initialUsername: string
+  readonly initialBirthYear: number | null
   /** Sections that save on their own (Integrations), rendered after Calendar. */
   readonly children?: React.ReactNode
 }
@@ -60,12 +66,18 @@ export function SettingsForm({
   initialName,
   initialBio,
   initialUsername,
+  initialBirthYear,
   children,
   ...calendarInitial
 }: SettingsFormProps): React.JSX.Element {
   const router = useRouter()
   const [baseline, setBaseline] = useState<SettingsDraft>(() => ({
-    profile: { name: initialName, bio: initialBio, username: initialUsername },
+    profile: {
+      name: initialName,
+      bio: initialBio,
+      username: initialUsername,
+      birthYear: initialBirthYear === null ? '' : String(initialBirthYear),
+    },
     calendar: buildCalendarDraft(calendarInitial),
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
@@ -79,8 +91,9 @@ export function SettingsForm({
   const profileDirty =
     draft.profile.name !== baseline.profile.name || draft.profile.bio !== baseline.profile.bio
   const usernameDirty = draft.profile.username !== baseline.profile.username
+  const birthYearDirty = draft.profile.birthYear !== baseline.profile.birthYear
   const calendarDirty = calendarKey(draft.calendar) !== calendarKey(baseline.calendar)
-  const dirty = profileDirty || usernameDirty || calendarDirty
+  const dirty = profileDirty || usernameDirty || birthYearDirty || calendarDirty
 
   // The bar holds the focused Save/Discard; when it unmounts focus would fall
   // to <body>, so hand it to the form container instead.
@@ -131,6 +144,26 @@ export function SettingsForm({
           failed.username = USERNAME_ERROR_FALLBACK
         }
       }
+      if (birthYearDirty) {
+        const parsed = parseBirthYearInput(sent.profile.birthYear, new Date())
+        if ('error' in parsed) {
+          failed.birthYear = parsed.error
+        } else {
+          try {
+            const result = await setBirthYear(parsed.birthYear)
+            if ('data' in result) {
+              saved = {
+                ...saved,
+                profile: { ...saved.profile, birthYear: sent.profile.birthYear },
+              }
+            } else {
+              failed.birthYear = BIRTH_YEAR_ERROR
+            }
+          } catch {
+            failed.birthYear = BIRTH_YEAR_ERROR
+          }
+        }
+      }
       if (calendarDirty) {
         try {
           const result = await setCalendarWindow(toCalendarPayload(sent.calendar))
@@ -156,6 +189,7 @@ export function SettingsForm({
   const errorLines = [
     errors.profile && { id: 'profile-error', text: errors.profile },
     errors.username && { id: USERNAME_ERROR_ID, text: errors.username },
+    errors.birthYear && { id: BIRTH_YEAR_ERROR_ID, text: errors.birthYear },
     errors.calendar && { id: 'calendar-error', text: errors.calendar },
   ].filter((line): line is ErrorLine => Boolean(line))
 
@@ -167,6 +201,7 @@ export function SettingsForm({
           onChange={(profile) => edit({ profile })}
           savedUsername={baseline.profile.username}
           usernameErrorId={errors.username ? USERNAME_ERROR_ID : undefined}
+          birthYearErrorId={errors.birthYear ? BIRTH_YEAR_ERROR_ID : undefined}
         />
         <CalendarSection draft={draft.calendar} onChange={(calendar) => edit({ calendar })} />
         <DayOverridesSection

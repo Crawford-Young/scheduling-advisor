@@ -146,13 +146,17 @@ export default async function CalendarPage({
           (cybond-specs#25); the other views keep their own height. */}
       <div className="mx-auto flex min-h-full max-w-5xl flex-col space-y-6">
         <h1 className="sr-only">Calendar</h1>
-        {answerable.length > 0 && (
+        {/* Mounts only with an event to answer; the day's rating rides along on
+            the card but never mounts it on its own (cybond-specs#34). */}
+        {reflection !== null && answerable.length > 0 && (
           <CheckInPrompt
             timeZone={timeZone}
             events={events
               .filter((e) => dayEventIds.has(e.id))
               .map((e) => ({ start: e.start, end: e.end }))}
             checkedIn={isDayCheckedIn(answerable)}
+            date={reflection.date}
+            rating={reflection.rating}
           />
         )}
         <CalendarClient

@@ -1,0 +1,409 @@
+import { test as base, expect, type Locator, type Page } from '@playwright/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import { axeViolations } from '../support/axe'
+import {
+  createSession,
+  dayRatingsOf,
+  deleteSession,
+  deleteUser,
+  seedReflectionUser,
+  setBirthYearOf,
+  type ReflectionUser,
+} from '../support/database'
+import {
+  E2E_TIMEZONE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from '../support/e2e-config'
+
+// cybond-specs#34 against the real database: rate a day on /reflections and on
+// the calendar's evening card, see it coloured in the year heatmap, set and
+// clear the birth year behind the life-in-weeks grid, and axe both views. Each
+// test signs in as its OWN fresh user (seedReflectionUser: three events today,
+// UTC), so no shared row changes and the evening card is not pre-dismissed.
+const test = base.extend<{ readonly rater: ReflectionUser }>({
+  timezoneId: E2E_TIMEZONE,
+  rater: [
+    async ({ context, baseURL }, use, testInfo) => {
+      testInfo.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+      const user = await seedReflectionUser()
+      const token = await createSession(user.id)
+      await context.addCookies([
+        { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+      ])
+      await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+        INTRO_STORAGE_KEY,
+      ] as const)
+      await use(user)
+      await deleteSession(token)
+      await deleteUser(user.id)
+    },
+    { auto: true },
+  ],
+})
+
+const PHONE = { width: 375, height: 812 } as const
+const DESKTOP = { width: 1280, height: 800 } as const
+const PHONE_SCALE = 2
+const WIDTHS = [
+  ['375', PHONE],
+  ['1280', DESKTOP],
+] as const
+const THEMES = ['light', 'dark'] as const
+const EVENING_HOUR_UTC = 19
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+const SETTLE_TIMEOUT_MS = 10_000
+// Each hydration probe waits this long before retrying.
+const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
+// WCAG 1.4.11: a mark that carries meaning needs 3:1 against what it sits on.
+const NON_TEXT_CONTRAST = 3
+const BIRTH_YEAR = 1990
+const RATING_LABEL = 'How was today?'
+const CARD_NAME = 'Check in on today'
+
+type Theme = (typeof THEMES)[number]
+
+/** The seeded day: the date the server reads "today" as (the dev server runs in UTC). */
+function today(): string {
+  return new Date().toISOString().slice(0, 10)
+}
+
+function rate(scope: Locator, rating: number): Locator {
+  return scope
+    .getByRole('radiogroup', { name: RATING_LABEL })
+    .getByRole('radio', { name: `Rate today ${rating} of 5` })
+}
+
+function checkIn(page: Page): Locator {
+  return page.locator('#day-check-in')
+}
+
+function yourDays(page: Page): Locator {
+  return page.getByRole('region', { name: 'Your days' })
+}
+
+function yearGrid(page: Page): Locator {
+  return yourDays(page).getByRole('grid', { name: 'Your year of days' })
+}
+
+function lifeGrid(page: Page): Locator {
+  return yourDays(page).getByRole('grid', { name: 'Your life in weeks' })
+}
+
+/** The heatmap's last day: today, the grid's one tab stop until a cell is focused. */
+function todayCell(page: Page): Locator {
+  return yearGrid(page).locator('[data-cell][tabindex="0"]')
+}
+
+function card(page: Page): Locator {
+  return page.getByRole('region', { name: CARD_NAME })
+}
+
+async function pinTheme(page: Page, theme: Theme): Promise<void> {
+  await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+}
+
+/**
+ * Resolves once the route's reveal is over: its view transition and the page's
+ * finite fade-ins (a box or a colour mid-fade reads the wrong frame).
+ */
+async function settle(page: Page): Promise<void> {
+  await page.waitForFunction(
+    () =>
+      !(document as Document & { activeViewTransition?: unknown }).activeViewTransition &&
+      document
+        .getAnimations()
+        .every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity),
+  )
+}
+
+async function openReflections(page: Page, theme: Theme = 'dark'): Promise<void> {
+  await pinTheme(page, theme)
+  await page.goto('/reflections')
+  await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+  await expect(checkIn(page).getByRole('heading', { level: 2, name: /^Today · / })).toBeVisible()
+  await expect(yearGrid(page)).toBeVisible()
+  await settle(page)
+}
+
+/** Pins the browser clock to 19:00 today and opens today's Day view, card showing. */
+async function openCalendar(page: Page, theme: Theme = 'dark'): Promise<void> {
+  await pinTheme(page, theme)
+  await page.clock.setFixedTime(new Date(`${today()}T${EVENING_HOUR_UTC}:00:00Z`))
+  await page.goto(`/calendar?view=day&date=${today()}`)
+  await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+  await expect(card(page)).toBeVisible()
+  await settle(page)
+}
+
+/** Taps a rating until it sticks: a tap before hydration does nothing. */
+async function tapRating(scope: Locator, rating: number): Promise<void> {
+  const radio = rate(scope, rating)
+  await expect(async () => {
+    await radio.click()
+    await expect(radio).toHaveAttribute('aria-checked', 'true', {
+      timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+    })
+  }).toPass()
+}
+
+async function saveCheckIn(page: Page): Promise<void> {
+  await checkIn(page).getByRole('button', { name: 'Save check-in' }).click()
+  await expect(checkIn(page).getByText('Saved.', { exact: true })).toBeVisible()
+  // The card's error line is `empty:hidden`, so an empty one is out of the
+  // accessibility tree: query the element itself, not the role.
+  await expect(checkIn(page).locator('[role="alert"]')).toBeEmpty()
+}
+
+async function horizontalOverflow(page: Page): Promise<number> {
+  return page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  )
+}
+
+/**
+ * The colours a cell paints, as rendered sRGB: its fill and its border each
+ * composited over the first opaque background behind it, that background, and
+ * `rgb(var(--<token>))` for comparison. A canvas does the compositing, so any
+ * CSS colour syntax (color-mix, oklab, alpha) resolves the way the screen does.
+ */
+async function paintedColours(
+  cell: Locator,
+  token: string,
+): Promise<{
+  readonly fill: readonly number[]
+  readonly border: readonly number[]
+  readonly behind: readonly number[]
+  readonly token: readonly number[]
+  readonly contrast: { readonly fill: number; readonly border: number }
+}> {
+  return cell.evaluate((el, name) => {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!
+    function paint(...layers: string[]): number[] {
+      ctx.clearRect(0, 0, 1, 1)
+      for (const layer of layers) {
+        ctx.fillStyle = layer
+        ctx.fillRect(0, 0, 1, 1)
+      }
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3))
+    }
+    let back: Element | null = el.parentElement
+    let behind = 'rgb(255, 255, 255)'
+    while (back !== null) {
+      const colour = getComputedStyle(back).backgroundColor
+      if (paint('rgb(0, 0, 0)', colour).join() === paint('rgb(255, 255, 255)', colour).join()) {
+        behind = colour
+        break
+      }
+      back = back.parentElement
+    }
+    const style = getComputedStyle(el)
+    const probe = document.createElement('div')
+    probe.style.backgroundColor = `rgb(var(--${name}))`
+    document.body.append(probe)
+    const tokenColour = getComputedStyle(probe).backgroundColor
+    probe.remove()
+
+    function luminance(rgb: number[]): number {
+      const [r, g, b] = rgb.map((v) => {
+        const c = v / 255
+        return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+      })
+      return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+    }
+    function ratio(a: number[], b: number[]): number {
+      const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+      return (hi! + 0.05) / (lo! + 0.05)
+    }
+    const under = paint(behind)
+    const fill = paint(behind, style.backgroundColor)
+    const border = paint(behind, style.borderTopColor)
+    return {
+      fill,
+      border,
+      behind: under,
+      token: paint(behind, tokenColour),
+      contrast: { fill: ratio(fill, under), border: ratio(border, under) },
+    }
+  }, token)
+}
+
+test.beforeEach(() => {
+  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+})
+
+test.describe('on /reflections', () => {
+  test.use({ viewport: DESKTOP })
+
+  test('rates today on the Today card, saves it, and edits it the same day', async ({
+    page,
+    rater,
+  }) => {
+    await openReflections(page)
+    await tapRating(checkIn(page), 4)
+    await saveCheckIn(page)
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
+
+    await page.reload()
+    await expect(rate(checkIn(page), 4)).toHaveAttribute('aria-checked', 'true')
+
+    await tapRating(checkIn(page), 2)
+    await expect(rate(checkIn(page), 4)).toHaveAttribute('aria-checked', 'false')
+    await saveCheckIn(page)
+    // The same day's row is updated, never a second one.
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 2 }])
+  })
+
+  for (const theme of THEMES) {
+    test(`colours today's heatmap cell with its rating token, ${theme} theme`, async ({ page }) => {
+      await openReflections(page, theme)
+      await expect(todayCell(page)).not.toHaveAttribute('data-rating')
+      await tapRating(checkIn(page), 4)
+      await saveCheckIn(page)
+      // The save revalidates the page: the heatmap picks the rating up in place.
+      await expect(todayCell(page)).toHaveAttribute('data-rating', '4')
+      const colours = await paintedColours(todayCell(page), 'rating-4')
+      expect(colours.fill).toEqual(colours.token)
+    })
+  }
+
+  // WCAG 1.4.11: an unrated day and a week still ahead are told apart from the
+  // page by their grey fill and their outline alone.
+  for (const theme of THEMES) {
+    test(`the not-rated fill and the ahead outline reach 3:1, ${theme} theme`, async ({
+      page,
+      rater,
+    }) => {
+      await setBirthYearOf(rater.id, BIRTH_YEAR)
+      await openReflections(page, theme)
+      const notRated = yearGrid(page).locator('[data-cell]:not([data-rating])').first()
+      expect((await paintedColours(notRated, 'muted-foreground')).contrast.fill).toBeGreaterThan(
+        NON_TEXT_CONTRAST,
+      )
+      await yourDays(page).getByRole('tab', { name: 'Life in weeks' }).click()
+      await expect(lifeGrid(page)).toBeVisible()
+      const ahead = lifeGrid(page).locator('[data-cell]').last()
+      expect((await paintedColours(ahead, 'muted-foreground')).contrast.border).toBeGreaterThan(
+        NON_TEXT_CONTRAST,
+      )
+    })
+  }
+})
+
+test.describe('the evening card at 375px', () => {
+  test.use({ viewport: PHONE, deviceScaleFactor: PHONE_SCALE })
+
+  test('saves a tap at once, fits the width, and keeps it across a reload', async ({
+    page,
+    rater,
+  }) => {
+    await openCalendar(page)
+    await tapRating(card(page), 5)
+    await expect(card(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 5 }])
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+    const cardBox = (await card(page).boundingBox())!
+    expect(cardBox.x).toBeGreaterThanOrEqual(0)
+    expect(cardBox.x + cardBox.width).toBeLessThanOrEqual(PHONE.width)
+
+    await page.reload()
+    await expect(card(page)).toBeVisible()
+    await expect(rate(card(page), 5)).toHaveAttribute('aria-checked', 'true')
+  })
+})
+
+test.describe('the birth year', () => {
+  test.use({ viewport: DESKTOP })
+
+  /** Types the year until the save bar shows: typing before hydration does nothing. */
+  async function enterBirthYear(page: Page, year: string): Promise<void> {
+    const field = page.getByLabel('Birth year', { exact: true })
+    await expect(async () => {
+      await field.fill(year)
+      await expect(page.getByRole('group', { name: 'Unsaved changes' })).toBeVisible({
+        timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+      })
+    }).toPass()
+  }
+
+  async function saveSettings(page: Page): Promise<void> {
+    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(page.getByText('Settings saved.')).toBeVisible()
+    await expect(page.getByRole('group', { name: 'Unsaved changes' })).toHaveCount(0)
+  }
+
+  test('set in Settings, it adds the weeks grid; cleared, the grid goes', async ({ page }) => {
+    await openReflections(page)
+    await expect(yourDays(page).getByRole('tab')).toHaveCount(0)
+    await expect(yourDays(page).getByRole('link', { name: 'Settings' })).toHaveAttribute(
+      'href',
+      '/settings#profile',
+    )
+
+    await page.goto('/settings')
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveAccessibleDescription(
+      'Used only to draw your life-in-weeks view. Private; never shared with friends or Cy.',
+    )
+    await enterBirthYear(page, String(BIRTH_YEAR))
+    await saveSettings(page)
+
+    await openReflections(page)
+    await yourDays(page).getByRole('tab', { name: 'Life in weeks' }).click()
+    await expect(lifeGrid(page)).toBeVisible()
+
+    await page.goto('/settings')
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveValue(String(BIRTH_YEAR))
+    await expect(async () => {
+      await page.getByRole('button', { name: 'Clear birth year' }).click()
+      await expect(page.getByRole('group', { name: 'Unsaved changes' })).toBeVisible({
+        timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+      })
+    }).toPass()
+    await expect(page.getByLabel('Birth year', { exact: true })).toHaveValue('')
+    await saveSettings(page)
+
+    await openReflections(page)
+    await expect(yourDays(page).getByRole('tab')).toHaveCount(0)
+    await expect(lifeGrid(page)).toHaveCount(0)
+  })
+})
+
+// Browser axe (WCAG 2.1 AA, contrast included) on both views and the rated
+// evening card, in both themes, at both widths.
+for (const [width, viewport] of WIDTHS) {
+  test.describe(`axe at ${width}px`, () => {
+    test.use({ viewport })
+
+    for (const theme of THEMES) {
+      test(`/reflections, Year and Life in weeks, ${theme} theme`, async ({ page, rater }) => {
+        await setBirthYearOf(rater.id, BIRTH_YEAR)
+        await openReflections(page, theme)
+        await tapRating(checkIn(page), 3)
+        expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+        await yourDays(page).getByRole('tab', { name: 'Life in weeks' }).click()
+        await expect(lifeGrid(page)).toBeVisible()
+        await settle(page)
+        expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+
+      test(`the rated evening card, ${theme} theme`, async ({ page }) => {
+        await openCalendar(page, theme)
+        await tapRating(card(page), 4)
+        await expect(card(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+      })
+    }
+  })
+}

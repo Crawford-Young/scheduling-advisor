@@ -2,16 +2,23 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_TOKENS_ERROR, type DayReflection, type DayReflectionEvent } from '@/lib/day-check-in'
+import type { DayRating } from '@/lib/day-rating'
 import { DayCheckIn } from './day-check-in'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
 const startMock = vi.hoisted(() => vi.fn())
+const setRatingMock = vi.hoisted(() => vi.fn())
+const clearRatingMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
 vi.mock('@/server/actions/day-reflection', () => ({
   saveDayCheckIn: (input: unknown) => saveMock(input),
   startReflectionChat: () => startMock(),
+}))
+vi.mock('@/server/actions/day-ratings', () => ({
+  setDayRating: (input: unknown) => setRatingMock(input),
+  clearDayRating: (input: unknown) => clearRatingMock(input),
 }))
 
 const WALK_ID = '11111111-1111-4111-8111-111111111111'
@@ -41,8 +48,12 @@ const GYM = event({
   sessionCheckIn: true,
 })
 
-function reflection(events: readonly DayReflectionEvent[]): DayReflection {
-  return { dayLabel: 'Monday, December 7', events }
+function reflection(
+  events: readonly DayReflectionEvent[],
+  rating: DayRating | null = null,
+  date = '2026-12-07',
+): DayReflection {
+  return { dayLabel: 'Monday, December 7', date, rating, events }
 }
 
 function renderDay(
@@ -55,6 +66,24 @@ function renderDay(
 function choice(title: string, label: 'Did' | "Didn't"): HTMLElement {
   const group = screen.getByRole('radiogroup', { name: `Did you do it? ${title}` })
   return within(group).getByRole('radio', { name: label })
+}
+
+function rate(rating: DayRating): void {
+  fireEvent.click(screen.getByRole('radio', { name: `Rate today ${rating} of 5` }))
+}
+
+function chosenRating(): string | null {
+  const group = screen.getByRole('radiogroup', { name: 'How was today?' })
+  const chosen = within(group)
+    .getAllByRole('radio')
+    .find((radio) => radio.getAttribute('aria-checked') === 'true')
+  return chosen?.getAttribute('aria-label') ?? null
+}
+
+async function pressSave(): Promise<void> {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
+  })
 }
 
 function status(): HTMLElement {
@@ -70,6 +99,8 @@ describe('DayCheckIn', () => {
     pushMock.mockReset()
     saveMock.mockReset().mockResolvedValue({ data: { savedAt: '2026-12-07T20:00:00.000Z' } })
     startMock.mockReset().mockResolvedValue({ data: { id: 'conv-9' } })
+    setRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-07', rating: 4 } })
+    clearRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-07' } })
   })
 
   it('heads the section "Today · <day>" as an h2 that names it', () => {
@@ -220,13 +251,12 @@ describe('DayCheckIn', () => {
     expect(status()).toHaveTextContent('Saved.')
   })
 
-  it('refuses to save with nothing answered, without calling the server', async () => {
+  it('refuses to save with nothing answered or rated, without calling the server', async () => {
     renderDay()
-    await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Save check-in' }))
-    })
+    await pressSave()
     expect(saveMock).not.toHaveBeenCalled()
-    expect(alertText()).toBe("Choose Did or Didn't for at least one event.")
+    expect(setRatingMock).not.toHaveBeenCalled()
+    expect(alertText()).toBe("Rate today, or choose Did or Didn't for an event.")
   })
 
   it('refuses a note on an unanswered event, naming it', async () => {
@@ -278,11 +308,22 @@ describe('DayCheckIn', () => {
     expect(screen.getByRole('alert')).toBeEmptyDOMElement()
   })
 
-  it('shows one muted line and no save when nothing is on the calendar today', () => {
+  // Deliberately changed for day ratings (cybond-specs#34): an empty day can
+  // still be rated, so Save and its status now show with no events.
+  it('shows one muted line, the rating and Save when nothing is on the calendar today', () => {
     renderDay([])
     expect(screen.getByText('Nothing on your calendar today.')).toHaveClass('text-muted-foreground')
     expect(screen.queryByRole('list')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Save check-in' })).toBeNull()
+    expect(screen.getByRole('radiogroup', { name: 'How was today?' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Save check-in' })).toBeInTheDocument()
+    expect(status()).toHaveTextContent('Not saved yet.')
+  })
+
+  it('asks for a rating when an empty day is saved unrated', async () => {
+    renderDay([])
+    await pressSave()
+    expect(setRatingMock).not.toHaveBeenCalled()
+    expect(alertText()).toBe('Choose a rating for today.')
   })
 
   it('shows and saves an event that arrives after mount, without throwing', async () => {
@@ -432,10 +473,16 @@ describe('DayCheckIn', () => {
     expect(pushMock).toHaveBeenCalledWith('/chat/conv-9?seed=day')
   })
 
-  it('shows no Save button or status for a day of only session rows', () => {
+  // Deliberately changed for day ratings: a day of only session rows can still
+  // be rated, so it now has Save and a status.
+  it('shows Save and its status for a day of only session rows, for the rating', async () => {
     renderDay([GYM])
-    expect(screen.queryByRole('button', { name: 'Save check-in' })).toBeNull()
-    expect(screen.queryByText('Not saved yet.')).toBeNull()
+    expect(status()).toHaveTextContent('Not saved yet.')
+    rate(2)
+    await pressSave()
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 2 })
+    expect(status()).toHaveTextContent('Saved.')
   })
 
   it('shows no answer for a session row whose answer is unknown', () => {
@@ -536,6 +583,173 @@ describe('DayCheckIn', () => {
       document.documentElement.className = theme
       expect(await axe(document.body)).toHaveNoViolations()
     }
+  })
+
+  describe('day rating (cybond-specs#34)', () => {
+    function renderRated(
+      events: readonly DayReflectionEvent[],
+      rating: DayRating | null,
+      canTalkToCy = false,
+    ): ReturnType<typeof render> {
+      return render(
+        <DayCheckIn reflection={reflection(events, rating)} canTalkToCy={canTalkToCy} />,
+      )
+    }
+
+    it('offers a "How was today?" rating, unrated by default', () => {
+      renderDay()
+      expect(screen.getByText('How was today?')).toBeVisible()
+      expect(chosenRating()).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+    })
+
+    it('shows today’s saved rating as chosen and reads "Saved."', () => {
+      renderRated([], 3)
+      expect(chosenRating()).toBe('Rate today 3 of 5')
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('keeps a tapped rating as a draft until Save', () => {
+      renderRated([], 3)
+      rate(5)
+      expect(chosenRating()).toBe('Rate today 5 of 5')
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(status()).toHaveTextContent('Not saved yet.')
+    })
+
+    it('saves the rating for the reflection’s date alongside the check-in', async () => {
+      renderDay()
+      fireEvent.click(choice('Walk', 'Did'))
+      rate(4)
+      await pressSave()
+      expect(saveMock).toHaveBeenCalledWith({
+        entries: [{ eventId: WALK_ID, answer: 'did', note: '' }],
+      })
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4 })
+      expect(clearRatingMock).not.toHaveBeenCalled()
+      expect(status()).toHaveTextContent('Saved.')
+      expect(alertText()).toBe('')
+    })
+
+    it('saves a rating alone, without a check-in write', async () => {
+      renderDay()
+      rate(1)
+      await pressSave()
+      expect(saveMock).not.toHaveBeenCalled()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 1 })
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('edits the same day’s rating', async () => {
+      renderRated([WALK], 2)
+      rate(4)
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4 })
+      rate(5)
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: '2026-12-07', rating: 5 })
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('sends no rating write when the rating did not change', async () => {
+      renderRated([WALK], 3)
+      fireEvent.click(choice('Walk', "Didn't"))
+      await pressSave()
+      expect(saveMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(clearRatingMock).not.toHaveBeenCalled()
+    })
+
+    it('says nothing new to save for an untouched rated day', async () => {
+      renderRated([WALK], 3)
+      await pressSave()
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(alertText()).toBe('Nothing new to save.')
+    })
+
+    it('clears a saved rating through Save, then reads "Saved."', async () => {
+      renderRated([], 3)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+      expect(chosenRating()).toBeNull()
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(clearRatingMock).toHaveBeenCalledWith({ date: '2026-12-07' })
+      expect(setRatingMock).not.toHaveBeenCalled()
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('shows a refused rating, keeps the draft, and resends only the rating', async () => {
+      setRatingMock.mockResolvedValueOnce({ error: 'You can only rate the last 7 days' })
+      renderDay()
+      fireEvent.click(choice('Walk', 'Did'))
+      rate(4)
+      await pressSave()
+      expect(alertText()).toBe('You can only rate the last 7 days')
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(saveMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(alertText()).toBe('')
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('reads a thrown rating save as "Failed to save rating"', async () => {
+      setRatingMock.mockRejectedValueOnce(new Error('fetch failed'))
+      renderDay([])
+      rate(2)
+      await pressSave()
+      expect(alertText()).toBe('Failed to save rating')
+      expect(status()).toHaveTextContent('Not saved yet.')
+    })
+
+    it('reads a non-text clear failure as "Failed to save rating"', async () => {
+      clearRatingMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+      renderRated([], 3)
+      fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+      await pressSave()
+      expect(alertText()).toBe('Failed to save rating')
+      expect(status()).toHaveTextContent('Not saved yet.')
+    })
+
+    it('shows a revalidated rating on an untouched control', () => {
+      const { rerender } = renderRated([WALK], null)
+      rerender(<DayCheckIn reflection={reflection([WALK], 5)} canTalkToCy={false} />)
+      expect(chosenRating()).toBe('Rate today 5 of 5')
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    it('drops a draft rating once the day it was for has passed', async () => {
+      const { rerender } = renderRated([], 2)
+      rate(5)
+      rerender(<DayCheckIn reflection={reflection([], null, '2026-12-08')} canTalkToCy={false} />)
+      expect(chosenRating()).toBeNull()
+      rate(4)
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-08', rating: 4 })
+    })
+
+    it('saves an unsaved rating before starting the chat', async () => {
+      renderDay([], true)
+      rate(3)
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Talk it through with Cy' }))
+      })
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 3 })
+      expect(setRatingMock.mock.invocationCallOrder[0]).toBeLessThan(
+        startMock.mock.invocationCallOrder[0]!,
+      )
+      expect(pushMock).toHaveBeenCalledWith('/chat/conv-9?seed=day')
+    })
+
+    it('has no axe violations with a rating chosen, in either theme', async () => {
+      renderRated([WALK, GYM], 4, true)
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
+    })
   })
 
   it('has no axe violations on an empty day', async () => {

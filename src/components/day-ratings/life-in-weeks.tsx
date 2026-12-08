@@ -1,0 +1,84 @@
+import * as React from 'react'
+import { cn } from '@/lib/utils'
+import {
+  buildLifeInWeeks,
+  lifeSummaryText,
+  lifeWeekOf,
+  type LifeWeek,
+  type RatedDay,
+} from '@/lib/day-rating-views'
+import { RatingGrid } from './rating-grid'
+import {
+  AHEAD_CLASS,
+  CELL_FOCUS_CLASS,
+  NOT_RATED_CLASS,
+  RATING_FILL_CLASSES,
+  gridCellProps,
+} from './rating-styles'
+
+// Life in weeks (cybond-specs#34): one row per calendar year from the birth
+// year, 52 squares a row, out to the average life expectancy. The squares are
+// fluid, so the whole life fits a phone's width without scrolling sideways.
+
+const SUMMARY_ID = 'your-life-summary'
+const AGE_LABEL_EVERY = 10
+
+export interface LifeInWeeksViewProps {
+  readonly birthYear: number
+  readonly today: string
+  readonly ratings: readonly RatedDay[]
+}
+
+function weekClass(week: LifeWeek): string {
+  if (week.bucket !== null) return RATING_FILL_CLASSES[week.bucket]
+  return week.state === 'future' ? AHEAD_CLASS : NOT_RATED_CLASS
+}
+
+export function LifeInWeeksView({
+  birthYear,
+  today,
+  ratings,
+}: LifeInWeeksViewProps): React.JSX.Element {
+  const life = buildLifeInWeeks(birthYear, today, ratings)
+  const now = lifeWeekOf(today, birthYear)
+
+  return (
+    <div className="space-y-3">
+      <p id={SUMMARY_ID} className="text-sm">
+        {lifeSummaryText(life)}
+      </p>
+      <RatingGrid
+        label="Your life in weeks"
+        describedBy={SUMMARY_ID}
+        className="flex max-w-[40rem] flex-col gap-px"
+      >
+        {life.rows.map((row) => (
+          <div
+            role="row"
+            key={row.age}
+            className="grid grid-cols-[1.5rem_repeat(52,minmax(0,1fr))] gap-px"
+          >
+            {/* h-0: the label overflows down instead of making its row taller. */}
+            <span
+              data-age=""
+              aria-hidden="true"
+              className="text-muted-foreground h-0 text-[0.625rem] leading-none"
+            >
+              {row.age % AGE_LABEL_EVERY === 0 ? row.age : ''}
+            </span>
+            {row.weeks.map((week, index) => (
+              <div
+                role="gridcell"
+                key={week.start}
+                aria-label={week.label}
+                data-state={week.state}
+                {...gridCellProps(row.age, index, row.age === now.row && index === now.week)}
+                className={cn('aspect-square rounded-[1px]', CELL_FOCUS_CLASS, weekClass(week))}
+              />
+            ))}
+          </div>
+        ))}
+      </RatingGrid>
+    </div>
+  )
+}

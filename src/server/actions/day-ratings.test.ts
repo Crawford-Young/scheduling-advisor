@@ -1,0 +1,253 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const mockOnConflict = vi.hoisted(() => vi.fn())
+const mockValues = vi.hoisted(() => vi.fn().mockReturnValue({ onConflictDoUpdate: mockOnConflict }))
+const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValues }))
+const mockDeleteWhere = vi.hoisted(() => vi.fn())
+const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
+const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
+const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/db', () => ({ db: { insert: mockInsert, delete: mockDelete, update: mockUpdate } }))
+vi.mock('@/db/schema', () => ({
+  dayRatings: {
+    userId: 'dayRatings.userId',
+    date: 'dayRatings.date',
+    rating: 'dayRatings.rating',
+  },
+  users: { id: 'users.id', birthYear: 'users.birthYear' },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+}))
+
+import { auth } from '@/auth'
+import { ratelimit } from '@/lib/redis'
+import { logger } from '@/lib/logger'
+import { revalidatePath } from 'next/cache'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { dayRatings, users } from '@/db/schema'
+import { FUTURE_DATE_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
+import { clearDayRating, setBirthYear, setDayRating } from './day-ratings'
+
+const USER_ID = 'user-1'
+// 03:00 UTC on Dec 8 is still Monday Dec 7 in New York: "today" is the viewer's.
+const NOW = new Date('2026-12-08T03:00:00Z')
+const TODAY = '2026-12-07'
+
+function signIn(id: string | null = USER_ID): void {
+  vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+  signIn()
+  vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
+  vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
+  mockOnConflict.mockResolvedValue(undefined)
+  mockDeleteWhere.mockResolvedValue(undefined)
+  mockUpdateWhere.mockResolvedValue(undefined)
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('setDayRating', () => {
+  it('refuses a signed-out caller before any write', async () => {
+    signIn(null)
+    expect(await setDayRating({ date: TODAY, rating: 4 })).toEqual({ error: 'Unauthorized' })
+    expect(ratelimit.limit).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('upserts the session user’s rating for the date on (user_id, date)', async () => {
+    expect(await setDayRating({ date: TODAY, rating: 4 })).toEqual({
+      data: { date: TODAY, rating: 4 },
+    })
+    expect(mockInsert).toHaveBeenCalledWith(dayRatings)
+    expect(mockValues).toHaveBeenCalledWith({
+      userId: USER_ID,
+      date: TODAY,
+      rating: 4,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+    expect(mockOnConflict).toHaveBeenCalledWith({
+      target: [dayRatings.userId, dayRatings.date],
+      set: { rating: 4, updatedAt: NOW },
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('rejects a userId in the payload: identity comes only from auth()', async () => {
+    const result = await setDayRating({ date: TODAY, rating: 4, userId: 'user-2' })
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('always writes the session user, never another', async () => {
+    signIn('user-2')
+    await setDayRating({ date: TODAY, rating: 2 })
+    expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({ userId: 'user-2' }))
+  })
+
+  it.each([
+    [{ date: TODAY, rating: 0 }],
+    [{ date: TODAY, rating: 6 }],
+    [{ date: TODAY, rating: 2.5 }],
+    [{ date: 'yesterday', rating: 3 }],
+    [null],
+    ['3'],
+  ])('rejects invalid input %j', async (input) => {
+    const result = await setDayRating(input)
+    expect(result).toHaveProperty('error')
+    expect((result as { error: unknown }).error).not.toBe('Unauthorized')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('refuses tomorrow in the viewer’s zone (already tomorrow in UTC is fine)', async () => {
+    expect(await setDayRating({ date: '2026-12-08', rating: 3 })).toEqual({
+      error: FUTURE_DATE_ERROR,
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('allows a day within the window and refuses one past it', async () => {
+    expect(await setDayRating({ date: '2026-12-01', rating: 3 })).toHaveProperty('data')
+    expect(await setDayRating({ date: '2026-11-30', rating: 3 })).toEqual({
+      error: STALE_DATE_ERROR,
+    })
+  })
+
+  it('refuses when rate limited', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
+    expect(await setDayRating({ date: TODAY, rating: 4 })).toEqual({ error: 'Too many requests' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is down: your own data, no AI cost', async () => {
+    vi.mocked(ratelimit.limit).mockRejectedValue(new Error('redis down'))
+    expect(await setDayRating({ date: TODAY, rating: 4 })).toHaveProperty('data')
+  })
+
+  it('logs a DB failure and returns an error, never throws', async () => {
+    mockOnConflict.mockRejectedValue(new Error('db down'))
+    expect(await setDayRating({ date: TODAY, rating: 4 })).toEqual({
+      error: 'Failed to save rating',
+    })
+    expect(logger.error).toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
+
+describe('clearDayRating', () => {
+  it('refuses a signed-out caller', async () => {
+    signIn(null)
+    expect(await clearDayRating({ date: TODAY })).toEqual({ error: 'Unauthorized' })
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('deletes only the session user’s row for the date', async () => {
+    expect(await clearDayRating({ date: TODAY })).toEqual({ data: { date: TODAY } })
+    expect(mockDelete).toHaveBeenCalledWith(dayRatings)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: dayRatings.userId, val: USER_ID },
+        { op: 'eq', col: dayRatings.date, val: TODAY },
+      ],
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('rejects extra keys and bad dates', async () => {
+    expect(await clearDayRating({ date: TODAY, userId: 'user-2' })).toHaveProperty('error')
+    expect(await clearDayRating({ date: '12/07/2026' })).toHaveProperty('error')
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('applies the same date window', async () => {
+    expect(await clearDayRating({ date: '2026-12-08' })).toEqual({ error: FUTURE_DATE_ERROR })
+    expect(await clearDayRating({ date: '2026-11-29' })).toEqual({ error: STALE_DATE_ERROR })
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('refuses when rate limited', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
+    expect(await clearDayRating({ date: TODAY })).toEqual({ error: 'Too many requests' })
+  })
+
+  it('logs a DB failure and returns an error', async () => {
+    mockDeleteWhere.mockRejectedValue(new Error('db down'))
+    expect(await clearDayRating({ date: TODAY })).toEqual({ error: 'Failed to clear rating' })
+    expect(logger.error).toHaveBeenCalled()
+  })
+})
+
+describe('setBirthYear', () => {
+  it('refuses a signed-out caller', async () => {
+    signIn(null)
+    expect(await setBirthYear(1990)).toEqual({ error: 'Unauthorized' })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('stores a year in bounds on the session user only', async () => {
+    expect(await setBirthYear(1990)).toEqual({ data: { birthYear: 1990 } })
+    expect(mockUpdate).toHaveBeenCalledWith(users)
+    expect(mockUpdateSet).toHaveBeenCalledWith({ birthYear: 1990 })
+    expect(mockUpdateWhere).toHaveBeenCalledWith({ op: 'eq', col: users.id, val: USER_ID })
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it('clears it with null', async () => {
+    expect(await setBirthYear(null)).toEqual({ data: { birthYear: null } })
+    expect(mockUpdateSet).toHaveBeenCalledWith({ birthYear: null })
+  })
+
+  it.each([[1905], [2014], [1990.5], ['1990'], [undefined], [{ year: 1990 }]])(
+    'rejects %j (2026: 1906..2013 only)',
+    async (value) => {
+      expect(await setBirthYear(value)).toHaveProperty('error')
+      expect(mockUpdate).not.toHaveBeenCalled()
+    },
+  )
+
+  it('refuses when rate limited', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
+    expect(await setBirthYear(1990)).toEqual({ error: 'Too many requests' })
+  })
+
+  it('logs a DB failure and returns an error', async () => {
+    mockUpdateWhere.mockRejectedValue(new Error('db down'))
+    expect(await setBirthYear(1990)).toEqual({ error: 'Failed to save birth year' })
+    expect(logger.error).toHaveBeenCalled()
+  })
+})
+
+describe('module boundary', () => {
+  it("is a 'use server' file exporting only async functions", async () => {
+    const source = readFileSync(join(__dirname, 'day-ratings.ts'), 'utf8')
+    expect(source.startsWith("'use server'")).toBe(true)
+    const mod = await import('./day-ratings')
+    for (const value of Object.values(mod)) {
+      expect(value).toBeTypeOf('function')
+      expect((value as () => unknown).constructor.name).toBe('AsyncFunction')
+    }
+  })
+})

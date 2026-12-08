@@ -9,6 +9,7 @@
 import { z } from 'zod'
 import { addCalendarDays, wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 import { MAX_NOTE_LENGTH, type CheckInResults } from '@/lib/schemas/session-plan'
+import type { DayRating } from '@/lib/day-rating'
 
 /** Most events one day check-in lists and saves. */
 export const MAX_DAY_EVENTS = 50
@@ -43,6 +44,10 @@ export interface DayReflectionEvent {
 
 export interface DayReflection {
   readonly dayLabel: string
+  /** The viewer's local date, `YYYY-MM-DD`: the day a rating saves against. */
+  readonly date: string
+  /** The day's private 1-5 rating (cybond-specs#34). Never part of the Cy prompt. */
+  readonly rating: DayRating | null
   readonly events: readonly DayReflectionEvent[]
 }
 

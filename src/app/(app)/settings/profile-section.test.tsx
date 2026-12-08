@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { ProfileSection } from './profile-section'
 
-const DRAFT = { name: 'Crawford Young', bio: 'Hello', username: 'cy' } as const
+const DRAFT = { name: 'Crawford Young', bio: 'Hello', username: 'cy', birthYear: '' } as const
 
 type Props = React.ComponentProps<typeof ProfileSection>
 
@@ -104,6 +104,90 @@ describe('ProfileSection', () => {
     })
   })
 
+  // cybond-specs#34: optional, private, and only for the life-in-weeks view.
+  describe('Birth year', () => {
+    const EXPLANATION =
+      'Used only to draw your life-in-weeks view. Private; never shared with friends or Cy.'
+
+    it('is an optional numeric field explained by its one line', () => {
+      renderSection()
+      const input = screen.getByLabelText('Birth year')
+      expect(input).toHaveValue('')
+      expect(input).toHaveAttribute('inputmode', 'numeric')
+      expect(input).not.toBeRequired()
+      expect(input).toHaveAccessibleDescription(EXPLANATION)
+    })
+
+    it('reports typed digits as a new draft and drops anything else', async () => {
+      const { onChange } = renderSection()
+      await userEvent.type(screen.getByLabelText('Birth year'), '1')
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, birthYear: '1' })
+      onChange.mockClear()
+      await userEvent.type(screen.getByLabelText('Birth year'), 'x')
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, birthYear: '' })
+    })
+
+    it('keeps at most four digits', async () => {
+      const { onChange } = renderSection({ draft: { ...DRAFT, birthYear: '1990' } })
+      await userEvent.type(screen.getByLabelText('Birth year'), '5')
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, birthYear: '1990' })
+    })
+
+    it('offers no Clear while empty', () => {
+      renderSection()
+      expect(screen.queryByRole('button', { name: /clear/i })).toBeNull()
+    })
+
+    it('Clear empties the draft and hands focus to the field', async () => {
+      const onChange = vi.fn()
+      const { rerender } = render(
+        <ProfileSection
+          draft={{ ...DRAFT, birthYear: '1990' }}
+          onChange={onChange}
+          savedUsername="cy"
+        />,
+      )
+      await userEvent.click(screen.getByRole('button', { name: 'Clear birth year' }))
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, birthYear: '' })
+      rerender(<ProfileSection draft={DRAFT} onChange={onChange} savedUsername="cy" />)
+      expect(screen.queryByRole('button', { name: 'Clear birth year' })).toBeNull()
+      expect(screen.getByLabelText('Birth year')).toHaveFocus()
+    })
+
+    it('gives Clear a 44px-tall target', () => {
+      renderSection({ draft: { ...DRAFT, birthYear: '1990' } })
+      expect(screen.getByRole('button', { name: 'Clear birth year' })).toHaveClass('min-h-11')
+    })
+
+    it('adds the save error to its description and marks it invalid', () => {
+      render(
+        <>
+          <ProfileSection
+            draft={{ ...DRAFT, birthYear: '1800' }}
+            onChange={vi.fn()}
+            savedUsername="cy"
+            birthYearErrorId="birth-year-error"
+          />
+          <p id="birth-year-error">Enter a year from 1906 to 2013.</p>
+        </>,
+      )
+      const input = screen.getByLabelText('Birth year')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(input).toHaveAccessibleDescription(`${EXPLANATION} Enter a year from 1906 to 2013.`)
+    })
+
+    it('comes after the username and before the intro row', () => {
+      renderSection()
+      const input = screen.getByLabelText('Birth year')
+      const follows = (a: Node, b: Node): boolean =>
+        (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+      expect(follows(screen.getByLabelText('Username'), input)).toBe(true)
+      expect(follows(input, screen.getByRole('switch', { name: 'Show intro animation' }))).toBe(
+        true,
+      )
+    })
+  })
+
   // #128: a browser-local choice, one Row at the end of Profile.
   // localStorage, so it applies at once with no Save.
   describe('Show intro animation', () => {
@@ -185,6 +269,11 @@ describe('ProfileSection', () => {
 
   it('has no axe violations', async () => {
     const { container } = renderSection()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('has no axe violations with a birth year and its Clear', async () => {
+    const { container } = renderSection({ draft: { ...DRAFT, birthYear: '1990' } })
     expect(await axe(container)).toHaveNoViolations()
   })
 })

@@ -42,6 +42,7 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
   getCalendarConnection: async () => 'not_connected',
 }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
+vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
 vi.mock('@/server/actions/calendar-prefs', () => ({
   setCalendarWindow: vi.fn(),
   setRemindersEnabled: vi.fn(),
@@ -59,9 +60,9 @@ afterEach(() => {
   document.documentElement.className = ''
 })
 
-async function renderPage(): Promise<void> {
+async function renderPage(user: Record<string, unknown> = {}): Promise<void> {
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
-  findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada' })
+  findUserMock.mockResolvedValue({ name: 'Ada', bio: '', username: 'ada', ...user })
   // AppShell's <main> is the scroll container the page renders into.
   render(<main>{await SettingsPage()}</main>)
 }
@@ -86,6 +87,17 @@ describe('SettingsPage', () => {
       'aria-checked',
       'true',
     )
+  })
+
+  // cybond-specs#34: the private birth year behind the life-in-weeks view.
+  it('fills Birth year from the saved year', async () => {
+    await renderPage({ birthYear: 1990 })
+    expect(screen.getByLabelText('Birth year')).toHaveValue('1990')
+  })
+
+  it('leaves Birth year empty when none is saved', async () => {
+    await renderPage({ birthYear: null })
+    expect(screen.getByLabelText('Birth year')).toHaveValue('')
   })
 
   it('has one page heading, "Settings"', async () => {
