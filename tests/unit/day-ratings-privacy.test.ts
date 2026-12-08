@@ -55,11 +55,12 @@ describe('day ratings privacy', () => {
     expect(offending).toEqual([])
   })
 
-  // The day note (migration 0039) is stricter than the rating: one owner-only
-  // query may read it, and no read of day_ratings may select whole rows, so a
+  // The day note (migration 0039) is stricter than the rating: only the owner's
+  // own query module and the owner's own `readDayNote` action may read it, and no read of day_ratings may select whole rows, so a
   // new column can never ride along into a shape built elsewhere.
   describe('the day note', () => {
-    const NOTE_READERS = ['src/server/queries/day-ratings.ts']
+    // Both bind the session user from auth() and take no user id.
+    const NOTE_READERS = ['src/server/actions/day-ratings.ts', 'src/server/queries/day-ratings.ts']
     // The Cy surfaces beyond the paths above: the chat pages and components,
     // plus the one day-ratings read a chat page makes (the check-in prefill).
     const CY_PATHS = [
@@ -120,8 +121,8 @@ describe('day ratings privacy', () => {
         .map((file) => path.relative(ROOT, file))
     }
 
-    it('is selected by the owner’s Your days query and by nothing else in src', () => {
-      expect(filesNaming(['src'], /\bdayRatings\s*\??\.\s*note\b/)).toEqual(NOTE_READERS)
+    it('is selected by the owner’s own query module and action and by nothing else in src', () => {
+      expect(filesNaming(['src'], /\bdayRatings\s*\??\.\s*note\b/).sort()).toEqual(NOTE_READERS)
     })
 
     it('the table is named only by its definition and the listed files', () => {

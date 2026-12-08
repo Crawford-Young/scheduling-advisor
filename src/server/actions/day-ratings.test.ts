@@ -10,6 +10,9 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteW
 const mockUpdateWhere = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
+const mockSelectWhere = vi.hoisted(() => vi.fn())
+const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
+const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: vi.fn() } }))
@@ -17,12 +20,15 @@ vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
-vi.mock('@/db', () => ({ db: { insert: mockInsert, delete: mockDelete, update: mockUpdate } }))
+vi.mock('@/db', () => ({
+  db: { insert: mockInsert, delete: mockDelete, update: mockUpdate, select: mockSelect },
+}))
 vi.mock('@/db/schema', () => ({
   dayRatings: {
     userId: 'dayRatings.userId',
     date: 'dayRatings.date',
     rating: 'dayRatings.rating',
+    note: 'dayRatings.note',
   },
   users: { id: 'users.id', birthYear: 'users.birthYear' },
 }))
@@ -38,7 +44,7 @@ import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { dayRatings, users } from '@/db/schema'
 import { FUTURE_DATE_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
-import { clearDayRating, setBirthYear, setDayRating } from './day-ratings'
+import { clearDayRating, readDayNote, setBirthYear, setDayRating } from './day-ratings'
 
 const USER_ID = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York: "today" is the viewer's.
@@ -59,6 +65,7 @@ beforeEach(() => {
   mockOnConflict.mockResolvedValue(undefined)
   mockDeleteWhere.mockResolvedValue(undefined)
   mockUpdateWhere.mockResolvedValue(undefined)
+  mockSelectWhere.mockResolvedValue([{ note: 'slept well' }])
 })
 
 afterEach(() => {
@@ -231,6 +238,72 @@ describe('clearDayRating', () => {
     mockDeleteWhere.mockRejectedValue(new Error('db down'))
     expect(await clearDayRating({ date: TODAY })).toEqual({ error: 'Failed to clear rating' })
     expect(logger.error).toHaveBeenCalled()
+  })
+})
+
+describe('readDayNote', () => {
+  // A day long past the edit window: reading is not bound to it.
+  const OLD_DAY = '2026-03-01'
+
+  it('refuses a signed-out caller before any read', async () => {
+    signIn(null)
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ error: 'Unauthorized' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reads the note column alone, for the session user and that one day', async () => {
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ data: { note: 'slept well' } })
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockSelect).toHaveBeenCalledWith({ note: dayRatings.note })
+    expect(mockSelectFrom).toHaveBeenCalledWith(dayRatings)
+    expect(mockSelectWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: dayRatings.userId, val: USER_ID },
+        { op: 'eq', col: dayRatings.date, val: OLD_DAY },
+      ],
+    })
+  })
+
+  it('reads an unrated day, or a rated one without a note, as no note', async () => {
+    mockSelectWhere.mockResolvedValueOnce([])
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ data: { note: null } })
+    mockSelectWhere.mockResolvedValueOnce([{ note: null }])
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ data: { note: null } })
+  })
+
+  it('rejects a userId in the payload: identity comes only from auth()', async () => {
+    const result = await readDayNote({ date: OLD_DAY, userId: 'user-2' })
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('rejects a missing, malformed or impossible date before any read', async () => {
+    for (const input of [undefined, null, {}, { date: '03/01/2026' }, { date: '2026-02-30' }]) {
+      expect(await readDayNote(input)).toHaveProperty('error')
+    }
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('refuses when rate limited', async () => {
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ error: 'Too many requests' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('logs a DB failure without the date or any note, and returns an error', async () => {
+    const failure = new Error('db down')
+    mockSelectWhere.mockRejectedValueOnce(failure)
+    expect(await readDayNote({ date: OLD_DAY })).toEqual({ error: 'Failed to load note' })
+    expect(logger.error).toHaveBeenCalledWith({ error: failure }, 'readDayNote failed')
+  })
+
+  it('changes nothing: no write and no revalidation', async () => {
+    await readDayNote({ date: OLD_DAY })
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

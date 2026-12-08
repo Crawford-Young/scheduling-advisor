@@ -97,6 +97,9 @@ export type SetDayRatingInput = z.infer<typeof setDayRatingSchema>
 export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })
 export type ClearDayRatingInput = z.infer<typeof clearDayRatingSchema>
 
+/** One day's note, asked for by its owner; any of their days, however old. */
+export const readDayNoteSchema = z.strictObject({ date: localDateSchema })
+
 function dateToUtcMs(date: string): number {
   return Date.parse(`${date}T00:00:00Z`)
 }
