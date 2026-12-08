@@ -170,6 +170,14 @@ export const goalIdSchema = z.strictObject({ id: z.guid() })
 export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
 export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
 
+/** Links a series (a habit) to a goal; `promptMeasureId` is what its check-in asks for. */
+export const linkSeriesSchema = z.strictObject({
+  goalId: z.guid(),
+  seriesId: z.guid(),
+  promptMeasureId: z.guid().optional(),
+})
+export const unlinkSeriesSchema = z.strictObject({ goalId: z.guid(), seriesId: z.guid() })
+
 const entryFields = {
   // In `unit` when one is named; range-checked again once canonical.
   value: measureValue,

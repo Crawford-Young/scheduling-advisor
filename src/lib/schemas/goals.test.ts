@@ -22,8 +22,10 @@ import {
   entryDateError,
   goalIdSchema,
   archiveGoalSchema,
+  linkSeriesSchema,
   logMeasureEntrySchema,
   targetStartError,
+  unlinkSeriesSchema,
   updateGoalSchema,
   updateMeasureEntrySchema,
 } from './goals'
@@ -242,6 +244,33 @@ describe('id-only and archive schemas', () => {
     expect(deleteMeasureEntrySchema.safeParse({ id: 'x' }).success).toBe(false)
     expect(archiveGoalSchema.safeParse({ id: GOAL_ID, archived: true }).success).toBe(true)
     expect(archiveGoalSchema.safeParse({ id: GOAL_ID }).success).toBe(false)
+  })
+})
+
+describe('link schemas', () => {
+  const SERIES_ID = '44444444-4444-4444-8444-444444444444'
+  const link = { goalId: GOAL_ID, seriesId: SERIES_ID }
+
+  it('link a series with or without a prompt measure', () => {
+    expect(linkSeriesSchema.parse(link)).toEqual(link)
+    expect(linkSeriesSchema.parse({ ...link, promptMeasureId: MEASURE_ID })).toEqual({
+      ...link,
+      promptMeasureId: MEASURE_ID,
+    })
+  })
+
+  it('refuse a userId key, a missing id and a non-uuid measure', () => {
+    expect(linkSeriesSchema.safeParse({ ...link, userId: 'u' }).success).toBe(false)
+    expect(linkSeriesSchema.safeParse({ goalId: GOAL_ID }).success).toBe(false)
+    expect(linkSeriesSchema.safeParse({ ...link, promptMeasureId: 'm' }).success).toBe(false)
+  })
+
+  it('unlink by the pair only', () => {
+    expect(unlinkSeriesSchema.parse(link)).toEqual(link)
+    expect(unlinkSeriesSchema.safeParse({ ...link, userId: 'u' }).success).toBe(false)
+    expect(unlinkSeriesSchema.safeParse({ ...link, promptMeasureId: MEASURE_ID }).success).toBe(
+      false,
+    )
   })
 })
 
