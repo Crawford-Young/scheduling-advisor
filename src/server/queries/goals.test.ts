@@ -58,6 +58,7 @@ vi.mock('drizzle-orm', () => ({
   eq: (col: unknown, val: unknown) => ({ eq: [col, val] }),
   inArray: (col: unknown, vals: unknown) => ({ in: [col, vals] }),
   isNull: (col: unknown) => ({ isNull: col }),
+  isNotNull: (col: unknown) => ({ isNotNull: col }),
   asc: (col: unknown) => col,
   desc: (col: unknown) => col,
 }))
@@ -67,7 +68,7 @@ vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
-import { getGoal, getGoals, getMeasureList, getUnitPrefs } from './goals'
+import { getArchivedGoals, getGoal, getGoals, getMeasureList, getUnitPrefs } from './goals'
 
 const USER = 'user-1'
 const GOAL_ID = '33333333-3333-4333-8333-333333333333'
@@ -196,6 +197,23 @@ describe('getGoal', () => {
     const where = JSON.stringify(state.chains.find((c) => c.table === 'goals')?.where)
     expect(where).toContain(GOAL_ID)
     expect(where).not.toContain('isNull')
+  })
+})
+
+describe('getArchivedGoals', () => {
+  it('returns null when signed out, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getArchivedGoals()).toBeNull()
+    expect(state.chains).toEqual([])
+  })
+
+  it('lists only the caller’s archived goals, id and title only, with no entry read', async () => {
+    const archived = { id: GOAL_ID, title: 'Run' }
+    queue('goals', [archived])
+    expect(await getArchivedGoals()).toEqual([archived])
+    expectOwnerScoped()
+    expect(state.chains.map((c) => c.table)).toEqual(['goals'])
+    expect(JSON.stringify(state.chains[0]?.where)).toContain('"isNotNull":"goals.archivedAt"')
   })
 })
 

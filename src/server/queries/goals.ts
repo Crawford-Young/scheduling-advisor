@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNull, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -190,6 +190,22 @@ export async function getGoals(): Promise<OwnerGoals | null> {
     loadGoals(userId, isNull(goals.archivedAt)),
   ])
   return { today, prefs, ...loaded }
+}
+
+export interface ArchivedGoal {
+  readonly id: string
+  readonly title: string
+}
+
+/** The caller's archived goals, newest archive first, for links to restore them; null when signed out. */
+export async function getArchivedGoals(): Promise<ArchivedGoal[] | null> {
+  const userId = await sessionUserId()
+  if (userId === null) return null
+  return db
+    .select({ id: goals.id, title: goals.title })
+    .from(goals)
+    .where(and(eq(goals.userId, userId), isNotNull(goals.archivedAt)))
+    .orderBy(desc(goals.archivedAt))
 }
 
 /** One of the caller's goals, archived or not; null when signed out, unknown or someone else's. */

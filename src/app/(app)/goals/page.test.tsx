@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OwnerGoals } from '@/server/queries/goals'
@@ -18,7 +18,11 @@ vi.mock('next/navigation', () => ({
     throw new Error('REDIRECT')
   }),
 }))
-vi.mock('@/server/queries/goals', () => ({ getGoals: () => getGoalsMock() }))
+const getArchivedGoalsMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/goals', () => ({
+  getGoals: () => getGoalsMock(),
+  getArchivedGoals: () => getArchivedGoalsMock(),
+}))
 // The real StaggerReveal animates (motion), which happy-dom cancels after the test.
 vi.mock('@/lib/ui', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/ui')>()),
@@ -88,8 +92,12 @@ const WITH_GOAL: OwnerGoals = {
   ],
 }
 
+const ARCHIVED_ID = '22222222-2222-4222-8222-222222222222'
+
 beforeEach(() => {
   getGoalsMock.mockReset()
+  getArchivedGoalsMock.mockReset()
+  getArchivedGoalsMock.mockResolvedValue([])
 })
 
 describe('GoalsPage', () => {
@@ -119,9 +127,35 @@ describe('GoalsPage', () => {
     expect(screen.queryByText('No goals yet')).not.toBeInTheDocument()
   })
 
+  it('shows no Archived section when nothing is archived', async () => {
+    getGoalsMock.mockResolvedValue(WITH_GOAL)
+    render(await GoalsPage())
+    expect(screen.queryByRole('heading', { name: 'Archived' })).not.toBeInTheDocument()
+  })
+
+  it('links each archived goal to its page, where it can be restored', async () => {
+    getGoalsMock.mockResolvedValue({ ...WITH_GOAL, goals: [], measures: [] })
+    getArchivedGoalsMock.mockResolvedValue([{ id: ARCHIVED_ID, title: 'Old plan' }])
+    render(await GoalsPage())
+    // An archived goal is not an active one: the empty state still shows.
+    expect(screen.getByRole('heading', { level: 2, name: 'No goals yet' })).toBeInTheDocument()
+    const archived = screen.getByRole('region', { name: 'Archived' })
+    expect(within(archived).getByRole('link', { name: 'Old plan' })).toHaveAttribute(
+      'href',
+      `/goals/${ARCHIVED_ID}`,
+    )
+  })
+
+  it('sends a visitor signed out between the two reads to sign in', async () => {
+    getGoalsMock.mockResolvedValue(WITH_GOAL)
+    getArchivedGoalsMock.mockResolvedValue(null)
+    await expect(GoalsPage()).rejects.toThrow('REDIRECT')
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
     document.documentElement.className = theme
     getGoalsMock.mockResolvedValue(WITH_GOAL)
+    getArchivedGoalsMock.mockResolvedValue([{ id: ARCHIVED_ID, title: 'Old plan' }])
     const { container } = render(<main>{await GoalsPage()}</main>)
     expect(await axe(container)).toHaveNoViolations()
   })
