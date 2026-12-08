@@ -29,16 +29,32 @@ const CORE_SPECIFIER = /^@\/server\/core(?:\/|$)/
 const CORE_FUNCTION = /For$/
 const USER_ID = /\buserId\b/
 
-/** True when `source` opens with the given directive (after a BOM and comments). */
-function hasDirective(source: string, directive: 'use client' | 'use server'): boolean {
-  const opening = new RegExp(
-    `^\\uFEFF?\\s*(?:(?://[^\\n]*\\n|/\\*(?:[^*]|\\*(?!/))*\\*/)\\s*)*['"]${directive}['"]`,
-  )
-  return opening.test(source)
-}
-
 function parse(file: string, source: string): ts.SourceFile {
   return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+}
+
+/**
+ * True when the given directive is in `source`'s directive prologue: the run
+ * of string-literal statements that opens the file (after a BOM and comments).
+ * A directive counts wherever it sits in that run, so `'use strict'` above
+ * `'use server'` does not hide it.
+ */
+function hasDirective(source: string, directive: 'use client' | 'use server'): boolean {
+  return prologueOf(source).includes(directive)
+}
+
+// The walk asks about the same source once per client file that reaches it.
+const prologueCache = new Map<string, readonly string[]>()
+function prologueOf(source: string): readonly string[] {
+  const cached = prologueCache.get(source)
+  if (cached !== undefined) return cached
+  const directives: string[] = []
+  for (const statement of parse('module.ts', source).statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break
+    directives.push(statement.expression.text)
+  }
+  prologueCache.set(source, directives)
+  return directives
 }
 
 function descendants(node: ts.Node): ts.Node[] {
@@ -112,7 +128,8 @@ function resolveSpecifier(fromFile: string, specifier: string): string[] {
   else if (specifier.startsWith('.')) base = path.resolve(path.dirname(fromFile), specifier)
   else return []
   if (base.includes(WILDCARD)) {
-    const shape = base.split(WILDCARD).map(escapeRegExp).join('.*')
+    // A template may end in `.js` and still name a `.ts` file, as a plain specifier can.
+    const shape = base.replace(JS_EXTENSION, '').split(WILDCARD).map(escapeRegExp).join('.*')
     const pattern = new RegExp(`^${shape}(?:\\.tsx?|/index\\.tsx?)?$`)
     return allFiles.filter((file) => pattern.test(file))
   }
@@ -374,6 +391,8 @@ describe('the scan helpers', () => {
     ["'use client'\nimport x from 'y'", 'use client'],
     ["﻿'use client'\n", 'use client'],
     ['// a note\n/* more */\n"use server"\n', 'use server'],
+    ["'use strict'\n'use server'\nexport async function f() {}\n", 'use server'],
+    ["'use strict';\n// a note\n'use client';\n", 'use client'],
   ] as const)('hasDirective finds %j', (source, directive) => {
     expect(hasDirective(source, directive)).toBe(true)
   })
@@ -382,6 +401,8 @@ describe('the scan helpers', () => {
     ["import x from 'y'\n'use client'\n", 'use client'],
     ["// Plain module: deliberately NO 'use server' directive.\nimport x from 'y'\n", 'use server'],
     ["/* not 'use client' */\nimport x from 'y'\n", 'use client'],
+    ["'use strict'\nconst x = 1\n'use server'\n", 'use server'],
+    ["'use strict'\n", 'use server'],
   ] as const)('hasDirective ignores %j (not the opening statement)', (source, directive) => {
     expect(hasDirective(source, directive)).toBe(false)
   })
@@ -457,6 +478,19 @@ describe('the scan helpers', () => {
       [...coreFiles].sort(),
     )
     expect(resolveSpecifier(ACTION_FIXTURE, '../core/ev*')).toEqual([CORE_EVENTS])
+  })
+
+  it('resolveSpecifier expands an interpolated template that ends in .js', () => {
+    expect(resolveSpecifier(CLIENT_FIXTURE, '@/server/core/*.js').sort()).toEqual(
+      [...coreFiles].sort(),
+    )
+    expect(resolveSpecifier(ACTION_FIXTURE, '../core/ev*.js')).toEqual([CORE_EVENTS])
+    expect(resolveSpecifier(CLIENT_FIXTURE, '@/server/core/*.mjs').sort()).toEqual(
+      [...coreFiles].sort(),
+    )
+    expect(walkFixture('const m = await import(`@/server/core/${name}.js`)').bundled).toContain(
+      CORE_EVENTS,
+    )
   })
 
   it.each([
