@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import {
+  checkIns,
   eventSeries,
   events,
   goalSeriesLinks,
@@ -345,4 +346,73 @@ export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
     .from(measures)
     .where(eq(measures.userId, userId))
     .orderBy(asc(measures.name))
+}
+
+/** A measure a check-in asks for, and the value this event's check-in logged for it. */
+export interface CheckInPromptMeasure extends OwnerMeasureSummary {
+  /** Canonical; null before this check-in logged one. */
+  readonly saved: number | null
+}
+
+export interface CheckInMeasurePrompts {
+  readonly prefs: UnitPrefs
+  /** By event id, by measure name; an event whose series asks for nothing is absent. */
+  readonly byEvent: Readonly<Record<string, readonly CheckInPromptMeasure[]>>
+}
+
+const NO_PROMPTS: CheckInMeasurePrompts = { prefs: DEFAULT_UNIT_PREFS, byEvent: {} }
+
+/**
+ * What each of the caller's events' check-ins asks for: the prompt measures of
+ * the caller's ACTIVE goals linked to the event's series, once each, with the
+ * value already logged at that event's check-in. Every join re-binds the
+ * caller; nothing when signed out.
+ */
+export async function getCheckInMeasures(
+  eventIds: readonly string[],
+): Promise<CheckInMeasurePrompts> {
+  const ids = eventIds.filter((id) => z.guid().safeParse(id).success)
+  if (ids.length === 0) return NO_PROMPTS
+  const userId = await sessionUserId()
+  if (userId === null) return NO_PROMPTS
+  const prompts = await db
+    .select({ eventId: events.id, ...measureColumns })
+    .from(events)
+    .innerJoin(
+      goalSeriesLinks,
+      and(eq(goalSeriesLinks.seriesId, events.seriesId), eq(goalSeriesLinks.userId, userId)),
+    )
+    .innerJoin(goals, and(eq(goals.id, goalSeriesLinks.goalId), eq(goals.userId, userId)))
+    .innerJoin(
+      measures,
+      and(eq(measures.id, goalSeriesLinks.promptMeasureId), eq(measures.userId, userId)),
+    )
+    .where(and(eq(events.userId, userId), inArray(events.id, ids), isNull(goals.archivedAt)))
+    .orderBy(asc(measures.name))
+  if (prompts.length === 0) return NO_PROMPTS
+
+  const askingIds = [...new Set(prompts.map((p) => p.eventId))]
+  const [prefs, savedRows] = await Promise.all([
+    unitPrefs(userId),
+    db
+      .select({
+        eventId: checkIns.eventId,
+        measureId: measureEntries.measureId,
+        value: measureEntries.value,
+      })
+      .from(measureEntries)
+      .innerJoin(
+        checkIns,
+        and(eq(checkIns.id, measureEntries.checkInId), eq(checkIns.userId, userId)),
+      )
+      .where(and(eq(measureEntries.userId, userId), inArray(checkIns.eventId, askingIds))),
+  ])
+  const byEvent: Record<string, CheckInPromptMeasure[]> = {}
+  for (const { eventId, ...measure } of prompts) {
+    const asked = (byEvent[eventId] ??= [])
+    if (asked.some((m) => m.id === measure.id)) continue
+    const saved = savedRows.find((s) => s.eventId === eventId && s.measureId === measure.id)
+    asked.push({ ...measure, saved: saved?.value ?? null })
+  }
+  return { prefs, byEvent }
 }
