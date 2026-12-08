@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   anchorFromGridStart,
-  CALENDAR_VIEW_STORAGE_KEY,
+  calendarViewStorageKey,
   fromSwitcherValue,
   gridStart,
   initialView,
@@ -165,8 +165,13 @@ describe('initialView', () => {
     expect(initialView(undefined, '4day', false)).toBe('3day')
   })
 
-  it('names a stable storage key', () => {
-    expect(CALENDAR_VIEW_STORAGE_KEY).toBe('cybond:calendar-view')
+  // Owner ruling (cybond-specs#18): a phone-width pick never changes what a
+  // desktop-width window opens on, so each width keeps its own remembered view.
+  it('keeps one stable storage key per width, neither the retired shared key', () => {
+    expect(calendarViewStorageKey(true)).toBe('cybond:calendar-view:phone')
+    expect(calendarViewStorageKey(false)).toBe('cybond:calendar-view:desktop')
+    expect(calendarViewStorageKey(true)).not.toBe('cybond:calendar-view')
+    expect(calendarViewStorageKey(false)).not.toBe('cybond:calendar-view')
   })
 })
 
