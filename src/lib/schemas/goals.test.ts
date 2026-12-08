@@ -9,6 +9,7 @@ import {
   FUTURE_ENTRY_ERROR,
   MAX_ACTIVE_GOALS,
   MAX_BACKFILL_DAYS,
+  MAX_CHECK_IN_MEASURES,
   MAX_ENTRIES_READ,
   MAX_ENTRY_NOTE,
   MAX_LINKS_PER_GOAL,
@@ -23,6 +24,7 @@ import {
   goalIdSchema,
   archiveGoalSchema,
   linkSeriesSchema,
+  logCheckInMeasuresSchema,
   logMeasureEntrySchema,
   targetStartError,
   unlinkSeriesSchema,
@@ -271,6 +273,49 @@ describe('link schemas', () => {
     expect(unlinkSeriesSchema.safeParse({ ...link, promptMeasureId: MEASURE_ID }).success).toBe(
       false,
     )
+  })
+})
+
+describe('logCheckInMeasuresSchema', () => {
+  const EVENT_ID = '55555555-5555-4555-8555-555555555555'
+  const run = { measureId: MEASURE_ID, value: 8, unit: 'km' }
+  const pages = { measureId: OTHER_ID, value: 30 }
+  const parses = (input: unknown): boolean => logCheckInMeasuresSchema.safeParse(input).success
+
+  it('accepts one value per measure, the unit optional', () => {
+    const input = { eventId: EVENT_ID, entries: [run, pages] }
+    expect(logCheckInMeasuresSchema.parse(input)).toEqual(input)
+  })
+
+  it('caps the entries at one per active goal', () => {
+    expect(MAX_CHECK_IN_MEASURES).toBe(MAX_ACTIVE_GOALS)
+  })
+
+  it('refuses a userId, a date, a source or a note: the server stamps them', () => {
+    const entries = [run]
+    expect(parses({ eventId: EVENT_ID, entries, userId: 'u' })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, date: '2027-02-14' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, source: 'check_in' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, note: 'easy' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, userId: 'u' }] })).toBe(false)
+  })
+
+  it('refuses no entries, too many, a repeated measure and a bad value or id', () => {
+    expect(parses({ eventId: EVENT_ID, entries: [] })).toBe(false)
+    const many = Array.from({ length: MAX_CHECK_IN_MEASURES + 1 }, (_, i) => ({
+      measureId: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+      value: 1,
+    }))
+    expect(parses({ eventId: EVENT_ID, entries: many })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: many.slice(1) })).toBe(true)
+    expect(parses({ eventId: EVENT_ID, entries: [run, { ...run, value: 9 }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, value: -1 }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, value: MAX_MEASURE_VALUE }] })).toBe(
+      false,
+    )
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, unit: 'st' }] })).toBe(false)
+    expect(parses({ eventId: 'e', entries: [run] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, measureId: 'm' }] })).toBe(false)
   })
 })
 
