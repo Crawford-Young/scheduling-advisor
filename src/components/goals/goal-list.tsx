@@ -20,6 +20,9 @@ export function GoalList({ goals }: GoalListProps): React.JSX.Element {
               </Link>
             </h2>
             <GoalStatusLine status={goal.status} percent={goal.progressPercent} />
+            {goal.habits.length > 0 && (
+              <p className="text-muted-foreground text-xs">{`Habits: ${goal.habits.join(', ')}`}</p>
+            )}
           </div>
           <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
           {goal.targets.length > 0 && (

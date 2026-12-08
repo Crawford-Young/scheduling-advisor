@@ -51,6 +51,7 @@ const WITH_GOAL: OwnerGoals = {
       startedOn: '2027-02-14',
       targetDate: null,
       archivedAt: null,
+      links: [],
       targets: [
         {
           id: 't1',

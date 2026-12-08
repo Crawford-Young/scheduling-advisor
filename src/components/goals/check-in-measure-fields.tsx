@@ -1,0 +1,211 @@
+'use client'
+
+import * as React from 'react'
+import { Input, Label, ToggleGroup, ToggleGroupItem } from '@/lib/ui'
+import {
+  measureFieldLabel,
+  type CheckInMeasureField,
+  type MeasureDraft,
+  type MeasureDrafts,
+} from '@/lib/goals/check-in-measures'
+
+// "For your goals": the optional values a check-in asks for, one per prompt
+// measure of the active goals its habit is linked to (cybond-specs#39). The
+// drafts and the save live with the check-in that shows them (the session page
+// and /reflections); this renders the fields. Inputs are h-11: 44 px on phones.
+
+const FIELD_CLASS = 'h-11 font-mono tabular-nums'
+const LEGEND = 'For your goals'
+
+const DONE_OPTIONS = [
+  { value: '1', label: 'Done' },
+  { value: '0', label: 'Not done' },
+] as const
+
+export interface CheckInMeasureFieldsProps {
+  readonly fields: readonly CheckInMeasureField[]
+  /** Edited drafts by measure id; an untouched field shows its saved value. */
+  readonly drafts: MeasureDrafts
+  /** A DOM-safe id prefix for these fields. */
+  readonly idPrefix: string
+  /** The row these fields belong to (an event title), added to every name where rows repeat. */
+  readonly context?: string
+  /** The measure the shown error is about. */
+  readonly invalidId?: string | null
+  /** The shown error's id, tied to the measure at fault. */
+  readonly describedBy?: string
+  readonly onChange: (measureId: string, draft: MeasureDraft) => void
+}
+
+interface FieldProps {
+  readonly field: CheckInMeasureField
+  readonly draft: MeasureDraft
+  readonly id: string
+  /** ", <row>" or ''. */
+  readonly suffix: string
+  readonly invalid: boolean
+  readonly describedBy: string | undefined
+  readonly onChange: (draft: MeasureDraft) => void
+}
+
+function errorAria(
+  invalid: boolean,
+  describedBy: string | undefined,
+): { 'aria-invalid'?: true; 'aria-describedby'?: string } {
+  return invalid ? { 'aria-invalid': true, 'aria-describedby': describedBy } : {}
+}
+
+/** A labelled number input; the accessible name repeats the visible label first. */
+function NumberField({
+  id,
+  label,
+  name,
+  integer,
+  value,
+  aria,
+  onChange,
+}: {
+  readonly id: string
+  readonly label: string
+  readonly name: string
+  readonly integer: boolean
+  readonly value: string
+  readonly aria: ReturnType<typeof errorAria>
+  readonly onChange: (value: string) => void
+}): React.JSX.Element {
+  return (
+    <div className="w-28 space-y-1">
+      <Label htmlFor={id} className="text-sm">
+        {label}
+      </Label>
+      <Input
+        id={id}
+        aria-label={name}
+        {...aria}
+        type="number"
+        min={0}
+        step={integer ? 1 : 'any'}
+        inputMode={integer ? 'numeric' : 'decimal'}
+        className={FIELD_CLASS}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  )
+}
+
+function MeasureField({
+  field,
+  draft,
+  id,
+  suffix,
+  invalid,
+  describedBy,
+  onChange,
+}: FieldProps): React.JSX.Element {
+  const aria = errorAria(invalid, describedBy)
+  if (field.dimension === 'done') {
+    return (
+      <div className="space-y-1">
+        <p className="text-sm font-medium" aria-hidden="true">
+          {field.name}
+        </p>
+        <ToggleGroup
+          type="single"
+          role="radiogroup"
+          aria-label={`${field.name}${suffix}`}
+          {...(invalid ? { 'aria-describedby': describedBy } : {})}
+          variant="outline"
+          size="lg"
+          value={draft.done}
+          // Un-pressing clears the answer: the measure is skipped.
+          onValueChange={(done) => onChange({ ...draft, done })}
+          className="flex-wrap justify-start"
+        >
+          {DONE_OPTIONS.map((option) => (
+            <ToggleGroupItem key={option.value} value={option.value} className="px-3">
+              {option.label}
+            </ToggleGroupItem>
+          ))}
+        </ToggleGroup>
+      </div>
+    )
+  }
+  if (field.dimension === 'duration') {
+    return (
+      <fieldset aria-label={`${field.name}${suffix}`} className="min-w-0 space-y-1">
+        <legend className="text-sm font-medium" aria-hidden="true">
+          {field.name}
+        </legend>
+        <div className="flex gap-3">
+          <NumberField
+            id={`${id}-hours`}
+            label="Hours"
+            name={`Hours, ${field.name}${suffix}`}
+            integer
+            value={draft.hours}
+            aria={aria}
+            onChange={(hours) => onChange({ ...draft, hours })}
+          />
+          <NumberField
+            id={`${id}-minutes`}
+            label="Minutes"
+            name={`Minutes, ${field.name}${suffix}`}
+            integer
+            value={draft.minutes}
+            aria={aria}
+            onChange={(minutes) => onChange({ ...draft, minutes })}
+          />
+        </div>
+      </fieldset>
+    )
+  }
+  const label = measureFieldLabel(field)
+  return (
+    <NumberField
+      id={id}
+      label={label}
+      name={`${label}${suffix}`}
+      integer={field.dimension === 'count'}
+      value={draft.amount}
+      aria={aria}
+      onChange={(amount) => onChange({ ...draft, amount })}
+    />
+  )
+}
+
+/** The optional goal values of one check-in; nothing when it asks for none. */
+export function CheckInMeasureFields({
+  fields,
+  drafts,
+  idPrefix,
+  context,
+  invalidId = null,
+  describedBy,
+  onChange,
+}: CheckInMeasureFieldsProps): React.JSX.Element | null {
+  if (fields.length === 0) return null
+  const suffix = context === undefined ? '' : `, ${context}`
+  return (
+    <fieldset aria-label={`${LEGEND}${suffix}`} className="min-w-0 space-y-2">
+      <legend className="text-sm font-semibold" aria-hidden="true">
+        {LEGEND}
+      </legend>
+      <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
+        {fields.map((field, index) => (
+          <MeasureField
+            key={field.id}
+            field={field}
+            draft={drafts[field.id] ?? field.initial}
+            // Measure ids are uuids, but the position keeps the DOM id short.
+            id={`${idPrefix}-m${index}`}
+            suffix={suffix}
+            invalid={invalidId === field.id}
+            describedBy={describedBy}
+            onChange={(draft) => onChange(field.id, draft)}
+          />
+        ))}
+      </div>
+    </fieldset>
+  )
+}

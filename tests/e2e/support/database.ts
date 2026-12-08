@@ -8,6 +8,7 @@ import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
@@ -1103,6 +1104,45 @@ export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }
   await writeNewGoal(db, plan)
 }
 
+/** Runs the app's own one-statement bulk move (`moveEventRows`, #176). */
+export async function moveEventsAsApp(plan: EventMovePlan): Promise<readonly string[]> {
+  const rows = await moveEventRows(db, plan)
+  return rows.map((r) => r.id)
+}
+
+export interface StoredEventTimes {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly reminderSentAt: Date | null
+}
+
+/** Seeds one timed event for `userId`, its reminder already sent. */
+export async function seedTimedEvent(
+  userId: string,
+  title: string,
+  startAt: Date,
+  endAt: Date,
+): Promise<string> {
+  const [row] = await db
+    .insert(schema.events)
+    .values({ userId, title, startAt, endAt, reminderSentAt: startAt })
+    .returning({ id: schema.events.id })
+  return row!.id
+}
+
+/** An event's stored start, end and reminder mark. */
+export async function readEventTimes(id: string): Promise<StoredEventTimes | undefined> {
+  const [row] = await db
+    .select({
+      startAt: schema.events.startAt,
+      endAt: schema.events.endAt,
+      reminderSentAt: schema.events.reminderSentAt,
+    })
+    .from(schema.events)
+    .where(eq(schema.events.id, id))
+  return row
+}
+
 export interface GoalRowCounts {
   readonly goals: number
   readonly measures: number
@@ -1256,4 +1296,124 @@ export async function goalRowCounts(userId: string): Promise<GoalRowCounts> {
     db.$count(schema.goalTargets, eq(schema.goalTargets.userId, userId)),
   ])
   return { goals, measures, targets }
+}
+
+export interface CheckInGoalSeed {
+  /** The occurrence carries a one-item plan, so it is checked in on its session page. */
+  readonly session: boolean
+  /** Link the series to the goal, asking for the distance, here instead of in the UI. */
+  readonly linked: boolean
+}
+
+export interface SeededCheckInGoal {
+  readonly goalId: string
+  readonly measureId: string
+  readonly seriesId: string
+  readonly eventId: string
+}
+
+/** The habit `seedCheckInGoal` puts on today, and the goal's measure. */
+export const CHECK_IN_GOAL = {
+  title: 'Weekly running',
+  measure: 'Run distance',
+  habit: 'Morning run',
+} as const
+const CHECK_IN_GOAL_WEEKLY_KM = 30
+const CHECK_IN_GOAL_START_DAYS_AGO = 7
+const CHECK_IN_RUN_MINUTES = 30
+const MINUTE_MS = 60 * 1000
+// Past every generation window, so a page load adds no occurrence of its own.
+const NEVER_GENERATE_DAYS = 400
+
+/** A one-item plan: the run, done or not. */
+const CHECK_IN_RUN_PLAN: SessionPlan = {
+  routes: [
+    {
+      id: 'main',
+      name: 'Main',
+      items: [{ id: 'run', name: 'Easy run', dose: { kind: 'duration', minutes: 30 }, cues: [] }],
+    },
+  ],
+}
+
+/**
+ * cybond-specs#39 slice 2: a weekly running-distance goal (no entries) and a
+ * "Morning run" weekly series with one occurrence today at 00:00 UTC, so it has
+ * started whenever the spec runs and its day is today. Without `session` it is
+ * a plain event the /reflections day check-in answers; with it, a session.
+ */
+export async function seedCheckInGoal(
+  userId: string,
+  seed: CheckInGoalSeed,
+): Promise<SeededCheckInGoal> {
+  const goalId = randomUUID()
+  const measureId = randomUUID()
+  await writeNewGoal(db, {
+    userId,
+    goalId,
+    title: CHECK_IN_GOAL.title,
+    startedOn: daysAgo(CHECK_IN_GOAL_START_DAYS_AGO),
+    measures: [
+      { id: measureId, name: CHECK_IN_GOAL.measure, dimension: 'distance', freeUnit: null },
+    ],
+    targets: [
+      {
+        measureId,
+        label: 'Weekly distance',
+        kind: 'above',
+        window: 'week',
+        aggregation: 'sum',
+        comparator: null,
+        value: CHECK_IN_GOAL_WEEKLY_KM,
+        valueHi: null,
+        baseline: null,
+        startsOn: null,
+        dueOn: null,
+      },
+    ],
+    now: new Date(),
+  })
+  const startAt = new Date(`${daysAgo(0)}T00:00:00Z`)
+  const endAt = new Date(startAt.getTime() + CHECK_IN_RUN_MINUTES * MINUTE_MS)
+  const details = seed.session
+    ? [{ id: 'plan', kind: 'exercise' as const, plan: CHECK_IN_RUN_PLAN, shared: false }]
+    : []
+  const [series] = await db
+    .insert(schema.eventSeries)
+    .values({
+      userId,
+      title: CHECK_IN_GOAL.habit,
+      freq: 'weekly',
+      weekdays: [startAt.getUTCDay()],
+      startMinutes: 0,
+      durationMin: CHECK_IN_RUN_MINUTES,
+      timeZone: 'UTC',
+      details,
+      generatedThrough: new Date(Date.now() + NEVER_GENERATE_DAYS * DAY_MS),
+    })
+    .returning({ id: schema.eventSeries.id })
+  if (series === undefined) throw new Error('Could not seed the Morning run series')
+  const [event] = await db
+    .insert(schema.events)
+    .values({ userId, title: CHECK_IN_GOAL.habit, startAt, endAt, seriesId: series.id, details })
+    .returning({ id: schema.events.id })
+  if (event === undefined) throw new Error('Could not seed the Morning run')
+  if (seed.linked) {
+    await db
+      .insert(schema.goalSeriesLinks)
+      .values({ goalId, userId, seriesId: series.id, promptMeasureId: measureId })
+  }
+  return { goalId, measureId, seriesId: series.id, eventId: event.id }
+}
+
+/** The canonical values a user's check-ins logged, oldest first. */
+export async function checkInEntryValues(userId: string): Promise<number[]> {
+  const rows = await db
+    .select({ value: schema.measureEntries.value })
+    .from(schema.measureEntries)
+    .where(
+      and(eq(schema.measureEntries.userId, userId), eq(schema.measureEntries.source, 'check_in')),
+    )
+    .orderBy(asc(schema.measureEntries.createdAt))
+  return rows.map((row) => row.value)
 }

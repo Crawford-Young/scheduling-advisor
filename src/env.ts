@@ -1,5 +1,6 @@
 import { createEnv } from '@t3-oss/env-nextjs'
 import { z } from 'zod'
+import { tokenEncKeySchema } from '@/lib/token-key'
 
 export const env = createEnv({
   server: {
@@ -7,7 +8,8 @@ export const env = createEnv({
     AUTH_SECRET: z.string().min(32),
     AUTH_GOOGLE_ID: z.string().min(1),
     AUTH_GOOGLE_SECRET: z.string().min(1),
-    TOKEN_ENC_KEY: z.string().min(1),
+    // Base64 of 32 bytes, checked at boot (#190), not at the first token write.
+    TOKEN_ENC_KEY: tokenEncKeySchema,
     UPSTASH_REDIS_REST_URL: z.url(),
     UPSTASH_REDIS_REST_TOKEN: z.string().min(1),
     VAPID_PRIVATE_KEY: z.string().min(1),

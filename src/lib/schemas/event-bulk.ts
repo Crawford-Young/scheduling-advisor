@@ -5,8 +5,12 @@ import { updateEventSchema } from '@/lib/schemas/event'
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
 
-/** Most events one bulk call may touch (a week of a busy calendar fits). */
-export const MAX_BULK_EVENT_IDS = 50
+/**
+ * Most events one bulk call may touch (#177). Each bulk write is ONE
+ * statement, so the cap bounds the request, not round trips: far past any
+ * week's selection, and a move's three binds stay far under Postgres' limit.
+ */
+export const MAX_BULK_EVENT_IDS = 500
 const MAX_COLOR_LENGTH = 32
 
 function unique(ids: readonly string[]): boolean {
@@ -22,8 +26,13 @@ const idsSchema = z
 // A stored-fixed row is refused unless the call says a person confirmed it.
 const allowFixed = z.boolean().optional()
 
+// Millisecond ISO times only (Date#toISOString): Postgres would keep a finer
+// time, which no Date the app reads back can represent.
+const MOVE_TIME_PRECISION = 3
+const moveTime = z.iso.datetime({ precision: MOVE_TIME_PRECISION })
+
 const moveSchema = z
-  .object({ id: z.uuid(), startAt: z.iso.datetime(), endAt: z.iso.datetime() })
+  .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime })
   .strict()
   .refine((m) => new Date(m.endAt).getTime() > new Date(m.startAt).getTime(), {
     message: 'endAt must be after startAt',

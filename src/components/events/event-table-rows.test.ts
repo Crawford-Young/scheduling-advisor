@@ -55,6 +55,7 @@ describe('toEventsTableRows', () => {
       },
       NOW,
       'UTC',
+      {},
     )
     expect(rows.map((row) => row.kind)).toEqual(['event', 'series'])
     expect(rows[0]).toMatchObject({
@@ -78,6 +79,7 @@ describe('toEventsTableRows', () => {
       },
       NOW,
       'UTC',
+      {},
     )
     expect(row).toMatchObject({ event: { startAt: null, endAt: null } })
   })
@@ -101,6 +103,7 @@ describe('toEventsTableRows', () => {
       },
       NOW,
       'UTC',
+      {},
     )
     expect(row).toMatchObject({
       kind: 'series',
@@ -118,8 +121,29 @@ describe('toEventsTableRows', () => {
       },
       NOW,
       'UTC',
+      {},
     )
     expect(row).toMatchObject({ completedThisWeek: 1, streak: 1, nextStartIso: null })
+  })
+
+  it('gives each series row the goals it works toward, and none to an unlinked one', () => {
+    const marathon = { id: 'goal-1', title: 'Run a marathon' }
+    const rows = toEventsTableRows(
+      {
+        entries: [
+          { kind: 'series', series: seriesRowDb({ id: 'ser-1' }) },
+          { kind: 'series', series: seriesRowDb({ id: 'ser-2' }) },
+          { kind: 'event', event: eventRowDb() },
+        ],
+        occurrences: [],
+      },
+      NOW,
+      'UTC',
+      { 'ser-1': [marathon] },
+    )
+    expect(rows[0]).toMatchObject({ kind: 'series', goals: [marathon] })
+    expect(rows[1]).toMatchObject({ kind: 'series', goals: [] })
+    expect(rows[2]).not.toHaveProperty('goals')
   })
 
   it('reads "this week" in the viewer\'s zone, not UTC', () => {
@@ -132,6 +156,7 @@ describe('toEventsTableRows', () => {
       },
       lateSaturday,
       'America/Los_Angeles',
+      {},
     )
     expect(row).toMatchObject({ completedThisWeek: 1 })
   })

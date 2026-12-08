@@ -5,6 +5,7 @@
 // row (`event-row-parts.tsx`); only the arrangement differs, so every control
 // fits a 320px screen instead of scrolling off it.
 import * as React from 'react'
+import { ForGoals } from '@/components/goals/for-goals'
 import type { EventTableRowData, EventsTableRowData, SeriesTableRowData } from './event-table-rows'
 import {
   ColorDot,
@@ -95,6 +96,7 @@ function SeriesCard({
         <>
           <p className={META_LINE_CLASS}>{`${SERIES_TYPE_LABEL} · ${entry.pattern}`}</p>
           {next !== null && <p className={MUTED_LINE_CLASS}>{next}</p>}
+          <ForGoals goals={row.goals} />
         </>
       }
       tracking={<SeriesTracking row={row} tracked={entry.tracked} className="max-w-48" />}

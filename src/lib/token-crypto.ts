@@ -1,15 +1,17 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'crypto'
 import { env } from '@/env'
+import { decodeTokenKey, TOKEN_KEY_BYTES } from '@/lib/token-key'
 
 export const ENCRYPTION_PREFIX = 'v1:'
 const ALGORITHM = 'aes-256-gcm'
 const IV_LENGTH_BYTES = 12
-const KEY_LENGTH_BYTES = 32
 
 function encryptionKey(): Buffer {
-  const key = Buffer.from(env.TOKEN_ENC_KEY, 'base64')
-  if (key.length !== KEY_LENGTH_BYTES) {
-    throw new Error(`TOKEN_ENC_KEY must decode to ${KEY_LENGTH_BYTES} bytes`)
+  // src/env.ts refuses a wrong-length key at boot; this guards a mocked or
+  // skipped env.
+  const key = decodeTokenKey(env.TOKEN_ENC_KEY)
+  if (key.length !== TOKEN_KEY_BYTES) {
+    throw new Error(`TOKEN_ENC_KEY must decode to ${TOKEN_KEY_BYTES} bytes`)
   }
   return key
 }

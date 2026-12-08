@@ -170,6 +170,41 @@ export const goalIdSchema = z.strictObject({ id: z.guid() })
 export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
 export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
 
+/** Links a series (a habit) to a goal; `promptMeasureId` is what its check-in asks for. */
+export const linkSeriesSchema = z.strictObject({
+  goalId: z.guid(),
+  seriesId: z.guid(),
+  promptMeasureId: z.guid().optional(),
+})
+export const unlinkSeriesSchema = z.strictObject({ goalId: z.guid(), seriesId: z.guid() })
+
+/** One value per distinct prompt measure; a series is linked to at most one per active goal. */
+export const MAX_CHECK_IN_MEASURES = MAX_ACTIVE_GOALS
+
+/**
+ * The values a check-in logs for its series' prompt measures. The server
+ * stamps the day, time, source and check-in, so the client names only the
+ * measure, the value and (mass, distance) the unit it was typed in.
+ */
+export const logCheckInMeasuresSchema = z.strictObject({
+  eventId: z.guid(),
+  entries: z
+    .array(
+      z.strictObject({
+        measureId: z.guid(),
+        value: measureValue,
+        unit: z.enum(ENTRY_UNITS).optional(),
+      }),
+    )
+    .min(1)
+    .max(MAX_CHECK_IN_MEASURES)
+    .refine((entries) => new Set(entries.map((e) => e.measureId)).size === entries.length, {
+      message: 'Each measure takes one value',
+    }),
+})
+export type LogCheckInMeasuresInput = z.infer<typeof logCheckInMeasuresSchema>
+export type CheckInMeasureEntryInput = LogCheckInMeasuresInput['entries'][number]
+
 const entryFields = {
   // In `unit` when one is named; range-checked again once canonical.
   value: measureValue,

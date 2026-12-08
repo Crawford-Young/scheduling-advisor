@@ -4,20 +4,25 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // for its table, and each chain's predicate is kept for the owner assertions.
 const state = vi.hoisted(() => ({
   rows: new Map<string, unknown[][]>(),
-  chains: [] as { table: string; where: unknown; limit?: number }[],
+  chains: [] as { table: string; where: unknown; joins: unknown[]; limit?: number }[],
 }))
 
 vi.mock('@/db', () => ({
   db: {
     select: () => ({
       from: (table: { _: string }) => {
-        const chain: { table: string; where: unknown; limit?: number } = {
+        const chain: { table: string; where: unknown; joins: unknown[]; limit?: number } = {
           table: table._,
           where: undefined,
+          joins: [],
         }
         state.chains.push(chain)
         const queue = state.rows.get(table._) ?? []
         const builder = {
+          innerJoin: (joined: { _: string }, on: unknown) => (
+            chain.joins.push({ table: joined._, on }),
+            builder
+          ),
           where: (where: unknown) => ((chain.where = where), builder),
           orderBy: () => builder,
           limit: (n: number) => ((chain.limit = n), builder),
@@ -42,15 +47,21 @@ vi.mock('@/db/schema', () => {
       'createdAt',
     ]),
     goalTargets: table('goalTargets', ['userId', 'goalId', 'position']),
-    measures: table('measures', ['id', 'userId', 'name']),
+    measures: table('measures', ['id', 'userId', 'name', 'dimension', 'freeUnit']),
     measureEntries: table('measureEntries', [
       'userId',
       'measureId',
       'localDate',
       'occurredAt',
       'createdAt',
+      'value',
+      'checkInId',
     ]),
+    checkIns: table('checkIns', ['id', 'userId', 'eventId']),
     users: table('users', ['id', 'massUnit', 'distanceUnit']),
+    goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
+    eventSeries: table('eventSeries', ['id', 'userId', 'title']),
+    events: table('events', ['id', 'userId', 'seriesId']),
   }
 })
 vi.mock('drizzle-orm', () => ({
@@ -68,7 +79,17 @@ vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
-import { getArchivedGoals, getGoal, getGoals, getMeasureList, getUnitPrefs } from './goals'
+import {
+  getArchivedGoals,
+  getCheckInMeasures,
+  getEventGoalLabels,
+  getGoal,
+  getGoalLabelsBySeries,
+  getGoals,
+  getLinkableSeries,
+  getMeasureList,
+  getUnitPrefs,
+} from './goals'
 
 const USER = 'user-1'
 const GOAL_ID = '33333333-3333-4333-8333-333333333333'
@@ -111,11 +132,17 @@ beforeEach(() => {
   vi.setSystemTime(new Date('2027-02-18T10:00:00Z'))
 })
 
-/** Every chain's predicate names the session user. */
+/** Every chain's predicate, and every join's, names the session user. */
 function expectOwnerScoped(): void {
   expect(state.chains.length).toBeGreaterThan(0)
-  for (const chain of state.chains) expect(JSON.stringify(chain.where)).toContain(`"${USER}"`)
+  for (const chain of state.chains) {
+    expect(JSON.stringify(chain.where)).toContain(`"${USER}"`)
+    for (const join of chain.joins) expect(JSON.stringify(join)).toContain(`"${USER}"`)
+  }
 }
+
+const LINK = { goalId: GOAL_ID, seriesId: 's-1', promptMeasureId: 'm-1', title: 'Run' }
+const OWNER_LINK = { seriesId: 's-1', promptMeasureId: 'm-1', title: 'Run' }
 
 describe('getGoals', () => {
   it('returns null when signed out, before any read', async () => {
@@ -128,16 +155,29 @@ describe('getGoals', () => {
     queue('users', [{ massUnit: 'lb', distanceUnit: 'mi' }])
     queue('goals', [GOAL])
     queue('goalTargets', [TARGET])
+    queue('goalSeriesLinks', [LINK])
     queue('measures', [MEASURE])
     queue('measureEntries', [NEWER, OLDER])
     const result = await getGoals()
     expect(result).toEqual({
       today: '2027-02-18',
       prefs: { massUnit: 'lb', distanceUnit: 'mi' },
-      goals: [{ ...GOAL, targets: [TARGET] }],
+      goals: [{ ...GOAL, targets: [TARGET], links: [OWNER_LINK] }],
       measures: [{ ...MEASURE, entries: [OLDER, NEWER] }],
     })
     expectOwnerScoped()
+    const links = state.chains.find((c) => c.table === 'goalSeriesLinks')
+    expect(links?.joins).toEqual([
+      {
+        table: 'eventSeries',
+        on: {
+          and: [
+            { eq: ['eventSeries.id', 'goalSeriesLinks.seriesId'] },
+            { eq: ['eventSeries.userId', USER] },
+          ],
+        },
+      },
+    ])
     const goalsChain = state.chains.find((c) => c.table === 'goals')
     expect(JSON.stringify(goalsChain?.where)).toContain('"isNull":"goals.archivedAt"')
     expect(state.chains.find((c) => c.table === 'measureEntries')?.limit).toBe(MAX_ENTRIES_READ)
@@ -158,7 +198,7 @@ describe('getGoals', () => {
   it('skips the measure read for a goal with no targets', async () => {
     queue('goals', [GOAL])
     queue('goalTargets', [])
-    expect((await getGoals())?.goals).toEqual([{ ...GOAL, targets: [] }])
+    expect((await getGoals())?.goals).toEqual([{ ...GOAL, targets: [], links: [] }])
     expect(state.chains.some((c) => c.table === 'measures')).toBe(false)
   })
 
@@ -191,12 +231,90 @@ describe('getGoal', () => {
     queue('measures', [MEASURE])
     queue('measureEntries', [OLDER])
     const result = await getGoal(GOAL_ID)
-    expect(result?.goal).toEqual({ ...GOAL, archivedAt: OCCURRED, targets: [TARGET] })
+    expect(result?.goal).toEqual({ ...GOAL, archivedAt: OCCURRED, targets: [TARGET], links: [] })
     expect(result?.measures).toEqual([{ ...MEASURE, entries: [OLDER] }])
     expectOwnerScoped()
     const where = JSON.stringify(state.chains.find((c) => c.table === 'goals')?.where)
     expect(where).toContain(GOAL_ID)
     expect(where).not.toContain('isNull')
+  })
+})
+
+describe('getGoalLabelsBySeries', () => {
+  it('returns {} when signed out, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getGoalLabelsBySeries()).toEqual({})
+    expect(state.chains).toEqual([])
+  })
+
+  it('groups the caller’s active linked goals by series', async () => {
+    queue('goalSeriesLinks', [
+      { seriesId: 's-1', id: 'g-1', title: 'Marathon' },
+      { seriesId: 's-2', id: 'g-1', title: 'Marathon' },
+      { seriesId: 's-1', id: 'g-2', title: 'Weight' },
+    ])
+    expect(await getGoalLabelsBySeries()).toEqual({
+      's-1': [
+        { id: 'g-1', title: 'Marathon' },
+        { id: 'g-2', title: 'Weight' },
+      ],
+      's-2': [{ id: 'g-1', title: 'Marathon' }],
+    })
+    expectOwnerScoped()
+    const [chain] = state.chains
+    expect(chain?.joins).toEqual([
+      {
+        table: 'goals',
+        on: {
+          and: [{ eq: ['goals.id', 'goalSeriesLinks.goalId'] }, { eq: ['goals.userId', USER] }],
+        },
+      },
+    ])
+    expect(JSON.stringify(chain?.where)).toContain('"isNull":"goals.archivedAt"')
+  })
+})
+
+describe('getEventGoalLabels', () => {
+  const EVENT_ID = '55555555-5555-4555-8555-555555555555'
+
+  it('returns [] when signed out or for a non-uuid id, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getEventGoalLabels(EVENT_ID)).toEqual([])
+    expect(await getEventGoalLabels('nope')).toEqual([])
+    expect(state.chains).toEqual([])
+  })
+
+  it('reads the active goals the event’s series is linked to, all owner-scoped', async () => {
+    const labels = [{ id: 'g-1', title: 'Marathon' }]
+    queue('events', labels)
+    expect(await getEventGoalLabels(EVENT_ID)).toEqual(labels)
+    expectOwnerScoped()
+    const [chain] = state.chains
+    expect(chain?.joins.map((j) => (j as { table: string }).table)).toEqual([
+      'goalSeriesLinks',
+      'goals',
+    ])
+    const where = JSON.stringify(chain?.where)
+    expect(where).toContain(EVENT_ID)
+    expect(where).toContain('"isNull":"goals.archivedAt"')
+  })
+})
+
+describe('getLinkableSeries', () => {
+  it('returns [] when signed out', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getLinkableSeries()).toEqual([])
+    expect(state.chains).toEqual([])
+  })
+
+  it('lists the caller’s series, id and title only', async () => {
+    const series = [{ id: 's-1', title: 'Run' }]
+    queue('eventSeries', series)
+    expect(await getLinkableSeries()).toEqual(series)
+    expect(state.chains[0]).toMatchObject({
+      table: 'eventSeries',
+      where: { eq: ['eventSeries.userId', USER] },
+    })
   })
 })
 
@@ -243,5 +361,73 @@ describe('getUnitPrefs', () => {
     expect(await getUnitPrefs()).toEqual({ massUnit: 'lb', distanceUnit: 'mi' })
     expect(state.chains[0]).toMatchObject({ table: 'users', where: { eq: ['users.id', USER] } })
     expect(await getUnitPrefs()).toEqual({ massUnit: 'kg', distanceUnit: 'km' })
+  })
+})
+
+describe('getCheckInMeasures', () => {
+  const EVENT_ID = '55555555-5555-4555-8555-555555555555'
+  const OTHER_EVENT = '66666666-6666-4666-8666-666666666666'
+  const RUN = { id: 'm-1', name: 'Run distance', dimension: 'distance', freeUnit: null }
+  const PAGES = { id: 'm-2', name: 'Pages read', dimension: 'free', freeUnit: 'pages' }
+  const NONE = { prefs: { massUnit: 'kg', distanceUnit: 'km' }, byEvent: {} }
+
+  it('returns nothing when signed out or for no valid id, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getCheckInMeasures([EVENT_ID])).toEqual(NONE)
+    expect(await getCheckInMeasures(['nope'])).toEqual(NONE)
+    expect(await getCheckInMeasures([])).toEqual(NONE)
+    expect(state.chains).toEqual([])
+  })
+
+  it('skips the value and unit reads when no event’s series asks for a measure', async () => {
+    queue('events', [])
+    expect(await getCheckInMeasures([EVENT_ID])).toEqual(NONE)
+    expect(state.chains.map((c) => c.table)).toEqual(['events'])
+  })
+
+  it('lists each event’s prompt measures once, with its check-in’s saved value', async () => {
+    queue('events', [
+      { eventId: EVENT_ID, ...PAGES },
+      { eventId: EVENT_ID, ...RUN },
+      // Two goals ask the same series for one measure: it is asked once.
+      { eventId: EVENT_ID, ...RUN },
+      { eventId: OTHER_EVENT, ...RUN },
+    ])
+    queue('measureEntries', [{ eventId: EVENT_ID, measureId: 'm-1', value: 8 }])
+    queue('users', [{ massUnit: 'lb', distanceUnit: 'mi' }])
+    expect(await getCheckInMeasures([EVENT_ID, OTHER_EVENT, 'nope'])).toEqual({
+      prefs: { massUnit: 'lb', distanceUnit: 'mi' },
+      byEvent: {
+        [EVENT_ID]: [
+          { ...PAGES, saved: null },
+          { ...RUN, saved: 8 },
+        ],
+        [OTHER_EVENT]: [{ ...RUN, saved: null }],
+      },
+    })
+    expectOwnerScoped()
+  })
+
+  it('asks through active goals linked to each event’s series, its measure the caller’s', async () => {
+    queue('events', [{ eventId: EVENT_ID, ...RUN }])
+    await getCheckInMeasures([EVENT_ID])
+    const [prompts] = state.chains
+    const saved = state.chains.find((c) => c.table === 'measureEntries')
+    expect(prompts?.joins.map((j) => (j as { table: string }).table)).toEqual([
+      'goalSeriesLinks',
+      'goals',
+      'measures',
+    ])
+    const where = JSON.stringify(prompts?.where)
+    expect(where).toContain(`"in":["events.id",["${EVENT_ID}"]]`)
+    expect(where).toContain('"isNull":"goals.archivedAt"')
+    const joins = JSON.stringify(prompts?.joins)
+    expect(joins).toContain('"eq":["goalSeriesLinks.seriesId","events.seriesId"]')
+    expect(joins).toContain('"eq":["measures.id","goalSeriesLinks.promptMeasureId"]')
+    expect(saved?.table).toBe('measureEntries')
+    expect(JSON.stringify(saved?.joins)).toContain(
+      '"eq":["checkIns.id","measureEntries.checkInId"]',
+    )
+    expect(JSON.stringify(saved?.where)).toContain(`"in":["checkIns.eventId",["${EVENT_ID}"]]`)
   })
 })

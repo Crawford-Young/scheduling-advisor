@@ -9,10 +9,14 @@ import { GET_READY_SEGMENT } from '@/lib/session-timer'
 import { playDoneCue, playSegmentCue, playStartCue, unlockTimerAudio } from '@/lib/timer-audio'
 import { TIMER_MUTE_STORAGE_KEY } from '@/hooks/use-timer-mute'
 import { saveCheckIn } from '@/server/actions/check-ins'
+import { logCheckInMeasures } from '@/server/actions/check-in-measures'
+import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
+import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { PULL_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { SessionPlanView } from './session-plan-view'
 
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const TITLE = 'Strength'
@@ -1906,5 +1910,98 @@ describe('SessionPlanView — action bar', () => {
     expect(save).toHaveAttribute('aria-disabled', 'false')
     expect(save).toHaveFocus()
     expect(within(bar()).getByText('Saved.')).toBeInTheDocument()
+  })
+})
+
+describe('SessionPlanView — goal values', () => {
+  const DISTANCE_ID = '2c9d4a1e-6f3b-4d8a-9e7c-1b5a3f2d4c6e'
+  const FIELDS = checkInMeasureFields(
+    [{ id: DISTANCE_ID, name: 'Run distance', dimension: 'distance', freeUnit: null, saved: null }],
+    DEFAULT_UNIT_PREFS,
+  )
+  const ONE_ITEM: SessionPlan = {
+    routes: [
+      {
+        id: 'main',
+        name: 'Main',
+        items: [{ id: 'run', name: 'Run', dose: { kind: 'duration', minutes: 30 }, cues: [] }],
+      },
+    ],
+  }
+
+  beforeEach(() => {
+    vi.mocked(saveCheckIn).mockReset()
+    vi.mocked(saveCheckIn).mockResolvedValue({ data: { savedAt: '2026-12-01T09:00:00.000Z' } })
+    vi.mocked(logCheckInMeasures).mockReset()
+    vi.mocked(logCheckInMeasures).mockResolvedValue({ data: { saved: 1 } })
+  })
+
+  function renderView(canCheckIn = true): void {
+    render(
+      <SessionPlanView
+        canCheckIn={canCheckIn}
+        eventId={EVENT_ID}
+        title={TITLE}
+        startAt={START_AT}
+        checkIn={null}
+        plan={ONE_ITEM}
+        durationMin={30}
+        measureFields={FIELDS}
+      />,
+    )
+  }
+
+  it('shows "For your goals" only when the session can be checked in', () => {
+    renderView(false)
+    expect(screen.queryByRole('group', { name: 'For your goals' })).not.toBeInTheDocument()
+  })
+
+  it('saves the check-in, then the value; a failed value retries alone', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    await user.type(screen.getByRole('spinbutton', { name: 'Run distance (km)' }), '8')
+    vi.mocked(logCheckInMeasures).mockResolvedValueOnce({ error: 'Failed to save measures' })
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Failed to save measures')).toBeInTheDocument()
+    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(logCheckInMeasures).toHaveBeenLastCalledWith({
+      eventId: EVENT_ID,
+      entries: [{ measureId: DISTANCE_ID, value: 8, unit: 'km' }],
+    })
+  })
+
+  it('reads "Not saved yet." again when a value changes after the save', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(logCheckInMeasures).not.toHaveBeenCalled()
+
+    await user.type(screen.getByRole('spinbutton', { name: 'Run distance (km)' }), '8')
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    // The route is saved as it is, so only the value goes.
+    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(logCheckInMeasures).toHaveBeenCalledTimes(1)
+  })
+
+  it('marks a refused value invalid, tied to the error', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    const distance = screen.getByRole('spinbutton', { name: 'Run distance (km)' })
+    await user.type(distance, '-2')
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Enter zero or more for Run distance')).toBeInTheDocument()
+    expect(distance).toHaveAttribute('aria-invalid', 'true')
+    expect(saveCheckIn).not.toHaveBeenCalled()
   })
 })

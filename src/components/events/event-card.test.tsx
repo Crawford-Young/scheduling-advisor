@@ -90,6 +90,20 @@ describe('EventCard — a series', () => {
     expect(card()).toHaveTextContent(/Next Dec 9/)
   })
 
+  it('names the goal the series works toward in its meta lines, linked to the goal', () => {
+    renderCard(seriesTableRow({ goals: [{ id: 'goal-1', title: 'Run a marathon' }] }))
+    expect(card()).toHaveTextContent(/for: Run a marathon/)
+    expect(within(card()).getByRole('link', { name: 'Run a marathon' })).toHaveAttribute(
+      'href',
+      '/goals/goal-1',
+    )
+  })
+
+  it('shows no "for:" line for a series linked to no goal', () => {
+    renderCard(seriesTableRow({ goals: [] }))
+    expect(card()).not.toHaveTextContent('for:')
+  })
+
   it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
     renderCard(seriesTableRow({ nextStartIso: null, series: seriesActionsRow({ fixed: true }) }))
     expect(card()).not.toHaveTextContent('Next')

@@ -56,6 +56,7 @@ function goal(targets: OwnerTarget[], archivedAt: Date | null = null): OwnerGoal
     targetDate: null,
     archivedAt,
     targets,
+    links: [],
   }
 }
 
@@ -290,6 +291,21 @@ describe('buildGoalView', () => {
     expect(view.targets[1]?.chart.unit).toBe('pages')
     expect(view.targets[2]?.measureName).toBe('Unknown measure')
     expect(view.targets[2]?.reading).toBe('No entries yet')
+    expect(view.habits).toEqual([])
+  })
+
+  it('names the linked habits in their order', () => {
+    const linked: OwnerGoal = {
+      ...goal([]),
+      links: [
+        { seriesId: 's1', title: 'Long run', promptMeasureId: 'm1' },
+        { seriesId: 's2', title: 'Run', promptMeasureId: null },
+      ],
+    }
+    expect(buildGoalView(linked, [], '2027-02-02', DEFAULT_UNIT_PREFS).habits).toEqual([
+      'Long run',
+      'Run',
+    ])
   })
 
   it('an at-most target with an empty last period hints how to count it (#229)', () => {

@@ -3,14 +3,17 @@ import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { NO_TOKENS_ERROR, type DayReflection, type DayReflectionEvent } from '@/lib/day-check-in'
 import type { DayRating } from '@/lib/day-rating'
-import { DayCheckIn } from './day-check-in'
+import { DayCheckIn, type DayCheckInProps } from './day-check-in'
 import { STALE_DATE_ERROR } from '@/lib/day-rating'
+import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
+import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 
 const pushMock = vi.hoisted(() => vi.fn())
 const saveMock = vi.hoisted(() => vi.fn())
 const startMock = vi.hoisted(() => vi.fn())
 const setRatingMock = vi.hoisted(() => vi.fn())
 const clearRatingMock = vi.hoisted(() => vi.fn())
+const logMeasuresMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
 vi.mock('@/server/actions/day-reflection', () => ({
@@ -20,6 +23,9 @@ vi.mock('@/server/actions/day-reflection', () => ({
 vi.mock('@/server/actions/day-ratings', () => ({
   setDayRating: (input: unknown) => setRatingMock(input),
   clearDayRating: (input: unknown) => clearRatingMock(input),
+}))
+vi.mock('@/server/actions/check-in-measures', () => ({
+  logCheckInMeasures: (input: unknown) => logMeasuresMock(input),
 }))
 
 const WALK_ID = '11111111-1111-4111-8111-111111111111'
@@ -756,5 +762,179 @@ describe('DayCheckIn', () => {
   it('has no axe violations on an empty day', async () => {
     renderDay([], true)
     expect(await axe(document.body)).toHaveNoViolations()
+  })
+})
+
+// cybond-specs#39: a linked habit's row asks for its goals' values.
+describe('DayCheckIn — goal values', () => {
+  const DISTANCE_ID = '44444444-4444-4444-8444-444444444444'
+  const PAGES_ID = '55555555-5555-4555-8555-555555555555'
+  const DISTANCE = checkInMeasureFields(
+    [{ id: DISTANCE_ID, name: 'Run distance', dimension: 'distance', freeUnit: null, saved: null }],
+    DEFAULT_UNIT_PREFS,
+  )
+  const PAGES = checkInMeasureFields(
+    [{ id: PAGES_ID, name: 'Pages read', dimension: 'count', freeUnit: 'pages', saved: null }],
+    DEFAULT_UNIT_PREFS,
+  )
+  const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
+
+  beforeEach(() => {
+    saveMock.mockReset().mockResolvedValue({ data: { savedAt: '2026-12-07T20:00:00.000Z' } })
+    logMeasuresMock.mockReset().mockResolvedValue({ data: { saved: 1 } })
+    setRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-07', rating: 4 } })
+  })
+
+  function renderGoals(
+    events: readonly DayReflectionEvent[] = [WALK, READ, GYM],
+    measureFields: DayCheckInProps['measureFields'] = { [WALK_ID]: DISTANCE, [READ_ID]: PAGES },
+  ): ReturnType<typeof render> {
+    return render(
+      <DayCheckIn
+        reflection={reflection(events)}
+        canTalkToCy={false}
+        measureFields={measureFields}
+      />,
+    )
+  }
+
+  function distance(): HTMLElement {
+    return screen.getByRole('spinbutton', { name: 'Run distance (km), Walk' })
+  }
+
+  it('shows "For your goals" under each linked row, named for the row', () => {
+    renderGoals([WALK, READ, GYM], { [WALK_ID]: DISTANCE, [GYM_ID]: PAGES })
+    expect(screen.getByRole('group', { name: 'For your goals, Walk' })).toBeInTheDocument()
+    expect(distance().closest('li')).toHaveTextContent('Walk')
+    // Read asks for nothing; a session row is answered on its session page.
+    expect(screen.queryByRole('group', { name: 'For your goals, Read' })).toBeNull()
+    expect(screen.queryByRole('group', { name: 'For your goals, Gym' })).toBeNull()
+  })
+
+  it('gives the same measure on two rows its own name and id per row', () => {
+    renderGoals([WALK, READ], { [WALK_ID]: DISTANCE, [READ_ID]: DISTANCE })
+    const read = screen.getByRole('spinbutton', { name: 'Run distance (km), Read' })
+    expect(distance().id).not.toBe(read.id)
+  })
+
+  it('saves the answers, then one value write per event, and reads "Saved."', async () => {
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', 'Did'))
+    fireEvent.change(distance(), { target: { value: '8' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Pages read (pages), Read' }), {
+      target: { value: '30' },
+    })
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(logMeasuresMock).toHaveBeenCalledTimes(2)
+    expect(logMeasuresMock).toHaveBeenCalledWith({
+      eventId: WALK_ID,
+      entries: [{ measureId: DISTANCE_ID, value: 8, unit: 'km' }],
+    })
+    expect(logMeasuresMock).toHaveBeenCalledWith({
+      eventId: READ_ID,
+      entries: [{ measureId: PAGES_ID, value: 30 }],
+    })
+    // The values need the check-in's row, so they go after it.
+    expect(saveMock.mock.invocationCallOrder[0]).toBeLessThan(
+      logMeasuresMock.mock.invocationCallOrder[0]!,
+    )
+    expect(status()).toHaveTextContent('Saved.')
+    expect(alertText()).toBe('')
+  })
+
+  it('refuses a value on an unanswered row, naming it, without calling the server', async () => {
+    renderGoals()
+    fireEvent.change(distance(), { target: { value: '8' } })
+    await pressSave()
+    expect(alertText()).toBe("Choose Did or Didn't for “Walk” to log its goal values.")
+    expect(distance()).toHaveAttribute('aria-invalid', 'true')
+    expect(distance()).toHaveAttribute('aria-describedby', screen.getByRole('alert').id)
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(logMeasuresMock).not.toHaveBeenCalled()
+  })
+
+  it('refuses a negative value, marking its field', async () => {
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.change(distance(), { target: { value: '-2' } })
+    await pressSave()
+    expect(alertText()).toBe('Enter zero or more for Run distance')
+    expect(distance()).toHaveAttribute('aria-invalid', 'true')
+    expect(saveMock).not.toHaveBeenCalled()
+  })
+
+  it('sends only the values when an answered row changed nothing else', async () => {
+    renderGoals([{ ...WALK, answer: 'did', checkedIn: true }])
+    expect(status()).toHaveTextContent('Saved.')
+    fireEvent.change(distance(), { target: { value: '8' } })
+    expect(status()).toHaveTextContent('Not saved yet.')
+    await pressSave()
+    expect(saveMock).not.toHaveBeenCalled()
+    expect(logMeasuresMock).toHaveBeenCalledWith({
+      eventId: WALK_ID,
+      entries: [{ measureId: DISTANCE_ID, value: 8, unit: 'km' }],
+    })
+    expect(status()).toHaveTextContent('Saved.')
+  })
+
+  it('sends no values when the answers fail to save', async () => {
+    saveMock.mockResolvedValueOnce({ error: 'Failed to save check-in' })
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.change(distance(), { target: { value: '8' } })
+    await pressSave()
+    expect(alertText()).toBe('Failed to save check-in')
+    expect(logMeasuresMock).not.toHaveBeenCalled()
+  })
+
+  it('marks each event saved on its own, so a retry resends only what failed', async () => {
+    logMeasuresMock.mockImplementation(({ eventId }: { eventId: string }) =>
+      Promise.resolve(
+        eventId === READ_ID ? { error: 'Too many requests' } : { data: { saved: 1 } },
+      ),
+    )
+    renderGoals()
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.click(choice('Read', 'Did'))
+    fireEvent.change(distance(), { target: { value: '8' } })
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Pages read (pages), Read' }), {
+      target: { value: '30' },
+    })
+    await pressSave()
+    expect(alertText()).toBe('Too many requests')
+    expect(status()).toHaveTextContent('Not saved yet.')
+
+    logMeasuresMock.mockReset().mockResolvedValue({ data: { saved: 1 } })
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(logMeasuresMock).toHaveBeenCalledTimes(1)
+    expect(logMeasuresMock).toHaveBeenCalledWith({
+      eventId: READ_ID,
+      entries: [{ measureId: PAGES_ID, value: 30 }],
+    })
+    expect(status()).toHaveTextContent('Saved.')
+    expect(alertText()).toBe('')
+  })
+
+  it('shows a thrown value write as a failure that keeps the answers saved', async () => {
+    logMeasuresMock.mockRejectedValueOnce(new Error('network'))
+    renderGoals([WALK])
+    fireEvent.click(choice('Walk', 'Did'))
+    fireEvent.change(distance(), { target: { value: '8' } })
+    await pressSave()
+    expect(alertText()).toBe(MEASURES_FAILED)
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(logMeasuresMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('has no axe violations with goal fields, in either theme', async () => {
+    renderGoals()
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body)).toHaveNoViolations()
+    }
   })
 })

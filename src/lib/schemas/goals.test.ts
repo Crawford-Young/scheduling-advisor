@@ -9,6 +9,7 @@ import {
   FUTURE_ENTRY_ERROR,
   MAX_ACTIVE_GOALS,
   MAX_BACKFILL_DAYS,
+  MAX_CHECK_IN_MEASURES,
   MAX_ENTRIES_READ,
   MAX_ENTRY_NOTE,
   MAX_LINKS_PER_GOAL,
@@ -22,8 +23,11 @@ import {
   entryDateError,
   goalIdSchema,
   archiveGoalSchema,
+  linkSeriesSchema,
+  logCheckInMeasuresSchema,
   logMeasureEntrySchema,
   targetStartError,
+  unlinkSeriesSchema,
   updateGoalSchema,
   updateMeasureEntrySchema,
 } from './goals'
@@ -242,6 +246,76 @@ describe('id-only and archive schemas', () => {
     expect(deleteMeasureEntrySchema.safeParse({ id: 'x' }).success).toBe(false)
     expect(archiveGoalSchema.safeParse({ id: GOAL_ID, archived: true }).success).toBe(true)
     expect(archiveGoalSchema.safeParse({ id: GOAL_ID }).success).toBe(false)
+  })
+})
+
+describe('link schemas', () => {
+  const SERIES_ID = '44444444-4444-4444-8444-444444444444'
+  const link = { goalId: GOAL_ID, seriesId: SERIES_ID }
+
+  it('link a series with or without a prompt measure', () => {
+    expect(linkSeriesSchema.parse(link)).toEqual(link)
+    expect(linkSeriesSchema.parse({ ...link, promptMeasureId: MEASURE_ID })).toEqual({
+      ...link,
+      promptMeasureId: MEASURE_ID,
+    })
+  })
+
+  it('refuse a userId key, a missing id and a non-uuid measure', () => {
+    expect(linkSeriesSchema.safeParse({ ...link, userId: 'u' }).success).toBe(false)
+    expect(linkSeriesSchema.safeParse({ goalId: GOAL_ID }).success).toBe(false)
+    expect(linkSeriesSchema.safeParse({ ...link, promptMeasureId: 'm' }).success).toBe(false)
+  })
+
+  it('unlink by the pair only', () => {
+    expect(unlinkSeriesSchema.parse(link)).toEqual(link)
+    expect(unlinkSeriesSchema.safeParse({ ...link, userId: 'u' }).success).toBe(false)
+    expect(unlinkSeriesSchema.safeParse({ ...link, promptMeasureId: MEASURE_ID }).success).toBe(
+      false,
+    )
+  })
+})
+
+describe('logCheckInMeasuresSchema', () => {
+  const EVENT_ID = '55555555-5555-4555-8555-555555555555'
+  const run = { measureId: MEASURE_ID, value: 8, unit: 'km' }
+  const pages = { measureId: OTHER_ID, value: 30 }
+  const parses = (input: unknown): boolean => logCheckInMeasuresSchema.safeParse(input).success
+
+  it('accepts one value per measure, the unit optional', () => {
+    const input = { eventId: EVENT_ID, entries: [run, pages] }
+    expect(logCheckInMeasuresSchema.parse(input)).toEqual(input)
+  })
+
+  it('caps the entries at one per active goal', () => {
+    expect(MAX_CHECK_IN_MEASURES).toBe(MAX_ACTIVE_GOALS)
+  })
+
+  it('refuses a userId, a date, a source or a note: the server stamps them', () => {
+    const entries = [run]
+    expect(parses({ eventId: EVENT_ID, entries, userId: 'u' })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, date: '2027-02-14' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, source: 'check_in' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, note: 'easy' }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, userId: 'u' }] })).toBe(false)
+  })
+
+  it('refuses no entries, too many, a repeated measure and a bad value or id', () => {
+    expect(parses({ eventId: EVENT_ID, entries: [] })).toBe(false)
+    const many = Array.from({ length: MAX_CHECK_IN_MEASURES + 1 }, (_, i) => ({
+      measureId: `11111111-1111-4111-8111-${String(i).padStart(12, '0')}`,
+      value: 1,
+    }))
+    expect(parses({ eventId: EVENT_ID, entries: many })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: many.slice(1) })).toBe(true)
+    expect(parses({ eventId: EVENT_ID, entries: [run, { ...run, value: 9 }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, value: -1 }] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, value: MAX_MEASURE_VALUE }] })).toBe(
+      false,
+    )
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, unit: 'st' }] })).toBe(false)
+    expect(parses({ eventId: 'e', entries: [run] })).toBe(false)
+    expect(parses({ eventId: EVENT_ID, entries: [{ ...run, measureId: 'm' }] })).toBe(false)
   })
 })
 

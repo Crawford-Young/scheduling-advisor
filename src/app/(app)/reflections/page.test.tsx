@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import ReflectionsPage from './page'
+import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 
 const authMock = vi.hoisted(() => vi.fn())
 const listConversationsMock = vi.hoisted(() => vi.fn())
@@ -8,6 +9,8 @@ const getDayReflectionMock = vi.hoisted(() => vi.fn())
 const getTokenBalanceMock = vi.hoisted(() => vi.fn())
 const getYourDaysMock = vi.hoisted(() => vi.fn())
 const getAllDayRatingsMock = vi.hoisted(() => vi.fn())
+const getCheckInMeasuresMock = vi.hoisted(() => vi.fn())
+const loggerErrorMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -36,6 +39,10 @@ vi.mock('@/server/queries/day-ratings', () => ({
   getYourDays: () => getYourDaysMock(),
   getAllDayRatings: () => getAllDayRatingsMock(),
 }))
+vi.mock('@/server/queries/goals', () => ({
+  getCheckInMeasures: (ids: readonly string[]) => getCheckInMeasuresMock(ids),
+}))
+vi.mock('@/lib/logger', () => ({ logger: { error: loggerErrorMock } }))
 vi.mock('@/components/day-ratings/your-days', () => ({
   YourDays: ({
     today,
@@ -55,12 +62,22 @@ vi.mock('@/components/reflections/day-check-in', () => ({
   DayCheckIn: ({
     reflection,
     canTalkToCy,
+    measureFields = {},
   }: {
     readonly reflection: { readonly dayLabel: string; readonly events: readonly unknown[] }
     readonly canTalkToCy: boolean
+    readonly measureFields?: Readonly<
+      Record<string, readonly { readonly name: string; readonly inputUnit: string | null }[]>
+    >
   }) => (
     <section data-testid="day-check-in">
       {reflection.dayLabel}: {reflection.events.length} events, Cy: {String(canTalkToCy)}
+      {Object.entries(measureFields).map(([id, fields]) => (
+        <span key={id}>
+          {' '}
+          {id}={fields.map((f) => `${f.name}/${String(f.inputUnit)}`).join(',')}
+        </span>
+      ))}
     </section>
   ),
 }))
@@ -108,6 +125,8 @@ describe('ReflectionsPage', () => {
     getDayReflectionMock
       .mockReset()
       .mockResolvedValue({ dayLabel: 'Monday, December 7', events: [{}, {}] })
+    getCheckInMeasuresMock.mockReset().mockResolvedValue({ prefs: DEFAULT_UNIT_PREFS, byEvent: {} })
+    loggerErrorMock.mockReset()
     getTokenBalanceMock.mockReset().mockResolvedValue(3)
     getYourDaysMock.mockReset().mockResolvedValue({
       today: '2026-12-07',
@@ -171,6 +190,38 @@ describe('ReflectionsPage', () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByTestId('day-check-in')).toHaveTextContent('Cy: false')
     expect(screen.getByText('0 conversations, filtered: false')).toBeInTheDocument()
+  })
+
+  // cybond-specs#39: the day's answerable rows ask for their goals' values.
+  it('hands the Today check-in the goal fields of its answerable events', async () => {
+    getDayReflectionMock.mockResolvedValueOnce({
+      dayLabel: 'Monday, December 7',
+      events: [
+        { id: 'walk', sessionCheckIn: false },
+        { id: 'gym', sessionCheckIn: true },
+      ],
+    })
+    getCheckInMeasuresMock.mockResolvedValueOnce({
+      prefs: { ...DEFAULT_UNIT_PREFS, distanceUnit: 'mi' },
+      byEvent: {
+        walk: [
+          { id: 'm1', name: 'Run distance', dimension: 'distance', freeUnit: null, saved: null },
+        ],
+      },
+    })
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    // Session rows are answered on their session page, so only the walk is asked about.
+    expect(getCheckInMeasuresMock).toHaveBeenCalledWith(['walk'])
+    expect(screen.getByTestId('day-check-in')).toHaveTextContent('walk=Run distance/mi')
+  })
+
+  it('shows the Today check-in without goal fields when they cannot be read', async () => {
+    getCheckInMeasuresMock.mockRejectedValueOnce(new Error('db down'))
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveTextContent(
+      'Monday, December 7: 2 events, Cy: true',
+    )
+    expect(loggerErrorMock).toHaveBeenCalled()
   })
 
   it('leaves the Today section out when the day cannot be read', async () => {
