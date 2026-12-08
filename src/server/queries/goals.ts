@@ -2,7 +2,17 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzl
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { goalTargets, goals, measureEntries, measures, users } from '@/db/schema'
+import {
+  checkIns,
+  eventSeries,
+  events,
+  goalSeriesLinks,
+  goalTargets,
+  goals,
+  measureEntries,
+  measures,
+  users,
+} from '@/db/schema'
 import { localDateKey } from '@/lib/check-in-prompt'
 import type { StatusEntry, StatusGoal, StatusTarget } from '@/lib/goals/status'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
@@ -13,6 +23,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // OWNER-ONLY (cybond-specs#39): identity comes from `auth()` and every read
 // binds the session user; no function here takes a user id, so no friend,
 // profile, search or Cy path can reach another person's goals or entries.
+// The "for: <goal>" labels (Events, the session page) are owner-only too: a
+// joined series or goal row is re-bound to the session user in its join.
 // The shapes feed `computeTargetStatus` / `rollUpGoal` directly.
 
 export interface OwnerTarget extends StatusTarget {
@@ -23,12 +35,27 @@ export interface OwnerTarget extends StatusTarget {
   readonly label: string
 }
 
+/** A series (a habit) linked to a goal, and the measure its check-in asks for. */
+export interface OwnerLink {
+  readonly seriesId: string
+  readonly title: string
+  readonly promptMeasureId: string | null
+}
+
 export interface OwnerGoal extends StatusGoal {
   readonly id: string
   readonly title: string
   readonly archivedAt: Date | null
   /** In display order. */
   readonly targets: readonly OwnerTarget[]
+  /** By series title. */
+  readonly links: readonly OwnerLink[]
+}
+
+/** A goal a series works toward: the "for: <goal>" label on Events and the session page. */
+export interface GoalLabel {
+  readonly id: string
+  readonly title: string
 }
 
 export interface OwnerEntry extends StatusEntry {
@@ -133,8 +160,37 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
     .where(and(eq(goals.userId, userId), filter))
     .orderBy(asc(goals.createdAt))
   if (goalRows.length === 0) return { goals: [], measures: [] }
+  const goalIds = goalRows.map((g) => g.id)
 
-  const targetRows = await db
+  const [targetRows, linkRows] = await Promise.all([
+    targetsOf(userId, goalIds),
+    linksOf(userId, goalIds),
+  ])
+  const measureIds = [...new Set(targetRows.map((t) => t.measureId))]
+  const measureRows =
+    measureIds.length === 0
+      ? []
+      : await db
+          .select(measureColumns)
+          .from(measures)
+          .where(and(eq(measures.userId, userId), inArray(measures.id, measureIds)))
+  const withEntries = await Promise.all(
+    measureRows.map(async (m) => ({ ...m, entries: await entriesOf(userId, m.id) })),
+  )
+  return {
+    goals: goalRows.map((g) => ({
+      ...g,
+      targets: targetRows.filter((t) => t.goalId === g.id),
+      links: linkRows
+        .filter((l) => l.goalId === g.id)
+        .map(({ seriesId, title, promptMeasureId }) => ({ seriesId, title, promptMeasureId })),
+    })),
+    measures: withEntries,
+  }
+}
+
+function targetsOf(userId: string, goalIds: string[]): Promise<OwnerTarget[]> {
+  return db
     .select({
       id: goalTargets.id,
       goalId: goalTargets.goalId,
@@ -152,32 +208,30 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
       dueOn: goalTargets.dueOn,
     })
     .from(goalTargets)
-    .where(
-      and(
-        eq(goalTargets.userId, userId),
-        inArray(
-          goalTargets.goalId,
-          goalRows.map((g) => g.id),
-        ),
-      ),
-    )
+    .where(and(eq(goalTargets.userId, userId), inArray(goalTargets.goalId, goalIds)))
     .orderBy(asc(goalTargets.position))
+}
 
-  const measureIds = [...new Set(targetRows.map((t) => t.measureId))]
-  const measureRows =
-    measureIds.length === 0
-      ? []
-      : await db
-          .select(measureColumns)
-          .from(measures)
-          .where(and(eq(measures.userId, userId), inArray(measures.id, measureIds)))
-  const withEntries = await Promise.all(
-    measureRows.map(async (m) => ({ ...m, entries: await entriesOf(userId, m.id) })),
-  )
-  return {
-    goals: goalRows.map((g) => ({ ...g, targets: targetRows.filter((t) => t.goalId === g.id) })),
-    measures: withEntries,
-  }
+interface LinkRow extends OwnerLink {
+  readonly goalId: string
+}
+
+/** The goals' linked series; the join re-binds the series to the caller as well. */
+function linksOf(userId: string, goalIds: string[]): Promise<LinkRow[]> {
+  return db
+    .select({
+      goalId: goalSeriesLinks.goalId,
+      seriesId: goalSeriesLinks.seriesId,
+      promptMeasureId: goalSeriesLinks.promptMeasureId,
+      title: eventSeries.title,
+    })
+    .from(goalSeriesLinks)
+    .innerJoin(
+      eventSeries,
+      and(eq(eventSeries.id, goalSeriesLinks.seriesId), eq(eventSeries.userId, userId)),
+    )
+    .where(and(eq(goalSeriesLinks.userId, userId), inArray(goalSeriesLinks.goalId, goalIds)))
+    .orderBy(asc(eventSeries.title))
 }
 
 /** The caller's active (unarchived) goals, ready for the status engine; null when signed out. */
@@ -230,6 +284,59 @@ export async function getUnitPrefs(): Promise<UnitPrefs> {
   return unitPrefs(userId)
 }
 
+/**
+ * The caller's active goals each of their linked series works toward, keyed by
+ * series id, by goal title; {} when signed out. Archived goals are left out.
+ */
+export async function getGoalLabelsBySeries(): Promise<Record<string, GoalLabel[]>> {
+  const userId = await sessionUserId()
+  if (userId === null) return {}
+  const rows = await db
+    .select({ seriesId: goalSeriesLinks.seriesId, id: goals.id, title: goals.title })
+    .from(goalSeriesLinks)
+    .innerJoin(goals, and(eq(goals.id, goalSeriesLinks.goalId), eq(goals.userId, userId)))
+    .where(and(eq(goalSeriesLinks.userId, userId), isNull(goals.archivedAt)))
+    .orderBy(asc(goals.title))
+  const bySeries: Record<string, GoalLabel[]> = {}
+  for (const { seriesId, id, title } of rows) {
+    bySeries[seriesId] = [...(bySeries[seriesId] ?? []), { id, title }]
+  }
+  return bySeries
+}
+
+/** The caller's active goals one of their events' series works toward; [] when none. */
+export async function getEventGoalLabels(eventId: string): Promise<GoalLabel[]> {
+  if (!z.guid().safeParse(eventId).success) return []
+  const userId = await sessionUserId()
+  if (userId === null) return []
+  return db
+    .select({ id: goals.id, title: goals.title })
+    .from(events)
+    .innerJoin(
+      goalSeriesLinks,
+      and(eq(goalSeriesLinks.seriesId, events.seriesId), eq(goalSeriesLinks.userId, userId)),
+    )
+    .innerJoin(goals, and(eq(goals.id, goalSeriesLinks.goalId), eq(goals.userId, userId)))
+    .where(and(eq(events.id, eventId), eq(events.userId, userId), isNull(goals.archivedAt)))
+    .orderBy(asc(goals.title))
+}
+
+export interface SeriesOption {
+  readonly id: string
+  readonly title: string
+}
+
+/** The caller's series, id and title, for a goal's "link a habit" picker. */
+export async function getLinkableSeries(): Promise<SeriesOption[]> {
+  const userId = await sessionUserId()
+  if (userId === null) return []
+  return db
+    .select({ id: eventSeries.id, title: eventSeries.title })
+    .from(eventSeries)
+    .where(eq(eventSeries.userId, userId))
+    .orderBy(asc(eventSeries.title))
+}
+
 /** The caller's measures (for the goal builder's "existing measure" picker). */
 export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
   const userId = await sessionUserId()
@@ -239,4 +346,73 @@ export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
     .from(measures)
     .where(eq(measures.userId, userId))
     .orderBy(asc(measures.name))
+}
+
+/** A measure a check-in asks for, and the value this event's check-in logged for it. */
+export interface CheckInPromptMeasure extends OwnerMeasureSummary {
+  /** Canonical; null before this check-in logged one. */
+  readonly saved: number | null
+}
+
+export interface CheckInMeasurePrompts {
+  readonly prefs: UnitPrefs
+  /** By event id, by measure name; an event whose series asks for nothing is absent. */
+  readonly byEvent: Readonly<Record<string, readonly CheckInPromptMeasure[]>>
+}
+
+const NO_PROMPTS: CheckInMeasurePrompts = { prefs: DEFAULT_UNIT_PREFS, byEvent: {} }
+
+/**
+ * What each of the caller's events' check-ins asks for: the prompt measures of
+ * the caller's ACTIVE goals linked to the event's series, once each, with the
+ * value already logged at that event's check-in. Every join re-binds the
+ * caller; nothing when signed out.
+ */
+export async function getCheckInMeasures(
+  eventIds: readonly string[],
+): Promise<CheckInMeasurePrompts> {
+  const ids = eventIds.filter((id) => z.guid().safeParse(id).success)
+  if (ids.length === 0) return NO_PROMPTS
+  const userId = await sessionUserId()
+  if (userId === null) return NO_PROMPTS
+  const prompts = await db
+    .select({ eventId: events.id, ...measureColumns })
+    .from(events)
+    .innerJoin(
+      goalSeriesLinks,
+      and(eq(goalSeriesLinks.seriesId, events.seriesId), eq(goalSeriesLinks.userId, userId)),
+    )
+    .innerJoin(goals, and(eq(goals.id, goalSeriesLinks.goalId), eq(goals.userId, userId)))
+    .innerJoin(
+      measures,
+      and(eq(measures.id, goalSeriesLinks.promptMeasureId), eq(measures.userId, userId)),
+    )
+    .where(and(eq(events.userId, userId), inArray(events.id, ids), isNull(goals.archivedAt)))
+    .orderBy(asc(measures.name))
+  if (prompts.length === 0) return NO_PROMPTS
+
+  const askingIds = [...new Set(prompts.map((p) => p.eventId))]
+  const [prefs, savedRows] = await Promise.all([
+    unitPrefs(userId),
+    db
+      .select({
+        eventId: checkIns.eventId,
+        measureId: measureEntries.measureId,
+        value: measureEntries.value,
+      })
+      .from(measureEntries)
+      .innerJoin(
+        checkIns,
+        and(eq(checkIns.id, measureEntries.checkInId), eq(checkIns.userId, userId)),
+      )
+      .where(and(eq(measureEntries.userId, userId), inArray(checkIns.eventId, askingIds))),
+  ])
+  const byEvent: Record<string, CheckInPromptMeasure[]> = {}
+  for (const { eventId, ...measure } of prompts) {
+    const asked = (byEvent[eventId] ??= [])
+    if (asked.some((m) => m.id === measure.id)) continue
+    const saved = savedRows.find((s) => s.eventId === eventId && s.measureId === measure.id)
+    asked.push({ ...measure, saved: saved?.value ?? null })
+  }
+  return { prefs, byEvent }
 }

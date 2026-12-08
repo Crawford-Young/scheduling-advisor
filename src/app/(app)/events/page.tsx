@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { auth } from '@/auth'
 import { getEventTable } from '@/server/queries/event-table'
 import { getSeriesByIdForUser } from '@/server/queries/series'
+import { getGoalLabelsBySeries } from '@/server/queries/goals'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
@@ -47,11 +48,12 @@ export default async function EventsPage({
   // and filters don't matter. Anything else is ignored, never an error.
   const parsedEdit = editParamSchema.safeParse(params.edit)
   const now = new Date()
-  const [prefs, data, timeZone, editSeries] = await Promise.all([
+  const [prefs, data, timeZone, editSeries, goalLabels] = await Promise.all([
     getCalendarPrefs(),
     getEventTable(view, now),
     getViewerTimeZone(),
     parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
+    getGoalLabelsBySeries(),
   ])
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
@@ -73,7 +75,7 @@ export default async function EventsPage({
             </div>
             {(data.total > 0 || hasActiveFilters(view)) && <EventsToolbar view={shownView} />}
             <EventsTable
-              rows={toEventsTableRows(data, now, timeZone)}
+              rows={toEventsTableRows(data, now, timeZone, goalLabels)}
               view={shownView}
               total={data.total}
               page={data.page}

@@ -23,15 +23,28 @@ import {
 import type { DayRating } from '@/lib/day-rating'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
+import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
+import {
+  changedMeasureEntries,
+  measureDraftsDirty,
+  type CheckInMeasureField,
+  type MeasureDraft,
+  type MeasureDrafts,
+} from '@/lib/goals/check-in-measures'
+import type { CheckInMeasureEntryInput } from '@/lib/schemas/goals'
 import { saveDayCheckIn, startReflectionChat } from '@/server/actions/day-reflection'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
+import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 
 // The "Today" check-in on /reflections (cybond-specs#29): did / didn't and an
 // optional note per event, the day's 1-5 rating (cybond-specs#34), ONE save for
 // the day, and an optional hand-off to Cy. Session check-ins are shown
-// read-only; they are answered on the session page.
+// read-only; they are answered on the session page. A row whose habit is
+// linked to a goal asks for that goal's values (cybond-specs#39), written
+// after the answers save, one write per event.
 
 const SAVE_FAILED = 'Failed to save check-in'
+const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
 const RATING_FAILED = 'Failed to save rating'
 const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
 const NOTHING_RATED = 'Choose a rating for today.'
@@ -55,6 +68,22 @@ type Drafts = Readonly<Record<string, Draft>>
 interface ShownError {
   readonly id: number
   readonly text: string
+  /** The goal measure at fault, when the problem is one value's. */
+  readonly measureId: string | null
+}
+
+type FieldsByEvent = Readonly<Record<string, readonly CheckInMeasureField[]>>
+type MeasureDraftsByEvent = Readonly<Record<string, MeasureDrafts>>
+
+const NO_FIELDS: readonly CheckInMeasureField[] = []
+const NO_MEASURE_FIELDS: FieldsByEvent = {}
+const NO_DRAFTS: MeasureDrafts = {}
+
+/** One event's value write: what it sends, and the drafts as they were sent. */
+interface MeasureWrite {
+  readonly eventId: string
+  readonly entries: readonly CheckInMeasureEntryInput[]
+  readonly sent: MeasureDrafts
 }
 
 function isAnswer(value: string): value is DayAnswer {
@@ -220,11 +249,18 @@ export interface DayCheckInProps {
   readonly reflection: DayReflection
   /** The server read at least one token; a failed read is false. */
   readonly canTalkToCy: boolean
+  /** By event id, the goal values its check-in asks for; an event asking for none is absent. */
+  readonly measureFields?: FieldsByEvent
 }
 
-export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.JSX.Element {
+export function DayCheckIn({
+  reflection,
+  canTalkToCy,
+  measureFields = NO_MEASURE_FIELDS,
+}: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
   const headingId = React.useId()
+  const errorId = React.useId()
   const editable = answerableEvents(reflection)
   // Only the user's own edits and their last-saved snapshot live in state; an
   // untouched row always reads the current props, so a revalidation shows through
@@ -237,6 +273,9 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   const [ratingSaved, setRatingSaved] = React.useState<RatingEdit | null>(null)
   // A save landed on this page, so "Saved." holds even after clearing the rating.
   const [savedHere, setSavedHere] = React.useState(false)
+  // Goal values per event: edits and the drafts last saved; an untouched field shows its saved value.
+  const [measureDrafts, setMeasureDrafts] = React.useState<MeasureDraftsByEvent>({})
+  const [savedMeasures, setSavedMeasures] = React.useState<MeasureDraftsByEvent>({})
   const [error, setError] = React.useState<ShownError | null>(null)
   const [pending, startTransition] = React.useTransition()
   // A save and a chat start share one in-flight guard; the ref closes the gap
@@ -251,13 +290,74 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
   const storedRating = ratingOf(ratingSaved)
   const ratingDirty = rating !== storedRating
 
+  function fieldsOf(event: DayReflectionEvent): readonly CheckInMeasureField[] {
+    return measureFields[event.id] ?? NO_FIELDS
+  }
+  function measuresDirty(event: DayReflectionEvent): boolean {
+    const edited = measureDrafts[event.id] ?? NO_DRAFTS
+    return measureDraftsDirty(fieldsOf(event), edited, savedMeasures[event.id] ?? NO_DRAFTS)
+  }
+
   const dirty =
-    ratingDirty || editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)))
+    ratingDirty ||
+    editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)) || measuresDirty(e))
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
 
-  function showError(text: string): void {
-    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+  function showError(text: string, measureId: string | null = null): void {
+    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text, measureId }))
+  }
+
+  function changeMeasure(event: DayReflectionEvent, measureId: string, draft: MeasureDraft): void {
+    setMeasureDrafts((prev) => ({
+      ...prev,
+      [event.id]: { ...(prev[event.id] ?? NO_DRAFTS), [measureId]: draft },
+    }))
+  }
+
+  /** Each row's changed values, or the first refusal (shown). */
+  function measureWrites(
+    current: readonly { readonly event: DayReflectionEvent; readonly draft: Draft }[],
+  ): MeasureWrite[] | null {
+    const writes: MeasureWrite[] = []
+    for (const { event, draft } of current) {
+      const sent = measureDrafts[event.id] ?? NO_DRAFTS
+      const changed = changedMeasureEntries(
+        fieldsOf(event),
+        sent,
+        savedMeasures[event.id] ?? NO_DRAFTS,
+      )
+      if ('error' in changed) {
+        showError(changed.error, changed.measureId)
+        return null
+      }
+      const [first] = changed.entries
+      if (first === undefined) continue
+      // A value hangs off the event's check-in, so the row needs an answer.
+      if (draft.answer === null) {
+        showError(
+          `Choose Did or Didn't for “${event.title}” to log its goal values.`,
+          first.measureId,
+        )
+        return null
+      }
+      writes.push({ eventId: event.id, entries: changed.entries, sent })
+    }
+    return writes
+  }
+
+  /** One write per event, each marked saved on its own; the first failure's message, else null. */
+  async function writeMeasures(writes: readonly MeasureWrite[]): Promise<string | null> {
+    const failures = await Promise.all(
+      writes.map(async ({ eventId, entries, sent }) => {
+        // A thrown action (network) reads as a failed save, never a crash.
+        const result = await logCheckInMeasures({ eventId, entries }).catch(() => null)
+        const failure = failureText(result, MEASURES_FAILED)
+        if (failure === null) setSavedMeasures((prev) => ({ ...prev, [eventId]: sent }))
+        return failure
+      }),
+    )
+    return failures.find((text): text is string => text !== null) ?? null
   }
 
   function update(event: DayReflectionEvent, change: Partial<Draft>): void {
@@ -279,30 +379,36 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
       showError(`Choose Did or Didn't for “${orphan.event.title}” to keep its note.`)
       return false
     }
+    const values = measureWrites(current)
+    if (values === null) return false
     const entries = changed.flatMap(({ event, draft: { answer, note } }) =>
       answer === null ? [] : [{ eventId: event.id, answer, note }],
     )
-    if (entries.length === 0 && !ratingDirty) {
+    if (entries.length === 0 && values.length === 0 && !ratingDirty) {
       showError(nothingToSave(current.some(({ draft }) => draft.answer !== null)))
       return false
     }
     const snapshot: Drafts = Object.fromEntries(
       entries.map(({ eventId, answer, note }) => [eventId, { answer, note }]),
     )
-    // The two writes are independent: each one that lands is marked saved, so a
-    // retry resends only what failed.
+    // The answers and the rating are independent: each write that lands is
+    // marked saved, so a retry resends only what failed. The goal values need
+    // the answers' check-in rows, so they go once the answers saved; when only
+    // values changed, the answers are not resent.
     const writes: Promise<string | null>[] = []
-    if (entries.length > 0) {
-      writes.push(
-        saveDayCheckIn({ entries })
-          // A thrown action (network) reads as a failed save, never a crash.
-          .catch(() => null)
-          .then((result) => {
-            const failure = failureText(result, SAVE_FAILED)
-            if (failure === null) setSaved((prev) => ({ ...prev, ...snapshot }))
-            return failure
-          }),
-      )
+    if (entries.length > 0 || values.length > 0) {
+      const answers =
+        entries.length === 0
+          ? Promise.resolve(null)
+          : saveDayCheckIn({ entries })
+              // A thrown action (network) reads as a failed save, never a crash.
+              .catch(() => null)
+              .then((result) => {
+                const failure = failureText(result, SAVE_FAILED)
+                if (failure === null) setSaved((prev) => ({ ...prev, ...snapshot }))
+                return failure
+              })
+      writes.push(answers.then((failure) => failure ?? writeMeasures(values)))
     }
     if (ratingDirty) {
       writes.push(
@@ -369,6 +475,7 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
           {reflection.events.map((event) => {
             if (event.sessionCheckIn) return <SessionRow key={event.id} event={event} />
             const draft = draftFor(drafts, event)
+            const fields = fieldsOf(event)
             return (
               <li key={event.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 py-3">
                 <EventTitle event={event} />
@@ -384,6 +491,21 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
                   startOpen={event.note !== ''}
                   onChange={(note) => update(event, { note })}
                 />
+                {fields.length > 0 && (
+                  <div className="w-full">
+                    <CheckInMeasureFields
+                      fields={fields}
+                      drafts={measureDrafts[event.id] ?? NO_DRAFTS}
+                      idPrefix={`day-goal-${event.id}`}
+                      context={event.title}
+                      invalidId={error?.measureId ?? null}
+                      describedBy={errorId}
+                      onChange={(measureId, measureDraft) =>
+                        changeMeasure(event, measureId, measureDraft)
+                      }
+                    />
+                  </div>
+                )}
               </li>
             )
           })}
@@ -419,7 +541,7 @@ export function DayCheckIn({ reflection, canTalkToCy }: DayCheckInProps): React.
         </p>
         {/* Always mounted so it is a live region before text arrives; keyed so the
             same message twice is a new node, announced again. */}
-        <p role="alert" className="text-destructive-text w-full text-sm empty:hidden">
+        <p id={errorId} role="alert" className="text-destructive-text w-full text-sm empty:hidden">
           {error !== null && <span key={error.id}>{error.text}</span>}
         </p>
       </div>

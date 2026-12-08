@@ -19,7 +19,14 @@ vi.mock('next/navigation', () => ({
   }),
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
 }))
-vi.mock('@/server/queries/goals', () => ({ getGoal: (id: string) => getGoalMock(id) }))
+vi.mock('@/server/queries/goals', () => ({
+  getGoal: (id: string) => getGoalMock(id),
+  getLinkableSeries: async () => [
+    { id: '44444444-4444-4444-8444-444444444444', title: 'Run' },
+    { id: '55555555-5555-4555-8555-555555555555', title: 'Swim' },
+  ],
+}))
+vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn(), unlinkSeries: vi.fn() }))
 vi.mock('@/server/actions/goals', () => ({ archiveGoal: vi.fn(), deleteGoal: vi.fn() }))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: vi.fn(),
@@ -54,6 +61,7 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
       startedOn: '2027-02-14',
       targetDate: null,
       archivedAt,
+      links: [],
       targets: [
         {
           id: 't1',
@@ -141,6 +149,39 @@ describe('GoalPage', () => {
     expect(log.getByLabelText('Date')).toHaveValue('2027-02-18')
     const entries = within(screen.getByRole('list', { name: 'Distance entries' }))
     expect(entries.getByText('11.18 mi')).toBeInTheDocument()
+  })
+
+  it("lists the linked habits and offers the unlinked ones with the goal's measures", async () => {
+    const base = detail()
+    getGoalMock.mockResolvedValue({
+      ...base,
+      goal: {
+        ...base.goal,
+        links: [
+          {
+            seriesId: '44444444-4444-4444-8444-444444444444',
+            title: 'Run',
+            promptMeasureId: MEASURE_ID,
+          },
+        ],
+      },
+    })
+    await renderPage()
+    const linked = within(screen.getByRole('region', { name: 'Linked habits' }))
+    expect(linked.getByText('asks for: Distance')).toBeInTheDocument()
+    expect(linked.getByRole('button', { name: 'Unlink Run' })).toBeInTheDocument()
+    const habit = linked.getByRole('combobox', { name: 'Habit' })
+    expect(
+      within(habit)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['Choose a habit', 'Swim'])
+    const measure = linked.getByRole('combobox', { name: 'Check-in measure (optional)' })
+    expect(
+      within(measure)
+        .getAllByRole('option')
+        .map((o) => o.textContent),
+    ).toEqual(['None', 'Distance'])
   })
 
   it('marks an archived goal and offers to restore it', async () => {

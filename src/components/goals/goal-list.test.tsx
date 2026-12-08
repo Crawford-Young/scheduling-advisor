@@ -27,6 +27,7 @@ const GOALS: GoalView[] = [
     status: 'on_track',
     progressPercent: 60,
     targets: [TARGET],
+    habits: ['Run'],
   },
   {
     id: '22222222-2222-4222-8222-222222222222',
@@ -35,6 +36,7 @@ const GOALS: GoalView[] = [
     status: 'breached',
     progressPercent: 30,
     targets: [],
+    habits: [],
   },
 ]
 
@@ -69,6 +71,15 @@ describe('GoalList', () => {
     expect(first.getByText('Weekly running: 18 of 30 km this week')).toBeInTheDocument()
     expect(first.getByRole('progressbar', { name: 'Run more progress' })).toBeInTheDocument()
     expect(within(items[1] as HTMLElement).getByText('Breached')).toBeInTheDocument()
+  })
+
+  it('names the linked habits in a muted line, and none for a goal with no habits', () => {
+    render(<GoalList goals={GOALS} />)
+    const items = screen.getAllByRole('listitem').filter((li) => li.parentElement?.dataset.goals)
+    expect(within(items[0] as HTMLElement).getByText('Habits: Run')).toHaveClass(
+      'text-muted-foreground',
+    )
+    expect(items[1]).not.toHaveTextContent('Habits:')
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {

@@ -36,6 +36,13 @@ import {
 } from '@/lib/check-in-draft'
 import type { SessionItem, SessionPlan, SessionRoute } from '@/lib/schemas/session-plan'
 import { OpenChatButton } from '@/components/chat/open-chat-button'
+import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
+import {
+  measureDraftsDirty,
+  type CheckInMeasureField,
+  type MeasureDraft,
+  type MeasureDrafts,
+} from '@/lib/goals/check-in-measures'
 import { CheckInFields, CheckInResultChoice } from './check-in-fields'
 import { ExerciseDiagramView } from './exercise-diagram'
 import { ItemTimerPanel, TimerLauncher } from './item-timer'
@@ -48,6 +55,7 @@ const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 const DETAILS_HINT = 'Open Details on an exercise to see it here.'
 const ICON_CLASS = 'size-4'
 // From lg the open row's details sit in a second column beside the list.
+const NO_MEASURE_FIELDS: readonly CheckInMeasureField[] = []
 const WIDE_QUERY = '(min-width: 1024px)'
 
 interface SessionPlanViewProps {
@@ -63,6 +71,8 @@ interface SessionPlanViewProps {
   readonly canCheckIn: boolean
   /** Planned length in whole minutes, or null when the event has no timed range. */
   readonly durationMin: number | null
+  /** The goal values this check-in asks for (cybond-specs#39); none when its habit has no goal. */
+  readonly measureFields?: readonly CheckInMeasureField[]
 }
 
 /** What renders in an item's timer slots: the compact launcher, or the open panel. */
@@ -199,6 +209,7 @@ export function SessionPlanView({
   checkIn,
   canCheckIn,
   durationMin,
+  measureFields = NO_MEASURE_FIELDS,
 }: SessionPlanViewProps): React.JSX.Element {
   const baseId = useId()
   const isClient = useIsClient()
@@ -251,6 +262,9 @@ export function SessionPlanView({
   const [editCount, setEditCount] = useState(0)
   const editCountRef = useRef(0)
   const [savedHere, setSavedHere] = useState(false)
+  // Goal values: edits and the drafts last saved; an untouched field shows its saved value.
+  const [measureDrafts, setMeasureDrafts] = useState<MeasureDrafts>({})
+  const [savedMeasures, setSavedMeasures] = useState<MeasureDrafts>({})
   const checkedIn = checkIn !== null || savedHere
 
   function draftFor(r: SessionRoute, item: SessionItem): ItemDraft {
@@ -271,18 +285,28 @@ export function SessionPlanView({
     setEditCount(editCountRef.current)
   }
 
+  function changeMeasure(measureId: string, draft: MeasureDraft): void {
+    setMeasureDrafts((current) => ({ ...current, [measureId]: draft }))
+    editCountRef.current += 1
+    setEditCount(editCountRef.current)
+  }
+
+  const measures = { fields: measureFields, drafts: measureDrafts, saved: savedMeasures }
   const save = useCheckInSave({
     eventId,
     // Unused without a route: no bar renders, so save never runs.
     route: route ?? { id: '', name: '', items: [] },
     drafts: route === null ? [] : route.items.map((item) => draftFor(route, item)),
     editCount,
+    routeClean: route !== null && cleanRoute === route.id,
+    measures,
     onSaved: (atEdit) => {
       setSavedHere(true)
       if (route !== null && atEdit === editCountRef.current) setCleanRoute(route.id)
     },
     // A draft problem opens the item at fault, so its fields are in view.
     onItemProblem: setOpenDetail,
+    onMeasuresSaved: setSavedMeasures,
   })
 
   function announce(text: string): void {
@@ -560,6 +584,16 @@ export function SessionPlanView({
                     )
                   })}
                 </ol>
+                {canCheckIn && (
+                  <CheckInMeasureFields
+                    fields={measureFields}
+                    drafts={measureDrafts}
+                    idPrefix={`${baseId}-goal`}
+                    invalidId={save.error?.measureId ?? null}
+                    describedBy={errorId}
+                    onChange={changeMeasure}
+                  />
+                )}
                 {!canCheckIn && <p className="text-muted-foreground text-sm">{NO_TIME_LINE}</p>}
                 <p role="status" className="sr-only">
                   <span key={announcement.id}>{announcement.text}</span>
@@ -623,7 +657,13 @@ export function SessionPlanView({
                   Save check-in
                 </Button>
                 <p aria-live="polite" className="w-full text-sm sm:w-auto">
-                  <SaveStatus pending={save.pending} saved={cleanRoute === route.id} />
+                  <SaveStatus
+                    pending={save.pending}
+                    saved={
+                      cleanRoute === route.id &&
+                      !measureDraftsDirty(measureFields, measureDrafts, savedMeasures)
+                    }
+                  />
                 </p>
                 {/* Always mounted so it is a live region before text arrives; the text sits in a
                     span keyed by a counter, so the same message twice is a new node, announced again. */}

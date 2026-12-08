@@ -30,9 +30,9 @@ const CROSS_USER_AND_CY_PATHS = [
   'src/server/actions/chat-mutations.ts',
 ] as const
 
-/** The owner-only goal modules (queries, actions, batch writes). */
+/** The owner-only goal modules (queries, actions, habit links, check-in values, batch writes). */
 const GOAL_MODULE =
-  /(?:from|import\()\s*['"]@\/server\/(?:queries\/goals|actions\/(?:goals|measures)|goal-writes)['"]/
+  /(?:from|import\()\s*['"]@\/server\/(?:queries\/goals|actions\/(?:goals|goal-links|measures|check-in-measures)|goal-writes)['"]/
 const GOAL_TABLES: ReadonlySet<string> = new Set([
   'goals',
   'measures',
@@ -97,6 +97,8 @@ describe('goals privacy', () => {
     "import { getGoals } from '@/server/queries/goals'",
     "import { createGoal } from '@/server/actions/goals'",
     "import { logMeasureEntry } from '@/server/actions/measures'",
+    "import { linkSeries } from '@/server/actions/goal-links'",
+    "import { logCheckInMeasures } from '@/server/actions/check-in-measures'",
     "import { writeNewGoal } from '@/server/goal-writes'",
     "const m = await import('@/server/queries/goals')",
     "import { events, measureEntries } from '@/db/schema'",
