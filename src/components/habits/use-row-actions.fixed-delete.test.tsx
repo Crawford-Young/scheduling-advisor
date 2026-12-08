@@ -175,7 +175,7 @@ describe('useEventActions: deleting a fixed event (issue #178)', () => {
 
 const SERIES_FIXED_LINE = 'This series is fixed.'
 const SERIES_KEPT_LINE = 'Past and completed events are always kept.'
-const SERIES_BUTTONS = ['Cancel', 'Keep events', 'Delete future events too']
+const SERIES_BUTTONS = ['Cancel', 'Keep events', 'Delete future events too'] as const
 
 function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
   return {
