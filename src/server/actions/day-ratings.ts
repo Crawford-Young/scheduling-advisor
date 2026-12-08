@@ -8,24 +8,20 @@ import { dayRatings, users } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
-import {
-  birthYearSchema,
-  clearDayRatingSchema,
-  dayRatingDateError,
-  setDayRatingSchema,
-  type DayRating,
-} from '@/lib/day-rating'
+import { birthYearSchema, clearDayRatingSchema, dayRatingDateError } from '@/lib/day-rating'
+import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies a date and a
 // rating (or a birth year), every write binds the session user, and the upsert
 // key includes user_id, so a caller can never read, write or clear anyone
-// else's rating. "Today" is the server's clock in the viewer's zone (the `tz`
+// else's rating. No export takes a userId; setDayRating's write lives in the
+// userId-parameter core (src/server/core/day-ratings.ts, docs/agents/mcp-core.md),
+// which is handed the session user and the viewer's today. "Today" is the server's clock in the viewer's zone (the `tz`
 // cookie), so a client cannot rate a future day or one past the window.
 
 type Failure = { error: unknown }
-type SetDayRatingResult = { data: { date: string; rating: DayRating } } | Failure
 type ClearDayRatingResult = { data: { date: string } } | Failure
 type SetBirthYearResult = { data: { birthYear: number | null } } | Failure
 
@@ -51,31 +47,15 @@ function revalidateRatingViews(): void {
   revalidatePath('/calendar')
 }
 
-/** Sets (or changes) the caller's rating for a local date in the window. */
+/**
+ * Sets (or changes) the caller's rating for a local date in the window. A thin
+ * wrapper (cybond-specs#37): identity from auth(), today from the `tz` cookie
+ * zone, then the shared core (src/server/core/day-ratings.ts).
+ */
 export async function setDayRating(input: unknown): Promise<SetDayRatingResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
-  const parsed = setDayRatingSchema.safeParse(input)
-  if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { date, rating } = parsed.data
-  const dateError = dayRatingDateError(date, await viewerToday())
-  if (dateError !== null) return { error: dateError }
-
-  const now = new Date()
-  try {
-    await db
-      .insert(dayRatings)
-      .values({ userId: caller.userId, date, rating, createdAt: now, updatedAt: now })
-      .onConflictDoUpdate({
-        target: [dayRatings.userId, dayRatings.date],
-        set: { rating, updatedAt: now },
-      })
-  } catch (error) {
-    logger.error({ error }, 'setDayRating failed')
-    return { error: 'Failed to save rating' }
-  }
-  revalidateRatingViews()
-  return { data: { date, rating: rating as DayRating } }
+  return setDayRatingFor(caller.userId, input, await viewerToday())
 }
 
 /** Removes the caller's rating for a local date in the window (none is fine). */

@@ -20,6 +20,30 @@ export default defineConfig([
     },
   },
   {
+    // docs/agents/mcp-core.md: src/server/core takes the caller's userId as an
+    // argument, so only server code that has already verified an identity may
+    // import it by value. Types are erased and stay allowed. This rule is the
+    // early, in-editor signal; tests/unit/server-core-boundary.test.ts is the
+    // full check (it also follows dynamic imports and transitive reach).
+    files: ['src/**/*.ts', 'src/**/*.tsx'],
+    ignores: ['src/server/**'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['@/server/core', '@/server/core/**', '**/server/core', '**/server/core/**'],
+              allowTypeImports: true,
+              message:
+                'src/server/core takes a userId argument: call it only from src/server, never from a component, hook or page (docs/agents/mcp-core.md).',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     rules: {
       'no-console': 'error',
     },
