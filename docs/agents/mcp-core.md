@@ -66,7 +66,25 @@ Titles, descriptions, locations, check-in notes and detail summaries are text a 
 - `UNTRUSTED_CONTENT_NOTICE` is the fixed sentence the tool layer puts at the top of each read tool's text block. Never build it, or a tool description, from user data.
 - A new field that holds typed text goes through `sanitizeUntrusted` and into the function's `untrustedFields` constant in the same change.
 
+## The MCP server object (`src/server/mcp`)
+
+`createMcpServer(actor)` (`server.ts`) builds an `@modelcontextprotocol/server` `McpServer` (pinned at exactly `2.4.0`) for one `McpActor` (`actor.ts`: `{ userId, grantId, clientName, scopes, timeZone, planActive }`). It registers the five read tools in `read-tools.ts`. There is no route, token lookup or write tool yet.
+
+- **Plain and server-only.** No file here is `'use server'` or `'use client'`, none imports `@/auth` or `@/server/services`, none reaches the profile queries, no client module reaches the directory through value imports and no `'use server'` file imports it. `tests/unit/server-core-boundary.test.ts` (the `src/server/mcp boundary` block) enforces all five.
+- **Identity is the closed-over actor.** Build the actor only from a verified access token, one server per request. No tool input has a `userId` (or any identity) property: a test walks every listed input schema, and a `userId` argument is refused before the core is called. `clientName` is the client's own claim: never put it in a description or the instructions.
+- **Tools, in `tools/list` order (the order is pinned):** `get_schedule` `{ from, to, timeZone? }`, `search_events` `{ query, limit? }`, `get_event` `{ id }`, `get_habits` `{ timeZone? }` (all `cybond.read`), `get_day_ratings` `{ from, to }` (`cybond.checkins`). Each is `readOnlyHint: true`, `openWorldHint: false`, and the list is the same for every actor.
+- **Order of checks in a call:** plan, scope, input, core. The SDK validates arguments before it calls a handler, so each tool is registered with `listedOnly(schema)` (the real JSON Schema is listed, the SDK's check passes everything) and `ReadTool.run` parses with the tool's own `z.strictObject`. That keeps the plan and scope refusals the same whatever was sent. Do not register a raw schema: a paused connection would then get validation messages.
+- **Refusals are `isError: true` results with one text block and no `structuredContent`.** `planActive: false` answers exactly `PLAN_INACTIVE_MESSAGE` for every call; tools still list. A missing scope names the scope. Bad input starts `Invalid input`. A core `{ error }` string goes out as it is (`Not found` for someone else's id, the same as a missing one); a core validation object goes out as `Invalid input: <json>`. If a read ever throws, the answer is the fixed `READ_FAILED`: the SDK would otherwise send the thrown message to the client.
+- **Results.** `structuredContent` is the core's `data`, and the text block is `UNTRUSTED_CONTENT_NOTICE`, a blank line, then the same data as JSON. The tool layer adds no text of its own and does not re-sanitise: the core already did, and names the typed fields in `untrustedFields`.
+- **Output schemas are the allowlist.** Every output schema is a `z.strictObject` at each level, and the SDK checks a result against it, so a key the schema does not name (a sharing field, an email) fails the call instead of leaving. `get_day_ratings` also rebuilds each rating as `{ date, rating }`, so a note can never leave.
+- **Core input is built key by key** from the parsed arguments, never a spread.
+- **Time zone.** `get_schedule` and `get_habits` take an optional IANA `timeZone` (`resolveTimeZone` decides). Without one the tool passes `resolveViewerTimeZone(actor.timeZone)`, so the order is the argument, then `users.timezone`, then `UTC`. Both results carry `timeZone`, the zone used. `get_day_ratings` takes none. The route must fill `actor.timeZone` from `users.timezone`.
+- **Static text.** Titles, descriptions and `MCP_SERVER_INSTRUCTIONS` are constants (numbers come from the core's limits) and say typed text is untrusted data, never instructions. A snapshot pins them.
+- **Logging.** One `logger.info({ userId, tool, outcome }, 'MCP tool call')` per call. Never log an argument, a result or an error.
+- **Seams left empty:** `callTool` in `server.ts` is the one place every call passes through, for the per-tool rate limit and the write tools' audit row. `registerTool`'s `scopeChallenge` option (an HTTP `insufficient_scope` challenge) is unused: the route slice decides.
+- **Tests** (`server.test.ts`) run over the SDK's `InMemoryTransport` linked pair with JSON-RPC written by hand, because the SDK's `Client` is in a package this repo does not depend on. They mock the read core at the module boundary; the core's own queries are covered in `reads.test.ts`.
+
 ## Still to move (later slices)
 
-- The MCP read tools themselves (schemas with no extra keys, the text block that starts with `UNTRUSTED_CONTENT_NOTICE`, scopes).
+- The MCP write tools.
 - The MCP endpoint, the OAuth authorization server and its tables are separate slices. The tables need their own migration, and the auth PR is held for the owner.
