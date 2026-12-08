@@ -155,7 +155,7 @@ const WEEKLY_RUNNING_KM = 20
 
 const LOSE_WEIGHT: GoalTemplate = {
   key: 'lose_weight',
-  label: 'Lose X kg',
+  label: 'Lose weight',
   title: 'Lose weight',
   needsTargetDate: false,
   params: [
@@ -185,7 +185,7 @@ const LOSE_WEIGHT: GoalTemplate = {
 
 const WEIGHT_RANGE: GoalTemplate = {
   key: 'weight_range',
-  label: 'Stay in a weight range',
+  label: 'Keep weight in a range',
   title: 'Healthy weight range',
   needsTargetDate: false,
   params: [
@@ -209,7 +209,7 @@ const WEIGHT_RANGE: GoalTemplate = {
 
 const WEEKLY_RUNNING: GoalTemplate = {
   key: 'weekly_running',
-  label: 'Weekly running distance',
+  label: 'Run every week',
   title: 'Run every week',
   needsTargetDate: false,
   params: [weeklyDistanceParam(WEEKLY_RUNNING_KM)],
@@ -304,7 +304,7 @@ const TEN_K = race({
 
 const SLEEP_FLOOR: GoalTemplate = {
   key: 'sleep_floor',
-  label: 'Sleep at least N h',
+  label: 'Sleep enough',
   title: 'Sleep well',
   needsTargetDate: false,
   params: [
@@ -342,7 +342,7 @@ const SLEEP_FLOOR: GoalTemplate = {
 
 const WEEKLY_READING: GoalTemplate = {
   key: 'weekly_reading',
-  label: 'Read N pages a week',
+  label: 'Read every week',
   title: 'Read every week',
   needsTargetDate: false,
   params: [

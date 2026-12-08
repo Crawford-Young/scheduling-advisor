@@ -44,6 +44,19 @@ describe('goal templates', () => {
     expect(TEMPLATE_MEASURES.pages_read.freeUnit).toBe('pages')
   })
 
+  it('names each template for the menu without a unit or a placeholder', () => {
+    expect(GOAL_TEMPLATES.map((t) => t.label)).toEqual([
+      'Lose weight',
+      'Keep weight in a range',
+      'Run every week',
+      'Marathon',
+      'Half marathon',
+      '10k',
+      'Sleep enough',
+      'Read every week',
+    ])
+  })
+
   it('keeps numbers out of titles (they are shared as written) and labels within the caps', () => {
     for (const template of GOAL_TEMPLATES) {
       // The 10k is named for its distance, not for a personal number.

@@ -11,6 +11,10 @@ const createGoalMock = vi.hoisted(() => vi.fn())
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
 vi.mock('@/server/actions/goals', () => ({ createGoal: (input: unknown) => createGoalMock(input) }))
+// The builder's follow-up writes (template goals only): never reached by a hand-built goal.
+vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
+vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn() }))
 
 const IMPERIAL: UnitPrefs = { massUnit: 'lb', distanceUnit: 'mi' }
 const RUNS: ExistingMeasure = {

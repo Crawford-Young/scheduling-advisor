@@ -1417,3 +1417,85 @@ export async function checkInEntryValues(userId: string): Promise<number[]> {
     .orderBy(asc(schema.measureEntries.createdAt))
   return rows.map((row) => row.value)
 }
+
+export interface TemplateGoalRows {
+  readonly goals: readonly {
+    readonly id: string
+    readonly kind: string
+    readonly targetDate: string | null
+    readonly templateKeys: readonly string[]
+    readonly doneEventId: string | null
+  }[]
+  readonly measures: readonly { readonly id: string; readonly key: string | null }[]
+  readonly targets: readonly { readonly kind: string; readonly dueOn: string | null }[]
+  /** One-off events only: a habit's occurrences belong to its series. */
+  readonly events: readonly {
+    readonly id: string
+    readonly title: string
+    readonly startAt: Date | null
+    readonly allDay: boolean
+  }[]
+  readonly series: readonly {
+    readonly id: string
+    readonly title: string
+    readonly tracked: boolean
+    readonly weeklyTarget: number | null
+  }[]
+  readonly links: readonly {
+    readonly goalId: string
+    readonly seriesId: string
+    readonly promptMeasureId: string | null
+  }[]
+}
+
+/** Everything a template goal writes for one user: the goal, its event, its habits and links. */
+export async function templateGoalRows(userId: string): Promise<TemplateGoalRows> {
+  const [goals, measures, targets, events, series, links] = await Promise.all([
+    db
+      .select({
+        id: schema.goals.id,
+        kind: schema.goals.kind,
+        targetDate: schema.goals.targetDate,
+        templateKeys: schema.goals.templateKeys,
+        doneEventId: schema.goals.doneEventId,
+      })
+      .from(schema.goals)
+      .where(eq(schema.goals.userId, userId)),
+    db
+      .select({ id: schema.measures.id, key: schema.measures.key })
+      .from(schema.measures)
+      .where(eq(schema.measures.userId, userId)),
+    db
+      .select({ kind: schema.goalTargets.kind, dueOn: schema.goalTargets.dueOn })
+      .from(schema.goalTargets)
+      .where(eq(schema.goalTargets.userId, userId))
+      .orderBy(asc(schema.goalTargets.position)),
+    db
+      .select({
+        id: schema.events.id,
+        title: schema.events.title,
+        startAt: schema.events.startAt,
+        allDay: schema.events.allDay,
+      })
+      .from(schema.events)
+      .where(and(eq(schema.events.userId, userId), sql`${schema.events.seriesId} IS NULL`)),
+    db
+      .select({
+        id: schema.eventSeries.id,
+        title: schema.eventSeries.title,
+        tracked: schema.eventSeries.tracked,
+        weeklyTarget: schema.eventSeries.weeklyTarget,
+      })
+      .from(schema.eventSeries)
+      .where(eq(schema.eventSeries.userId, userId)),
+    db
+      .select({
+        goalId: schema.goalSeriesLinks.goalId,
+        seriesId: schema.goalSeriesLinks.seriesId,
+        promptMeasureId: schema.goalSeriesLinks.promptMeasureId,
+      })
+      .from(schema.goalSeriesLinks)
+      .where(eq(schema.goalSeriesLinks.userId, userId)),
+  ])
+  return { goals, measures, targets, events, series, links }
+}

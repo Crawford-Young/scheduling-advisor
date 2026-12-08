@@ -1,0 +1,166 @@
+'use client'
+
+import * as React from 'react'
+import type { DroppedTarget } from '@/lib/goals/compose'
+import { GOAL_TEMPLATES, type HabitSuggestion } from '@/lib/goals/templates'
+import type { TemplateKey } from '@/lib/schemas/goals'
+import { Button, Checkbox, Label } from '@/lib/ui'
+
+// The goal builder's template parts (cybond-specs#39 slice 3): the "Start
+// from" menu, the notes about what a composition still needs or left out, and
+// the opt-out list of what a saved template goal adds.
+
+const LEGEND_CLASS = 'px-1 text-base font-semibold'
+
+interface TemplatePickerProps {
+  readonly selected: readonly TemplateKey[]
+  /** Whether an unpicked template can no longer be added (the target cap). */
+  readonly isFull: (key: TemplateKey) => boolean
+  readonly onToggle: (key: TemplateKey) => void
+  readonly onBlank: () => void
+}
+
+/** Templates as toggle buttons: any number combine; "Start blank" clears the form. */
+export function TemplatePicker({
+  selected,
+  isFull,
+  onToggle,
+  onBlank,
+}: TemplatePickerProps): React.JSX.Element {
+  return (
+    <fieldset className="space-y-3">
+      <legend className={LEGEND_CLASS}>Start from</legend>
+      <p className="text-muted-foreground text-sm">
+        Pick one or more to fill the form in. You can change everything afterwards.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant={selected.length === 0 ? 'default' : 'outline'}
+          aria-pressed={selected.length === 0}
+          onClick={onBlank}
+        >
+          Start blank
+        </Button>
+        {GOAL_TEMPLATES.map((template) => {
+          const picked = selected.includes(template.key)
+          return (
+            <Button
+              key={template.key}
+              type="button"
+              variant={picked ? 'default' : 'outline'}
+              aria-pressed={picked}
+              disabled={!picked && isFull(template.key)}
+              onClick={() => onToggle(template.key)}
+            >
+              {template.label}
+            </Button>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+}
+
+interface BuilderNotesProps {
+  readonly needed: readonly string[]
+  readonly dropped: readonly DroppedTarget[]
+}
+
+/** What the person still has to enter, and which template targets were left out. */
+export function BuilderNotes({ needed, dropped }: BuilderNotesProps): React.JSX.Element | null {
+  if (needed.length === 0 && dropped.length === 0) return null
+  return (
+    <div className="bg-muted space-y-3 rounded-lg p-4 text-sm">
+      {needed.length > 0 && (
+        <div className="space-y-1">
+          <p id="goal-needed" className="font-semibold">
+            Still needed
+          </p>
+          <ul aria-labelledby="goal-needed" className="list-disc pl-5">
+            {needed.map((label) => (
+              <li key={label}>{label}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {dropped.length > 0 && (
+        <div className="space-y-1">
+          <p id="goal-dropped" className="font-semibold">
+            Left out
+          </p>
+          <ul aria-labelledby="goal-dropped" className="list-disc pl-5">
+            {dropped.map((target) => (
+              <li key={`${target.templateKey}.${target.label}`}>
+                {`${target.label}. ${target.reason}`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
+interface AlsoAddProps {
+  /** The done event's title; null when the goal has no event to add. */
+  readonly eventTitle: string | null
+  readonly addEvent: boolean
+  readonly onAddEvent: (add: boolean) => void
+  readonly habits: readonly HabitSuggestion[]
+  /** Titles of the habits the person unticked. */
+  readonly skipped: ReadonlySet<string>
+  readonly onHabit: (title: string, add: boolean) => void
+}
+
+/** What saving also adds, each ticked by default and each the person's to untick. */
+export function AlsoAdd({
+  eventTitle,
+  addEvent,
+  onAddEvent,
+  habits,
+  skipped,
+  onHabit,
+}: AlsoAddProps): React.JSX.Element | null {
+  if (eventTitle === null && habits.length === 0) return null
+  return (
+    <fieldset className="rounded-lg border p-4">
+      <legend className={LEGEND_CLASS}>Also add</legend>
+      {eventTitle !== null && (
+        <Choice
+          id="goal-add-event"
+          label={`Add the event “${eventTitle}” on the target date`}
+          checked={addEvent}
+          onChange={onAddEvent}
+        />
+      )}
+      {habits.map((habit, index) => (
+        <Choice
+          key={habit.title}
+          id={`goal-add-habit-${index}`}
+          label={`Add the habit “${habit.title}”`}
+          checked={!skipped.has(habit.title)}
+          onChange={(add) => onHabit(habit.title, add)}
+        />
+      ))}
+    </fieldset>
+  )
+}
+
+interface ChoiceProps {
+  readonly id: string
+  readonly label: string
+  readonly checked: boolean
+  readonly onChange: (checked: boolean) => void
+}
+
+function Choice({ id, label, checked, onChange }: ChoiceProps): React.JSX.Element {
+  return (
+    <div className="flex min-h-10 items-center gap-3">
+      <Checkbox id={id} checked={checked} onCheckedChange={(next) => onChange(next === true)} />
+      <Label htmlFor={id} className="flex min-h-10 flex-1 items-center">
+        {label}
+      </Label>
+    </div>
+  )
+}

@@ -12,10 +12,22 @@ import {
   newTargetDraft,
   readsEachEntry,
   takesDueDate,
+  templateMeasureOption,
   type DraftErrors,
   type ExistingMeasure,
-  type TargetDraft,
+  type GoalDraftKind,
+  type GoalTargetDraft,
 } from '@/lib/goals/builder'
+import {
+  dayAfter,
+  isTemplateDraft,
+  mergeDrafts,
+  overflowsTargets,
+  savedMeasureId,
+  stillNeeded,
+} from '@/lib/goals/builder-form'
+import { composeGoal, type ComposedGoal } from '@/lib/goals/compose'
+import { TEMPLATES_BY_KEY, type MeasureSpec } from '@/lib/goals/templates'
 import {
   GOAL_AGGREGATIONS,
   GOAL_MEASURE_DIMENSIONS,
@@ -23,25 +35,37 @@ import {
   MAX_GOAL_TITLE,
   MAX_TARGETS_PER_GOAL,
   SLICE_1_TARGET_KINDS,
+  targetDateError,
+  type GoalKind,
+  type TemplateKey,
 } from '@/lib/schemas/goals'
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
-import { Button, Input } from '@/lib/ui'
+import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
+import { AlsoAdd, BuilderNotes, TemplatePicker } from './goal-builder-extras'
+import { missedText, runFollowUps, type FollowUpPlan } from './goal-follow-ups'
 
-const KIND_LABEL: Readonly<Record<TargetDraft['kind'], string>> = {
+const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
   reach: 'Reach a value',
   change: 'Change by an amount',
   above: 'Stay at or above',
   below: 'Stay at or below',
   range: 'Stay within a range',
+  checkpoint: 'Checkpoint on the way',
 }
-const WINDOW_LABEL: Readonly<Record<TargetDraft['window'], string>> = {
+const GOAL_KIND_LABEL: Readonly<Record<GoalKind, string>> = {
+  ongoing: 'Ongoing',
+  milestone: 'Milestone with a date',
+}
+const GOAL_KIND_ORDER: readonly GoalKind[] = ['ongoing', 'milestone']
+const MILESTONE_TARGET_KINDS: readonly GoalDraftKind[] = [...SLICE_1_TARGET_KINDS, 'checkpoint']
+const WINDOW_LABEL: Readonly<Record<GoalTargetDraft['window'], string>> = {
   entry: 'Each entry',
   day: 'Per day',
   week: 'Per week',
   month: 'Per month',
 }
-const AGGREGATION_LABEL: Readonly<Record<TargetDraft['aggregation'], string>> = {
+const AGGREGATION_LABEL: Readonly<Record<GoalTargetDraft['aggregation'], string>> = {
   latest: 'Latest value',
   sum: 'Total',
   avg: 'Average',
@@ -57,6 +81,7 @@ const DIMENSION_LABEL: Readonly<Record<MeasureDimension, string>> = {
   free: 'Number with my own unit',
   done: 'Done or not',
 }
+const FIRST_KEY = 't0'
 
 interface GoalBuilderProps {
   readonly measures: readonly ExistingMeasure[]
@@ -65,52 +90,175 @@ interface GoalBuilderProps {
   readonly today: string
 }
 
-/** Builds an ongoing goal: a title and up to MAX_TARGETS_PER_GOAL numeric targets. */
+/** The measures the picked templates read, once each, in template order. */
+function templateMeasures(keys: readonly TemplateKey[]): MeasureSpec[] {
+  const specs = keys.flatMap((key) => TEMPLATES_BY_KEY[key].measures)
+  return specs.filter((spec, i) => specs.findIndex((s) => s.key === spec.key) === i)
+}
+
+/**
+ * Builds a goal, ongoing or a milestone with a date: a title and up to
+ * MAX_TARGETS_PER_GOAL targets, typed by hand or filled in from any mix of
+ * templates. A template goal can also add its event and its suggested habits
+ * once it is saved (`runFollowUps`).
+ */
 export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React.JSX.Element {
   const router = useRouter()
   const nextKey = React.useRef(1)
+  const [templateKeys, setTemplateKeys] = React.useState<readonly TemplateKey[]>([])
   const [title, setTitle] = React.useState('')
-  const [drafts, setDrafts] = React.useState<TargetDraft[]>([newTargetDraft('t0')])
+  const [kind, setKind] = React.useState<GoalKind>('ongoing')
+  const [targetDate, setTargetDate] = React.useState('')
+  const [drafts, setDrafts] = React.useState<readonly GoalTargetDraft[]>([
+    newTargetDraft(FIRST_KEY),
+  ])
+  const [removed, setRemoved] = React.useState<ReadonlySet<string>>(new Set())
+  const [addEvent, setAddEvent] = React.useState(true)
+  const [skippedHabits, setSkippedHabits] = React.useState<ReadonlySet<string>>(new Set())
   const [errors, setErrors] = React.useState<DraftErrors>({})
   const [formError, setFormError] = React.useState<string | null>(null)
   const [pending, startTransition] = React.useTransition()
 
-  function update(key: string, patch: Partial<TargetDraft>): void {
+  const compose = (keys: readonly TemplateKey[], date: string): ComposedGoal =>
+    composeGoal(keys, { today, prefs, ...(date === '' ? {} : { targetDate: date }) })
+  const composed = compose(templateKeys, targetDate)
+  const fromTemplate = composed.kind === 'milestone'
+  const dateError =
+    kind === 'milestone' && targetDate !== ''
+      ? (targetDateError(targetDate, today) ?? undefined)
+      : undefined
+
+  function freshKey(): string {
+    const key = `t${nextKey.current}`
+    nextKey.current += 1
+    return key
+  }
+
+  function update(key: string, patch: Partial<GoalTargetDraft>): void {
     setDrafts((prev) => prev.map((d) => (d.key === key ? { ...d, ...patch } : d)))
   }
 
   function addTarget(): void {
-    const key = `t${nextKey.current}`
-    nextKey.current += 1
+    const key = freshKey()
     setDrafts((prev) => [...prev, newTargetDraft(key)])
   }
 
   function removeTarget(key: string): void {
     setDrafts((prev) => prev.filter((d) => d.key !== key))
+    if (isTemplateDraft(key)) setRemoved((prev) => new Set(prev).add(key))
+  }
+
+  function changeKind(next: GoalKind): void {
+    setKind(next)
+    if (next === 'milestone') return
+    // Only a milestone has checkpoints: on an ongoing goal each becomes a dated reach.
+    setTargetDate('')
+    setDrafts((prev) => prev.map((d) => (d.kind === 'checkpoint' ? { ...d, kind: 'reach' } : d)))
+  }
+
+  function toggleTemplate(key: TemplateKey): void {
+    const keys = templateKeys.includes(key)
+      ? templateKeys.filter((k) => k !== key)
+      : [...templateKeys, key]
+    const next = compose(keys, targetDate)
+    const kept = new Set([...removed].filter((k) => next.drafts.some((d) => d.key === k)))
+    setTemplateKeys(keys)
+    setRemoved(kept)
+    if (title === '' || title === composed.title) setTitle(next.title)
+    if (next.kind === 'milestone') setKind('milestone')
+    else if (fromTemplate) changeKind('ongoing')
+    setDrafts((prev) =>
+      mergeDrafts(prev, next, { removed: kept, redate: false, blankKey: freshKey() }),
+    )
+  }
+
+  function startBlank(): void {
+    setTemplateKeys([])
+    setRemoved(new Set())
+    setSkippedHabits(new Set())
+    setAddEvent(true)
+    setTitle('')
+    setKind('ongoing')
+    setTargetDate('')
+    setDrafts([newTargetDraft(freshKey())])
+    setErrors({})
+    setFormError(null)
+  }
+
+  function changeTargetDate(date: string): void {
+    setTargetDate(date)
+    // A new date answers the last save's complaint about the old one.
+    setErrors((prev) =>
+      Object.fromEntries(Object.entries(prev).filter(([field]) => field !== 'targetDate')),
+    )
+    const next = compose(templateKeys, date)
+    setDrafts((prev) => mergeDrafts(prev, next, { removed, redate: true, blankKey: freshKey() }))
+  }
+
+  function toggleHabit(habit: string, add: boolean): void {
+    setSkippedHabits((prev) => {
+      const next = new Set(prev)
+      if (add) next.delete(habit)
+      else next.add(habit)
+      return next
+    })
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-    const built = buildGoalInput(title, drafts, measures, prefs, () => crypto.randomUUID())
-    if ('errors' in built) {
-      setErrors(built.errors)
+    const built = buildGoalInput(title, drafts, measures, prefs, () => crypto.randomUUID(), {
+      kind,
+      targetDate,
+      templateKeys,
+    })
+    const found: DraftErrors = {
+      ...('errors' in built ? built.errors : {}),
+      ...(dateError === undefined ? {} : { targetDate: dateError }),
+    }
+    if ('errors' in built || dateError !== undefined) {
+      setErrors(found)
       setFormError('Check the highlighted fields.')
       return
     }
     setErrors({})
     setFormError(null)
+    const sent = built.input.measures
+    const followUps: Omit<FollowUpPlan, 'goalId'> = {
+      doneEvent:
+        composed.doneEventTitle !== null && addEvent
+          ? { title: composed.doneEventTitle, date: targetDate }
+          : null,
+      habits: composed.habits
+        .filter((habit) => !skippedHabits.has(habit.title))
+        .map((habit) => ({
+          habit,
+          promptMeasureId: savedMeasureId(habit.promptMeasure, sent, measures),
+        })),
+    }
     startTransition(async () => {
       const result = await createGoal(built.input)
       if ('error' in result) {
         setFormError(actionErrorText(result.error, 'Could not save the goal. Try again.'))
         return
       }
-      router.push(`/goals/${result.data.id}`)
+      // The goal exists from here on: whatever else fails, the person lands on
+      // it and is told, so nothing can be saved twice.
+      const goalId = result.data.id
+      const missed = await runFollowUps({ goalId, ...followUps })
+      if (missed.length > 0) toast.error(missedText(missed))
+      React.startTransition(() => router.push(`/goals/${goalId}`))
     })
   }
 
+  const shownDateError = dateError ?? errors.targetDate
   return (
     <form noValidate onSubmit={handleSubmit} className="space-y-6">
+      <TemplatePicker
+        selected={templateKeys}
+        isFull={(key) => overflowsTargets(key, drafts.length)}
+        onToggle={toggleTemplate}
+        onBlank={startBlank}
+      />
       <FormField id="goal-title" label="Title" error={errors.title}>
         {(aria) => (
           <Input
@@ -121,12 +269,46 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
           />
         )}
       </FormField>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <FormField id="goal-kind" label="Goal kind">
+          {(aria) => (
+            <select
+              {...aria}
+              className={SELECT_CLASS}
+              value={kind}
+              onChange={(e) => changeKind(e.target.value as GoalKind)}
+            >
+              {GOAL_KIND_ORDER.map((k) => (
+                <option key={k} value={k} disabled={k === 'ongoing' && fromTemplate}>
+                  {GOAL_KIND_LABEL[k]}
+                </option>
+              ))}
+            </select>
+          )}
+        </FormField>
+        {kind === 'milestone' && (
+          <FormField id="goal-target-date" label="Target date" error={shownDateError}>
+            {(aria) => (
+              <Input
+                {...aria}
+                type="date"
+                min={dayAfter(today)}
+                value={targetDate}
+                onChange={(e) => changeTargetDate(e.target.value)}
+              />
+            )}
+          </FormField>
+        )}
+      </div>
+      <BuilderNotes needed={stillNeeded(composed, targetDate, drafts)} dropped={composed.dropped} />
       {drafts.map((draft, index) => (
         <TargetFields
           key={draft.key}
           index={index}
           draft={draft}
           measures={measures}
+          templateMeasures={templateMeasures(templateKeys)}
+          milestone={kind === 'milestone'}
           prefs={prefs}
           today={today}
           errors={errors}
@@ -134,6 +316,14 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
           onRemove={drafts.length > 1 ? () => removeTarget(draft.key) : undefined}
         />
       ))}
+      <AlsoAdd
+        eventTitle={composed.doneEventTitle}
+        addEvent={addEvent}
+        onAddEvent={setAddEvent}
+        habits={composed.habits}
+        skipped={skippedHabits}
+        onHabit={toggleHabit}
+      />
       <div className="flex flex-wrap items-center gap-3">
         {drafts.length < MAX_TARGETS_PER_GOAL && (
           <Button type="button" variant="outline" onClick={addTarget}>
@@ -156,12 +346,16 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
 
 interface TargetFieldsProps {
   readonly index: number
-  readonly draft: TargetDraft
+  readonly draft: GoalTargetDraft
   readonly measures: readonly ExistingMeasure[]
+  /** The picked templates' measures, offered beside the person's own. */
+  readonly templateMeasures: readonly MeasureSpec[]
+  /** A milestone goal: the only kind whose targets can be checkpoints. */
+  readonly milestone: boolean
   readonly prefs: UnitPrefs
   readonly today: string
   readonly errors: DraftErrors
-  readonly onChange: (patch: Partial<TargetDraft>) => void
+  readonly onChange: (patch: Partial<GoalTargetDraft>) => void
   readonly onRemove: (() => void) | undefined
 }
 
@@ -169,6 +363,8 @@ function TargetFields({
   index,
   draft,
   measures,
+  templateMeasures,
+  milestone,
   prefs,
   today,
   errors,
@@ -205,6 +401,11 @@ function TargetFields({
               {measures.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
+                </option>
+              ))}
+              {templateMeasures.map((m) => (
+                <option key={m.key} value={templateMeasureOption(m.key)}>
+                  {`${m.name} (template)`}
                 </option>
               ))}
             </select>
@@ -265,9 +466,9 @@ function TargetFields({
               {...aria}
               className={SELECT_CLASS}
               value={draft.kind}
-              onChange={(e) => onChange({ kind: e.target.value as TargetDraft['kind'] })}
+              onChange={(e) => onChange({ kind: e.target.value as GoalDraftKind })}
             >
-              {SLICE_1_TARGET_KINDS.map((k) => (
+              {(milestone ? MILESTONE_TARGET_KINDS : SLICE_1_TARGET_KINDS).map((k) => (
                 <option key={k} value={k}>
                   {KIND_LABEL[k]}
                 </option>
@@ -275,7 +476,7 @@ function TargetFields({
             </select>
           )}
         </FormField>
-        {draft.kind === 'reach' && (
+        {(draft.kind === 'reach' || draft.kind === 'checkpoint') && (
           <FormField id={id('comparator')} label="Reach">
             {(aria) => (
               <select
@@ -311,7 +512,7 @@ function TargetFields({
               {...aria}
               className={SELECT_CLASS}
               value={draft.window}
-              onChange={(e) => onChange({ window: e.target.value as TargetDraft['window'] })}
+              onChange={(e) => onChange({ window: e.target.value as GoalTargetDraft['window'] })}
             >
               {GOAL_TARGET_WINDOWS.map((w) => (
                 <option key={w} value={w}>
@@ -329,7 +530,7 @@ function TargetFields({
                 className={SELECT_CLASS}
                 value={draft.aggregation}
                 onChange={(e) =>
-                  onChange({ aggregation: e.target.value as TargetDraft['aggregation'] })
+                  onChange({ aggregation: e.target.value as GoalTargetDraft['aggregation'] })
                 }
               >
                 {GOAL_AGGREGATIONS.map((a) => (
@@ -367,7 +568,11 @@ function TargetFields({
           />
         )}
         {takesDueDate(draft.kind) && (
-          <FormField id={id('dueOn')} label="Due (optional)">
+          <FormField
+            id={id('dueOn')}
+            label={draft.kind === 'checkpoint' ? 'Due' : 'Due (optional)'}
+            error={error('dueOn')}
+          >
             {(aria) => (
               <Input
                 {...aria}
