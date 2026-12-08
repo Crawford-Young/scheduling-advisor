@@ -305,6 +305,7 @@ export function useEventActions({
 
 const DELETE_SERIES_TITLE = 'Delete this series?'
 const DELETE_SERIES_DESCRIPTION = 'Past and completed events are always kept.'
+const DELETE_SERIES_FIXED_LINE = 'This series is fixed.'
 const SERIES_REQUIRES_RECURRENCE_MESSAGE = 'A series must repeat — choose a repeat option'
 
 const MINUTES_PER_HOUR = 60
@@ -462,21 +463,36 @@ interface ConfirmDeleteSeriesDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onKeep: () => void
   readonly onDeleteFuture: () => void
+  readonly fixed: boolean
 }
 
-/** Series delete confirm — offers both `deleteSeries` modes side by side. */
+/**
+ * Series delete confirm — offers both `deleteSeries` modes side by side. This
+ * dialog is also the say-so a FIXED series needs: it adds one line saying so,
+ * inside the description so a screen reader hears it, and asks nothing more.
+ */
 function ConfirmDeleteSeriesDialog({
   open,
   onOpenChange,
   onKeep,
   onDeleteFuture,
+  fixed,
 }: ConfirmDeleteSeriesDialogProps): React.JSX.Element {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{DELETE_SERIES_TITLE}</AlertDialogTitle>
-          <AlertDialogDescription>{DELETE_SERIES_DESCRIPTION}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {fixed && (
+              <>
+                <span className="text-foreground block font-medium">
+                  {DELETE_SERIES_FIXED_LINE}
+                </span>{' '}
+              </>
+            )}
+            {DELETE_SERIES_DESCRIPTION}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -603,6 +619,7 @@ export function useSeriesActions({
         onOpenChange={setDeleteOpen}
         onKeep={() => handleConfirmDelete('keep')}
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
+        fixed={series.fixed}
       />
     </>
   )
