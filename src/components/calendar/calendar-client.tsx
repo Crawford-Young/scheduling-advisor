@@ -722,7 +722,7 @@ export function CalendarClient({
   // actions live.
   // resyncToken interaction: Month takes no token. It re-seeds from
   // `libraryEvents` whenever a refresh delivers new rows (memoized identity).
-  // The column views keep the ONE WeekCalendarView mount across Day / 4 days /
+  // The column views keep the ONE WeekCalendarView mount across Day / 3 days /
   // Week (same element, only `dayCount` and `date` change), so the token
   // stays its only re-seed path; switching to Month and back remounts it,
   // which seeds from the current events prop.
@@ -759,7 +759,7 @@ export function CalendarClient({
     }
     const isWeek = nav.view === 'week'
     // Week keeps a sideways scroller from md (iPad portrait with the sidebar
-    // open squeezes seven columns); Day and 4 days fit any width.
+    // open squeezes seven columns); Day and 3 days fit any width.
     return (
       // guardShiftOnChips: Shift on a chip is a plain press (cybond-specs#26);
       // Shift on an empty cell still spans days.
@@ -774,7 +774,7 @@ export function CalendarClient({
             dayCount={VIEW_DAYS[nav.view]}
             date={nav.anchor}
             hideNav
-            // The library's nav is hidden; this reports a swipe on Day / 4 days.
+            // The library's nav is hidden; this reports a swipe on Day / 3 days.
             onDateChange={(next) => nav.goTo(next)}
             resyncToken={resyncToken}
             events={libraryEvents}

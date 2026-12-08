@@ -12,11 +12,15 @@ import {
 } from '@/lib/ui'
 import {
   CALENDAR_VIEW_STORAGE_KEY,
+  fromSwitcherValue,
   initialView,
   isTypingTarget,
   rangeTitle,
   shortcutFor,
   stepAnchor,
+  SWITCHER_LABELS,
+  todayAnchor,
+  toSwitcherValue,
   viewRange,
   type CalendarView,
   type ShortcutAction,
@@ -28,7 +32,7 @@ import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-s
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
   readonly view: CalendarView
-  /** The range's anchor (local day): the shown day, the first of 4, a day in the week or month. */
+  /** The range's anchor (local day): the shown day, the first of 3, a day in the week or month. */
   readonly anchor: Date
   /**
    * The day a mini-month pick jumped to (cybond-specs#27), which the grid
@@ -44,7 +48,10 @@ export interface CalendarNav {
 interface CalendarNavigatorProps {
   /** The validated `?view=`; absent means this device's last view, else the width default. */
   readonly initialView?: CalendarView
-  /** The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means today. */
+  /**
+   * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
+   * the range showing today (3 days: yesterday to tomorrow).
+   */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */
   readonly eventStarts: readonly string[]
@@ -55,7 +62,7 @@ interface CalendarNavigatorProps {
 
 const STEP_NOUNS: Readonly<Record<CalendarView, string>> = {
   day: 'day',
-  '4day': '4 days',
+  '3day': '3 days',
   week: 'week',
   month: 'month',
 }
@@ -79,8 +86,7 @@ function rememberView(view: CalendarView): void {
   }
 }
 
-function parseLocalDay(value: string | undefined): Date {
-  if (value === undefined) return new Date()
+function parseLocalDay(value: string): Date {
   const [year, month, day] = value.split('-').map(Number)
   return new Date(year!, month! - 1, day!)
 }
@@ -98,7 +104,7 @@ function openGlobalSearch(): void {
 }
 
 /**
- * The calendar's Day / 4-day / Week / Month navigation (cybond-specs#18): the
+ * The calendar's Day / 3-day / Week / Month navigation (cybond-specs#18): the
  * header (step, Today, a title that opens a mini-month, the view switcher), a
  * desktop sidebar mini-month, the keyboard shortcuts and the URL. The view and
  * anchor are app state, written to `?view=&date=` (dropping a legacy `?week=`)
@@ -120,7 +126,9 @@ export function CalendarNavigator({
   const [view, setView] = React.useState<CalendarView>(() =>
     initialView(urlView, readStoredView(), isPhoneWidth()),
   )
-  const [anchor, setAnchor] = React.useState<Date>(() => parseLocalDay(initialDate))
+  const [anchor, setAnchor] = React.useState<Date>(() =>
+    initialDate === undefined ? todayAnchor(view, new Date()) : parseLocalDay(initialDate),
+  )
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -164,7 +172,7 @@ export function CalendarNavigator({
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
     if (action.type === 'view') navigate(action.view, anchor)
-    else if (action.type === 'today') navigate(view, new Date())
+    else if (action.type === 'today') navigate(view, todayAnchor(view, new Date()))
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
@@ -222,7 +230,7 @@ export function CalendarNavigator({
               type="button"
               variant="outline"
               className="h-11"
-              onClick={() => navigate(view, new Date())}
+              onClick={() => navigate(view, todayAnchor(view, new Date()))}
             >
               Today
             </Button>
@@ -270,8 +278,9 @@ export function CalendarNavigator({
             {title}
           </span>
           <CalendarViewSwitcher
-            value={view}
-            onValueChange={(next) => navigate(next, anchor)}
+            value={toSwitcherValue(view)}
+            onValueChange={(next) => navigate(fromSwitcherValue(next), anchor)}
+            labels={SWITCHER_LABELS}
             size="lg"
             className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
           />

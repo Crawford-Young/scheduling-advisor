@@ -11,7 +11,7 @@ interface ShortcutRow {
 
 const ROWS: readonly ShortcutRow[] = [
   { keys: ['d'], label: 'Day view' },
-  { keys: ['x'], label: '4-day view' },
+  { keys: ['x'], label: '3-day view' },
   { keys: ['w'], label: 'Week view' },
   { keys: ['m'], label: 'Month view' },
   { keys: ['t'], label: 'Today' },
