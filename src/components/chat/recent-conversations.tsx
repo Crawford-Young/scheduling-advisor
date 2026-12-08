@@ -11,7 +11,7 @@ export interface RecentConversationsProps {
 }
 
 /**
- * The Cy tab's list of past conversations, under the fresh chat's greeting:
+ * The general /chat page (URL only) lists past conversations under its greeting:
  * each row opens its own `/chat/<id>`, so landing on `/chat` never resumes one
  * by itself. Nothing renders before the first conversation.
  */

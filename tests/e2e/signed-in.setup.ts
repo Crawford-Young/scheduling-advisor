@@ -35,7 +35,7 @@ const WARM_ROUTES = [
   // The owner's friend preview (cybond-specs#17), the profile page's other branch.
   `/u/${SEEDED_USER.username}?as=friend`,
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
-  // The Cy tab's general page (a new chat and the recent conversations).
+  // The general chat page (a new chat and the recent conversations).
   '/chat',
   `/chat/${CHAT_FIXTURE_ID}`,
 ]

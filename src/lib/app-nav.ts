@@ -11,8 +11,9 @@ import {
 /**
  * The app's five primary destinations, the one list behind the sidebar, the
  * phone tab bar and the first entries of global search (company-ops#31
- * track 1b). Profile, Tokens and Settings live under Me; Cy opens a chat and
- * Reflections (past conversations) sits under it; finding people under Friends.
+ * track 1b). Profile, Tokens and Settings live under Me; Cy lands on
+ * Reflections (the day check-in over the conversation list, owner ruling) and
+ * stays current in every chat; finding people under Friends.
  */
 export interface AppNavItem {
   readonly label: string
@@ -41,7 +42,7 @@ export const APP_NAV: readonly AppNavItem[] = [
   },
   {
     label: 'Cy',
-    href: '/chat',
+    href: '/reflections',
     icon: MessageSquare,
     keywords: ['reflections', 'chat', 'conversations', 'history'],
   },
@@ -66,7 +67,7 @@ export const GOALS_NAV: AppNavItem = {
 }
 
 const EXTRA_PREFIXES: Readonly<Record<string, readonly string[]>> = {
-  '/chat': ['/reflections'],
+  '/reflections': ['/chat'],
   '/me': ['/tokens', '/settings'],
 }
 

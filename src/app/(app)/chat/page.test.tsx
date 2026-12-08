@@ -51,7 +51,7 @@ vi.mock('@/components/chat/full-page-chat-layout', () => ({
 const EARLIER = { id: 'c9', title: 'Planning', type: 'general' }
 const OLDER = { id: 'c3', title: null, type: 'check_in' }
 
-describe('/chat (the Cy tab)', () => {
+describe('/chat (the general page, URL only)', () => {
   beforeEach(() => {
     authMock.mockReset().mockResolvedValue({ user: { id: 'u1' } })
     recentMock.mockReset().mockResolvedValue([])

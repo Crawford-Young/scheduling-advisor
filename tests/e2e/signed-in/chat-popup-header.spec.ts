@@ -36,7 +36,7 @@ async function openPopup(page: Page, phone: boolean): Promise<void> {
     await page.getByRole('button', { name: 'Open Cy' }).click()
     return
   }
-  // The fab is hidden below md; the tab bar's Cy tab goes to /chat instead,
+  // The fab is hidden below md; the tab bar's Cy tab goes to /reflections instead,
   // and any `open-chat` dispatcher still opens the popup in place.
   await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()
   // An event sent before hydration has no listener yet: resend until it opens.

@@ -73,7 +73,7 @@ export interface ChatMessagesPanelProps {
   readonly carriedProposals?: readonly EventProposal[]
   readonly inlineDayPreview?: boolean
   readonly inputReplacement?: React.ReactNode
-  /** Shown under the greeting until the first message (the Cy tab's recent conversations). */
+  /** Shown under the greeting until the first message (the general /chat page's recent list). */
   readonly emptyState?: React.ReactNode
   readonly error?: Error
   readonly onRetry?: () => void

@@ -257,7 +257,7 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
   const NAV = [
     ['Calendar', '/calendar'],
     ['Events', '/events'],
-    ['Cy', '/chat'],
+    ['Cy', '/reflections'],
     ['Friends', '/friends'],
     ['Me', '/me'],
   ]
