@@ -811,6 +811,113 @@ describe('bucketed achievement periods cut by the due date or the start (PR #226
   )
 })
 
+describe('a truncated period never meets a lenient target (PR #226 review)', () => {
+  // A rising aggregation judged lte, or a falling one judged gte, is met more
+  // easily by fewer days, so a cut-short period may fail but never meet.
+  // Fri Feb 19 2027 starts the goal inside the week Feb 14-20.
+  const midWeek = { goal: { startedOn: '2027-02-19', targetDate: null } }
+  const weekly = { kind: 'reach' as const, window: 'week' as const, comparator: 'lte' as const }
+
+  it.each([
+    ['sum lte', { ...weekly, aggregation: 'sum' as const, value: 600 }, [200, 200]],
+    ['count lte', { ...weekly, aggregation: 'count' as const, value: 3 }, [1, 1]],
+    ['max lte', { ...weekly, aggregation: 'max' as const, value: 5 }, [4, 2]],
+    [
+      'min gte',
+      { ...weekly, aggregation: 'min' as const, comparator: 'gte' as const, value: 5 },
+      [6, 7],
+    ],
+    [
+      'change on a sum, downward',
+      { ...weekly, kind: 'change' as const, aggregation: 'sum' as const, baseline: 20, value: -5 },
+      [3],
+    ],
+  ] as const)('a leading partial week is shown but not judged: %s', (_, target, values) => {
+    const entries = values.map((v, i) => entry(`2027-02-${19 + i}`, v))
+    for (const today of ['2027-02-20', '2027-02-21', '2027-02-25']) {
+      const result = status(target, entries, today, midWeek)
+      expect(result).toMatchObject({ status: 'no_data', metOn: null })
+      expect(result.periods[0]).toMatchObject({ start: '2027-02-14', passed: null, partial: true })
+    }
+  })
+
+  it('a leading partial week that already violates is judged as failed', () => {
+    const result = status(
+      { ...weekly, aggregation: 'sum', value: 600 },
+      [entry('2027-02-19', 700)],
+      '2027-02-22',
+      midWeek,
+    )
+    expect(result).toMatchObject({ status: 'on_track', metOn: null, current: 700 })
+    expect(result.periods[0]).toEqual({
+      start: '2027-02-14',
+      end: '2027-02-20',
+      value: 700,
+      passed: false,
+      partial: false,
+    })
+  })
+
+  it('a whole week after the leading one is judged and can meet', () => {
+    const entries = [entry('2027-02-19', 200), entry('2027-02-23', 500)]
+    const result = status(
+      { ...weekly, aggregation: 'sum', value: 600 },
+      entries,
+      '2027-02-28',
+      midWeek,
+    )
+    expect(result).toMatchObject({ status: 'met', metOn: '2027-02-27', current: 500 })
+    // The leading week, the judged whole week, then the open current week.
+    expect(result.periods.map((p) => p.passed)).toEqual([null, true, null])
+  })
+
+  it('a period cut short by the due date can only fail', () => {
+    const target = { ...weekly, aggregation: 'sum' as const, value: 600, dueOn: '2027-02-24' }
+    const goal = { goal: { startedOn: '2027-02-14', targetDate: null } }
+    const under = status(
+      target,
+      [entry('2027-02-15', 700), entry('2027-02-22', 100)],
+      '2027-03-01',
+      goal,
+    )
+    expect(under).toMatchObject({ status: 'missed', metOn: null, current: 700 })
+    expect(under.periods.at(-1)).toMatchObject({
+      start: '2027-02-21',
+      end: '2027-02-24',
+      passed: null,
+      partial: true,
+    })
+    const over = status(
+      target,
+      [entry('2027-02-15', 700), entry('2027-02-22', 650)],
+      '2027-03-01',
+      goal,
+    )
+    expect(over).toMatchObject({ status: 'missed', metOn: null, current: 650 })
+    expect(over.periods.at(-1)).toMatchObject({ end: '2027-02-24', passed: false, partial: false })
+  })
+
+  it('a monthly sum lte started mid-month is not met by the leading month', () => {
+    const result = status(
+      { ...weekly, window: 'month', aggregation: 'sum', value: 100 },
+      [entry('2027-02-25', 10)],
+      '2027-03-02',
+      { goal: { startedOn: '2027-02-24', targetDate: null } },
+    )
+    expect(result).toMatchObject({ status: 'no_data', metOn: null })
+  })
+
+  it('a strict direction still counts a truncated period both ways', () => {
+    const result = status(
+      { ...weekly, aggregation: 'sum', comparator: 'gte', value: 300 },
+      [entry('2027-02-19', 200), entry('2027-02-20', 200)],
+      '2027-02-21',
+      midWeek,
+    )
+    expect(result).toMatchObject({ status: 'met', metOn: '2027-02-20' })
+  })
+})
+
 describe('rollUpGoal', () => {
   const r = (statusValue: TargetStatusResult['status'], progress: number): TargetStatusResult => ({
     status: statusValue,

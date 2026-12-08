@@ -51,7 +51,10 @@ export interface ChartPoint {
   readonly label: string
   /** In the owner's display unit. */
   readonly value: number
-  /** Null when not judged: an unfinished period, or a maintain target's leading partial one. */
+  /**
+   * Null when not judged: an unfinished period, a maintain target's leading
+   * partial one, or a truncated period that would trivially pass a lenient target.
+   */
   readonly passed: boolean | null
   /** The period is still running: it ends today or later. */
   readonly inProgress: boolean

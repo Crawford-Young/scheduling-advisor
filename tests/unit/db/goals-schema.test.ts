@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { getTableConfig, type PgTable } from 'drizzle-orm/pg-core'
 import {
@@ -120,13 +122,19 @@ describe('goals', () => {
 })
 
 describe('goal_targets', () => {
-  it('references its goal (cascade) and measure (restrict) with composite FKs', () => {
+  it('references its goal (cascade) and measure (no action) with composite FKs', () => {
     const goalFk = compositeFk(goalTargets, ['goal_id', 'user_id'])
     expect(goalFk?.reference().foreignTable).toBe(goals)
     expect(goalFk?.onDelete).toBe('cascade')
     const measureFk = compositeFk(goalTargets, ['measure_id', 'user_id'])
     expect(measureFk?.reference().foreignTable).toBe(measures)
-    expect(measureFk?.onDelete).toBe('restrict')
+    expect(measureFk?.onDelete).toBe('no action')
+  })
+
+  it('defers the measure FK to commit in the migration SQL (drizzle cannot say it)', () => {
+    const sqlText = readFileSync(resolve(process.cwd(), 'src/db/migrations/0038_goals.sql'), 'utf8')
+    const line = sqlText.split('\n').find((l) => l.includes('"goal_targets_measure_user_fk"'))
+    expect(line).toContain('ON DELETE no action ON UPDATE no action DEFERRABLE INITIALLY DEFERRED;')
   })
 
   it('checks every target shape', () => {

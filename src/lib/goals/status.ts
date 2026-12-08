@@ -59,7 +59,10 @@ export interface StatusPeriod {
   readonly end: string
   /** Null only for an empty period of a non-accumulating aggregation (never emitted). */
   readonly value: number | null
-  /** Null when not judged: the unfinished current period, or a maintain target's leading one. */
+  /**
+   * Null when not judged: the unfinished current period, a maintain target's
+   * leading one, or a truncated period that would trivially pass a lenient target.
+   */
   readonly passed: boolean | null
   readonly partial: boolean
 }
@@ -325,11 +328,18 @@ function bucketize(
   return { complete, current, leading, firstStart }
 }
 
+/** An achievement period; truncated when the span start or the due date cuts it short. */
+interface AchievementBucket extends Bucket {
+  readonly truncated: boolean
+}
+
 /**
  * An achievement target's periods (design §2.3). Unlike a maintain target's,
  * every entry from the span start counts, so the leading partial period is
  * one of them, and the period holding the due date ends at the due date:
- * once that is over the period is final, so a pass in it stays met.
+ * once that is over the period is final, so a pass in it stays met. A
+ * truncated period of a lenient target is judged only when it fails
+ * (`achievementPoints`).
  */
 function achievementBuckets(
   window: Exclude<TargetWindow, 'entry'>,
@@ -338,16 +348,17 @@ function achievementBuckets(
   entries: readonly StatusEntry[],
   span: Span,
   today: string,
-): { closed: Bucket[]; current: Bucket | null } {
+): { closed: AchievementBucket[]; current: Bucket | null } {
   const bucket = bucketer(aggregation, dimension, entries)
-  const closed: Bucket[] = []
+  const closed: AchievementBucket[] = []
   let current: Bucket | null = null
   for (let start = periodOf(window, span.start).start; start <= span.last;) {
     const { end } = periodOf(window, start)
     const last = span.due === null ? end : minDate(end, span.due)
     // Only today's period can end on or after today, and only while not past due.
-    if (last < today) closed.push(bucket(start, last))
-    else current = bucket(start, last)
+    if (last < today) {
+      closed.push({ ...bucket(start, last), truncated: start < span.start || last < end })
+    } else current = bucket(start, last)
     start = addDays(end, 1)
   }
   return { closed, current }
@@ -380,6 +391,8 @@ interface Point {
   readonly end: string
   readonly value: number
   readonly partial: boolean
+  /** False for a truncated period a lenient target shows but never counts. */
+  readonly judged: boolean
 }
 
 function achievementThreshold(target: StatusTarget): { t: number; cmp: Comparator } {
@@ -405,6 +418,7 @@ function achievementPoints(
       end: p.localDate,
       value: p.value,
       partial: false,
+      judged: true,
     }))
     return { points, partial: null }
   }
@@ -417,17 +431,21 @@ function achievementPoints(
     span,
     today,
   )
-  const points: Point[] = closed.flatMap((b) =>
-    b.value === null
-      ? []
-      : [{ date: b.end, start: b.start, end: b.end, value: b.value, partial: false }],
-  )
   const direction = directionOf(target.aggregation)
+  // Strict: more days can only help, so a short period reads true early.
+  // Lenient (a rising aggregate judged lte, a falling one gte): fewer days make
+  // the target easier, so a truncated period may fail but never meet.
+  const strict =
+    (direction === 'rising' && cmp === 'gte') || (direction === 'falling' && cmp === 'lte')
+  const lenient =
+    (direction === 'rising' && cmp === 'lte') || (direction === 'falling' && cmp === 'gte')
+  const points: Point[] = closed.flatMap((b) => {
+    if (b.value === null) return []
+    const judged = !(lenient && b.truncated && meets(b.value, cmp, t))
+    return [{ date: b.end, start: b.start, end: b.end, value: b.value, partial: !judged, judged }]
+  })
   const earlyPass =
-    current !== null &&
-    current.value !== null &&
-    ((direction === 'rising' && cmp === 'gte') || (direction === 'falling' && cmp === 'lte')) &&
-    meets(current.value, cmp, t)
+    current !== null && current.value !== null && strict && meets(current.value, cmp, t)
   if (earlyPass) {
     points.push({
       date: today,
@@ -435,6 +453,7 @@ function achievementPoints(
       end: current.end,
       value: current.value as number,
       partial: true,
+      judged: true,
     })
     return { points, partial: null }
   }
@@ -448,16 +467,17 @@ function achievementStatus(
 ): TargetStatusResult {
   const { target, today } = input
   const { t, cmp } = achievementThreshold(target)
-  const { points, partial } = achievementPoints(input, span, inSpan)
-  const periods: StatusPeriod[] = points.map((p) => ({
+  const { points: shown, partial } = achievementPoints(input, span, inSpan)
+  const periods: StatusPeriod[] = shown.map((p) => ({
     start: p.start,
     end: p.end,
     value: p.value,
-    passed: meets(p.value, cmp, t),
+    passed: p.judged ? meets(p.value, cmp, t) : null,
     partial: p.partial,
   }))
   if (partial !== null) periods.push(toPeriod(partial, null, true))
 
+  const points = shown.filter((p) => p.judged)
   const metPoint = points.find((p) => meets(p.value, cmp, t))
   const metOn = metPoint?.date ?? null
   const first = points[0]

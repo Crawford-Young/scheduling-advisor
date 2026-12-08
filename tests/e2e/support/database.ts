@@ -1195,6 +1195,38 @@ export async function seedRunningGoal(
   return { goalId, measureId }
 }
 
+/** Logs one manual entry on a user's measure, at noon UTC on `localDate`. */
+export async function addMeasureEntry(
+  userId: string,
+  measureId: string,
+  value: number,
+  localDate: string,
+): Promise<void> {
+  await db.insert(schema.measureEntries).values({
+    userId,
+    measureId,
+    value,
+    localDate,
+    occurredAt: new Date(`${localDate}T${NOON_UTC_HOUR}:00:00Z`),
+    source: 'manual',
+  })
+}
+
+/**
+ * Deletes one of a user's measures in a statement of its own, which commits on
+ * return, so a deferred foreign key is checked before this resolves.
+ */
+export async function deleteMeasure(userId: string, measureId: string): Promise<void> {
+  await db
+    .delete(schema.measures)
+    .where(and(eq(schema.measures.id, measureId), eq(schema.measures.userId, userId)))
+}
+
+/** How many measure entries a user has. */
+export async function measureEntryCount(userId: string): Promise<number> {
+  return db.$count(schema.measureEntries, eq(schema.measureEntries.userId, userId))
+}
+
 /** How many goal, measure and target rows a user has. */
 export async function goalRowCounts(userId: string): Promise<GoalRowCounts> {
   const [goals, measures, targets] = await Promise.all([

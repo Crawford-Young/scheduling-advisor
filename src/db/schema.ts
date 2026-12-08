@@ -558,12 +558,15 @@ export const goalTargets = pgTable(
       columns: [t.goalId, t.userId],
       foreignColumns: [goals.id, goals.userId],
     }).onDelete('cascade'),
-    // RESTRICT: a measure in use by a target cannot be deleted.
+    // A measure in use by a target cannot be deleted. NO ACTION, and in the
+    // database DEFERRABLE INITIALLY DEFERRED (hand-added to 0038's SQL: drizzle
+    // cannot express it), so the check runs at commit, after account deletion's
+    // cascades from `users` have removed the targets too, whatever their order.
     foreignKey({
       name: 'goal_targets_measure_user_fk',
       columns: [t.measureId, t.userId],
       foreignColumns: [measures.id, measures.userId],
-    }).onDelete('restrict'),
+    }).onDelete('no action'),
     unique('goal_targets_goal_position_unique').on(t.goalId, t.position),
     index('goal_targets_measure_idx').on(t.measureId),
     check(

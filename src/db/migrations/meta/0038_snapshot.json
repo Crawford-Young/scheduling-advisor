@@ -1282,7 +1282,7 @@
           "tableTo": "measures",
           "columnsFrom": ["measure_id", "user_id"],
           "columnsTo": ["id", "user_id"],
-          "onDelete": "restrict",
+          "onDelete": "no action",
           "onUpdate": "no action"
         }
       },
