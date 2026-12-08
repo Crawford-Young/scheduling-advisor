@@ -49,7 +49,7 @@ async function openCalendar(
 test('every day column chip opens a popover fully inside a phone viewport', async ({ page }) => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
   await openCalendar(page, 'light', 'sunday', weekChipTitle(0))
-  // Phones show 3 days at a time: Sun–Tue, Wed–Fri, then Sat–Mon.
+  // Phones show 3 days around the date: Sat–Mon, Tue–Thu, then Fri–Sun.
   for (let index = 0; index < DAYS_PER_WEEK; index++) {
     const title = weekChipTitle(index)
     if (!(await page.getByText(title, { exact: true }).isVisible())) {

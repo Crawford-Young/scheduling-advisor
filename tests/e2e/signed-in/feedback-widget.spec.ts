@@ -22,6 +22,8 @@ const SUBMIT_TIMEOUT_MS = 60_000
 const SETTLE_TIMEOUT_MS = 10_000
 const VERCEL_SCRIPTS_HOST = 'va.vercel-scripts.com'
 const THEMES = ['light', 'dark'] as const
+const PHONE_VIEWPORT = { width: 375, height: 812 }
+const MIN_TAP_TARGET_PX = 44
 
 test('a signed-in non-admin gets no Report button and a bare 404 from the route', async ({
   page,
@@ -91,3 +93,68 @@ for (const theme of THEMES) {
     },
   )
 }
+
+// cybond-specs#18: on a phone Report is a 44px icon button (still named
+// "Report"), so the top bar's search keeps the room.
+plain.describe('at 375px', () => {
+  plain.use({ viewport: PHONE_VIEWPORT })
+
+  for (const theme of THEMES) {
+    plain(
+      `the admin's Report is an icon-only 44px button (${theme})`,
+      async ({ page, context, baseURL }) => {
+        plain.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+        await seedFeedbackAdmin()
+        const token = await createSession(FEEDBACK_ADMIN_USER.id)
+        await context.addCookies([
+          { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+        ])
+        await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+          INTRO_STORAGE_KEY,
+        ] as const)
+        await context.addInitScript(([value]) => window.localStorage.setItem('theme', value), [
+          theme,
+        ] as const)
+
+        try {
+          await page.goto(CALENDAR)
+          await plainExpect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+          const report = page
+            .getByRole('banner')
+            .getByRole('button', { name: 'Report', exact: true })
+          const box = await report.boundingBox()
+          if (box === null) throw new Error('Report has no box')
+          plainExpect(Math.round(box.width), 'Report width').toBe(MIN_TAP_TARGET_PX)
+          plainExpect(Math.round(box.height), 'Report height').toBe(MIN_TAP_TARGET_PX)
+          plainExpect(box.x + box.width, 'Report right edge').toBeLessThanOrEqual(
+            PHONE_VIEWPORT.width,
+          )
+          // The label is for screen readers only: nothing but the icon is painted.
+          const label = report.getByText('Report', { exact: true })
+          plainExpect(await label.evaluate((el) => getComputedStyle(el).position)).toBe('absolute')
+          // The search takes the rest of the bar, and the bar never scrolls sideways.
+          const search = await page.getByRole('combobox', { name: 'Global search' }).boundingBox()
+          if (search === null) throw new Error('the search has no box')
+          plainExpect(search.x + search.width, 'search right edge').toBeLessThanOrEqual(box.x)
+          const banner = page.getByRole('banner')
+          plainExpect(await banner.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0)
+
+          const dialog = page.getByRole('dialog', { name: 'Report a problem' })
+          // Retried: a click before hydration opens nothing.
+          await plainExpect(async () => {
+            await report.click()
+            await plainExpect(dialog).toBeVisible({ timeout: SUBMIT_TIMEOUT_MS / 4 })
+          }).toPass({ timeout: SUBMIT_TIMEOUT_MS })
+          await page.keyboard.press('Escape')
+          await plainExpect(dialog).toBeHidden()
+          await plainExpect(report).toBeFocused()
+          await plainExpect(async () => plainExpect(await axeViolations(page)).toEqual([])).toPass({
+            timeout: SETTLE_TIMEOUT_MS,
+          })
+        } finally {
+          await deleteSession(token)
+        }
+      },
+    )
+  }
+})

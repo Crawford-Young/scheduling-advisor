@@ -27,7 +27,8 @@ const PILL_PX = 32
 // reshaped route at 375 px, in both themes.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const PHONE_ROUTES = [
-  { path: '/calendar', ready: 'Show sleeping hours' },
+  // Below md the sleep switch lives in the header's view menu (cybond-specs#18).
+  { path: '/calendar', ready: 'Today' },
   { path: EVENTS_PATH, ready: 'E2E completed errand' },
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },

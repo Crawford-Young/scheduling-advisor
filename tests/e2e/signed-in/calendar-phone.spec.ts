@@ -2,17 +2,20 @@ import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
 import { seedCalendarWeekChips, seededEventStart } from '../support/database'
-import { SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
+import { E2E_TIMEZONE, SEEDED_TODAY_EVENT_TITLE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
-// The calendar's Day / 3 days / Week / Month views (cybond-specs#18) and the
-// toolbar's one "+" Add menu (company-ops#31 track 1b). Happy-dom has no
-// layout, media queries, contrast or touch, so widths, tap targets, axe, the
-// xl mini-month and the library's swipe are measured here.
+// The calendar's Day / 3 days / Week / Month views (cybond-specs#18), the
+// phone's one-row header and the one "+" Add menu (company-ops#31 track 1b).
+// Happy-dom has no layout, media queries, contrast or touch, so widths, tap
+// targets, axe, the xl mini-month and the library's swipe are measured here.
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const TABLET_VIEWPORT = { width: 800, height: 900 }
 const MIN_WEEK_GRID_PX = 640
 const MIN_TAP_TARGET_PX = 44
+// cybond-specs#18: on a phone the grid starts well within the screen's first
+// half; one header row puts it inside the first quarter.
+const PHONE_GRID_TOP_MAX_PX = PHONE_VIEWPORT.height / 4
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
 const DAYS_PER_WEEK = 7
@@ -22,8 +25,8 @@ const VIEWS = ['day', '3day', 'week', 'month'] as const
 // A horizontal touch swipe across the day header, in px (the library steps past 48).
 const SWIPE_PX = 160
 const DRAG_STEPS = 8
-// A 3-day range that crosses a year, so its title is the longest one.
-const LONGEST_TITLE_DATE = '2026-12-31'
+// The middle of a 3-day range that crosses a year, so its title is the longest one.
+const LONGEST_TITLE_DATE = '2027-01-01'
 
 type View = (typeof VIEWS)[number]
 type Theme = (typeof THEMES)[number]
@@ -45,6 +48,14 @@ const STEP_NOUNS: Readonly<Record<View, string>> = {
   week: 'week',
   month: 'month',
 }
+const VIEW_LABELS: Readonly<Record<View, string>> = {
+  day: 'Day',
+  '3day': '3 days',
+  week: 'Week',
+  month: 'Month',
+}
+
+test.use({ timezoneId: E2E_TIMEZONE })
 
 test.beforeAll(async () => {
   if (SIGNED_IN_ENABLED) await seedCalendarWeekChips()
@@ -126,6 +137,51 @@ function titleButton(page: Page): Locator {
 /** The navigator's header row: the parent of the Previous / Today / Next group. */
 function headerRow(page: Page): Locator {
   return page.getByRole('button', { name: /^Previous / }).locator('xpath=../..')
+}
+
+/** The phone header's view menu trigger, named for the view it shows. */
+function viewMenu(page: Page): Locator {
+  return page.getByRole('button', { name: /^Calendar view, / })
+}
+
+/** Picks a view from the phone header's view menu. */
+async function chooseView(page: Page, view: View): Promise<void> {
+  await viewMenu(page).click()
+  await page.getByRole('menuitemradio', { name: VIEW_LABELS[view], exact: true }).click()
+  await expect(viewRegion(page, view)).toBeVisible()
+}
+
+/**
+ * The phone header is ONE 44 px row (cybond-specs#18): the steps, Today, the
+ * title, the view menu and Add sit inside it side by side, and the title's
+ * text stays inside its button.
+ */
+async function expectOnePhoneRow(page: Page, label: string): Promise<void> {
+  const header = await boxOf(headerRow(page), 'the header')
+  expect(Math.round(header.height), `${label}: header height`).toBe(MIN_TAP_TARGET_PX)
+  const parts = {
+    steps: await boxOf(page.getByRole('button', { name: /^Previous / }).locator('..'), 'steps'),
+    title: await boxOf(titleButton(page), 'the title'),
+    view: await boxOf(viewMenu(page), 'the view menu'),
+    add: await boxOf(page.getByRole('button', { name: 'Add', exact: true }), 'Add'),
+  }
+  const entries = Object.entries(parts)
+  for (const [name, box] of entries) {
+    expect(contains(header, box), `${label}: ${name} inside the header`).toBe(true)
+    expect(box.x + box.width, `${label}: ${name} right edge`).toBeLessThanOrEqual(
+      PHONE_VIEWPORT.width,
+    )
+  }
+  for (const [i, [a, boxA]] of entries.entries()) {
+    for (const [b, boxB] of entries.slice(i + 1)) {
+      expect(overlaps(boxA, boxB), `${label}: ${a} vs ${b}`).toBe(false)
+    }
+  }
+  const spill = await titleButton(page).evaluate((el) => [
+    el.scrollHeight - el.clientHeight,
+    el.scrollWidth - el.clientWidth,
+  ])
+  expect(spill, `${label}: title text spill`).toEqual([0, 0])
 }
 
 /** A column view's day header buttons (the header grid's children after the gutter). */
@@ -277,15 +333,23 @@ test.describe('at 375px', () => {
 
         await expectNoSidewaysOverflow(page)
         const noun = STEP_NOUNS[view]
-        await expectTapTarget(page.getByRole('button', { name: `Previous ${noun}` }), 'Previous')
+        // The steps are 44 px tall but 36 px wide, leaving the title its room.
+        const previous = page.getByRole('button', { name: `Previous ${noun}` })
+        await expectTapTarget(previous, 'Previous', true)
         await expectTapTarget(page.getByRole('button', { name: 'Today' }), 'Today')
-        await expectTapTarget(page.getByRole('button', { name: `Next ${noun}` }), 'Next')
+        await expectTapTarget(page.getByRole('button', { name: `Next ${noun}` }), 'Next', true)
         await expectTapTarget(titleButton(page), 'the title')
-        const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
-        for (const name of ['Day', '3 days', 'Week', 'Month']) {
-          await expectTapTarget(switcher.getByRole('radio', { name, exact: true }), name, true)
-        }
-        await expect(switcher.getByRole('radio', { checked: true })).toHaveCount(1)
+        await expectTapTarget(viewMenu(page), 'the view menu')
+        await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
+        await expectTapTarget(page.getByRole('button', { name: 'Add', exact: true }), 'Add')
+        // The desktop switcher and toolbar are gone: one header row, the grid under it.
+        await expect(page.getByRole('radiogroup', { name: 'Calendar view' })).toHaveCount(0)
+        await expect(page.getByRole('switch', { name: 'Show sleeping hours' })).toBeHidden()
+        await expectOnePhoneRow(page, view)
+        const grid = await boxOf(viewRegion(page, view), 'the grid')
+        expect(grid.y, 'the grid top').toBeLessThanOrEqual(PHONE_GRID_TOP_MAX_PX)
+        const header = await boxOf(headerRow(page), 'the header')
+        expect(grid.y, 'the grid under the header').toBeGreaterThanOrEqual(header.y + header.height)
         // The sidebar mini-month is an xl-only column.
         await expect(page.getByRole('complementary', { name: 'Mini calendar' })).toBeHidden()
         await expectNoAxeViolations(page)
@@ -294,9 +358,10 @@ test.describe('at 375px', () => {
   }
 
   // The server and hydration draw CalendarHeaderSkeleton; the real header must
-  // take the same height, or the grid jumps when the navigator mounts.
+  // take the same height, or the grid jumps when the navigator mounts. The
+  // longest title ("Dec 31, 2026 – Jan 2, 2027") still fits the one row.
   for (const view of VIEWS) {
-    test(`the ${view} header keeps the skeleton's height, even with the longest title`, async ({
+    test(`the ${view} header keeps the skeleton's height and one row, even with the longest title`, async ({
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
@@ -305,22 +370,101 @@ test.describe('at 375px', () => {
 
       await page.goto(url)
       await expect(titleButton(page)).toBeVisible()
-      const header = await headerRow(page).boundingBox()
-      if (header === null) throw new Error('the header has no box')
+      const header = await boxOf(headerRow(page), 'the header')
 
       expect(Math.round(header.height)).toBe(Math.round(skeleton.height))
       expect(Math.round(header.y)).toBe(Math.round(skeleton.y))
+      await expectOnePhoneRow(page, view)
+      await expectNoSidewaysOverflow(page)
     })
   }
 
-  test('the view switcher changes the view and the URL', async ({ page }) => {
+  test('the view menu changes the view and the URL', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const date = await openView(page, '3day')
 
-    await page.getByRole('radiogroup', { name: 'Calendar view' }).getByText('Month').click()
+    await viewMenu(page).click()
+    const menu = page.getByRole('menu')
+    await expect(menu.getByRole('menuitemradio')).toHaveText(['Day', '3 days', 'Week', 'Month'])
+    await expect(menu.getByRole('menuitemradio', { checked: true })).toHaveText('3 days')
+    await menu.getByRole('menuitemradio', { name: 'Month', exact: true }).click()
 
     await expect(viewRegion(page, 'month')).toBeVisible()
     await expectUrlAt(page, 'month', date)
+    await expect(viewMenu(page)).toHaveAccessibleName('Calendar view, Month')
+  })
+
+  test('the view menu works from the keyboard and hands focus back', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const date = await openView(page, '3day')
+    const trigger = viewMenu(page)
+
+    await trigger.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('menuitemradio', { name: 'Day', exact: true })).toBeFocused()
+    // Radix moves focus a task after each arrow, so a second press sent at
+    // once would start from the same item: wait for each move.
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('menuitemradio', { name: '3 days', exact: true })).toBeFocused()
+    await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('menuitemradio', { name: 'Week', exact: true })).toBeFocused()
+    await page.keyboard.press('Enter')
+
+    await expect(viewRegion(page, 'week')).toBeVisible()
+    await expectUrlAt(page, 'week', date)
+    await expect(viewMenu(page)).toBeFocused()
+  })
+
+  test('the view menu shows and hides the sleeping hours', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await openView(page, 'day')
+    const sleep = page.getByRole('menuitemcheckbox', { name: 'Show sleeping hours' })
+    const grid = viewRegion(page, 'day')
+    const windowed = (await boxOf(grid, 'the grid')).height
+
+    await viewMenu(page).click()
+    await expect(sleep).toHaveAttribute('aria-checked', 'false')
+    await expectTapTarget(sleep, 'Show sleeping hours', true)
+    await sleep.click()
+
+    // The whole day: the grid grows past the seeded window's hours.
+    await expect.poll(async () => (await boxOf(grid, 'the grid')).height).toBeGreaterThan(windowed)
+    await viewMenu(page).click()
+    await expect(sleep).toHaveAttribute('aria-checked', 'true')
+    await sleep.click()
+    await expect.poll(async () => (await boxOf(grid, 'the grid')).height).toBe(windowed)
+  })
+
+  for (const theme of THEMES) {
+    test(`the open view menu has no axe violations in the ${theme} theme`, async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await openView(page, '3day', { theme })
+
+      await viewMenu(page).click()
+
+      await expect(page.getByRole('menu')).toBeVisible()
+      await expectNoAxeViolations(page)
+    })
+  }
+
+  // Owner ruling (cybond-specs#18): 3 days entered by any route are centred on
+  // the day in focus, which stays the URL's date; leaving them keeps it.
+  test('the view menu enters 3 days centred on the day and leaves on it', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = await seededDay()
+    const focus = addDays(today, DAYS_PER_WEEK)
+    await openView(page, 'day', { date: focus })
+
+    await chooseView(page, '3day')
+    await expectUrlAt(page, '3day', focus)
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      [addDays(focus, -1), focus, addDays(focus, 1)].map(
+        (day) => new RegExp(`\\b${Number(day.slice(-2))}$`),
+      ),
+    )
+
+    await chooseView(page, 'day')
+    await expectUrlAt(page, 'day', focus)
   })
 
   test('Next steps the 3-day range by three days', async ({ page }) => {
@@ -434,72 +578,81 @@ test.describe('the phone default at 375px', () => {
       await expect(dayHeaders(page, '3day')).toHaveText(
         headerDays(addDays(today, -1), today, addDays(today, 1)),
       )
-      await expect(
-        page
-          .getByRole('radiogroup', { name: 'Calendar view' })
-          .getByRole('radio', { checked: true }),
-      ).toHaveText('3 days')
+      await expect(viewMenu(page)).toHaveAccessibleName('Calendar view, 3 days')
       await expectNoSidewaysOverflow(page)
       await expectNoAxeViolations(page)
     })
   }
 
-  test('Next and Previous step 3 days and Today re-anchors on yesterday', async ({ page }) => {
+  test('Next and Previous step 3 days and Today re-centres on today', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openDefault(page)
-    const yesterday = addDays(today, -1)
 
     await page.getByRole('button', { name: 'Next 3 days' }).click()
-    await expectUrlAt(page, '3day', addDays(yesterday, 3))
+    await expectUrlAt(page, '3day', addDays(today, 3))
     await expect(dayHeaders(page, '3day')).toHaveText(
       headerDays(addDays(today, 2), addDays(today, 3), addDays(today, 4)),
     )
     await page.getByRole('button', { name: 'Previous 3 days' }).click()
     await page.getByRole('button', { name: 'Previous 3 days' }).click()
-    await expectUrlAt(page, '3day', addDays(yesterday, -3))
+    await expectUrlAt(page, '3day', addDays(today, -3))
 
     await page.getByRole('button', { name: 'Today' }).click()
-    await expectUrlAt(page, '3day', yesterday)
+    await expectUrlAt(page, '3day', today)
     await expect(dayHeaders(page, '3day')).toHaveText(
-      headerDays(yesterday, today, addDays(today, 1)),
+      headerDays(addDays(today, -1), today, addDays(today, 1)),
     )
   })
 
+  // The reviewer's case: a date-only link (search, a session breadcrumb) once
+  // made the date the FIRST of 3 days, so Day then opened the day after it.
+  test('a date-only link opens 3 days around its date, and Day on that date', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = await seededDay()
+    const date = addDays(today, DAYS_PER_WEEK)
+    await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+    await page.goto(`/calendar?date=${date}`)
+    await expect(viewRegion(page, '3day')).toBeVisible()
+
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      headerDays(addDays(date, -1), date, addDays(date, 1)),
+    )
+    await chooseView(page, 'day')
+    await expectUrlAt(page, 'day', date)
+    await expect(dayHeaders(page, 'day')).toHaveText(headerDays(date))
+  })
+
   // Sun 1 Nov 2026: yesterday is in last week and last month, so a switch that
-  // kept the 3 days' first day would open Day, Week and Month in the past.
+  // went by the 3 days' first day would open Day, Week and Month in the past.
   test('switching away opens Day, Week and Month on today, not yesterday', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = '2026-11-01'
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
     await page.goto('/calendar')
     await expect(viewRegion(page, '3day')).toBeVisible()
-    const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
     const backToDefault = async (): Promise<void> => {
-      await switcher.getByRole('radio', { name: '3 days', exact: true }).click()
+      await chooseView(page, '3day')
       await page.getByRole('button', { name: 'Today' }).click()
-      await expectUrlAt(page, '3day', addDays(today, -1))
+      await expectUrlAt(page, '3day', today)
     }
 
-    await switcher.getByRole('radio', { name: 'Day', exact: true }).click()
-    await expect(viewRegion(page, 'day')).toBeVisible()
+    await chooseView(page, 'day')
     await expectUrlAt(page, 'day', today)
     await expect(titleButton(page)).toHaveText('Sun, Nov 1, 2026')
 
     await backToDefault()
-    await switcher.getByRole('radio', { name: 'Week', exact: true }).click()
-    await expect(viewRegion(page, 'week')).toBeVisible()
+    await chooseView(page, 'week')
     await expectUrlAt(page, 'week', today)
     await expect(titleButton(page)).toHaveText('Nov 1 – 7, 2026')
     await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(today)[0]!)
 
     await backToDefault()
-    await switcher.getByRole('radio', { name: 'Month', exact: true }).click()
-    await expect(viewRegion(page, 'month')).toBeVisible()
+    await chooseView(page, 'month')
     await expectUrlAt(page, 'month', today)
     await expect(titleButton(page)).toHaveText('November 2026')
   })
 
-  test('a retired ?view=4day link opens 3 days on its date', async ({ page }) => {
+  test('a retired ?view=4day link opens 3 days around its date', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await seededDay()
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
@@ -507,7 +660,7 @@ test.describe('the phone default at 375px', () => {
 
     await expect(viewRegion(page, '3day')).toBeVisible()
     await expect(dayHeaders(page, '3day')).toHaveText(
-      headerDays(today, addDays(today, 1), addDays(today, 2)),
+      headerDays(addDays(today, -1), today, addDays(today, 1)),
     )
   })
 })
@@ -544,7 +697,8 @@ test.describe('at 375px with touch', () => {
     await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeHidden()
     await expectUrlAt(page, '3day', target)
     const targetDate = Number(target.slice(-2))
-    await expect(dayHeaders(page, '3day').first()).toHaveText(new RegExp(`\\b${targetDate}$`))
+    // The picked day is the middle of the 3.
+    await expect(dayHeaders(page, '3day').nth(1)).toHaveText(new RegExp(`\\b${targetDate}$`))
     await expect(trigger).toBeFocused()
   })
 
@@ -609,9 +763,15 @@ test.describe('at 1280px', () => {
     await page.keyboard.press('d')
     await expect(viewRegion(page, 'day')).toBeVisible()
     await expectUrlAt(page, 'day', date)
+    // Entering 3 days centres them on the day, which stays the URL's date.
     await page.keyboard.press('x')
     await expect(viewRegion(page, '3day')).toBeVisible()
     await expectUrlAt(page, '3day', date)
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      [addDays(date, -1), date, addDays(date, 1)].map(
+        (day) => new RegExp(`\\b${Number(day.slice(-2))}$`),
+      ),
+    )
     await page.keyboard.press('m')
     await expect(viewRegion(page, 'month')).toBeVisible()
     await expectUrlAt(page, 'month', date)

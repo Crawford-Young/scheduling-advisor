@@ -193,7 +193,7 @@ const conversation: ConversationRow = {
 const initialMessages: ConversationMessage[] = [{ id: 'm1', role: 'user', content: 'Hi' }]
 
 // Phone = below Tailwind's md (the schedule panel is `hidden md:flex` there).
-const PHONE_QUERY = '(max-width: 767px)'
+const PHONE_QUERY = '(width < 48rem)'
 let phoneWidth = false
 const mediaListeners = new Set<() => void>()
 
