@@ -23,6 +23,7 @@ export function TargetCard({ target }: TargetCardProps): React.JSX.Element {
         <p>{target.rule}</p>
         <p className="text-muted-foreground">{target.reading}</p>
         {target.history !== null && <p className="text-muted-foreground">{target.history}</p>}
+        {target.hint !== null && <p className="text-muted-foreground">{target.hint}</p>}
       </div>
       <TargetChart label={target.label} chart={target.chart} />
     </article>

@@ -356,6 +356,7 @@ describe('§2 edge cases', () => {
       metOn: null,
       periods: [],
       history: null,
+      unlogged: false,
     })
   })
 
@@ -420,7 +421,7 @@ describe('§2 edge cases', () => {
     expect(result).toMatchObject({ status: 'upcoming', current: null, periods: [] })
   })
 
-  it('a done measure with sum reads as count, and count counts only done', () => {
+  it('a done measure with sum reads as count, and count skips Not done and 0 entries', () => {
     const doneEntries = [entry('2027-02-14', 1), entry('2027-02-15', 0), entry('2027-02-16', 1)]
     const weekly = {
       kind: 'above' as const,
@@ -437,8 +438,9 @@ describe('§2 edge cases', () => {
     expect(viaSum.current).toBe(2)
     expect(viaCount.current).toBe(2)
     expect(viaCount.status).toBe('maintained')
+    // On any other measure a logged 0 means nothing happened (PR #232 review).
     const plainCount = status({ ...weekly, aggregation: 'count' }, doneEntries, '2027-02-17')
-    expect(plainCount.current).toBe(3)
+    expect(plainCount.current).toBe(2)
   })
 
   it('a partial leading week is shown but never judged; the target is upcoming until a whole week', () => {
@@ -918,6 +920,360 @@ describe('a truncated period never meets a lenient target (PR #226 review)', () 
   })
 })
 
+describe('an empty period can only fail (#229)', () => {
+  // Owner ruling: a whole period with nothing logged is no data, not a pass of
+  // an "at most" (or other lenient) target. Logging a 0 counts. A strict
+  // target's empty period still fails, as before. Jan 3 2027 is a Sunday.
+  const atMostNone = {
+    kind: 'below' as const,
+    window: 'week' as const,
+    aggregation: 'sum' as const,
+    comparator: null,
+    value: 0,
+  }
+
+  it('an empty whole week of an at-most-0 sum is not judged and is flagged unlogged', () => {
+    const result = status({ ...atMostNone, dueOn: '2027-01-09' }, [], '2027-01-12')
+    expect(result).toMatchObject({ status: 'no_data', unlogged: true, metOn: null })
+    expect(result.history).toEqual({ passed: 0, judged: 0 })
+    expect(result.periods).toEqual([])
+  })
+
+  it('logging a 0 counts: the week is judged and met', () => {
+    const result = status(
+      { ...atMostNone, dueOn: '2027-01-09' },
+      [entry('2027-01-05', 0)],
+      '2027-01-12',
+    )
+    expect(result).toMatchObject({ status: 'maintained', unlogged: false })
+    expect(result.history).toEqual({ passed: 1, judged: 1 })
+    expect(result.periods).toEqual([
+      { start: '2027-01-03', end: '2027-01-09', value: 0, passed: true, partial: false },
+    ])
+  })
+
+  it('an empty week between logged ones is skipped; only the latest whole one is flagged', () => {
+    const entries = [entry('2027-01-04', 0), entry('2027-01-18', 1)]
+    const result = status(atMostNone, entries, '2027-01-25')
+    expect(result.history).toEqual({ passed: 1, judged: 2 })
+    expect(result.unlogged).toBe(false)
+    expect(result.periods.map((p) => p.start)).toEqual(['2027-01-03', '2027-01-17', '2027-01-24'])
+    const lastEmpty = status(atMostNone, [entry('2027-01-04', 0)], '2027-01-18')
+    expect(lastEmpty).toMatchObject({ unlogged: true, history: { passed: 1, judged: 1 } })
+  })
+
+  it.each([
+    ['a daily count at most 2', { window: 'day' as const, aggregation: 'count' as const }, 2],
+    ['a monthly sum at most 3', { window: 'month' as const }, 3],
+  ] as const)('%s: an empty whole period is no data', (_, shape, value) => {
+    const goal = { goal: { startedOn: '2027-01-01', targetDate: null } }
+    const result = status(
+      { ...atMostNone, ...shape, value, dueOn: '2027-01-31' },
+      [],
+      '2027-02-02',
+      goal,
+    )
+    expect(result).toMatchObject({ status: 'no_data', unlogged: true })
+  })
+
+  it('a strict above-sum target still fails an empty week, and is not flagged', () => {
+    const result = status(
+      { ...atMostNone, kind: 'above', value: 30, dueOn: '2027-01-09' },
+      [],
+      '2027-01-12',
+    )
+    expect(result).toMatchObject({ status: 'breached', unlogged: false })
+    expect(result.periods[0]).toMatchObject({ value: 0, passed: false })
+  })
+
+  it('a range on a sum fails an empty week below its low end, but not one with a 0 low end', () => {
+    const range = { ...atMostNone, kind: 'range' as const, valueHi: 20, dueOn: '2027-01-09' }
+    expect(status({ ...range, value: 10 }, [], '2027-01-12')).toMatchObject({
+      status: 'breached',
+      unlogged: false,
+    })
+    expect(status({ ...range, value: 0 }, [], '2027-01-12')).toMatchObject({
+      status: 'no_data',
+      unlogged: true,
+    })
+  })
+
+  it('an empty whole week never meets an at-most reach; a logged 0 does', () => {
+    const reach = {
+      kind: 'reach' as const,
+      window: 'week' as const,
+      aggregation: 'sum' as const,
+      comparator: 'lte' as const,
+      value: 0,
+    }
+    const empty = status(reach, [], '2027-01-12')
+    expect(empty).toMatchObject({ status: 'no_data', metOn: null, unlogged: true })
+    expect(empty.periods.map((p) => p.partial)).toEqual([true])
+    const logged = status(reach, [entry('2027-01-06', 0)], '2027-01-12')
+    expect(logged).toMatchObject({ status: 'met', metOn: '2027-01-09', unlogged: false })
+  })
+
+  it('a strict reach still shows an empty week as a failed one', () => {
+    const result = status(
+      { kind: 'reach', window: 'week', aggregation: 'sum', value: 30 },
+      [],
+      '2027-01-12',
+    )
+    expect(result).toMatchObject({ unlogged: false, current: 0 })
+    expect(result.periods[0]).toMatchObject({ value: 0, passed: false, partial: false })
+  })
+})
+
+describe('an entry-window lenient target is met only once its span is over (#229)', () => {
+  // A running total judged "at most" rises with every entry, so it would be
+  // met by the first one: it can fail early but meets only at the due date.
+  const runningAtMost = {
+    kind: 'reach' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 100,
+  }
+
+  it.each([
+    ['sum lte', runningAtMost, 10],
+    ['count lte', { ...runningAtMost, aggregation: 'count' as const, value: 3 }, 1],
+    ['max lte', { ...runningAtMost, aggregation: 'max' as const, value: 5 }, 4],
+    [
+      'min gte',
+      { ...runningAtMost, aggregation: 'min' as const, comparator: 'gte' as const, value: 5 },
+      6,
+    ],
+    [
+      'change down on a sum',
+      { ...runningAtMost, kind: 'change' as const, comparator: null, baseline: 20, value: -5 },
+      3,
+    ],
+  ] as const)('%s is not met on its first entry', (_, target, value) => {
+    const result = status(target, [entry('2027-01-04', value)], '2027-01-05')
+    expect(result).toMatchObject({ status: 'on_track', metOn: null, current: value })
+    expect(result.periods[0]).toMatchObject({ passed: null })
+  })
+
+  it('fails as soon as it goes over, before any due date', () => {
+    const result = status(
+      runningAtMost,
+      [entry('2027-01-04', 60), entry('2027-01-08', 50)],
+      '2027-01-10',
+    )
+    expect(result).toMatchObject({ status: 'missed', metOn: null, current: 110 })
+    expect(result.periods.map((p) => p.passed)).toEqual([null, false])
+  })
+
+  it('with a due date: paced before it, met on it when under the limit', () => {
+    const dated = { ...runningAtMost, dueOn: '2027-01-31' }
+    const entries = [entry('2027-01-04', 10), entry('2027-01-08', 10)]
+    const before = status(dated, entries, '2027-01-10')
+    expect(before).toMatchObject({ status: 'on_track', metOn: null, current: 20 })
+    expect(before.expected).toBeCloseTo(10 + (90 * 7) / 28, 10)
+    const after = status(dated, entries, '2027-02-01')
+    expect(after).toMatchObject({ status: 'met', metOn: '2027-01-31', progress: 1 })
+    expect(after.periods.map((p) => p.passed)).toEqual([null, true])
+  })
+
+  it('a strict running total is still met on the entry that reaches it', () => {
+    const result = status(
+      { ...runningAtMost, comparator: 'gte', value: 15 },
+      [entry('2027-01-04', 10), entry('2027-01-08', 10)],
+      '2027-01-10',
+    )
+    expect(result).toMatchObject({ status: 'met', metOn: '2027-01-08' })
+  })
+})
+
+describe('an entry-window lenient target reads 100% until it fails, then 0%', () => {
+  // As a 0 low end does: a limit not yet broken is not "nearly done" at 90 of
+  // 100, and a broken one never lifts the goal's headline.
+  const runningAtMost = {
+    kind: 'reach' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 100,
+    dueOn: '2027-02-28',
+  }
+
+  it.each([
+    ['a passing entry first', [10, 120]],
+    ['the failing entry first', [120, 10]],
+  ] as const)('missed reads 0, %s', (_, values) => {
+    const entries = values.map((v, i) => entry(`2027-01-0${4 + i}`, v))
+    const result = status(runningAtMost, entries, '2027-01-12')
+    expect(result).toMatchObject({ status: 'missed', progress: 0, current: 130 })
+  })
+
+  it('missed after the due date reads 0', () => {
+    const result = status(runningAtMost, [entry('2027-01-04', 150)], '2027-03-01')
+    expect(result).toMatchObject({ status: 'missed', progress: 0 })
+  })
+
+  it.each([
+    ['paced and behind', runningAtMost, 'behind'],
+    ['undated', { ...runningAtMost, dueOn: null }, 'on_track'],
+  ] as const)('under the limit reads 1: %s', (_, target, state) => {
+    const entries = [entry('2027-01-04', 10), entry('2027-01-05', 80)]
+    const result = status(target, entries, '2027-01-06')
+    expect(result).toMatchObject({ status: state, progress: 1, current: 90 })
+  })
+
+  it('a falling running value judged "at least" reads the same', () => {
+    const lowest = { ...runningAtMost, aggregation: 'min' as const, comparator: 'gte' as const }
+    const target = { ...lowest, value: 5 }
+    expect(status(target, [entry('2027-01-04', 9)], '2027-01-06').progress).toBe(1)
+    const fell = status(target, [entry('2027-01-04', 9), entry('2027-01-05', 3)], '2027-01-06')
+    expect(fell).toMatchObject({ status: 'missed', progress: 0 })
+  })
+})
+
+describe('a lenient target with only truncated periods is judged after its due date (#229)', () => {
+  // Fri Feb 19 2027 starts the goal; the due date, Tue Feb 23, cuts the next
+  // week short: the span holds no whole week, so its cut periods are all it has.
+  const goal = { goal: { startedOn: '2027-02-19', targetDate: null } }
+  const target = {
+    kind: 'reach' as const,
+    window: 'week' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 600,
+    dueOn: '2027-02-23',
+  }
+
+  it('reads met when a period stayed under the limit', () => {
+    const entries = [entry('2027-02-19', 200), entry('2027-02-22', 100)]
+    const result = status(target, entries, '2027-03-01', goal)
+    expect(result).toMatchObject({ status: 'met', metOn: '2027-02-20' })
+    expect(result.periods.map((p) => p.passed)).toEqual([true, true])
+  })
+
+  it('reads missed when the only logged period went over', () => {
+    const result = status(target, [entry('2027-02-19', 700)], '2027-03-01', goal)
+    expect(result).toMatchObject({ status: 'missed', metOn: null, current: 700 })
+  })
+
+  it('before the due date the cut periods still cannot meet', () => {
+    const result = status(target, [entry('2027-02-19', 200)], '2027-02-22', goal)
+    expect(result).toMatchObject({ status: 'no_data', metOn: null })
+  })
+})
+
+describe('logged zeros, the unlogged flag and 0 low ends', () => {
+  // Jan 3 2027 is a Sunday; Wed Jan 6 starts a goal mid-week.
+  const midWeek = { goal: { startedOn: '2027-01-06', targetDate: null } }
+  const counted = { dimension: 'count' as const }
+
+  it('a logged 0 marks a period as logged but adds nothing to a count', () => {
+    const atMostNone = {
+      kind: 'below' as const,
+      window: 'week' as const,
+      aggregation: 'count' as const,
+      value: 0,
+      dueOn: '2027-01-09',
+    }
+    const result = status(atMostNone, [entry('2027-01-05', 0)], '2027-01-12', counted)
+    expect(result).toMatchObject({ status: 'maintained', unlogged: false })
+    expect(result.periods).toEqual([
+      { start: '2027-01-03', end: '2027-01-09', value: 0, passed: true, partial: false },
+    ])
+    const reach = { ...atMostNone, kind: 'reach' as const, comparator: 'lte' as const }
+    expect(status(reach, [entry('2027-01-05', 0)], '2027-01-12', counted)).toMatchObject({
+      status: 'met',
+      current: 0,
+    })
+  })
+
+  it('a count tallies only entries above 0, by period and as a running count', () => {
+    const entries = [entry('2027-01-04', 3), entry('2027-01-05', 0), entry('2027-01-06', 2)]
+    const weekly = status(
+      { kind: 'below', window: 'week', aggregation: 'count', value: 2, dueOn: '2027-01-09' },
+      entries,
+      '2027-01-12',
+      counted,
+    )
+    expect(weekly.periods[0]).toMatchObject({ value: 2, passed: true })
+    const running = status({ aggregation: 'count', value: 3 }, entries, '2027-01-07', counted)
+    expect(running.periods.map((p) => p.value)).toEqual([1, 1, 2])
+  })
+
+  it('a done measure still counts only its done entries', () => {
+    const entries = [entry('2027-01-04', 1), entry('2027-01-05', 0)]
+    const result = status(
+      { kind: 'above', window: 'week', aggregation: 'count', value: 1, dueOn: '2027-01-09' },
+      entries,
+      '2027-01-12',
+      { dimension: 'done' },
+    )
+    expect(result.periods[0]).toMatchObject({ value: 1, passed: true })
+  })
+
+  it('a running at-most total with a due date is paced, so it can read behind', () => {
+    const result = status(
+      { kind: 'reach', aggregation: 'sum', comparator: 'lte', value: 100, dueOn: '2027-01-31' },
+      [entry('2027-01-04', 10), entry('2027-01-05', 80)],
+      '2027-01-06',
+    )
+    expect(result).toMatchObject({ status: 'behind', current: 90, metOn: null })
+    expect(result.periods.map((p) => p.passed)).toEqual([null, null])
+  })
+
+  it('an empty closed leading period of an at-most maintain target is not charted', () => {
+    const atMost = { kind: 'below' as const, window: 'week' as const, aggregation: 'sum' as const }
+    const result = status({ ...atMost, value: 0 }, [], '2027-01-12', midWeek)
+    expect(result.periods.map((p) => p.start)).toEqual(['2027-01-10'])
+    expect(result.unlogged).toBe(false)
+    // A strict target's empty leading week is a real 0, charted as before.
+    const strict = status({ ...atMost, kind: 'above', value: 30 }, [], '2027-01-12', midWeek)
+    expect(strict.periods.map((p) => [p.start, p.value, p.passed])).toEqual([
+      ['2027-01-03', 0, null],
+      ['2027-01-10', 0, null],
+    ])
+    // Still running, it is charted like the current period.
+    const open = status({ ...atMost, value: 0 }, [], '2027-01-07', midWeek)
+    expect(open.periods.map((p) => p.start)).toEqual(['2027-01-03'])
+  })
+
+  it('is not flagged unlogged when a logged 0 could not change anything', () => {
+    const reach = {
+      kind: 'reach' as const,
+      window: 'week' as const,
+      aggregation: 'sum' as const,
+      comparator: 'lte' as const,
+      value: 0,
+    }
+    // A truncated leading week of a lenient target is never judged on a pass.
+    expect(status(reach, [], '2027-01-12', midWeek)).toMatchObject({ unlogged: false })
+    // A met target stays met.
+    const met = status(reach, [entry('2027-01-04', 0)], '2027-01-18')
+    expect(met).toMatchObject({ status: 'met', unlogged: false })
+    // After the due date a span of only truncated weeks is judged both ways.
+    const cut = status({ ...reach, dueOn: '2027-01-12' }, [], '2027-01-14', midWeek)
+    expect(cut).toMatchObject({ status: 'no_data', unlogged: true })
+  })
+
+  it.each([
+    ['an above-0 sum, nothing logged', { kind: 'above' as const }, [], 1, 'maintained'],
+    ['a 0-5 range, under the top', { kind: 'range' as const, valueHi: 5 }, [3], 1, 'on_track'],
+    ['a 0-5 range, over the top', { kind: 'range' as const, valueHi: 5 }, [7], 0, 'breached'],
+  ] as const)('a 0 low end gives a finite progress: %s', (_, shape, values, progress, state) => {
+    const result = status(
+      { ...shape, window: 'week', aggregation: 'sum', value: 0 },
+      values.map((v) => entry('2027-01-04', v)),
+      '2027-01-05',
+    )
+    expect(result).toMatchObject({ progress, status: state })
+    const rolled = rollUpGoal({
+      kind: 'ongoing',
+      targetDate: null,
+      today: '2027-01-05',
+      doneEventCompleted: null,
+      targets: [{ kind: shape.kind, result }],
+    })
+    expect(rolled.progress).toBe(progress)
+  })
+})
+
 describe('rollUpGoal', () => {
   const r = (statusValue: TargetStatusResult['status'], progress: number): TargetStatusResult => ({
     status: statusValue,
@@ -927,6 +1283,7 @@ describe('rollUpGoal', () => {
     metOn: null,
     periods: [],
     history: null,
+    unlogged: false,
   })
   const base = {
     kind: 'ongoing' as const,

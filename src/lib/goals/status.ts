@@ -61,7 +61,8 @@ export interface StatusPeriod {
   readonly value: number | null
   /**
    * Null when not judged: the unfinished current period, a maintain target's
-   * leading one, or a truncated period that would trivially pass a lenient target.
+   * leading one, a truncated period that would trivially pass a lenient target,
+   * or a lenient running value still under its limit before the span is over.
    */
   readonly passed: boolean | null
   readonly partial: boolean
@@ -83,6 +84,13 @@ export interface TargetStatusResult {
   readonly periods: readonly StatusPeriod[]
   /** Judged complete periods (bucketed maintain targets only). */
   readonly history: PeriodHistory | null
+  /**
+   * The latest closed period had no entries and was not judged, because an
+   * empty period can only fail: nothing logged would have passed it (#229).
+   * Set only when logging a 0 there would count: never once a target is met,
+   * nor for a truncated period a lenient target never meets in.
+   */
+  readonly unlogged: boolean
 }
 
 /** Fraction of the total change a reading may lag the pace line and still be on track. */
@@ -182,6 +190,15 @@ function byOccurrence(a: StatusEntry, b: StatusEntry): number {
   )
 }
 
+/**
+ * Whether an entry adds to a count: a done measure's done entries, any other
+ * measure's entries above 0. A logged 0 means nothing happened: it still marks
+ * its period as logged, but counts for nothing.
+ */
+function counts(dimension: MeasureDimension, v: number): boolean {
+  return dimension === 'done' ? v >= DONE_THRESHOLD : v > 0
+}
+
 /** The aggregate of entries in order; null when empty and not sum/count. */
 function aggregate(
   aggregation: Aggregation,
@@ -189,10 +206,7 @@ function aggregate(
   entries: readonly StatusEntry[],
 ): number | null {
   const values = entries.map((e) => e.value)
-  if (aggregation === 'count') {
-    // A done measure counts only its done entries.
-    return dimension === 'done' ? values.filter((v) => v >= DONE_THRESHOLD).length : values.length
-  }
+  if (aggregation === 'count') return values.filter((v) => counts(dimension, v)).length
   if (aggregation === 'sum') return values.reduce((total, v) => total + v, 0)
   const last = values.at(-1)
   if (last === undefined) return null
@@ -212,18 +226,18 @@ function runningValues(
   entries: readonly StatusEntry[],
 ): { readonly localDate: string; readonly value: number }[] {
   let sum = 0
-  let done = 0
+  let count = 0
   let min = Infinity
   let max = -Infinity
   return entries.map((e, i) => {
     sum += e.value
-    if (e.value >= DONE_THRESHOLD) done += 1
+    if (counts(dimension, e.value)) count += 1
     min = Math.min(min, e.value)
     max = Math.max(max, e.value)
     const byAggregation: Readonly<Record<Aggregation, number>> = {
       latest: e.value,
       sum,
-      count: dimension === 'done' ? done : i + 1,
+      count,
       min,
       max,
       avg: sum / (i + 1),
@@ -239,6 +253,17 @@ function directionOf(aggregation: Aggregation): Direction {
   if (aggregation === 'sum' || aggregation === 'count' || aggregation === 'max') return 'rising'
   if (aggregation === 'min') return 'falling'
   return 'none'
+}
+
+/**
+ * Lenient: fewer days or entries make the target easier to meet (a rising
+ * aggregate judged lte, a falling one gte), so a short reading may fail but
+ * never meet. Strict is the reverse: a short reading may meet but never fail.
+ */
+function leniencyOf(aggregation: Aggregation, cmp: Comparator): 'lenient' | 'strict' | 'none' {
+  const direction = directionOf(aggregation)
+  if (direction === 'none') return 'none'
+  return (direction === 'rising') === (cmp === 'lte') ? 'lenient' : 'strict'
 }
 
 function clamp01(x: number): number {
@@ -268,6 +293,8 @@ interface Bucket {
   readonly start: string
   readonly end: string
   readonly value: number | null
+  /** No entries fell in it (a logged 0 is an entry). */
+  readonly empty: boolean
 }
 
 /** A maintain target's periods: only whole ones are judged. */
@@ -289,15 +316,23 @@ function bucketer(
   dimension: MeasureDimension,
   entries: readonly StatusEntry[],
 ): Bucketer {
-  return (start, end) => ({
-    start,
-    end,
-    value: aggregate(
-      aggregation,
-      dimension,
-      entries.filter((e) => e.localDate >= start && e.localDate <= end),
-    ),
-  })
+  return (start, end) => {
+    const inside = entries.filter((e) => e.localDate >= start && e.localDate <= end)
+    return {
+      start,
+      end,
+      value: aggregate(aggregation, dimension, inside),
+      empty: inside.length === 0,
+    }
+  }
+}
+
+/**
+ * An empty period can only fail (#229): when nothing logged would pass, it is
+ * no data rather than a pass, so it is neither judged nor charted.
+ */
+function unloggedPass(bucket: Bucket, passes: (v: number) => boolean): boolean {
+  return bucket.empty && bucket.value !== null && passes(bucket.value)
 }
 
 function bucketize(
@@ -381,6 +416,7 @@ const UPCOMING: TargetStatusResult = {
   metOn: null,
   periods: [],
   history: null,
+  unlogged: false,
 }
 
 // ── Achievement kinds: reach, change, checkpoint ─────────────────────────────
@@ -393,6 +429,20 @@ interface Point {
   readonly partial: boolean
   /** False for a truncated period a lenient target shows but never counts. */
   readonly judged: boolean
+  /**
+   * False for a lenient running value before its span is over: it reads as
+   * the current value and can fail, but a pass there is not yet a meet.
+   */
+  readonly mayMeet: boolean
+}
+
+interface Points {
+  readonly points: Point[]
+  readonly partial: Bucket | null
+  /** The latest closed period was empty and dropped as no data. */
+  readonly unlogged: boolean
+  /** An entry-window lenient target: once its running value fails, it is final. */
+  readonly failsForGood: boolean
 }
 
 function achievementThreshold(target: StatusTarget): { t: number; cmp: Comparator } {
@@ -402,27 +452,31 @@ function achievementThreshold(target: StatusTarget): { t: number; cmp: Comparato
   return { t: target.value, cmp: target.comparator as Comparator }
 }
 
-function achievementPoints(
-  input: StatusInput,
-  span: Span,
-  inSpan: readonly StatusEntry[],
-): {
-  points: Point[]
-  partial: Bucket | null
-} {
+function achievementPoints(input: StatusInput, span: Span, inSpan: readonly StatusEntry[]): Points {
   const { target, dimension, today } = input
-  if (target.window === 'entry') {
-    const points = runningValues(target.aggregation, dimension, inSpan).map((p) => ({
-      date: p.localDate,
-      start: p.localDate,
-      end: p.localDate,
-      value: p.value,
-      partial: false,
-      judged: true,
-    }))
-    return { points, partial: null }
-  }
   const { t, cmp } = achievementThreshold(target)
+  const leniency = leniencyOf(target.aggregation, cmp)
+  const lenient = leniency === 'lenient'
+  // The due date is over: the span is complete and its last readings are final.
+  const closedOn = span.due !== null && today > span.due ? span.due : null
+  if (target.window === 'entry') {
+    // A lenient running value (a total judged "at most") would be met by its
+    // first entry: it can fail at any time but meets only once the span is over.
+    const running = runningValues(target.aggregation, dimension, inSpan)
+    const points = running.map((p, i) => {
+      const meetsOnDue = lenient && closedOn !== null && i === running.length - 1
+      return {
+        date: meetsOnDue ? closedOn : p.localDate,
+        start: p.localDate,
+        end: p.localDate,
+        value: p.value,
+        partial: false,
+        judged: true,
+        mayMeet: !lenient || meetsOnDue,
+      }
+    })
+    return { points, partial: null, unlogged: false, failsForGood: lenient }
+  }
   const { closed, current } = achievementBuckets(
     target.window,
     target.aggregation,
@@ -431,33 +485,46 @@ function achievementPoints(
     span,
     today,
   )
-  const direction = directionOf(target.aggregation)
   // Strict: more days can only help, so a short period reads true early.
-  // Lenient (a rising aggregate judged lte, a falling one gte): fewer days make
-  // the target easier, so a truncated period may fail but never meet.
-  const strict =
-    (direction === 'rising' && cmp === 'gte') || (direction === 'falling' && cmp === 'lte')
-  const lenient =
-    (direction === 'rising' && cmp === 'lte') || (direction === 'falling' && cmp === 'gte')
+  // Lenient: fewer days make the target easier, so a truncated period may fail
+  // but never meet, unless the span is over and held no whole period at all.
+  const onlyTruncated = closedOn !== null && closed.every((b) => b.truncated)
+  const passes = (v: number): boolean => meets(v, cmp, t)
+  // Whether a pass in this period would count toward the target.
+  const mayPass = (b: AchievementBucket): boolean => !(lenient && b.truncated && !onlyTruncated)
   const points: Point[] = closed.flatMap((b) => {
-    if (b.value === null) return []
-    const judged = !(lenient && b.truncated && meets(b.value, cmp, t))
-    return [{ date: b.end, start: b.start, end: b.end, value: b.value, partial: !judged, judged }]
+    if (b.value === null || unloggedPass(b, passes)) return []
+    const judged = mayPass(b) || !passes(b.value)
+    return [
+      {
+        date: b.end,
+        start: b.start,
+        end: b.end,
+        value: b.value,
+        partial: !judged,
+        judged,
+        mayMeet: true,
+      },
+    ]
   })
-  const earlyPass =
-    current !== null && current.value !== null && strict && meets(current.value, cmp, t)
-  if (earlyPass) {
+  const lastClosed = closed.at(-1)
+  // A logged 0 there would pass, so it is worth asking for only if that pass would count.
+  const unlogged =
+    lastClosed !== undefined && unloggedPass(lastClosed, passes) && mayPass(lastClosed)
+  const shown = current !== null && current.value !== null ? current : null
+  if (shown !== null && leniency === 'strict' && passes(shown.value as number)) {
     points.push({
       date: today,
-      start: current.start,
-      end: current.end,
-      value: current.value as number,
+      start: shown.start,
+      end: shown.end,
+      value: shown.value as number,
       partial: true,
       judged: true,
+      mayMeet: true,
     })
-    return { points, partial: null }
+    return { points, partial: null, unlogged, failsForGood: false }
   }
-  return { points, partial: current !== null && current.value !== null ? current : null }
+  return { points, partial: shown, unlogged, failsForGood: false }
 }
 
 function achievementStatus(
@@ -467,19 +534,27 @@ function achievementStatus(
 ): TargetStatusResult {
   const { target, today } = input
   const { t, cmp } = achievementThreshold(target)
-  const { points: shown, partial } = achievementPoints(input, span, inSpan)
+  const found = achievementPoints(input, span, inSpan)
+  const { points: shown, partial, failsForGood } = found
+  const passedOf = (p: Point): boolean | null => {
+    if (!p.judged) return null
+    if (!meets(p.value, cmp, t)) return false
+    return p.mayMeet ? true : null
+  }
   const periods: StatusPeriod[] = shown.map((p) => ({
     start: p.start,
     end: p.end,
     value: p.value,
-    passed: p.judged ? meets(p.value, cmp, t) : null,
+    passed: passedOf(p),
     partial: p.partial,
   }))
   if (partial !== null) periods.push(toPeriod(partial, null, true))
 
   const points = shown.filter((p) => p.judged)
-  const metPoint = points.find((p) => meets(p.value, cmp, t))
+  const metPoint = points.find((p) => p.mayMeet && meets(p.value, cmp, t))
   const metOn = metPoint?.date ?? null
+  // Met is sticky: a logged 0 can no longer change anything.
+  const unlogged = found.unlogged && metOn === null
   const first = points[0]
   const last = points.at(-1)
   if (first === undefined || last === undefined) {
@@ -491,18 +566,27 @@ function achievementStatus(
       metOn,
       periods,
       history: null,
+      unlogged,
     }
   }
   const b = target.baseline ?? first.value
   const c = last.value
-  const progress = t === b ? 0 : clamp01((c - b) / (t - b))
-  const base = { current: c, metOn, periods, history: null }
+  // A running limit is not "nearly done" when nearly spent: like a 0 low end it
+  // reads 1 until it fails, then 0, so a broken limit never lifts the goal.
+  const progress = failsForGood
+    ? Number(meets(c, cmp, t))
+    : t === b
+      ? 0
+      : clamp01((c - b) / (t - b))
+  const base = { current: c, metOn, periods, history: null, unlogged }
   if (metOn !== null) return { ...base, status: 'met', progress: 1, expected: null }
-  if (span.due !== null && today > span.due) {
+  const over = span.due !== null && today > span.due
+  if (over || (failsForGood && !meets(c, cmp, t))) {
     return { ...base, status: 'missed', progress, expected: null }
   }
   if (span.due === null) {
-    const noWorse = cmp === 'gte' ? meets(c, 'gte', b) : meets(c, 'lte', b)
+    // A lenient running value still under its limit is on track: it has not failed.
+    const noWorse = failsForGood || meets(c, cmp, b)
     return { ...base, status: noWorse ? 'on_track' : 'behind', progress, expected: null }
   }
   // A due date on the start day puts the pace line at the target already.
@@ -542,6 +626,7 @@ function entryMaintainStatus(
     metOn: null,
     periods,
     history: null,
+    unlogged: false,
   }
 }
 
@@ -569,6 +654,12 @@ function earlyRead(target: StatusTarget, direction: Direction, v: number | null)
   return { decided: null, paced }
 }
 
+/** How far a rising period has come toward its low end; a 0 low end is met unless already failed. */
+function pacedProgress(lo: number, partial: number, read: EarlyRead): number {
+  if (lo <= 0) return read.decided === 'fail' ? 0 : 1
+  return clamp01(partial / lo)
+}
+
 function bucketMaintainStatus(
   input: StatusInput,
   span: Span,
@@ -577,13 +668,18 @@ function bucketMaintainStatus(
   const { target, dimension, today } = input
   const window = target.window as Exclude<TargetWindow, 'entry'>
   const buckets = bucketize(window, target.aggregation, dimension, inSpan, span, today)
+  const passes = (v: number): boolean => maintainPasses(target, v)
   const judged = buckets.complete.flatMap((b) =>
-    b.value === null ? [] : [{ bucket: b, passed: maintainPasses(target, b.value) }],
+    b.value === null || unloggedPass(b, passes) ? [] : [{ bucket: b, passed: passes(b.value) }],
   )
+  const lastComplete = buckets.complete.at(-1)
   const history = { passed: judged.filter((j) => j.passed).length, judged: judged.length }
   const periods: StatusPeriod[] = judged.map((j) => toPeriod(j.bucket, j.passed, false))
-  if (buckets.leading !== null && buckets.leading.value !== null) {
-    periods.unshift(toPeriod(buckets.leading, null, true))
+  const { leading } = buckets
+  // Over and empty, it is no data like any other closed period nothing logged would pass.
+  const leadingUnlogged = leading !== null && leading.end < today && unloggedPass(leading, passes)
+  if (leading !== null && leading.value !== null && !leadingUnlogged) {
+    periods.unshift(toPeriod(leading, null, true))
   }
   const current = buckets.current
   if (current !== null && current.value !== null) periods.push(toPeriod(current, null, true))
@@ -598,6 +694,7 @@ function bucketMaintainStatus(
     metOn: null,
     periods,
     history,
+    unlogged: lastComplete !== undefined && unloggedPass(lastComplete, passes),
   }
   if (today < buckets.firstStart) {
     return {
@@ -614,7 +711,7 @@ function bucketMaintainStatus(
   const f = elapsedFraction(current, today)
   const partial = current.value ?? 0
   const expected = read.paced ? target.value * f : null
-  const progress = read.paced ? clamp01(partial / target.value) : periodProgress
+  const progress = read.paced ? pacedProgress(target.value, partial, read) : periodProgress
   const base = { ...fromHistory, current: current.value, expected, progress }
   if (read.decided === 'pass') return { ...base, status: 'maintained' }
   if (read.decided === 'fail') return { ...base, status: 'breached' }
