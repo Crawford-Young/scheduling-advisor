@@ -1,7 +1,7 @@
 // Pure habit derivation — no server imports. A habit is a tracked series; its
 // occurrences count toward it. Shared by the chat context block and the getHabits chat tool,
 // so both report the same numbers (the Events page derives the same fit from computeWeeklyFit).
-import type { SeriesLabelInput } from '@/lib/pattern-label'
+import { formatSeriesLabel, type SeriesLabelInput } from '@/lib/pattern-label'
 import { computeWeeklyFit, type WeeklyFit, type WeeklyFitEvent } from '@/lib/weekly-fit'
 
 export interface HabitSeriesInput extends SeriesLabelInput {
@@ -59,4 +59,29 @@ export function listHabits<S extends HabitSeriesInput>(
       nextStartAt: nextSeriesStart(row.id, events, now),
     }))
     .sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }))
+}
+
+// A model reads habit patterns in compact 24-hour form.
+const HABIT_LABEL_USE_24H = true
+
+/** One habit (a tracked series) as a tool reports it: plain JSON for a model. */
+export interface HabitToolSummary {
+  readonly id: string
+  readonly title: string
+  readonly pattern: string
+  readonly weeklyTarget: number | null
+  readonly completedThisWeek: number
+  readonly nextEventAt: string | null
+}
+
+/** A habit as Cy's getHabits tool and the MCP read core both report it. */
+export function toHabitToolSummary<S extends HabitSeriesInput>(habit: Habit<S>): HabitToolSummary {
+  return {
+    id: habit.id,
+    title: habit.title,
+    pattern: formatSeriesLabel(habit.series, HABIT_LABEL_USE_24H),
+    weeklyTarget: habit.fit.target,
+    completedThisWeek: habit.fit.completed,
+    nextEventAt: habit.nextStartAt?.toISOString() ?? null,
+  }
 }

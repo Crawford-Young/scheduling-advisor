@@ -1,0 +1,527 @@
+import { z } from 'zod'
+import { and, asc, eq, gte, ilike, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
+import { db } from '@/db'
+import { checkIns, dayRatings, events, users } from '@/db/schema'
+import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
+import { readWholeEventCheckIn, sessionAnswer, type DayAnswer } from '@/lib/day-check-in'
+import { daysBefore, shiftDate } from '@/lib/day-rating'
+import { listHabits, toHabitToolSummary, type HabitToolSummary } from '@/lib/habits'
+import { logger } from '@/lib/logger'
+import {
+  UNTRUSTED_DESCRIPTION_MAX,
+  UNTRUSTED_DETAIL_MAX,
+  UNTRUSTED_LOCATION_MAX,
+  UNTRUSTED_NOTE_MAX,
+  UNTRUSTED_TITLE_MAX,
+  sanitizeUntrusted,
+  sanitizeUntrustedOrNull,
+} from '@/lib/mcp/untrusted-content'
+import { reportMessage } from '@/lib/report-error'
+import { checkInResultsSchema } from '@/lib/schemas/session-plan'
+import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
+import { wallClockToUtc } from '@/lib/series-generation'
+import { escapeLikePattern } from '@/lib/sql-like'
+import { resolveTimeZone, resolveViewerTimeZone } from '@/lib/viewer-time-zone'
+import { zonedWeekBounds } from '@/lib/weekly-fit'
+import { getSeriesForUser } from '@/server/queries/series'
+
+// The read core for the MCP read tools (cybond-specs#37,
+// docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
+// client-reachable: each function takes the caller's `userId` as an argument,
+// so it must only be called with an id already derived from a verified
+// identity. Every query binds `user_id = userId`; an id the caller does not
+// own answers `Not found`, the same as an id that does not exist. Results are
+// built field by field (never a row spread), every user-written string goes
+// through `sanitizeUntrusted`, and each result names those fields in
+// `untrustedFields`. Nothing here reads a friend's data, a profile, an email,
+// a birth year or a token balance. tests/unit/server-core-boundary.test.ts
+// enforces the boundary.
+//
+// A read never throws. Input that does not parse answers `{ error }` before
+// any query, and a failure while reading (the database, above all) is logged
+// by ids only and answers the fixed `READ_FAILED`.
+
+export const NOT_FOUND = 'Not found'
+/** What every read answers when the database fails, whatever the cause. */
+export const READ_FAILED = 'Could not read that. Try again.'
+
+/** The longest span `getScheduleFor` reads, both end dates included. */
+export const MAX_SCHEDULE_DAYS = 31
+/** The most events one `getScheduleFor` answer holds; a longer range is cut and says so. */
+export const MAX_SCHEDULE_EVENTS = 500
+/** The longest span `getDayRatingsFor` reads, both end dates included. */
+export const MAX_DAY_RATING_DAYS = 92
+export const MIN_SEARCH_LIMIT = 1
+export const MAX_SEARCH_LIMIT = 25
+export const DEFAULT_SEARCH_LIMIT = 10
+
+/** The years a date may fall in: wide for a calendar, and far inside what `Date` can hold. */
+export const MIN_DATE_YEAR = 2000
+export const MAX_DATE_YEAR = 2100
+
+const SINGLE_ROW_LIMIT = 1
+/** One row past the cap is asked for, so a cut is known without a count query. */
+const TRUNCATION_PROBE_ROWS = 1
+const YEAR_DIGITS = 4
+/** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
+const NUL = String.fromCodePoint(0)
+/** Hour, minute, second and millisecond of the start of a day. */
+const MIDNIGHT = [0, 0, 0, 0] as const
+
+export type ReadResult<T> = { data: T } | { error: unknown }
+
+/** One event as the MCP read tools report it. Sharing, colour and reminder fields never leave. */
+export interface McpEvent {
+  readonly id: string
+  readonly title: string
+  readonly startAt: string | null
+  readonly endAt: string | null
+  readonly allDay: boolean
+  readonly status: string
+  readonly fixed: boolean
+  readonly tracked: boolean
+  readonly seriesId: string | null
+  readonly location: string | null
+  readonly description: string | null
+  /** One-line block summaries, capped, never the raw blocks. */
+  readonly details: readonly string[]
+}
+
+/** A search hit: enough to pick an event; `getEventFor` reads the rest. */
+export interface McpEventSummary {
+  readonly id: string
+  readonly title: string
+  readonly startAt: string | null
+  readonly endAt: string | null
+  readonly allDay: boolean
+  readonly status: string
+  readonly location: string | null
+}
+
+export interface McpCheckIn {
+  readonly answer: DayAnswer
+  /** The whole-event note; empty for a session check-in, whose notes sit on its items. */
+  readonly note: string
+}
+
+export interface McpEventWithCheckIn extends McpEvent {
+  readonly checkIn: McpCheckIn | null
+}
+
+export interface McpDayRating {
+  readonly date: string
+  readonly rating: number
+}
+
+export interface McpSchedule {
+  readonly timeZone: string
+  readonly events: readonly McpEvent[]
+  /** True when the range held more than `MAX_SCHEDULE_EVENTS` and the latest were left out. */
+  readonly truncated: boolean
+  readonly untrustedFields: readonly string[]
+}
+
+export interface McpSearchResults {
+  readonly events: readonly McpEventSummary[]
+  readonly untrustedFields: readonly string[]
+}
+
+export interface McpEventResult {
+  readonly event: McpEventWithCheckIn
+  readonly untrustedFields: readonly string[]
+}
+
+export interface McpHabits {
+  readonly habits: readonly HabitToolSummary[]
+  readonly untrustedFields: readonly string[]
+}
+
+export interface McpDayRatings {
+  readonly ratings: readonly McpDayRating[]
+  readonly untrustedFields: readonly string[]
+}
+
+export const EVENT_UNTRUSTED_FIELDS = ['title', 'description', 'location', 'details'] as const
+export const EVENT_RESULT_UNTRUSTED_FIELDS = [...EVENT_UNTRUSTED_FIELDS, 'checkIn.note'] as const
+export const SUMMARY_UNTRUSTED_FIELDS = ['title', 'location'] as const
+export const HABIT_UNTRUSTED_FIELDS = ['title'] as const
+/** A rating is a date and a number: no typed text. */
+export const DAY_RATING_UNTRUSTED_FIELDS = [] as const
+
+// A zone is any name Intl accepts (`resolveTimeZone`, the check the `tz`
+// cookie gets), read in any letter case and answered in the spelling Intl
+// resolves, so the raw input is never echoed.
+const timeZoneSchema = z
+  .string()
+  .trim()
+  .transform((zone, context) => {
+    const resolved = resolveTimeZone(zone)
+    if (resolved !== null) return resolved
+    context.issues.push({ code: 'custom', message: 'Unknown time zone', input: zone })
+    return z.NEVER
+  })
+
+// `z.iso.date()` is strict `YYYY-MM-DD` and refuses impossible dates (Feb 30).
+// The year bound keeps every date, and the day after it, an instant `Date`
+// can hold: year 9999 plus a day is not one.
+const dateSchema = z.iso.date().refine((date) => {
+  const year = Number(date.slice(0, YEAR_DIGITS))
+  return year >= MIN_DATE_YEAR && year <= MAX_DATE_YEAR
+}, `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`)
+
+interface DateRange {
+  readonly from: string
+  readonly to: string
+}
+
+/** Calendar days in the range, both ends included; zero or less when `to` is before `from`. */
+function rangeDays({ from, to }: DateRange): number {
+  return daysBefore(from, to) + 1
+}
+
+const scheduleSchema = z
+  .strictObject({ from: dateSchema, to: dateSchema, timeZone: timeZoneSchema.optional() })
+  .refine((range) => rangeDays(range) >= 1, '`to` must not be before `from`')
+  .refine(
+    (range) => rangeDays(range) <= MAX_SCHEDULE_DAYS,
+    `The range may cover at most ${MAX_SCHEDULE_DAYS} days`,
+  )
+
+const searchSchema = z.strictObject({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(SEARCH_QUERY_MAX_LENGTH)
+    .refine((query) => !query.includes(NUL), 'The query holds a character that cannot be searched'),
+  limit: z.int().min(MIN_SEARCH_LIMIT).max(MAX_SEARCH_LIMIT).default(DEFAULT_SEARCH_LIMIT),
+})
+
+const eventIdSchema = z.strictObject({ id: z.guid() })
+
+const noInputSchema = z.strictObject({})
+
+const dayRatingsSchema = z
+  .strictObject({ from: dateSchema, to: dateSchema })
+  .refine((range) => rangeDays(range) >= 1, '`to` must not be before `from`')
+  .refine(
+    (range) => rangeDays(range) <= MAX_DAY_RATING_DAYS,
+    `The range may cover at most ${MAX_DAY_RATING_DAYS} days`,
+  )
+
+// The event queries select only the columns a result needs, so a sharing or
+// colour column never leaves the database on those paths. The one exception
+// is `getHabitsFor`: it reads whole series rows through `getSeriesForUser`,
+// the query the app shares, and its result is still built key by key.
+const EVENT_COLUMNS = {
+  id: events.id,
+  title: events.title,
+  startAt: events.startAt,
+  endAt: events.endAt,
+  allDay: events.allDay,
+  status: events.status,
+  fixed: events.fixed,
+  tracked: events.tracked,
+  seriesId: events.seriesId,
+  location: events.location,
+  description: events.description,
+  details: events.details,
+}
+
+const SUMMARY_COLUMNS = {
+  id: events.id,
+  title: events.title,
+  startAt: events.startAt,
+  endAt: events.endAt,
+  allDay: events.allDay,
+  status: events.status,
+  location: events.location,
+}
+
+type EventRow = (typeof events)['$inferSelect']
+type McpEventRow = Pick<EventRow, keyof typeof EVENT_COLUMNS>
+type McpSummaryRow = Pick<EventRow, keyof typeof SUMMARY_COLUMNS>
+
+function toMcpEvent(row: McpEventRow): McpEvent {
+  return {
+    id: row.id,
+    title: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
+    startAt: row.startAt?.toISOString() ?? null,
+    endAt: row.endAt?.toISOString() ?? null,
+    allDay: row.allDay,
+    status: row.status,
+    fixed: row.fixed,
+    tracked: row.tracked,
+    seriesId: row.seriesId,
+    location: sanitizeUntrustedOrNull(row.location, UNTRUSTED_LOCATION_MAX),
+    description: sanitizeUntrustedOrNull(row.description, UNTRUSTED_DESCRIPTION_MAX),
+    details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT).map((line) =>
+      sanitizeUntrusted(line, UNTRUSTED_DETAIL_MAX),
+    ),
+  }
+}
+
+function toMcpEventSummary(row: McpSummaryRow): McpEventSummary {
+  return {
+    id: row.id,
+    title: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
+    startAt: row.startAt?.toISOString() ?? null,
+    endAt: row.endAt?.toISOString() ?? null,
+    allDay: row.allDay,
+    status: row.status,
+    location: sanitizeUntrustedOrNull(row.location, UNTRUSTED_LOCATION_MAX),
+  }
+}
+
+/** The user's stored zone; UTC when the row is gone or holds a name Intl does not accept. */
+async function storedTimeZone(userId: string): Promise<string> {
+  const [row] = await db
+    .select({ timezone: users.timezone })
+    .from(users)
+    .where(eq(users.id, userId))
+    .limit(SINGLE_ROW_LIMIT)
+  return resolveViewerTimeZone(row?.timezone)
+}
+
+/** The instant a local date (`YYYY-MM-DD`) begins in `timeZone`. */
+function zonedMidnight(date: string, timeZone: string): Date {
+  const day = new Date(`${date}T00:00:00Z`)
+  return wallClockToUtc(
+    timeZone,
+    day.getUTCFullYear(),
+    day.getUTCMonth(),
+    day.getUTCDate(),
+    ...MIDNIGHT,
+  )
+}
+
+/**
+ * Runs one read's queries. Anything thrown is logged with the caller's id,
+ * the read's name and the error's class name, and answers `READ_FAILED`.
+ * The error itself is never logged: a driver error's message carries the
+ * statement and its bound values, which are the user's own text.
+ */
+async function guarded<T>(
+  read: string,
+  userId: string,
+  run: () => Promise<ReadResult<T>>,
+): Promise<ReadResult<T>> {
+  try {
+    return await run()
+  } catch (error) {
+    const errorName = error instanceof Error ? error.name : 'unknown'
+    logger.error({ userId, read, errorName }, 'A read failed')
+    return { error: READ_FAILED }
+  }
+}
+
+/**
+ * `userId`'s timed events that start on the local dates `from` to `to` (both
+ * included, at most `MAX_SCHEDULE_DAYS`), in start order. The dates are read
+ * in `timeZone` when given, else in the user's stored zone; the zone changes
+ * how dates are read and nothing else. At most `MAX_SCHEDULE_EVENTS` come
+ * back, the earliest; `truncated` says when later ones were left out.
+ */
+export async function getScheduleFor(
+  userId: string,
+  input: unknown,
+): Promise<ReadResult<McpSchedule>> {
+  const parsed = scheduleSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { from, to } = parsed.data
+
+  return guarded('getScheduleFor', userId, async () => {
+    const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
+    // The id breaks a tie between equal starts, so the cut is the same every time.
+    const rows = await db
+      .select(EVENT_COLUMNS)
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          gte(events.startAt, zonedMidnight(from, timeZone)),
+          lt(events.startAt, zonedMidnight(shiftDate(to, 1), timeZone)),
+        ),
+      )
+      .orderBy(asc(events.startAt), asc(events.id))
+      .limit(MAX_SCHEDULE_EVENTS + TRUNCATION_PROBE_ROWS)
+    return {
+      data: {
+        timeZone,
+        events: rows.slice(0, MAX_SCHEDULE_EVENTS).map(toMcpEvent),
+        truncated: rows.length > MAX_SCHEDULE_EVENTS,
+        untrustedFields: EVENT_UNTRUSTED_FIELDS,
+      },
+    }
+  })
+}
+
+/**
+ * `userId`'s events whose title, description or location contains `query`
+ * (case-insensitive; `%` and `_` are plain characters), nearest upcoming
+ * first, the same match and order as the app's global search.
+ */
+export async function searchEventsFor(
+  userId: string,
+  input: unknown,
+): Promise<ReadResult<McpSearchResults>> {
+  const parsed = searchSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const pattern = `%${escapeLikePattern(parsed.data.query)}%`
+  const now = new Date()
+
+  return guarded('searchEventsFor', userId, async () => {
+    const rows = await db
+      .select(SUMMARY_COLUMNS)
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, userId),
+          or(
+            ilike(events.title, pattern),
+            ilike(events.description, pattern),
+            ilike(events.location, pattern),
+          ),
+        ),
+      )
+      .orderBy(
+        sql`${events.startAt} IS NULL`,
+        sql`${events.startAt} < ${now}`,
+        sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${now})))`,
+      )
+      .limit(parsed.data.limit)
+    return {
+      data: { events: rows.map(toMcpEventSummary), untrustedFields: SUMMARY_UNTRUSTED_FIELDS },
+    }
+  })
+}
+
+/** `userId`'s check-in for one of their events, or null (also when the stored results no longer parse). */
+async function checkInFor(userId: string, eventId: string): Promise<McpCheckIn | null> {
+  const [row] = await db
+    .select({ id: checkIns.id, routeId: checkIns.routeId, results: checkIns.results })
+    .from(checkIns)
+    .where(and(eq(checkIns.userId, userId), eq(checkIns.eventId, eventId)))
+    .limit(SINGLE_ROW_LIMIT)
+  if (row === undefined) return null
+
+  const results = checkInResultsSchema.safeParse(row.results)
+  if (!results.success) {
+    reportMessage(`Invalid check-in results on check-in ${row.id}`)
+    return null
+  }
+  const whole = readWholeEventCheckIn(row.routeId, results.data)
+  if (whole === null) return { answer: sessionAnswer(results.data), note: '' }
+  return { answer: whole.answer, note: sanitizeUntrusted(whole.note, UNTRUSTED_NOTE_MAX) }
+}
+
+/**
+ * One of `userId`'s events with its check-in. An id that belongs to someone
+ * else answers `Not found`, exactly as a missing id does, and its check-in is
+ * never looked up.
+ */
+export async function getEventFor(
+  userId: string,
+  input: unknown,
+): Promise<ReadResult<McpEventResult>> {
+  const parsed = eventIdSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { id } = parsed.data
+
+  return guarded<McpEventResult>('getEventFor', userId, async () => {
+    const [row] = await db
+      .select(EVENT_COLUMNS)
+      .from(events)
+      .where(and(eq(events.id, id), eq(events.userId, userId)))
+      .limit(SINGLE_ROW_LIMIT)
+    if (row === undefined) return { error: NOT_FOUND }
+
+    const checkIn = await checkInFor(userId, id)
+    return {
+      data: {
+        event: { ...toMcpEvent(row), checkIn },
+        untrustedFields: EVENT_RESULT_UNTRUSTED_FIELDS,
+      },
+    }
+  })
+}
+
+/**
+ * `userId`'s habits (tracked series) with this week's count and the next
+ * session, the same numbers Cy's getHabits reports. "This week" is the week
+ * in the user's stored zone. Takes no input; any key is refused. Occurrences
+ * are loaded from the start of that week on: the count and the next session
+ * need nothing earlier.
+ */
+export async function getHabitsFor(
+  userId: string,
+  input: unknown = {},
+): Promise<ReadResult<McpHabits>> {
+  const parsed = noInputSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  return guarded('getHabitsFor', userId, async () => {
+    const timeZone = await storedTimeZone(userId)
+    const now = new Date()
+    const [series, occurrences] = await Promise.all([
+      getSeriesForUser(userId),
+      db
+        .select({
+          id: events.id,
+          seriesId: events.seriesId,
+          startAt: events.startAt,
+          status: events.status,
+        })
+        .from(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            isNotNull(events.seriesId),
+            gte(events.startAt, zonedWeekBounds(now, timeZone).start),
+          ),
+        ),
+    ])
+    const habits = listHabits(series, occurrences, now, timeZone).map((habit) => {
+      const summary = toHabitToolSummary(habit)
+      return {
+        id: summary.id,
+        title: sanitizeUntrusted(summary.title, UNTRUSTED_TITLE_MAX),
+        pattern: summary.pattern,
+        weeklyTarget: summary.weeklyTarget,
+        completedThisWeek: summary.completedThisWeek,
+        nextEventAt: summary.nextEventAt,
+      }
+    })
+    return { data: { habits, untrustedFields: HABIT_UNTRUSTED_FIELDS } }
+  })
+}
+
+/**
+ * `userId`'s day ratings for the local dates `from` to `to` (both included,
+ * at most `MAX_DAY_RATING_DAYS`), oldest first. Owner data: it is returned
+ * only to its owner and never goes to Cy.
+ */
+export async function getDayRatingsFor(
+  userId: string,
+  input: unknown,
+): Promise<ReadResult<McpDayRatings>> {
+  const parsed = dayRatingsSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { from, to } = parsed.data
+
+  return guarded('getDayRatingsFor', userId, async () => {
+    const rows = await db
+      .select({ date: dayRatings.date, rating: dayRatings.rating })
+      .from(dayRatings)
+      .where(
+        and(eq(dayRatings.userId, userId), gte(dayRatings.date, from), lte(dayRatings.date, to)),
+      )
+      .orderBy(asc(dayRatings.date))
+    return {
+      data: {
+        ratings: rows.map((row) => ({ date: row.date, rating: row.rating })),
+        untrustedFields: DAY_RATING_UNTRUSTED_FIELDS,
+      },
+    }
+  })
+}

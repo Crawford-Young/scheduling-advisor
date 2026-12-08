@@ -16,6 +16,14 @@ import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/da
 
 export type SetDayRatingResult = { data: { date: string; rating: DayRating } } | { error: unknown }
 
+const SAVE_FAILED = 'Failed to save rating'
+
+/** The caller passed a `today` that is not a `YYYY-MM-DD` date: a server bug, never user input. */
+export const INVALID_TODAY_ERROR = SAVE_FAILED
+
+// Strict `YYYY-MM-DD`, the same rule the rated date passes.
+const todaySchema = z.iso.date()
+
 /**
  * Sets (or changes) `userId`'s rating for a local date in the window. `today`
  * is the caller's local date (`YYYY-MM-DD`), worked out by the caller on the
@@ -29,6 +37,12 @@ export async function setDayRatingFor(
 ): Promise<SetDayRatingResult> {
   const parsed = setDayRatingSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  // The window rule compares day counts, and a `today` that is not a date
+  // makes the count NaN, which is neither future nor stale: refuse it here.
+  if (!todaySchema.safeParse(today).success) {
+    logger.error({ today }, 'setDayRating was given a today that is not a date')
+    return { error: INVALID_TODAY_ERROR }
+  }
   const { date, rating } = parsed.data
   const dateError = dayRatingDateError(date, today)
   if (dateError !== null) return { error: dateError }
@@ -44,7 +58,7 @@ export async function setDayRatingFor(
       })
   } catch (error) {
     logger.error({ error }, 'setDayRating failed')
-    return { error: 'Failed to save rating' }
+    return { error: SAVE_FAILED }
   }
   revalidatePath('/reflections')
   revalidatePath('/calendar')

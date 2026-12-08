@@ -14,14 +14,24 @@ export const FALLBACK_TIME_ZONE = 'UTC'
 export const MAX_TIME_ZONE_LENGTH = 64
 const SECONDS_PER_YEAR = 365 * 24 * 60 * 60
 
-/** The zone Intl resolves `value` to, or the UTC fallback when it names none. */
-export function resolveViewerTimeZone(value: string | undefined): string {
-  if (!value || value.length > MAX_TIME_ZONE_LENGTH) return FALLBACK_TIME_ZONE
+/**
+ * The zone Intl resolves `value` to, or null when it names none. Intl is the
+ * judge, not `Intl.supportedValuesOf('timeZone')`: that list holds one
+ * spelling per zone and leaves out valid names (`Asia/Kolkata`, `US/Eastern`,
+ * `Etc/UTC`, `GMT`). Intl reads a name in any letter case.
+ */
+export function resolveTimeZone(value: string | undefined): string | null {
+  if (!value || value.length > MAX_TIME_ZONE_LENGTH) return null
   try {
     return new Intl.DateTimeFormat(undefined, { timeZone: value }).resolvedOptions().timeZone
   } catch {
-    return FALLBACK_TIME_ZONE
+    return null
   }
+}
+
+/** The zone Intl resolves `value` to, or the UTC fallback when it names none. */
+export function resolveViewerTimeZone(value: string | undefined): string {
+  return resolveTimeZone(value) ?? FALLBACK_TIME_ZONE
 }
 
 /** The `document.cookie` assignment that stores `timeZone` site-wide for a year. */
