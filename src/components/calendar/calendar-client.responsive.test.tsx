@@ -101,6 +101,13 @@ describe('CalendarClient at phone width', () => {
     expect(holder.querySelector('[data-testid="navigator"]')).toBeNull()
     const header = holder.querySelector('[data-testid="calendar-header-skeleton"]')
     expect(header).toHaveClass('mb-4', 'h-11')
+    // Phones draw one 44px row (cybond-specs#18); only from md does a header
+    // under 600px take the switcher's second row.
+    expect(header).toHaveClass('md:@max-[600px]:h-[100px]')
+    expect(header).not.toHaveClass('@max-[600px]:h-[100px]')
+    const [title, switcher] = Array.from(header?.children ?? [])
+    expect(title).toHaveClass('h-11', 'max-md:w-full')
+    expect(switcher).toHaveClass('max-md:hidden')
     expect(header?.nextElementSibling).toHaveAttribute('data-testid', 'week-calendar-skeleton')
     expect(holder.querySelector('[data-testid="week-calendar-skeleton-nav"]')).toBeNull()
   })

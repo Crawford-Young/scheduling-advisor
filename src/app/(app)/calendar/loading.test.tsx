@@ -26,11 +26,11 @@ const DEFAULT_HOUR_COUNT = 16
 
 describe('CalendarLoading', () => {
   // One 44px row: the sleep toggle 16px from the 44px Add button, 220px wide
-  // (measured at 375 and 1280px).
-  it('keeps the one-row toolbar 16px over the grid, as the page does (mb-4)', () => {
+  // (measured at 1280px). Below md both live in the view header (cybond-specs#18).
+  it('keeps the one-row toolbar 16px over the grid from md, as the page does (mb-4)', () => {
     const { container } = render(<CalendarLoading />)
     const toolbar = container.querySelector('.h-11.justify-end')
-    expect(toolbar).toHaveClass('mb-4')
+    expect(toolbar).toHaveClass('mb-4', 'max-md:hidden')
     expect(toolbar?.firstElementChild).toHaveClass('h-11', 'w-55')
   })
 
