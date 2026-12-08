@@ -72,6 +72,15 @@ describe('GoalList', () => {
     expect(within(items[1] as HTMLElement).getByText('Breached')).toBeInTheDocument()
   })
 
+  it('names the linked habits in a muted line, and none for a goal with no habits', () => {
+    render(<GoalList goals={GOALS} />)
+    const items = screen.getAllByRole('listitem').filter((li) => li.parentElement?.dataset.goals)
+    expect(within(items[0] as HTMLElement).getByText('Habits: Run')).toHaveClass(
+      'text-muted-foreground',
+    )
+    expect(items[1]).not.toHaveTextContent('Habits:')
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
     document.documentElement.className = theme
     const { container } = render(<GoalList goals={GOALS} />)

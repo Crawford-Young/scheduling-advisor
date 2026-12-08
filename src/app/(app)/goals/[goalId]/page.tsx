@@ -3,7 +3,8 @@ import { ViewTransition } from 'react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
-import { getGoal } from '@/server/queries/goals'
+import { getGoal, getLinkableSeries } from '@/server/queries/goals'
+import { LinkedHabits } from '@/components/goals/linked-habits'
 import { buildGoalView, buildMeasureViews } from '@/lib/goals/view'
 import { StaggerReveal } from '@/lib/ui'
 import { EntryList } from '@/components/goals/entry-list'
@@ -23,7 +24,7 @@ interface GoalPageProps {
  */
 export default async function GoalPage({ params }: GoalPageProps): Promise<React.JSX.Element> {
   const { goalId } = await params
-  const data = await getGoal(goalId)
+  const [data, linkable] = await Promise.all([getGoal(goalId), getLinkableSeries()])
   if (data === null) notFound()
   const goal = buildGoalView(data.goal, data.measures, data.today, data.prefs)
   const measures = buildMeasureViews(data.goal, data.measures, data.prefs)
@@ -71,6 +72,13 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             />
           </section>
         ))}
+        <LinkedHabits
+          goalId={goal.id}
+          archived={goal.archived}
+          links={data.goal.links}
+          measures={measures.map(({ id, name }) => ({ id, name }))}
+          linkable={linkable}
+        />
       </StaggerReveal>
     </ViewTransition>
   )
