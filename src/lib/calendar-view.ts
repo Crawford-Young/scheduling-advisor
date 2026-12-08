@@ -61,33 +61,32 @@ function localDay(date: Date, offsetDays = 0): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays)
 }
 
-/** 3 days are centred on their focus day: they start this many days from it. */
+/**
+ * 3 days are centred on their anchor (owner ruling, "yesterday, today, and
+ * day after"): they show it with one day either side.
+ */
 const THREE_DAY_LEAD = -1
 
 /**
  * The anchor that shows `now` (Today, and a calendar opened with no date):
- * 3 days start on yesterday so today sits in the middle (owner ruling,
- * "yesterday, today, and day after"); every other view anchors on today.
+ * today in every view, so 3 days are yesterday, today and tomorrow.
  */
-export function todayAnchor(view: CalendarView, now: Date): Date {
-  return localDay(now, view === '3day' ? THREE_DAY_LEAD : 0)
+export function todayAnchor(now: Date): Date {
+  return localDay(now)
 }
 
 /**
- * The anchor a switch from `from` to `to` lands on. Entering 3 days centres
- * them on the anchor (owner ruling: today gives yesterday, today, tomorrow).
- * Leaving 3 days opens the next view on today when they show it (their first
- * day may be yesterday: last week, last month), else on their middle day, so
- * Day → 3 days → Day comes back to the same day. A switch between Day, Week
- * and Month keeps the anchor, so a user who moved elsewhere keeps their place.
+ * The `date` the library's grid takes for a column view: it draws `dayCount`
+ * days from that day (Week: from its Sunday), so 3 days hand it the day
+ * before their middle-day anchor.
  */
-export function switchAnchor(from: CalendarView, to: CalendarView, anchor: Date, now: Date): Date {
-  if (from === to) return anchor
-  if (to === '3day') return localDay(anchor, THREE_DAY_LEAD)
-  if (from !== '3day') return anchor
-  return pickedCell(from, anchor, now) === null
-    ? localDay(anchor, -THREE_DAY_LEAD)
-    : todayAnchor(to, now)
+export function gridStart(view: ColumnView, anchor: Date): Date {
+  return localDay(anchor, view === '3day' ? THREE_DAY_LEAD : 0)
+}
+
+/** The anchor a grid `date` the library reports (a swipe) stands for: `gridStart` reversed. */
+export function anchorFromGridStart(view: ColumnView, start: Date): Date {
+  return localDay(start, view === '3day' ? -THREE_DAY_LEAD : 0)
 }
 
 /**
@@ -115,7 +114,7 @@ export interface ViewRange {
   readonly end: Date
 }
 
-/** The local days a view shows around its anchor. */
+/** The local days a view shows around its anchor (3 days: the anchor is the middle one). */
 export function viewRange(view: CalendarView, anchor: Date): ViewRange {
   if (view === 'month') {
     return {
@@ -123,7 +122,7 @@ export function viewRange(view: CalendarView, anchor: Date): ViewRange {
       end: new Date(anchor.getFullYear(), anchor.getMonth() + 1, 0),
     }
   }
-  const start = view === 'week' ? localDay(anchor, -anchor.getDay()) : localDay(anchor)
+  const start = view === 'week' ? localDay(anchor, -anchor.getDay()) : gridStart(view, anchor)
   return { start, end: localDay(start, VIEW_DAYS[view] - 1) }
 }
 

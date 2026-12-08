@@ -236,7 +236,8 @@ test.describe('at 1280px', () => {
 test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('a day picked in the title mini-month marks the first 3-day column', async ({ page }) => {
+  // 3 days centre on the picked day, so it is the middle column.
+  test('a day picked in the title mini-month marks the middle 3-day column', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openView(page, '3day')
     const target = otherDayThisWeek(today)
@@ -248,6 +249,6 @@ test.describe('at 375px', () => {
       .click()
 
     await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeHidden()
-    await expect.poll(() => marks(dayHeaders(page, '3day'))).toEqual([true, false, false])
+    await expect.poll(() => marks(dayHeaders(page, '3day'))).toEqual([false, true, false])
   })
 })

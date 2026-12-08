@@ -35,7 +35,14 @@ import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
-import { pickedCell, SLEEP_TOGGLE_LABEL, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
+import {
+  anchorFromGridStart,
+  gridStart,
+  pickedCell,
+  SLEEP_TOGGLE_LABEL,
+  VIEW_DAYS,
+  type CalendarView,
+} from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -776,7 +783,8 @@ export function CalendarClient({
         </div>
       )
     }
-    const isWeek = nav.view === 'week'
+    const columnView = nav.view
+    const isWeek = columnView === 'week'
     // Week keeps a sideways scroller from md (iPad portrait with the sidebar
     // open squeezes seven columns); Day and 3 days fit any width.
     return (
@@ -790,11 +798,13 @@ export function CalendarClient({
       >
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
-            dayCount={VIEW_DAYS[nav.view]}
-            date={nav.anchor}
+            dayCount={VIEW_DAYS[columnView]}
+            // The library draws from `date`; 3 days are anchored on their middle day.
+            date={gridStart(columnView, nav.anchor)}
             hideNav
-            // The library's nav is hidden; this reports a swipe on Day / 3 days.
-            onDateChange={(next) => nav.goTo(next)}
+            // The library's nav is hidden; this reports a swipe on Day / 3 days
+            // as the new grid start, which maps back to the anchor.
+            onDateChange={(next) => nav.goTo(anchorFromGridStart(columnView, next))}
             resyncToken={resyncToken}
             events={libraryEvents}
             onEventMove={handleTimeChange}

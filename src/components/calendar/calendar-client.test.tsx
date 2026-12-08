@@ -2547,18 +2547,32 @@ describe('CalendarClient — views', () => {
     })
   })
 
+  // The library draws dayCount days from `date` (Week: from its Sunday); the
+  // 3-day anchor is the middle day, so the grid starts the day before it.
   it.each([
-    ['day', '1'],
-    ['3day', '3'],
-    ['week', '7'],
-  ] as const)('draws the %s view as a %s-day grid at the anchor, with no library nav', (v, n) => {
-    nav.view = v
+    ['day', '1', 6],
+    ['3day', '3', 5],
+    ['week', '7', 6],
+  ] as const)(
+    'draws the %s view as a %s-day grid from 2026-01-0%s, with no library nav',
+    (v, n, d) => {
+      nav.view = v
+      renderClient()
+      const view = screen.getByTestId('week-calendar-view')
+      expect(view.dataset.dayCount).toBe(n)
+      expect(view.dataset.date).toBe(new Date(2026, 0, d).toDateString())
+      expect(view.dataset.hideNav).toBe('true')
+      expect(screen.queryByTestId('month-calendar-view')).not.toBeInTheDocument()
+    },
+  )
+
+  it('moves 3 days by their middle day on a library swipe, which reports the grid start', async () => {
+    const user = userEvent.setup()
+    nav.view = '3day'
     renderClient()
-    const view = screen.getByTestId('week-calendar-view')
-    expect(view.dataset.dayCount).toBe(n)
-    expect(view.dataset.date).toBe(new Date(2026, 0, 6).toDateString())
-    expect(view.dataset.hideNav).toBe('true')
-    expect(screen.queryByTestId('month-calendar-view')).not.toBeInTheDocument()
+    // The mock reports a grid start of Sun 7 Jun: the 3 days are 7–9 Jun.
+    await user.click(screen.getByRole('button', { name: 'trigger-date-change' }))
+    expect(nav.goTo).toHaveBeenCalledWith(new Date(2026, 5, 8))
   })
 
   it.each(['day', '3day', 'week'] as const)(
@@ -2653,9 +2667,11 @@ describe('CalendarClient — views', () => {
   })
 
   it.each([
-    // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan.
+    // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan and
+    // its 3 days are Mon 5 – Wed 7 Jan.
     ['week', new Date(2026, 0, 8), '4'],
-    ['3day', new Date(2026, 0, 8), '2'],
+    ['3day', new Date(2026, 0, 7), '2'],
+    ['3day', new Date(2026, 0, 5), '0'],
     ['day', new Date(2026, 0, 6), '0'],
   ] as const)('names the picked day column in the %s view', (v, picked, column) => {
     nav.view = v

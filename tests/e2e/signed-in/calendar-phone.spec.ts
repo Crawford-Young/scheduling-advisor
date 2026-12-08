@@ -25,8 +25,8 @@ const VIEWS = ['day', '3day', 'week', 'month'] as const
 // A horizontal touch swipe across the day header, in px (the library steps past 48).
 const SWIPE_PX = 160
 const DRAG_STEPS = 8
-// A 3-day range that crosses a year, so its title is the longest one.
-const LONGEST_TITLE_DATE = '2026-12-31'
+// The middle of a 3-day range that crosses a year, so its title is the longest one.
+const LONGEST_TITLE_DATE = '2027-01-01'
 
 type View = (typeof VIEWS)[number]
 type Theme = (typeof THEMES)[number]
@@ -448,7 +448,7 @@ test.describe('at 375px', () => {
   }
 
   // Owner ruling (cybond-specs#18): 3 days entered by any route are centred on
-  // the day in focus; leaving them for Day comes back to that day.
+  // the day in focus, which stays the URL's date; leaving them keeps it.
   test('the view menu enters 3 days centred on the day and leaves on it', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await seededDay()
@@ -456,7 +456,7 @@ test.describe('at 375px', () => {
     await openView(page, 'day', { date: focus })
 
     await chooseView(page, '3day')
-    await expectUrlAt(page, '3day', addDays(focus, -1))
+    await expectUrlAt(page, '3day', focus)
     await expect(dayHeaders(page, '3day')).toHaveText(
       [addDays(focus, -1), focus, addDays(focus, 1)].map(
         (day) => new RegExp(`\\b${Number(day.slice(-2))}$`),
@@ -584,29 +584,46 @@ test.describe('the phone default at 375px', () => {
     })
   }
 
-  test('Next and Previous step 3 days and Today re-anchors on yesterday', async ({ page }) => {
+  test('Next and Previous step 3 days and Today re-centres on today', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openDefault(page)
-    const yesterday = addDays(today, -1)
 
     await page.getByRole('button', { name: 'Next 3 days' }).click()
-    await expectUrlAt(page, '3day', addDays(yesterday, 3))
+    await expectUrlAt(page, '3day', addDays(today, 3))
     await expect(dayHeaders(page, '3day')).toHaveText(
       headerDays(addDays(today, 2), addDays(today, 3), addDays(today, 4)),
     )
     await page.getByRole('button', { name: 'Previous 3 days' }).click()
     await page.getByRole('button', { name: 'Previous 3 days' }).click()
-    await expectUrlAt(page, '3day', addDays(yesterday, -3))
+    await expectUrlAt(page, '3day', addDays(today, -3))
 
     await page.getByRole('button', { name: 'Today' }).click()
-    await expectUrlAt(page, '3day', yesterday)
+    await expectUrlAt(page, '3day', today)
     await expect(dayHeaders(page, '3day')).toHaveText(
-      headerDays(yesterday, today, addDays(today, 1)),
+      headerDays(addDays(today, -1), today, addDays(today, 1)),
     )
   })
 
+  // The reviewer's case: a date-only link (search, a session breadcrumb) once
+  // made the date the FIRST of 3 days, so Day then opened the day after it.
+  test('a date-only link opens 3 days around its date, and Day on that date', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = await seededDay()
+    const date = addDays(today, DAYS_PER_WEEK)
+    await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+    await page.goto(`/calendar?date=${date}`)
+    await expect(viewRegion(page, '3day')).toBeVisible()
+
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      headerDays(addDays(date, -1), date, addDays(date, 1)),
+    )
+    await chooseView(page, 'day')
+    await expectUrlAt(page, 'day', date)
+    await expect(dayHeaders(page, 'day')).toHaveText(headerDays(date))
+  })
+
   // Sun 1 Nov 2026: yesterday is in last week and last month, so a switch that
-  // kept the 3 days' first day would open Day, Week and Month in the past.
+  // went by the 3 days' first day would open Day, Week and Month in the past.
   test('switching away opens Day, Week and Month on today, not yesterday', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = '2026-11-01'
@@ -616,7 +633,7 @@ test.describe('the phone default at 375px', () => {
     const backToDefault = async (): Promise<void> => {
       await chooseView(page, '3day')
       await page.getByRole('button', { name: 'Today' }).click()
-      await expectUrlAt(page, '3day', addDays(today, -1))
+      await expectUrlAt(page, '3day', today)
     }
 
     await chooseView(page, 'day')
@@ -635,7 +652,7 @@ test.describe('the phone default at 375px', () => {
     await expect(titleButton(page)).toHaveText('November 2026')
   })
 
-  test('a retired ?view=4day link opens 3 days on its date', async ({ page }) => {
+  test('a retired ?view=4day link opens 3 days around its date', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await seededDay()
     await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
@@ -643,7 +660,7 @@ test.describe('the phone default at 375px', () => {
 
     await expect(viewRegion(page, '3day')).toBeVisible()
     await expect(dayHeaders(page, '3day')).toHaveText(
-      headerDays(today, addDays(today, 1), addDays(today, 2)),
+      headerDays(addDays(today, -1), today, addDays(today, 1)),
     )
   })
 })
@@ -680,7 +697,8 @@ test.describe('at 375px with touch', () => {
     await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeHidden()
     await expectUrlAt(page, '3day', target)
     const targetDate = Number(target.slice(-2))
-    await expect(dayHeaders(page, '3day').first()).toHaveText(new RegExp(`\\b${targetDate}$`))
+    // The picked day is the middle of the 3.
+    await expect(dayHeaders(page, '3day').nth(1)).toHaveText(new RegExp(`\\b${targetDate}$`))
     await expect(trigger).toBeFocused()
   })
 
@@ -745,10 +763,15 @@ test.describe('at 1280px', () => {
     await page.keyboard.press('d')
     await expect(viewRegion(page, 'day')).toBeVisible()
     await expectUrlAt(page, 'day', date)
-    // Entering 3 days centres them on the day: they start the day before.
+    // Entering 3 days centres them on the day, which stays the URL's date.
     await page.keyboard.press('x')
     await expect(viewRegion(page, '3day')).toBeVisible()
-    await expectUrlAt(page, '3day', addDays(date, -1))
+    await expectUrlAt(page, '3day', date)
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      [addDays(date, -1), date, addDays(date, 1)].map(
+        (day) => new RegExp(`\\b${Number(day.slice(-2))}$`),
+      ),
+    )
     await page.keyboard.press('m')
     await expect(viewRegion(page, 'month')).toBeVisible()
     await expectUrlAt(page, 'month', date)

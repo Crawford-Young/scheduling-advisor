@@ -26,7 +26,6 @@ import {
   shortcutFor,
   SLEEP_TOGGLE_LABEL,
   stepAnchor,
-  switchAnchor,
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
@@ -43,7 +42,7 @@ import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-s
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
   readonly view: CalendarView
-  /** The range's anchor (local day): the shown day, the first of 3, a day in the week or month. */
+  /** The range's anchor (local day): the shown day, the middle of 3, a day in the week or month. */
   readonly anchor: Date
   /**
    * The day a mini-month pick jumped to (cybond-specs#27), which the grid
@@ -61,7 +60,7 @@ interface CalendarNavigatorProps {
   readonly initialView?: CalendarView
   /**
    * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
-   * the range showing today (3 days: yesterday to tomorrow).
+   * the range showing today (3 days: yesterday to tomorrow). In 3 days it is the middle day.
    */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */
@@ -163,7 +162,7 @@ export function CalendarNavigator({
     initialView(urlView, readStoredView(), isPhoneWidth()),
   )
   const [anchor, setAnchor] = React.useState<Date>(() =>
-    initialDate === undefined ? todayAnchor(view, new Date()) : parseLocalDay(initialDate),
+    initialDate === undefined ? todayAnchor(new Date()) : parseLocalDay(initialDate),
   )
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
@@ -207,12 +206,12 @@ export function CalendarNavigator({
   }
 
   function switchView(nextView: CalendarView): void {
-    navigate(nextView, switchAnchor(view, nextView, anchor, new Date()))
+    navigate(nextView, anchor)
   }
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
     if (action.type === 'view') switchView(action.view)
-    else if (action.type === 'today') navigate(view, todayAnchor(view, new Date()))
+    else if (action.type === 'today') navigate(view, todayAnchor(new Date()))
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
@@ -272,7 +271,7 @@ export function CalendarNavigator({
               type="button"
               variant="outline"
               className={cn('h-11', phone && 'px-2')}
-              onClick={() => navigate(view, todayAnchor(view, new Date()))}
+              onClick={() => navigate(view, todayAnchor(new Date()))}
             >
               Today
             </Button>

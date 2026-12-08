@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  anchorFromGridStart,
   CALENDAR_VIEW_STORAGE_KEY,
   fromSwitcherValue,
+  gridStart,
   initialView,
   isTypingTarget,
   parseViewParam,
@@ -9,7 +11,6 @@ import {
   rangeTitle,
   shortcutFor,
   stepAnchor,
-  switchAnchor,
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
@@ -48,25 +49,21 @@ describe('parseViewParam', () => {
 })
 
 describe('todayAnchor', () => {
-  it('starts 3 days on yesterday, so today is the middle column', () => {
-    const anchor = todayAnchor('3day', day('2026-12-09', 15))
-    expect(iso(anchor)).toBe('2026-12-08')
+  it("is today's local midnight, whatever the view", () => {
+    const anchor = todayAnchor(day('2026-12-09', 15))
+    expect(iso(anchor)).toBe('2026-12-09')
     expect(anchor.getHours()).toBe(0)
-    const { start, end } = viewRange('3day', anchor)
+  })
+
+  // Owner ruling: 3 days on today are yesterday, today and tomorrow.
+  it('puts today in the middle of 3 days', () => {
+    const { start, end } = viewRange('3day', todayAnchor(day('2026-12-09', 15)))
     expect([iso(start), iso(end)]).toEqual(['2026-12-08', '2026-12-10'])
   })
 
-  it('reaches back across a month and a year', () => {
-    expect(iso(todayAnchor('3day', day('2027-03-01')))).toBe('2027-02-28')
-    expect(iso(todayAnchor('3day', day('2027-01-01')))).toBe('2026-12-31')
-  })
-
-  it('is today itself in every other view', () => {
-    for (const view of ['day', 'week', 'month'] as const) {
-      const anchor = todayAnchor(view, day('2026-12-09', 15))
-      expect(iso(anchor)).toBe('2026-12-09')
-      expect(anchor.getHours()).toBe(0)
-    }
+  it('reaches back across a month and a year for the first of 3 days', () => {
+    expect(iso(viewRange('3day', todayAnchor(day('2027-03-01'))).start)).toBe('2027-02-28')
+    expect(iso(viewRange('3day', todayAnchor(day('2027-01-01'))).start)).toBe('2026-12-31')
   })
 
   describe('across a DST change (America/New_York)', () => {
@@ -78,97 +75,51 @@ describe('todayAnchor', () => {
       vi.unstubAllEnvs()
     })
 
-    it('reaches back over the 23-hour spring-forward day to its midnight', () => {
+    it('starts 3 days over the 23-hour spring-forward day on its midnight', () => {
       // 8 Mar 2026 is 23h long: 9 Mar midnight − 24h of milliseconds is 7 Mar, 23:00.
-      const anchor = todayAnchor('3day', day('2026-03-09', 0))
-      expect(iso(anchor)).toBe('2026-03-08')
-      expect(anchor.getHours()).toBe(0)
+      const { start } = viewRange('3day', todayAnchor(day('2026-03-09', 0)))
+      expect(iso(start)).toBe('2026-03-08')
+      expect(start.getHours()).toBe(0)
     })
   })
 })
 
-describe('switchAnchor', () => {
-  it('opens Day, Week and Month on today when leaving the 3 days around today', () => {
-    // Wed 9 Dec 2026: the default 3 days are Tue 8 – Thu 10.
-    const now = day('2026-12-09', 15)
-    const anchor = todayAnchor('3day', now)
-    for (const view of ['day', 'week', 'month'] as const) {
-      const next = switchAnchor('3day', view, anchor, now)
-      expect(iso(next)).toBe('2026-12-09')
-      expect(next.getHours()).toBe(0)
-    }
+// The library draws `dayCount` days from the `date` it is given (Week: from
+// that date's Sunday) and reports a swipe as that date moved by `dayCount`.
+describe('gridStart', () => {
+  it('hands the library the day before the middle day for 3 days', () => {
+    const start = gridStart('3day', day('2027-01-01', 15))
+    expect(iso(start)).toBe('2026-12-31')
+    expect(start.getHours()).toBe(0)
   })
 
-  it('opens Week on the week holding today when yesterday was last week (a Sunday)', () => {
-    // Sun 13 Dec 2026: the 3 days start on Sat 12, the last day of the week before.
-    const now = day('2026-12-13')
-    const next = switchAnchor('3day', 'week', todayAnchor('3day', now), now)
-    const { start, end } = viewRange('week', next)
-    expect([iso(start), iso(end)]).toEqual(['2026-12-13', '2026-12-19'])
+  it('hands the library the anchor itself for Day and Week', () => {
+    expect(iso(gridStart('day', day('2026-12-09')))).toBe('2026-12-09')
+    expect(iso(gridStart('week', day('2026-12-09')))).toBe('2026-12-09')
+  })
+})
+
+describe('anchorFromGridStart', () => {
+  it('reads a 3-day grid start back as its middle day', () => {
+    expect(iso(anchorFromGridStart('3day', day('2026-12-31', 0)))).toBe('2027-01-01')
   })
 
-  it('opens Month on the month holding today when yesterday was last month (the 1st)', () => {
-    // Fri 1 Jan 2027: the 3 days start on Thu 31 Dec 2026.
-    const now = day('2027-01-01')
-    const next = switchAnchor('3day', 'month', todayAnchor('3day', now), now)
-    expect(rangeTitle('month', next)).toBe('January 2027')
+  it('reads a Day or Week grid date back unchanged', () => {
+    expect(iso(anchorFromGridStart('day', day('2026-12-09')))).toBe('2026-12-09')
+    expect(iso(anchorFromGridStart('week', day('2026-12-09')))).toBe('2026-12-09')
   })
 
-  it('opens on today from any 3 days that show it, first or last', () => {
-    const now = day('2026-12-09')
-    expect(iso(switchAnchor('3day', 'day', day('2026-12-09', 0), now))).toBe('2026-12-09')
-    expect(iso(switchAnchor('3day', 'day', day('2026-12-07', 0), now))).toBe('2026-12-09')
+  it('turns a library swipe on 3 days into a 3-day step of the middle day', () => {
+    // The library reports a swipe left as its date + dayCount.
+    const swiped = stepAnchor('3day', gridStart('3day', day('2026-12-09', 0)), 1)
+    expect(iso(anchorFromGridStart('3day', swiped))).toBe('2026-12-12')
   })
 
-  it('opens on the middle day of 3 days that do not show today', () => {
-    const now = day('2026-12-09')
-    for (const view of ['day', 'week', 'month'] as const) {
-      expect(iso(switchAnchor('3day', view, day('2026-12-20', 0), now))).toBe('2026-12-21')
-      expect(iso(switchAnchor('3day', view, day('2026-12-10', 0), now))).toBe('2026-12-11')
-      expect(iso(switchAnchor('3day', view, day('2026-12-06', 0), now))).toBe('2026-12-07')
-    }
-  })
-
-  // Owner ruling: 3 days entered by any route centre on the focus day.
-  it('enters 3 days on yesterday, today and tomorrow from a view on today', () => {
-    const now = day('2026-12-09', 15)
-    for (const from of ['day', 'week', 'month'] as const) {
-      const next = switchAnchor(from, '3day', todayAnchor(from, now), now)
-      expect(next.getHours()).toBe(0)
-      const { start, end } = viewRange('3day', next)
-      expect([iso(start), iso(end)]).toEqual(['2026-12-08', '2026-12-10'])
-    }
-  })
-
-  it('enters 3 days centred on the focus day when it is not today, across a month', () => {
-    const now = day('2026-12-09')
-    for (const from of ['day', 'week', 'month'] as const) {
-      const { start, end } = viewRange(
-        '3day',
-        switchAnchor(from, '3day', day('2027-01-01', 0), now),
+  it('round-trips through gridStart in every column view', () => {
+    for (const view of ['day', '3day', 'week'] as const) {
+      expect(iso(anchorFromGridStart(view, gridStart(view, day('2026-12-20', 0))))).toBe(
+        '2026-12-20',
       )
-      expect([iso(start), iso(end)]).toEqual(['2026-12-31', '2027-01-02'])
-    }
-  })
-
-  it('round-trips Day → 3 days → Day on the same day, today or not', () => {
-    const now = day('2026-12-09')
-    for (const focus of ['2026-12-09', '2026-12-20']) {
-      const threeDays = switchAnchor('day', '3day', day(focus, 0), now)
-      expect(iso(switchAnchor('3day', 'day', threeDays, now))).toBe(focus)
-    }
-  })
-
-  it('keeps the anchor when staying on a view or switching between Day, Week and Month', () => {
-    const now = day('2026-12-09')
-    const yesterday = day('2026-12-08', 0)
-    for (const view of ['day', '3day', 'week', 'month'] as const) {
-      expect(switchAnchor(view, view, yesterday, now)).toBe(yesterday)
-    }
-    for (const from of ['day', 'week', 'month'] as const) {
-      for (const to of ['day', 'week', 'month'] as const) {
-        expect(switchAnchor(from, to, yesterday, now)).toBe(yesterday)
-      }
     }
   })
 })
@@ -225,8 +176,8 @@ describe('viewRange', () => {
     expect([iso(start), iso(end)]).toEqual(['2026-12-09', '2026-12-09'])
   })
 
-  it('runs three days from the anchor in 3-day view', () => {
-    const { start, end } = viewRange('3day', day('2026-12-30'))
+  it('is the day before the anchor to the day after in 3-day view, across New Year', () => {
+    const { start, end } = viewRange('3day', day('2026-12-31'))
     expect([iso(start), iso(end)]).toEqual(['2026-12-30', '2027-01-01'])
   })
 
@@ -259,10 +210,12 @@ describe('stepAnchor', () => {
     expect(iso(stepAnchor('3day', day('2026-12-30'), 1))).toBe('2027-01-02')
   })
 
-  it("steps from Today's anchor to the next three days and back", () => {
-    const today = todayAnchor('3day', day('2026-12-09'))
-    expect(iso(stepAnchor('3day', today, 1))).toBe('2026-12-11')
-    expect(iso(stepAnchor('3day', today, -1))).toBe('2026-12-05')
+  it('steps the 3 days around today to the next three days and back', () => {
+    const today = todayAnchor(day('2026-12-09'))
+    const next = viewRange('3day', stepAnchor('3day', today, 1))
+    expect([iso(next.start), iso(next.end)]).toEqual(['2026-12-11', '2026-12-13'])
+    const previous = viewRange('3day', stepAnchor('3day', today, -1))
+    expect([iso(previous.start), iso(previous.end)]).toEqual(['2026-12-05', '2026-12-07'])
   })
 
   it('steps a week in Week view', () => {
@@ -321,10 +274,14 @@ describe('pickedCell', () => {
     })
   })
 
-  it('counts columns from the anchor in 3-day view, across New Year', () => {
-    expect(pickedCell('3day', day('2026-12-30'), day('2027-01-01'))).toEqual({
+  it('counts columns from the day before the anchor in 3-day view, across New Year', () => {
+    expect(pickedCell('3day', day('2026-12-31'), day('2027-01-01'))).toEqual({
       row: 0,
       column: 2,
+    })
+    expect(pickedCell('3day', day('2026-12-31'), day('2026-12-31', 0))).toEqual({
+      row: 0,
+      column: 1,
     })
   })
 
@@ -358,8 +315,8 @@ describe('pickedCell', () => {
 
   it('is null for a day the view does not show', () => {
     expect(pickedCell('day', day('2026-12-09'), day('2026-12-10'))).toBeNull()
-    expect(pickedCell('3day', day('2026-12-09'), day('2026-12-08'))).toBeNull()
-    expect(pickedCell('3day', day('2026-12-09'), day('2026-12-12'))).toBeNull()
+    expect(pickedCell('3day', day('2026-12-09'), day('2026-12-07'))).toBeNull()
+    expect(pickedCell('3day', day('2026-12-09'), day('2026-12-11'))).toBeNull()
     expect(pickedCell('week', day('2026-12-09'), day('2026-12-13'))).toBeNull()
     expect(pickedCell('week', day('2026-12-09'), day('2026-12-05'))).toBeNull()
     // The Month grid's leading and trailing days belong to other months.
@@ -393,7 +350,7 @@ describe('rangeTitle', () => {
   })
 
   it('names one month once for a range inside it', () => {
-    expect(rangeTitle('3day', day('2026-12-06'))).toBe('Dec 6 – 8, 2026')
+    expect(rangeTitle('3day', day('2026-12-07'))).toBe('Dec 6 – 8, 2026')
     expect(rangeTitle('week', day('2026-12-09'))).toBe('Dec 6 – 12, 2026')
   })
 
@@ -402,7 +359,7 @@ describe('rangeTitle', () => {
   })
 
   it('names both years for a range across New Year', () => {
-    expect(rangeTitle('3day', day('2026-12-31'))).toBe('Dec 31, 2026 – Jan 2, 2027')
+    expect(rangeTitle('3day', day('2027-01-01'))).toBe('Dec 31, 2026 – Jan 2, 2027')
   })
 
   it('names the month in Month view', () => {
