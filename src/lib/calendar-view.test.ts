@@ -120,21 +120,53 @@ describe('switchAnchor', () => {
     expect(iso(switchAnchor('3day', 'day', day('2026-12-07', 0), now))).toBe('2026-12-09')
   })
 
-  it('keeps the first day of 3 days that do not show today, as every switch did before', () => {
+  it('opens on the middle day of 3 days that do not show today', () => {
     const now = day('2026-12-09')
     for (const view of ['day', 'week', 'month'] as const) {
-      expect(iso(switchAnchor('3day', view, day('2026-12-20', 0), now))).toBe('2026-12-20')
-      expect(iso(switchAnchor('3day', view, day('2026-12-10', 0), now))).toBe('2026-12-10')
-      expect(iso(switchAnchor('3day', view, day('2026-12-06', 0), now))).toBe('2026-12-06')
+      expect(iso(switchAnchor('3day', view, day('2026-12-20', 0), now))).toBe('2026-12-21')
+      expect(iso(switchAnchor('3day', view, day('2026-12-10', 0), now))).toBe('2026-12-11')
+      expect(iso(switchAnchor('3day', view, day('2026-12-06', 0), now))).toBe('2026-12-07')
     }
   })
 
-  it('keeps the anchor when staying on 3 days or switching from any other view', () => {
+  // Owner ruling: 3 days entered by any route centre on the focus day.
+  it('enters 3 days on yesterday, today and tomorrow from a view on today', () => {
+    const now = day('2026-12-09', 15)
+    for (const from of ['day', 'week', 'month'] as const) {
+      const next = switchAnchor(from, '3day', todayAnchor(from, now), now)
+      expect(next.getHours()).toBe(0)
+      const { start, end } = viewRange('3day', next)
+      expect([iso(start), iso(end)]).toEqual(['2026-12-08', '2026-12-10'])
+    }
+  })
+
+  it('enters 3 days centred on the focus day when it is not today, across a month', () => {
+    const now = day('2026-12-09')
+    for (const from of ['day', 'week', 'month'] as const) {
+      const { start, end } = viewRange(
+        '3day',
+        switchAnchor(from, '3day', day('2027-01-01', 0), now),
+      )
+      expect([iso(start), iso(end)]).toEqual(['2026-12-31', '2027-01-02'])
+    }
+  })
+
+  it('round-trips Day → 3 days → Day on the same day, today or not', () => {
+    const now = day('2026-12-09')
+    for (const focus of ['2026-12-09', '2026-12-20']) {
+      const threeDays = switchAnchor('day', '3day', day(focus, 0), now)
+      expect(iso(switchAnchor('3day', 'day', threeDays, now))).toBe(focus)
+    }
+  })
+
+  it('keeps the anchor when staying on a view or switching between Day, Week and Month', () => {
     const now = day('2026-12-09')
     const yesterday = day('2026-12-08', 0)
-    expect(switchAnchor('3day', '3day', yesterday, now)).toBe(yesterday)
+    for (const view of ['day', '3day', 'week', 'month'] as const) {
+      expect(switchAnchor(view, view, yesterday, now)).toBe(yesterday)
+    }
     for (const from of ['day', 'week', 'month'] as const) {
-      for (const to of ['day', '3day', 'week', 'month'] as const) {
+      for (const to of ['day', 'week', 'month'] as const) {
         expect(switchAnchor(from, to, yesterday, now)).toBe(yesterday)
       }
     }

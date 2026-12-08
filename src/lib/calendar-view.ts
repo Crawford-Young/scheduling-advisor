@@ -11,6 +11,12 @@ import { localDayDiff } from '@/lib/calendar-shift'
 
 export type CalendarView = 'day' | '3day' | 'week' | 'month'
 
+/**
+ * The sleeping-hours switch (the desktop toggle, the phone view menu's item):
+ * it reads as what it shows, on = the shaded sleeping hours are visible.
+ */
+export const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
+
 /** localStorage key holding the view this device last picked. */
 export const CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
 
@@ -55,8 +61,8 @@ function localDay(date: Date, offsetDays = 0): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays)
 }
 
-/** 3 days start this many days from today when they show it: on yesterday. */
-const THREE_DAY_TODAY_OFFSET = -1
+/** 3 days are centred on their focus day: they start this many days from it. */
+const THREE_DAY_LEAD = -1
 
 /**
  * The anchor that shows `now` (Today, and a calendar opened with no date):
@@ -64,18 +70,24 @@ const THREE_DAY_TODAY_OFFSET = -1
  * "yesterday, today, and day after"); every other view anchors on today.
  */
 export function todayAnchor(view: CalendarView, now: Date): Date {
-  return localDay(now, view === '3day' ? THREE_DAY_TODAY_OFFSET : 0)
+  return localDay(now, view === '3day' ? THREE_DAY_LEAD : 0)
 }
 
 /**
- * The anchor a switch from `from` to `to` lands on. Leaving 3 days that show
- * today opens the next view on today, since their first day may be yesterday
- * (last week, last month); every other switch keeps the anchor, so a user who
- * moved elsewhere keeps their place.
+ * The anchor a switch from `from` to `to` lands on. Entering 3 days centres
+ * them on the anchor (owner ruling: today gives yesterday, today, tomorrow).
+ * Leaving 3 days opens the next view on today when they show it (their first
+ * day may be yesterday: last week, last month), else on their middle day, so
+ * Day → 3 days → Day comes back to the same day. A switch between Day, Week
+ * and Month keeps the anchor, so a user who moved elsewhere keeps their place.
  */
 export function switchAnchor(from: CalendarView, to: CalendarView, anchor: Date, now: Date): Date {
-  if (from !== '3day' || to === '3day') return anchor
-  return pickedCell(from, anchor, now) === null ? anchor : todayAnchor(to, now)
+  if (from === to) return anchor
+  if (to === '3day') return localDay(anchor, THREE_DAY_LEAD)
+  if (from !== '3day') return anchor
+  return pickedCell(from, anchor, now) === null
+    ? localDay(anchor, -THREE_DAY_LEAD)
+    : todayAnchor(to, now)
 }
 
 /**

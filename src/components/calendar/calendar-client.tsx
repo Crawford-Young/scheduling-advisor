@@ -35,7 +35,7 @@ import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
-import { pickedCell, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
+import { pickedCell, SLEEP_TOGGLE_LABEL, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -221,9 +221,6 @@ const MONTH_FILL_CLASS = cn(
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
-
-/** The sleep toggle's label: it reads as what it shows, on = the shaded sleeping hours are visible. */
-const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
 
 /**
  * Collects the items one task hands over and flushes them together in a
@@ -831,6 +828,23 @@ export function CalendarClient({
     )
   }
 
+  // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  const addMenu = (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button type="button" size="icon" className="h-11 w-11 shrink-0" aria-label="Add">
+          <Plus className="size-5" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={openNewEvent}>Event</DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
+          Habit
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
     <>
       {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
@@ -838,7 +852,15 @@ export function CalendarClient({
           stays where a populated week has it; on phones it takes a full row
           above the actions. It reads the persisted `events` prop, so an
           optimistic drag-create keeps it until the refresh lands. */}
-      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+      {/* Below md the navigator's one-row header holds Add and the sleep
+          switch (cybond-specs#18), so this row shows there only for the cue.
+          CSS, not the width hook, so the server render already has the shape. */}
+      <div
+        className={cn(
+          'mb-4 flex flex-wrap items-center gap-x-4 gap-y-3',
+          events.length > 0 && 'max-md:hidden',
+        )}
+      >
         {events.length === 0 && (
           <p
             data-testid="calendar-empty-cue"
@@ -859,21 +881,9 @@ export function CalendarClient({
           </p>
         )}
         {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-4">
+        <div className="ml-auto flex items-center gap-4 max-md:hidden">
           <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="icon" className="h-11 w-11" aria-label="Add">
-                <Plus className="size-5" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={openNewEvent}>Event</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
-                Habit
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {addMenu}
         </div>
       </div>
 
@@ -883,6 +893,9 @@ export function CalendarClient({
           initialDate={date}
           eventStarts={eventStarts}
           onCreate={openNewEvent}
+          showSleep={showFullDay}
+          onShowSleepChange={setShowFullDay}
+          addMenu={addMenu}
         >
           {renderView}
         </CalendarNavigator>

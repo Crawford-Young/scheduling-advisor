@@ -1,10 +1,17 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import {
   Button,
   CalendarViewSwitcher,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   MiniMonth,
   Popover,
   PopoverContent,
@@ -17,6 +24,7 @@ import {
   isTypingTarget,
   rangeTitle,
   shortcutFor,
+  SLEEP_TOGGLE_LABEL,
   stepAnchor,
   switchAnchor,
   SWITCHER_LABELS,
@@ -27,7 +35,9 @@ import {
   type ShortcutAction,
 } from '@/lib/calendar-view'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
-import { isPhoneWidth } from '@/lib/phone-width'
+import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
@@ -58,6 +68,11 @@ interface CalendarNavigatorProps {
   readonly eventStarts: readonly string[]
   /** The `c` shortcut: open the new event dialog. */
   readonly onCreate: () => void
+  /** Whether the grid shows the sleeping hours; a phone switches it from the view menu. */
+  readonly showSleep: boolean
+  readonly onShowSleepChange: (show: boolean) => void
+  /** The page's Add menu, which a phone's one-row header ends with (desktop keeps it above). */
+  readonly addMenu: React.ReactNode
   readonly children: (nav: CalendarNav) => React.ReactNode
 }
 
@@ -67,6 +82,21 @@ const STEP_NOUNS: Readonly<Record<CalendarView, string>> = {
   week: 'week',
   month: 'month',
 }
+
+/** The phone view menu's items, in the desktop switcher's order and wording. */
+const VIEW_LABELS: Readonly<Record<CalendarView, string>> = {
+  day: 'Day',
+  '3day': '3 days',
+  week: 'Week',
+  month: 'Month',
+}
+const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
+
+/**
+ * A phone's step buttons: 44px tall but narrower, so the one-row header
+ * leaves its title room for two lines of the longest range.
+ */
+const STEP_PHONE_WIDTH = 'w-9'
 
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
@@ -121,9 +151,13 @@ export function CalendarNavigator({
   initialDate,
   eventStarts,
   onCreate,
+  showSleep,
+  onShowSleepChange,
+  addMenu,
   children,
 }: CalendarNavigatorProps): React.JSX.Element {
   const router = useRouter()
+  const phone = useMediaQuery(PHONE_QUERY)
   const [view, setView] = React.useState<CalendarView>(() =>
     initialView(urlView, readStoredView(), isPhoneWidth()),
   )
@@ -219,13 +253,15 @@ export function CalendarNavigator({
       {/* The header lays out by its own width (a container query), not the
           viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
       <div className="@container flex min-w-0 grow flex-col">
-        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
-          <div className="flex items-center gap-1">
+        <div
+          className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
+        >
+          <div className="flex shrink-0 items-center gap-1">
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="h-11 w-11"
+              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Previous ${noun}`}
               onClick={() => navigate(view, stepAnchor(view, anchor, -1))}
             >
@@ -234,7 +270,7 @@ export function CalendarNavigator({
             <Button
               type="button"
               variant="outline"
-              className="h-11"
+              className={cn('h-11', phone && 'px-3')}
               onClick={() => navigate(view, todayAnchor(view, new Date()))}
             >
               Today
@@ -243,7 +279,7 @@ export function CalendarNavigator({
               type="button"
               variant="ghost"
               size="icon"
-              className="h-11 w-11"
+              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Next ${noun}`}
               onClick={() => navigate(view, stepAnchor(view, anchor, 1))}
             >
@@ -253,7 +289,8 @@ export function CalendarNavigator({
           {/* A zero-basis slot: a long title wraps inside its 44px button
               instead of taking a row of its own. Under a 600px header the
               switcher takes the second row, so the title keeps ~150px (two
-              lines) or more and the header CalendarHeaderSkeleton's height. */}
+              lines) or more and the header CalendarHeaderSkeleton's height;
+              a phone's one row sets it a step smaller to fit two lines. */}
           <div className="min-w-0 flex-1">
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
@@ -261,7 +298,10 @@ export function CalendarNavigator({
                   ref={titleRef}
                   type="button"
                   variant="ghost"
-                  className="h-11 max-w-full justify-start px-2 text-left text-base leading-tight font-semibold whitespace-normal"
+                  className={cn(
+                    'h-11 max-w-full justify-start text-left leading-tight font-semibold whitespace-normal',
+                    phone ? 'px-1.5 text-sm' : 'px-2 text-base',
+                  )}
                   aria-label={`Choose date, ${title}`}
                 >
                   {title}
@@ -282,13 +322,54 @@ export function CalendarNavigator({
           <span className="sr-only" aria-live="polite">
             {title}
           </span>
-          <CalendarViewSwitcher
-            value={toSwitcherValue(view)}
-            onValueChange={(next) => switchView(fromSwitcherValue(next))}
-            labels={SWITCHER_LABELS}
-            size="lg"
-            className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
-          />
+          {phone ? (
+            <>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-11 w-11 shrink-0"
+                    aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
+                  >
+                    <CalendarDays className="size-5" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup value={view}>
+                    {VIEW_ORDER.map((item) => (
+                      <DropdownMenuRadioItem
+                        key={item}
+                        value={item}
+                        className="min-h-11"
+                        onSelect={() => switchView(item)}
+                      >
+                        {VIEW_LABELS[item]}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    className="min-h-11"
+                    checked={showSleep}
+                    onCheckedChange={onShowSleepChange}
+                  >
+                    {SLEEP_TOGGLE_LABEL}
+                  </DropdownMenuCheckboxItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {addMenu}
+            </>
+          ) : (
+            <CalendarViewSwitcher
+              value={toSwitcherValue(view)}
+              onValueChange={(next) => switchView(fromSwitcherValue(next))}
+              labels={SWITCHER_LABELS}
+              size="lg"
+              className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
+            />
+          )}
         </div>
         {children({
           view,

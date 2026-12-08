@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { CalendarClient } from './calendar-client'
@@ -1058,6 +1058,19 @@ describe('CalendarClient — empty calendar cue', () => {
     renderWith(EVENTS)
     expect(screen.queryByTestId('calendar-empty-cue')).not.toBeInTheDocument()
   })
+
+  // Below md the actions live in the navigator's header, so a row with no cue
+  // would only be an empty 16px gap there.
+  it('hides the toolbar row below md once there are events, keeping it for the cue', () => {
+    renderWith(EVENTS)
+    const row = screen.getByRole('button', { name: 'Add' }).parentElement!.parentElement!
+    expect(row).toHaveClass('max-md:hidden')
+
+    cleanup()
+    renderWith([])
+    const emptyRow = screen.getByTestId('calendar-empty-cue').parentElement!
+    expect(emptyRow).not.toHaveClass('max-md:hidden')
+  })
 })
 
 // ── toLibraryEvent mapping ───────────────────────────────────────────────────
@@ -2034,6 +2047,23 @@ describe('CalendarClient — header Add menu', () => {
     expect(actions).toContainElement(screen.getByRole('button', { name: 'sleep-toggle' }))
     expect(actions).toHaveClass('gap-4')
   })
+
+  // Below md the navigator's one-row header ends with the same Add menu and
+  // its view menu holds the sleep switch, so this cluster hides there.
+  it('hides the cluster below md and hands the navigator the same Add menu', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const actions = screen.getByRole('button', { name: 'Add' }).parentElement!
+    expect(actions).toHaveClass('max-md:hidden')
+
+    cleanup()
+    render(<>{nav.props?.addMenu as React.ReactNode}</>)
+    const add = screen.getByRole('button', { name: 'Add' })
+    expect(add).toHaveClass('h-11', 'w-11')
+    await user.click(add)
+    const items = within(screen.getByRole('menu')).getAllByRole('menuitem')
+    expect(items.map((item) => item.textContent)).toEqual(['Event', 'Habit'])
+  })
 })
 
 // ── Add menu: Event ─────────────────────────────────────────────────────────
@@ -2670,6 +2700,22 @@ describe('CalendarClient — sleep toggle', () => {
     expect(view.dataset.sleepEnabled).toBe('true')
     expect(view.dataset.hourStart).toBe('0')
     expect(view.dataset.hourCount).toBe('24')
+  })
+
+  // A phone's switch sits in the navigator's view menu (cybond-specs#18).
+  it("shares the state with the navigator's phone switch, both ways", async () => {
+    const user = userEvent.setup()
+    renderClient()
+    const view = screen.getByTestId('week-calendar-view')
+    expect(nav.props?.showSleep).toBe(false)
+
+    act(() => (nav.props?.onShowSleepChange as (show: boolean) => void)(true))
+
+    expect(view.dataset.sleepEnabled).toBe('true')
+    expect(nav.props?.showSleep).toBe(true)
+    expect(screen.getByRole('button', { name: 'sleep-toggle' }).dataset.enabled).toBe('true')
+    await user.click(screen.getByRole('button', { name: 'sleep-toggle' }))
+    expect(nav.props?.showSleep).toBe(false)
   })
 })
 
