@@ -334,6 +334,12 @@ describe('src/server/core boundary', () => {
     expect(offending.map(relative)).toEqual([])
   })
 
+  it('no core file reaches the profile queries, the only cross-user reads', () => {
+    expect(existsSync(PROFILE_QUERIES)).toBe(true)
+    const offending = coreFiles.filter((file) => walkFrom(file).bundled.has(PROFILE_QUERIES))
+    expect(offending.map(relative)).toEqual([])
+  })
+
   it('no client module reaches src/server/core through value imports', () => {
     const offending = clientFiles.flatMap((file) =>
       [...walkFrom(file).bundled]
@@ -370,6 +376,7 @@ describe('src/server/core boundary', () => {
   })
 })
 
+const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
 const ACTION_FIXTURE = path.join(SRC, 'server', 'actions', 'fixture.ts')
 const CLIENT_FIXTURE = path.join(SRC, 'components', 'fixture.tsx')
 const CORE_EVENTS = path.join(CORE_DIR, 'events.ts')
@@ -519,6 +526,11 @@ describe('the scan helpers', () => {
     )
     expect([...walk.bundled].filter(isCore)).toEqual([])
     expect([...walk.serverReferences].map(relative)).toEqual(['src/server/actions/events.ts'])
+  })
+
+  it('the walk reaches the profile queries from a module that imports them', () => {
+    const walk = walkFixture("import { escapeLikePattern } from '@/server/queries/profile'")
+    expect([...walk.bundled]).toContain(PROFILE_QUERIES)
   })
 
   it('the walk reports a dynamic import it cannot follow', () => {

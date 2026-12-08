@@ -17,15 +17,28 @@ interface Condition {
   readonly val?: unknown
   readonly args?: readonly (Condition | undefined)[]
 }
+interface OrderTerm {
+  readonly op?: string
+  readonly col?: Column
+  readonly table?: string
+  readonly name?: string
+  readonly text?: string
+  readonly values?: readonly unknown[]
+}
 interface RecordedQuery {
   readonly table: string
+  /** The keys of the select shape; undefined for a whole-row select. */
+  readonly columns: readonly string[] | undefined
   readonly where: Condition | undefined
+  readonly orderBy: readonly OrderTerm[]
   readonly limit: number | undefined
 }
 
 const fake = vi.hoisted(() => {
   const tables: Record<string, Row[]> = {}
   const queries: RecordedQuery[] = []
+  // Set `error` and every query rejects with it, as a lost connection would.
+  const failure: { error?: unknown } = {}
 
   const table = (name: string): Record<string, Column> & { readonly tableName: string } =>
     new Proxy({ tableName: name } as Record<string, Column> & { readonly tableName: string }, {
@@ -78,9 +91,12 @@ const fake = vi.hoisted(() => {
     from: (source: { readonly tableName: string }) => {
       let where: Condition | undefined
       let order: Column | undefined
+      let orderBy: readonly OrderTerm[] = []
       let limit: number | undefined
       const run = (): Row[] => {
-        queries.push({ table: source.tableName, where, limit })
+        const columns = shape === undefined ? undefined : Object.keys(shape)
+        queries.push({ table: source.tableName, columns, where, orderBy, limit })
+        if ('error' in failure) throw failure.error
         let rows = (tables[source.tableName] ?? []).filter((row) => matches(row, where))
         if (order !== undefined) {
           const key = order.name
@@ -98,6 +114,7 @@ const fake = vi.hoisted(() => {
           return query
         },
         orderBy: (...terms: (Column | Condition)[]) => {
+          orderBy = terms as readonly OrderTerm[]
           const first = terms.find((term) => 'name' in term || term.op === 'asc')
           if (first !== undefined) order = 'name' in first ? first : first.col
           return query
@@ -113,14 +130,14 @@ const fake = vi.hoisted(() => {
     },
   })
 
-  return { tables, queries, table, db: { select } }
+  return { tables, queries, failure, table, db: { select } }
 })
 
 const mockAuth = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
-vi.mock('@/server/queries/friends', () => ({ getFriendshipBetween: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
 vi.mock('@/db', () => ({ db: fake.db }))
 vi.mock('@/db/schema', () => ({
   events: fake.table('events'),
@@ -134,7 +151,12 @@ vi.mock('drizzle-orm', () => {
   const group =
     (op: string) =>
     (...args: unknown[]) => ({ op, args })
-  const sql = Object.assign(() => ({ op: 'sql' }), { raw: () => ({ op: 'sql' }) })
+  // A tagged template is recorded as its text, each interpolation a `?`.
+  const sql = (strings: readonly string[], ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })
   return {
     and: group('and'),
     or: group('or'),
@@ -150,10 +172,13 @@ vi.mock('drizzle-orm', () => {
   }
 })
 
+import { logger } from '@/lib/logger'
 import { reportMessage } from '@/lib/report-error'
 import { wholeEventResults } from '@/lib/day-check-in'
 import {
+  MAX_SCHEDULE_EVENTS,
   NOT_FOUND,
+  READ_FAILED,
   getDayRatingsFor,
   getEventFor,
   getHabitsFor,
@@ -178,6 +203,7 @@ const MISSING = '99999999-9999-4999-8999-999999999999'
 
 // Invisible characters are written as code points so the source stays readable.
 const RLO = String.fromCodePoint(0x202e)
+const NUL = String.fromCodePoint(0)
 const ELLIPSIS = String.fromCodePoint(0x2026)
 
 const EVENT_KEYS = [
@@ -196,6 +222,7 @@ const EVENT_KEYS = [
 ]
 const SUMMARY_KEYS = ['allDay', 'endAt', 'id', 'location', 'startAt', 'status', 'title']
 const HABIT_KEYS = ['completedThisWeek', 'id', 'nextEventAt', 'pattern', 'title', 'weeklyTarget']
+const RATING_KEYS = ['date', 'rating']
 const EVENT_UNTRUSTED = ['title', 'description', 'location', 'details']
 
 // Keys that must never leave the core, whatever the row holds.
@@ -316,11 +343,11 @@ function seed(): void {
   ]
   fake.tables.checkIns = []
   fake.tables.dayRatings = [
-    { id: 'r1', userId: USER_A, date: '2026-12-06', rating: 4 },
-    { id: 'r2', userId: USER_A, date: '2026-12-05', rating: 2 },
-    { id: 'r3', userId: USER_A, date: '2026-09-01', rating: 1 },
-    { id: 'r4', userId: USER_B, date: '2026-12-06', rating: 5 },
-    { id: 'r5', userId: USER_B, date: '2026-12-04', rating: 3 },
+    { id: 'r1', userId: USER_A, date: '2026-12-06', rating: 4, note: 'A private note' },
+    { id: 'r2', userId: USER_A, date: '2026-12-05', rating: 2, note: 'A private note' },
+    { id: 'r3', userId: USER_A, date: '2026-09-01', rating: 1, note: null },
+    { id: 'r4', userId: USER_B, date: '2026-12-06', rating: 5, note: 'B secret note' },
+    { id: 'r5', userId: USER_B, date: '2026-12-04', rating: 3, note: 'B secret note' },
   ]
 }
 
@@ -359,10 +386,58 @@ function expectNoForbiddenKeys(value: unknown): void {
   for (const key of FORBIDDEN) expect(text).not.toContain(`"${key}"`)
 }
 
+/** The value a query on `table` compares `column` with under `op`. */
+function boundValue(table: string, op: string, column: string): unknown {
+  const where = fake.queries.find((query) => query.table === table)?.where
+  return where?.args?.find((arg) => arg?.op === op && arg.col?.name === column)?.val
+}
+
+// What a driver error carries: the statement and its bound values.
+const DB_SECRET = 'select "title" from "events" where "user_id" = $1 -- params: secret-param'
+
+/** The five reads, each with an input that reaches the database. */
+const READS = [
+  ['getScheduleFor', () => getScheduleFor(USER_A, { from: '2026-12-07', to: '2026-12-07' })],
+  ['searchEventsFor', () => searchEventsFor(USER_A, { query: 'dentist' })],
+  ['getEventFor', () => getEventFor(USER_A, { id: A_EVENT })],
+  ['getHabitsFor', () => getHabitsFor(USER_A)],
+  ['getDayRatingsFor', () => getDayRatingsFor(USER_A, { from: '2026-12-01', to: '2026-12-07' })],
+] as const
+
 beforeEach(() => {
   vi.clearAllMocks()
   fake.queries.length = 0
+  delete fake.failure.error
   seed()
+})
+
+describe('a database failure', () => {
+  it.each(READS)('%s answers a generic error and logs ids only', async (read, run) => {
+    fake.failure.error = new Error(`Failed query: ${DB_SECRET}`)
+    expect(await run()).toEqual({ error: READ_FAILED })
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_A, read, errorName: 'Error' },
+      'A read failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret-param')
+  })
+
+  it('names a thrown value that is not an Error as unknown, and never logs it', async () => {
+    fake.failure.error = DB_SECRET
+    expect(await getDayRatingsFor(USER_A, { from: '2026-12-01', to: '2026-12-07' })).toEqual({
+      error: READ_FAILED,
+    })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_A, read: 'getDayRatingsFor', errorName: 'unknown' },
+      'A read failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret-param')
+  })
+
+  it('says nothing that tells a failure apart by its cause', () => {
+    expect(READ_FAILED).toBe('Could not read that. Try again.')
+  })
 })
 
 afterEach(() => {
@@ -377,7 +452,13 @@ describe('getScheduleFor', () => {
     expect(result.timeZone).toBe(A_ZONE)
     expect(result.events.map((e) => e.id)).toEqual([A_SERIES_EVENT, A_EVENT, A_LATE_EVENT])
     expect(result.untrustedFields).toEqual(EVENT_UNTRUSTED)
-    expect(Object.keys(result).sort()).toEqual(['events', 'timeZone', 'untrustedFields'])
+    expect(result.truncated).toBe(false)
+    expect(Object.keys(result).sort()).toEqual([
+      'events',
+      'timeZone',
+      'truncated',
+      'untrustedFields',
+    ])
     expectEveryQueryBound(USER_A)
     expect(mockAuth).not.toHaveBeenCalled()
   })
@@ -418,6 +499,78 @@ describe('getScheduleFor', () => {
     expect(fake.queries.map((q) => q.table)).toEqual(['events'])
   })
 
+  it.each([
+    'Asia/Kolkata',
+    'Europe/Kyiv',
+    'Etc/UTC',
+    'America/Argentina/Buenos_Aires',
+    'US/Eastern',
+    'GMT',
+  ])('accepts the IANA name %s', async (timeZone) => {
+    expect(await getScheduleFor(USER_A, { ...DAY, timeZone })).toHaveProperty('data')
+  })
+
+  it('reads a zone name in any case and answers in the spelling Intl resolves', async () => {
+    const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: ' america/new_york ' }))
+    expect(result.timeZone).toBe(A_ZONE)
+    expect(result.events.map((e) => e.id)).toEqual([A_SERIES_EVENT, A_EVENT, A_LATE_EVENT])
+  })
+
+  it('reads a stored Asia/Kolkata day from 18:30 UTC the evening before', async () => {
+    fake.tables.users![0]!.timezone = 'Asia/Kolkata'
+    const result = data(await getScheduleFor(USER_A, DAY))
+    // Older zone data spells it Asia/Calcutta; either is the same clock.
+    expect(['Asia/Kolkata', 'Asia/Calcutta']).toContain(result.timeZone)
+    expect(boundValue('events', 'gte', 'startAt')).toEqual(new Date('2026-12-06T18:30:00Z'))
+    expect(boundValue('events', 'lt', 'startAt')).toEqual(new Date('2026-12-07T18:30:00Z'))
+  })
+
+  it('cuts a range at the row cap, earliest first, and says so', async () => {
+    const start = Date.parse('2026-12-07T00:00:00Z')
+    const MINUTE_MS = 60_000
+    const count = MAX_SCHEDULE_EVENTS + 2
+    // Seeded latest first, so the order comes from the query and not the table.
+    fake.tables.events = Array.from({ length: count }, (_, i) =>
+      eventRow({
+        id: `event-${count - 1 - i}`,
+        startAt: new Date(start + (count - 1 - i) * MINUTE_MS),
+      }),
+    )
+    const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
+    expect(MAX_SCHEDULE_EVENTS).toBe(500)
+    expect(result.truncated).toBe(true)
+    expect(result.events).toHaveLength(MAX_SCHEDULE_EVENTS)
+    expect(result.events[0]!.id).toBe('event-0')
+    expect(result.events.at(-1)!.id).toBe(`event-${MAX_SCHEDULE_EVENTS - 1}`)
+    expect(fake.queries[0]!.limit).toBe(MAX_SCHEDULE_EVENTS + 1)
+    expect(fake.queries[0]!.orderBy).toEqual([
+      { op: 'asc', col: { table: 'events', name: 'startAt' } },
+      { op: 'asc', col: { table: 'events', name: 'id' } },
+    ])
+  })
+
+  it('does not call a range of exactly the row cap truncated', async () => {
+    const start = Date.parse('2026-12-07T00:00:00Z')
+    fake.tables.events = Array.from({ length: MAX_SCHEDULE_EVENTS }, (_, i) =>
+      eventRow({ id: `event-${i}`, startAt: new Date(start + i) }),
+    )
+    const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
+    expect(result.truncated).toBe(false)
+    expect(result.events).toHaveLength(MAX_SCHEDULE_EVENTS)
+  })
+
+  it('accepts the years 2000 to 2100 and answers an error, never a throw, outside them', async () => {
+    for (const day of ['2000-01-01', '2100-12-31']) {
+      expect(await getScheduleFor(USER_A, { from: day, to: day })).toHaveProperty('data')
+    }
+    fake.queries.length = 0
+    for (const day of ['9999-12-31', '0099-12-31', '1999-12-31', '2101-01-01']) {
+      expect(await getScheduleFor(USER_A, { from: day, to: day })).toHaveProperty('error')
+    }
+    expect(fake.queries).toEqual([])
+    expect(logger.error).not.toHaveBeenCalled()
+  })
+
   it('falls back to UTC when the stored zone is unusable or the user row is gone', async () => {
     fake.tables.users![0]!.timezone = 'Mars/Phobos'
     expect(data(await getScheduleFor(USER_A, DAY)).timeZone).toBe('UTC')
@@ -454,7 +607,11 @@ describe('getScheduleFor', () => {
       { from: '12/07/2026', to: '2026-12-07' },
       { from: '2026-12-07' },
       { ...DAY, timeZone: 'Not/AZone' },
-      { ...DAY, timeZone: 'america/new_york' },
+      { ...DAY, timeZone: 'Mars/Phobos' },
+      { ...DAY, timeZone: '' },
+      { ...DAY, timeZone: '   ' },
+      { ...DAY, timeZone: 'x'.repeat(65) },
+      { ...DAY, timeZone: 5 },
       null,
     ]) {
       expect(await getScheduleFor(USER_A, input)).toHaveProperty('error')
@@ -512,6 +669,19 @@ describe('searchEventsFor', () => {
     expect(found!.location).toHaveLength(200)
   })
 
+  it('asks for the app’s search order: timed first, upcoming first, nearest first', async () => {
+    vi.useFakeTimers()
+    const now = new Date('2026-12-08T14:00:00Z')
+    vi.setSystemTime(now)
+    await searchEventsFor(USER_A, { query: 'dentist' })
+    const startAt = { table: 'events', name: 'startAt' }
+    expect(fake.queries[0]!.orderBy).toEqual([
+      { op: 'sql', text: '? IS NULL', values: [startAt] },
+      { op: 'sql', text: '? < ?', values: [startAt, now] },
+      { op: 'sql', text: 'ABS(EXTRACT(EPOCH FROM (? - ?)))', values: [startAt, now] },
+    ])
+  })
+
   it('returns 10 by default and at most the limit asked for', async () => {
     fake.tables.events = Array.from({ length: 30 }, (_, i) =>
       eventRow({ id: `11111111-1111-4111-8111-0000000000${String(i).padStart(2, '0')}` }),
@@ -534,6 +704,8 @@ describe('searchEventsFor', () => {
       { query: 'dentist', limit: '5' },
       { query: '   ' },
       { query: 'q'.repeat(101) },
+      { query: `den${NUL}tist` },
+      { query: NUL },
       { query: 'dentist', userId: USER_B },
       {},
     ]) {
@@ -697,6 +869,16 @@ describe('getHabitsFor', () => {
     expect(data(await getHabitsFor(USER_A)).habits[0]!.completedThisWeek).toBe(1)
   })
 
+  it('loads occurrences from the start of the caller’s week on, never the whole history', async () => {
+    await getHabitsFor(USER_A)
+    // Sunday 6 Dec 2026, 00:00 in New York.
+    expect(boundValue('events', 'gte', 'startAt')).toEqual(new Date('2026-12-06T05:00:00Z'))
+    fake.queries.length = 0
+    fake.tables.users![0]!.timezone = 'UTC'
+    await getHabitsFor(USER_A)
+    expect(boundValue('events', 'gte', 'startAt')).toEqual(new Date('2026-12-06T00:00:00Z'))
+  })
+
   it('cleans a habit title and leaves untracked series out', async () => {
     fake.tables.eventSeries = [
       seriesRow({ title: `Run${RLO} now` }),
@@ -723,8 +905,26 @@ describe('getDayRatingsFor', () => {
       ],
       untrustedFields: [],
     })
+    for (const rating of result.ratings) expect(Object.keys(rating).sort()).toEqual(RATING_KEYS)
     expectEveryQueryBound(USER_A)
     expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  it('selects the date and the rating and nothing else: a note never leaves the database', async () => {
+    const result = await getDayRatingsFor(USER_A, RANGE)
+    expect(fake.queries.map((q) => q.columns)).toEqual([RATING_KEYS])
+    expect(JSON.stringify(result)).not.toContain('note')
+  })
+
+  it('accepts the years 2000 to 2100 and answers an error, never a throw, outside them', async () => {
+    for (const day of ['2000-01-01', '2100-12-31']) {
+      expect(await getDayRatingsFor(USER_A, { from: day, to: day })).toHaveProperty('data')
+    }
+    fake.queries.length = 0
+    for (const day of ['9999-12-31', '0099-12-31', '1999-12-31', '2101-01-01']) {
+      expect(await getDayRatingsFor(USER_A, { from: day, to: day })).toHaveProperty('error')
+    }
+    expect(fake.queries).toEqual([])
   })
 
   it('returns nothing of user B’s and never reads the users table (no birth year)', async () => {

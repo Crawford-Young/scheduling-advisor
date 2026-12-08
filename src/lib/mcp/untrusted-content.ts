@@ -27,22 +27,46 @@ const CONTROL_CHARACTERS = /\p{Cc}/gu
 // Bidi controls: the Arabic letter mark, the direction marks, the embeddings
 // and overrides (U+202A to U+202E) and the isolates (U+2066 to U+2069).
 const BIDI_CONTROLS = /\p{Bidi_Control}/gu
+// Characters that draw nothing and so can hide text from the person reading
+// while a model still reads it: the soft hyphen (AD), the Hangul fillers
+// (115F, 1160, 3164), the Mongolian vowel separator (180E), the zero-width
+// space (200B), the word joiner and invisible operators (2060 to 2064), the
+// deprecated format characters (206A to 206F), the byte-order mark (FEFF),
+// the interlinear annotation marks (FFF9 to FFFB), the whole tag block (E0000
+// to E007F, which spells hidden ASCII) and the variation selector supplement
+// (E0100 to E01EF). Written as code-point escapes so no invisible character
+// sits in this file.
+//
+// KEPT on purpose: the zero-width joiner and non-joiner (200D, 200C), which
+// emoji sequences, Indic scripts and Persian need, and the variation
+// selectors FE00 to FE0F, which pick an emoji's presentation.
+const INVISIBLE_CHARACTERS =
+  /[\u{AD}\u{115F}\u{1160}\u{180E}\u{200B}\u{2060}-\u{2064}\u{206A}-\u{206F}\u{3164}\u{FEFF}\u{FFF9}-\u{FFFB}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu
+
+/** The shortest cap that can hold anything: one character. */
+const MIN_CAP = 1
 
 /**
  * `text` made safe to hand to an MCP client: breaks flattened to spaces,
- * control characters and bidi controls removed, trimmed, then cut to `max`
- * characters (code points, so an emoji is never halved). A cut ends with `…`
- * and the result, ellipsis included, never exceeds `max`.
+ * control characters, bidi controls and invisible characters removed,
+ * trimmed, then cut to `max` characters (code points, so an emoji is never
+ * halved). A cut ends with `…` and the result, ellipsis included, never
+ * exceeds `max`. A fractional `max` is floored; a `max` below one, or one
+ * that is not a number, answers the empty string.
  */
 export function sanitizeUntrusted(text: string, max: number): string {
+  const cap = Math.floor(max)
+  // Written as a negated `>=` so NaN lands here too.
+  if (!(cap >= MIN_CAP)) return ''
   const clean = text
     .replace(LINE_BREAKS, ' ')
     .replace(CONTROL_CHARACTERS, '')
     .replace(BIDI_CONTROLS, '')
+    .replace(INVISIBLE_CHARACTERS, '')
     .trim()
   const characters = Array.from(clean)
-  if (characters.length <= max) return clean
-  return characters.slice(0, max - ELLIPSIS.length).join('') + ELLIPSIS
+  if (characters.length <= cap) return clean
+  return characters.slice(0, cap - ELLIPSIS.length).join('') + ELLIPSIS
 }
 
 /** `sanitizeUntrusted` for a nullable column: null stays null. */
