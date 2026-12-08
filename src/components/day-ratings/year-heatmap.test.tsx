@@ -1,25 +1,31 @@
 import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { buildYearHeatmap } from '@/lib/day-rating-views'
 import { YearHeatmapView } from './year-heatmap'
 
 // Monday 7 December 2026: the last column holds only today.
 const TODAY = '2026-12-07'
 
-function renderMap(): ReturnType<typeof render> {
+function renderMap(onEditDay?: (date: string) => void): ReturnType<typeof render> {
   return render(
     <YearHeatmapView
       heatmap={buildYearHeatmap(TODAY, [
         { date: '2026-12-01', rating: 4 },
         { date: '2026-11-30', rating: 1 },
       ])}
+      onEditDay={onEditDay}
     />,
   )
 }
 
 function grid(): HTMLElement {
   return screen.getByRole('grid', { name: 'Your year of days' })
+}
+
+function day(name: RegExp): HTMLElement {
+  return screen.getByRole('gridcell', { name })
 }
 
 describe('YearHeatmapView', () => {
@@ -30,40 +36,77 @@ describe('YearHeatmapView', () => {
     expect(grid()).toHaveAttribute('aria-describedby', summary.id)
   })
 
-  it('names each day by its date and rating, or "not rated"', () => {
+  it('names each day by its date and rating, "not rated yet" or "missed"', () => {
     renderMap()
     expect(
       screen.getByRole('gridcell', { name: 'Tuesday, December 1, 2026: 4 of 5, Good' }),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: not rated' }),
+      screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: missed' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('gridcell', { name: 'Sunday, December 6, 2026: not rated yet' }),
     ).toBeInTheDocument()
   })
 
-  it('fills rated days with their rating token, unrated days grey', () => {
+  it('fills rated days with their rating token and missed days grey', () => {
     renderMap()
-    const good = screen.getByRole('gridcell', { name: /December 1, 2026/ })
+    const good = day(/December 1, 2026/)
     expect(good).toHaveClass('bg-rating-4')
     expect(good).toHaveAttribute('data-rating', '4')
-    const rough = screen.getByRole('gridcell', { name: /November 30, 2026/ })
-    expect(rough).toHaveClass('bg-rating-1')
-    const unrated = screen.getByRole('gridcell', { name: /December 2, 2026/ })
-    expect(unrated).toHaveClass('bg-rating-none')
-    expect(unrated).not.toHaveAttribute('data-rating')
+    expect(good).toHaveAttribute('data-state', 'rated')
+    expect(day(/November 30, 2026/)).toHaveClass('bg-rating-1')
+    const missed = day(/December 2, 2026/)
+    expect(missed).toHaveClass('bg-rating-none')
+    expect(missed).not.toHaveAttribute('data-rating')
+    expect(missed).toHaveAttribute('data-state', 'missed')
+  })
+
+  it('outlines today and yesterday while they are still open, never filled grey', () => {
+    renderMap()
+    for (const open of [day(/^Monday, December 7, 2026/), day(/^Sunday, December 6, 2026/)]) {
+      expect(open).toHaveAttribute('data-state', 'open')
+      expect(open).toHaveClass('border', 'border-muted-foreground')
+      expect(open).not.toHaveClass('bg-rating-none')
+    }
   })
 
   it('has one tab stop, today, and leaves the days after today blank and unfocusable', () => {
     renderMap()
     const cells = within(grid()).getAllByRole('gridcell')
-    expect(cells.filter((cell) => cell.tabIndex === 0)).toEqual([
-      screen.getByRole('gridcell', { name: /^Monday, December 7, 2026/ }),
-    ])
+    expect(cells.filter((cell) => cell.tabIndex === 0)).toEqual([day(/^Monday, December 7, 2026/)])
     const blanks = cells.filter((cell) => !cell.hasAttribute('aria-label'))
     expect(blanks).toHaveLength(6)
     for (const blank of blanks) {
       expect(blank).not.toHaveAttribute('tabindex')
       expect(blank).not.toHaveAttribute('data-cell')
     }
+  })
+
+  it('without onEditDay, every day is view-only', () => {
+    renderMap()
+    expect(day(/December 6, 2026/)).not.toHaveAttribute('aria-haspopup')
+    expect(screen.getByText('Tap or focus a square to read its day.')).toBeInTheDocument()
+  })
+
+  it('opens a day from the last 30 by tap or Enter; older days stay view-only', async () => {
+    const user = userEvent.setup()
+    const onEditDay = vi.fn()
+    renderMap(onEditDay)
+    expect(screen.getByText('Tap a day from the last 30 to rate it.')).toBeInTheDocument()
+    // Day 30 back opens a dialog; day 31 back does not.
+    const lastEditable = day(/November 7, 2026/)
+    const viewOnly = day(/November 6, 2026/)
+    expect(lastEditable).toHaveAttribute('aria-haspopup', 'dialog')
+    expect(viewOnly).not.toHaveAttribute('aria-haspopup')
+
+    await user.click(lastEditable)
+    expect(onEditDay).toHaveBeenLastCalledWith('2026-11-07')
+    await user.click(viewOnly)
+    expect(onEditDay).toHaveBeenCalledTimes(1)
+    day(/^Monday, December 7, 2026/).focus()
+    await user.keyboard('{Enter}')
+    expect(onEditDay).toHaveBeenLastCalledWith(TODAY)
   })
 
   it('scrolls sideways inside its own box, with hidden month and weekday labels', () => {
@@ -80,11 +123,14 @@ describe('YearHeatmapView', () => {
 
   it('sizes cells in rem', () => {
     renderMap()
-    expect(screen.getByRole('gridcell', { name: /December 2, 2026/ })).toHaveClass('size-3')
+    expect(day(/December 2, 2026/)).toHaveClass('size-3')
   })
 
-  it('has no axe violations', async () => {
-    const { container } = renderMap()
+  it('has no axe violations, view-only or editable', async () => {
+    const { container, unmount } = renderMap()
     expect(await axe(container)).toHaveNoViolations()
+    unmount()
+    const editable = renderMap(vi.fn())
+    expect(await axe(editable.container)).toHaveNoViolations()
   })
 })

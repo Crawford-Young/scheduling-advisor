@@ -1,0 +1,135 @@
+import * as React from 'react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DayRating } from '@/lib/day-rating'
+
+const setRatingMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/day-ratings', () => ({
+  setDayRating: (input: unknown) => setRatingMock(input),
+  clearDayRating: vi.fn(),
+}))
+
+import { DayRatingSheet } from './day-rating-sheet'
+
+const DATE = '2026-12-05'
+
+function Harness({
+  date = DATE,
+  rating = null,
+}: {
+  readonly date?: string
+  readonly rating?: DayRating | null
+}): React.JSX.Element {
+  const [open, setOpen] = React.useState(true)
+  const opener = React.useRef<HTMLButtonElement>(null)
+  return (
+    <>
+      <button ref={opener} type="button" onClick={() => setOpen(true)}>
+        Open
+      </button>
+      <DayRatingSheet
+        date={date}
+        rating={rating}
+        open={open}
+        onOpenChange={setOpen}
+        returnFocusRef={opener}
+      />
+    </>
+  )
+}
+
+function dialog(): HTMLElement {
+  return screen.getByRole('dialog', { name: 'Saturday, December 5, 2026' })
+}
+
+beforeEach(() => {
+  setRatingMock.mockReset().mockResolvedValue({ data: { date: DATE, rating: 2 } })
+})
+
+describe('DayRatingSheet', () => {
+  it('is a dialog named by the day, saying how saving works', () => {
+    render(<Harness />)
+    expect(dialog()).toHaveAccessibleDescription('Tap a rating to save it. Ratings stay private.')
+  })
+
+  it('rates the day it was opened for, as "this day"', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    const group = within(dialog()).getByRole('radiogroup', { name: 'How was this day?' })
+    await user.click(within(group).getByRole('radio', { name: 'Rate this day 2 of 5' }))
+    expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 2 })
+    expect(await within(dialog()).findByText('Rating saved.')).toBeInTheDocument()
+  })
+
+  it('shows the day’s saved rating and offers to clear it', () => {
+    render(<Harness rating={4} />)
+    expect(within(dialog()).getByRole('radio', { name: 'Rate this day 4 of 5' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    expect(within(dialog()).getByRole('button', { name: 'Clear rating' })).toBeInTheDocument()
+  })
+
+  it('closes with Done, a 44 px button, and with Escape, handing focus back', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    const done = within(dialog()).getByRole('button', { name: 'Done' })
+    expect(done).toHaveClass('min-h-11')
+    await user.click(done)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Open' }))
+    expect(dialog()).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Open' })).toHaveFocus()
+  })
+
+  it('leaves focus to Radix when there is nothing to hand it back to', async () => {
+    const user = userEvent.setup()
+    const nowhere = { current: null }
+    function Unanchored(): React.JSX.Element {
+      const [open, setOpen] = React.useState(true)
+      return (
+        <DayRatingSheet
+          date={DATE}
+          rating={null}
+          open={open}
+          onOpenChange={setOpen}
+          returnFocusRef={nowhere}
+        />
+      )
+    }
+    render(<Unanchored />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
+  it('keeps focus inside while open', async () => {
+    const user = userEvent.setup()
+    render(<Harness rating={4} />)
+    for (let step = 0; step < 4; step += 1) {
+      await user.tab()
+      expect(dialog()).toContainElement(document.activeElement as HTMLElement)
+    }
+  })
+
+  it('starts fresh for another day: no "Rating saved." carried over', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<Harness />)
+    await user.click(within(dialog()).getByRole('radio', { name: 'Rate this day 2 of 5' }))
+    await within(dialog()).findByText('Rating saved.')
+    rerender(<Harness date="2026-12-04" />)
+    const other = screen.getByRole('dialog', { name: 'Friday, December 4, 2026' })
+    expect(within(other).queryByText('Rating saved.')).toBeNull()
+  })
+
+  // The dialog itself: Radix hides the page behind it, which happy-dom's axe
+  // misreads; the browser sweep (day-ratings.spec.ts) covers the whole page.
+  it('has no axe violations', async () => {
+    render(<Harness rating={3} />)
+    expect(await axe(dialog())).toHaveNoViolations()
+  })
+})

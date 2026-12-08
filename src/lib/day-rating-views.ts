@@ -10,6 +10,8 @@ import {
   MAX_DAY_RATING,
   MIN_DAY_RATING,
   daysBefore,
+  isEditableDay,
+  isPromptDay,
   shiftDate,
   type DayRating,
 } from './day-rating'
@@ -102,10 +104,20 @@ function bucketOf(average: number): DayRating {
 
 // ---------------------------------------------------------------- year heatmap
 
+/**
+ * A heatmap day's state, computed on read: rated; open (today or yesterday,
+ * still to be rated); or missed (older, never rated). Nothing is stored for a
+ * missed day.
+ */
+export type HeatmapDayState = 'rated' | 'open' | 'missed'
+
 export interface HeatmapDay {
   readonly date: string
   readonly rating: DayRating | null
-  /** The cell's accessible name: the date and its rating, or "not rated". */
+  readonly state: HeatmapDayState
+  /** Within `RATING_EDIT_DAYS_BACK`: a tap opens the rating sheet; older days are view-only. */
+  readonly editable: boolean
+  /** The cell's accessible name: the date and its rating, "not rated yet" or "missed". */
   readonly label: string
 }
 
@@ -122,10 +134,27 @@ export interface YearHeatmap {
 
 const HEATMAP_WEEKS = HEATMAP_DAYS / DAYS_PER_WEEK
 
-function heatmapDay(date: string, rating: DayRating | null): HeatmapDay {
+/** "Tuesday, December 1, 2026": the long name of a local date. */
+export function longDayName(date: string): string {
+  return dayName.format(utc(date))
+}
+
+function heatmapDay(date: string, today: string, rating: DayRating | null): HeatmapDay {
+  const open = isPromptDay(date, today)
+  const state: HeatmapDayState = rating !== null ? 'rated' : open ? 'open' : 'missed'
   const verdict =
-    rating === null ? 'not rated' : `${rating} of ${MAX_DAY_RATING}, ${DAY_RATING_LABELS[rating]}`
-  return { date, rating, label: `${dayName.format(utc(date))}: ${verdict}` }
+    rating !== null
+      ? `${rating} of ${MAX_DAY_RATING}, ${DAY_RATING_LABELS[rating]}`
+      : open
+        ? 'not rated yet'
+        : 'missed'
+  return {
+    date,
+    rating,
+    state,
+    editable: isEditableDay(date, today),
+    label: `${longDayName(date)}: ${verdict}`,
+  }
 }
 
 /**
@@ -141,7 +170,7 @@ export function buildYearHeatmap(today: string, ratings: readonly RatedDay[]): Y
   const rows = Array.from({ length: DAYS_PER_WEEK }, (_, weekday) =>
     Array.from({ length: HEATMAP_WEEKS }, (_, column) => {
       const date = shiftDate(from, column * DAYS_PER_WEEK + weekday)
-      return date > today ? null : heatmapDay(date, byDate.get(date) ?? null)
+      return date > today ? null : heatmapDay(date, today, byDate.get(date) ?? null)
     }),
   )
   const months = Array.from({ length: HEATMAP_WEEKS }, (_, column) => {

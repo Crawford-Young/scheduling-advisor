@@ -1,10 +1,12 @@
 import * as React from 'react'
 import { cn } from '@/lib/utils'
-import { ratingSummaryText, type YearHeatmap } from '@/lib/day-rating-views'
+import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
+import { ratingSummaryText, type HeatmapDay, type YearHeatmap } from '@/lib/day-rating-views'
 import { RatingGrid } from './rating-grid'
 import {
   CELL_FOCUS_CLASS,
   NOT_RATED_CLASS,
+  OPEN_CLASS,
   RATING_FILL_CLASSES,
   gridCellProps,
 } from './rating-styles'
@@ -17,11 +19,27 @@ const SUMMARY_ID = 'your-year-summary'
 // Only every other weekday is labelled, as on GitHub, so the labels never crowd.
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
+const EDIT_HINT = `Tap a day from the last ${RATING_EDIT_DAYS_BACK} to rate it.`
+// What marks a cell that opens the rating sheet, for RatingGrid and for AT.
+const EDITABLE_CELL = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
+
 export interface YearHeatmapViewProps {
   readonly heatmap: YearHeatmap
+  /**
+   * Opens a day from the last `RATING_EDIT_DAYS_BACK` for rating (by its
+   * date); without it every day is view-only.
+   */
+  readonly onEditDay?: (date: string) => void
 }
 
-export function YearHeatmapView({ heatmap }: YearHeatmapViewProps): React.JSX.Element {
+/** Rated days take their rating's fill; a missed day is grey; an open one an outline. */
+function cellClass(day: HeatmapDay): string {
+  if (day.rating !== null) return RATING_FILL_CLASSES[day.rating]
+  return day.state === 'open' ? OPEN_CLASS : NOT_RATED_CLASS
+}
+
+export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): React.JSX.Element {
+  const editing = onEditDay !== undefined
   return (
     <div className="space-y-3">
       <p id={SUMMARY_ID} className="text-sm">
@@ -30,6 +48,8 @@ export function YearHeatmapView({ heatmap }: YearHeatmapViewProps): React.JSX.El
       <RatingGrid
         label="Your year of days"
         describedBy={SUMMARY_ID}
+        hint={editing ? EDIT_HINT : undefined}
+        onActivate={editing ? (cell) => onEditDay(cell.dataset.date!) : undefined}
         scroll
         className="flex w-max flex-col gap-0.75"
         aside={
@@ -70,12 +90,11 @@ export function YearHeatmapView({ heatmap }: YearHeatmapViewProps): React.JSX.El
                   key={day.date}
                   aria-label={day.label}
                   data-rating={day.rating ?? undefined}
+                  data-state={day.state}
+                  data-date={day.date}
+                  {...(editing && day.editable && EDITABLE_CELL)}
                   {...gridCellProps(rowIndex, colIndex, day.date === heatmap.today)}
-                  className={cn(
-                    'size-3 rounded-sm',
-                    CELL_FOCUS_CLASS,
-                    day.rating === null ? NOT_RATED_CLASS : RATING_FILL_CLASSES[day.rating],
-                  )}
+                  className={cn('size-3 rounded-sm', CELL_FOCUS_CLASS, cellClass(day))}
                 />
               ),
             )}

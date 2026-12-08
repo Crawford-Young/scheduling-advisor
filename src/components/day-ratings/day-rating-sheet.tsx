@@ -1,0 +1,75 @@
+'use client'
+
+import * as React from 'react'
+import {
+  Button,
+  Dialog,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/lib/ui'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import type { DayRating } from '@/lib/day-rating'
+import { longDayName } from '@/lib/day-rating-views'
+import { DayRatingEditor } from './day-rating-editor'
+
+// The small sheet a tapped day in the Your days heatmap opens: set, change or
+// clear one earlier day's rating, up to RATING_EDIT_DAYS_BACK days back. Radix
+// traps focus inside; on close focus goes back to the tapped square.
+
+export interface DayRatingSheetProps {
+  /** The day being rated, `YYYY-MM-DD`; kept while the sheet closes. */
+  readonly date: string
+  readonly rating: DayRating | null
+  readonly open: boolean
+  readonly onOpenChange: (open: boolean) => void
+  /**
+   * What gets focus back on close. A dialog with no Radix trigger would
+   * otherwise drop focus to <body>.
+   */
+  readonly returnFocusRef: React.RefObject<HTMLElement | null>
+}
+
+export function DayRatingSheet({
+  date,
+  rating,
+  open,
+  onOpenChange,
+  returnFocusRef,
+}: DayRatingSheetProps): React.JSX.Element {
+  function returnFocus(event: Event): void {
+    const opener = returnFocusRef.current
+    if (opener === null) return
+    event.preventDefault()
+    opener.focus()
+  }
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className={DIALOG_GUTTER_CLASS} onCloseAutoFocus={returnFocus}>
+        <DialogHeader>
+          <DialogTitle>{longDayName(date)}</DialogTitle>
+          <DialogDescription>Tap a rating to save it. Ratings stay private.</DialogDescription>
+        </DialogHeader>
+        {/* Keyed by day: another day starts with no "Rating saved." or error. */}
+        <DayRatingEditor
+          key={date}
+          date={date}
+          rating={rating}
+          label="How was this day?"
+          subject="this day"
+        />
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button type="button" variant="outline" className="min-h-11">
+              Done
+            </Button>
+          </DialogClose>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  )
+}

@@ -1,11 +1,14 @@
 import * as React from 'react'
 import Link from 'next/link'
+import { shiftDate } from '@/lib/day-rating'
 import type { RatedDay } from '@/lib/day-rating-views'
+import { YesterdayPrompt } from './yesterday-prompt'
 import { YourDaysViews } from './your-days-views'
 
 // "Your days" on /reflections (cybond-specs#34): the owner's own ratings as a
-// year heatmap and, once a birth year is set, a life in weeks. Owner-only
-// data: rendered from getYourDays / getAllDayRatings on the owner's page only.
+// year heatmap and, once a birth year is set, a life in weeks, led by the
+// yesterday catch-up while yesterday is unrated. Owner-only data: rendered
+// from getYourDays / getAllDayRatings on the owner's page only.
 
 export interface YourDaysProps {
   readonly today: string
@@ -16,11 +19,16 @@ export interface YourDaysProps {
 const HEADING_ID = 'your-days-heading'
 
 export function YourDays({ today, birthYear, ratings }: YourDaysProps): React.JSX.Element {
+  const yesterday = shiftDate(today, -1)
   return (
     <section id="your-days" aria-labelledby={HEADING_ID} className="scroll-mt-4 space-y-4">
       <h2 id={HEADING_ID} className="text-lg font-semibold">
         Your days
       </h2>
+      <YesterdayPrompt
+        date={yesterday}
+        rating={ratings.find((day) => day.date === yesterday)?.rating ?? null}
+      />
       <YourDaysViews today={today} birthYear={birthYear} ratings={ratings} />
       {birthYear === null && (
         <p className="text-muted-foreground text-sm">

@@ -111,15 +111,53 @@ describe('buildYearHeatmap', () => {
     expect(tuesday).toEqual({
       date: '2026-12-01',
       rating: 4,
+      state: 'rated',
+      editable: true,
       label: 'Tuesday, December 1, 2026: 4 of 5, Good',
     })
     // New Year's Day sits in the week that began on 29 Dec 2025 (column 3).
     const newYear = map.rows[3]![3]!
     expect(newYear.date).toBe('2026-01-01')
     expect(newYear.rating).toBe(1)
+    expect(newYear.editable).toBe(false)
     const unrated = map.rows[0]![52]!
     expect(unrated.rating).toBeNull()
-    expect(unrated.label).toBe('Monday, December 7, 2026: not rated')
+    expect(unrated.label).toBe('Monday, December 7, 2026: not rated yet')
+  })
+
+  it('leaves today and yesterday open; an older unrated day is missed', () => {
+    const map = buildYearHeatmap(MONDAY, [])
+    const today = map.rows[0]![52]!
+    const yesterday = map.rows[6]![51]!
+    const twoBack = map.rows[5]![51]!
+    expect(today.state).toBe('open')
+    expect(yesterday).toEqual({
+      date: '2026-12-06',
+      rating: null,
+      state: 'open',
+      editable: true,
+      label: 'Sunday, December 6, 2026: not rated yet',
+    })
+    expect(twoBack).toEqual({
+      date: '2026-12-05',
+      rating: null,
+      state: 'missed',
+      editable: true,
+      label: 'Saturday, December 5, 2026: missed',
+    })
+  })
+
+  it('lets only the days up to 30 back be edited; older ones are view-only', () => {
+    const map = buildYearHeatmap(MONDAY, [rated('2026-11-06', 3)])
+    const days = map.rows.flat().filter((cell) => cell !== null)
+    const byDate = new Map(days.map((day) => [day.date, day]))
+    expect(byDate.get('2026-11-07')!.editable).toBe(true)
+    expect(byDate.get('2026-11-06')!.editable).toBe(false)
+    expect(byDate.get('2026-11-06')!.state).toBe('rated')
+    expect(byDate.get('2026-11-05')!.editable).toBe(false)
+    expect(byDate.get('2026-11-05')!.state).toBe('missed')
+    // Today and the 30 days before it.
+    expect(days.filter((day) => day.editable)).toHaveLength(31)
   })
 
   it('ignores ratings outside the grid and summarises only the ones inside', () => {

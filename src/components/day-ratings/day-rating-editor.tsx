@@ -1,0 +1,104 @@
+'use client'
+
+import * as React from 'react'
+import type { DayRating } from '@/lib/day-rating'
+import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
+import { RatingChoice } from './rating-choice'
+
+// One day's 1-5 rating, saved on tap and clearable (cybond-specs#34): the
+// Your days sheet and the yesterday card share it. One write in flight at a
+// time; a failure puts the previous rating back and shows the error.
+
+const SAVE_FAILED = 'Failed to save rating'
+const CLEAR_FAILED = 'Failed to clear rating'
+
+/** A tapped (or cleared) rating, and the server's rating it replaced (a new server value wins). */
+interface RatingPick {
+  readonly value: DayRating | null
+  readonly from: DayRating | null
+}
+
+interface ShownError {
+  readonly id: number
+  readonly text: string
+}
+
+type WriteResult = { data: unknown } | { error: unknown }
+
+export interface DayRatingEditorProps {
+  /** The local date, `YYYY-MM-DD`; the server refuses one out of its window. */
+  readonly date: string
+  /** The day's saved rating, if any. */
+  readonly rating: DayRating | null
+  /** The radio group's accessible name, shown above it. */
+  readonly label: string
+  /** The day each rating names: "Rate <subject> N of 5". */
+  readonly subject: string
+}
+
+export function DayRatingEditor({
+  date,
+  rating,
+  label,
+  subject,
+}: DayRatingEditorProps): React.JSX.Element {
+  const [pick, setPick] = React.useState<RatingPick | null>(null)
+  const [saving, setSaving] = React.useState(false)
+  // The ref closes the gap before `saving` re-renders, so two quick taps never race.
+  const savingRef = React.useRef(false)
+  const [status, setStatus] = React.useState<string | null>(null)
+  const [error, setError] = React.useState<ShownError | null>(null)
+  const shown = pick !== null && pick.from === rating ? pick.value : rating
+
+  function write(value: DayRating | null): void {
+    if (savingRef.current) return
+    savingRef.current = true
+    const previous = pick
+    setPick({ value, from: rating })
+    setSaving(true)
+    setStatus(null)
+    const request: Promise<WriteResult> =
+      value === null ? clearDayRating({ date }) : setDayRating({ date, rating: value })
+    // A thrown action (network) reads as a failed write, never a crash.
+    void request
+      .catch(() => null)
+      .then((result) => {
+        savingRef.current = false
+        setSaving(false)
+        if (result !== null && !('error' in result)) {
+          setStatus(value === null ? 'Rating cleared.' : 'Rating saved.')
+          setError(null)
+          return
+        }
+        setPick(previous)
+        const fallback = value === null ? CLEAR_FAILED : SAVE_FAILED
+        const text = typeof result?.error === 'string' ? result.error : fallback
+        setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+      })
+  }
+
+  return (
+    <div className="space-y-1">
+      {/* Visible prompt; the group carries the same text as its accessible name. */}
+      <p aria-hidden="true" className="text-sm font-medium">
+        {label}
+      </p>
+      <RatingChoice
+        label={label}
+        subject={subject}
+        value={shown}
+        onChange={write}
+        onClear={() => write(null)}
+        busy={saving}
+      />
+      <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
+        {status}
+      </p>
+      {/* Always mounted so it is a live region before text arrives; keyed so the
+          same message twice is a new node, announced again. */}
+      <p role="alert" className="text-destructive-text text-sm empty:hidden">
+        {error !== null && <span key={error.id}>{error.text}</span>}
+      </p>
+    </div>
+  )
+}

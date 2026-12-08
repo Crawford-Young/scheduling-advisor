@@ -7,7 +7,8 @@ import { buildYearHeatmap, type RatedDay } from '@/lib/day-rating-views'
 import { YearHeatmapView } from './year-heatmap'
 import { LifeInWeeksView } from './life-in-weeks'
 import { RatingLegend } from './rating-legend'
-import { AHEAD_CLASS, NOT_RATED_CLASS } from './rating-styles'
+import { DayRatingSheet } from './day-rating-sheet'
+import { AHEAD_CLASS, NOT_RATED_CLASS, OPEN_CLASS } from './rating-styles'
 
 // The client island behind "Your days": it takes the ratings as compact data
 // and builds the cells itself, so a life of ~3,800 squares is never shipped
@@ -21,22 +22,36 @@ export interface YourDaysViewsProps {
 
 type View = 'year' | 'life'
 
-function SquareKey({ ahead }: { readonly ahead: boolean }): React.JSX.Element {
+/** The non-rating squares each view draws, as [label, swatch class]. */
+const SQUARE_KEYS: Readonly<Record<View, readonly (readonly [string, string])[]>> = {
+  year: [
+    ['Missed', NOT_RATED_CLASS],
+    ['Not rated yet', OPEN_CLASS],
+  ],
+  life: [
+    ['Not rated', NOT_RATED_CLASS],
+    ['Ahead', AHEAD_CLASS],
+  ],
+}
+
+function SquareKey({ view }: { readonly view: View }): React.JSX.Element {
   const swatch = 'inline-block size-4 rounded-sm'
   return (
     <ul aria-label="Other squares" className="flex flex-wrap gap-x-4 gap-y-2 text-sm">
-      <li className="flex items-center gap-2">
-        <span aria-hidden="true" className={cn(swatch, NOT_RATED_CLASS)} />
-        Not rated
-      </li>
-      {ahead && (
-        <li className="flex items-center gap-2">
-          <span aria-hidden="true" className={cn(swatch, AHEAD_CLASS)} />
-          Ahead
+      {SQUARE_KEYS[view].map(([label, square]) => (
+        <li key={label} className="flex items-center gap-2">
+          <span aria-hidden="true" className={cn(swatch, square)} />
+          {label}
         </li>
-      )}
+      ))}
     </ul>
   )
+}
+
+/** The day the rating sheet is for, and whether it is showing. */
+interface SheetState {
+  readonly date: string
+  readonly open: boolean
 }
 
 export function YourDaysViews({
@@ -45,11 +60,33 @@ export function YourDaysViews({
   ratings,
 }: YourDaysViewsProps): React.JSX.Element {
   const [view, setView] = React.useState<View>('year')
-  const year = <YearHeatmapView heatmap={buildYearHeatmap(today, ratings)} />
+  const [sheet, setSheet] = React.useState<SheetState | null>(null)
+  // The square that opened the sheet (focused by the tap or the key) gets focus back.
+  const opener = React.useRef<HTMLElement | null>(null)
+
+  function editDay(date: string): void {
+    opener.current = document.activeElement as HTMLElement | null
+    setSheet({ date, open: true })
+  }
+
+  const year = (
+    <>
+      <YearHeatmapView heatmap={buildYearHeatmap(today, ratings)} onEditDay={editDay} />
+      {sheet !== null && (
+        <DayRatingSheet
+          date={sheet.date}
+          rating={ratings.find((day) => day.date === sheet.date)?.rating ?? null}
+          open={sheet.open}
+          onOpenChange={(open) => setSheet({ date: sheet.date, open })}
+          returnFocusRef={opener}
+        />
+      )}
+    </>
+  )
   const keys = (
     <div className="flex flex-wrap gap-x-6 gap-y-2">
       <RatingLegend />
-      <SquareKey ahead={view === 'life'} />
+      <SquareKey view={view} />
     </div>
   )
   if (birthYear === null) {

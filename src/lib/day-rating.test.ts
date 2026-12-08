@@ -6,7 +6,8 @@ import {
   HEATMAP_DAYS,
   MAX_BIRTH_AGE,
   MIN_BIRTH_AGE,
-  RATING_WINDOW_DAYS,
+  PROMPT_WINDOW_DAYS,
+  RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
   birthYearBounds,
   birthYearSchema,
@@ -14,6 +15,8 @@ import {
   dayRatingDateError,
   daysBefore,
   isDayRating,
+  isEditableDay,
+  isPromptDay,
   parseBirthYearInput,
   setDayRatingSchema,
   shiftDate,
@@ -107,18 +110,46 @@ describe('shiftDate', () => {
 describe('dayRatingDateError', () => {
   const TODAY = '2026-12-07'
 
-  it('allows today and the 6 days before it (RATING_WINDOW_DAYS in all)', () => {
-    expect(RATING_WINDOW_DAYS).toBe(7)
+  it('allows today and every day up to 30 days back', () => {
+    expect(RATING_EDIT_DAYS_BACK).toBe(30)
     expect(dayRatingDateError(TODAY, TODAY)).toBeNull()
-    expect(dayRatingDateError('2026-12-01', TODAY)).toBeNull()
+    expect(dayRatingDateError('2026-12-06', TODAY)).toBeNull()
+    expect(dayRatingDateError('2026-11-30', TODAY)).toBeNull()
+    // Day 30 back is the last one that can still be set.
+    expect(dayRatingDateError('2026-11-07', TODAY)).toBeNull()
   })
 
   it('refuses a future date', () => {
     expect(dayRatingDateError('2026-12-08', TODAY)).toBe(FUTURE_DATE_ERROR)
   })
 
-  it('refuses a date older than the window', () => {
-    expect(dayRatingDateError('2026-11-30', TODAY)).toBe(STALE_DATE_ERROR)
+  it('refuses day 31 back and older', () => {
+    expect(dayRatingDateError('2026-11-06', TODAY)).toBe(STALE_DATE_ERROR)
+    expect(dayRatingDateError('2025-12-07', TODAY)).toBe(STALE_DATE_ERROR)
+    expect(STALE_DATE_ERROR).toBe('You can only rate the last 30 days')
+  })
+})
+
+describe('isEditableDay', () => {
+  const TODAY = '2026-12-07'
+
+  it('is true from today back to day 30 and false for the future or day 31', () => {
+    expect(isEditableDay(TODAY, TODAY)).toBe(true)
+    expect(isEditableDay('2026-11-07', TODAY)).toBe(true)
+    expect(isEditableDay('2026-11-06', TODAY)).toBe(false)
+    expect(isEditableDay('2026-12-08', TODAY)).toBe(false)
+  })
+})
+
+describe('isPromptDay', () => {
+  const TODAY = '2026-12-07'
+
+  it('offers only today and yesterday to prompts and cards', () => {
+    expect(PROMPT_WINDOW_DAYS).toBe(2)
+    expect(isPromptDay(TODAY, TODAY)).toBe(true)
+    expect(isPromptDay('2026-12-06', TODAY)).toBe(true)
+    expect(isPromptDay('2026-12-05', TODAY)).toBe(false)
+    expect(isPromptDay('2026-12-08', TODAY)).toBe(false)
   })
 })
 
