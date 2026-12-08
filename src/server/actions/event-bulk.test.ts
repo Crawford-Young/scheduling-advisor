@@ -20,12 +20,16 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteW
 
 const mockLimit = vi.hoisted(() => vi.fn().mockResolvedValue({ success: true }))
 
+// The one-statement move (#176); its SQL is tested in src/server/event-moves.test.ts.
+const mockMoveEventRows = vi.hoisted(() => vi.fn())
+
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
 }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/event-moves', () => ({ moveEventRows: mockMoveEventRows }))
 vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
@@ -61,29 +65,27 @@ function ownedBy(ids: readonly string[]): unknown {
   }
 }
 
-// One row's WHERE: its id AND the session user.
-function rowOwnedBy(id: string): unknown {
-  return {
-    op: 'and',
-    args: [
-      { op: 'eq', col: 'events.id', val: id },
-      { op: 'eq', col: 'events.userId', val: 'user-123' },
-    ],
-  }
-}
-
 const MOVE_A = { id: A, startAt: '2026-01-06T09:00:00.000Z', endAt: '2026-01-06T10:00:00.000Z' }
 
 beforeEach(() => {
   vi.clearAllMocks()
   // Drop queued once-values a test left unconsumed (it returned early).
-  for (const m of [mockSelectWhere, mockUpdateReturning, mockDeleteReturning, mockLimit]) {
+  for (const m of [
+    mockSelectWhere,
+    mockUpdateReturning,
+    mockDeleteReturning,
+    mockLimit,
+    mockMoveEventRows,
+  ]) {
     m.mockReset()
   }
   mockLimit.mockResolvedValue({ success: true })
   mockSelectWhere.mockResolvedValue([stored(A), stored(B)])
   mockUpdateReturning.mockImplementation(() => Promise.resolve([{ id: A }]))
   mockDeleteReturning.mockResolvedValue([{ id: A }, { id: B }])
+  mockMoveEventRows.mockImplementation((_db: unknown, plan: { moves: { id: string }[] }) =>
+    Promise.resolve(plan.moves.map((m) => ({ id: m.id }))),
+  )
 })
 
 describe('module export shape', () => {
@@ -119,6 +121,7 @@ describe.each([
     expect(await call()).toEqual({ error: 'Not found' })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockMoveEventRows).not.toHaveBeenCalled()
   })
 
   it('reads by the session user AND the ids, in one WHERE', async () => {
@@ -131,6 +134,7 @@ describe.each([
     expect(await call()).toEqual({ error: 'This event is fixed' })
     expect(mockUpdate).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockMoveEventRows).not.toHaveBeenCalled()
   })
 })
 
@@ -150,25 +154,18 @@ describe('moveEvents', () => {
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('writes each move by id AND user, re-arming the reminder when the start moves', async () => {
-    mockUpdateReturning.mockResolvedValueOnce([{ id: A }]).mockResolvedValueOnce([{ id: B }])
+  it('writes every move in ONE statement, scoped to the session user (#176)', async () => {
     const sameStart = { id: B, startAt: START, endAt: '2026-01-05T11:00:00.000Z' }
     const result = await moveEvents({ moves: [MOVE_A, sameStart] })
     expect(result).toEqual({ data: [{ id: A }, { id: B }] })
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
-      startAt: new Date(MOVE_A.startAt),
-      endAt: new Date(MOVE_A.endAt),
-      updatedAt: expect.any(Date),
-      reminderSentAt: null,
+    expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
+    expect(mockMoveEventRows).toHaveBeenCalledWith(expect.anything(), {
+      userId: 'user-123',
+      moves: [MOVE_A, sameStart],
+      now: expect.any(Date),
     })
-    // B's start is unchanged (a resize): its reminder stays as it is.
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
-      startAt: new Date(START),
-      endAt: new Date(sameStart.endAt),
-      updatedAt: expect.any(Date),
-    })
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, rowOwnedBy(A))
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, rowOwnedBy(B))
+    // Never a per-row update: a failure part-way would leave some events moved.
+    expect(mockUpdate).not.toHaveBeenCalled()
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
@@ -177,12 +174,21 @@ describe('moveEvents', () => {
     mockSelectWhere.mockResolvedValueOnce([stored(A, true)])
     const result = await moveEvents({ moves: [MOVE_A], allowFixed: true })
     expect(result).toEqual({ data: [{ id: A }] })
-    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
   })
 
   it('reports a row that vanished between the read and the write as Not found', async () => {
-    mockUpdateReturning.mockResolvedValueOnce([])
+    mockSelectWhere.mockResolvedValueOnce([stored(A)])
+    mockMoveEventRows.mockResolvedValueOnce([])
     expect(await moveEvents({ moves: [MOVE_A] })).toEqual({ error: 'Not found' })
+    expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets a failed write throw without revalidating', async () => {
+    mockSelectWhere.mockResolvedValueOnce([stored(A)])
+    mockMoveEventRows.mockRejectedValueOnce(new Error('timestamp out of range'))
+    await expect(moveEvents({ moves: [MOVE_A] })).rejects.toThrow('timestamp out of range')
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

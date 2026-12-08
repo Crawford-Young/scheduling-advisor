@@ -18,6 +18,7 @@ import {
   updateSeriesOccurrencesSchema,
 } from '@/lib/schemas/event-bulk'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
+import { moveEventRows } from '@/server/event-moves'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -26,7 +27,6 @@ import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 // tools go through updateEvent/deleteEvent behind refuseFixed.
 
 type EventRow = (typeof events)['$inferSelect']
-type EventInsert = (typeof events)['$inferInsert']
 type Result<T> = { data: T } | { error: unknown }
 
 interface StoredRow {
@@ -78,9 +78,10 @@ function revalidateCalendar(): void {
 }
 
 /**
- * Moves or resizes events (a drag, a group drag, the toolbar's Move to…).
- * One update per row (neon-http has no transactions); a moved start re-arms
- * the reminder, as updateEvent does.
+ * Moves or resizes events (a drag, a group drag, the toolbar's Move to…) in
+ * ONE statement (`moveEventRows`, #176): neon-http has no transactions, and a
+ * single statement is all or nothing, so a failure never leaves some events
+ * moved. A moved start re-arms the reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   const userId = await sessionUserId()
@@ -96,24 +97,9 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   )
   if ('error' in rows) return rows
 
-  const updated: EventRow[] = []
-  for (const move of moves) {
-    const startAt = new Date(move.startAt)
-    const current = rows.find((r) => r.id === move.id)
-    const values: Partial<EventInsert> = {
-      startAt,
-      endAt: new Date(move.endAt),
-      updatedAt: new Date(),
-    }
-    if (current?.startAt?.getTime() !== startAt.getTime()) values.reminderSentAt = null
-    const [row] = await db
-      .update(events)
-      .set(values)
-      .where(and(eq(events.id, move.id), eq(events.userId, userId)))
-      .returning()
-    if (!row) return { error: NOT_FOUND }
-    updated.push(row)
-  }
+  const updated = await moveEventRows(db, { userId, moves, now: new Date() })
+  // A row deleted between the read and the write matched nothing.
+  if (updated.length !== moves.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events moved')
