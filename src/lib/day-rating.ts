@@ -24,7 +24,7 @@ export const DAY_RATING_LABELS: Readonly<Record<DayRating, string>> = {
   5: 'Great',
 }
 
-/** How many days back a rating may still be set or cleared (today is day 0). */
+/** How many days (today included) a rating may still be set or cleared. */
 export const RATING_WINDOW_DAYS = 7
 
 const DAYS_PER_WEEK = 7
@@ -84,7 +84,7 @@ export function shiftDate(date: string, days: number): string {
 export function dayRatingDateError(date: string, today: string): string | null {
   const back = daysBefore(date, today)
   if (back < 0) return FUTURE_DATE_ERROR
-  if (back > RATING_WINDOW_DAYS) return STALE_DATE_ERROR
+  if (back >= RATING_WINDOW_DAYS) return STALE_DATE_ERROR
   return null
 }
 

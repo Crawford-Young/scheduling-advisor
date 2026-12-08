@@ -107,10 +107,10 @@ describe('shiftDate', () => {
 describe('dayRatingDateError', () => {
   const TODAY = '2026-12-07'
 
-  it('allows today and up to RATING_WINDOW_DAYS before it', () => {
+  it('allows today and the 6 days before it (RATING_WINDOW_DAYS in all)', () => {
     expect(RATING_WINDOW_DAYS).toBe(7)
     expect(dayRatingDateError(TODAY, TODAY)).toBeNull()
-    expect(dayRatingDateError('2026-11-30', TODAY)).toBeNull()
+    expect(dayRatingDateError('2026-12-01', TODAY)).toBeNull()
   })
 
   it('refuses a future date', () => {
@@ -118,7 +118,7 @@ describe('dayRatingDateError', () => {
   })
 
   it('refuses a date older than the window', () => {
-    expect(dayRatingDateError('2026-11-29', TODAY)).toBe(STALE_DATE_ERROR)
+    expect(dayRatingDateError('2026-11-30', TODAY)).toBe(STALE_DATE_ERROR)
   })
 })
 

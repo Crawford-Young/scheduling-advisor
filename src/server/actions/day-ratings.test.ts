@@ -127,8 +127,8 @@ describe('setDayRating', () => {
   })
 
   it('allows a day within the window and refuses one past it', async () => {
-    expect(await setDayRating({ date: '2026-11-30', rating: 3 })).toHaveProperty('data')
-    expect(await setDayRating({ date: '2026-11-29', rating: 3 })).toEqual({
+    expect(await setDayRating({ date: '2026-12-01', rating: 3 })).toHaveProperty('data')
+    expect(await setDayRating({ date: '2026-11-30', rating: 3 })).toEqual({
       error: STALE_DATE_ERROR,
     })
   })

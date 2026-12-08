@@ -188,6 +188,10 @@ export function CheckInPrompt({
       </Button>
       {/* Its own full-width row, so the card wraps rather than overflows at 375px. */}
       <div data-slot="check-in-rating" className="basis-full space-y-1 pr-3 pb-1">
+        {/* Visible prompt; the group carries the same text as its accessible name. */}
+        <p aria-hidden="true" className="text-sm font-medium">
+          {RATING_LABEL}
+        </p>
         <RatingChoice label={RATING_LABEL} value={shownRating} onChange={rate} busy={saving} />
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
           {ratingSaved && 'Rating saved.'}
