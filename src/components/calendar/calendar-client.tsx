@@ -174,7 +174,7 @@ function toEventFormValues(
 // ─── CalendarClient ───────────────────────────────────────────────────────────
 
 interface CalendarClientProps {
-  /** The validated `?view=`; absent means this device's last view, else the width default. */
+  /** The validated `?view=`; absent means this width's last view here, else its default. */
   readonly view?: CalendarView
   /**
    * The validated `?date=` (or a legacy `?week=`) as `YYYY-MM-DD`; absent

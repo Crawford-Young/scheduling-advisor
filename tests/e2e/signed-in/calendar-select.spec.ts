@@ -616,7 +616,7 @@ test.describe('at 375px', () => {
     })
     const calls = recordServerActions(page)
 
-    await page.getByRole('button', { name: 'Add' }).click()
+    await page.getByRole('button', { name: 'Add', exact: true }).click()
     await page.getByRole('menuitem', { name: 'Event' }).click()
     const dialog = page.getByRole('dialog', { name: 'New event' })
     await dialog.getByLabel('Title').fill(prefix)
