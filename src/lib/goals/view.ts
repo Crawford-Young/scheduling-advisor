@@ -82,6 +82,8 @@ export interface TargetView {
   readonly reading: string
   /** "Met 5 of the last 6 weeks", for bucketed maintain targets with judged periods. */
   readonly history: string | null
+  /** "Log 0 to count a week with none" when the last period had no entries and went unjudged. */
+  readonly hint: string | null
   readonly chart: ChartModel
 }
 
@@ -135,6 +137,11 @@ const PERIOD_LAST: Readonly<Record<Period, string>> = {
   day: 'yesterday',
   week: 'last week',
   month: 'last month',
+}
+const PERIOD_NOUN: Readonly<Record<Period, string>> = {
+  day: 'day',
+  week: 'week',
+  month: 'month',
 }
 const PERIOD_PLURAL: Readonly<Record<Period, string>> = {
   day: 'days',
@@ -267,6 +274,13 @@ function historyOf(window: TargetWindow, history: PeriodHistory | null): string 
   return `Met ${history.passed} of the last ${history.judged} ${PERIOD_PLURAL[window]}`
 }
 
+/** An empty period is no data, not a pass (#229): logging a 0 makes it count. */
+function hintOf(window: TargetWindow, result: TargetStatusResult): string | null {
+  if (!result.unlogged) return null
+  // Only a day, week or month period can be unlogged.
+  return `Log 0 to count a ${PERIOD_NOUN[window as Period]} with none`
+}
+
 function chartOf(
   target: OwnerTarget,
   result: TargetStatusResult,
@@ -325,6 +339,7 @@ export function buildGoalView(
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result.history),
+      hint: hintOf(target.window, result),
       chart: chartOf(target, result, m, today),
     }
     return { kind: target.kind, result, view }

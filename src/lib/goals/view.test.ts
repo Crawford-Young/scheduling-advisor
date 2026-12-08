@@ -291,6 +291,31 @@ describe('buildGoalView', () => {
     expect(view.targets[2]?.reading).toBe('No entries yet')
   })
 
+  it('an at-most target with an empty last period hints how to count it (#229)', () => {
+    const atMost = { kind: 'below' as const, aggregation: 'sum' as const, value: 0 }
+    const weekly = target({ ...atMost, window: 'week' })
+    const daily = target({ ...atMost, id: 't2', window: 'day' })
+    const monthly = target({ ...atMost, id: 't3', window: 'month' })
+    const m = measure({ name: 'Drinks', dimension: 'count' })
+    const view = buildGoalView(
+      goal([weekly, daily, monthly]),
+      [m],
+      '2027-03-02',
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(view.targets.map((t) => t.hint)).toEqual([
+      'Log 0 to count a week with none',
+      'Log 0 to count a day with none',
+      'Log 0 to count a month with none',
+    ])
+    expect(view.targets[0]?.history).toBeNull()
+
+    const logged = measure({ ...m, entries: [entry('2027-02-22', 0), entry('2027-03-01', 0)] })
+    const counted = buildGoalView(goal([weekly, daily]), [logged], '2027-03-02', DEFAULT_UNIT_PREFS)
+    expect(counted.targets.map((t) => t.hint)).toEqual([null, null])
+    expect(counted.targets[0]?.history).toBe('Met last week')
+  })
+
   it('a goal with no targets has no data', () => {
     expect(buildGoalView(goal([]), [], '2027-02-02', DEFAULT_UNIT_PREFS)).toMatchObject({
       status: 'no_data',
