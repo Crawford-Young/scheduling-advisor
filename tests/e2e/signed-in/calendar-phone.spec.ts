@@ -402,7 +402,10 @@ test.describe('at 375px', () => {
     await trigger.focus()
     await page.keyboard.press('Enter')
     await expect(page.getByRole('menuitemradio', { name: 'Day', exact: true })).toBeFocused()
+    // Radix moves focus a task after each arrow, so a second press sent at
+    // once would start from the same item: wait for each move.
     await page.keyboard.press('ArrowDown')
+    await expect(page.getByRole('menuitemradio', { name: '3 days', exact: true })).toBeFocused()
     await page.keyboard.press('ArrowDown')
     await expect(page.getByRole('menuitemradio', { name: 'Week', exact: true })).toBeFocused()
     await page.keyboard.press('Enter')

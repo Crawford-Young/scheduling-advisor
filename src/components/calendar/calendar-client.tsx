@@ -682,9 +682,31 @@ export function CalendarClient({
     })
   }
 
-  function openNewEvent(): void {
-    setNewEventDefaults({ ...nextFullHourRange(), allDay: false })
+  function newEventValues(): Partial<EventFormValues> {
+    return { ...nextFullHourRange(), allDay: false }
   }
+
+  function openNewEvent(): void {
+    setNewEventDefaults(newEventValues())
+  }
+
+  // The Add trigger that opened the menu (two mount on a phone, one hidden),
+  // and the one a dialog opened from that menu hands focus back to on close:
+  // its menu item is gone by then and the dialog has no trigger of its own.
+  const addTrigger = React.useRef<HTMLElement | null>(null)
+  const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
+  function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
+    addTrigger.current = event.currentTarget
+  }
+  function openFromAddMenu(values: Partial<EventFormValues>): void {
+    dialogReturnFocus.current = addTrigger.current
+    setNewEventDefaults(values)
+  }
+  React.useEffect(() => {
+    if (newEventDefaults !== null) return
+    dialogReturnFocus.current?.focus()
+    dialogReturnFocus.current = null
+  }, [newEventDefaults])
 
   function handleNewEventOpenChange(open: boolean): void {
     if (!open) setNewEventDefaults(null)
@@ -829,16 +851,27 @@ export function CalendarClient({
   }
 
   // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  // Non-modal, so its siblings never sit aria-hidden around focusable controls
+  // (axe aria-hidden-focus).
   const addMenu = (
-    <DropdownMenu>
+    <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>
-        <Button type="button" size="icon" className="h-11 w-11 shrink-0" aria-label="Add">
+        <Button
+          type="button"
+          size="icon"
+          className="h-11 w-11 shrink-0"
+          aria-label="Add"
+          onPointerDown={rememberAddTrigger}
+          onKeyDown={rememberAddTrigger}
+        >
           <Plus className="size-5" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={openNewEvent}>Event</DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
+          Event
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults())}>
           Habit
         </DropdownMenuItem>
       </DropdownMenuContent>

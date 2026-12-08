@@ -374,6 +374,33 @@ describe('CalendarNavigator — phone header', () => {
     expect(onShowSleepChange).toHaveBeenCalledWith(false)
   })
 
+  it('sets the title in a flex slot, so no text line adds a baseline gap under its 44px', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    const title = screen.getByRole('button', { name: /^Choose date/ })
+    expect(title.parentElement).toHaveClass('flex', 'min-w-0', 'flex-1')
+  })
+
+  it('leaves the rest of the page in the accessibility tree while the view menu is open', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    await user.click(viewMenuButton())
+    await screen.findByRole('menu')
+    // A modal menu would aria-hide its siblings while they keep focusable buttons.
+    expect(screen.getByRole('button', { name: 'Today' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'add-menu' })).toBeInTheDocument()
+  })
+
+  it('hands focus back to the view menu button after a keyboard pick', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    viewMenuButton().focus()
+    await user.keyboard('{Enter}')
+    await screen.findByRole('menu')
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    await vi.waitFor(() => expect(viewMenuButton()).toHaveFocus())
+  })
+
   it('keeps the shortcuts: a view key switches while the menu is closed', () => {
     renderNavigator({ view: '3day', date: '2026-12-08' })
     press('w')

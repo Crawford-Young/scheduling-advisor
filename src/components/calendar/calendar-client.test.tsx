@@ -2396,6 +2396,38 @@ describe('CalendarClient — duplicate event', () => {
 // resyncToken: every New habit submit goes through refreshAndResync(), so the
 // assertion is the token bump after the refresh, never the events prop.
 
+describe('CalendarClient — Add menu focus', () => {
+  beforeEach(resetMocks)
+
+  // The menu item that opened the dialog is gone when it closes, and the
+  // dialog has no trigger of its own: focus goes back to Add, not to <body>.
+  for (const item of ['Event', 'Habit']) {
+    it(`hands focus back to Add when the ${item} dialog closes`, async () => {
+      const user = userEvent.setup()
+      renderClient()
+      const add = screen.getByRole('button', { name: 'Add' })
+
+      await user.click(add)
+      await user.click(screen.getByRole('menuitem', { name: item }))
+      screen.getByRole('button', { name: 'event-form-close' }).focus()
+      await user.click(screen.getByRole('button', { name: 'event-form-close' }))
+
+      expect(screen.queryByRole('dialog', { name: 'event-form' })).not.toBeInTheDocument()
+      expect(add).toHaveFocus()
+    })
+  }
+
+  it('leaves focus alone when the dialog opened from the c shortcut closes', async () => {
+    const user = userEvent.setup()
+    renderClient()
+    await user.click(screen.getByRole('button', { name: 'trigger-create-shortcut' }))
+    const close = await screen.findByRole('button', { name: 'event-form-close' })
+    close.focus()
+    await user.click(close)
+    expect(screen.getByRole('button', { name: 'Add' })).not.toHaveFocus()
+  })
+})
+
 describe('CalendarClient — Add menu Habit', () => {
   beforeEach(resetMocks)
   afterEach(() => vi.useRealTimers())

@@ -93,8 +93,9 @@ const VIEW_LABELS: Readonly<Record<CalendarView, string>> = {
 const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
 
 /**
- * A phone's step buttons: 44px tall but narrower, so the one-row header
- * leaves its title room for two lines of the longest range.
+ * A phone's step buttons: 44px tall but narrower, and (with no gap beside
+ * Today and a tighter Today and title padding) they leave the title ~104px,
+ * two lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at 375px.
  */
 const STEP_PHONE_WIDTH = 'w-9'
 
@@ -256,7 +257,7 @@ export function CalendarNavigator({
         <div
           className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
         >
-          <div className="flex shrink-0 items-center gap-1">
+          <div className={cn('flex shrink-0 items-center', !phone && 'gap-1')}>
             <Button
               type="button"
               variant="ghost"
@@ -270,7 +271,7 @@ export function CalendarNavigator({
             <Button
               type="button"
               variant="outline"
-              className={cn('h-11', phone && 'px-3')}
+              className={cn('h-11', phone && 'px-2')}
               onClick={() => navigate(view, todayAnchor(view, new Date()))}
             >
               Today
@@ -290,8 +291,10 @@ export function CalendarNavigator({
               instead of taking a row of its own. Under a 600px header the
               switcher takes the second row, so the title keeps ~150px (two
               lines) or more and the header CalendarHeaderSkeleton's height;
-              a phone's one row sets it a step smaller to fit two lines. */}
-          <div className="min-w-0 flex-1">
+              a phone's one row sets it a step smaller to fit two lines, in a
+              flex slot: as an inline box on a text line the button would sit
+              on the baseline and the strut's descender would make the row 45px. */}
+          <div className={cn('min-w-0 flex-1', phone && 'flex')}>
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
                 <Button
@@ -300,7 +303,7 @@ export function CalendarNavigator({
                   variant="ghost"
                   className={cn(
                     'h-11 max-w-full justify-start text-left leading-tight font-semibold whitespace-normal',
-                    phone ? 'px-1.5 text-sm' : 'px-2 text-base',
+                    phone ? 'px-1 text-sm' : 'px-2 text-base',
                   )}
                   aria-label={`Choose date, ${title}`}
                 >
@@ -324,7 +327,7 @@ export function CalendarNavigator({
           </span>
           {phone ? (
             <>
-              <DropdownMenu>
+              <DropdownMenu modal={false}>
                 <DropdownMenuTrigger asChild>
                   <Button
                     type="button"
