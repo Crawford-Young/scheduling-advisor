@@ -557,6 +557,121 @@ describe('FullPageChatLayout', () => {
     })
   })
 
+  // The URL stays /chat after the first send, so the Cy tab (also /chat) is a
+  // same-page navigation that keeps every client component mounted: without a
+  // reset the user would still see the chat they just started.
+  describe('the Cy tab on /chat starts another new chat', () => {
+    /** A nav link as Next's <Link> renders it: it prevents the browser's own navigation. */
+    function NavLink({
+      href,
+      target,
+      children,
+    }: {
+      readonly href: string
+      readonly target?: string
+      readonly children?: React.ReactNode
+    }): React.JSX.Element {
+      return (
+        <a href={href} target={target} onClick={(e) => e.preventDefault()}>
+          {children ?? `nav ${href}`}
+        </a>
+      )
+    }
+
+    function renderStartedChat(
+      links: React.ReactNode,
+      row: ConversationRow | null = null,
+    ): Promise<void> {
+      createConversationMock.mockResolvedValue({ id: 'new-1' })
+      render(
+        <>
+          {links}
+          <FullPageChatLayout conversation={row} initialMessages={[]} tokenBalance={42} />
+        </>,
+      )
+      if (row) return Promise.resolve()
+      return act(async () => {
+        await capturedOnEnsureConversation!()
+        capturedOnTitleGenerated!('Plan my Tuesday')
+      })
+    }
+
+    const surface = (): HTMLElement => screen.getByTestId('chat-surface')
+
+    function expectStillStarted(): void {
+      expect(surface()).toHaveAttribute('data-conversation-id', 'new-1')
+      expect(chatSurfaceMounts).toBe(1)
+    }
+
+    it('remounts a fresh "New chat" when a link to /chat is clicked', async () => {
+      await renderStartedChat(<NavLink href="/chat" />)
+      expect(screen.getByTestId('chat-header')).toHaveTextContent('Plan my Tuesday')
+      fireEvent.click(screen.getByRole('link', { name: 'nav /chat' }))
+      expect(chatSurfaceMounts).toBe(2)
+      expect(surface()).toHaveAttribute('data-conversation-id', 'null')
+      expect(screen.getByTestId('chat-header')).toHaveTextContent('New chat')
+    })
+
+    it('drops the chosen tier and any schedule shown with the old chat', async () => {
+      await renderStartedChat(<NavLink href="/chat" />)
+      fireEvent.click(screen.getByRole('button', { name: 'change-model' }))
+      revealSchedule()
+      fireEvent.click(screen.getByRole('link', { name: 'nav /chat' }))
+      expect(screen.getByTestId('chat-header')).toHaveAttribute('data-model', 'sonnet')
+      expect(screen.queryByTestId('schedule-panel')).not.toBeInTheDocument()
+    })
+
+    it('resets from a click inside the link too (its icon or label)', async () => {
+      await renderStartedChat(
+        <NavLink href="/chat">
+          <span>Cy</span>
+        </NavLink>,
+      )
+      fireEvent.click(screen.getByText('Cy'))
+      expect(surface()).toHaveAttribute('data-conversation-id', 'null')
+    })
+
+    it.each(['/chat/abc', '/calendar', 'https://example.com/chat'])(
+      'keeps the chat for a link to %s',
+      async (href) => {
+        await renderStartedChat(<NavLink href={href} />)
+        fireEvent.click(screen.getByRole('link', { name: `nav ${href}` }))
+        expectStillStarted()
+      },
+    )
+
+    it.each(['ctrlKey', 'metaKey', 'shiftKey', 'altKey'] as const)(
+      'keeps the chat when the link opens elsewhere (%s)',
+      async (modifier) => {
+        await renderStartedChat(<NavLink href="/chat" />)
+        fireEvent.click(screen.getByRole('link', { name: 'nav /chat' }), { [modifier]: true })
+        expectStillStarted()
+      },
+    )
+
+    it('keeps the chat for a middle click or a new-tab link', async () => {
+      await renderStartedChat(<NavLink href="/chat" target="_blank" />)
+      const link = screen.getByRole('link', { name: 'nav /chat' })
+      fireEvent.click(link)
+      fireEvent.click(link, { button: 1 })
+      expectStillStarted()
+    })
+
+    it('keeps the chat for clicks that are not on a link', async () => {
+      await renderStartedChat(<button type="button">elsewhere</button>)
+      fireEvent.click(screen.getByRole('button', { name: 'elsewhere' }))
+      fireEvent.click(document)
+      expectStillStarted()
+    })
+
+    it('never resets an existing conversation (its own /chat/<id> page)', async () => {
+      await renderStartedChat(<NavLink href="/chat" />, conversation)
+      fireEvent.click(screen.getByRole('link', { name: 'nav /chat' }))
+      expect(surface()).toHaveAttribute('data-conversation-id', 'conv-1')
+      expect(chatSurfaceMounts).toBe(1)
+    })
+  })
+
   it('back button navigates to /reflections', () => {
     render(
       <FullPageChatLayout

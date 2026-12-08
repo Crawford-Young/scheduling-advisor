@@ -30,6 +30,20 @@ describe('RecentConversations', () => {
     )
   })
 
+  it('labels each list by its own heading, so two on one page never share an id', () => {
+    render(
+      <>
+        <RecentConversations conversations={[PLANNING]} />
+        <RecentConversations conversations={[CHECK_IN]} />
+      </>,
+    )
+    const ids = screen
+      .getAllByRole('navigation', { name: 'Recent conversations' })
+      .map((nav) => nav.getAttribute('aria-labelledby'))
+    expect(new Set(ids).size).toBe(2)
+    for (const id of ids) expect(document.getElementById(id!)).toHaveTextContent('Recent')
+  })
+
   it('renders nothing with no past conversations', () => {
     const { container } = render(<RecentConversations conversations={[]} />)
     expect(container).toBeEmptyDOMElement()

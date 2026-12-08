@@ -1,3 +1,5 @@
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 const limitMock = vi.hoisted(() => vi.fn())
@@ -31,6 +33,26 @@ describe('listRecentConversations', () => {
     await listRecentConversations(3)
     const [fields] = selectMock.mock.calls[0] as unknown as [Record<string, unknown>]
     expect(Object.keys(fields).sort()).toEqual(['id', 'title', 'type'])
+  })
+
+  it("reads only the session user's live rows: not deleted, not expired", async () => {
+    const before = Date.now()
+    await listRecentConversations(5)
+    const [condition] = whereMock.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toBe(
+      '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null' +
+        ' and "conversations"."expires_at" > $2)',
+    )
+    expect(params[0]).toBe('user-1')
+    // The expiry cut-off is "now", sent as the column's ISO string.
+    expect(Date.parse(String(params[1]))).toBeGreaterThanOrEqual(before)
+  })
+
+  it('orders the newest activity first', async () => {
+    await listRecentConversations(5)
+    const [order] = orderByMock.mock.calls[0] as unknown as [SQL]
+    expect(new PgDialect().sqlToQuery(order).sql).toBe('"conversations"."updated_at" desc')
   })
 
   it('refuses a caller with no session', async () => {

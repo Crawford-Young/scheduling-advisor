@@ -18,12 +18,13 @@ export interface RecentConversationsProps {
 export function RecentConversations({
   conversations,
 }: RecentConversationsProps): React.JSX.Element | null {
+  const headingId = React.useId()
   if (conversations.length === 0) return null
   return (
-    <nav aria-labelledby="recent-conversations-heading" className="mx-auto w-full max-w-md pt-2">
+    <nav aria-labelledby={headingId} className="mx-auto w-full max-w-md pt-2">
       <div className="mb-2 flex items-center justify-between gap-3">
         <h2
-          id="recent-conversations-heading"
+          id={headingId}
           className="text-muted-foreground text-xs font-medium tracking-wide uppercase"
         >
           Recent conversations

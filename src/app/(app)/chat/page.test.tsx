@@ -77,7 +77,8 @@ describe('/chat (the Cy tab)', () => {
     recentMock.mockResolvedValue([EARLIER, OLDER])
     render(await ChatIndexPage())
     expect(screen.getByTestId('recent')).toHaveTextContent('c9,c3')
-    expect(recentMock).toHaveBeenCalledWith(expect.any(Number))
+    // Five: enough to pick up where you left off; the rest is behind "All reflections".
+    expect(recentMock).toHaveBeenCalledWith(5)
   })
 
   it('opens a fresh chat with no conversation row when there is none', async () => {

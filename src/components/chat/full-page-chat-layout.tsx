@@ -89,7 +89,49 @@ export interface FullPageChatLayoutProps {
   readonly emptyState?: React.ReactNode
 }
 
-export function FullPageChatLayout({
+/** The general page (the Cy tab): a fresh chat that never opens a past one. */
+const NEW_CHAT_PATH = '/chat'
+const PRIMARY_BUTTON = 0
+
+/** A plain primary click on a same-tab link to the general page (the Cy tab, sidebar or tab bar). */
+function isNewChatLinkClick(event: MouseEvent): boolean {
+  if (event.button !== PRIMARY_BUTTON) return false
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false
+  const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+  if (!(link instanceof HTMLAnchorElement)) return false
+  if (link.target !== '' && link.target !== '_self') return false
+  const url = new URL(link.href)
+  return url.origin === window.location.origin && url.pathname === NEW_CHAT_PATH
+}
+
+/**
+ * Bumped by every click on a link to `/chat` while a fresh chat is shown. The
+ * first send creates its row without leaving `/chat`, so the Cy tab is then a
+ * same-page navigation that keeps every client component (and `useChat`)
+ * mounted; keying the layout on this remounts a new, empty chat instead. A
+ * click listener, because neither `usePathname` nor `bfcacheId` changes on a
+ * same-page navigation, and a key minted per server render would also remount
+ * mid-chat on the refresh a revalidating server action triggers.
+ */
+function useNewChatGeneration(enabled: boolean): number {
+  const [generation, setGeneration] = React.useState(0)
+  React.useEffect(() => {
+    if (!enabled) return
+    function handleClick(event: MouseEvent): void {
+      if (isNewChatLinkClick(event)) setGeneration((g) => g + 1)
+    }
+    document.addEventListener('click', handleClick)
+    return () => document.removeEventListener('click', handleClick)
+  }, [enabled])
+  return generation
+}
+
+export function FullPageChatLayout(props: FullPageChatLayoutProps): React.JSX.Element {
+  const generation = useNewChatGeneration(props.conversation === null)
+  return <ChatLayoutBody key={generation} {...props} />
+}
+
+function ChatLayoutBody({
   conversation,
   initialMessages,
   tokenBalance: initialBalance,
