@@ -126,11 +126,16 @@ describe('setDayRating', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('allows a day within the window and refuses one past it', async () => {
-    expect(await setDayRating({ date: '2026-12-01', rating: 3 })).toHaveProperty('data')
-    expect(await setDayRating({ date: '2026-11-30', rating: 3 })).toEqual({
+  it('allows day 30 back in the viewer’s zone and refuses day 31', async () => {
+    // TODAY is Dec 7 in New York (Dec 8 in UTC): day 30 back is Nov 7.
+    expect(await setDayRating({ date: '2026-11-07', rating: 3 })).toEqual({
+      data: { date: '2026-11-07', rating: 3 },
+    })
+    expect(mockValues).toHaveBeenCalledTimes(1)
+    expect(await setDayRating({ date: '2026-11-06', rating: 3 })).toEqual({
       error: STALE_DATE_ERROR,
     })
+    expect(mockValues).toHaveBeenCalledTimes(1)
   })
 
   it('refuses when rate limited', async () => {
@@ -181,10 +186,12 @@ describe('clearDayRating', () => {
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
-  it('applies the same date window', async () => {
+  it('applies the same date window: day 30 back clears, day 31 is refused', async () => {
     expect(await clearDayRating({ date: '2026-12-08' })).toEqual({ error: FUTURE_DATE_ERROR })
-    expect(await clearDayRating({ date: '2026-11-29' })).toEqual({ error: STALE_DATE_ERROR })
+    expect(await clearDayRating({ date: '2026-11-06' })).toEqual({ error: STALE_DATE_ERROR })
     expect(mockDelete).not.toHaveBeenCalled()
+    expect(await clearDayRating({ date: '2026-11-07' })).toEqual({ data: { date: '2026-11-07' } })
+    expect(mockDelete).toHaveBeenCalledTimes(1)
   })
 
   it('refuses when rate limited', async () => {

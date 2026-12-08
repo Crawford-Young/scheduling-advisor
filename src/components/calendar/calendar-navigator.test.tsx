@@ -33,11 +33,19 @@ function renderGrid(nav: CalendarNav): React.JSX.Element {
 }
 
 interface Options {
-  readonly view?: 'day' | '4day' | 'week' | 'month'
+  readonly view?: 'day' | '3day' | 'week' | 'month'
   readonly date?: string
   readonly eventStarts?: readonly string[]
   readonly onCreate?: () => void
+  readonly showSleep?: boolean
+  readonly onShowSleepChange?: (show: boolean) => void
 }
+
+const ADD_MENU = (
+  <button type="button" className="h-11 w-11">
+    add-menu
+  </button>
+)
 
 function renderNavigator(options: Options = {}): void {
   render(
@@ -46,6 +54,9 @@ function renderNavigator(options: Options = {}): void {
       initialDate={options.date}
       eventStarts={options.eventStarts ?? []}
       onCreate={options.onCreate ?? vi.fn()}
+      showSleep={options.showSleep ?? false}
+      onShowSleepChange={options.onShowSleepChange ?? vi.fn()}
+      addMenu={ADD_MENU}
     >
       {renderGrid}
     </CalendarNavigator>,
@@ -106,17 +117,58 @@ describe('CalendarNavigator — first view and date', () => {
     expect(grid()).toHaveAttribute('data-view', 'month')
   })
 
-  it('opens on Week on desktop and 4 days on a phone, at today', () => {
+  it('opens on Week on desktop, at today', () => {
     stubPhone(false)
     renderNavigator()
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
   })
 
-  it('opens on 4 days on a phone', () => {
+  it('opens on 3 days on a phone: yesterday, today and tomorrow', () => {
     stubPhone(true)
     renderNavigator()
-    expect(grid()).toHaveAttribute('data-view', '4day')
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 8 – 10, 2026',
+    )
+  })
+
+  it('opens a remembered 3 days with no date around today too', () => {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, '3day')
+    stubPhone(false)
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+  })
+
+  // The 3-day date is the middle day: a link, bookmark or old ?view=3day URL.
+  it("centres 3 days on the URL's date when it names one", () => {
+    renderNavigator({ view: '3day', date: '2026-12-14' })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-14')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 13 – 15, 2026',
+    )
+  })
+
+  it('opens a date-only link on a phone around that date, and Day on that date', () => {
+    stubPhone(true)
+    renderNavigator({ date: '2026-12-14' })
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 13 – 15, 2026',
+    )
+    press('d')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-14')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-14', { scroll: false })
+  })
+
+  it('opens a remembered retired 4-day view as 3 days, labelled so', () => {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, '4day')
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(screen.getByRole('radio', { name: '3 days' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('radio', { name: '4 days' })).not.toBeInTheDocument()
   })
 
   it('does not write the URL on mount', () => {
@@ -134,7 +186,7 @@ describe('CalendarNavigator — blocked storage', () => {
     try {
       renderNavigator()
       expect(getItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY)
-      expect(grid()).toHaveAttribute('data-view', '4day')
+      expect(grid()).toHaveAttribute('data-view', '3day')
     } finally {
       // happy-dom's Storage proxy: restoreAllMocks alone leaves the stub in place.
       getItem.mockRestore()
@@ -193,13 +245,60 @@ describe('CalendarNavigator — header', () => {
 
   it('steps by the view and names the step', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: '4day', date: '2026-12-09' })
-    await user.click(screen.getByRole('button', { name: 'Next 4 days' }))
-    expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
-    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
-    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
-    expect(grid()).toHaveAttribute('data-anchor', '2026-12-5')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=4day&date=2026-12-05', { scroll: false })
+    renderNavigator({ view: '3day', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: 'Next 3 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    await user.click(screen.getByRole('button', { name: 'Previous 3 days' }))
+    await user.click(screen.getByRole('button', { name: 'Previous 3 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-6')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-06', { scroll: false })
+  })
+
+  it('switches to 3 days from the switcher centred on the focus day, writing view=3day', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(screen.getByRole('radio', { name: '3 days' }))
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 8 – 10, 2026',
+    )
+    expect(window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY)).toBe('3day')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
+  })
+
+  it('renders neither the view menu nor the Add menu on desktop', () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(screen.getByRole('radiogroup', { name: 'Calendar view' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Calendar view/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'add-menu' })).not.toBeInTheDocument()
+  })
+
+  it('re-centres 3 days on today from Today and t', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2027-03-01' })
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 8 – 10, 2026',
+    )
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
+    act(() => lastNav!.goTo(new Date(2027, 0, 20)))
+    press('t')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+  })
+
+  it('centres 3 days on a day picked in the title mini-month, and Day opens it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date' })
+    await user.click(within(picker).getByRole('button', { name: /December 24/ }))
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 23 – 25, 2026',
+    )
+    press('d')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-24')
   })
 
   it('names the day and month steps', () => {
@@ -231,6 +330,117 @@ describe('CalendarNavigator — header', () => {
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-24')
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(screen.queryByRole('dialog', { name: 'Choose date' })).not.toBeInTheDocument()
+  })
+})
+
+// Owner ruling (cybond-specs#18): below md the header is ONE row: the steps
+// and Today, the title, a view menu (which also holds the sleeping-hours
+// switch) and the Add menu the page hands over.
+describe('CalendarNavigator — phone header', () => {
+  beforeEach(() => stubPhone(true))
+
+  function viewMenuButton(): HTMLElement {
+    return screen.getByRole('button', { name: /^Calendar view/ })
+  }
+
+  it('puts the steps, Today, the title, the view menu and Add in one unwrapped row', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    const row = viewMenuButton().parentElement!
+    for (const name of ['Previous 3 days', 'Today', 'Next 3 days', 'add-menu']) {
+      expect(row).toContainElement(screen.getByRole('button', { name }))
+    }
+    expect(row).toContainElement(screen.getByRole('button', { name: /^Choose date/ }))
+    expect(row).toHaveClass('flex', 'items-center')
+    expect(row).not.toHaveClass('flex-wrap')
+    expect(screen.queryByRole('radiogroup', { name: 'Calendar view' })).not.toBeInTheDocument()
+  })
+
+  it('keeps every header control 44px tall, and the view menu 44px square', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    for (const name of ['Previous 3 days', 'Today', 'Next 3 days']) {
+      expect(screen.getByRole('button', { name })).toHaveClass('h-11')
+    }
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveClass('h-11')
+    expect(viewMenuButton()).toHaveClass('h-11', 'w-11')
+  })
+
+  it('names the current view on the view menu button', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    expect(viewMenuButton()).toHaveAccessibleName('Calendar view, 3 days')
+  })
+
+  it('lists the four views with the current one checked, and switches from there', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-09' })
+    await user.click(viewMenuButton())
+    const menu = await screen.findByRole('menu')
+    const views = within(menu).getAllByRole('menuitemradio')
+    expect(views.map((item) => item.textContent)).toEqual(['Day', '3 days', 'Week', 'Month'])
+    expect(within(menu).getByRole('menuitemradio', { name: '3 days' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+    await user.click(within(menu).getByRole('menuitemradio', { name: 'Month' }))
+    expect(grid()).toHaveAttribute('data-view', 'month')
+    // Leaving 3 days keeps their middle day.
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=month&date=2026-12-09', { scroll: false })
+    expect(viewMenuButton()).toHaveAccessibleName('Calendar view, Month')
+  })
+
+  it('enters 3 days from the menu centred on today', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'day', date: '2026-12-09' })
+    await user.click(viewMenuButton())
+    await user.click(await screen.findByRole('menuitemradio', { name: '3 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 8 – 10, 2026',
+    )
+  })
+
+  it('holds the sleeping-hours switch, reflecting and reporting it', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    const onShowSleepChange = vi.fn()
+    renderNavigator({ view: '3day', date: '2026-12-08', showSleep: true, onShowSleepChange })
+    await user.click(viewMenuButton())
+    const sleep = await screen.findByRole('menuitemcheckbox', { name: 'Show sleeping hours' })
+    expect(sleep).toHaveAttribute('aria-checked', 'true')
+    await user.click(sleep)
+    expect(onShowSleepChange).toHaveBeenCalledWith(false)
+  })
+
+  it('sets the title in a flex slot, so no text line adds a baseline gap under its 44px', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    const title = screen.getByRole('button', { name: /^Choose date/ })
+    expect(title.parentElement).toHaveClass('flex', 'min-w-0', 'flex-1')
+  })
+
+  it('leaves the rest of the page in the accessibility tree while the view menu is open', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    await user.click(viewMenuButton())
+    await screen.findByRole('menu')
+    // A modal menu would aria-hide its siblings while they keep focusable buttons.
+    expect(screen.getByRole('button', { name: 'Today' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'add-menu' })).toBeInTheDocument()
+  })
+
+  it('hands focus back to the view menu button after a keyboard pick', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    viewMenuButton().focus()
+    await user.keyboard('{Enter}')
+    await screen.findByRole('menu')
+    await user.keyboard('{ArrowDown}{ArrowDown}{Enter}')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    await vi.waitFor(() => expect(viewMenuButton()).toHaveFocus())
+  })
+
+  it('keeps the shortcuts: a view key switches while the menu is closed', () => {
+    renderNavigator({ view: '3day', date: '2026-12-08' })
+    press('w')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(viewMenuButton()).toHaveAccessibleName('Calendar view, Week')
   })
 })
 
@@ -358,6 +568,9 @@ describe('CalendarNavigator — grid callbacks', () => {
         initialDate="2026-12-09"
         eventStarts={[]}
         onCreate={vi.fn()}
+        showSleep={false}
+        onShowSleepChange={vi.fn()}
+        addMenu={ADD_MENU}
       >
         {(nav) =>
           nav.view === 'month' ? (
@@ -397,13 +610,105 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
     for (const [key, view] of [
       ['d', 'day'],
-      ['x', '4day'],
+      ['x', '3day'],
       ['m', 'month'],
       ['w', 'week'],
     ] as const) {
       press(key)
       expect(grid()).toHaveAttribute('data-view', view)
     }
+  })
+
+  describe('leaving the default 3 days, centred on today', () => {
+    function title(): HTMLElement {
+      return screen.getByRole('button', { name: /^Choose date/ })
+    }
+
+    it('d opens Day on today, not yesterday', () => {
+      stubPhone(true)
+      renderNavigator()
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+      expect(title()).toHaveTextContent('Wed, Dec 9, 2026')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
+    })
+
+    it('w on a Sunday opens the week holding today, not last week', () => {
+      vi.setSystemTime(new Date(2026, 11, 13, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('w')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
+      expect(title()).toHaveTextContent('Dec 13 – 19, 2026')
+    })
+
+    it('m on the 1st opens the month holding today, not last month', () => {
+      vi.setSystemTime(new Date(2027, 0, 1, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('m')
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it("the phone's view menu opens Day, Week and Month on today, and 3 days around it", async () => {
+      vi.setSystemTime(new Date(2027, 0, 3, 12))
+      stubPhone(true)
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      async function pickView(name: string): Promise<void> {
+        await user.click(screen.getByRole('button', { name: /^Calendar view/ }))
+        await user.click(await screen.findByRole('menuitemradio', { name }))
+      }
+      renderNavigator()
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await pickView('Day')
+      expect(title()).toHaveTextContent('Sun, Jan 3, 2027')
+      await pickView('3 days')
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await pickView('Week')
+      expect(title()).toHaveTextContent('Jan 3 – 9, 2027')
+      await pickView('3 days')
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await pickView('Month')
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it('opens Day on the middle day of 3 days moved away from today, and comes back', () => {
+      renderNavigator({ view: '3day', date: '2026-12-20' })
+      expect(title()).toHaveTextContent('Dec 19 – 21, 2026')
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+      press('x')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+      expect(title()).toHaveTextContent('Dec 19 – 21, 2026')
+    })
+
+    it('keeps the date when 3 days show today first or last', () => {
+      renderNavigator({ view: '3day', date: '2026-12-10' })
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-10')
+    })
+
+    it('x on today, in any view, enters yesterday, today and tomorrow', () => {
+      for (const view of ['day', 'week', 'month'] as const) {
+        const { unmount } = render(
+          <CalendarNavigator
+            initialView={view}
+            initialDate="2026-12-09"
+            eventStarts={[]}
+            onCreate={vi.fn()}
+            showSleep={false}
+            onShowSleepChange={vi.fn()}
+            addMenu={ADD_MENU}
+          >
+            {renderGrid}
+          </CalendarNavigator>,
+        )
+        press('x')
+        expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+        expect(title()).toHaveTextContent('Dec 8 – 10, 2026')
+        unmount()
+      }
+    })
   })
 
   it('steps with j, k and the arrows, and t returns to today', () => {
@@ -443,7 +748,7 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
     press('?')
     const sheet = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
-    for (const label of ['Day view', '4-day view', 'Week view', 'Month view', 'Today']) {
+    for (const label of ['Day view', '3-day view', 'Week view', 'Month view', 'Today']) {
       expect(within(sheet).getByText(label)).toBeInTheDocument()
     }
     expect(within(sheet).getByText('New event')).toBeInTheDocument()
@@ -476,7 +781,13 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
   it('stops listening once unmounted', () => {
     const onCreate = vi.fn()
     const view = render(
-      <CalendarNavigator eventStarts={[]} onCreate={onCreate}>
+      <CalendarNavigator
+        eventStarts={[]}
+        onCreate={onCreate}
+        showSleep={false}
+        onShowSleepChange={vi.fn()}
+        addMenu={ADD_MENU}
+      >
         {renderGrid}
       </CalendarNavigator>,
     )

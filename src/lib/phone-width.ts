@@ -1,5 +1,9 @@
-/** Below Tailwind's `md` breakpoint (768 px): the phone shell (tab bar, no sidebar or fab). */
-export const PHONE_QUERY = '(max-width: 767px)'
+/**
+ * Below Tailwind's `md` breakpoint: the phone shell (tab bar, no sidebar or fab).
+ * Word for word the query Tailwind 4 writes for `max-md:`, so the script and the
+ * CSS agree at fractional widths (767.5 px) and under a larger default font.
+ */
+export const PHONE_QUERY = '(width < 48rem)'
 
 /** useSyncExternalStore subscribe for the phone-width media query. */
 export function subscribeToPhoneWidth(onChange: () => void): () => void {

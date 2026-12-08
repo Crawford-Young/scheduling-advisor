@@ -26,6 +26,8 @@ export interface YourDays {
   /** Ratings from `from` to `today`, oldest first. */
   readonly ratings: readonly DayRatingEntry[]
   readonly birthYear: number | null
+  /** The local date of sign-up: days before it are not drawn, so never read as missed. */
+  readonly joined: string | null
 }
 
 interface StoredRatingRow {
@@ -55,7 +57,8 @@ export async function getYourDays(): Promise<YourDays | null> {
   const userId = await sessionUserId()
   if (userId === null) return null
 
-  const today = localDateKey(new Date(), await getViewerTimeZone())
+  const zone = await getViewerTimeZone()
+  const today = localDateKey(new Date(), zone)
   const from = shiftDate(today, -(HEATMAP_DAYS - 1))
   const [rows, userRows] = await Promise.all([
     db
@@ -65,14 +68,20 @@ export async function getYourDays(): Promise<YourDays | null> {
         and(eq(dayRatings.userId, userId), gte(dayRatings.date, from), lte(dayRatings.date, today)),
       )
       .orderBy(asc(dayRatings.date)),
-    db.select({ birthYear: users.birthYear }).from(users).where(eq(users.id, userId)).limit(1),
+    db
+      .select({ birthYear: users.birthYear, createdAt: users.createdAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1),
   ])
+  const user = userRows[0]
 
   return {
     today,
     from,
     ratings: toEntries(rows),
-    birthYear: userRows[0]?.birthYear ?? null,
+    birthYear: user?.birthYear ?? null,
+    joined: user === undefined ? null : localDateKey(user.createdAt, zone),
   }
 }
 

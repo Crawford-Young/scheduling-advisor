@@ -35,7 +35,14 @@ import { useSeriesScope } from '@/components/calendar/series-scope'
 import { SelectionToolbar } from '@/components/calendar/selection-toolbar'
 import { guardShiftOnChips } from '@/components/calendar/shift-chip-guard'
 import { useIsClient } from '@/hooks/use-is-client'
-import { pickedCell, VIEW_DAYS, type CalendarView } from '@/lib/calendar-view'
+import {
+  anchorFromGridStart,
+  gridStart,
+  pickedCell,
+  SLEEP_TOGGLE_LABEL,
+  VIEW_DAYS,
+  type CalendarView,
+} from '@/lib/calendar-view'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import {
@@ -221,9 +228,6 @@ const MONTH_FILL_CLASS = cn(
 
 const EDIT_FAILED = 'Could not save event — calendar restored'
 const MOVE_FAILED = 'Could not reschedule — calendar restored'
-
-/** The sleep toggle's label: it reads as what it shows, on = the shaded sleeping hours are visible. */
-const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
 
 /**
  * Collects the items one task hands over and flushes them together in a
@@ -685,9 +689,31 @@ export function CalendarClient({
     })
   }
 
-  function openNewEvent(): void {
-    setNewEventDefaults({ ...nextFullHourRange(), allDay: false })
+  function newEventValues(): Partial<EventFormValues> {
+    return { ...nextFullHourRange(), allDay: false }
   }
+
+  function openNewEvent(): void {
+    setNewEventDefaults(newEventValues())
+  }
+
+  // The Add trigger that opened the menu (two mount on a phone, one hidden),
+  // and the one a dialog opened from that menu hands focus back to on close:
+  // its menu item is gone by then and the dialog has no trigger of its own.
+  const addTrigger = React.useRef<HTMLElement | null>(null)
+  const dialogReturnFocus = React.useRef<HTMLElement | null>(null)
+  function rememberAddTrigger(event: React.SyntheticEvent<HTMLElement>): void {
+    addTrigger.current = event.currentTarget
+  }
+  function openFromAddMenu(values: Partial<EventFormValues>): void {
+    dialogReturnFocus.current = addTrigger.current
+    setNewEventDefaults(values)
+  }
+  React.useEffect(() => {
+    if (newEventDefaults !== null) return
+    dialogReturnFocus.current?.focus()
+    dialogReturnFocus.current = null
+  }, [newEventDefaults])
 
   function handleNewEventOpenChange(open: boolean): void {
     if (!open) setNewEventDefaults(null)
@@ -722,7 +748,7 @@ export function CalendarClient({
   // actions live.
   // resyncToken interaction: Month takes no token. It re-seeds from
   // `libraryEvents` whenever a refresh delivers new rows (memoized identity).
-  // The column views keep the ONE WeekCalendarView mount across Day / 4 days /
+  // The column views keep the ONE WeekCalendarView mount across Day / 3 days /
   // Week (same element, only `dayCount` and `date` change), so the token
   // stays its only re-seed path; switching to Month and back remounts it,
   // which seeds from the current events prop.
@@ -757,9 +783,10 @@ export function CalendarClient({
         </div>
       )
     }
-    const isWeek = nav.view === 'week'
+    const columnView = nav.view
+    const isWeek = columnView === 'week'
     // Week keeps a sideways scroller from md (iPad portrait with the sidebar
-    // open squeezes seven columns); Day and 4 days fit any width.
+    // open squeezes seven columns); Day and 3 days fit any width.
     return (
       // guardShiftOnChips: Shift on a chip is a plain press (cybond-specs#26);
       // Shift on an empty cell still spans days.
@@ -771,11 +798,13 @@ export function CalendarClient({
       >
         <div className={cn(isWeek && 'md:min-w-[640px]')}>
           <ClientWeekCalendar
-            dayCount={VIEW_DAYS[nav.view]}
-            date={nav.anchor}
+            dayCount={VIEW_DAYS[columnView]}
+            // The library draws from `date`; 3 days are anchored on their middle day.
+            date={gridStart(columnView, nav.anchor)}
             hideNav
-            // The library's nav is hidden; this reports a swipe on Day / 4 days.
-            onDateChange={(next) => nav.goTo(next)}
+            // The library's nav is hidden; this reports a swipe on Day / 3 days
+            // as the new grid start, which maps back to the anchor.
+            onDateChange={(next) => nav.goTo(anchorFromGridStart(columnView, next))}
             resyncToken={resyncToken}
             events={libraryEvents}
             onEventMove={handleTimeChange}
@@ -831,6 +860,34 @@ export function CalendarClient({
     )
   }
 
+  // One Add menu (44px): the toolbar's on desktop, the navigator's phone header's below md.
+  // Non-modal, so its siblings never sit aria-hidden around focusable controls
+  // (axe aria-hidden-focus).
+  const addMenu = (
+    <DropdownMenu modal={false}>
+      <DropdownMenuTrigger asChild>
+        <Button
+          type="button"
+          size="icon"
+          className="h-11 w-11 shrink-0"
+          aria-label="Add"
+          onPointerDown={rememberAddTrigger}
+          onKeyDown={rememberAddTrigger}
+        >
+          <Plus className="size-5" aria-hidden="true" />
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newEventValues())}>
+          Event
+        </DropdownMenuItem>
+        <DropdownMenuItem onSelect={() => openFromAddMenu(newHabitDefaults())}>
+          Habit
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+
   return (
     <>
       {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
@@ -838,7 +895,15 @@ export function CalendarClient({
           stays where a populated week has it; on phones it takes a full row
           above the actions. It reads the persisted `events` prop, so an
           optimistic drag-create keeps it until the refresh lands. */}
-      <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-3">
+      {/* Below md the navigator's one-row header holds Add and the sleep
+          switch (cybond-specs#18), so this row shows there only for the cue.
+          CSS, not the width hook, so the server render already has the shape. */}
+      <div
+        className={cn(
+          'mb-4 flex flex-wrap items-center gap-x-4 gap-y-3',
+          events.length > 0 && 'max-md:hidden',
+        )}
+      >
         {events.length === 0 && (
           <p
             data-testid="calendar-empty-cue"
@@ -859,21 +924,9 @@ export function CalendarClient({
           </p>
         )}
         {/* Actions, right-aligned: the sleep toggle and one Add menu (44px). */}
-        <div className="ml-auto flex items-center gap-4">
+        <div className="ml-auto flex items-center gap-4 max-md:hidden">
           <SleepToggle label={SLEEP_TOGGLE_LABEL} enabled={showFullDay} onToggle={setShowFullDay} />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" size="icon" className="h-11 w-11" aria-label="Add">
-                <Plus className="size-5" aria-hidden="true" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onSelect={openNewEvent}>Event</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => setNewEventDefaults(newHabitDefaults())}>
-                Habit
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {addMenu}
         </div>
       </div>
 
@@ -883,6 +936,9 @@ export function CalendarClient({
           initialDate={date}
           eventStarts={eventStarts}
           onCreate={openNewEvent}
+          showSleep={showFullDay}
+          onShowSleepChange={setShowFullDay}
+          addMenu={addMenu}
         >
           {renderView}
         </CalendarNavigator>

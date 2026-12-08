@@ -31,7 +31,19 @@ export interface RatingGridProps {
   readonly aside?: React.ReactNode
   /** Decoration over the grid (month labels); scrolls with it. */
   readonly header?: React.ReactNode
+  /** The readout line before any cell is focused. */
+  readonly hint?: string
+  /** A tap, Enter or Space on a cell marked `data-activate` (one that opens something). */
+  readonly onActivate?: (cell: HTMLElement) => void
   readonly children: React.ReactNode
+}
+
+const ACTIVATE_KEYS = new Set(['Enter', ' '])
+
+/** The cell `target` names when it may be activated, else null. */
+function activatable(target: EventTarget): HTMLElement | null {
+  const cell = cellOf(target)
+  return cell?.hasAttribute('data-activate') ? cell : null
 }
 
 function cellOf(target: EventTarget): HTMLElement | null {
@@ -64,10 +76,12 @@ export function RatingGrid({
   scroll = false,
   aside,
   header,
+  hint = HINT,
+  onActivate,
   children,
 }: RatingGridProps): React.JSX.Element {
   const ref = React.useRef<HTMLDivElement>(null)
-  const [readout, setReadout] = React.useState(HINT)
+  const [readout, setReadout] = React.useState(hint)
 
   // A sideways scroller starts at its end, where today is.
   React.useEffect(() => {
@@ -77,6 +91,12 @@ export function RatingGrid({
   }, [scroll])
 
   function onKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
+    const opens = ACTIVATE_KEYS.has(event.key) ? activatable(event.target) : null
+    if (opens !== null && onActivate) {
+      event.preventDefault()
+      onActivate(opens)
+      return
+    }
     const cell = cellOf(event.target)
     if (cell === null || !(event.key in MOVES || event.key === 'Home' || event.key === 'End')) {
       return
@@ -96,6 +116,11 @@ export function RatingGrid({
     setReadout(cell.getAttribute('aria-label')!)
   }
 
+  function onClick(event: React.MouseEvent<HTMLDivElement>): void {
+    const cell = activatable(event.target)
+    if (cell !== null) onActivate?.(cell)
+  }
+
   return (
     <>
       <div className="flex gap-1">
@@ -113,6 +138,7 @@ export function RatingGrid({
             className={className}
             onKeyDown={onKeyDown}
             onFocus={onFocus}
+            onClick={onClick}
           >
             {children}
           </div>

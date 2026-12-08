@@ -36,11 +36,11 @@ const MORNING_HOUR_UTC = 10
 const AFTERNOON_HOUR_UTC = 13
 
 type Theme = (typeof THEMES)[number]
-type ColumnView = 'week' | '4day'
+type ColumnView = 'week' | '3day'
 
 const REGION_NAMES: Readonly<Record<ColumnView | 'month', string>> = {
   week: 'Week calendar',
-  '4day': '4-day calendar',
+  '3day': '3-day calendar',
   month: 'Month calendar',
 }
 
@@ -611,7 +611,7 @@ test.describe('at 375px', () => {
     const sunday = await sundayOf(WEEKS.repeatOn)
     const monday = sunday + DAY_MS
     // Monday 10:20, so the new event defaults to Monday 11:00-12:00.
-    await openCalendar(page, '4day', monday, {
+    await openCalendar(page, '3day', monday, {
       now: monday + MORNING_HOUR_UTC * HOUR_MS + 20 * 60_000,
     })
     const calls = recordServerActions(page)
@@ -662,7 +662,7 @@ test.describe('at 375px with touch', () => {
     const prefix = await freshPrefix('long press')
     const sunday = await sundayOf(WEEKS.longPress)
     const [first] = await seedPair(prefix, sunday)
-    const region = await openCalendar(page, '4day', sunday + DAY_MS)
+    const region = await openCalendar(page, '3day', sunday + DAY_MS)
     const point = await gripOf(chip(region, first), first)
 
     const cdp = await page.context().newCDPSession(page)
@@ -678,7 +678,7 @@ test.describe('at 375px with touch', () => {
 })
 
 const AXE_LAYOUTS = [
-  [375, PHONE_VIEWPORT, '4day'],
+  [375, PHONE_VIEWPORT, '3day'],
   [1280, DESKTOP_VIEWPORT, 'week'],
 ] as const
 for (const [layout, [width, viewport, view]] of AXE_LAYOUTS.entries()) {

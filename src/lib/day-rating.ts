@@ -24,8 +24,18 @@ export const DAY_RATING_LABELS: Readonly<Record<DayRating, string>> = {
   5: 'Great',
 }
 
-/** How many days (today included) a rating may still be set or cleared. */
-export const RATING_WINDOW_DAYS = 7
+/**
+ * How many days before today a rating may still be set, changed or cleared:
+ * day 30 back can, day 31 back is view-only. Only the Your days sheet reaches
+ * that far; nothing prompts for those days.
+ */
+export const RATING_EDIT_DAYS_BACK = 30
+
+/**
+ * How many days (today included) prompts and cards may offer: today and
+ * yesterday. An older day with no rating reads as missed and is never asked for.
+ */
+export const PROMPT_WINDOW_DAYS = 2
 
 const DAYS_PER_WEEK = 7
 const HEATMAP_WEEKS = 53
@@ -39,7 +49,7 @@ export const MIN_BIRTH_AGE = 13
 export const MAX_BIRTH_AGE = 120
 
 export const FUTURE_DATE_ERROR = 'You can only rate today or an earlier day'
-export const STALE_DATE_ERROR = `You can only rate the last ${RATING_WINDOW_DAYS} days`
+export const STALE_DATE_ERROR = `You can only rate today and the ${RATING_EDIT_DAYS_BACK} days before it`
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
@@ -84,8 +94,19 @@ export function shiftDate(date: string, days: number): string {
 export function dayRatingDateError(date: string, today: string): string | null {
   const back = daysBefore(date, today)
   if (back < 0) return FUTURE_DATE_ERROR
-  if (back >= RATING_WINDOW_DAYS) return STALE_DATE_ERROR
+  if (back > RATING_EDIT_DAYS_BACK) return STALE_DATE_ERROR
   return null
+}
+
+/** Whether `date` can still be rated when it is `today` (the server checks again). */
+export function isEditableDay(date: string, today: string): boolean {
+  return dayRatingDateError(date, today) === null
+}
+
+/** Whether prompts and cards may offer `date` when it is `today`: today or yesterday. */
+export function isPromptDay(date: string, today: string): boolean {
+  const back = daysBefore(date, today)
+  return back >= 0 && back < PROMPT_WINDOW_DAYS
 }
 
 export interface BirthYearBounds {

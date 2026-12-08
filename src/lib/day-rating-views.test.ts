@@ -5,6 +5,7 @@ import {
   LIFE_WEEKS_PER_ROW,
   buildLifeInWeeks,
   buildYearHeatmap,
+  earlierDaysToRate,
   isoWeekday,
   lifeSummaryText,
   lifeWeekOf,
@@ -111,15 +112,77 @@ describe('buildYearHeatmap', () => {
     expect(tuesday).toEqual({
       date: '2026-12-01',
       rating: 4,
+      state: 'rated',
+      editable: true,
       label: 'Tuesday, December 1, 2026: 4 of 5, Good',
     })
     // New Year's Day sits in the week that began on 29 Dec 2025 (column 3).
     const newYear = map.rows[3]![3]!
     expect(newYear.date).toBe('2026-01-01')
     expect(newYear.rating).toBe(1)
+    expect(newYear.editable).toBe(false)
     const unrated = map.rows[0]![52]!
     expect(unrated.rating).toBeNull()
-    expect(unrated.label).toBe('Monday, December 7, 2026: not rated')
+    expect(unrated.label).toBe('Monday, December 7, 2026: not rated yet')
+  })
+
+  it('leaves today and yesterday open; an older unrated day is missed', () => {
+    const map = buildYearHeatmap(MONDAY, [])
+    const today = map.rows[0]![52]!
+    const yesterday = map.rows[6]![51]!
+    const twoBack = map.rows[5]![51]!
+    expect(today.state).toBe('open')
+    expect(yesterday).toEqual({
+      date: '2026-12-06',
+      rating: null,
+      state: 'open',
+      editable: true,
+      label: 'Sunday, December 6, 2026: not rated yet',
+    })
+    expect(twoBack).toEqual({
+      date: '2026-12-05',
+      rating: null,
+      state: 'missed',
+      editable: true,
+      label: 'Saturday, December 5, 2026: missed',
+    })
+  })
+
+  it('leaves the days before sign-up blank (null), never missed', () => {
+    const map = buildYearHeatmap(MONDAY, [], '2026-12-02')
+    // Rows are weekdays, so the flat cells are not in date order.
+    const days = map.rows
+      .flat()
+      .filter((cell) => cell !== null)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    expect(days.map((day) => day.date)).toEqual([
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-04',
+      '2026-12-05',
+      '2026-12-06',
+      MONDAY,
+    ])
+    expect(days[0]!.state).toBe('missed')
+    // Without a sign-up date every day of the year is drawn.
+    expect(
+      buildYearHeatmap(MONDAY, [], null)
+        .rows.flat()
+        .filter((cell) => cell !== null),
+    ).toHaveLength(52 * DAYS_PER_WEEK + 1)
+  })
+
+  it('lets only the days up to 30 back be edited; older ones are view-only', () => {
+    const map = buildYearHeatmap(MONDAY, [rated('2026-11-06', 3)])
+    const days = map.rows.flat().filter((cell) => cell !== null)
+    const byDate = new Map(days.map((day) => [day.date, day]))
+    expect(byDate.get('2026-11-07')!.editable).toBe(true)
+    expect(byDate.get('2026-11-06')!.editable).toBe(false)
+    expect(byDate.get('2026-11-06')!.state).toBe('rated')
+    expect(byDate.get('2026-11-05')!.editable).toBe(false)
+    expect(byDate.get('2026-11-05')!.state).toBe('missed')
+    // Today and the 30 days before it.
+    expect(days.filter((day) => day.editable)).toHaveLength(31)
   })
 
   it('ignores ratings outside the grid and summarises only the ones inside', () => {
@@ -268,5 +331,50 @@ describe('lifeSummaryText', () => {
     expect(lifeSummaryText(life)).toBe(
       `Week 6,081, past the average life of ${LIFE_EXPECTANCY_YEARS} years. No days rated yet.`,
     )
+  })
+})
+
+describe('joined never hides a rating', () => {
+  it('starts the grid at the first rating when it is earlier than joined', () => {
+    const map = buildYearHeatmap('2026-12-07', [rated('2026-12-01', 4)], '2026-12-02')
+    const days = map.rows.flat().filter((cell) => cell !== null)
+    expect(days.find((day) => day.date === '2026-12-01')?.rating).toBe(4)
+    expect(days.find((day) => day.date === '2026-11-30')).toBeUndefined()
+    expect(map.summary).toEqual({ ratedDays: 1, average: 4 })
+  })
+
+  it('still blanks days before joined when no rating predates it', () => {
+    const map = buildYearHeatmap('2026-12-07', [rated('2026-12-03', 4)], '2026-12-02')
+    const dates = map.rows.flat().flatMap((cell) => (cell === null ? [] : [cell.date]))
+    expect(dates).not.toContain('2026-12-01')
+    expect(dates).toContain('2026-12-02')
+  })
+})
+
+describe('earlierDaysToRate', () => {
+  it('lists every day up to 30 back, rated or not, newest first, never today', () => {
+    const map = buildYearHeatmap(MONDAY, [rated('2026-12-05', 3), rated('2026-11-01', 2)])
+    const days = earlierDaysToRate(map)
+    expect(days).toHaveLength(29)
+    expect(days[0]!.date).toBe('2026-12-05')
+    expect(days[0]!.rating).toBe(3)
+    expect(days[1]!.date).toBe('2026-12-04')
+    expect(days[1]!.rating).toBeNull()
+    expect(days.at(-1)!.date).toBe('2026-11-07')
+    expect(days.map((day) => day.date)).not.toContain(MONDAY)
+    expect(days.every((day) => day.editable)).toBe(true)
+  })
+
+  it('leaves yesterday to its own card while it is unrated, and lists it once rated', () => {
+    const open = earlierDaysToRate(buildYearHeatmap(MONDAY, []))
+    expect(open.map((day) => day.date)).not.toContain('2026-12-06')
+    const done = earlierDaysToRate(buildYearHeatmap(MONDAY, [rated('2026-12-06', 4)]))
+    expect(done[0]).toMatchObject({ date: '2026-12-06', rating: 4 })
+    expect(done).toHaveLength(30)
+  })
+
+  it('leaves out days before sign-up', () => {
+    const map = buildYearHeatmap(MONDAY, [], '2026-12-04')
+    expect(earlierDaysToRate(map).map((day) => day.date)).toEqual(['2026-12-05', '2026-12-04'])
   })
 })

@@ -39,16 +39,16 @@ const DRAG_TO_HOURS = 1 + 22 / 60
 const CREATED_START_MINUTES = 30
 const CREATED_LENGTH_MINUTES = 60
 
-type ColumnView = 'day' | '4day' | 'week'
+type ColumnView = 'day' | '3day' | 'week'
 
 const REGION_NAMES: Readonly<Record<ColumnView, string>> = {
   day: 'Day calendar',
-  '4day': '4-day calendar',
+  '3day': '3-day calendar',
   week: 'Week calendar',
 }
 
 /** Each test's week, as an offset from FIRST_FREE_WEEK, so no two tests share one. */
-const WEEKS = { day: 0, '4day': 1, week: 2, touch: 3 } as const
+const WEEKS = { day: 0, '3day': 1, week: 2, touch: 3 } as const
 
 interface Point {
   readonly x: number
@@ -147,7 +147,7 @@ function endOf(event: StoredUserEvent): number {
 test.describe('at 1280px with a mouse', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  for (const view of ['day', '4day', 'week'] as const) {
+  for (const view of ['day', '3day', 'week'] as const) {
     test(`${view}: hovering an event's right edge lets a drag create a new event beside it`, async ({
       page,
     }) => {
@@ -157,7 +157,7 @@ test.describe('at 1280px with a mouse', () => {
       const created = `${prefix} beside`
       const sunday = await sundayOf(WEEKS[view])
       const anchorStart = await seedAnchor(anchor, sunday)
-      // Day and 4 days open on the Monday; Week on its Sunday.
+      // Day and 3 days open on the Monday; Week on its Sunday.
       const region = await openCalendar(page, view, view === 'week' ? sunday : sunday + DAY_MS)
       const target = chip(region, anchor)
       const full = await boxOf(target, anchor)
@@ -217,7 +217,7 @@ test.describe('at 375px with touch', () => {
     const anchor = `${prefix} anchor`
     const sunday = await sundayOf(WEEKS.touch)
     const anchorStart = await seedAnchor(anchor, sunday)
-    const region = await openCalendar(page, '4day', sunday + DAY_MS)
+    const region = await openCalendar(page, '3day', sunday + DAY_MS)
     const target = chip(region, anchor)
     const full = await boxOf(target, anchor)
 

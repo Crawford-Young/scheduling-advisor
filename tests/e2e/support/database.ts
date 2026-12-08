@@ -569,6 +569,17 @@ export async function seedChatFixtures(): Promise<void> {
     .onConflictDoNothing()
 }
 
+/**
+ * Makes a conversation the seeded user's most recently active one, so a spec
+ * reading a "most recent N" list finds it whatever other specs created first.
+ */
+export async function touchConversation(id: string): Promise<void> {
+  await db
+    .update(schema.conversations)
+    .set({ updatedAt: new Date() })
+    .where(eq(schema.conversations.id, id))
+}
+
 /** Title of the chip seeded on weekday `index` (0 = Sunday) by `seedCalendarWeekChips`. */
 export function weekChipTitle(index: number): string {
   return `E2E week chip ${index}`
@@ -1067,6 +1078,16 @@ export async function dayRatingsOf(userId: string): Promise<StoredDayRating[]> {
     .from(schema.dayRatings)
     .where(eq(schema.dayRatings.userId, userId))
     .orderBy(asc(schema.dayRatings.date))
+}
+
+/** Moves a user's sign-up instant back, so earlier days are theirs to have missed. */
+export async function setSignedUpAt(userId: string, createdAt: Date): Promise<void> {
+  await db.update(schema.users).set({ createdAt }).where(eq(schema.users.id, userId))
+}
+
+/** Stores one day rating directly (a day the UI may no longer reach). */
+export async function seedDayRating(userId: string, date: string, rating: number): Promise<void> {
+  await db.insert(schema.dayRatings).values({ userId, date, rating })
 }
 
 /** Sets a user's private birth year directly (null clears it). */

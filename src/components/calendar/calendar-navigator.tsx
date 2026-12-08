@@ -1,10 +1,17 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react'
 import {
   Button,
   CalendarViewSwitcher,
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   MiniMonth,
   Popover,
   PopoverContent,
@@ -12,23 +19,30 @@ import {
 } from '@/lib/ui'
 import {
   CALENDAR_VIEW_STORAGE_KEY,
+  fromSwitcherValue,
   initialView,
   isTypingTarget,
   rangeTitle,
   shortcutFor,
+  SLEEP_TOGGLE_LABEL,
   stepAnchor,
+  SWITCHER_LABELS,
+  todayAnchor,
+  toSwitcherValue,
   viewRange,
   type CalendarView,
   type ShortcutAction,
 } from '@/lib/calendar-view'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
-import { isPhoneWidth } from '@/lib/phone-width'
+import { isPhoneWidth, PHONE_QUERY } from '@/lib/phone-width'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import { cn } from '@/lib/utils'
 import { CalendarShortcutSheet } from '@/components/calendar/calendar-shortcut-sheet'
 
 /** What the grid needs from the navigator: the range to draw and how to move it. */
 export interface CalendarNav {
   readonly view: CalendarView
-  /** The range's anchor (local day): the shown day, the first of 4, a day in the week or month. */
+  /** The range's anchor (local day): the shown day, the middle of 3, a day in the week or month. */
   readonly anchor: Date
   /**
    * The day a mini-month pick jumped to (cybond-specs#27), which the grid
@@ -44,21 +58,45 @@ export interface CalendarNav {
 interface CalendarNavigatorProps {
   /** The validated `?view=`; absent means this device's last view, else the width default. */
   readonly initialView?: CalendarView
-  /** The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means today. */
+  /**
+   * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
+   * the range showing today (3 days: yesterday to tomorrow). In 3 days it is the middle day.
+   */
   readonly initialDate?: string
   /** Event start instants; their local days get a dot in the mini-month. */
   readonly eventStarts: readonly string[]
   /** The `c` shortcut: open the new event dialog. */
   readonly onCreate: () => void
+  /** Whether the grid shows the sleeping hours; a phone switches it from the view menu. */
+  readonly showSleep: boolean
+  readonly onShowSleepChange: (show: boolean) => void
+  /** The page's Add menu, which a phone's one-row header ends with (desktop keeps it above). */
+  readonly addMenu: React.ReactNode
   readonly children: (nav: CalendarNav) => React.ReactNode
 }
 
 const STEP_NOUNS: Readonly<Record<CalendarView, string>> = {
   day: 'day',
-  '4day': '4 days',
+  '3day': '3 days',
   week: 'week',
   month: 'month',
 }
+
+/** The phone view menu's items, in the desktop switcher's order and wording. */
+const VIEW_LABELS: Readonly<Record<CalendarView, string>> = {
+  day: 'Day',
+  '3day': '3 days',
+  week: 'Week',
+  month: 'Month',
+}
+const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
+
+/**
+ * A phone's step buttons: 44px tall but narrower, and (with no gap beside
+ * Today and a tighter Today and title padding) they leave the title ~104px,
+ * two lines of the longest range ("Dec 31, 2026 – Jan 2, 2027") at 375px.
+ */
+const STEP_PHONE_WIDTH = 'w-9'
 
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
@@ -79,8 +117,7 @@ function rememberView(view: CalendarView): void {
   }
 }
 
-function parseLocalDay(value: string | undefined): Date {
-  if (value === undefined) return new Date()
+function parseLocalDay(value: string): Date {
   const [year, month, day] = value.split('-').map(Number)
   return new Date(year!, month! - 1, day!)
 }
@@ -98,7 +135,7 @@ function openGlobalSearch(): void {
 }
 
 /**
- * The calendar's Day / 4-day / Week / Month navigation (cybond-specs#18): the
+ * The calendar's Day / 3-day / Week / Month navigation (cybond-specs#18): the
  * header (step, Today, a title that opens a mini-month, the view switcher), a
  * desktop sidebar mini-month, the keyboard shortcuts and the URL. The view and
  * anchor are app state, written to `?view=&date=` (dropping a legacy `?week=`)
@@ -114,13 +151,19 @@ export function CalendarNavigator({
   initialDate,
   eventStarts,
   onCreate,
+  showSleep,
+  onShowSleepChange,
+  addMenu,
   children,
 }: CalendarNavigatorProps): React.JSX.Element {
   const router = useRouter()
+  const phone = useMediaQuery(PHONE_QUERY)
   const [view, setView] = React.useState<CalendarView>(() =>
     initialView(urlView, readStoredView(), isPhoneWidth()),
   )
-  const [anchor, setAnchor] = React.useState<Date>(() => parseLocalDay(initialDate))
+  const [anchor, setAnchor] = React.useState<Date>(() =>
+    initialDate === undefined ? todayAnchor(new Date()) : parseLocalDay(initialDate),
+  )
   const [picked, setPicked] = React.useState<Date | null>(null)
   const [pickerOpen, setPickerOpen] = React.useState(false)
   const [sheetOpen, setSheetOpen] = React.useState(false)
@@ -162,9 +205,13 @@ export function CalendarNavigator({
     navigate(view, date, date)
   }
 
+  function switchView(nextView: CalendarView): void {
+    navigate(nextView, anchor)
+  }
+
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
-    if (action.type === 'view') navigate(action.view, anchor)
-    else if (action.type === 'today') navigate(view, new Date())
+    if (action.type === 'view') switchView(action.view)
+    else if (action.type === 'today') navigate(view, todayAnchor(new Date()))
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
     else if (action.type === 'search') openGlobalSearch()
@@ -206,13 +253,15 @@ export function CalendarNavigator({
       {/* The header lays out by its own width (a container query), not the
           viewport's: beside the expanded app sidebar a tablet has a phone's room. */}
       <div className="@container flex min-w-0 grow flex-col">
-        <div className="mb-4 flex flex-wrap items-center gap-x-2 gap-y-3">
-          <div className="flex items-center gap-1">
+        <div
+          className={cn('mb-4 flex items-center', phone ? 'gap-1' : 'flex-wrap gap-x-2 gap-y-3')}
+        >
+          <div className={cn('flex shrink-0 items-center', !phone && 'gap-1')}>
             <Button
               type="button"
               variant="ghost"
               size="icon"
-              className="h-11 w-11"
+              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Previous ${noun}`}
               onClick={() => navigate(view, stepAnchor(view, anchor, -1))}
             >
@@ -221,8 +270,8 @@ export function CalendarNavigator({
             <Button
               type="button"
               variant="outline"
-              className="h-11"
-              onClick={() => navigate(view, new Date())}
+              className={cn('h-11', phone && 'px-2')}
+              onClick={() => navigate(view, todayAnchor(new Date()))}
             >
               Today
             </Button>
@@ -230,7 +279,7 @@ export function CalendarNavigator({
               type="button"
               variant="ghost"
               size="icon"
-              className="h-11 w-11"
+              className={cn('h-11', phone ? STEP_PHONE_WIDTH : 'w-11')}
               aria-label={`Next ${noun}`}
               onClick={() => navigate(view, stepAnchor(view, anchor, 1))}
             >
@@ -240,15 +289,21 @@ export function CalendarNavigator({
           {/* A zero-basis slot: a long title wraps inside its 44px button
               instead of taking a row of its own. Under a 600px header the
               switcher takes the second row, so the title keeps ~150px (two
-              lines) or more and the header CalendarHeaderSkeleton's height. */}
-          <div className="min-w-0 flex-1">
+              lines) or more and the header CalendarHeaderSkeleton's height;
+              a phone's one row sets it a step smaller to fit two lines, in a
+              flex slot: as an inline box on a text line the button would sit
+              on the baseline and the strut's descender would make the row 45px. */}
+          <div className={cn('min-w-0 flex-1', phone && 'flex')}>
             <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
               <PopoverTrigger asChild>
                 <Button
                   ref={titleRef}
                   type="button"
                   variant="ghost"
-                  className="h-11 max-w-full justify-start px-2 text-left text-base leading-tight font-semibold whitespace-normal"
+                  className={cn(
+                    'h-11 max-w-full justify-start text-left leading-tight font-semibold whitespace-normal',
+                    phone ? 'px-1 text-sm' : 'px-2 text-base',
+                  )}
                   aria-label={`Choose date, ${title}`}
                 >
                   {title}
@@ -269,12 +324,54 @@ export function CalendarNavigator({
           <span className="sr-only" aria-live="polite">
             {title}
           </span>
-          <CalendarViewSwitcher
-            value={view}
-            onValueChange={(next) => navigate(next, anchor)}
-            size="lg"
-            className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
-          />
+          {phone ? (
+            <>
+              <DropdownMenu modal={false}>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="h-11 w-11 shrink-0"
+                    aria-label={`Calendar view, ${VIEW_LABELS[view]}`}
+                  >
+                    <CalendarDays className="size-5" aria-hidden="true" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  <DropdownMenuRadioGroup value={view}>
+                    {VIEW_ORDER.map((item) => (
+                      <DropdownMenuRadioItem
+                        key={item}
+                        value={item}
+                        className="min-h-11"
+                        onSelect={() => switchView(item)}
+                      >
+                        {VIEW_LABELS[item]}
+                      </DropdownMenuRadioItem>
+                    ))}
+                  </DropdownMenuRadioGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuCheckboxItem
+                    className="min-h-11"
+                    checked={showSleep}
+                    onCheckedChange={onShowSleepChange}
+                  >
+                    {SLEEP_TOGGLE_LABEL}
+                  </DropdownMenuCheckboxItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              {addMenu}
+            </>
+          ) : (
+            <CalendarViewSwitcher
+              value={toSwitcherValue(view)}
+              onValueChange={(next) => switchView(fromSwitcherValue(next))}
+              labels={SWITCHER_LABELS}
+              size="lg"
+              className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
+            />
+          )}
         </div>
         {children({
           view,

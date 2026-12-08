@@ -248,7 +248,8 @@ describe('buildGoalView', () => {
     const view = buildGoalView(goal([daily, monthly]), [m], '2027-03-01', DEFAULT_UNIT_PREFS)
     expect(view.targets[0]?.rule).toBe('Daily count: at most 3')
     expect(view.targets[0]?.reading).toBe('1 of 3 today')
-    expect(view.targets[0]?.history).toMatch(/^Met \d+ of the last \d+ days$/)
+    // Yesterday went unlogged, so the history speaks of logged days only.
+    expect(view.targets[0]?.history).toMatch(/^Met \d+ of the last \d+ logged days$/)
     expect(view.targets[1]?.rule).toBe('Monthly highest: at least 1')
     expect(view.targets[1]?.reading).toBe('So far 1 this month')
     expect(view.targets[1]?.history).toBeNull()
@@ -305,6 +306,138 @@ describe('buildGoalView', () => {
       'Long run',
       'Run',
     ])
+  })
+
+  it('an at-most target with an empty last period hints how to count it (#229)', () => {
+    const atMost = { kind: 'below' as const, aggregation: 'sum' as const, value: 0 }
+    const weekly = target({ ...atMost, window: 'week' })
+    const daily = target({ ...atMost, id: 't2', window: 'day' })
+    const monthly = target({ ...atMost, id: 't3', window: 'month' })
+    const m = measure({ name: 'Drinks', dimension: 'count' })
+    const view = buildGoalView(
+      goal([weekly, daily, monthly]),
+      [m],
+      '2027-03-02',
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(view.targets.map((t) => t.hint)).toEqual([
+      'Log 0 to count a week with none',
+      'Log 0 to count a day with none',
+      'Log 0 to count a month with none',
+    ])
+    expect(view.targets[0]?.history).toBeNull()
+
+    const logged = measure({ ...m, entries: [entry('2027-02-22', 0), entry('2027-03-01', 0)] })
+    const counted = buildGoalView(goal([weekly, daily]), [logged], '2027-03-02', DEFAULT_UNIT_PREFS)
+    expect(counted.targets.map((t) => t.hint)).toEqual([null, null])
+    expect(counted.targets[0]?.history).toBe('Met last week')
+  })
+
+  describe('unlogged periods: history, hints and a 0 low end', () => {
+    const atMost = { kind: 'below' as const, aggregation: 'sum' as const, value: 0 }
+    const periodic = [
+      target({ ...atMost, window: 'day' }),
+      target({ ...atMost, id: 't2', window: 'week' }),
+      target({ ...atMost, id: 't3', window: 'month' }),
+    ]
+    const drinks = (entries: OwnerEntry[]): OwnerMeasure =>
+      measure({ name: 'Drinks', dimension: 'count', entries })
+
+    it('history makes no claim about an unlogged last period', () => {
+      // From Jan 1, every month is whole. Apr 2 2027: yesterday, last week and
+      // March were all left empty.
+      const fromJan1 = { ...goal(periodic), startedOn: '2027-01-01' }
+      const histories = (entries: OwnerEntry[]): (string | null)[] =>
+        buildGoalView(fromJan1, [drinks(entries)], '2027-04-02', DEFAULT_UNIT_PREFS).targets.map(
+          (t) => t.history,
+        )
+      expect(histories([entry('2027-02-16', 0)])).toEqual([
+        'Met the last logged day',
+        'Met the last logged week',
+        'Met the last logged month',
+      ])
+      expect(histories([entry('2027-02-16', 1)])[1]).toBe('Missed the last logged week')
+      expect(histories([entry('2027-01-15', 0), entry('2027-02-16', 0)])).toEqual([
+        'Met 2 of the last 2 logged days',
+        'Met 2 of the last 2 logged weeks',
+        'Met 2 of the last 2 logged months',
+      ])
+    })
+
+    it('a done measure is counted by marking Not done', () => {
+      const habit = measure({ name: 'Smoked', dimension: 'done' })
+      const done = { kind: 'below' as const, aggregation: 'count' as const, value: 0 }
+      const view = buildGoalView(
+        goal([target({ ...done, window: 'week' }), target({ ...done, id: 't2', window: 'day' })]),
+        [habit],
+        '2027-03-02',
+        DEFAULT_UNIT_PREFS,
+      )
+      expect(view.targets.map((t) => t.hint)).toEqual([
+        'Mark Not done to count a week with none',
+        'Mark Not done to count a day with none',
+      ])
+    })
+
+    it('a met target shows no hint: logging 0 can no longer change it', () => {
+      const reach = target({
+        kind: 'reach',
+        window: 'week',
+        aggregation: 'sum',
+        comparator: 'lte',
+        value: 0,
+      })
+      const view = buildGoalView(
+        goal([reach]),
+        [drinks([entry('2027-01-04', 0)])],
+        '2027-01-18',
+        DEFAULT_UNIT_PREFS,
+      )
+      expect(view.targets[0]).toMatchObject({ status: 'met', hint: null })
+    })
+
+    it('a 0 low end reads 100%, for the target and the goal', () => {
+      const above = target({ kind: 'above', window: 'week', aggregation: 'sum', value: 0 })
+      const view = buildGoalView(goal([above]), [drinks([])], '2027-01-05', DEFAULT_UNIT_PREFS)
+      expect(view.targets[0]?.progressPercent).toBe(100)
+      expect(view.progressPercent).toBe(100)
+    })
+  })
+
+  it('a running at-most total gone over reads 0% and does not lift the goal', () => {
+    const limit = target({
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 100,
+      dueOn: '2027-02-28',
+    })
+    const held = target({
+      id: 't2',
+      measureId: 'm2',
+      kind: 'above',
+      window: 'week',
+      aggregation: 'sum',
+      value: 0,
+    })
+    const spend = (values: readonly number[]): OwnerMeasure =>
+      measure({ entries: values.map((v, i) => entry(`2027-01-0${4 + i}`, v)) })
+    const view = (values: readonly number[]): ReturnType<typeof buildGoalView> =>
+      buildGoalView(
+        goal([limit, held]),
+        [spend(values), measure({ id: 'm2' })],
+        '2027-01-12',
+        DEFAULT_UNIT_PREFS,
+      )
+    const over = view([10, 120])
+    expect(over.targets.map((t) => [t.status, t.progressPercent])).toEqual([
+      ['missed', 0],
+      ['maintained', 100],
+    ])
+    expect(over).toMatchObject({ status: 'missed', progressPercent: 50 })
+    const under = view([10, 80])
+    expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 100 })
+    expect(under.progressPercent).toBe(100)
   })
 
   it('a goal with no targets has no data', () => {

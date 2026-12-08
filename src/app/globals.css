@@ -239,7 +239,7 @@ html[data-intro='pending'] [data-intro-cover] {
 
 /* The day a mini-month pick jumped to (cybond-specs#27). CalendarClient's
    wrapper names its column (and, in Month, its week row); the library takes no
-   prop for it, so these rules reach its cells by structure: in Day / 4 days /
+   prop for it, so these rules reach its cells by structure: in Day / 3 days /
    Week the region's grids (day header, all-day row, body) each hold a gutter
    then one child per day; in Month each week row holds seven gridcells. The
    header button and the Month cell get a 2px inset ring in --ring (3:1 or more

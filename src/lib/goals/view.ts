@@ -2,7 +2,6 @@ import {
   computeTargetStatus,
   rollUpGoal,
   type Aggregation,
-  type PeriodHistory,
   type StatusPeriod,
   type TargetStatus,
   type TargetStatusResult,
@@ -53,7 +52,8 @@ export interface ChartPoint {
   readonly value: number
   /**
    * Null when not judged: an unfinished period, a maintain target's leading
-   * partial one, or a truncated period that would trivially pass a lenient target.
+   * partial one, a truncated period that would trivially pass a lenient target,
+   * or a lenient running value still under its limit before the span is over.
    */
   readonly passed: boolean | null
   /** The period is still running: it ends today or later. */
@@ -80,8 +80,16 @@ export interface TargetView {
   readonly rule: string
   /** Where it stands: "11.18 of 20 mi this week". */
   readonly reading: string
-  /** "Met 5 of the last 6 weeks", for bucketed maintain targets with judged periods. */
+  /**
+   * "Met 5 of the last 6 weeks", for bucketed maintain targets with judged
+   * periods; "... logged weeks" when the latest closed one went unlogged.
+   */
   readonly history: string | null
+  /**
+   * "Log 0 to count a week with none" ("Mark Not done ..." for a done measure)
+   * when the last period had no entries, went unjudged, and a 0 there would count.
+   */
+  readonly hint: string | null
   readonly chart: ChartModel
 }
 
@@ -261,12 +269,28 @@ function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured)
   return `So far ${amount(m, current)} ${now}`
 }
 
-function historyOf(window: TargetWindow, history: PeriodHistory | null): string | null {
+/** When the latest closed period went unlogged, it claims nothing about that period. */
+function historyOf(window: TargetWindow, result: TargetStatusResult): string | null {
+  const { history, unlogged } = result
   if (history === null || history.judged === 0 || window === 'entry') return null
   if (history.judged === 1) {
-    return `${history.passed === 1 ? 'Met' : 'Missed'} ${PERIOD_LAST[window]}`
+    const verdict = history.passed === 1 ? 'Met' : 'Missed'
+    return unlogged ? `${verdict} the last logged ${window}` : `${verdict} ${PERIOD_LAST[window]}`
   }
-  return `Met ${history.passed} of the last ${history.judged} ${PERIOD_PLURAL[window]}`
+  const logged = unlogged ? 'logged ' : ''
+  return `Met ${history.passed} of the last ${history.judged} ${logged}${PERIOD_PLURAL[window]}`
+}
+
+/** An empty period is no data, not a pass (#229): logging a 0 (Not done) makes it count. */
+function hintOf(
+  window: TargetWindow,
+  dimension: MeasureDimension,
+  result: TargetStatusResult,
+): string | null {
+  if (!result.unlogged) return null
+  const action = dimension === 'done' ? 'Mark Not done' : 'Log 0'
+  // Only a day, week or month period can be unlogged.
+  return `${action} to count a ${window as Period} with none`
 }
 
 function chartOf(
@@ -326,7 +350,8 @@ export function buildGoalView(
       progressPercent: Math.round(result.progress * PERCENT),
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
-      history: historyOf(target.window, result.history),
+      history: historyOf(target.window, result),
+      hint: hintOf(target.window, dimension, result),
       chart: chartOf(target, result, m, today),
     }
     return { kind: target.kind, result, view }

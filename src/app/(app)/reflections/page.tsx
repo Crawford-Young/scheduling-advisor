@@ -86,6 +86,7 @@ export default async function ReflectionsPage({
                 today={yourDays.today}
                 birthYear={yourDays.birthYear}
                 ratings={lifeRatings ?? yourDays.ratings}
+                joined={yourDays.joined}
               />
             )}
           </StaggerReveal>
