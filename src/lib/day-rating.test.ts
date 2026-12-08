@@ -4,6 +4,7 @@ import {
   DAY_RATING_LABELS,
   FUTURE_DATE_ERROR,
   HEATMAP_DAYS,
+  MAX_DAY_NOTE_LENGTH,
   MAX_BIRTH_AGE,
   MIN_BIRTH_AGE,
   PROMPT_WINDOW_DAYS,
@@ -72,6 +73,33 @@ describe('setDayRatingSchema', () => {
     [{ date: '2026-12-07', rating: 3, userId: 'someone-else' }],
   ])('rejects %j', (input) => {
     expect(setDayRatingSchema.safeParse(input).success).toBe(false)
+  })
+})
+
+describe('setDayRatingSchema note', () => {
+  const base = { date: '2026-12-07', rating: 4 }
+
+  it('leaves the note out when the input has none, so a rating tap never touches it', () => {
+    expect('note' in setDayRatingSchema.parse(base)).toBe(false)
+  })
+
+  it('trims the note', () => {
+    expect(setDayRatingSchema.parse({ ...base, note: '  a long walk\n' }).note).toBe('a long walk')
+  })
+
+  it.each([[''], ['   \n '], [null]])('reads %j as null, which clears the note', (note) => {
+    expect(setDayRatingSchema.parse({ ...base, note }).note).toBeNull()
+  })
+
+  it('caps the note at MAX_DAY_NOTE_LENGTH after trimming', () => {
+    const longest = 'a'.repeat(MAX_DAY_NOTE_LENGTH)
+    expect(setDayRatingSchema.parse({ ...base, note: ` ${longest} ` }).note).toBe(longest)
+    expect(setDayRatingSchema.safeParse({ ...base, note: `${longest}a` }).success).toBe(false)
+  })
+
+  it('refuses a note that is not text', () => {
+    expect(setDayRatingSchema.safeParse({ ...base, note: 7 }).success).toBe(false)
+    expect(setDayRatingSchema.safeParse({ ...base, note: ['a'] }).success).toBe(false)
   })
 })
 

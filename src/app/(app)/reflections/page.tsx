@@ -120,6 +120,7 @@ export default async function ReflectionsPage({
                 today={yourDays.today}
                 birthYear={yourDays.birthYear}
                 ratings={lifeRatings ?? yourDays.ratings}
+                notes={yourDays.notes}
                 joined={yourDays.joined}
               />
             )}

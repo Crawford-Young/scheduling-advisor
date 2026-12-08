@@ -17,7 +17,7 @@ import { longDayName } from '@/lib/day-rating-views'
 import { DayRatingEditor } from './day-rating-editor'
 
 // The small sheet a tapped day in the Your days heatmap opens: set, change or
-// clear one earlier day's rating, up to RATING_EDIT_DAYS_BACK days back. Radix
+// clear one earlier day's rating and its private note, up to RATING_EDIT_DAYS_BACK days back. Radix
 // traps focus inside; on close focus goes back to the tapped square or row, or, if a refresh
 // removed it, to `fallbackFocus`.
 
@@ -25,6 +25,8 @@ export interface DayRatingSheetProps {
   /** The day being rated, `YYYY-MM-DD`; kept while the sheet closes. */
   readonly date: string
   readonly rating: DayRating | null
+  /** The day's saved private note, if any. */
+  readonly note: string | null
   readonly open: boolean
   readonly onOpenChange: (open: boolean) => void
   /**
@@ -42,6 +44,7 @@ export interface DayRatingSheetProps {
 export function DayRatingSheet({
   date,
   rating,
+  note,
   open,
   onOpenChange,
   returnFocusRef,
@@ -60,13 +63,16 @@ export function DayRatingSheet({
       <DialogContent className={DIALOG_GUTTER_CLASS} onCloseAutoFocus={returnFocus}>
         <DialogHeader>
           <DialogTitle>{longDayName(date)}</DialogTitle>
-          <DialogDescription>Tap a rating to save it. Ratings stay private.</DialogDescription>
+          <DialogDescription>
+            Tap a rating to save it. Ratings and notes stay private.
+          </DialogDescription>
         </DialogHeader>
         {/* Keyed by day: another day starts with no "Rating saved." or error. */}
         <DayRatingEditor
           key={date}
           date={date}
           rating={rating}
+          note={note}
           label="How was this day?"
           subject="this day"
         />

@@ -82,6 +82,8 @@ describe('setDayRating', () => {
       userId: USER_ID,
       date: TODAY,
       rating: 4,
+      // A new row starts with no note; the update below never names it.
+      note: null,
       createdAt: NOW,
       updatedAt: NOW,
     })
@@ -91,6 +93,32 @@ describe('setDayRating', () => {
     })
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('saves the caller’s note with the rating, for the session user only', async () => {
+    expect(await setDayRating({ date: TODAY, rating: 4, note: ' slept well ' })).toEqual({
+      data: { date: TODAY, rating: 4 },
+    })
+    expect(mockValues).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_ID, note: 'slept well' }),
+    )
+    expect(mockOnConflict).toHaveBeenCalledWith({
+      target: [dayRatings.userId, dayRatings.date],
+      set: { rating: 4, note: 'slept well', updatedAt: NOW },
+    })
+  })
+
+  it('a note never skips the sign-in or the rate limit', async () => {
+    signIn(null)
+    expect(await setDayRating({ date: TODAY, rating: 4, note: 'x' })).toEqual({
+      error: 'Unauthorized',
+    })
+    signIn()
+    vi.mocked(ratelimit.limit).mockResolvedValue({ success: false } as never)
+    expect(await setDayRating({ date: TODAY, rating: 4, note: 'x' })).toEqual({
+      error: 'Too many requests',
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('rejects a userId in the payload: identity comes only from auth()', async () => {

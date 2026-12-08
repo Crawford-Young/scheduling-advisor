@@ -48,12 +48,14 @@ vi.mock('@/components/day-ratings/your-days', () => ({
     today,
     birthYear,
     ratings,
+    notes,
   }: {
     readonly today: string
     readonly birthYear: number | null
     readonly ratings: readonly { readonly date: string; readonly rating: number }[]
+    readonly notes?: Readonly<Record<string, string>>
   }) => (
-    <section data-testid="your-days">
+    <section data-testid="your-days" data-notes={JSON.stringify(notes)}>
       {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
     </section>
   ),
@@ -251,6 +253,21 @@ describe('ReflectionsPage', () => {
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
     expect(screen.getByTestId('your-days')).toHaveTextContent(
       '2026-12-07, born 1990: 2019-03-02=2 2026-12-06=4',
+    )
+  })
+
+  it('hands Your days the owner’s day notes', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-06', rating: 4 }],
+      notes: { '2026-12-06': 'slept well' },
+      birthYear: null,
+    })
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('your-days')).toHaveAttribute(
+      'data-notes',
+      JSON.stringify({ '2026-12-06': 'slept well' }),
     )
   })
 

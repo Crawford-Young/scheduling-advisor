@@ -86,6 +86,26 @@ describe('YourDays', () => {
     expect(missed).toHaveFocus()
   })
 
+  it('shows a tapped day’s own note in its sheet, and no other day’s', async () => {
+    const user = userEvent.setup()
+    render(
+      <YourDays
+        today={TODAY}
+        birthYear={null}
+        ratings={[...RATINGS, { date: '2026-12-03', rating: 2 }]}
+        notes={{ '2026-12-01': 'slept well' }}
+      />,
+    )
+    const name = 'Note for this day (optional)'
+    await user.click(screen.getByRole('gridcell', { name: /^Tuesday, December 1, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('textbox', { name })).toHaveValue('slept well')
+    await user.click(within(sheet).getByRole('button', { name: 'Done' }))
+    await user.click(screen.getByRole('gridcell', { name: /^Thursday, December 3, 2026/ }))
+    const other = screen.getByRole('dialog', { name: 'Thursday, December 3, 2026' })
+    expect(within(other).getByRole('textbox', { name })).toHaveValue('')
+  })
+
   it('opens a missed day from the "Rate or change an earlier day" list and gives focus back', async () => {
     const user = userEvent.setup()
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)

@@ -12,13 +12,28 @@ vi.mock('@/server/actions/day-ratings', () => ({
 }))
 
 import { DayRatingEditor } from './day-rating-editor'
-import { STALE_DATE_ERROR } from '@/lib/day-rating'
+import { MAX_DAY_NOTE_LENGTH, STALE_DATE_ERROR } from '@/lib/day-rating'
 
 const DATE = '2026-12-05'
 const LABEL = 'How was this day?'
 
-function renderEditor(rating: DayRating | null = null): ReturnType<typeof render> {
-  return render(<DayRatingEditor date={DATE} rating={rating} label={LABEL} subject="this day" />)
+function renderEditor(
+  rating: DayRating | null = null,
+  note: string | null = null,
+): ReturnType<typeof render> {
+  return render(
+    <DayRatingEditor date={DATE} rating={rating} note={note} label={LABEL} subject="this day" />,
+  )
+}
+
+const NOTE_LABEL = 'Note for this day (optional)'
+
+function noteField(): HTMLTextAreaElement {
+  return screen.getByRole('textbox', { name: NOTE_LABEL })
+}
+
+function saveNoteButton(): HTMLElement {
+  return screen.getByRole('button', { name: 'Save note' })
 }
 
 function radio(rating: number): HTMLElement {
@@ -64,12 +79,16 @@ describe('DayRatingEditor', () => {
     const { rerender } = renderEditor(null)
     await user.click(radio(4))
     await screen.findByText('Rating saved.')
-    rerender(<DayRatingEditor date={DATE} rating={2} label={LABEL} subject="this day" />)
+    rerender(
+      <DayRatingEditor date={DATE} rating={2} note={null} label={LABEL} subject="this day" />,
+    )
     expect(radio(2)).toHaveAttribute('aria-checked', 'true')
   })
 
-  function again(rating: DayRating | null): React.JSX.Element {
-    return <DayRatingEditor date={DATE} rating={rating} label={LABEL} subject="this day" />
+  function again(rating: DayRating | null, note: string | null = null): React.JSX.Element {
+    return (
+      <DayRatingEditor date={DATE} rating={rating} note={note} label={LABEL} subject="this day" />
+    )
   }
 
   it('yields to a rating cleared elsewhere after its own save', async () => {
@@ -167,6 +186,123 @@ describe('DayRatingEditor', () => {
       expect(within(alertLine()).getByText('Too many requests')).not.toBe(first),
     )
     expect(first).not.toBeInTheDocument()
+  })
+
+  describe('the day note', () => {
+    it('offers no note field until the day has a rating', async () => {
+      const user = userEvent.setup()
+      renderEditor()
+      expect(screen.queryByRole('textbox')).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Save note' })).toBeNull()
+      await user.click(radio(4))
+      expect(noteField()).toHaveValue('')
+    })
+
+    it('shows the saved note in a labelled, capped, described field', () => {
+      renderEditor(3, 'slept well')
+      const field = noteField()
+      expect(field).toHaveValue('slept well')
+      expect(field).toHaveAttribute('maxlength', String(MAX_DAY_NOTE_LENGTH))
+      expect(field).toHaveAccessibleDescription(
+        'Only you can see it. Clearing the rating removes the note.',
+      )
+    })
+
+    it('saves the note with the day’s rating and says so politely', async () => {
+      const user = userEvent.setup()
+      renderEditor(3)
+      await user.type(noteField(), 'long walk')
+      expect(setRatingMock).not.toHaveBeenCalled()
+      await user.click(saveNoteButton())
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: 'long walk' })
+      const status = await screen.findByText('Note saved.')
+      expect(status).toHaveAttribute('aria-live', 'polite')
+      expect(radio(3)).toHaveAttribute('aria-checked', 'true')
+    })
+
+    it('a rating tap sends no note field, so the saved note is left alone', async () => {
+      const user = userEvent.setup()
+      renderEditor(3, 'slept well')
+      await user.type(noteField(), ' and more')
+      await user.click(radio(5))
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 5 })
+      await screen.findByText('Rating saved.')
+      expect(noteField()).toHaveValue('slept well and more')
+    })
+
+    it('saves with the rating just tapped, before the server echoes it', async () => {
+      const user = userEvent.setup()
+      renderEditor()
+      await user.click(radio(4))
+      await screen.findByText('Rating saved.')
+      await user.type(noteField(), 'x')
+      await user.click(saveNoteButton())
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 4, note: 'x' })
+    })
+
+    it('saving an emptied field clears the note', async () => {
+      const user = userEvent.setup()
+      renderEditor(3, 'slept well')
+      await user.clear(noteField())
+      await user.click(saveNoteButton())
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: '' })
+      expect(await screen.findByText('Note saved.')).toBeInTheDocument()
+    })
+
+    it('keeps the text and shows the error when the save fails', async () => {
+      const user = userEvent.setup()
+      setRatingMock.mockResolvedValueOnce({ error: { fieldErrors: {} } })
+      renderEditor(3)
+      await user.type(noteField(), 'long walk')
+      await user.click(saveNoteButton())
+      expect(await within(alertLine()).findByText('Failed to save note')).toBeInTheDocument()
+      expect(noteField()).toHaveValue('long walk')
+      expect(screen.queryByText('Note saved.')).toBeNull()
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      await user.click(saveNoteButton())
+      expect(await within(alertLine()).findByText('Too many requests')).toBeInTheDocument()
+    })
+
+    it('holds one write at a time across the rating and the note', async () => {
+      const user = userEvent.setup()
+      let resolveSave: (value: unknown) => void = () => undefined
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
+      renderEditor(3, 'slept well')
+      await user.click(saveNoteButton())
+      expect(saveNoteButton()).toHaveAttribute('aria-busy', 'true')
+      await user.click(radio(5))
+      await user.click(saveNoteButton())
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      await act(async () => resolveSave({ data: { date: DATE, rating: 3 } }))
+      expect(saveNoteButton()).toHaveAttribute('aria-busy', 'false')
+    })
+
+    it('takes the server’s note when it changes, and keeps typing when it does not', async () => {
+      const user = userEvent.setup()
+      const { rerender } = renderEditor(3, 'slept well')
+      await user.type(noteField(), '!')
+      rerender(again(3, 'slept well')) // a refresh with the same note
+      expect(noteField()).toHaveValue('slept well!')
+      rerender(again(3, 'edited elsewhere'))
+      expect(noteField()).toHaveValue('edited elsewhere')
+      rerender(again(3, null))
+      expect(noteField()).toHaveValue('')
+    })
+
+    it('clearing the rating drops the field and its text', async () => {
+      const user = userEvent.setup()
+      renderEditor(3, 'slept well')
+      await user.click(screen.getByRole('button', { name: 'Clear rating' }))
+      await screen.findByText('Rating cleared.')
+      expect(screen.queryByRole('textbox')).toBeNull()
+      await user.click(radio(2))
+      expect(noteField()).toHaveValue('')
+    })
+
+    it('has no axe violations with a note', async () => {
+      const { container } = renderEditor(4, 'slept well')
+      expect(await axe(container)).toHaveNoViolations()
+    })
   })
 
   it('has no axe violations, unrated or rated', async () => {

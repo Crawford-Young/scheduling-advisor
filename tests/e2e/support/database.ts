@@ -1086,9 +1086,23 @@ export async function setSignedUpAt(userId: string, createdAt: Date): Promise<vo
   await db.update(schema.users).set({ createdAt }).where(eq(schema.users.id, userId))
 }
 
-/** Stores one day rating directly (a day the UI may no longer reach). */
-export async function seedDayRating(userId: string, date: string, rating: number): Promise<void> {
-  await db.insert(schema.dayRatings).values({ userId, date, rating })
+/** Stores one day rating directly (a day the UI may no longer reach), with a note if given. */
+export async function seedDayRating(
+  userId: string,
+  date: string,
+  rating: number,
+  note: string | null = null,
+): Promise<void> {
+  await db.insert(schema.dayRatings).values({ userId, date, rating, note })
+}
+
+/** A user's stored private note for one day; null when the day has none (or no row). */
+export async function dayNoteOf(userId: string, date: string): Promise<string | null> {
+  const [row] = await db
+    .select({ note: schema.dayRatings.note })
+    .from(schema.dayRatings)
+    .where(and(eq(schema.dayRatings.userId, userId), eq(schema.dayRatings.date, date)))
+  return row?.note ?? null
 }
 
 /** Sets a user's private birth year directly (null clears it). */

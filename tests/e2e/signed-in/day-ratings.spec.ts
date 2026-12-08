@@ -3,6 +3,7 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
   createSession,
+  dayNoteOf,
   dayRatingsOf,
   deleteSession,
   deleteUser,
@@ -67,6 +68,7 @@ const RATING_LABEL = 'How was today?'
 const CARD_NAME = 'Check in on today'
 const SHEET_LABEL = 'How was this day?'
 const CATCH_UP_NAME = 'Catch up on yesterday'
+const NOTE_LABEL = 'Note for this day (optional)'
 const DAY_MS = 24 * 60 * 60 * 1000
 const SIGNED_UP_DAYS_AGO = 400
 // RATING_EDIT_DAYS_BACK: day 30 back can still be rated, day 31 is view-only.
@@ -489,6 +491,85 @@ test.describe('catching up on earlier days', () => {
     await expect(dayCell(page, daysAgo(MISSED_DAYS_BACK))).toHaveCount(0)
     await expect(yearGrid(page).locator('[data-cell]')).toHaveCount(1)
     await expect(page.getByRole('region', { name: CATCH_UP_NAME })).toHaveCount(0)
+  })
+})
+
+// The private day note (migration 0039) against the real column, at 375px.
+test.describe('the day note at 375px', () => {
+  test.use({ viewport: PHONE, deviceScaleFactor: PHONE_SCALE })
+
+  function noteField(page: Page): Locator {
+    return sheet(page).getByRole('textbox', { name: NOTE_LABEL })
+  }
+
+  async function saveNote(page: Page): Promise<void> {
+    await sheet(page).getByRole('button', { name: 'Save note' }).click()
+    await expect(sheet(page).getByText('Note saved.', { exact: true })).toBeVisible()
+  }
+
+  test('a tapped day takes a note, keeps it across a reload and a new rating, and clears it', async ({
+    page,
+    rater,
+  }) => {
+    const day = daysAgo(MISSED_DAYS_BACK)
+    const NOTE = 'Slept badly, then a long walk fixed the afternoon.'
+    await openReflections(page)
+    await openSheet(page, day)
+    // No rating yet, so no note field: the note lives beside a rating.
+    await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
+    await sheet(page).getByRole('radio', { name: 'Rate this day 3 of 5' }).click()
+    await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+
+    await noteField(page).fill(`  ${NOTE}  `)
+    await saveNote(page)
+    await expect.poll(() => dayNoteOf(rater.id, day)).toBe(NOTE)
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+    const box = (await sheet(page).boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(0)
+    expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width)
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    await shoot(page, 'day-note-sheet-375-dark')
+
+    // Read back from the server after a reload.
+    await page.reload()
+    await expect(yearGrid(page)).toBeVisible()
+    await settle(page)
+    await openSheet(page, day)
+    await expect(noteField(page)).toHaveValue(NOTE)
+
+    // A new rating leaves the saved note alone.
+    await sheet(page).getByRole('radio', { name: 'Rate this day 5 of 5' }).click()
+    await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: day, rating: 5 }])
+    expect(await dayNoteOf(rater.id, day)).toBe(NOTE)
+    await expect(noteField(page)).toHaveValue(NOTE)
+
+    // Saving the emptied field clears the note and keeps the rating.
+    await noteField(page).fill('')
+    await saveNote(page)
+    await expect.poll(() => dayNoteOf(rater.id, day)).toBeNull()
+    expect(await dayRatingsOf(rater.id)).toEqual([{ date: day, rating: 5 }])
+  })
+
+  test('a saved note shows in its day’s sheet in the light theme; clearing the rating removes it', async ({
+    page,
+    rater,
+  }) => {
+    const day = daysAgo(MISSED_DAYS_BACK)
+    await seedDayRating(rater.id, day, 4, 'A quiet day.')
+    await openReflections(page, 'light')
+    await openSheet(page, day)
+    await expect(noteField(page)).toHaveValue('A quiet day.')
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    await shoot(page, 'day-note-sheet-375-light')
+    await sheet(page).getByRole('button', { name: 'Clear rating' }).click()
+    await expect(sheet(page).getByText('Rating cleared.', { exact: true })).toBeVisible()
+    await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([])
   })
 })
 

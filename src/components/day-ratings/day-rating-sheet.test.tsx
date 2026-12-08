@@ -18,9 +18,11 @@ const DATE = '2026-12-05'
 function Harness({
   date = DATE,
   rating = null,
+  note = null,
 }: {
   readonly date?: string
   readonly rating?: DayRating | null
+  readonly note?: string | null
 }): React.JSX.Element {
   const [open, setOpen] = React.useState(true)
   const opener = React.useRef<HTMLButtonElement>(null)
@@ -32,6 +34,7 @@ function Harness({
       <DayRatingSheet
         date={date}
         rating={rating}
+        note={note}
         open={open}
         onOpenChange={setOpen}
         returnFocusRef={opener}
@@ -51,7 +54,25 @@ beforeEach(() => {
 describe('DayRatingSheet', () => {
   it('is a dialog named by the day, saying how saving works', () => {
     render(<Harness />)
-    expect(dialog()).toHaveAccessibleDescription('Tap a rating to save it. Ratings stay private.')
+    expect(dialog()).toHaveAccessibleDescription(
+      'Tap a rating to save it. Ratings and notes stay private.',
+    )
+  })
+
+  it('shows the day’s note beside its rating and saves an edit for that day', async () => {
+    const user = userEvent.setup()
+    render(<Harness rating={2} note="slept well" />)
+    const field = within(dialog()).getByRole('textbox', { name: 'Note for this day (optional)' })
+    expect(field).toHaveValue('slept well')
+    await user.type(field, '!')
+    await user.click(within(dialog()).getByRole('button', { name: 'Save note' }))
+    expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 2, note: 'slept well!' })
+    expect(await within(dialog()).findByText('Note saved.')).toBeInTheDocument()
+  })
+
+  it('has no axe violations with a note', async () => {
+    render(<Harness rating={2} note="slept well" />)
+    expect(await axe(dialog())).toHaveNoViolations()
   })
 
   it('rates the day it was opened for, as "this day"', async () => {
@@ -96,6 +117,7 @@ describe('DayRatingSheet', () => {
         <DayRatingSheet
           date={DATE}
           rating={null}
+          note={null}
           open={open}
           onOpenChange={setOpen}
           returnFocusRef={nowhere}
@@ -128,6 +150,7 @@ describe('DayRatingSheet', () => {
           <DayRatingSheet
             date={DATE}
             rating={rated ? 2 : null}
+            note={null}
             open={open}
             onOpenChange={setOpen}
             returnFocusRef={opener}
@@ -155,6 +178,7 @@ describe('DayRatingSheet', () => {
         <DayRatingSheet
           date={DATE}
           rating={null}
+          note={null}
           open={open}
           onOpenChange={setOpen}
           returnFocusRef={detached}

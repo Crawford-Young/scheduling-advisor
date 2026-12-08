@@ -27,7 +27,7 @@ vi.mock('@/db/schema', () => ({
 import { revalidatePath } from 'next/cache'
 import { dayRatings } from '@/db/schema'
 import { logger } from '@/lib/logger'
-import { FUTURE_DATE_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
+import { FUTURE_DATE_ERROR, MAX_DAY_NOTE_LENGTH, STALE_DATE_ERROR } from '@/lib/day-rating'
 import { setDayRatingFor } from '@/server/core/day-ratings'
 
 const USER_B = 'user-b'
@@ -83,6 +83,44 @@ describe('setDayRatingFor', () => {
     expect(await setDayRatingFor(USER_B, { date: '2026-12-08', rating: 3 }, '2026-12-08')).toEqual({
       data: { date: '2026-12-08', rating: 3 },
     })
+  })
+
+  it('saves a note beside the rating, trimmed, for the given user only', async () => {
+    const result = await setDayRatingFor(
+      USER_B,
+      { date: TODAY, rating: 4, note: '  slept well ' },
+      TODAY,
+    )
+    // The note is never echoed back: the result is the rating alone.
+    expect(result).toEqual({ data: { date: TODAY, rating: 4 } })
+    expect(mockValues).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_B, date: TODAY, rating: 4, note: 'slept well' }),
+    )
+    expect(mockOnConflict.mock.calls[0]![0].set).toMatchObject({ rating: 4, note: 'slept well' })
+  })
+
+  it('leaves an existing note untouched when the input has no note field', async () => {
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 2 }, TODAY)
+    // A new row starts with no note; an existing row's note is not in the update.
+    expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({ note: null }))
+    const { set } = mockOnConflict.mock.calls[0]![0]
+    expect(set).toMatchObject({ rating: 2 })
+    expect('note' in set).toBe(false)
+  })
+
+  it.each([[''], ['  '], [null]])('clears the note when sent %j', async (note) => {
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 2, note }, TODAY)
+    expect(mockValues).toHaveBeenCalledWith(expect.objectContaining({ note: null }))
+    const { set } = mockOnConflict.mock.calls[0]![0]
+    expect(set).toMatchObject({ rating: 2, note: null })
+  })
+
+  it('refuses a note over the cap before any write', async () => {
+    const note = 'a'.repeat(MAX_DAY_NOTE_LENGTH + 1)
+    expect(await setDayRatingFor(USER_B, { date: TODAY, rating: 2, note }, TODAY)).toHaveProperty(
+      'error',
+    )
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('logs a DB failure and returns an error, never a throw', async () => {

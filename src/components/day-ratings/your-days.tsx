@@ -14,16 +14,20 @@ export interface YourDaysProps {
   readonly today: string
   readonly birthYear: number | null
   readonly ratings: readonly RatedDay[]
+  /** The owner's day notes by local date (the days the rating sheet can open). */
+  readonly notes?: Readonly<Record<string, string>>
   /** The local date of sign-up; days before it are left blank, never missed. */
   readonly joined?: string | null
 }
 
 const HEADING_ID = 'your-days-heading'
+const NO_NOTES: Readonly<Record<string, string>> = {}
 
 export function YourDays({
   today,
   birthYear,
   ratings,
+  notes = NO_NOTES,
   joined = null,
 }: YourDaysProps): React.JSX.Element {
   const yesterday = shiftDate(today, -1)
@@ -36,9 +40,16 @@ export function YourDays({
         <YesterdayPrompt
           date={yesterday}
           rating={ratings.find((day) => day.date === yesterday)?.rating ?? null}
+          note={notes[yesterday] ?? null}
         />
       )}
-      <YourDaysViews today={today} birthYear={birthYear} ratings={ratings} joined={joined} />
+      <YourDaysViews
+        today={today}
+        birthYear={birthYear}
+        ratings={ratings}
+        notes={notes}
+        joined={joined}
+      />
       {birthYear === null && (
         <p className="text-muted-foreground text-sm">
           Add your birth year in{' '}

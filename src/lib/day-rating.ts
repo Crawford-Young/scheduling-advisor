@@ -1,5 +1,6 @@
 // Pure core of day ratings (cybond-specs#34): one private 1-5 rating per local
-// day, plus the optional birth year that sizes the owner's life-in-weeks view.
+// day with an optional private note beside it, plus the optional birth year
+// that sizes the owner's life-in-weeks view.
 // No server dependencies, so the actions, the queries and the UI share it.
 //
 // A date is the viewer's LOCAL calendar date as `YYYY-MM-DD` (Postgres `date`,
@@ -65,9 +66,23 @@ export function isDayRating(value: unknown): value is DayRating {
 // `z.iso.date()` is strict `YYYY-MM-DD` and refuses impossible dates (Feb 30).
 const localDateSchema = z.iso.date()
 
+/** The longest day note, in characters, after trimming. */
+export const MAX_DAY_NOTE_LENGTH = 1000
+
+/** The optional private day note: trimmed and capped; blank or null means "no note". */
+export const dayNoteSchema = z
+  .string()
+  .trim()
+  .max(MAX_DAY_NOTE_LENGTH)
+  .nullable()
+  .transform((note) => (note === '' ? null : note))
+
+// `note` has three readings: absent leaves a saved note untouched (a rating tap
+// sends none), null or blank clears it, text replaces it.
 export const setDayRatingSchema = z.strictObject({
   date: localDateSchema,
   rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING),
+  note: dayNoteSchema.optional(),
 })
 export type SetDayRatingInput = z.infer<typeof setDayRatingSchema>
 

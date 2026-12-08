@@ -19,6 +19,8 @@ export interface YourDaysViewsProps {
   readonly today: string
   readonly birthYear: number | null
   readonly ratings: readonly RatedDay[]
+  /** The owner's day notes by local date; a day without one has no key. */
+  readonly notes: Readonly<Record<string, string>>
   /** The local date of sign-up; the heatmap leaves earlier days blank. */
   readonly joined: string | null
 }
@@ -61,6 +63,7 @@ export function YourDaysViews({
   today,
   birthYear,
   ratings,
+  notes,
   joined,
 }: YourDaysViewsProps): React.JSX.Element {
   const [view, setView] = React.useState<View>('year')
@@ -97,6 +100,7 @@ export function YourDaysViews({
         <DayRatingSheet
           date={sheet.date}
           rating={ratings.find((day) => day.date === sheet.date)?.rating ?? null}
+          note={notes[sheet.date] ?? null}
           open={sheet.open}
           onOpenChange={(open) => setSheet({ date: sheet.date, open })}
           returnFocusRef={opener}
