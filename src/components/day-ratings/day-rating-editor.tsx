@@ -12,10 +12,9 @@ import { RatingChoice } from './rating-choice'
 const SAVE_FAILED = 'Failed to save rating'
 const CLEAR_FAILED = 'Failed to clear rating'
 
-/** A tapped (or cleared) rating, and the server's rating it replaced (a new server value wins). */
+/** A tapped (or cleared) rating, shown until the server's own value moves elsewhere. */
 interface RatingPick {
   readonly value: DayRating | null
-  readonly from: DayRating | null
 }
 
 interface ShownError {
@@ -48,13 +47,26 @@ export function DayRatingEditor({
   const savingRef = React.useRef(false)
   const [status, setStatus] = React.useState<string | null>(null)
   const [error, setError] = React.useState<ShownError | null>(null)
-  const shown = pick !== null && pick.from === rating ? pick.value : rating
+  const shown = pick !== null ? pick.value : rating
+  // A changed server value that is not this editor's own write (cleared or
+  // changed from another surface) wins: drop the pick and its status so a stale
+  // "Rating saved." never outlives it. Held while a write is in flight; judged
+  // when it lands. The editor's own revalidated save equals the pick, so it stays.
+  const [seen, setSeen] = React.useState(rating)
+  if (!saving && rating !== seen) {
+    setSeen(rating)
+    if (pick?.value !== rating) {
+      setPick(null)
+      setStatus(null)
+      setError(null)
+    }
+  }
 
   function write(value: DayRating | null): void {
     if (savingRef.current) return
     savingRef.current = true
     const previous = pick
-    setPick({ value, from: rating })
+    setPick({ value })
     setSaving(true)
     setStatus(null)
     const request: Promise<WriteResult> =

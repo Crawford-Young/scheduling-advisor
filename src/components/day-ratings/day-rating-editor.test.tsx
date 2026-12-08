@@ -68,6 +68,58 @@ describe('DayRatingEditor', () => {
     expect(radio(2)).toHaveAttribute('aria-checked', 'true')
   })
 
+  function again(rating: DayRating | null): React.JSX.Element {
+    return <DayRatingEditor date={DATE} rating={rating} label={LABEL} subject="this day" />
+  }
+
+  it('yields to a rating cleared elsewhere after its own save', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderEditor(null)
+    await user.click(radio(3))
+    await screen.findByText('Rating saved.')
+    rerender(again(3)) // its own save, revalidated
+    expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+    expect(radio(3)).toHaveAttribute('aria-checked', 'true')
+    rerender(again(null)) // cleared in the heatmap sheet
+    expect(radio(3)).toHaveAttribute('aria-checked', 'false')
+    expect(screen.queryByText('Rating saved.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear rating' })).toBeNull()
+  })
+
+  it('yields to a rating changed elsewhere, dropping its status', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderEditor(null)
+    await user.click(radio(3))
+    await screen.findByText('Rating saved.')
+    rerender(again(3))
+    rerender(again(5))
+    expect(radio(5)).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Rating saved.')).toBeNull()
+  })
+
+  it('keeps its own save status when the revalidated prop equals the saved value', async () => {
+    const user = userEvent.setup()
+    const { rerender } = renderEditor(2)
+    await user.click(radio(4))
+    await screen.findByText('Rating saved.')
+    rerender(again(4))
+    expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+    expect(radio(4)).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('does not reset while a save is in flight, then yields once it lands', async () => {
+    const user = userEvent.setup()
+    let resolveSave: (value: unknown) => void = () => undefined
+    setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
+    const { rerender } = renderEditor(null)
+    await user.click(radio(4))
+    rerender(again(2)) // an outside change mid-flight
+    expect(radio(4)).toHaveAttribute('aria-checked', 'true')
+    await act(async () => resolveSave({ data: { date: DATE, rating: 4 } }))
+    expect(radio(2)).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Rating saved.')).toBeNull()
+  })
+
   it('holds one write at a time, marking the group busy', async () => {
     const user = userEvent.setup()
     let resolveSave: (value: unknown) => void = () => undefined

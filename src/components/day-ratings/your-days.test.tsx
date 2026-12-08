@@ -134,7 +134,9 @@ describe('YourDays', () => {
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
     const square = screen.getByRole('gridcell', { name: /^Wednesday, December 2, 2026/ })
     await user.click(square)
-    square.remove()
+    // The opener has left the page as far as focus restore can tell (a revalidated
+    // list dropped it): report it disconnected rather than ripping out a React node.
+    Object.defineProperty(square, 'isConnected', { value: false, configurable: true })
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(

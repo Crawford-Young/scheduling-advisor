@@ -115,7 +115,10 @@ export interface HeatmapDay {
   readonly date: string
   readonly rating: DayRating | null
   readonly state: HeatmapDayState
-  /** Within `RATING_EDIT_DAYS_BACK`: a tap opens the rating sheet; older days are view-only. */
+  /**
+   * The server accepts a write for this date (within `RATING_EDIT_DAYS_BACK`); older days are
+   * view-only. The view still leaves today unactivatable: its own card writes it.
+   */
   readonly editable: boolean
   /** The cell's accessible name: the date and its rating, "not rated yet" or "missed". */
   readonly label: string
