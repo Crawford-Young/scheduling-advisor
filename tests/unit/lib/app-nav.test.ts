@@ -6,7 +6,7 @@ describe('APP_NAV', () => {
     expect(APP_NAV.map((item) => [item.label, item.href])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
-      ['Cy', '/chat'],
+      ['Cy', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
     ])
@@ -18,9 +18,18 @@ describe('APP_NAV', () => {
 })
 
 describe('navItemsFor', () => {
-  it('keeps Cy active in a chat as well as on Reflections', () => {
+  it('keeps Cy active on Reflections, where it lands, and in every chat', () => {
     const cy = navItemsFor(null).find((item) => item.label === 'Cy')
-    expect(cy?.activePrefixes).toEqual(['/chat', '/reflections'])
+    expect(cy?.activePrefixes).toEqual(['/reflections', '/chat'])
+  })
+
+  it('lights exactly one entry, Cy, on Reflections and on each chat route', () => {
+    for (const pathname of ['/reflections', '/chat', '/chat/abc']) {
+      const lit = sidebarNavFor('ada').filter((item) =>
+        isNavPathActive(pathname, item.activePrefixes),
+      )
+      expect(lit.map((item) => item.label)).toEqual(['Cy'])
+    }
   })
 
   it('keeps Me active on Tokens, Settings and the member’s own profile', () => {
@@ -45,7 +54,7 @@ describe('sidebarNavFor (cybond-specs#39)', () => {
       ['Calendar', '/calendar'],
       ['Events', '/events'],
       ['Goals', '/goals'],
-      ['Cy', '/chat'],
+      ['Cy', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
     ])

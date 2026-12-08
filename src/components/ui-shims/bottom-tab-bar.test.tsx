@@ -12,7 +12,7 @@ vi.mock('@/components/layout/nav-progress', () => ({
 const TABS: readonly BottomTab[] = [
   { label: 'Calendar', href: '/calendar', icon: <svg />, activePrefixes: ['/calendar'] },
   { label: 'Events', href: '/events', icon: <svg />, activePrefixes: ['/events'] },
-  { label: 'Cy', href: '/chat', icon: <svg />, activePrefixes: ['/chat', '/reflections'] },
+  { label: 'Cy', href: '/reflections', icon: <svg />, activePrefixes: ['/reflections', '/chat'] },
   { label: 'Friends', href: '/friends', icon: <svg />, activePrefixes: ['/friends'] },
   { label: 'Me', href: '/me', icon: <svg />, activePrefixes: ['/me', '/tokens', '/settings'] },
 ]
@@ -36,13 +36,16 @@ describe('BottomTabBar', () => {
     ).toEqual(TABS.map((tab) => [tab.label, tab.href]))
   })
 
-  it('marks only the tab whose prefixes match as the current page', () => {
-    pathname = '/chat/abc'
-    render(<BottomTabBar tabs={TABS} />)
-    expect(screen.getByRole('link', { name: 'Cy' })).toHaveAttribute('aria-current', 'page')
-    const others = screen.getAllByRole('link').filter((link) => link.textContent !== 'Cy')
-    for (const link of others) expect(link).not.toHaveAttribute('aria-current')
-  })
+  it.each(['/reflections', '/chat', '/chat/abc'])(
+    'marks only the tab whose prefixes match as the current page (%s)',
+    (path) => {
+      pathname = path
+      render(<BottomTabBar tabs={TABS} />)
+      expect(screen.getByRole('link', { name: 'Cy' })).toHaveAttribute('aria-current', 'page')
+      const others = screen.getAllByRole('link').filter((link) => link.textContent !== 'Cy')
+      for (const link of others) expect(link).not.toHaveAttribute('aria-current')
+    },
+  )
 
   it('marks no tab on a route outside every tab', () => {
     pathname = '/sessions/abc'

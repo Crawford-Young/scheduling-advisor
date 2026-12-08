@@ -6,7 +6,7 @@ describe('PAGE_INDEX', () => {
     expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
-      ['Cy', '/chat'],
+      ['Cy', '/reflections'],
       ['Friends', '/friends'],
       ['Me', '/me'],
       ['Goals', '/goals'],
@@ -31,7 +31,7 @@ describe('PAGE_INDEX', () => {
 
   it('finds Cy by reflections and chat', () => {
     for (const query of ['reflections', 'chat', 'history']) {
-      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/chat')
+      expect(filterPages(query, PAGE_INDEX).map((p) => p.route)).toContain('/reflections')
     }
   })
 
