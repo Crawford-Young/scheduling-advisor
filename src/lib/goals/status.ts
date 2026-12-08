@@ -1,0 +1,625 @@
+import type { AGGREGATIONS, TARGET_KINDS, TARGET_WINDOWS } from '@/db/schema'
+import { addCalendarDays, localWeekday } from '@/lib/series-generation'
+import type { MeasureDimension } from '@/lib/units'
+
+// Goal target status (cybond-specs#39, design §2). Pure and zone-free: the
+// caller passes "today" as the viewer's local date (`localDateKey(now, zone)`)
+// and every entry carries the local date it was logged on, so all bucketing is
+// calendar-date arithmetic on `YYYY-MM-DD` strings: no instants, no DST.
+// Status is never stored; it is derived here on every read.
+
+export type TargetKind = (typeof TARGET_KINDS)[number]
+export type TargetWindow = (typeof TARGET_WINDOWS)[number]
+export type Aggregation = (typeof AGGREGATIONS)[number]
+export type Comparator = 'gte' | 'lte'
+
+export type TargetStatus =
+  'met' | 'missed' | 'on_track' | 'behind' | 'no_data' | 'upcoming' | 'maintained' | 'breached'
+
+/** The stored target, canonical units. */
+export interface StatusTarget {
+  readonly kind: TargetKind
+  readonly window: TargetWindow
+  readonly aggregation: Aggregation
+  /** reach | checkpoint only. */
+  readonly comparator: Comparator | null
+  /** Threshold, signed delta (change) or range low. */
+  readonly value: number
+  readonly valueHi: number | null
+  readonly baseline: number | null
+  readonly startsOn: string | null
+  readonly dueOn: string | null
+}
+
+export interface StatusGoal {
+  readonly startedOn: string
+  readonly targetDate: string | null
+}
+
+export interface StatusEntry {
+  /** Canonical; done = 0 | 1. */
+  readonly value: number
+  readonly localDate: string
+  readonly occurredAt: Date
+  readonly createdAt: Date
+}
+
+export interface StatusInput {
+  readonly target: StatusTarget
+  readonly dimension: MeasureDimension
+  readonly goal: StatusGoal
+  readonly entries: readonly StatusEntry[]
+  /** The viewer's local date, `YYYY-MM-DD`. */
+  readonly today: string
+}
+
+/** One chart point: an entry (entry window) or a period (day/week/month). */
+export interface StatusPeriod {
+  readonly start: string
+  readonly end: string
+  /** Null only for an empty period of a non-accumulating aggregation (never emitted). */
+  readonly value: number | null
+  /** Null when not judged: the unfinished current period, or a leading partial one. */
+  readonly passed: boolean | null
+  readonly partial: boolean
+}
+
+export interface PeriodHistory {
+  readonly passed: number
+  readonly judged: number
+}
+
+export interface TargetStatusResult {
+  readonly status: TargetStatus
+  /** 0-1. */
+  readonly progress: number
+  readonly current: number | null
+  /** The pace line's value today, when there is one. */
+  readonly expected: number | null
+  readonly metOn: string | null
+  readonly periods: readonly StatusPeriod[]
+  /** Judged complete periods (bucketed maintain targets only). */
+  readonly history: PeriodHistory | null
+}
+
+/** Fraction of the total change a reading may lag the pace line and still be on track. */
+export const PACE_TOLERANCE = 0.1
+/** Maintain targets on the entry window: progress is the pass rate of this many entries. */
+export const PASS_RATE_ENTRIES = 10
+/** Maintain targets with a non-accumulating aggregation: the pass rate of this many periods. */
+export const PASS_RATE_PERIODS = 4
+
+const RELATIVE_EPS = 1e-9
+const MS_PER_DAY = 24 * 60 * 60 * 1000
+const DAYS_PER_WEEK = 7
+const DONE_THRESHOLD = 0.5
+const ISO_DATE_LENGTH = 10
+const ACHIEVEMENT_KINDS: ReadonlySet<TargetKind> = new Set(['reach', 'change', 'checkpoint'])
+
+// ── Calendar dates ───────────────────────────────────────────────────────────
+
+interface CalendarDate {
+  readonly year: number
+  readonly month: number // 0-based
+  readonly day: number
+}
+
+function parseDate(date: string): CalendarDate {
+  return {
+    year: Number(date.slice(0, 4)),
+    month: Number(date.slice(5, 7)) - 1,
+    day: Number(date.slice(8, 10)),
+  }
+}
+
+function formatDate({ year, month, day }: CalendarDate): string {
+  return new Date(Date.UTC(year, month, day)).toISOString().slice(0, ISO_DATE_LENGTH)
+}
+
+function addDays(date: string, n: number): string {
+  const { year, month, day } = parseDate(date)
+  return formatDate(addCalendarDays(year, month, day, n))
+}
+
+/** Calendar days from `from` to `to` (negative when `to` is earlier). */
+export function daysBetween(from: string, to: string): number {
+  const a = parseDate(from)
+  const b = parseDate(to)
+  return Math.round(
+    (Date.UTC(b.year, b.month, b.day) - Date.UTC(a.year, a.month, a.day)) / MS_PER_DAY,
+  )
+}
+
+function minDate(a: string, b: string): string {
+  return a < b ? a : b
+}
+
+/**
+ * The period of `window` holding `date`: the date itself, its Sunday-Saturday
+ * week (as habits' weekly fit), or its calendar month. Not for `entry`.
+ */
+export function periodOf(
+  window: Exclude<TargetWindow, 'entry'>,
+  date: string,
+): { start: string; end: string } {
+  if (window === 'day') return { start: date, end: date }
+  const { year, month, day } = parseDate(date)
+  if (window === 'week') {
+    const start = addDays(date, -localWeekday(year, month, day))
+    return { start, end: addDays(start, DAYS_PER_WEEK - 1) }
+  }
+  // Day 0 of the next month is this month's last day.
+  return {
+    start: formatDate({ year, month, day: 1 }),
+    end: formatDate({ year, month: month + 1, day: 0 }),
+  }
+}
+
+// ── Comparison and aggregation ───────────────────────────────────────────────
+
+function eps(threshold: number): number {
+  return RELATIVE_EPS * Math.max(1, Math.abs(threshold))
+}
+
+/**
+ * Whether `v` meets a threshold, inclusive, with a relative epsilon so a value
+ * entered in miles and converted equals a threshold entered in miles.
+ */
+export function meets(v: number, cmp: Comparator | 'range', t: number, hi?: number): boolean {
+  if (cmp === 'gte') return v >= t - eps(t)
+  if (cmp === 'lte') return v <= t + eps(t)
+  const top = hi as number
+  return v >= t - eps(t) && v <= top + eps(top)
+}
+
+function byOccurrence(a: StatusEntry, b: StatusEntry): number {
+  if (a.localDate !== b.localDate) return a.localDate < b.localDate ? -1 : 1
+  return (
+    a.occurredAt.getTime() - b.occurredAt.getTime() || a.createdAt.getTime() - b.createdAt.getTime()
+  )
+}
+
+/** The aggregate of entries in order; null when empty and not sum/count. */
+function aggregate(
+  aggregation: Aggregation,
+  dimension: MeasureDimension,
+  entries: readonly StatusEntry[],
+): number | null {
+  const values = entries.map((e) => e.value)
+  if (aggregation === 'count') {
+    // A done measure counts only its done entries.
+    return dimension === 'done' ? values.filter((v) => v >= DONE_THRESHOLD).length : values.length
+  }
+  if (aggregation === 'sum') return values.reduce((total, v) => total + v, 0)
+  const last = values.at(-1)
+  if (last === undefined) return null
+  if (aggregation === 'latest') return last
+  if (aggregation === 'min') return Math.min(...values)
+  if (aggregation === 'max') return Math.max(...values)
+  return values.reduce((total, v) => total + v, 0) / values.length
+}
+
+/**
+ * The aggregate after each entry in order (the entry window's sequence): the
+ * latest reading, the best so far, the running total. Linear in the entries.
+ */
+function runningValues(
+  aggregation: Aggregation,
+  dimension: MeasureDimension,
+  entries: readonly StatusEntry[],
+): { readonly localDate: string; readonly value: number }[] {
+  let sum = 0
+  let done = 0
+  let min = Infinity
+  let max = -Infinity
+  return entries.map((e, i) => {
+    sum += e.value
+    if (e.value >= DONE_THRESHOLD) done += 1
+    min = Math.min(min, e.value)
+    max = Math.max(max, e.value)
+    const byAggregation: Readonly<Record<Aggregation, number>> = {
+      latest: e.value,
+      sum,
+      count: dimension === 'done' ? done : i + 1,
+      min,
+      max,
+      avg: sum / (i + 1),
+    }
+    return { localDate: e.localDate, value: byAggregation[aggregation] }
+  })
+}
+
+type Direction = 'rising' | 'falling' | 'none'
+
+/** How a period's aggregate can move as entries are added (values are >= 0). */
+function directionOf(aggregation: Aggregation): Direction {
+  if (aggregation === 'sum' || aggregation === 'count' || aggregation === 'max') return 'rising'
+  if (aggregation === 'min') return 'falling'
+  return 'none'
+}
+
+function clamp01(x: number): number {
+  return Math.min(1, Math.max(0, x))
+}
+
+function passRate(passes: readonly boolean[]): number {
+  return passes.length === 0 ? 0 : passes.filter(Boolean).length / passes.length
+}
+
+// ── Span and periods ─────────────────────────────────────────────────────────
+
+interface Span {
+  readonly start: string
+  readonly due: string | null
+  /** The last date entries count on: min(due, today). */
+  readonly last: string
+}
+
+function spanOf(target: StatusTarget, goal: StatusGoal, today: string): Span {
+  const start = target.startsOn ?? goal.startedOn
+  const due = target.dueOn ?? goal.targetDate
+  return { start, due, last: due === null ? today : minDate(due, today) }
+}
+
+interface Bucket {
+  readonly start: string
+  readonly end: string
+  readonly value: number | null
+}
+
+interface Buckets {
+  /** Whole periods inside the span and over before today, oldest first. */
+  readonly complete: readonly Bucket[]
+  /** The period holding today, when it starts inside the span and today is not past due. */
+  readonly current: Bucket | null
+  /** A period that began before the span start: shown, never judged. */
+  readonly leading: Bucket | null
+  /** The first period start on or after the span start. */
+  readonly firstStart: string
+}
+
+function bucketize(
+  window: Exclude<TargetWindow, 'entry'>,
+  aggregation: Aggregation,
+  dimension: MeasureDimension,
+  entries: readonly StatusEntry[],
+  span: Span,
+  today: string,
+): Buckets {
+  const startPeriod = periodOf(window, span.start)
+  const firstStart = startPeriod.start === span.start ? span.start : addDays(startPeriod.end, 1)
+  const bucket = (start: string, end: string): Bucket => ({
+    start,
+    end,
+    value: aggregate(
+      aggregation,
+      dimension,
+      entries.filter((e) => e.localDate >= start && e.localDate <= end),
+    ),
+  })
+
+  const complete: Bucket[] = []
+  let current: Bucket | null = null
+  for (let start = firstStart; start <= span.last;) {
+    const { end } = periodOf(window, start)
+    if (end < today && end <= span.last) complete.push(bucket(start, end))
+    // The loop never passes `span.last`, so this is today's period, not yet past due.
+    else if (span.last === today && end >= today) current = bucket(start, end)
+    start = addDays(end, 1)
+  }
+  const leading =
+    startPeriod.start < span.start && span.start <= span.last
+      ? bucket(startPeriod.start, startPeriod.end)
+      : null
+  return { complete, current, leading, firstStart }
+}
+
+function toPeriod(bucket: Bucket, passed: boolean | null, partial: boolean): StatusPeriod {
+  return { start: bucket.start, end: bucket.end, value: bucket.value, passed, partial }
+}
+
+/** Fraction of the current period already over: on its first day, 0. */
+function elapsedFraction(bucket: Bucket, today: string): number {
+  return daysBetween(bucket.start, today) / (daysBetween(bucket.start, bucket.end) + 1)
+}
+
+const UPCOMING: TargetStatusResult = {
+  status: 'upcoming',
+  progress: 0,
+  current: null,
+  expected: null,
+  metOn: null,
+  periods: [],
+  history: null,
+}
+
+// ── Achievement kinds: reach, change, checkpoint ─────────────────────────────
+
+interface Point {
+  readonly date: string
+  readonly start: string
+  readonly end: string
+  readonly value: number
+  readonly partial: boolean
+}
+
+function achievementThreshold(target: StatusTarget): { t: number; cmp: Comparator } {
+  if (target.kind === 'change') {
+    return { t: (target.baseline as number) + target.value, cmp: target.value < 0 ? 'lte' : 'gte' }
+  }
+  return { t: target.value, cmp: target.comparator as Comparator }
+}
+
+function achievementPoints(
+  input: StatusInput,
+  span: Span,
+  inSpan: readonly StatusEntry[],
+): {
+  points: Point[]
+  partial: Bucket | null
+} {
+  const { target, dimension, today } = input
+  if (target.window === 'entry') {
+    const points = runningValues(target.aggregation, dimension, inSpan).map((p) => ({
+      date: p.localDate,
+      start: p.localDate,
+      end: p.localDate,
+      value: p.value,
+      partial: false,
+    }))
+    return { points, partial: null }
+  }
+  const { t, cmp } = achievementThreshold(target)
+  const buckets = bucketize(target.window, target.aggregation, dimension, inSpan, span, today)
+  const points: Point[] = buckets.complete.flatMap((b) =>
+    b.value === null
+      ? []
+      : [{ date: b.end, start: b.start, end: b.end, value: b.value, partial: false }],
+  )
+  const current = buckets.current
+  const direction = directionOf(target.aggregation)
+  const earlyPass =
+    current !== null &&
+    current.value !== null &&
+    ((direction === 'rising' && cmp === 'gte') || (direction === 'falling' && cmp === 'lte')) &&
+    meets(current.value, cmp, t)
+  if (earlyPass) {
+    points.push({
+      date: today,
+      start: current.start,
+      end: current.end,
+      value: current.value as number,
+      partial: true,
+    })
+    return { points, partial: null }
+  }
+  return { points, partial: current !== null && current.value !== null ? current : null }
+}
+
+function achievementStatus(
+  input: StatusInput,
+  span: Span,
+  inSpan: readonly StatusEntry[],
+): TargetStatusResult {
+  const { target, today } = input
+  const { t, cmp } = achievementThreshold(target)
+  const { points, partial } = achievementPoints(input, span, inSpan)
+  const periods: StatusPeriod[] = points.map((p) => ({
+    start: p.start,
+    end: p.end,
+    value: p.value,
+    passed: meets(p.value, cmp, t),
+    partial: p.partial,
+  }))
+  if (partial !== null) periods.push(toPeriod(partial, null, true))
+
+  const metPoint = points.find((p) => meets(p.value, cmp, t))
+  const metOn = metPoint?.date ?? null
+  const first = points[0]
+  const last = points.at(-1)
+  if (first === undefined || last === undefined) {
+    return {
+      status: 'no_data',
+      progress: 0,
+      current: null,
+      expected: null,
+      metOn,
+      periods,
+      history: null,
+    }
+  }
+  const b = target.baseline ?? first.value
+  const c = last.value
+  const progress = t === b ? 0 : clamp01((c - b) / (t - b))
+  const base = { current: c, metOn, periods, history: null }
+  if (metOn !== null) return { ...base, status: 'met', progress: 1, expected: null }
+  if (span.due !== null && today > span.due) {
+    return { ...base, status: 'missed', progress, expected: null }
+  }
+  if (span.due === null) {
+    const noWorse = cmp === 'gte' ? meets(c, 'gte', b) : meets(c, 'lte', b)
+    return { ...base, status: noWorse ? 'on_track' : 'behind', progress, expected: null }
+  }
+  const expected =
+    b + ((t - b) * daysBetween(span.start, today)) / daysBetween(span.start, span.due)
+  const tol = PACE_TOLERANCE * Math.abs(t - b)
+  const onPace = cmp === 'gte' ? c >= expected - tol : c <= expected + tol
+  return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected }
+}
+
+// ── Maintain kinds: above, below, range ──────────────────────────────────────
+
+function maintainPasses(target: StatusTarget, v: number): boolean {
+  if (target.kind === 'above') return meets(v, 'gte', target.value)
+  if (target.kind === 'below') return meets(v, 'lte', target.value)
+  return meets(v, 'range', target.value, target.valueHi as number)
+}
+
+function entryMaintainStatus(
+  target: StatusTarget,
+  inSpan: readonly StatusEntry[],
+): TargetStatusResult {
+  const periods = inSpan.map((e) => ({
+    start: e.localDate,
+    end: e.localDate,
+    value: e.value,
+    passed: maintainPasses(target, e.value),
+    partial: false,
+  }))
+  const latest = periods.at(-1)
+  const progress = passRate(periods.slice(-PASS_RATE_ENTRIES).map((p) => p.passed))
+  return {
+    status: latest === undefined ? 'no_data' : latest.passed ? 'maintained' : 'breached',
+    progress,
+    current: latest?.value ?? null,
+    expected: null,
+    metOn: null,
+    periods,
+    history: null,
+  }
+}
+
+interface EarlyRead {
+  readonly decided: 'pass' | 'fail' | null
+  /** Rising with a lower bound: a pace applies. */
+  readonly paced: boolean
+}
+
+/** Whether the unfinished period is already decided, given how its aggregate can move. */
+function earlyRead(target: StatusTarget, direction: Direction, v: number | null): EarlyRead {
+  const lo = target.value
+  const hi = target.valueHi as number
+  const paced = direction === 'rising' && target.kind !== 'below'
+  if (v === null) return { decided: null, paced }
+  if (direction === 'rising') {
+    if (target.kind === 'above') return { decided: meets(v, 'gte', lo) ? 'pass' : null, paced }
+    // below, or a range's top: once over, adding entries cannot bring it back.
+    const top = target.kind === 'below' ? lo : hi
+    return { decided: meets(v, 'lte', top) ? null : 'fail', paced }
+  }
+  // Falling (min).
+  if (target.kind === 'below' && meets(v, 'lte', lo)) return { decided: 'pass', paced }
+  if (target.kind !== 'below' && !meets(v, 'gte', lo)) return { decided: 'fail', paced }
+  return { decided: null, paced }
+}
+
+function bucketMaintainStatus(
+  input: StatusInput,
+  span: Span,
+  inSpan: readonly StatusEntry[],
+): TargetStatusResult {
+  const { target, dimension, today } = input
+  const window = target.window as Exclude<TargetWindow, 'entry'>
+  const buckets = bucketize(window, target.aggregation, dimension, inSpan, span, today)
+  const judged = buckets.complete.flatMap((b) =>
+    b.value === null ? [] : [{ bucket: b, passed: maintainPasses(target, b.value) }],
+  )
+  const history = { passed: judged.filter((j) => j.passed).length, judged: judged.length }
+  const periods: StatusPeriod[] = judged.map((j) => toPeriod(j.bucket, j.passed, false))
+  if (buckets.leading !== null && buckets.leading.value !== null) {
+    periods.unshift(toPeriod(buckets.leading, null, true))
+  }
+  const current = buckets.current
+  if (current !== null && current.value !== null) periods.push(toPeriod(current, null, true))
+
+  const lastJudged = judged.at(-1)
+  const periodProgress = passRate(judged.slice(-PASS_RATE_PERIODS).map((j) => j.passed))
+  const fromHistory: TargetStatusResult = {
+    status: lastJudged === undefined ? 'no_data' : lastJudged.passed ? 'maintained' : 'breached',
+    progress: periodProgress,
+    current: current?.value ?? lastJudged?.bucket.value ?? null,
+    expected: null,
+    metOn: null,
+    periods,
+    history,
+  }
+  if (today < buckets.firstStart) {
+    return {
+      ...fromHistory,
+      status: 'upcoming',
+      progress: 0,
+      current: buckets.leading?.value ?? null,
+    }
+  }
+  const direction = directionOf(target.aggregation)
+  if (current === null || direction === 'none') return fromHistory
+
+  const read = earlyRead(target, direction, current.value)
+  const f = elapsedFraction(current, today)
+  const partial = current.value ?? 0
+  const expected = read.paced ? target.value * f : null
+  const progress = read.paced ? clamp01(partial / target.value) : periodProgress
+  const base = { ...fromHistory, current: current.value, expected, progress }
+  if (read.decided === 'pass') return { ...base, status: 'maintained' }
+  if (read.decided === 'fail') return { ...base, status: 'breached' }
+  if (!read.paced) return { ...base, status: 'on_track' }
+  const onPace = partial >= target.value * (f - PACE_TOLERANCE)
+  return { ...base, status: onPace ? 'on_track' : 'behind' }
+}
+
+// ── Entry point ──────────────────────────────────────────────────────────────
+
+/** A target's status, progress and chart series from its entries and today. */
+export function computeTargetStatus(input: StatusInput): TargetStatusResult {
+  const { target, goal, today } = input
+  const span = spanOf(target, goal, today)
+  if (span.start > today) return UPCOMING
+  const inSpan = input.entries
+    .filter((e) => e.localDate >= span.start && e.localDate <= span.last)
+    .toSorted(byOccurrence)
+  if (ACHIEVEMENT_KINDS.has(target.kind)) return achievementStatus(input, span, inSpan)
+  if (target.window === 'entry') return entryMaintainStatus(target, inSpan)
+  return bucketMaintainStatus(input, span, inSpan)
+}
+
+// ── Goal roll-up (§2.5) ──────────────────────────────────────────────────────
+
+/** Worst first; `maintained` and `met` rank equal. */
+const SEVERITY: Readonly<Record<TargetStatus, number>> = {
+  breached: 0,
+  missed: 1,
+  behind: 2,
+  no_data: 3,
+  upcoming: 4,
+  on_track: 5,
+  maintained: 6,
+  met: 6,
+}
+
+export interface RollUpInput {
+  readonly kind: 'ongoing' | 'milestone'
+  readonly targetDate: string | null
+  readonly today: string
+  /** The done event's completion; null when the goal has none. */
+  readonly doneEventCompleted: boolean | null
+  readonly targets: readonly { readonly kind: TargetKind; readonly result: TargetStatusResult }[]
+}
+
+export interface GoalRollUp {
+  readonly status: TargetStatus
+  readonly progress: number
+}
+
+/** A goal's headline status and progress (the mean of its targets', 1 when met). */
+export function rollUpGoal(input: RollUpInput): GoalRollUp {
+  const { targets } = input
+  if (targets.length === 0) return { status: 'no_data', progress: 0 }
+  const progress = targets.reduce((total, t) => total + t.result.progress, 0) / targets.length
+  if (input.kind === 'milestone') {
+    const achievements = targets.filter((t) => ACHIEVEMENT_KINDS.has(t.kind))
+    const met =
+      input.doneEventCompleted === true ||
+      (input.doneEventCompleted === null &&
+        achievements.length > 0 &&
+        achievements.every((t) => t.result.status === 'met'))
+    if (met) return { status: 'met', progress: 1 }
+    if (input.targetDate !== null && input.today > input.targetDate) {
+      return { status: 'missed', progress }
+    }
+  }
+  const worst = targets
+    .map((t) => t.result.status)
+    .reduce((a, b) => (SEVERITY[b] < SEVERITY[a] ? b : a))
+  // An ongoing goal is never met as a whole: its targets carry that.
+  return { status: worst === 'met' ? 'maintained' : worst, progress }
+}
