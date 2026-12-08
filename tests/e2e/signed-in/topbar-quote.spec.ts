@@ -1,15 +1,23 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
+import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
-// cybond-specs#35: the top bar's left flank shows one quote at a time from sm
-// up, and a tap shows the next. Happy-dom does no layout, so whether it shows,
-// stays on one line and leaves search centred is measured here.
+// cybond-specs#35: a slim quote line sits directly under the top bar on every
+// main screen, phones included, and never on a focused flow. Happy-dom does no
+// layout, so where it sits, how many lines a quote takes and whether a swap
+// moves the page are measured here.
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const NEXT_QUOTE = /\(Next quote\)$/
-// Sub-pixel layout rounding allowance when comparing centres and edges.
+// Sub-pixel layout rounding allowance when comparing edges.
 const EDGE_TOLERANCE_PX = 1
+// Measured in Geist at text-xs: at 1280 every line fits in one; at 375 the
+// longest few (about 150 characters with the author) need a third line.
+const DESKTOP_MAX_LINES = 1
+const PHONE_MAX_LINES = 3
+// Taps that walk the rotation while watching the page's top edge.
+const TAPS_FOR_SHIFT_CHECK = 12
 const THEMES = ['light', 'dark'] as const
 const AXE_SETTLE_TIMEOUT_MS = 10_000
 
@@ -19,9 +27,54 @@ function calendarUrl(): string {
 
 /** The quote button, once hydrated: its line turns opaque only after the session's rotation is in. */
 async function hydratedQuote(page: Page): Promise<Locator> {
-  const quote = page.getByRole('banner').getByRole('button', { name: NEXT_QUOTE })
-  await expect(quote.locator('span')).toHaveClass(/\bopacity-100\b/)
+  const quote = page.getByRole('button', { name: NEXT_QUOTE })
+  await expect(quote.locator(':scope > span').last()).toHaveClass(/\bopacity-100\b/)
   return quote
+}
+
+async function top(locator: Locator): Promise<number> {
+  return locator.evaluate((el) => el.getBoundingClientRect().top)
+}
+
+/** The tallest line any quote takes at this width, from the stacked sizer, in lines. */
+async function mostLines(quote: Locator): Promise<number> {
+  return quote.evaluate((button) => {
+    const sizer = button.firstElementChild as HTMLElement
+    const lineHeight = parseFloat(getComputedStyle(sizer).lineHeight)
+    const heights = Array.from(sizer.children, (line) => line.getBoundingClientRect().height)
+    return Math.round(Math.max(...heights) / lineHeight)
+  })
+}
+
+/** Sits flush under the banner, spans the column, and the page starts below it. */
+async function expectUnderTopBar(page: Page, quote: Locator): Promise<void> {
+  const line = page.locator('[data-quote-line]')
+  const banner = await page.getByRole('banner').boundingBox()
+  const box = await line.boundingBox()
+  const main = await page.getByRole('main').boundingBox()
+  if (!banner || !box || !main) throw new Error('banner, quote line or main has no box')
+  expect(Math.abs(box.y - (banner.y + banner.height))).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
+  expect(Math.abs(box.x - banner.x)).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
+  expect(Math.abs(box.width - banner.width)).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
+  expect(Math.abs(main.y - (box.y + box.height))).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
+  // The whole quote and author is on show, not cut off.
+  const clipped = await quote.evaluate((button) => {
+    const shown = button.lastElementChild as HTMLElement
+    return shown.scrollWidth > shown.clientWidth || shown.scrollHeight > shown.clientHeight + 1
+  })
+  expect(clipped).toBe(false)
+}
+
+/** Tapping through quotes never moves the page under the line. */
+async function expectNoShift(page: Page, quote: Locator): Promise<void> {
+  const main = page.getByRole('main')
+  const before = await top(main)
+  for (let tap = 0; tap < TAPS_FOR_SHIFT_CHECK; tap++) {
+    const name = await quote.getAttribute('aria-label')
+    await quote.click()
+    await expect(quote).not.toHaveAttribute('aria-label', name ?? '')
+    expect(await top(main)).toBe(before)
+  }
 }
 
 async function headerOverflows(page: Page): Promise<boolean> {
@@ -31,51 +84,55 @@ async function headerOverflows(page: Page): Promise<boolean> {
 test.describe('desktop', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  test('shows one whole quote on a single line, beside a centred search', async ({ page }) => {
+  test('shows the whole quote on one line under the top bar, which keeps its old layout', async ({
+    page,
+  }) => {
     await page.goto(calendarUrl())
     const quote = await hydratedQuote(page)
     await expect(quote).toBeVisible()
+    await expectUnderTopBar(page, quote)
+    expect(await mostLines(quote)).toBeLessThanOrEqual(DESKTOP_MAX_LINES)
 
-    const name = (await quote.getAttribute('aria-label')) ?? ''
-    expect(await quote.getAttribute('title')).toBe(name.replace(/ \(Next quote\)$/, ''))
-    const line = quote.locator('span')
-    const lineHeight = await line.evaluate((el) => parseFloat(getComputedStyle(el).lineHeight))
-    expect((await line.boundingBox())?.height ?? 0).toBeLessThanOrEqual(
-      lineHeight + EDGE_TOLERANCE_PX,
-    )
-
+    // The top bar is back to an empty left flank, a centred search and the chips.
     const banner = page.getByRole('banner')
+    await expect(banner.getByRole('button', { name: NEXT_QUOTE })).toHaveCount(0)
     const header = await banner.boundingBox()
-    // The middle grid cell, which holds search (its input starts after an icon).
     const search = await banner.locator(':scope > :nth-child(2)').boundingBox()
     if (!header || !search) throw new Error('header or search has no box')
-    await expect(
-      banner.locator(':scope > :nth-child(2)').getByRole('combobox', { name: 'Global search' }),
-    ).toBeVisible()
-    // Equal 1fr flanks put the middle cell's centre on the header's centre.
+    expect(header.height).toBe(48)
     const headerCentre = header.x + header.width / 2
     expect(Math.abs(search.x + search.width / 2 - headerCentre)).toBeLessThanOrEqual(
       EDGE_TOLERANCE_PX * 2,
     )
-    const quoteBox = await quote.boundingBox()
-    expect((quoteBox?.x ?? 0) + (quoteBox?.width ?? 0)).toBeLessThanOrEqual(
-      search.x + EDGE_TOLERANCE_PX,
-    )
     expect(await headerOverflows(page)).toBe(false)
   })
 
-  test('a tap shows the next quote', async ({ page }) => {
-    await page.goto(calendarUrl())
+  test('a tap shows the next quote and the page never moves', async ({ page }) => {
+    await page.goto('/events')
     const quote = await hydratedQuote(page)
-    const before = await quote.getAttribute('aria-label')
-
-    await quote.click()
-    await expect(quote).not.toHaveAttribute('aria-label', before ?? '')
+    await expectNoShift(page, quote)
     await expect(quote).toHaveAccessibleName(NEXT_QUOTE)
   })
 
+  for (const path of ['/chat', `/sessions/${SEEDED_SESSION_EVENT_ID}`]) {
+    test(`stays out of the focused flow at ${path}`, async ({ page }) => {
+      await page.goto(path)
+      await expect(page.getByRole('combobox', { name: 'Global search' })).toBeVisible()
+      await expect(page.getByRole('main')).toBeVisible()
+      await expect(page.getByRole('button', { name: NEXT_QUOTE })).toHaveCount(0)
+      await expect(page.locator('[data-quote-line]')).toHaveCount(0)
+      // The page starts right under the top bar.
+      const banner = await page.getByRole('banner').boundingBox()
+      const main = await page.getByRole('main').boundingBox()
+      if (!banner || !main) throw new Error('banner or main has no box')
+      expect(Math.abs(main.y - (banner.y + banner.height))).toBeLessThanOrEqual(EDGE_TOLERANCE_PX)
+    })
+  }
+
   for (const theme of THEMES) {
-    test(`the top bar has no axe violations in the ${theme} theme`, async ({ page }) => {
+    test(`the top bar and quote line have no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
       await page.goto(calendarUrl())
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
@@ -90,10 +147,16 @@ test.describe('desktop', () => {
 test.describe('phone', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('hides the quote, so search keeps the bar', async ({ page }) => {
+  test('shows the whole quote under the top bar, wrapped, and search keeps the bar', async ({
+    page,
+  }) => {
     await page.goto(calendarUrl())
     await expect(page.getByRole('combobox', { name: 'Global search' })).toBeVisible()
-    await expect(page.getByRole('button', { name: NEXT_QUOTE })).toBeHidden()
+    const quote = await hydratedQuote(page)
+    await expect(quote).toBeVisible()
+    await expectUnderTopBar(page, quote)
+    expect(await mostLines(quote)).toBeLessThanOrEqual(PHONE_MAX_LINES)
     expect(await headerOverflows(page)).toBe(false)
+    await expectNoShift(page, quote)
   })
 })
