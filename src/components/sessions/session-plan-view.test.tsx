@@ -1976,6 +1976,23 @@ describe('SessionPlanView — goal values', () => {
     })
   })
 
+  it('reads "Not saved yet." again when a value changes after the save', async () => {
+    const user = userEvent.setup()
+    renderView()
+    await user.click(screen.getByRole('radio', { name: 'Done' }))
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    expect(logCheckInMeasures).not.toHaveBeenCalled()
+
+    await user.type(screen.getByRole('spinbutton', { name: 'Run distance (km)' }), '8')
+    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Save check-in' }))
+    expect(await screen.findByText('Saved.')).toBeInTheDocument()
+    // The route is saved as it is, so only the value goes.
+    expect(saveCheckIn).toHaveBeenCalledTimes(1)
+    expect(logCheckInMeasures).toHaveBeenCalledTimes(1)
+  })
+
   it('marks a refused value invalid, tied to the error', async () => {
     const user = userEvent.setup()
     renderView()
