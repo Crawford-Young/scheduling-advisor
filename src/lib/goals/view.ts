@@ -374,7 +374,8 @@ export function buildGoalView(
   }
 }
 
-function inputUnitOf(dimension: MeasureDimension, prefs: UnitPrefs): EntryUnit | null {
+/** The unit a typed value is in: the viewer's pref for mass and distance, else none. */
+export function inputUnitOf(dimension: MeasureDimension, prefs: UnitPrefs): EntryUnit | null {
   if (dimension === 'mass') return prefs.massUnit
   if (dimension === 'distance') return prefs.distanceUnit
   return null
