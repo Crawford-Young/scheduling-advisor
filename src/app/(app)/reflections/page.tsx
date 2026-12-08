@@ -103,6 +103,7 @@ export default async function ReflectionsPage({
               <DayCheckIn
                 reflection={reflection}
                 canTalkToCy={offerCy}
+                note={yourDays?.notes[reflection.date] ?? null}
                 measureFields={measureFields}
               />
             )}

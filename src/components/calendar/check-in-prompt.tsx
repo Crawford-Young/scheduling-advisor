@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { X } from 'lucide-react'
 import { Button } from '@/lib/ui'
 import { LinkPendingReporter } from '@/components/layout/nav-progress'
+import { DayNoteField, NOTE_SAVED } from '@/components/day-ratings/day-note-field'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
 import {
   CHECK_IN_PROMPT_DISMISSED_PREFIX,
@@ -19,12 +20,15 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // The calendar's evening "Check in on today" card: the day check-in lives on
 // /reflections, which no nav tab reaches, so the main screen points at it once
 // the day is done. It also takes the day's 1-5 rating (cybond-specs#34), saved
-// on tap. Visibility depends on the browser's clock and storage, so nothing
+// on tap, and once the day is rated its optional private note (DayNoteField):
+// the two share the card's one status line and alert, and never write at once.
+// Dismissing the card with unsaved note text saves it. Visibility depends on the browser's clock and storage, so nothing
 // renders on the server or during hydration.
 
 const MINUTE_MS = 60_000
 const RATING_LABEL = 'How was today?'
 const RATING_FAILED = 'Failed to save rating'
+const RATING_SAVED = 'Rating saved.'
 
 /** A tapped rating, and the server's rating it replaced (a new server value wins). */
 interface RatingPick {
@@ -93,6 +97,8 @@ export interface CheckInPromptProps {
   readonly date: string
   /** That day's saved rating, if any. */
   readonly rating: DayRating | null
+  /** That day's saved private note, if any; shown only to its owner. */
+  readonly note: string | null
 }
 
 export function CheckInPrompt({
@@ -101,6 +107,7 @@ export function CheckInPrompt({
   checkedIn,
   date,
   rating,
+  note,
 }: CheckInPromptProps): React.JSX.Element | null {
   const headingId = React.useId()
   const sectionRef = React.useRef<HTMLElement>(null)
@@ -115,17 +122,24 @@ export function CheckInPrompt({
   // One write at a time, so two quick taps never land out of order; the ref
   // closes the gap before `saving` re-renders.
   const savingRef = React.useRef(false)
-  const [ratingSaved, setRatingSaved] = React.useState(false)
+  // The note field's own save: it and a rating tap wait for each other.
+  const [noteSaving, setNoteSaving] = React.useState(false)
+  const noteSavingRef = React.useRef(false)
+  const [status, setStatus] = React.useState<string | null>(null)
   const [error, setError] = React.useState<ShownError | null>(null)
   const shownRating = pick !== null && pick.from === rating ? pick.value : rating
 
+  function showError(text: string): void {
+    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+  }
+
   function rate(value: DayRating): void {
-    if (savingRef.current) return
+    if (savingRef.current || noteSavingRef.current) return
     savingRef.current = true
     const previous = pick
     setPick({ value, from: rating })
     setSaving(true)
-    setRatingSaved(false)
+    setStatus(null)
     // A thrown action (network) reads as a failed save, never a crash.
     void setDayRating({ date, rating: value })
       .catch(() => null)
@@ -133,14 +147,27 @@ export function CheckInPrompt({
         savingRef.current = false
         setSaving(false)
         if (result !== null && !('error' in result)) {
-          setRatingSaved(true)
+          setStatus(RATING_SAVED)
           setError(null)
           return
         }
         setPick(previous)
-        const text = typeof result?.error === 'string' ? result.error : RATING_FAILED
-        setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+        showError(typeof result?.error === 'string' ? result.error : RATING_FAILED)
       })
+  }
+
+  function noteSaveStarted(): void {
+    noteSavingRef.current = true
+    setNoteSaving(true)
+    setStatus(null)
+  }
+
+  function noteSaveLanded(failure: string | null): void {
+    noteSavingRef.current = false
+    setNoteSaving(false)
+    if (failure !== null) return showError(failure)
+    setStatus(NOTE_SAVED)
+    setError(null)
   }
 
   if (minute === null) return null
@@ -192,9 +219,24 @@ export function CheckInPrompt({
         <p aria-hidden="true" className="text-sm font-medium">
           {RATING_LABEL}
         </p>
-        <RatingChoice label={RATING_LABEL} value={shownRating} onChange={rate} busy={saving} />
+        <RatingChoice
+          label={RATING_LABEL}
+          value={shownRating}
+          onChange={rate}
+          busy={saving || noteSaving}
+        />
+        <DayNoteField
+          key={date}
+          date={date}
+          rating={shownRating}
+          note={note}
+          subject="today"
+          busy={saving}
+          onSaving={noteSaveStarted}
+          onSaved={noteSaveLanded}
+        />
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
-          {ratingSaved && 'Rating saved.'}
+          {status}
         </p>
         {/* Always mounted so it is a live region before text arrives; keyed so the
             same message twice is a new node, announced again. */}

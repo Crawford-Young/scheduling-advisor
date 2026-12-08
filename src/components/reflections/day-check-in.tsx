@@ -22,6 +22,7 @@ import {
 } from '@/lib/day-check-in'
 import type { DayRating } from '@/lib/day-rating'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
+import { DayNoteField, NOTE_SAVED } from '@/components/day-ratings/day-note-field'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
 import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
 import {
@@ -42,6 +43,11 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // read-only; they are answered on the session page. A row whose habit is
 // linked to a goal asks for that goal's values (cybond-specs#39), written
 // after the answers save, one write per event.
+//
+// Once today's rating is saved, its optional private note sits beside it
+// (DayNoteField, its own "Save note"): the note is the owner's alone and is
+// never part of the hand-off to Cy, which starts a chat with no arguments. A
+// note save and the card's own save wait for each other.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -50,6 +56,7 @@ const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
 const NOTHING_RATED = 'Choose a rating for today.'
 const NOTHING_NEW = 'Nothing new to save.'
 const RATING_LABEL = 'How was today?'
+const NOTE_NEEDS_SAVE = 'Save the check-in to add a note for today.'
 const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 
@@ -249,6 +256,8 @@ export interface DayCheckInProps {
   readonly reflection: DayReflection
   /** The server read at least one token; a failed read is false. */
   readonly canTalkToCy: boolean
+  /** Today's saved private note, if any; shown only to its owner, never sent to Cy. */
+  readonly note?: string | null
   /** By event id, the goal values its check-in asks for; an event asking for none is absent. */
   readonly measureFields?: FieldsByEvent
 }
@@ -256,6 +265,7 @@ export interface DayCheckInProps {
 export function DayCheckIn({
   reflection,
   canTalkToCy,
+  note = null,
   measureFields = NO_MEASURE_FIELDS,
 }: DayCheckInProps): React.JSX.Element {
   const router = useRouter()
@@ -281,6 +291,12 @@ export function DayCheckIn({
   // A save and a chat start share one in-flight guard; the ref closes the gap
   // before `pending` re-renders.
   const busy = React.useRef(false)
+  // The note field's own save: it and the card's save wait for each other.
+  const [noteSaving, setNoteSaving] = React.useState(false)
+  const noteSavingRef = React.useRef(false)
+  const [noteStatus, setNoteStatus] = React.useState<string | null>(null)
+  // Counts the cleared ratings saved here, each of which took the note with it.
+  const [noteCleared, setNoteCleared] = React.useState(0)
 
   const { date } = reflection
   function ratingOf(edit: RatingEdit | null): DayRating | null {
@@ -413,8 +429,11 @@ export function DayCheckIn({
     if (ratingDirty) {
       writes.push(
         writeRating(date, rating).then((failure) => {
-          if (failure === null) setRatingSaved({ date, value: rating })
-          return failure
+          if (failure !== null) return failure
+          setRatingSaved({ date, value: rating })
+          // The note went with its rating's row.
+          if (rating === null) setNoteCleared((count) => count + 1)
+          return null
         }),
       )
     }
@@ -429,7 +448,7 @@ export function DayCheckIn({
   }
 
   function run(task: () => Promise<void>): void {
-    if (busy.current) return
+    if (busy.current || noteSavingRef.current) return
     busy.current = true
     startTransition(async () => {
       try {
@@ -461,6 +480,22 @@ export function DayCheckIn({
       router.push(`/chat/${result.data.id}?seed=day`)
     })
   }
+
+  function noteSaveStarted(): void {
+    noteSavingRef.current = true
+    setNoteSaving(true)
+    setNoteStatus(null)
+  }
+
+  function noteSaveLanded(failure: string | null): void {
+    noteSavingRef.current = false
+    setNoteSaving(false)
+    if (failure !== null) return showError(failure)
+    setNoteStatus(NOTE_SAVED)
+    setError(null)
+  }
+
+  const waiting = pending || noteSaving
 
   return (
     // `#day-check-in` is the anchor the calendar's evening prompt and Me link to.
@@ -519,10 +554,30 @@ export function DayCheckIn({
           onChange={(value) => setRatingDraft({ date, value })}
           onClear={() => setRatingDraft({ date, value: null })}
         />
+        {/* The note hangs off the saved rating's row, so the field follows the
+            saved rating; keyed by day, and mounted around a cleared rating so
+            going away never brings the day back. */}
+        <DayNoteField
+          key={date}
+          date={date}
+          rating={storedRating}
+          note={note}
+          subject="today"
+          busy={pending}
+          cleared={noteCleared}
+          onSaving={noteSaveStarted}
+          onSaved={noteSaveLanded}
+        />
+        {storedRating === null && rating !== null && (
+          <p className="text-muted-foreground text-sm">{NOTE_NEEDS_SAVE}</p>
+        )}
+        <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
+          {storedRating !== null && noteStatus}
+        </p>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         {/* Always offered: even an empty day can be rated. */}
-        <Button type="button" size="lg" aria-disabled={pending} onClick={save}>
+        <Button type="button" size="lg" aria-disabled={waiting} onClick={save}>
           Save check-in
         </Button>
         {canTalkToCy && (
@@ -530,7 +585,7 @@ export function DayCheckIn({
             type="button"
             size="lg"
             variant="outline"
-            aria-disabled={pending}
+            aria-disabled={waiting}
             onClick={talkToCy}
           >
             Talk it through with Cy

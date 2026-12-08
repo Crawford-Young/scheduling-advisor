@@ -11,7 +11,8 @@ vi.mock('@/server/actions/day-ratings', () => ({
   clearDayRating: (input: unknown) => clearRatingMock(input),
 }))
 
-import { DayRatingEditor, NOTE_COUNT_SHOWN_FROM } from './day-rating-editor'
+import { DayRatingEditor } from './day-rating-editor'
+import { NOTE_COUNT_SHOWN_FROM } from './day-note-field'
 import { MAX_DAY_NOTE_LENGTH, NOTE_NUL_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
 
 const DATE = '2026-12-05'

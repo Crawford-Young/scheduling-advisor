@@ -17,9 +17,11 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // client-reachable. OWNER-ONLY (cybond-specs#34): identity comes from `auth()`
 // and every read binds the session user; no function here takes a user id, so
 // no friend or profile path can reach another person's ratings or birth year.
-// `getYourDays` is the ONLY read of the day note anywhere (it never goes to Cy
-// or to another person; tests/unit/day-ratings-privacy.test.ts pins that), and
-// it reads notes in their own select so the rating lists never carry one.
+// The day note is read for its owner alone: here by `getYourDays` (the days the
+// rating sheet can open) and `getDayNote` (one day), and on demand by the
+// `readDayNote` action. It never goes to Cy or to another person
+// (tests/unit/day-ratings-privacy.test.ts pins that), and notes are read in
+// their own selects so the rating lists never carry one.
 
 export interface DayRatingEntry {
   /** The local date, `YYYY-MM-DD`. */
@@ -111,6 +113,21 @@ export async function getYourDays(): Promise<YourDays | null> {
     birthYear: user?.birthYear ?? null,
     joined: user === undefined ? null : localDateKey(user.createdAt, zone),
   }
+}
+
+/**
+ * The session user's private note for one local date (`YYYY-MM-DD`), for the
+ * calendar's evening card. Null when signed out, unrated or without a note.
+ */
+export async function getDayNote(date: string): Promise<string | null> {
+  const userId = await sessionUserId()
+  if (userId === null) return null
+
+  const rows = await db
+    .select({ note: dayRatings.note })
+    .from(dayRatings)
+    .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, date)))
+  return rows[0]?.note ?? null
 }
 
 /**

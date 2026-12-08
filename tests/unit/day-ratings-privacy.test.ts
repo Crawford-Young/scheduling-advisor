@@ -76,7 +76,7 @@ describe('day ratings privacy', () => {
     // The note's column, its reader and the reader's module: a Cy, profile or
     // friend module may name none of them (so it cannot import the reader either).
     const NOTE_NAMES =
-      /\b(?:dayRatings\s*\??\.\s*note|getYourDays|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b|queries\/day-ratings\b/
+      /\b(?:dayRatings\s*\??\.\s*note|getYourDays|getDayNote|readDayNote|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b|queries\/day-ratings\b/
 
     // Every file that may name the table at all, by any spelling: a named or
     // namespace import (`schema.dayRatings`), `db.query.dayRatings`, raw SQL.
@@ -198,6 +198,8 @@ describe('day ratings privacy', () => {
         'dayRatings.note',
         'dayRatings\n  .note',
         'getYourDays',
+        'getDayNote',
+        'readDayNote',
         'MAX_DAY_NOTE_LENGTH',
         'dayNoteSchema',
         "from '@/server/queries/day-ratings'",

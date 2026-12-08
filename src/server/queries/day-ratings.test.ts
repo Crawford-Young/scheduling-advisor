@@ -36,7 +36,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 import { reportMessage } from '@/lib/report-error'
 import { dayRatings, users } from '@/db/schema'
 import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm'
-import { getAllDayRatings, getYourDays } from './day-ratings'
+import { getAllDayRatings, getDayNote, getYourDays } from './day-ratings'
 
 const USER_ID = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -192,5 +192,31 @@ describe('getAllDayRatings', () => {
     expect(mockSelect).toHaveBeenCalledTimes(1)
     expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, rating: dayRatings.rating })
     expect(mockNoteFrom).not.toHaveBeenCalled()
+  })
+})
+
+describe('getDayNote', () => {
+  it('returns null when signed out, before any read', async () => {
+    signIn(null)
+    expect(await getDayNote(TODAY)).toBeNull()
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reads the note column alone, for the session user and that one day', async () => {
+    mockNoteWhere.mockResolvedValue([{ note: 'long walk' }])
+    expect(await getDayNote(TODAY)).toBe('long walk')
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockSelect).toHaveBeenCalledWith({ note: dayRatings.note })
+    expect(mockNoteFrom).toHaveBeenCalledWith(dayRatings)
+    expect(mockNoteWhere).toHaveBeenCalledWith(
+      and(eq(dayRatings.userId, USER_ID), eq(dayRatings.date, TODAY)),
+    )
+  })
+
+  it('reads an unrated day, or a rated one without a note, as null', async () => {
+    mockNoteWhere.mockResolvedValue([])
+    expect(await getDayNote(TODAY)).toBeNull()
+    mockNoteWhere.mockResolvedValue([{ note: null }])
+    expect(await getDayNote(TODAY)).toBeNull()
   })
 })
