@@ -51,9 +51,10 @@ export interface ChartPoint {
   readonly label: string
   /** In the owner's display unit. */
   readonly value: number
-  /** Null when not judged (an unfinished or leading partial period, or an achievement point). */
+  /** Null when not judged: an unfinished period, or a maintain target's leading partial one. */
   readonly passed: boolean | null
-  readonly partial: boolean
+  /** The period is still running: it ends today or later. */
+  readonly inProgress: boolean
 }
 
 export interface ChartModel {
@@ -263,7 +264,12 @@ function historyOf(window: TargetWindow, history: PeriodHistory | null): string 
   return `Met ${history.passed} of the last ${history.judged} ${PERIOD_PLURAL[window]}`
 }
 
-function chartOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): ChartModel {
+function chartOf(
+  target: OwnerTarget,
+  result: TargetStatusResult,
+  m: Measured,
+  today: string,
+): ChartModel {
   const lo = ACHIEVEMENT_KINDS.has(target.kind) ? aimOf(target) : target.value
   const hi = target.kind === 'range' ? display(m, target.valueHi as number) : null
   const unit = m.counting ? '' : unitLabel(m.dimension, m.prefs, m.freeUnit)
@@ -278,7 +284,7 @@ function chartOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): 
         label: formatLocalDate(p.start),
         value: display(m, p.value),
         passed: p.passed,
-        partial: p.partial,
+        inProgress: p.end >= today,
       })),
   }
 }
@@ -316,7 +322,7 @@ export function buildGoalView(
       rule: ruleOf(target, m),
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result.history),
-      chart: chartOf(target, result, m),
+      chart: chartOf(target, result, m, today),
     }
     return { kind: target.kind, result, view }
   })

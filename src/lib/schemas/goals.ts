@@ -48,6 +48,7 @@ export type EntryUnit = (typeof ENTRY_UNITS)[number]
 
 export const FUTURE_ENTRY_ERROR = 'You can only log today or an earlier day'
 export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} days`
+export const START_BACKFILL_ERROR = `A target can start at most ${MAX_BACKFILL_DAYS} days before today`
 
 const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change'])
 const MAINTAIN_KINDS: ReadonlySet<string> = new Set(['above', 'below', 'range'])
@@ -83,6 +84,7 @@ const targetSchema = z
     value: z.number().gt(-MAX_MEASURE_VALUE).lt(MAX_MEASURE_VALUE),
     valueHi: measureValue.optional(),
     baseline: measureValue.optional(),
+    // At most MAX_BACKFILL_DAYS back: `targetStartError`, checked against the server's today.
     startsOn: localDate.optional(),
     dueOn: localDate.optional(),
   })
@@ -207,6 +209,20 @@ export function entryDateError(date: string, today: string): string | null {
   if (back < 0) return FUTURE_ENTRY_ERROR
   if (back > MAX_BACKFILL_DAYS) return BACKFILL_ERROR
   return null
+}
+
+/**
+ * Null when no target starts more than MAX_BACKFILL_DAYS before `today` (the
+ * server's date in the viewer zone, so the bound lives in the action, not Zod).
+ */
+export function targetStartError(
+  targets: readonly { readonly startsOn?: string }[],
+  today: string,
+): string | null {
+  const tooOld = targets.some(
+    (t) => t.startsOn !== undefined && daysBetween(t.startsOn, today) > MAX_BACKFILL_DAYS,
+  )
+  return tooOld ? START_BACKFILL_ERROR : null
 }
 
 export type CanonicalValue = { readonly value: number } | { readonly error: string }

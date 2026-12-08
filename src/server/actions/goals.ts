@@ -15,6 +15,7 @@ import {
   archiveGoalSchema,
   createGoalSchema,
   goalIdSchema,
+  targetStartError,
   updateGoalSchema,
   type CreateGoalInput,
   type TargetInput,
@@ -42,6 +43,8 @@ const NAME_TAKEN = { error: 'A measure with that name already exists' } as const
 const ACTIVE_CAP = { error: `You can have ${MAX_ACTIVE_GOALS} active goals` } as const
 const MEASURE_CAP = { error: `You can have ${MAX_MEASURES} measures` } as const
 const UNIQUE_VIOLATION = '23505'
+/** The `measures` unique index on (user_id, lower(name)). */
+const MEASURE_NAME_INDEX = 'measures_user_name_idx'
 
 async function signedInUser(): Promise<{ userId: string } | Failure> {
   const session = await auth()
@@ -119,17 +122,26 @@ function writeRows(
   }
 }
 
-/** drizzle may wrap the driver error, so the SQLSTATE sits on it or its cause. */
-function isUniqueViolation(error: unknown): boolean {
-  const code = (e: unknown): unknown => (e as { code?: unknown } | null)?.code
-  return (
-    code(error) === UNIQUE_VIOLATION ||
-    code((error as { cause?: unknown } | null)?.cause) === UNIQUE_VIOLATION
-  )
+/**
+ * Whether the write hit the measure-name unique index. drizzle may wrap the
+ * driver error, so the SQLSTATE and constraint sit on it or its cause; any
+ * other unique violation (a client-chosen measure id already in use) is not
+ * a name clash.
+ */
+function isNameClash(error: unknown): boolean {
+  const clash = (e: unknown): boolean => {
+    const fields = e as { code?: unknown; constraint?: unknown } | null
+    return fields?.code === UNIQUE_VIOLATION && fields.constraint === MEASURE_NAME_INDEX
+  }
+  return clash(error) || clash((error as { cause?: unknown } | null)?.cause)
+}
+
+async function viewerToday(): Promise<string> {
+  return localDateKey(new Date(), await getViewerTimeZone())
 }
 
 function writeFailure(error: unknown, label: string): Failure {
-  if (isUniqueViolation(error)) return NAME_TAKEN
+  if (isNameClash(error)) return NAME_TAKEN
   logger.error({ error }, `${label} failed`)
   return SAVE_FAILED
 }
@@ -140,13 +152,15 @@ export async function createGoal(input: unknown): Promise<GoalResult> {
   if ('error' in caller) return caller
   const parsed = createGoalSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const startedOn = await viewerToday()
+  const tooOld = targetStartError(parsed.data.targets, startedOn)
+  if (tooOld) return { error: tooOld }
   const { userId } = caller
   if (await activeGoalsFull(userId)) return ACTIVE_CAP
   const refused = await measureError(userId, parsed.data)
   if (refused) return refused
 
   const goalId = randomUUID()
-  const startedOn = localDateKey(new Date(), await getViewerTimeZone())
   try {
     await writeNewGoal(db, {
       userId,
@@ -168,6 +182,8 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   if ('error' in caller) return caller
   const parsed = updateGoalSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const tooOld = targetStartError(parsed.data.targets, await viewerToday())
+  if (tooOld) return { error: tooOld }
   const { userId } = caller
   const { id } = parsed.data
   const [owned] = await db.select({ id: goals.id }).from(goals).where(ownGoal(userId, id)).limit(1)

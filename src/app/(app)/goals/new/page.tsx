@@ -4,7 +4,9 @@ import Link from 'next/link'
 import { redirect } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
 import { auth } from '@/auth'
+import { localDateKey } from '@/lib/check-in-prompt'
 import { getMeasureList, getUnitPrefs } from '@/server/queries/goals'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import { Button } from '@/lib/ui'
 import { GoalBuilder } from '@/components/goals/goal-builder'
 
@@ -12,7 +14,12 @@ import { GoalBuilder } from '@/components/goals/goal-builder'
 export default async function NewGoalPage(): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
-  const [measures, prefs] = await Promise.all([getMeasureList(), getUnitPrefs()])
+  const [measures, prefs, zone] = await Promise.all([
+    getMeasureList(),
+    getUnitPrefs(),
+    getViewerTimeZone(),
+  ])
+  const today = localDateKey(new Date(), zone)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -26,7 +33,7 @@ export default async function NewGoalPage(): Promise<React.JSX.Element> {
           </Button>
           <h1 className="text-lg font-semibold">New goal</h1>
         </div>
-        <GoalBuilder measures={measures} prefs={prefs} />
+        <GoalBuilder measures={measures} prefs={prefs} today={today} />
       </div>
     </ViewTransition>
   )

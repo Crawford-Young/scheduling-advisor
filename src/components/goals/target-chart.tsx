@@ -38,7 +38,7 @@ const BAR_CLASS: Readonly<Record<Result, string>> = {
 function resultOf(p: ChartPoint): Result {
   if (p.passed === true) return 'met'
   if (p.passed === false) return 'missed'
-  return p.partial ? 'in-progress' : 'not-judged'
+  return p.inProgress ? 'in-progress' : 'not-judged'
 }
 
 function withUnit(text: string, unit: string): string {

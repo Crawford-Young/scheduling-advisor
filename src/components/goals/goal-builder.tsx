@@ -61,10 +61,12 @@ const DIMENSION_LABEL: Readonly<Record<MeasureDimension, string>> = {
 interface GoalBuilderProps {
   readonly measures: readonly ExistingMeasure[]
   readonly prefs: UnitPrefs
+  /** The viewer's local date: the earliest due date offered. */
+  readonly today: string
 }
 
 /** Builds an ongoing goal: a title and up to MAX_TARGETS_PER_GOAL numeric targets. */
-export function GoalBuilder({ measures, prefs }: GoalBuilderProps): React.JSX.Element {
+export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React.JSX.Element {
   const router = useRouter()
   const nextKey = React.useRef(1)
   const [title, setTitle] = React.useState('')
@@ -126,6 +128,7 @@ export function GoalBuilder({ measures, prefs }: GoalBuilderProps): React.JSX.El
           draft={draft}
           measures={measures}
           prefs={prefs}
+          today={today}
           errors={errors}
           onChange={(patch) => update(draft.key, patch)}
           onRemove={drafts.length > 1 ? () => removeTarget(draft.key) : undefined}
@@ -156,6 +159,7 @@ interface TargetFieldsProps {
   readonly draft: TargetDraft
   readonly measures: readonly ExistingMeasure[]
   readonly prefs: UnitPrefs
+  readonly today: string
   readonly errors: DraftErrors
   readonly onChange: (patch: Partial<TargetDraft>) => void
   readonly onRemove: (() => void) | undefined
@@ -166,6 +170,7 @@ function TargetFields({
   draft,
   measures,
   prefs,
+  today,
   errors,
   onChange,
   onRemove,
@@ -367,6 +372,7 @@ function TargetFields({
               <Input
                 {...aria}
                 type="date"
+                min={today}
                 value={draft.dueOn}
                 onChange={(e) => onChange({ dueOn: e.target.value })}
               />

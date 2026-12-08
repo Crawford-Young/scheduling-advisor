@@ -19,7 +19,7 @@ const WEEKLY: TargetView = {
     unit: 'km',
     line: { lo: 30, hi: null },
     points: [
-      { start: '2027-02-07', label: 'Feb 7, 2027', value: 32, passed: true, partial: false },
+      { start: '2027-02-07', label: 'Feb 7, 2027', value: 32, passed: true, inProgress: false },
     ],
   },
 }

@@ -20,6 +20,7 @@ const RUNS: ExistingMeasure = {
   freeUnit: null,
 }
 const GOAL_ID = '11111111-1111-4111-8111-111111111111'
+const TODAY = '2027-02-17'
 
 beforeEach(() => {
   pushMock.mockReset()
@@ -34,7 +35,7 @@ describe('GoalBuilder', () => {
   it('creates a goal with a new weight measure, converting lb to kg, then opens it', async () => {
     const user = userEvent.setup()
     createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
-    render(<GoalBuilder measures={[]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     await user.type(screen.getByLabelText('Title'), 'Get lighter')
     const t1 = target(1)
     await user.type(t1.getByLabelText('Measure name'), 'Weight')
@@ -55,7 +56,7 @@ describe('GoalBuilder', () => {
 
   it('shows each field error next to its field and announces the form error', async () => {
     const user = userEvent.setup()
-    render(<GoalBuilder measures={[]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     await user.click(screen.getByRole('button', { name: 'Create goal' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
     const title = screen.getByLabelText('Title')
@@ -69,7 +70,7 @@ describe('GoalBuilder', () => {
   it('reads an existing measure in a weekly range, with a change target added and one removed', async () => {
     const user = userEvent.setup()
     createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
-    render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
     await user.type(screen.getByLabelText('Title'), 'Run')
     await user.selectOptions(target(1).getByLabelText('Measure'), RUNS.id)
     await user.selectOptions(target(1).getByLabelText('Goal type'), 'range')
@@ -93,6 +94,8 @@ describe('GoalBuilder', () => {
     await user.selectOptions(t2.getByLabelText('Direction'), 'up')
     await user.type(t2.getByLabelText('Starting value (lb)'), '150')
     await user.type(t2.getByLabelText('Amount (lb)'), '5')
+    // The picker offers today onward: a past due date would be missed on arrival.
+    expect(t2.getByLabelText('Due (optional)')).toHaveAttribute('min', TODAY)
     await user.type(t2.getByLabelText('Due (optional)'), '2027-06-01')
     await user.click(screen.getByRole('button', { name: 'Create goal' }))
 
@@ -110,7 +113,7 @@ describe('GoalBuilder', () => {
 
   it('a free measure asks for its unit; a count target names no unit', async () => {
     const user = userEvent.setup()
-    render(<GoalBuilder measures={[]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     await user.selectOptions(target(1).getByLabelText('It measures'), 'free')
     await user.type(target(1).getByLabelText('Unit'), 'pages')
     expect(target(1).getByLabelText('Value (pages)')).toBeInTheDocument()
@@ -121,7 +124,7 @@ describe('GoalBuilder', () => {
   it('shows the server refusal and lets the person retry', async () => {
     const user = userEvent.setup()
     createGoalMock.mockResolvedValue({ error: 'A measure with that name already exists' })
-    render(<GoalBuilder measures={[]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     await user.type(screen.getByLabelText('Title'), 'Again')
     await user.type(target(1).getByLabelText('Measure name'), 'Weight')
     await user.type(target(1).getByLabelText('Value (lb)'), '150')
@@ -135,7 +138,7 @@ describe('GoalBuilder', () => {
 
   it('stops offering Add target at the cap', async () => {
     const user = userEvent.setup()
-    render(<GoalBuilder measures={[]} prefs={IMPERIAL} />)
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
     for (let i = 1; i < 12; i += 1) {
       await user.click(screen.getByRole('button', { name: 'Add target' }))
     }
@@ -147,7 +150,7 @@ describe('GoalBuilder', () => {
     async (theme) => {
       document.documentElement.className = theme
       const user = userEvent.setup()
-      const { container } = render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} />)
+      const { container } = render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
       await user.click(screen.getByRole('button', { name: 'Create goal' }))
       expect(await axe(container)).toHaveNoViolations()
     },

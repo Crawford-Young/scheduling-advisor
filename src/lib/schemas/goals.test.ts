@@ -15,6 +15,7 @@ import {
   MAX_MEASURE_VALUE,
   MAX_MEASURES,
   MAX_TARGETS_PER_GOAL,
+  START_BACKFILL_ERROR,
   canonicalEntryValue,
   createGoalSchema,
   deleteMeasureEntrySchema,
@@ -22,6 +23,7 @@ import {
   goalIdSchema,
   archiveGoalSchema,
   logMeasureEntrySchema,
+  targetStartError,
   updateGoalSchema,
   updateMeasureEntrySchema,
 } from './goals'
@@ -317,6 +319,22 @@ describe('entryDateError', () => {
   it('refuses a future day and one past the window', () => {
     expect(entryDateError('2026-12-08', today)).toBe(FUTURE_ENTRY_ERROR)
     expect(entryDateError('2025-12-06', today)).toBe(BACKFILL_ERROR)
+  })
+})
+
+describe('targetStartError', () => {
+  const today = '2026-12-07'
+  const starting = (startsOn?: string): { startsOn?: string } =>
+    startsOn === undefined ? {} : { startsOn }
+  it('accepts no start, a future start and the oldest backfill day', () => {
+    expect(targetStartError([starting(), starting('2027-03-01')], today)).toBeNull()
+    expect(targetStartError([starting('2025-12-07')], today)).toBeNull()
+  })
+  it('refuses any target starting further back than the backfill window', () => {
+    expect(targetStartError([starting(), starting('2025-12-06')], today)).toBe(START_BACKFILL_ERROR)
+    expect(START_BACKFILL_ERROR).toBe(
+      `A target can start at most ${MAX_BACKFILL_DAYS} days before today`,
+    )
   })
 })
 

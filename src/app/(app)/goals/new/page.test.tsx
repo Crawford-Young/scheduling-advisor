@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NewGoalPage from './page'
 
 const authMock = vi.hoisted(() => vi.fn())
@@ -26,8 +26,12 @@ vi.mock('@/server/queries/goals', () => ({
   getUnitPrefs: () => getUnitPrefsMock(),
 }))
 vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/New_York' }))
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  // 03:00 UTC on Dec 8 is still Dec 7 in New York.
+  vi.setSystemTime(new Date('2026-12-08T03:00:00Z'))
   authMock.mockResolvedValue({ user: { id: 'user-1' } })
   getMeasureListMock.mockResolvedValue([
     {
@@ -38,6 +42,10 @@ beforeEach(() => {
     },
   ])
   getUnitPrefsMock.mockResolvedValue({ massUnit: 'lb', distanceUnit: 'mi' })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('NewGoalPage', () => {
@@ -52,6 +60,11 @@ describe('NewGoalPage', () => {
     expect(screen.getByRole('link', { name: 'Goals' })).toHaveAttribute('href', '/goals')
     expect(screen.getByRole('option', { name: 'Morning runs' })).toBeInTheDocument()
     expect(screen.getByLabelText('Value (lb)')).toBeInTheDocument()
+  })
+
+  it('offers due dates from today in the viewer zone', async () => {
+    render(await NewGoalPage())
+    expect(screen.getByLabelText('Due (optional)')).toHaveAttribute('min', '2026-12-07')
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {

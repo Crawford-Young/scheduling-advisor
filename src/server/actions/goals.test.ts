@@ -71,7 +71,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { replaceGoal, writeNewGoal } from '@/server/goal-writes'
-import { MAX_ACTIVE_GOALS, MAX_MEASURES } from '@/lib/schemas/goals'
+import { MAX_ACTIVE_GOALS, MAX_BACKFILL_DAYS, MAX_MEASURES } from '@/lib/schemas/goals'
 import { archiveGoal, createGoal, deleteGoal, updateGoal } from './goals'
 
 const USER = 'user-1'
@@ -187,13 +187,34 @@ describe('createGoal', () => {
     expect(await createGoal(input)).toHaveProperty('data')
   })
 
-  it('maps a unique violation (measure name in use) and any other failure', async () => {
-    vi.mocked(writeNewGoal).mockRejectedValueOnce(Object.assign(new Error('x'), { code: '23505' }))
+  it('refuses a target starting further back than the backfill window, from today in the zone', async () => {
+    // Today is 2026-12-07 in New York: 365 days back is 2025-12-07.
+    const at = (startsOn: string): typeof INPUT => ({
+      ...INPUT,
+      targets: [{ ...WEEKLY, startsOn }] as unknown as (typeof INPUT)['targets'],
+    })
+    expect(await createGoal(at('2025-12-06'))).toEqual({
+      error: `A target can start at most ${MAX_BACKFILL_DAYS} days before today`,
+    })
+    expect(writeNewGoal).not.toHaveBeenCalled()
+    expect(await createGoal(at('2025-12-07'))).toHaveProperty('data')
+  })
+
+  it('maps the measure-name unique violation, and any other failure, by constraint', async () => {
+    const nameClash = { code: '23505', constraint: 'measures_user_name_idx' }
+    vi.mocked(writeNewGoal).mockRejectedValueOnce(Object.assign(new Error('x'), nameClash))
     expect(await createGoal(INPUT)).toEqual({ error: 'A measure with that name already exists' })
     vi.mocked(writeNewGoal).mockRejectedValueOnce(
-      Object.assign(new Error('wrapped'), { cause: { code: '23505' } }),
+      Object.assign(new Error('wrapped'), { cause: nameClash }),
     )
     expect(await createGoal(INPUT)).toEqual({ error: 'A measure with that name already exists' })
+    // A client-chosen measure id already in use is not a name clash.
+    vi.mocked(writeNewGoal).mockRejectedValueOnce(
+      Object.assign(new Error('x'), { code: '23505', constraint: 'measures_pkey' }),
+    )
+    expect(await createGoal(INPUT)).toEqual({ error: 'Failed to save goal' })
+    vi.mocked(writeNewGoal).mockRejectedValueOnce(Object.assign(new Error('x'), { code: '23505' }))
+    expect(await createGoal(INPUT)).toEqual({ error: 'Failed to save goal' })
     vi.mocked(writeNewGoal).mockRejectedValueOnce(new Error('db down'))
     expect(await createGoal(INPUT)).toEqual({ error: 'Failed to save goal' })
     expect(logger.error).toHaveBeenCalled()
@@ -239,6 +260,17 @@ describe('updateGoal', () => {
     expect(await updateGoal({ ...INPUT, id: GOAL_ID })).toEqual({
       error: `You can have ${MAX_MEASURES} measures`,
     })
+  })
+
+  it('refuses a target starting further back than the backfill window', async () => {
+    const old = {
+      ...update,
+      targets: [{ ...WEEKLY, measureId: EXISTING_ID, startsOn: '2025-12-06' }],
+    }
+    expect(await updateGoal(old)).toEqual({
+      error: `A target can start at most ${MAX_BACKFILL_DAYS} days before today`,
+    })
+    expect(replaceGoal).not.toHaveBeenCalled()
   })
 
   it('refuses when unauthorized and reports a failed write', async () => {

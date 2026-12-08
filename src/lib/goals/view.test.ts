@@ -127,7 +127,17 @@ describe('buildGoalView', () => {
     expect(t?.chart.unit).toBe('mi')
     expect(t?.chart.line).toEqual({ lo: 20, hi: null })
     expect(t?.chart.points.map((p) => p.label)).toEqual(['Feb 7, 2027', 'Feb 14, 2027'])
-    expect(t?.chart.points.at(-1)).toMatchObject({ partial: true, passed: null })
+    expect(t?.chart.points.at(-1)).toMatchObject({ inProgress: true, passed: null })
+  })
+
+  it('a leading partial week that is over is not in progress; the current week is', () => {
+    const weekly = target({ window: 'week', aggregation: 'sum', value: 30, startsOn: '2027-02-10' })
+    const m = measure({ entries: [entry('2027-02-11', 12), entry('2027-02-15', 5)] })
+    const view = buildGoalView(goal([weekly]), [m], '2027-02-16', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]?.chart.points).toEqual([
+      { start: '2027-02-07', label: 'Feb 7, 2027', value: 12, passed: null, inProgress: false },
+      { start: '2027-02-14', label: 'Feb 14, 2027', value: 5, passed: null, inProgress: true },
+    ])
   })
 
   it('example A: a change target names its start and its pace', () => {

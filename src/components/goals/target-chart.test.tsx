@@ -11,7 +11,7 @@ function point(value: number, overrides: Partial<ChartPoint> = {}): ChartPoint {
     label: 'Feb 7, 2027',
     value,
     passed: null,
-    partial: false,
+    inProgress: false,
     ...overrides,
   }
 }
@@ -23,7 +23,7 @@ const WEEKLY: ChartModel = {
   points: [
     point(32, { start: '2027-02-07', label: 'Feb 7, 2027', passed: true }),
     point(12, { start: '2027-01-31', label: 'Jan 31, 2027', passed: false }),
-    point(18, { start: '2027-02-14', label: 'Feb 14, 2027', partial: true }),
+    point(18, { start: '2027-02-14', label: 'Feb 14, 2027', inProgress: true }),
   ],
 }
 
@@ -120,6 +120,25 @@ describe('TargetChart', () => {
     ])
     await user.click(screen.getByRole('button', { name: 'Show as chart' }))
     expect(screen.getByRole('img')).toBeInTheDocument()
+  })
+
+  it('labels a leading partial week that is over as not judged, never in progress', async () => {
+    const user = userEvent.setup()
+    // A partial leading week, over and never judged, before an open week.
+    const leading = point(9, { start: '2027-01-31', label: 'Jan 31, 2027' })
+    const chart = { ...WEEKLY, points: [leading, ...WEEKLY.points.slice(-1)] }
+    const { container } = render(<TargetChart label="Weekly running" chart={chart} />)
+    const bars = container.querySelectorAll('[data-bar]')
+    expect([...bars].map((b) => b.getAttribute('data-result'))).toEqual([
+      'not-judged',
+      'in-progress',
+    ])
+    await user.click(screen.getByRole('button', { name: 'Show as table' }))
+    const rows = within(screen.getByRole('table')).getAllByRole('row').slice(1)
+    expect(rows.map((r) => r.textContent)).toEqual([
+      'Jan 31, 20279Not judged',
+      'Feb 14, 202718In progress',
+    ])
   })
 
   it('tables plain entries by date with no result column when none is judged', async () => {
