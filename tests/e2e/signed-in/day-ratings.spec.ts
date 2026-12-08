@@ -68,12 +68,17 @@ const RATING_LABEL = 'How was today?'
 const CARD_NAME = 'Check in on today'
 const SHEET_LABEL = 'How was this day?'
 const CATCH_UP_NAME = 'Catch up on yesterday'
+const SAVE_FIRST_HINT = 'Save the check-in to add a note for today.'
 const NOTE_LABEL = 'Note for this day (optional)'
+const TODAY_NOTE_LABEL = 'Note for today (optional)'
+const READ_ONLY_TEXT = 'This day can no longer be edited.'
 const DAY_MS = 24 * 60 * 60 * 1000
 const SIGNED_UP_DAYS_AGO = 400
 // RATING_EDIT_DAYS_BACK: day 30 back can still be rated, day 31 is view-only.
 const LAST_EDITABLE_DAYS_BACK = 30
 const MISSED_DAYS_BACK = 3
+// Well past the edit window: a rated day here opens read-only.
+const READ_ONLY_DAYS_BACK = 60
 const EARLIER_LABEL = 'Rate or change an earlier day'
 // Yesterday is the catch-up card's while unrated, so the list starts the day before.
 const LISTED_DAYS = LAST_EDITABLE_DAYS_BACK - 1
@@ -161,6 +166,24 @@ function todayCell(page: Page): Locator {
 
 function card(page: Page): Locator {
   return page.getByRole('region', { name: CARD_NAME })
+}
+
+/** The note field a card shows for today once today is rated. */
+function todayNote(scope: Locator): Locator {
+  return scope.getByRole('textbox', { name: TODAY_NOTE_LABEL })
+}
+
+async function expectFitsWidth(page: Page, box: Locator, width: number): Promise<void> {
+  expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+  const bounds = (await box.boundingBox())!
+  expect(bounds.x).toBeGreaterThanOrEqual(0)
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(width)
+}
+
+async function expectNoAxeViolations(page: Page): Promise<void> {
+  await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
 }
 
 async function pinTheme(page: Page, theme: Theme): Promise<void> {
@@ -444,9 +467,13 @@ test.describe('catching up on earlier days', () => {
     await expect(row).toBeFocused()
   })
 
-  test('day 30 back opens the sheet; day 31 back is view-only', async ({ page, rater }) => {
+  test('day 30 back opens the sheet; an unrated day 31 back is view-only, a rated older day opens to be read', async ({
+    page,
+    rater,
+  }) => {
     const tooOld = daysAgo(LAST_EDITABLE_DAYS_BACK + 1)
-    await seedDayRating(rater.id, tooOld, 4)
+    const oldRated = daysAgo(LAST_EDITABLE_DAYS_BACK + 2)
+    await seedDayRating(rater.id, oldRated, 4)
     await openReflections(page)
     // Today is rated on its own card only, so its square never opens a sheet.
     await expect(dayCell(page, today())).not.toHaveAttribute('aria-haspopup')
@@ -458,11 +485,19 @@ test.describe('catching up on earlier days', () => {
     await page.keyboard.press('Escape')
     await expect(sheet(page)).toHaveCount(0)
 
-    await expect(dayCell(page, tooOld)).toHaveAttribute('data-rating', '4')
+    // Nothing to rate and nothing to read: the square opens no sheet.
+    await expect(dayCell(page, tooOld)).not.toHaveAttribute('data-rating')
     await expect(dayCell(page, tooOld)).not.toHaveAttribute('aria-haspopup')
     await dayCell(page, tooOld).click()
     await page.keyboard.press('Enter')
     await expect(sheet(page)).toHaveCount(0)
+
+    // A rating to read: the square opens the sheet, with nothing in it that edits.
+    await expect(dayCell(page, oldRated)).toHaveAttribute('data-rating', '4')
+    await expect(dayCell(page, oldRated)).toHaveAttribute('aria-haspopup', 'dialog')
+    await openSheet(page, oldRated)
+    await expect(sheet(page).getByText(READ_ONLY_TEXT, { exact: true })).toBeVisible()
+    await expect(sheet(page).getByRole('radio')).toHaveCount(0)
   })
 
   test('prompts ask about today and yesterday only', async ({ page, rater }) => {
@@ -570,6 +605,110 @@ test.describe('the day note at 375px', () => {
     await expect(sheet(page).getByText('Rating cleared.', { exact: true })).toBeVisible()
     await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
     await expect.poll(() => dayRatingsOf(rater.id)).toEqual([])
+  })
+
+  test('the Today card takes a note once today’s rating is saved and keeps it across a reload', async ({
+    page,
+    rater,
+  }) => {
+    const NOTE = 'Good morning run, slow afternoon.'
+    await openReflections(page)
+    // Nothing rated: no field and no hint.
+    await expect(checkIn(page).getByRole('textbox', { name: TODAY_NOTE_LABEL })).toHaveCount(0)
+    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toHaveCount(0)
+    await tapRating(checkIn(page), 4)
+    // Picked but not saved: the hint, and still no field.
+    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toBeVisible()
+    await expect(todayNote(checkIn(page))).toHaveCount(0)
+    await saveCheckIn(page)
+    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toHaveCount(0)
+
+    await todayNote(checkIn(page)).fill(NOTE)
+    await checkIn(page).getByRole('button', { name: 'Save note' }).click()
+    await expect(checkIn(page).getByText('Note saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayNoteOf(rater.id, today())).toBe(NOTE)
+    expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
+    await expectFitsWidth(page, checkIn(page), PHONE.width)
+
+    await page.reload()
+    await expect(todayNote(checkIn(page))).toHaveValue(NOTE)
+    await expect(rate(checkIn(page), 4)).toHaveAttribute('aria-checked', 'true')
+  })
+
+  test('the evening card takes a note once today is rated and keeps it across a reload', async ({
+    page,
+    rater,
+  }) => {
+    const NOTE = 'Long day, glad it is over.'
+    await openCalendar(page)
+    await expect(card(page).getByRole('textbox')).toHaveCount(0)
+    await tapRating(card(page), 3)
+    await expect(card(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+
+    await todayNote(card(page)).fill(NOTE)
+    await card(page).getByRole('button', { name: 'Save note' }).click()
+    await expect(card(page).getByText('Note saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayNoteOf(rater.id, today())).toBe(NOTE)
+    await expectFitsWidth(page, card(page), PHONE.width)
+
+    await page.reload()
+    await expect(card(page)).toBeVisible()
+    await expect(todayNote(card(page))).toHaveValue(NOTE)
+  })
+
+  test('a rated day past the edit window opens read-only with its rating and note; one without a note says so', async ({
+    page,
+    rater,
+  }) => {
+    const withNote = daysAgo(READ_ONLY_DAYS_BACK)
+    const withoutNote = daysAgo(READ_ONLY_DAYS_BACK + 1)
+    // Two lines and a tag: the note is shown as the text it is.
+    const NOTE = 'First long run in months.\n<b>Legs</b> held up.'
+    await seedDayRating(rater.id, withNote, 4, NOTE)
+    await seedDayRating(rater.id, withoutNote, 2)
+    await openReflections(page)
+
+    await openSheet(page, withNote)
+    await expect(sheet(page).getByText(READ_ONLY_TEXT, { exact: true })).toBeVisible()
+    await expect(sheet(page).getByText('4 of 5, Good', { exact: true })).toBeVisible()
+    const shownNote = sheet(page).getByText('First long run in months.')
+    await expect(shownNote).toBeVisible()
+    expect(await shownNote.evaluate((el) => el.textContent)).toBe(NOTE)
+    await expect(sheet(page).locator('b')).toHaveCount(0)
+    // Nothing that edits.
+    await expect(sheet(page).getByRole('radio')).toHaveCount(0)
+    await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
+    await expect(sheet(page).getByRole('button', { name: /save|clear/i })).toHaveCount(0)
+    await expectFitsWidth(page, sheet(page), PHONE.width)
+    // Nothing changed by looking.
+    expect(await dayNoteOf(rater.id, withNote)).toBe(NOTE)
+
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toHaveCount(0)
+    await openSheet(page, withoutNote)
+    await expect(sheet(page).getByText('2 of 5, Hard', { exact: true })).toBeVisible()
+    await expect(sheet(page).getByText('No note for this day.', { exact: true })).toBeVisible()
+    await expect(sheet(page).getByText('First long run in months.')).toHaveCount(0)
+    await expect(sheet(page).getByRole('textbox')).toHaveCount(0)
+  })
+
+  test('closing the sheet with an unsaved note saves it; reopening shows it', async ({
+    page,
+    rater,
+  }) => {
+    const day = daysAgo(MISSED_DAYS_BACK)
+    const DRAFT = 'Typed, never pressed Save note.'
+    await seedDayRating(rater.id, day, 4)
+    await openReflections(page)
+    await openSheet(page, day)
+    await noteField(page).fill(DRAFT)
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toHaveCount(0)
+    await expect.poll(() => dayNoteOf(rater.id, day)).toBe(DRAFT)
+    expect(await dayRatingsOf(rater.id)).toEqual([{ date: day, rating: 4 }])
+
+    await openSheet(page, day)
+    await expect(noteField(page)).toHaveValue(DRAFT)
   })
 })
 
@@ -724,10 +863,32 @@ for (const [width, viewport] of WIDTHS) {
         })
       })
 
-      test(`the rated evening card, ${theme} theme`, async ({ page }) => {
+      // With E2E_SCREENSHOT_DIR set, the Today card and the read-only sheet are saved.
+      test(`/reflections, today's note field and an old day's read-only sheet, ${theme} theme`, async ({
+        page,
+        rater,
+      }) => {
+        const old = daysAgo(READ_ONLY_DAYS_BACK)
+        await seedDayRating(rater.id, today(), 4, 'A steady day.')
+        await seedDayRating(rater.id, old, 3, 'Rain all day; read on the sofa.')
+        await openReflections(page, theme)
+        await expect(todayNote(checkIn(page))).toHaveValue('A steady day.')
+        await expectFitsWidth(page, checkIn(page), viewport.width)
+        await expectNoAxeViolations(page)
+        await shoot(page, `today-note-${width}-${theme}`)
+        await openSheet(page, old)
+        await expect(sheet(page).getByText('Rain all day; read on the sofa.')).toBeVisible()
+        await expectFitsWidth(page, sheet(page), viewport.width)
+        await expectNoAxeViolations(page)
+        await shoot(page, `read-only-sheet-${width}-${theme}`)
+      })
+
+      test(`the rated evening card with its note field, ${theme} theme`, async ({ page }) => {
         await openCalendar(page, theme)
         await tapRating(card(page), 4)
         await expect(card(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+        await expect(todayNote(card(page))).toBeVisible()
+        await expectFitsWidth(page, card(page), viewport.width)
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
