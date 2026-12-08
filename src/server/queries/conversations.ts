@@ -1,7 +1,7 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc } from 'drizzle-orm'
+import { eq, and, isNull, gt, desc, asc, sql } from 'drizzle-orm'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ConversationMessage {
@@ -59,6 +59,8 @@ export async function listConversations(): Promise<ConversationRow[]> {
         eq(conversations.userId, session.user.id),
         isNull(conversations.deletedAt),
         gt(conversations.expiresAt, new Date()),
+        // A chat opened and never used has no row here; its own URL still opens it.
+        sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
       ),
     )
     .orderBy(desc(conversations.updatedAt))

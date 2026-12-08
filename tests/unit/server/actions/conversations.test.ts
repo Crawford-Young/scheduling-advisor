@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { z } from 'zod'
 
 // model-tiers.ts eagerly constructs anthropic models from @/lib/ai at import
@@ -37,6 +39,7 @@ vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidatePathM
 
 import {
   createConversation,
+  openNewConversation,
   deleteConversation,
   setConversationTitle,
   setConversationModel,
@@ -113,6 +116,84 @@ describe('createConversation', () => {
     await createConversation('general')
     const inserted = (mockInsertValues.mock.calls[0] as unknown as [Record<string, unknown>])[0]
     expect(inserted).not.toHaveProperty('model')
+  })
+})
+
+// ── openNewConversation ───────────────────────────────────────────────────────
+describe('openNewConversation ("New conversation" on Reflections)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockSelectWhere.mockReturnValue({ orderBy: mockOrderBy })
+    mockLimit.mockResolvedValue([])
+    mockReturning.mockResolvedValue([{ id: 'conv-new' }])
+  })
+
+  // The chained shape is this suite's own; the suites below resolve `where` directly.
+  afterEach(() => {
+    mockSelectWhere.mockReset()
+  })
+
+  it('inserts a general conversation when the caller has no empty one', async () => {
+    await expect(openNewConversation()).resolves.toEqual({ id: 'conv-new' })
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: 'user-1', type: 'general', title: null }),
+    )
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('returns the empty general conversation the caller already has, and inserts nothing', async () => {
+    mockLimit.mockResolvedValue([{ id: 'conv-empty' }])
+    await expect(openNewConversation()).resolves.toEqual({ id: 'conv-empty' })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it("looks only among the session user's live, untitled general conversations with no message", async () => {
+    const before = Date.now()
+    await openNewConversation()
+    const [condition] = mockSelectWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toBe(
+      '("conversations"."user_id" = $1 and "conversations"."type" = $2' +
+        ' and "conversations"."title" is null and "conversations"."deleted_at" is null' +
+        ' and "conversations"."expires_at" > $3' +
+        ' and not exists (select 1 from "messages"' +
+        ' where "messages"."conversation_id" = "conversations"."id"))',
+    )
+    expect(params.slice(0, 2)).toEqual(['user-1', 'general'])
+    expect(Date.parse(String(params[2]))).toBeGreaterThanOrEqual(before)
+    // Oldest first: the pick does not move when a later empty row appears.
+    const [order] = mockOrderBy.mock.calls[0] as unknown as [SQL]
+    expect(new PgDialect().sqlToQuery(order).sql).toBe('"conversations"."created_at" asc')
+    expect(mockLimit).toHaveBeenCalledWith(1)
+  })
+
+  it('gives a reused conversation a fresh 30 days and moves it to the top', async () => {
+    mockLimit.mockResolvedValue([{ id: 'conv-empty' }])
+    const before = Date.now()
+    await openNewConversation()
+    const [set] = mockUpdateSet.mock.calls[0] as unknown as [{ expiresAt: Date; updatedAt: Date }]
+    const thirtyDays = 30 * 24 * 60 * 60 * 1000
+    expect(set.expiresAt.getTime()).toBeGreaterThanOrEqual(before + thirtyDays - 5000)
+    expect(set.updatedAt.getTime()).toBeGreaterThanOrEqual(before)
+    const [target] = mockUpdateWhere.mock.calls[0] as unknown as [SQL]
+    expect(new PgDialect().sqlToQuery(target).params).toEqual(['conv-empty'])
+  })
+
+  it('throws Unauthorized, reading and writing nothing, if unauthenticated', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    await expect(openNewConversation()).rejects.toThrow('Unauthorized')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('throws Insert failed when the insert returns no row', async () => {
+    mockReturning.mockResolvedValue([])
+    await expect(openNewConversation()).rejects.toThrow('Insert failed')
+  })
+
+  it('takes no argument: identity comes from the session alone', () => {
+    expect(openNewConversation).toHaveLength(0)
   })
 })
 

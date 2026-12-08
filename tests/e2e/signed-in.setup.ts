@@ -35,8 +35,6 @@ const WARM_ROUTES = [
   // The owner's friend preview (cybond-specs#17), the profile page's other branch.
   `/u/${SEEDED_USER.username}?as=friend`,
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
-  // The new chat page ("New conversation" on Reflections).
-  '/chat/new',
   `/chat/${CHAT_FIXTURE_ID}`,
 ]
 const SETUP_TIMEOUT_MS = 240000

@@ -20,7 +20,7 @@ describe('next.config redirects', () => {
   })
 
   // The /chat index is gone: Reflections is the one home for Cy. Temporary, so
-  // no browser pins the old address to it; `/chat/<id>` and `/chat/new` are other paths.
+  // no browser pins the old address to it; `/chat/<id>` is another path.
   it('redirects the bare /chat index to /reflections and no deeper chat path', async () => {
     const redirects = await nextConfig.redirects!()
     expect(redirects).toContainEqual({

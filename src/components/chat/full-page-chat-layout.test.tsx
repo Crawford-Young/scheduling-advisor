@@ -37,11 +37,9 @@ vi.mock('@/components/chat/chat-header', () => ({
 }))
 
 const setConversationModelMock = vi.fn()
-const createConversationMock = vi.fn()
 
 vi.mock('@/server/actions/conversations', () => ({
   setConversationModel: (id: string, model: string) => setConversationModelMock(id, model),
-  createConversation: (type: string, model?: string) => createConversationMock(type, model),
 }))
 
 let capturedInitialBalance: number | undefined
@@ -211,7 +209,6 @@ describe('FullPageChatLayout', () => {
   beforeEach(() => {
     pushMock.mockClear()
     setConversationModelMock.mockClear()
-    createConversationMock.mockReset()
     capturedOnEnsureConversation = undefined
     capturedInitialBalance = undefined
     capturedInitialMessages = undefined
@@ -484,59 +481,45 @@ describe('FullPageChatLayout', () => {
     })
   })
 
-  describe('a fresh chat (no conversation row yet)', () => {
-    function renderFresh(): void {
-      render(<FullPageChatLayout conversation={null} initialMessages={[]} tokenBalance={42} />)
+  describe('an opened chat with no message and no title yet', () => {
+    function renderEmpty(): void {
+      render(
+        <FullPageChatLayout
+          conversation={{ ...conversation, title: null }}
+          initialMessages={[]}
+          tokenBalance={42}
+        />,
+      )
     }
 
-    it('hands ChatSurface no conversation, so nothing is created on render', () => {
-      renderFresh()
-      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'null')
-      expect(createConversationMock).not.toHaveBeenCalled()
-    })
-
-    // The new chat page (/chat/new) reads as a new chat, never as an untitled conversation.
+    // "New conversation" lands here: it reads as a new chat, not an untitled one.
     it('heads the page "New chat"', () => {
-      renderFresh()
+      renderEmpty()
       expect(screen.getByTestId('chat-header')).toHaveTextContent('New chat')
     })
 
-    it('creates the conversation lazily with the chosen tier and re-seeds the surface', async () => {
-      createConversationMock.mockResolvedValue({ id: 'new-1' })
-      renderFresh()
-      fireEvent.click(screen.getByRole('button', { name: 'change-model' }))
-      expect(setConversationModelMock).not.toHaveBeenCalled()
-
-      let created: { id: string } | undefined
-      await act(async () => {
-        created = await capturedOnEnsureConversation!()
-      })
-
-      expect(created).toEqual({ id: 'new-1' })
-      expect(createConversationMock).toHaveBeenCalledWith('general', 'opus')
-      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'new-1')
+    it('hands ChatSurface the existing row and no lazy create', () => {
+      renderEmpty()
+      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-conversation-id', 'conv-1')
+      expect(capturedOnEnsureConversation).toBeUndefined()
     })
 
-    it('persists a later tier change against the created conversation', async () => {
-      createConversationMock.mockResolvedValue({ id: 'new-1' })
-      renderFresh()
-      await act(async () => {
-        await capturedOnEnsureConversation!()
-      })
-      fireEvent.click(screen.getByRole('button', { name: 'change-model' }))
-      expect(setConversationModelMock).toHaveBeenCalledWith('new-1', 'opus')
+    it('takes the generated title once the first exchange names it', () => {
+      renderEmpty()
+      act(() => capturedOnTitleGenerated?.('Plan my week'))
+      expect(screen.getByTestId('chat-header')).toHaveTextContent('Plan my week')
     })
+  })
 
-    it('reads no carried-proposal handoff', () => {
-      renderFresh()
-      expect(screen.getByTestId('chat-surface')).toHaveAttribute('data-carried-count', '0')
-    })
-
-    it('still routes the header back button to Reflections', () => {
-      renderFresh()
-      fireEvent.click(screen.getByRole('button', { name: 'back' }))
-      expect(pushMock).toHaveBeenCalledWith('/reflections')
-    })
+  it("leaves an untitled chat that has messages to the header's own fallback", () => {
+    render(
+      <FullPageChatLayout
+        conversation={{ ...conversation, title: null }}
+        initialMessages={initialMessages}
+        tokenBalance={42}
+      />,
+    )
+    expect(screen.getByTestId('chat-header')).not.toHaveTextContent('New chat')
   })
 
   it('back button navigates to /reflections', () => {

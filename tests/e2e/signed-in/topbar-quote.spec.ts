@@ -1,6 +1,7 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
+import { CHAT_FIXTURE_ID } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
 // cybond-specs#35: a slim quote line sits directly under the top bar on every
@@ -114,7 +115,7 @@ test.describe('desktop', () => {
     await expect(quote).toHaveAccessibleName(NEXT_QUOTE)
   })
 
-  for (const path of ['/chat/new', `/sessions/${SEEDED_SESSION_EVENT_ID}`]) {
+  for (const path of [`/chat/${CHAT_FIXTURE_ID}`, `/sessions/${SEEDED_SESSION_EVENT_ID}`]) {
     test(`stays out of the focused flow at ${path}`, async ({ page }) => {
       await page.goto(path)
       await expect(page.getByRole('combobox', { name: 'Global search' })).toBeVisible()

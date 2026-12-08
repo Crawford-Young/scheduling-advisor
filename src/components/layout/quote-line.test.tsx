@@ -175,7 +175,7 @@ describe('QuoteLine', () => {
     expect(classes(button())).toEqual(expect.arrayContaining(['text-xs', 'leading-4']))
   })
 
-  it.each(['/chat/new', '/chat/conversation-1', '/sessions/event-1'])(
+  it.each(['/chat/conversation-1', '/sessions/event-1'])(
     'stays out of the focused flow at %s',
     (pathname) => {
       navigation.pathname = pathname

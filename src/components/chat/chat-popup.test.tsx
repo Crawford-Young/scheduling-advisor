@@ -180,12 +180,6 @@ describe('ChatPopup', () => {
       expect(container).toBeEmptyDOMElement()
     })
 
-    it('renders nothing on the new chat page', () => {
-      mockPathname = '/chat/new'
-      const { container } = render(<ChatPopup />)
-      expect(container).toBeEmptyDOMElement()
-    })
-
     it('renders normally on other routes', () => {
       mockPathname = '/calendar'
       render(<ChatPopup />)
