@@ -8,6 +8,7 @@ import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
@@ -1101,6 +1102,45 @@ export async function setBirthYearOf(userId: string, birthYear: number | null): 
  */
 export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }): Promise<void> {
   await writeNewGoal(db, plan)
+}
+
+/** Runs the app's own one-statement bulk move (`moveEventRows`, #176). */
+export async function moveEventsAsApp(plan: EventMovePlan): Promise<readonly string[]> {
+  const rows = await moveEventRows(db, plan)
+  return rows.map((r) => r.id)
+}
+
+export interface StoredEventTimes {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly reminderSentAt: Date | null
+}
+
+/** Seeds one timed event for `userId`, its reminder already sent. */
+export async function seedTimedEvent(
+  userId: string,
+  title: string,
+  startAt: Date,
+  endAt: Date,
+): Promise<string> {
+  const [row] = await db
+    .insert(schema.events)
+    .values({ userId, title, startAt, endAt, reminderSentAt: startAt })
+    .returning({ id: schema.events.id })
+  return row!.id
+}
+
+/** An event's stored start, end and reminder mark. */
+export async function readEventTimes(id: string): Promise<StoredEventTimes | undefined> {
+  const [row] = await db
+    .select({
+      startAt: schema.events.startAt,
+      endAt: schema.events.endAt,
+      reminderSentAt: schema.events.reminderSentAt,
+    })
+    .from(schema.events)
+    .where(eq(schema.events.id, id))
+  return row
 }
 
 export interface GoalRowCounts {

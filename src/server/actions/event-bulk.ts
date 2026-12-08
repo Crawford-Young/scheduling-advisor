@@ -7,6 +7,7 @@ import { events } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { deleteEventsSchema, editEventsSchema, moveEventsSchema } from '@/lib/schemas/event-bulk'
 import { updateSeriesOccurrencesFor, type SeriesEditResult } from '@/server/core/series-edit'
+import { moveEventRows } from '@/server/event-moves'
 import { sessionUserId } from '@/server/session-user'
 
 // The calendar's multi-select and drag actions (cybond-specs#19). Every export
@@ -17,13 +18,11 @@ import { sessionUserId } from '@/server/session-user'
 // (src/server/core/series-edit.ts, cybond-specs#37).
 
 type EventRow = (typeof events)['$inferSelect']
-type EventInsert = (typeof events)['$inferInsert']
 type Result<T> = { data: T } | { error: unknown }
 
 interface StoredRow {
   readonly id: string
   readonly fixed: boolean
-  readonly startAt: Date | null
 }
 
 const NOT_FOUND = 'Not found'
@@ -37,7 +36,7 @@ async function ownedRows(
   allowFixed: boolean | undefined,
 ): Promise<readonly StoredRow[] | { error: string }> {
   const rows = await db
-    .select({ id: events.id, fixed: events.fixed, startAt: events.startAt })
+    .select({ id: events.id, fixed: events.fixed })
     .from(events)
     .where(and(eq(events.userId, userId), inArray(events.id, [...ids])))
   if (rows.length !== ids.length) return { error: NOT_FOUND }
@@ -51,8 +50,11 @@ function revalidateCalendar(): void {
 }
 
 /**
- * Moves or resizes events (a drag, a group drag, the toolbar's Move to…).
- * One update per row (neon-http has no transactions); a moved start re-arms
+ * Moves or resizes events (a drag, a group drag, the toolbar's Move to…) in
+ * ONE statement (`moveEventRows`, #176): neon-http has no transactions, and a
+ * single statement is all or nothing, so a statement that fails moves no event.
+ * A row deleted between the ownership read and the write is skipped while the
+ * rest move (a TOCTOU partial write, tracked as debt). A moved start re-arms
  * the reminder, as updateEvent does.
  */
 export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
@@ -69,24 +71,9 @@ export async function moveEvents(input: unknown): Promise<Result<EventRow[]>> {
   )
   if ('error' in rows) return rows
 
-  const updated: EventRow[] = []
-  for (const move of moves) {
-    const startAt = new Date(move.startAt)
-    const current = rows.find((r) => r.id === move.id)
-    const values: Partial<EventInsert> = {
-      startAt,
-      endAt: new Date(move.endAt),
-      updatedAt: new Date(),
-    }
-    if (current?.startAt?.getTime() !== startAt.getTime()) values.reminderSentAt = null
-    const [row] = await db
-      .update(events)
-      .set(values)
-      .where(and(eq(events.id, move.id), eq(events.userId, userId)))
-      .returning()
-    if (!row) return { error: NOT_FOUND }
-    updated.push(row)
-  }
+  const updated = await moveEventRows(db, { userId, moves, now: new Date() })
+  // A row deleted between the read and the write matched nothing.
+  if (updated.length !== moves.length) return { error: NOT_FOUND }
 
   revalidateCalendar()
   logger.info({ userId, count: updated.length }, 'Events moved')
