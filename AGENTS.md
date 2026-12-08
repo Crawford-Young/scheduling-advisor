@@ -22,6 +22,7 @@ Next.js App Router (Server Components first), TypeScript strict, Tailwind with t
 - `'use server'` files export only async functions, and identity comes only from `auth()` inside each one, never from a parameter.
 - `getProfileWeekEvents` is the only cross-user event query; `private` rows are excluded in SQL and other shapes are built field by field. Full rule: `docs/agents/profiles-visibility-friends.md`.
 - Series generation helpers live in a plain module and must never become client-reachable. Full rule: `docs/agents/series-and-habits.md`.
+- `src/server/core/*` takes the caller's `userId` as an argument: plain modules, never `'use server'`, never client-reachable, and no `'use server'` export takes a `userId`. Full rule: `docs/agents/mcp-core.md`.
 - No model-written markup ever reaches the DOM (exercise diagrams): `docs/agents/sessions-and-check-ins.md`.
 - OAuth tokens are encrypted at rest; secrets go in POST bodies, never URLs: `docs/agents/auth-and-google.md`.
 - This repo is public: no strategy, pricing or market reasoning in code, docs, commits or PRs.
@@ -43,3 +44,4 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching adding a route segment (error boundary), `src/proxy.ts`, the public pages, robots/sitemap, page metadata, ads, the CSP, the web app manifest and icons or `public/sw.js`: read `docs/agents/routes-and-public-pages.md`.
 - Before touching token deals: the `promotions`/`promotion_grants` tables, signup grants and the sign-in heal, the redeem action and form, the deal note in the first run or chat, or `scripts/db/promotions.mjs`: read `docs/agents/promotions.md`.
 - Before touching Stripe redirects, error reporting, `/api/client-errors`, or hosting and the GCP move: read `docs/agents/hosting-and-errors.md`.
+- Before touching `src/server/core` (the userId-parameter create/update/delete logic behind the events, series and "All in series" actions), `src/server/session-user.ts`, or the MCP server: read `docs/agents/mcp-core.md`.
