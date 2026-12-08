@@ -12,6 +12,7 @@ vi.mock('@/server/actions/day-ratings', () => ({
 }))
 
 import { DayRatingEditor } from './day-rating-editor'
+import { STALE_DATE_ERROR } from '@/lib/day-rating'
 
 const DATE = '2026-12-05'
 const LABEL = 'How was this day?'
@@ -82,10 +83,10 @@ describe('DayRatingEditor', () => {
 
   it('puts the previous rating back and shows the server’s error', async () => {
     const user = userEvent.setup()
-    setRatingMock.mockResolvedValueOnce({ error: 'You can only rate the last 30 days' })
+    setRatingMock.mockResolvedValueOnce({ error: STALE_DATE_ERROR })
     renderEditor(3)
     await user.click(radio(5))
-    expect(await screen.findByText('You can only rate the last 30 days')).toBeInTheDocument()
+    expect(await screen.findByText(STALE_DATE_ERROR)).toBeInTheDocument()
     expect(radio(3)).toHaveAttribute('aria-checked', 'true')
     expect(screen.queryByText('Rating saved.')).toBeNull()
   })

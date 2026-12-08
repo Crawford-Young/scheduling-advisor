@@ -19,30 +19,52 @@ function renderList(
 }
 
 describe('EarlierDays', () => {
-  it('is a labelled list of unrated days, most recent first, each a 44 px button', () => {
+  it('is a labelled list of every day, rated or missed, newest first, each a 44 px button', () => {
     renderList()
-    const section = screen.getByRole('region', { name: 'Rate an earlier day' })
-    expect(section).toHaveTextContent('the last 30 days')
+    const section = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+    expect(section).toHaveTextContent('The last 30 days')
     const items = within(within(section).getByRole('list')).getAllByRole('listitem')
+    // 30 days back, less today and yesterday (unrated: its own card asks).
     expect(items).toHaveLength(29)
     const first = within(items[0]!).getByRole('button', {
-      name: 'Sunday, December 6, 2026: not rated',
+      name: 'Saturday, December 5, 2026: 3 of 5, Okay',
     })
     expect(first).toHaveClass('min-h-11')
     expect(first).toHaveAttribute('aria-haspopup', 'dialog')
     expect(within(items[1]!).getByRole('button')).toHaveAccessibleName(
-      'Friday, December 4, 2026: not rated',
+      'Friday, December 4, 2026: missed',
     )
-    expect(screen.queryByRole('button', { name: /December 5, 2026/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /December 6, 2026/ })).toBeNull()
+  })
+
+  it('lists yesterday as a normal row once it is rated', () => {
+    render(
+      <EarlierDays
+        heatmap={buildYearHeatmap(TODAY, [{ date: '2026-12-06', rating: 5 }])}
+        onEditDay={vi.fn()}
+      />,
+    )
+    expect(screen.getAllByRole('button')[0]).toHaveAccessibleName(
+      'Sunday, December 6, 2026: 5 of 5, Great',
+    )
+  })
+
+  it('gives the heading a programmatic focus stop and each row its date', () => {
+    renderList()
+    expect(screen.getByRole('heading', { name: 'Rate or change an earlier day' })).toHaveAttribute(
+      'tabindex',
+      '-1',
+    )
+    expect(screen.getAllByRole('button')[0]).toHaveAttribute('data-earlier-row', '2026-12-05')
   })
 
   it('opens the day with the activated button as the focus opener', async () => {
     const user = userEvent.setup()
     const onEditDay = vi.fn()
     renderList(onEditDay)
-    const button = screen.getByRole('button', { name: /^Sunday, December 6, 2026/ })
+    const button = screen.getByRole('button', { name: /^Friday, December 4, 2026/ })
     await user.click(button)
-    expect(onEditDay).toHaveBeenCalledWith('2026-12-06', button)
+    expect(onEditDay).toHaveBeenCalledWith('2026-12-04', button)
     button.focus()
     await user.keyboard('{Enter}')
     expect(onEditDay).toHaveBeenCalledTimes(2)

@@ -121,7 +121,7 @@ describe('getYourDays', () => {
   it('reads a missing user row or unset birth year as null', async () => {
     mockUserLimit.mockResolvedValue([])
     expect(await getYourDays()).toMatchObject({ birthYear: null, joined: null })
-    mockUserLimit.mockResolvedValue([{ birthYear: null }])
+    mockUserLimit.mockResolvedValue([{ birthYear: null, createdAt: JOINED_AT }])
     expect(await getYourDays()).toMatchObject({ birthYear: null })
   })
 

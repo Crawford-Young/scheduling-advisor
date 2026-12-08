@@ -352,23 +352,29 @@ describe('joined never hides a rating', () => {
 })
 
 describe('earlierDaysToRate', () => {
-  it('lists the unrated days up to 30 back, most recent first, never today', () => {
+  it('lists every day up to 30 back, rated or not, newest first, never today', () => {
     const map = buildYearHeatmap(MONDAY, [rated('2026-12-05', 3), rated('2026-11-01', 2)])
     const days = earlierDaysToRate(map)
     expect(days).toHaveLength(29)
-    expect(days[0]!.date).toBe('2026-12-06')
+    expect(days[0]!.date).toBe('2026-12-05')
+    expect(days[0]!.rating).toBe(3)
     expect(days[1]!.date).toBe('2026-12-04')
+    expect(days[1]!.rating).toBeNull()
     expect(days.at(-1)!.date).toBe('2026-11-07')
     expect(days.map((day) => day.date)).not.toContain(MONDAY)
-    expect(days.every((day) => day.rating === null && day.editable)).toBe(true)
+    expect(days.every((day) => day.editable)).toBe(true)
+  })
+
+  it('leaves yesterday to its own card while it is unrated, and lists it once rated', () => {
+    const open = earlierDaysToRate(buildYearHeatmap(MONDAY, []))
+    expect(open.map((day) => day.date)).not.toContain('2026-12-06')
+    const done = earlierDaysToRate(buildYearHeatmap(MONDAY, [rated('2026-12-06', 4)]))
+    expect(done[0]).toMatchObject({ date: '2026-12-06', rating: 4 })
+    expect(done).toHaveLength(30)
   })
 
   it('leaves out days before sign-up', () => {
     const map = buildYearHeatmap(MONDAY, [], '2026-12-04')
-    expect(earlierDaysToRate(map).map((day) => day.date)).toEqual([
-      '2026-12-06',
-      '2026-12-05',
-      '2026-12-04',
-    ])
+    expect(earlierDaysToRate(map).map((day) => day.date)).toEqual(['2026-12-05', '2026-12-04'])
   })
 })

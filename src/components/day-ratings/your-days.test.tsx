@@ -86,18 +86,59 @@ describe('YourDays', () => {
     expect(missed).toHaveFocus()
   })
 
-  it('opens a missed day from the "Rate an earlier day" list and gives focus back', async () => {
+  it('opens a missed day from the "Rate or change an earlier day" list and gives focus back', async () => {
     const user = userEvent.setup()
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
-    const list = screen.getByRole('region', { name: 'Rate an earlier day' })
-    const row = within(list).getByRole('button', { name: 'Wednesday, December 2, 2026: not rated' })
+    const list = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+    const row = within(list).getByRole('button', { name: 'Wednesday, December 2, 2026: missed' })
     await user.click(row)
     const sheet = screen.getByRole('dialog', { name: 'Wednesday, December 2, 2026' })
     await user.click(within(sheet).getByRole('button', { name: 'Done' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(row).toHaveFocus()
-    // A rated day is not on the list.
-    expect(within(list).queryByRole('button', { name: /December 1, 2026/ })).toBeNull()
+  })
+
+  it('lists a rated day as a row that reopens its sheet to change it', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const list = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+    // Yesterday is the card's while unrated; day 30 back is the list's last row.
+    expect(within(list).queryByRole('button', { name: /December 6, 2026/ })).toBeNull()
+    expect(within(list).getAllByRole('button').at(-1)).toHaveAccessibleName(
+      'Saturday, November 7, 2026: missed',
+    )
+    await user.click(
+      within(list).getByRole('button', { name: 'Tuesday, December 1, 2026: 4 of 5, Good' }),
+    )
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('radio', { name: 'Rate this day 4 of 5' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+  })
+
+  it('when a refresh removes the opener row, focus lands on the list heading, not <body>', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('button', { name: 'Wednesday, December 2, 2026: missed' }))
+    // The row's day falls before sign-up on the next render: the row is gone.
+    rerender(<YourDays today={TODAY} birthYear={null} ratings={[]} joined="2026-12-04" />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(screen.getByRole('heading', { name: 'Rate or change an earlier day' })).toHaveFocus()
+  })
+
+  it('without a list row or heading, focus falls to the heatmap tab stop', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Wednesday, December 2, 2026/ }))
+    // Joined today: no day before it is shown, so the list and the opener cell are gone.
+    rerender(<YourDays today={TODAY} birthYear={null} ratings={[]} joined={TODAY} />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toHaveAttribute('data-cell')
   })
 
   it('opens the sheet on a rated day with its rating chosen', async () => {

@@ -195,17 +195,22 @@ export function buildYearHeatmap(
 }
 
 /**
- * The days the "Rate an earlier day" list offers: every shown day up to
- * `RATING_EDIT_DAYS_BACK` back with no rating, today excluded (its own card
- * asks), most recent first. Days before sign-up are not on the heatmap, so
- * they are not here either.
+ * The days the "Rate or change an earlier day" list offers: every shown day up
+ * to `RATING_EDIT_DAYS_BACK` back, rated or not, today excluded (its own card
+ * asks) and yesterday excluded while it is unrated (the catch-up card asks;
+ * once rated it is a normal row), most recent first. Days before sign-up are
+ * not on the heatmap, so they are not here either.
  */
 export function earlierDaysToRate(heatmap: YearHeatmap): readonly HeatmapDay[] {
+  const yesterday = shiftDate(heatmap.today, -1)
   return heatmap.rows
     .flat()
     .filter(
       (day): day is HeatmapDay =>
-        day !== null && day.editable && day.rating === null && day.date !== heatmap.today,
+        day !== null &&
+        day.editable &&
+        day.date !== heatmap.today &&
+        !(day.date === yesterday && day.rating === null),
     )
     .sort((a, b) => (a.date < b.date ? 1 : -1))
 }

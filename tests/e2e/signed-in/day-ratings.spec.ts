@@ -72,7 +72,9 @@ const SIGNED_UP_DAYS_AGO = 400
 // RATING_EDIT_DAYS_BACK: day 30 back can still be rated, day 31 is view-only.
 const LAST_EDITABLE_DAYS_BACK = 30
 const MISSED_DAYS_BACK = 3
-const EARLIER_LABEL = 'Rate an earlier day'
+const EARLIER_LABEL = 'Rate or change an earlier day'
+// Yesterday is the catch-up card's while unrated, so the list starts the day before.
+const LISTED_DAYS = LAST_EDITABLE_DAYS_BACK - 1
 // WCAG 2.5.8 and the app's own touch target: 44 px.
 const TOUCH_TARGET_PX = 44
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
@@ -105,7 +107,7 @@ function dayCell(page: Page, date: string): Locator {
   return yearGrid(page).locator(`[data-cell][data-date="${date}"]`)
 }
 
-/** The "Rate an earlier day" list, the touch-sized way to open a missed day. */
+/** The "Rate or change an earlier day" list, the touch-sized way to open any editable day. */
 function earlierDays(page: Page): Locator {
   return yourDays(page).getByRole('region', { name: EARLIER_LABEL })
 }
@@ -388,9 +390,10 @@ test.describe('catching up on earlier days', () => {
     const missed = daysAgo(MISSED_DAYS_BACK)
     await openReflections(page)
     const rows = earlierDays(page).getByRole('button')
-    // Every unrated day from yesterday back to day 30; today has its own card.
-    await expect(rows).toHaveCount(LAST_EDITABLE_DAYS_BACK)
-    await expect(rows.first()).toContainText(/not rated$/)
+    // Every day from the one before yesterday back to day 30; today and the
+    // unrated yesterday have their own cards.
+    await expect(rows).toHaveCount(LISTED_DAYS)
+    await expect(rows.first()).toContainText(/missed$/)
     const row = earlierDays(page).getByRole('button', { name: new RegExp(`^${dayName(missed)}`) })
     await expect(async () => {
       await row.click()
@@ -406,7 +409,37 @@ test.describe('catching up on earlier days', () => {
     await page.keyboard.press('Escape')
     await expect(sheet(page)).toHaveCount(0)
     await expect(dayCell(page, missed)).toHaveAttribute('data-rating', '5')
-    await expect(rows).toHaveCount(LAST_EDITABLE_DAYS_BACK - 1)
+    // The row stays, now showing its rating, and holds focus: a refresh must
+    // not leave it on <body>.
+    await expect(rows).toHaveCount(LISTED_DAYS)
+    await expect(row).toContainText('5 of 5, Great')
+    await expect(row).toBeFocused()
+  })
+
+  test('a rated day is a list row that reopens its sheet to change the rating', async ({
+    page,
+    rater,
+  }) => {
+    const rated = daysAgo(MISSED_DAYS_BACK)
+    await seedDayRating(rater.id, rated, 2)
+    await openReflections(page)
+    const row = earlierDays(page).getByRole('button', { name: new RegExp(`^${dayName(rated)}`) })
+    await expect(row).toContainText('2 of 5, Hard')
+    await expect(async () => {
+      await row.click()
+      await expect(sheet(page)).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    }).toPass()
+    await settle(page)
+    await sheet(page)
+      .getByRole('radiogroup', { name: SHEET_LABEL })
+      .getByRole('radio', { name: 'Rate this day 4 of 5' })
+      .click()
+    await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: rated, rating: 4 }])
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(row).toContainText('4 of 5, Good')
+    await expect(row).toBeFocused()
   })
 
   test('day 30 back opens the sheet; day 31 back is view-only', async ({ page, rater }) => {
@@ -588,7 +621,7 @@ for (const [width, viewport] of WIDTHS) {
         const list = earlierDays(page)
         await list.scrollIntoViewIfNeeded()
         const rows = list.getByRole('button')
-        for (const index of [0, LAST_EDITABLE_DAYS_BACK - 1]) {
+        for (const index of [0, LISTED_DAYS - 1]) {
           await rows.nth(index).scrollIntoViewIfNeeded()
           const box = (await rows.nth(index).boundingBox())!
           expect(box.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)

@@ -18,7 +18,8 @@ import { DayRatingEditor } from './day-rating-editor'
 
 // The small sheet a tapped day in the Your days heatmap opens: set, change or
 // clear one earlier day's rating, up to RATING_EDIT_DAYS_BACK days back. Radix
-// traps focus inside; on close focus goes back to the tapped square.
+// traps focus inside; on close focus goes back to the tapped square or row, or, if a refresh
+// removed it, to `fallbackFocus`.
 
 export interface DayRatingSheetProps {
   /** The day being rated, `YYYY-MM-DD`; kept while the sheet closes. */
@@ -31,6 +32,11 @@ export interface DayRatingSheetProps {
    * otherwise drop focus to <body>.
    */
   readonly returnFocusRef: React.RefObject<HTMLElement | null>
+  /**
+   * Where focus goes when the opener has left the page (a revalidated list
+   * drops or remounts its rows); null from it leaves focus to Radix.
+   */
+  readonly fallbackFocus?: () => HTMLElement | null
 }
 
 export function DayRatingSheet({
@@ -39,12 +45,14 @@ export function DayRatingSheet({
   open,
   onOpenChange,
   returnFocusRef,
+  fallbackFocus,
 }: DayRatingSheetProps): React.JSX.Element {
   function returnFocus(event: Event): void {
-    const opener = returnFocusRef.current
-    if (opener === null) return
+    const held = returnFocusRef.current
+    const target = held?.isConnected === true ? held : (fallbackFocus?.() ?? null)
+    if (target === null) return
     event.preventDefault()
-    opener.focus()
+    target.focus()
   }
 
   return (

@@ -67,15 +67,30 @@ export function YourDaysViews({
   const [sheet, setSheet] = React.useState<SheetState | null>(null)
   // The square that opened the sheet (focused by the tap or the key) gets focus back.
   const opener = React.useRef<HTMLElement | null>(null)
+  const root = React.useRef<HTMLDivElement>(null)
 
   function editDay(date: string, activated: HTMLElement): void {
     opener.current = activated
     setSheet({ date, open: true })
   }
 
+  // A refresh can remove the opener (its day left the shown window): the same
+  // day's row, else the list heading, else the heatmap's tab stop (a removed cell
+  // may have been it, so today's cell after that), never <body>.
+  function fallbackFocus(date: string): HTMLElement | null {
+    const find = (selector: string): HTMLElement | null =>
+      root.current?.querySelector<HTMLElement>(selector) ?? null
+    return (
+      find(`[data-earlier-row="${date}"]`) ??
+      find('[data-earlier-heading]') ??
+      find('[data-cell][tabindex="0"]') ??
+      find(`[data-cell][data-date="${today}"]`)
+    )
+  }
+
   const heatmap = buildYearHeatmap(today, ratings, joined)
   const year = (
-    <>
+    <div ref={root} className="space-y-4">
       <YearHeatmapView heatmap={heatmap} onEditDay={editDay} />
       <EarlierDays heatmap={heatmap} onEditDay={editDay} />
       {sheet !== null && (
@@ -85,9 +100,10 @@ export function YourDaysViews({
           open={sheet.open}
           onOpenChange={(open) => setSheet({ date: sheet.date, open })}
           returnFocusRef={opener}
+          fallbackFocus={() => fallbackFocus(sheet.date)}
         />
       )}
-    </>
+    </div>
   )
   const keys = (
     <div className="flex flex-wrap gap-x-6 gap-y-2">

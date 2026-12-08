@@ -107,6 +107,66 @@ describe('DayRatingSheet', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
+  it('after a save drops the opener row, focus goes to the fallback, never <body>', async () => {
+    const user = userEvent.setup()
+    // The row that opened the sheet is gone once the day is rated, as in a
+    // revalidated list; `rated` is what the rerender changes.
+    function Detached({ rated }: { readonly rated: boolean }): React.JSX.Element {
+      const [open, setOpen] = React.useState(true)
+      const opener = React.useRef<HTMLButtonElement>(null)
+      const fallback = React.useRef<HTMLButtonElement>(null)
+      return (
+        <>
+          {!rated && (
+            <button ref={opener} type="button">
+              Row
+            </button>
+          )}
+          <button ref={fallback} type="button">
+            Fallback
+          </button>
+          <DayRatingSheet
+            date={DATE}
+            rating={rated ? 2 : null}
+            open={open}
+            onOpenChange={setOpen}
+            returnFocusRef={opener}
+            fallbackFocus={() => fallback.current}
+          />
+        </>
+      )
+    }
+    const { rerender } = render(<Detached rated={false} />)
+    await user.click(within(dialog()).getByRole('radio', { name: 'Rate this day 2 of 5' }))
+    await within(dialog()).findByText('Rating saved.')
+    rerender(<Detached rated />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(screen.getByRole('button', { name: 'Fallback' })).toHaveFocus()
+  })
+
+  it('with no live opener and no fallback target, leaves focus to Radix', async () => {
+    const user = userEvent.setup()
+    function Gone(): React.JSX.Element {
+      const [open, setOpen] = React.useState(true)
+      const detached = React.useRef(document.createElement('button'))
+      return (
+        <DayRatingSheet
+          date={DATE}
+          rating={null}
+          open={open}
+          onOpenChange={setOpen}
+          returnFocusRef={detached}
+          fallbackFocus={() => null}
+        />
+      )
+    }
+    render(<Gone />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('keeps focus inside while open', async () => {
     const user = userEvent.setup()
     render(<Harness rating={4} />)
