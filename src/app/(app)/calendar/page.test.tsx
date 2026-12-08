@@ -246,6 +246,17 @@ describe('CalendarPage', () => {
     expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-03')
   })
 
+  // Links from before 3 days replaced 4 days keep their date as the first day.
+  it('opens a retired ?view=4day as 3 days on the same date', async () => {
+    const { getByTestId } = render(
+      await CalendarPage({
+        searchParams: Promise.resolve({ view: '4day', date: '2026-06-03' }),
+      }),
+    )
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-view', '3day')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-date', '2026-06-03')
+  })
+
   // Older links and bookmarks still carry the pre-views ?week=.
   it('falls back to a legacy ?week= for the date when ?date= is absent', async () => {
     const { getByTestId } = render(

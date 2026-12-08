@@ -9,19 +9,20 @@ import { localDayDiff } from '@/lib/calendar-shift'
  * multiple of 24h, so a DST change never shifts a day.
  */
 
-export type CalendarView = CalendarViewKind
+export type CalendarView = 'day' | '3day' | 'week' | 'month'
 
 /** localStorage key holding the view this device last picked. */
 export const CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
 
-const viewSchema = z.enum([
-  'day',
-  '4day',
-  'week',
-  'month',
-] as const satisfies readonly CalendarView[])
+/** The retired 4-day view (old links, bookmarks, a stored view), read as 3 days. */
+const LEGACY_FOUR_DAY = '4day'
+
+const viewSchema = z.union([
+  z.enum(['day', '3day', 'week', 'month'] as const satisfies readonly CalendarView[]),
+  z.literal(LEGACY_FOUR_DAY).transform((): CalendarView => '3day'),
+])
 const DAYS_PER_WEEK = 7
-const FOUR_DAYS = 4
+const THREE_DAYS = 3
 
 /** A view the library draws as day columns (`WeekCalendarView`), i.e. all but Month. */
 export type ColumnView = Exclude<CalendarView, 'month'>
@@ -29,7 +30,7 @@ export type ColumnView = Exclude<CalendarView, 'month'>
 /** Days each column view steps and shows: the library's `dayCount`. */
 export const VIEW_DAYS: Readonly<Record<ColumnView, WeekCalendarDayCount>> = {
   day: 1,
-  '4day': FOUR_DAYS,
+  '3day': THREE_DAYS,
   week: DAYS_PER_WEEK,
 }
 
@@ -40,18 +41,59 @@ export function parseViewParam(value: string | null | undefined): CalendarView |
 
 /**
  * The view a fresh calendar opens in: the URL's, else the one this device
- * remembered, else Week on desktop and 4 days on a phone.
+ * remembered, else Week on desktop and 3 days on a phone.
  */
 export function initialView(
   urlView: CalendarView | undefined,
   stored: string | null,
   phone: boolean,
 ): CalendarView {
-  return urlView ?? parseViewParam(stored) ?? (phone ? '4day' : 'week')
+  return urlView ?? parseViewParam(stored) ?? (phone ? '3day' : 'week')
 }
 
 function localDay(date: Date, offsetDays = 0): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + offsetDays)
+}
+
+/** 3 days start this many days from today when they show it: on yesterday. */
+const THREE_DAY_TODAY_OFFSET = -1
+
+/**
+ * The anchor that shows `now` (Today, and a calendar opened with no date):
+ * 3 days start on yesterday so today sits in the middle (owner ruling,
+ * "yesterday, today, and day after"); every other view anchors on today.
+ */
+export function todayAnchor(view: CalendarView, now: Date): Date {
+  return localDay(now, view === '3day' ? THREE_DAY_TODAY_OFFSET : 0)
+}
+
+/**
+ * The anchor a switch from `from` to `to` lands on. Leaving 3 days that show
+ * today opens the next view on today, since their first day may be yesterday
+ * (last week, last month); every other switch keeps the anchor, so a user who
+ * moved elsewhere keeps their place.
+ */
+export function switchAnchor(from: CalendarView, to: CalendarView, anchor: Date, now: Date): Date {
+  if (from !== '3day' || to === '3day') return anchor
+  return pickedCell(from, anchor, now) === null ? anchor : todayAnchor(to, now)
+}
+
+/**
+ * The library's `CalendarViewSwitcher` knows a 4-day kind but no 3-day one,
+ * so 3 days rides in that slot under its own label.
+ */
+export const SWITCHER_LABELS: Readonly<Partial<Record<CalendarViewKind, string>>> = {
+  [LEGACY_FOUR_DAY]: '3 days',
+}
+
+/** The switcher value showing `view`. */
+export function toSwitcherValue(view: CalendarView): CalendarViewKind {
+  return view === '3day' ? LEGACY_FOUR_DAY : view
+}
+
+/** The view a switcher pick names. */
+export function fromSwitcherValue(value: CalendarViewKind): CalendarView {
+  return value === LEGACY_FOUR_DAY ? '3day' : value
 }
 
 export interface ViewRange {
@@ -144,7 +186,7 @@ const PREVIOUS: ShortcutAction = { type: 'step', direction: -1 }
 /** Google-Calendar-style keys (Q7a). Lowercase only: Shift+letter is not a shortcut. */
 const SHORTCUTS: Readonly<Record<string, ShortcutAction>> = {
   d: { type: 'view', view: 'day' },
-  x: { type: 'view', view: '4day' },
+  x: { type: 'view', view: '3day' },
   w: { type: 'view', view: 'week' },
   m: { type: 'view', view: 'month' },
   t: { type: 'today' },

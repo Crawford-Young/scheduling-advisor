@@ -87,17 +87,17 @@ describe('ClientWeekCalendar', () => {
     const onDateChange = vi.fn()
     render(
       <ClientWeekCalendar
-        dayCount={4}
+        dayCount={3}
         date={new Date(2026, 5, 1)}
         events={[EVENT]}
         onDateChange={onDateChange}
       />,
     )
 
-    expect(screen.getByRole('region', { name: '4-day calendar' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: '3-day calendar' })).toBeInTheDocument()
     expect(screen.getByText('Standup')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /next/i }))
-    expect(onDateChange).toHaveBeenCalledWith(new Date(2026, 5, 5), 'next')
+    expect(onDateChange).toHaveBeenCalledWith(new Date(2026, 5, 4), 'next')
     // Controlled: the range waits for the app to move `date`.
     expect(screen.getByText('Standup')).toBeInTheDocument()
   })

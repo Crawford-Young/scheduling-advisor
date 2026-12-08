@@ -56,7 +56,7 @@ export function resolveWeekStart(
 
 /**
  * Formats a Date as a local-wall-clock YYYY-MM-DD string, the shape of the
- * calendar's `?date=` (any view: the day shown, the first of 4 days, a day in
+ * calendar's `?date=` (any view: the day shown, the first of 3 days, a day in
  * the week or month) and of the legacy `?week=`.
  * Local getters per the local-wall-clock invariant — never ISO substrings.
  */

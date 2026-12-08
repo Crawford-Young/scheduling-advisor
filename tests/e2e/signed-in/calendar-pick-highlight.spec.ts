@@ -19,12 +19,12 @@ const DAY_MS = 86_400_000
 const MIN_NON_TEXT_CONTRAST = 3
 const THEMES = ['light', 'dark'] as const
 
-type View = 'day' | '4day' | 'week' | 'month'
+type View = 'day' | '3day' | 'week' | 'month'
 type Theme = (typeof THEMES)[number]
 
 const REGION_NAMES: Readonly<Record<View, string>> = {
   day: 'Day calendar',
-  '4day': '4-day calendar',
+  '3day': '3-day calendar',
   week: 'Week calendar',
   month: 'Month calendar',
 }
@@ -236,9 +236,9 @@ test.describe('at 1280px', () => {
 test.describe('at 375px', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('a day picked in the title mini-month marks the first 4-day column', async ({ page }) => {
+  test('a day picked in the title mini-month marks the first 3-day column', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-    const today = await openView(page, '4day')
+    const today = await openView(page, '3day')
     const target = otherDayThisWeek(today)
 
     await page.getByRole('button', { name: /^Choose date, / }).click()
@@ -248,6 +248,6 @@ test.describe('at 375px', () => {
       .click()
 
     await expect(page.getByRole('dialog', { name: 'Choose date' })).toBeHidden()
-    await expect.poll(() => marks(dayHeaders(page, '4day'))).toEqual([true, false, false, false])
+    await expect.poll(() => marks(dayHeaders(page, '3day'))).toEqual([true, false, false])
   })
 })

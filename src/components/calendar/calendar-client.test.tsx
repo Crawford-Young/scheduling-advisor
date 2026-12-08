@@ -78,7 +78,7 @@ const chipPressShift = vi.hoisted(() => [] as boolean[])
 // here it hands the grid a fixed range and records the callbacks.
 
 const nav = vi.hoisted(() => ({
-  view: 'week' as 'day' | '4day' | 'week' | 'month',
+  view: 'week' as 'day' | '3day' | 'week' | 'month',
   picked: null as Date | null,
   goTo: vi.fn<(date: Date) => void>(),
   openDay: vi.fn<(date: Date) => void>(),
@@ -2487,7 +2487,7 @@ describe('CalendarClient — views', () => {
 
   it.each([
     ['day', '1'],
-    ['4day', '4'],
+    ['3day', '3'],
     ['week', '7'],
   ] as const)('draws the %s view as a %s-day grid at the anchor, with no library nav', (v, n) => {
     nav.view = v
@@ -2499,7 +2499,7 @@ describe('CalendarClient — views', () => {
     expect(screen.queryByTestId('month-calendar-view')).not.toBeInTheDocument()
   })
 
-  it.each(['day', '4day', 'week'] as const)(
+  it.each(['day', '3day', 'week'] as const)(
     'lets a mouse drag-create beside an event in the %s view (hover shrink)',
     (v) => {
       nav.view = v
@@ -2513,7 +2513,7 @@ describe('CalendarClient — views', () => {
   it('keeps the 640px sideways scroller for Week only', () => {
     renderClient()
     expect(screen.getByTestId('week-calendar')).toHaveClass('md:overflow-x-auto')
-    cleanupAndRender('4day')
+    cleanupAndRender('3day')
     expect(screen.getByTestId('week-calendar')).not.toHaveClass('md:overflow-x-auto')
   })
 
@@ -2558,7 +2558,7 @@ describe('CalendarClient — views', () => {
     )
   })
 
-  it.each(['day', '4day', 'week'] as const)('leaves the %s grid at its own height', (v) => {
+  it.each(['day', '3day', 'week'] as const)('leaves the %s grid at its own height', (v) => {
     nav.view = v
     renderClient()
     expect(screen.getByTestId('week-calendar')).not.toHaveClass('grow')
@@ -2593,7 +2593,7 @@ describe('CalendarClient — views', () => {
   it.each([
     // The mocked anchor is Tue 6 Jan 2026; its week starts on Sun 4 Jan.
     ['week', new Date(2026, 0, 8), '4'],
-    ['4day', new Date(2026, 0, 8), '2'],
+    ['3day', new Date(2026, 0, 8), '2'],
     ['day', new Date(2026, 0, 6), '0'],
   ] as const)('names the picked day column in the %s view', (v, picked, column) => {
     nav.view = v
@@ -2637,7 +2637,7 @@ describe('CalendarClient — views', () => {
   })
 })
 
-function cleanupAndRender(view: 'day' | '4day' | 'week' | 'month'): void {
+function cleanupAndRender(view: 'day' | '3day' | 'week' | 'month'): void {
   cleanup()
   nav.view = view
   renderClient()

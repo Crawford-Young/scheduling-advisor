@@ -33,7 +33,7 @@ function renderGrid(nav: CalendarNav): React.JSX.Element {
 }
 
 interface Options {
-  readonly view?: 'day' | '4day' | 'week' | 'month'
+  readonly view?: 'day' | '3day' | 'week' | 'month'
   readonly date?: string
   readonly eventStarts?: readonly string[]
   readonly onCreate?: () => void
@@ -106,17 +106,42 @@ describe('CalendarNavigator — first view and date', () => {
     expect(grid()).toHaveAttribute('data-view', 'month')
   })
 
-  it('opens on Week on desktop and 4 days on a phone, at today', () => {
+  it('opens on Week on desktop, at today', () => {
     stubPhone(false)
     renderNavigator()
     expect(grid()).toHaveAttribute('data-view', 'week')
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
   })
 
-  it('opens on 4 days on a phone', () => {
+  it('opens on 3 days on a phone: yesterday, today and tomorrow', () => {
     stubPhone(true)
     renderNavigator()
-    expect(grid()).toHaveAttribute('data-view', '4day')
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-8')
+    expect(screen.getByRole('button', { name: /^Choose date/ })).toHaveTextContent(
+      'Dec 8 – 10, 2026',
+    )
+  })
+
+  it('opens a remembered 3 days with no date on yesterday too', () => {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, '3day')
+    stubPhone(false)
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-8')
+  })
+
+  it("starts 3 days on the URL's date when it names one", () => {
+    renderNavigator({ view: '3day', date: '2026-12-14' })
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-14')
+  })
+
+  it('opens a remembered retired 4-day view as 3 days, labelled so', () => {
+    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, '4day')
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(screen.getByRole('radio', { name: '3 days' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByRole('radio', { name: '4 days' })).not.toBeInTheDocument()
   })
 
   it('does not write the URL on mount', () => {
@@ -134,7 +159,7 @@ describe('CalendarNavigator — blocked storage', () => {
     try {
       renderNavigator()
       expect(getItem).toHaveBeenCalledWith(CALENDAR_VIEW_STORAGE_KEY)
-      expect(grid()).toHaveAttribute('data-view', '4day')
+      expect(grid()).toHaveAttribute('data-view', '3day')
     } finally {
       // happy-dom's Storage proxy: restoreAllMocks alone leaves the stub in place.
       getItem.mockRestore()
@@ -193,13 +218,33 @@ describe('CalendarNavigator — header', () => {
 
   it('steps by the view and names the step', async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
-    renderNavigator({ view: '4day', date: '2026-12-09' })
-    await user.click(screen.getByRole('button', { name: 'Next 4 days' }))
-    expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
-    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
-    await user.click(screen.getByRole('button', { name: 'Previous 4 days' }))
-    expect(grid()).toHaveAttribute('data-anchor', '2026-12-5')
-    expect(replaceMock).toHaveBeenLastCalledWith('?view=4day&date=2026-12-05', { scroll: false })
+    renderNavigator({ view: '3day', date: '2026-12-09' })
+    await user.click(screen.getByRole('button', { name: 'Next 3 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-12')
+    await user.click(screen.getByRole('button', { name: 'Previous 3 days' }))
+    await user.click(screen.getByRole('button', { name: 'Previous 3 days' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-6')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-06', { scroll: false })
+  })
+
+  it('switches to 3 days from the switcher, writing view=3day', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    await user.click(screen.getByRole('radio', { name: '3 days' }))
+    expect(grid()).toHaveAttribute('data-view', '3day')
+    expect(window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY)).toBe('3day')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-09', { scroll: false })
+  })
+
+  it('re-anchors 3 days on yesterday..tomorrow from Today and t', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    renderNavigator({ view: '3day', date: '2027-03-01' })
+    await user.click(screen.getByRole('button', { name: 'Today' }))
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-8')
+    expect(replaceMock).toHaveBeenLastCalledWith('?view=3day&date=2026-12-08', { scroll: false })
+    act(() => lastNav!.goTo(new Date(2027, 0, 20)))
+    press('t')
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-8')
   })
 
   it('names the day and month steps', () => {
@@ -397,13 +442,70 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
     for (const [key, view] of [
       ['d', 'day'],
-      ['x', '4day'],
+      ['x', '3day'],
       ['m', 'month'],
       ['w', 'week'],
     ] as const) {
       press(key)
       expect(grid()).toHaveAttribute('data-view', view)
     }
+  })
+
+  describe('leaving the default 3 days, which start on yesterday', () => {
+    function title(): HTMLElement {
+      return screen.getByRole('button', { name: /^Choose date/ })
+    }
+
+    it('d opens Day on today, not yesterday', () => {
+      stubPhone(true)
+      renderNavigator()
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+      expect(title()).toHaveTextContent('Wed, Dec 9, 2026')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
+    })
+
+    it('w on a Sunday opens the week holding today, not last week', () => {
+      vi.setSystemTime(new Date(2026, 11, 13, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('w')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
+      expect(title()).toHaveTextContent('Dec 13 – 19, 2026')
+    })
+
+    it('m on the 1st opens the month holding today, not last month', () => {
+      vi.setSystemTime(new Date(2027, 0, 1, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('m')
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it('the switcher opens Day, Week and Month on today too', async () => {
+      vi.setSystemTime(new Date(2027, 0, 3, 12))
+      stubPhone(true)
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderNavigator()
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await user.click(screen.getByRole('radio', { name: 'Day' }))
+      expect(title()).toHaveTextContent('Sun, Jan 3, 2027')
+      await user.click(screen.getByRole('radio', { name: '3 days' }))
+      press('t')
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await user.click(screen.getByRole('radio', { name: 'Week' }))
+      expect(title()).toHaveTextContent('Jan 3 – 9, 2027')
+      press('x')
+      press('t')
+      await user.click(screen.getByRole('radio', { name: 'Month' }))
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it('keeps the place of 3 days moved away from today', () => {
+      renderNavigator({ view: '3day', date: '2026-12-20' })
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    })
   })
 
   it('steps with j, k and the arrows, and t returns to today', () => {
@@ -443,7 +545,7 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
     press('?')
     const sheet = await screen.findByRole('dialog', { name: 'Keyboard shortcuts' })
-    for (const label of ['Day view', '4-day view', 'Week view', 'Month view', 'Today']) {
+    for (const label of ['Day view', '3-day view', 'Week view', 'Month view', 'Today']) {
       expect(within(sheet).getByText(label)).toBeInTheDocument()
     }
     expect(within(sheet).getByText('New event')).toBeInTheDocument()
