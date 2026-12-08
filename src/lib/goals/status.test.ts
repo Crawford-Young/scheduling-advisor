@@ -704,6 +704,113 @@ describe('reach targets', () => {
   })
 })
 
+describe('bucketed achievement periods cut by the due date or the start (PR #226 review)', () => {
+  const weeklySum = {
+    kind: 'reach' as const,
+    window: 'week' as const,
+    aggregation: 'sum' as const,
+    value: 30,
+  }
+  const monthlySum = { ...weeklySum, window: 'month' as const, value: 100 }
+
+  // Wed Feb 17 2027 sits inside the week Feb 14-20; Sat Feb 20 inside February.
+  it.each([
+    ['week, early pass, day before due', weeklySum, '2027-02-17', 35, '2027-02-16', 'met'],
+    ['week, early pass, on the due date', weeklySum, '2027-02-17', 35, '2027-02-17', 'met'],
+    ['week, met, the day after due', weeklySum, '2027-02-17', 35, '2027-02-18', 'met'],
+    ['week, met, weeks after due', weeklySum, '2027-02-17', 35, '2027-03-15', 'met'],
+    ['week, short, the day after due', weeklySum, '2027-02-17', 20, '2027-02-18', 'missed'],
+    ['month, met, the day after due', monthlySum, '2027-02-20', 120, '2027-02-21', 'met'],
+    ['month, short, after due', monthlySum, '2027-02-20', 90, '2027-03-02', 'missed'],
+    [
+      'change, met, after due',
+      { ...weeklySum, kind: 'change' as const, baseline: 0, comparator: null },
+      '2027-02-17',
+      35,
+      '2027-02-18',
+      'met',
+    ],
+  ] as const)(
+    'met is sticky past a mid-period due date: %s',
+    (_, target, dueOn, km, today, want) => {
+      const result = status(
+        { ...target, dueOn },
+        [entry('2027-02-03', 1), entry('2027-02-15', km)],
+        today,
+      )
+      expect(result.status).toBe(want)
+    },
+  )
+
+  it('judges the period holding the due date up to the due date, once it has passed', () => {
+    const target = { ...weeklySum, aggregation: 'latest' as const, dueOn: '2027-02-17' }
+    const entries = [entry('2027-02-15', 35), entry('2027-02-18', 5)]
+    // A latest-per-week reading never decides early: the week is still open.
+    expect(status(target, entries, '2027-02-16').status).toBe('no_data')
+    const after = status(target, entries, '2027-02-19')
+    expect(after).toMatchObject({ status: 'met', metOn: '2027-02-17', current: 35 })
+    expect(after.periods.at(-1)).toEqual({
+      start: '2027-02-14',
+      end: '2027-02-17',
+      value: 35,
+      passed: true,
+      partial: false,
+    })
+  })
+
+  // The goal starts Wed Feb 17: its first week (Feb 14-20) is a leading partial one.
+  it.each([
+    ['an early pass in the open leading week', [35], '2027-02-19', 'met', '2027-02-19'],
+    ['a closed leading week that passed', [35], '2027-02-22', 'met', '2027-02-20'],
+    ['a short open leading week', [20], '2027-02-19', 'no_data', null],
+    ['a short closed leading week', [20], '2027-02-22', 'on_track', null],
+  ] as const)('a leading partial period counts: %s', (_, values, today, want, metOn) => {
+    const goal = { startedOn: '2027-02-17', targetDate: null }
+    const entries = values.map((v) => entry('2027-02-18', v))
+    const result = status(weeklySum, entries, today, { goal })
+    expect(result).toMatchObject({ status: want, metOn })
+    expect(result.periods[0]).toMatchObject({ start: '2027-02-14', value: values[0] })
+  })
+
+  it('a leading partial month counts entries on and after the start only', () => {
+    const goal = { startedOn: '2027-02-10', targetDate: null }
+    const entries = [entry('2027-02-05', 500), entry('2027-02-12', 60), entry('2027-02-13', 50)]
+    const result = status(monthlySum, entries, '2027-02-14', { goal })
+    expect(result).toMatchObject({ status: 'met', metOn: '2027-02-14', current: 110 })
+  })
+
+  it('a start and due date in one partial week bucket just those days', () => {
+    const goal = { startedOn: '2027-02-16', targetDate: null }
+    const result = status(
+      { ...weeklySum, dueOn: '2027-02-18' },
+      [entry('2027-02-15', 50), entry('2027-02-17', 10), entry('2027-02-19', 50)],
+      '2027-02-25',
+      { goal },
+    )
+    expect(result).toMatchObject({ status: 'missed', current: 10 })
+    expect(result.periods).toEqual([
+      { start: '2027-02-14', end: '2027-02-18', value: 10, passed: false, partial: false },
+    ])
+  })
+
+  it.each([
+    ['behind the target', 5, 'behind'],
+    ['within the tolerance of it', 28, 'on_track'],
+  ] as const)(
+    'a due date equal to the start reads the target as the pace line, never NaN: %s',
+    (_, km, want) => {
+      const result = status(
+        { kind: 'reach', value: 30, baseline: 0, dueOn: '2027-02-17' },
+        [entry('2027-02-17', km)],
+        '2027-02-17',
+        { goal: { startedOn: '2027-02-17', targetDate: null } },
+      )
+      expect(result.expected).toBe(30)
+      expect(result.status).toBe(want)
+    },
+  )
+})
+
 describe('rollUpGoal', () => {
   const r = (statusValue: TargetStatusResult['status'], progress: number): TargetStatusResult => ({
     status: statusValue,

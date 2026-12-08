@@ -59,7 +59,7 @@ export interface StatusPeriod {
   readonly end: string
   /** Null only for an empty period of a non-accumulating aggregation (never emitted). */
   readonly value: number | null
-  /** Null when not judged: the unfinished current period, or a leading partial one. */
+  /** Null when not judged: the unfinished current period, or a maintain target's leading one. */
   readonly passed: boolean | null
   readonly partial: boolean
 }
@@ -267,6 +267,7 @@ interface Bucket {
   readonly value: number | null
 }
 
+/** A maintain target's periods: only whole ones are judged. */
 interface Buckets {
   /** Whole periods inside the span and over before today, oldest first. */
   readonly complete: readonly Bucket[]
@@ -276,6 +277,24 @@ interface Buckets {
   readonly leading: Bucket | null
   /** The first period start on or after the span start. */
   readonly firstStart: string
+}
+
+type Bucketer = (start: string, end: string) => Bucket
+
+function bucketer(
+  aggregation: Aggregation,
+  dimension: MeasureDimension,
+  entries: readonly StatusEntry[],
+): Bucketer {
+  return (start, end) => ({
+    start,
+    end,
+    value: aggregate(
+      aggregation,
+      dimension,
+      entries.filter((e) => e.localDate >= start && e.localDate <= end),
+    ),
+  })
 }
 
 function bucketize(
@@ -288,15 +307,7 @@ function bucketize(
 ): Buckets {
   const startPeriod = periodOf(window, span.start)
   const firstStart = startPeriod.start === span.start ? span.start : addDays(startPeriod.end, 1)
-  const bucket = (start: string, end: string): Bucket => ({
-    start,
-    end,
-    value: aggregate(
-      aggregation,
-      dimension,
-      entries.filter((e) => e.localDate >= start && e.localDate <= end),
-    ),
-  })
+  const bucket = bucketer(aggregation, dimension, entries)
 
   const complete: Bucket[] = []
   let current: Bucket | null = null
@@ -312,6 +323,34 @@ function bucketize(
       ? bucket(startPeriod.start, startPeriod.end)
       : null
   return { complete, current, leading, firstStart }
+}
+
+/**
+ * An achievement target's periods (design §2.3). Unlike a maintain target's,
+ * every entry from the span start counts, so the leading partial period is
+ * one of them, and the period holding the due date ends at the due date:
+ * once that is over the period is final, so a pass in it stays met.
+ */
+function achievementBuckets(
+  window: Exclude<TargetWindow, 'entry'>,
+  aggregation: Aggregation,
+  dimension: MeasureDimension,
+  entries: readonly StatusEntry[],
+  span: Span,
+  today: string,
+): { closed: Bucket[]; current: Bucket | null } {
+  const bucket = bucketer(aggregation, dimension, entries)
+  const closed: Bucket[] = []
+  let current: Bucket | null = null
+  for (let start = periodOf(window, span.start).start; start <= span.last;) {
+    const { end } = periodOf(window, start)
+    const last = span.due === null ? end : minDate(end, span.due)
+    // Only today's period can end on or after today, and only while not past due.
+    if (last < today) closed.push(bucket(start, last))
+    else current = bucket(start, last)
+    start = addDays(end, 1)
+  }
+  return { closed, current }
 }
 
 function toPeriod(bucket: Bucket, passed: boolean | null, partial: boolean): StatusPeriod {
@@ -370,13 +409,19 @@ function achievementPoints(
     return { points, partial: null }
   }
   const { t, cmp } = achievementThreshold(target)
-  const buckets = bucketize(target.window, target.aggregation, dimension, inSpan, span, today)
-  const points: Point[] = buckets.complete.flatMap((b) =>
+  const { closed, current } = achievementBuckets(
+    target.window,
+    target.aggregation,
+    dimension,
+    inSpan,
+    span,
+    today,
+  )
+  const points: Point[] = closed.flatMap((b) =>
     b.value === null
       ? []
       : [{ date: b.end, start: b.start, end: b.end, value: b.value, partial: false }],
   )
-  const current = buckets.current
   const direction = directionOf(target.aggregation)
   const earlyPass =
     current !== null &&
@@ -440,8 +485,9 @@ function achievementStatus(
     const noWorse = cmp === 'gte' ? meets(c, 'gte', b) : meets(c, 'lte', b)
     return { ...base, status: noWorse ? 'on_track' : 'behind', progress, expected: null }
   }
-  const expected =
-    b + ((t - b) * daysBetween(span.start, today)) / daysBetween(span.start, span.due)
+  // A due date on the start day puts the pace line at the target already.
+  const length = daysBetween(span.start, span.due)
+  const expected = length === 0 ? t : b + ((t - b) * daysBetween(span.start, today)) / length
   const tol = PACE_TOLERANCE * Math.abs(t - b)
   const onPace = cmp === 'gte' ? c >= expected - tol : c <= expected + tol
   return { ...base, status: onPace ? 'on_track' : 'behind', progress, expected }
