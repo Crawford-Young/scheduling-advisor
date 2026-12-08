@@ -86,6 +86,8 @@ describe('day ratings privacy', () => {
     const TABLE_USERS = [
       'src/server/actions/day-ratings.ts',
       'src/server/core/day-ratings.ts',
+      // The MCP read core: `date` and `rating` only, never the note.
+      'src/server/core/reads.ts',
       'src/server/queries/day-ratings.ts',
       'src/server/queries/day-reflection.ts',
     ]
@@ -142,8 +144,30 @@ describe('day ratings privacy', () => {
       expect(TABLE_NAMES.test('dayRatingsPrivacy')).toBe(false)
     })
 
+    // The read core orders its event search with raw SQL, so the blanket
+    // "no raw SQL" rule cannot hold for the file. Each of its templates is
+    // checked instead: none may name this table or a note.
+    const RAW_SQL_FILE = 'src/server/core/reads.ts'
+    const SQL_TEMPLATE = /\bsql`[^`]*`/g
+    const NOTE_IN_SQL = /note|day_?ratings/i
+
     it.each(TABLE_USERS)('%s uses the table only field by field', (relative) => {
-      expect(unsafeUses(readFileSync(path.join(ROOT, relative), 'utf8'))).toEqual([])
+      const source = readFileSync(path.join(ROOT, relative), 'utf8')
+      if (relative !== RAW_SQL_FILE) {
+        expect(unsafeUses(source)).toEqual([])
+        return
+      }
+      expect(unsafeUses(source)).toEqual(['raw SQL'])
+      const templates = source.match(SQL_TEMPLATE) ?? []
+      // Every raw SQL use is a template this test can read: no `sql.raw(`, no `sql(`.
+      expect(templates.length).toBe(source.match(/\bsql\s*[`<(.]/g)?.length)
+      expect(templates.filter((template) => NOTE_IN_SQL.test(template))).toEqual([])
+    })
+
+    it('the raw SQL check catches a template that reaches the note', () => {
+      expect(NOTE_IN_SQL.test('sql`select note from day_ratings`')).toBe(true)
+      expect(NOTE_IN_SQL.test('sql`${dayRatings}.*`')).toBe(true)
+      expect(NOTE_IN_SQL.test('sql`${events.startAt} IS NULL`')).toBe(false)
     })
 
     it('the unsafe-use patterns catch each way round the note’s name', () => {

@@ -28,7 +28,7 @@ import { revalidatePath } from 'next/cache'
 import { dayRatings } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { FUTURE_DATE_ERROR, MAX_DAY_NOTE_LENGTH, STALE_DATE_ERROR } from '@/lib/day-rating'
-import { setDayRatingFor } from '@/server/core/day-ratings'
+import { INVALID_TODAY_ERROR, setDayRatingFor } from '@/server/core/day-ratings'
 
 const USER_B = 'user-b'
 const TODAY = '2026-12-07'
@@ -122,6 +122,21 @@ describe('setDayRatingFor', () => {
     )
     expect(mockInsert).not.toHaveBeenCalled()
   })
+
+  // `dayRatingDateError` compares day counts: a `today` that is not a date
+  // makes the count NaN, and NaN is neither "future" nor "stale".
+  it.each(['', 'garbage', '2026-13-40', '2026-12-07T00:00:00Z', '12/07/2026'])(
+    'fails closed on a malformed today (%j): no write, even for a date far outside the window',
+    async (today) => {
+      for (const date of [TODAY, '2020-01-01', '2099-01-01']) {
+        expect(await setDayRatingFor(USER_B, { date, rating: 3 }, today)).toEqual({
+          error: INVALID_TODAY_ERROR,
+        })
+      }
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    },
+  )
 
   it('logs a DB failure and returns an error, never a throw', async () => {
     mockOnConflict.mockRejectedValue(new Error('db down'))

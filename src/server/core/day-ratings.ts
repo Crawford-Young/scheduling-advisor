@@ -20,6 +20,12 @@ const NOTE_SAVE_FAILED = 'Failed to save note'
 
 export type SetDayRatingResult = { data: { date: string; rating: DayRating } } | { error: unknown }
 
+/** The caller passed a `today` that is not a `YYYY-MM-DD` date: a server bug, never user input. */
+export const INVALID_TODAY_ERROR = RATING_SAVE_FAILED
+
+// Strict `YYYY-MM-DD`, the same rule the rated date passes.
+const todaySchema = z.iso.date()
+
 /**
  * Sets (or changes) `userId`'s rating for a local date in the window, and with
  * it the day's note: no `note` field leaves a saved note untouched, null or
@@ -35,6 +41,12 @@ export async function setDayRatingFor(
 ): Promise<SetDayRatingResult> {
   const parsed = setDayRatingSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  // The window rule compares day counts, and a `today` that is not a date
+  // makes the count NaN, which is neither future nor stale: refuse it here.
+  if (!todaySchema.safeParse(today).success) {
+    logger.error({ today }, 'setDayRating was given a today that is not a date')
+    return { error: INVALID_TODAY_ERROR }
+  }
   const { date, rating, note } = parsed.data
   const dateError = dayRatingDateError(date, today)
   if (dateError !== null) return { error: dateError }

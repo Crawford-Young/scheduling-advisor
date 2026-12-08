@@ -4,11 +4,37 @@ import {
   MAX_TIME_ZONE_LENGTH,
   TIME_ZONE_COOKIE,
   readTimeZoneCookie,
+  resolveTimeZone,
   resolveViewerTimeZone,
   timeZoneCookie,
 } from '@/lib/viewer-time-zone'
 
 const ONE_YEAR_SEC = 365 * 24 * 60 * 60
+
+describe('resolveTimeZone', () => {
+  it.each([
+    'Asia/Kolkata',
+    'Europe/Kyiv',
+    'Etc/UTC',
+    'America/Argentina/Buenos_Aires',
+    'US/Eastern',
+    'GMT',
+    'UTC',
+  ])('knows the IANA name %s', (zone) => {
+    expect(resolveTimeZone(zone)).toEqual(expect.any(String))
+  })
+
+  it('answers the spelling Intl resolves', () => {
+    expect(resolveTimeZone('america/los_angeles')).toBe('America/Los_Angeles')
+  })
+
+  it('answers null, not a fallback, for a name that is not a zone', () => {
+    expect(resolveTimeZone('Not/AZone')).toBeNull()
+    expect(resolveTimeZone('')).toBeNull()
+    expect(resolveTimeZone(undefined)).toBeNull()
+    expect(resolveTimeZone('a'.repeat(MAX_TIME_ZONE_LENGTH + 1))).toBeNull()
+  })
+})
 
 describe('resolveViewerTimeZone', () => {
   it('keeps a valid IANA zone', () => {

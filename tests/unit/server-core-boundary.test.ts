@@ -29,16 +29,32 @@ const CORE_SPECIFIER = /^@\/server\/core(?:\/|$)/
 const CORE_FUNCTION = /For$/
 const USER_ID = /\buserId\b/
 
-/** True when `source` opens with the given directive (after a BOM and comments). */
-function hasDirective(source: string, directive: 'use client' | 'use server'): boolean {
-  const opening = new RegExp(
-    `^\\uFEFF?\\s*(?:(?://[^\\n]*\\n|/\\*(?:[^*]|\\*(?!/))*\\*/)\\s*)*['"]${directive}['"]`,
-  )
-  return opening.test(source)
-}
-
 function parse(file: string, source: string): ts.SourceFile {
   return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+}
+
+/**
+ * True when the given directive is in `source`'s directive prologue: the run
+ * of string-literal statements that opens the file (after a BOM and comments).
+ * A directive counts wherever it sits in that run, so `'use strict'` above
+ * `'use server'` does not hide it.
+ */
+function hasDirective(source: string, directive: 'use client' | 'use server'): boolean {
+  return prologueOf(source).includes(directive)
+}
+
+// The walk asks about the same source once per client file that reaches it.
+const prologueCache = new Map<string, readonly string[]>()
+function prologueOf(source: string): readonly string[] {
+  const cached = prologueCache.get(source)
+  if (cached !== undefined) return cached
+  const directives: string[] = []
+  for (const statement of parse('module.ts', source).statements) {
+    if (!ts.isExpressionStatement(statement) || !ts.isStringLiteral(statement.expression)) break
+    directives.push(statement.expression.text)
+  }
+  prologueCache.set(source, directives)
+  return directives
 }
 
 function descendants(node: ts.Node): ts.Node[] {
@@ -112,7 +128,8 @@ function resolveSpecifier(fromFile: string, specifier: string): string[] {
   else if (specifier.startsWith('.')) base = path.resolve(path.dirname(fromFile), specifier)
   else return []
   if (base.includes(WILDCARD)) {
-    const shape = base.split(WILDCARD).map(escapeRegExp).join('.*')
+    // A template may end in `.js` and still name a `.ts` file, as a plain specifier can.
+    const shape = base.replace(JS_EXTENSION, '').split(WILDCARD).map(escapeRegExp).join('.*')
     const pattern = new RegExp(`^${shape}(?:\\.tsx?|/index\\.tsx?)?$`)
     return allFiles.filter((file) => pattern.test(file))
   }
@@ -317,6 +334,12 @@ describe('src/server/core boundary', () => {
     expect(offending.map(relative)).toEqual([])
   })
 
+  it('no core file reaches the profile queries, the only cross-user reads', () => {
+    expect(existsSync(PROFILE_QUERIES)).toBe(true)
+    const offending = coreFiles.filter((file) => walkFrom(file).bundled.has(PROFILE_QUERIES))
+    expect(offending.map(relative)).toEqual([])
+  })
+
   it('no client module reaches src/server/core through value imports', () => {
     const offending = clientFiles.flatMap((file) =>
       [...walkFrom(file).bundled]
@@ -353,6 +376,7 @@ describe('src/server/core boundary', () => {
   })
 })
 
+const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
 const ACTION_FIXTURE = path.join(SRC, 'server', 'actions', 'fixture.ts')
 const CLIENT_FIXTURE = path.join(SRC, 'components', 'fixture.tsx')
 const CORE_EVENTS = path.join(CORE_DIR, 'events.ts')
@@ -374,6 +398,8 @@ describe('the scan helpers', () => {
     ["'use client'\nimport x from 'y'", 'use client'],
     ["﻿'use client'\n", 'use client'],
     ['// a note\n/* more */\n"use server"\n', 'use server'],
+    ["'use strict'\n'use server'\nexport async function f() {}\n", 'use server'],
+    ["'use strict';\n// a note\n'use client';\n", 'use client'],
   ] as const)('hasDirective finds %j', (source, directive) => {
     expect(hasDirective(source, directive)).toBe(true)
   })
@@ -382,6 +408,8 @@ describe('the scan helpers', () => {
     ["import x from 'y'\n'use client'\n", 'use client'],
     ["// Plain module: deliberately NO 'use server' directive.\nimport x from 'y'\n", 'use server'],
     ["/* not 'use client' */\nimport x from 'y'\n", 'use client'],
+    ["'use strict'\nconst x = 1\n'use server'\n", 'use server'],
+    ["'use strict'\n", 'use server'],
   ] as const)('hasDirective ignores %j (not the opening statement)', (source, directive) => {
     expect(hasDirective(source, directive)).toBe(false)
   })
@@ -459,6 +487,19 @@ describe('the scan helpers', () => {
     expect(resolveSpecifier(ACTION_FIXTURE, '../core/ev*')).toEqual([CORE_EVENTS])
   })
 
+  it('resolveSpecifier expands an interpolated template that ends in .js', () => {
+    expect(resolveSpecifier(CLIENT_FIXTURE, '@/server/core/*.js').sort()).toEqual(
+      [...coreFiles].sort(),
+    )
+    expect(resolveSpecifier(ACTION_FIXTURE, '../core/ev*.js')).toEqual([CORE_EVENTS])
+    expect(resolveSpecifier(CLIENT_FIXTURE, '@/server/core/*.mjs').sort()).toEqual(
+      [...coreFiles].sort(),
+    )
+    expect(walkFixture('const m = await import(`@/server/core/${name}.js`)').bundled).toContain(
+      CORE_EVENTS,
+    )
+  })
+
   it.each([
     ['a .js specifier', "import { createEventFor } from '@/server/core/events.js'"],
     ['a relative .js specifier', "import { createEventFor } from '../server/core/events.js'"],
@@ -485,6 +526,11 @@ describe('the scan helpers', () => {
     )
     expect([...walk.bundled].filter(isCore)).toEqual([])
     expect([...walk.serverReferences].map(relative)).toEqual(['src/server/actions/events.ts'])
+  })
+
+  it('the walk reaches the profile queries from a module that imports them', () => {
+    const walk = walkFixture("import { escapeLikePattern } from '@/server/queries/profile'")
+    expect([...walk.bundled]).toContain(PROFILE_QUERIES)
   })
 
   it('the walk reports a dynamic import it cannot follow', () => {

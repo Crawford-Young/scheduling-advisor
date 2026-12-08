@@ -4,9 +4,8 @@ import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/weekly-fit'
-import { listHabits, type Habit } from '@/lib/habits'
-import { formatSeriesLabel } from '@/lib/pattern-label'
-import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
+import { listHabits, toHabitToolSummary } from '@/lib/habits'
+import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
@@ -35,30 +34,6 @@ export const CHAT_TOOL_NAMES = [
 
 export type ChatToolName = (typeof CHAT_TOOL_NAMES)[number]
 export type ChatToolSet = Record<ChatToolName, Tool>
-
-// The model reads habit patterns in compact 24-hour form.
-const HABIT_LABEL_USE_24H = true
-
-/** One habit (a tracked series) as the getHabits tool reports it — plain JSON for the model. */
-export interface HabitToolSummary {
-  readonly id: string
-  readonly title: string
-  readonly pattern: string
-  readonly weeklyTarget: number | null
-  readonly completedThisWeek: number
-  readonly nextEventAt: string | null
-}
-
-function toHabitToolSummary(habit: Habit<SeriesRowDb>): HabitToolSummary {
-  return {
-    id: habit.id,
-    title: habit.title,
-    pattern: formatSeriesLabel(habit.series, HABIT_LABEL_USE_24H),
-    weeklyTarget: habit.fit.target,
-    completedThisWeek: habit.fit.completed,
-    nextEventAt: habit.nextStartAt?.toISOString() ?? null,
-  }
-}
 
 type EventRow = (typeof events)['$inferSelect']
 
