@@ -1430,6 +1430,18 @@ describe('deleteSeries', () => {
     expect(result).toEqual({ data: { success: true } })
   })
 
+  it('mode "deleteFuture": fixed occurrences go too — the dialog is the confirmation (#256)', async () => {
+    await deleteSeries({ id: VALID_ID, mode: 'deleteFuture' })
+
+    const filteredColumns = [...vi.mocked(eq).mock.calls, ...vi.mocked(gt).mock.calls].map(
+      ([column]) => column,
+    )
+    expect(filteredColumns).not.toContain(events.fixed)
+    expect(filteredColumns).toEqual(
+      expect.arrayContaining([events.seriesId, events.userId, events.status, events.startAt]),
+    )
+  })
+
   it('returns Not found when the series does not belong to the user (ownership on delete)', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
 
