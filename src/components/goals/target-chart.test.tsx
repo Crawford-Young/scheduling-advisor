@@ -171,3 +171,110 @@ describe('TargetChart', () => {
     expect(await axe(container)).toHaveNoViolations()
   })
 })
+
+// A milestone's entry-window chart: x is time, from the goal's start to its target date.
+const LONG_RUN: ChartModel = {
+  shape: 'points',
+  unit: 'km',
+  line: { lo: 32, hi: null },
+  points: [
+    point(6, { start: '2027-01-03', label: 'Jan 3, 2027' }),
+    point(24, { start: '2027-02-22', label: 'Feb 22, 2027' }),
+  ],
+  timeline: {
+    start: '2027-01-03',
+    end: '2027-04-13',
+    targetDate: '2027-04-13',
+    targetDateLabel: 'Apr 13, 2027',
+    checkpoints: [
+      {
+        date: '2027-01-23',
+        dateLabel: 'Jan 23, 2027',
+        label: 'A 10 km run',
+        value: 10,
+        amount: '10 km',
+      },
+    ],
+  },
+}
+const GEOMETRY = ['x', 'y', 'x1', 'x2', 'y1', 'y2', 'width', 'height', 'points']
+
+describe('TargetChart: a milestone timeline', () => {
+  it('places entries, checkpoints and the target date by their dates', () => {
+    const { container } = render(<TargetChart label="Longest run" chart={LONG_RUN} />)
+    const dots = container.querySelectorAll('[data-point]')
+    const marker = container.querySelector('[data-checkpoint]')
+    const dateLine = container.querySelector('[data-target-date]')
+    // 100 days span 280 units from x = 10: day 0, day 20, day 50 and day 100.
+    expect(yOf(dots[0], 'x1')).toBe(10)
+    expect(yOf(marker, 'x1')).toBe(66)
+    expect(yOf(dots[1], 'x1')).toBe(150)
+    expect(yOf(dateLine, 'x1')).toBe(290)
+    expect(yOf(dateLine, 'x2')).toBe(290)
+    // The target-date line is vertical and spans the plot.
+    expect(yOf(dateLine, 'y1')).toBe(0)
+    expect(yOf(dateLine, 'y2')).toBe(120)
+    // The checkpoint sits at its own value: above the 6 km run, below the 24 km one.
+    expect(yOf(marker, 'y1')).toBeLessThan(yOf(dots[0], 'y1'))
+    expect(yOf(marker, 'y1')).toBeGreaterThan(yOf(dots[1], 'y1'))
+  })
+
+  it('names the checkpoints and the target date for a screen reader and as visible text', async () => {
+    const user = userEvent.setup()
+    render(<TargetChart label="Longest run" chart={LONG_RUN} />)
+    expect(screen.getByRole('img')).toHaveAccessibleName(
+      'Longest run chart: 2 entries, target 32 km, checkpoint A 10 km run, 10 km by Jan 23, 2027, target date Apr 13, 2027',
+    )
+    const items = (): (string | null)[] =>
+      within(screen.getByRole('list', { name: 'Longest run key dates' }))
+        .getAllByRole('listitem')
+        .map((li) => li.textContent)
+    const expected = ['Checkpoint: A 10 km run, 10 km by Jan 23, 2027', 'Target date: Apr 13, 2027']
+    expect(items()).toEqual(expected)
+    // The table view keeps the same key dates.
+    await user.click(screen.getByRole('button', { name: 'Show as table' }))
+    expect(items()).toEqual(expected)
+  })
+
+  it('centres everything when the timeline is a single day', () => {
+    const chart: ChartModel = {
+      ...LONG_RUN,
+      points: [point(6, { start: '2027-01-03' })],
+      timeline: {
+        ...LONG_RUN.timeline!,
+        end: '2027-01-03',
+        targetDate: '2027-01-03',
+        checkpoints: [],
+      },
+    }
+    const { container } = render(<TargetChart label="Longest run" chart={chart} />)
+    expect(yOf(container.querySelector('[data-point]'), 'x1')).toBe(150)
+    expect(yOf(container.querySelector('[data-target-date]'), 'x1')).toBe(150)
+  })
+
+  it('keeps a chart without a timeline spaced by entry, with no key dates', () => {
+    const { container } = render(<TargetChart label="Weight" chart={WEIGHT_RANGE} />)
+    expect(container.querySelector('[data-target-date]')).toBeNull()
+    expect(container.querySelector('[data-checkpoint]')).toBeNull()
+    expect(screen.queryByRole('list')).not.toBeInTheDocument()
+  })
+
+  it('uses only numeric or % SVG geometry (no CSS calc)', () => {
+    const { container } = render(<TargetChart label="Longest run" chart={LONG_RUN} />)
+    for (const node of container.querySelectorAll('svg *')) {
+      for (const name of GEOMETRY) {
+        const value = node.getAttribute(name)
+        if (value !== null) expect(value).toMatch(/^[-\d.,\s%]+$/)
+      }
+    }
+  })
+
+  it.each(['dark', 'light'])('has no axe violations with a timeline (%s)', async (theme) => {
+    document.documentElement.className = theme
+    const user = userEvent.setup()
+    const { container } = render(<TargetChart label="Longest run" chart={LONG_RUN} />)
+    expect(await axe(container)).toHaveNoViolations()
+    await user.click(screen.getByRole('button', { name: 'Show as table' }))
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})

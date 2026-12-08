@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { OwnerEntry, OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 import { DEFAULT_UNIT_PREFS, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import {
+  type ChartModel,
   STATUS_LABEL,
   STATUS_TONE_CLASS,
   MAX_LISTED_ENTRIES,
@@ -599,5 +600,121 @@ describe('buildGoalView for a milestone (design §2.5)', () => {
       'Target date: Apr 4, 2027',
     )
     expect(view(goal([longRun]), short, '2027-02-02').targetDateLine).toBeNull()
+  })
+})
+
+describe('chart timeline for a milestone (checkpoint markers and the target-date line)', () => {
+  const longRun = target({
+    id: 't1',
+    kind: 'reach',
+    aggregation: 'max',
+    comparator: 'gte',
+    value: 32,
+    dueOn: '2027-03-21',
+  })
+  const checkpoint = target({
+    id: 't2',
+    label: 'A 10 km run',
+    kind: 'checkpoint',
+    aggregation: 'max',
+    comparator: 'gte',
+    value: 10,
+    dueOn: '2027-01-31',
+  })
+  const weekly = target({ id: 't3', kind: 'above', window: 'week', aggregation: 'sum', value: 30 })
+  const runs = target({
+    id: 't4',
+    label: 'Ten runs',
+    kind: 'checkpoint',
+    aggregation: 'count',
+    comparator: 'gte',
+    value: 10,
+    dueOn: '2027-02-28',
+  })
+  const other = target({
+    id: 't5',
+    measureId: 'm2',
+    kind: 'checkpoint',
+    comparator: 'lte',
+    value: 80,
+    dueOn: '2027-02-14',
+  })
+  const earlier = { ...checkpoint, id: 't6', label: 'A 5 km run', value: 5, dueOn: '2027-01-17' }
+  // The database refuses a checkpoint with no due date; one that got through is not drawn.
+  const undated = { ...checkpoint, id: 't7', dueOn: null }
+  const marathon: OwnerGoal = {
+    ...goal([longRun, checkpoint, weekly, runs, other, earlier, undated]),
+    kind: 'milestone',
+    targetDate: '2027-04-11',
+  }
+  const measures = [
+    measure({ entries: [entry('2027-01-10', 6), entry('2027-02-20', 24)] }),
+    measure({ id: 'm2', name: 'Weight', dimension: 'mass' }),
+  ]
+  const charts = (g: OwnerGoal, prefs: UnitPrefs = DEFAULT_UNIT_PREFS): ChartModel[] =>
+    buildGoalView(g, measures, '2027-03-01', prefs).targets.map((t) => t.chart)
+
+  it('spans the goal’s start to its target date and marks same-measure checkpoints', () => {
+    const [chart] = charts(marathon)
+    expect(chart?.timeline).toEqual({
+      start: '2027-01-03',
+      end: '2027-04-11',
+      targetDate: '2027-04-11',
+      targetDateLabel: 'Apr 11, 2027',
+      checkpoints: [
+        {
+          date: '2027-01-17',
+          dateLabel: 'Jan 17, 2027',
+          label: 'A 5 km run',
+          value: 5,
+          amount: '5 km',
+        },
+        {
+          date: '2027-01-31',
+          dateLabel: 'Jan 31, 2027',
+          label: 'A 10 km run',
+          value: 10,
+          amount: '10 km',
+        },
+      ],
+    })
+  })
+
+  it('converts a checkpoint’s value to the owner’s units', () => {
+    const [chart] = charts(marathon, MILES)
+    expect(chart?.timeline?.checkpoints[1]).toMatchObject({ value: 6.21, amount: '6.21 mi' })
+  })
+
+  it('gives a count chart only count checkpoints, and a period chart no timeline', () => {
+    const [, , bars, counted, weight] = charts(marathon)
+    expect(bars?.timeline).toBeUndefined()
+    expect(counted?.timeline?.checkpoints.map((c) => c.label)).toEqual(['Ten runs'])
+    expect(counted?.timeline?.checkpoints[0]).toMatchObject({ value: 10, amount: '10' })
+    expect(weight?.timeline?.checkpoints.map((c) => c.value)).toEqual([80])
+  })
+
+  it('stretches back to an entry a backdated target counts before the goal’s start', () => {
+    const late = [measure({ entries: [entry('2027-01-01', 5), entry('2027-04-20', 30)] })]
+    const early: OwnerGoal = {
+      ...marathon,
+      targets: [{ ...longRun, startsOn: '2026-12-20', dueOn: null }],
+    }
+    const [chart] = buildGoalView(early, late, '2027-04-21', DEFAULT_UNIT_PREFS).targets.map(
+      (t) => t.chart,
+    )
+    expect(chart?.timeline).toMatchObject({ start: '2027-01-01', end: '2027-04-11' })
+  })
+
+  it('stretches forward to a checkpoint due after the target date', () => {
+    const overdue: OwnerGoal = {
+      ...marathon,
+      targets: [longRun, { ...checkpoint, dueOn: '2027-04-18' }],
+    }
+    expect(charts(overdue)[0]?.timeline).toMatchObject({ end: '2027-04-18' })
+  })
+
+  it('has no timeline on an ongoing goal', () => {
+    const [chart] = charts(goal([longRun]))
+    expect(chart?.timeline).toBeUndefined()
   })
 })
