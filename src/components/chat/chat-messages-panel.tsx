@@ -115,6 +115,8 @@ export function ChatMessagesPanel({
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
+      // Like the disabled Send: no second send while one is on its way.
+      if (isLoading) return
       handleSubmit()
     }
   }

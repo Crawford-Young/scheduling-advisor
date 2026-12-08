@@ -23,8 +23,6 @@ const THEMES = ['light', 'dark'] as const
 // Axe reads colours mid-fade until the page's reveal settles.
 const SETTLE_TIMEOUT_MS = 10_000
 const CY_REPLY = 'Happy to help with that.'
-// How long one load gets to show a just-started chat under its saved title.
-const TITLE_ATTEMPT_MS = 2_000
 
 // The check-in card is "today" in the viewer's zone: pin it to the seed's.
 test.use({ timezoneId: E2E_TIMEZONE })
@@ -98,9 +96,15 @@ async function startChat(page: Page): Promise<string> {
   await fakeTextReply(page)
   await openNewChat(page)
   const message = `Cy tab probe ${Date.now()}`
+  let pressed = false
   await expect(async () => {
-    await composer(page).fill(message)
-    await composer(page).press('Enter')
+    // An Enter that beats hydration is dropped and leaves the text in the
+    // composer; a send that went through has cleared it and is never repeated.
+    if (!pressed || (await composer(page).inputValue()) !== '') {
+      await composer(page).fill(message)
+      await composer(page).press('Enter')
+      pressed = true
+    }
     await expect(page.getByText(CY_REPLY)).toBeVisible({ timeout: 1_000 })
   }).toPass()
   await expect(page.getByRole('heading', { level: 1 })).toHaveText(message)
@@ -111,15 +115,9 @@ async function startChat(page: Page): Promise<string> {
 async function expectListedAfter(page: Page, started: string): Promise<void> {
   await expectReflections(page)
   await expect(page.getByText(CY_REPLY)).toHaveCount(0)
-  // The title is saved by an action fired after the reply, which revalidates
-  // this list (#251); a tap that beats that action can still land first, so
-  // the row is given a reload to show its title.
-  await expect(async () => {
-    await page.reload()
-    await expect(page.getByRole('main').getByRole('link', { name: started })).toBeVisible({
-      timeout: TITLE_ATTEMPT_MS,
-    })
-  }).toPass()
+  // No reload: the action that saves the title after the reply revalidates
+  // this list, so the row drops "Untitled" on its own (#251).
+  await expect(page.getByRole('main').getByRole('link', { name: started })).toBeVisible()
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -171,6 +169,16 @@ test.describe('phone', () => {
     const started = await startChat(page)
     await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
     await expectListedAfter(page, started)
+  })
+
+  test('a second New conversation opens an empty chat, not the one just started', async ({
+    page,
+  }) => {
+    const started = await startChat(page)
+    await openNewChat(page)
+    await expect(page.getByText(started)).toHaveCount(0)
+    await expect(page.getByText(CY_REPLY)).toHaveCount(0)
+    await expect(composer(page)).toHaveValue('')
   })
 
   for (const theme of THEMES) {

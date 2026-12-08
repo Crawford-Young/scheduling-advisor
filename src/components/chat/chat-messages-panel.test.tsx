@@ -226,6 +226,17 @@ describe('ChatMessagesPanel', () => {
     expect(handleSubmit).toHaveBeenCalled()
   })
 
+  // A reply still on its way: Enter must not start a second send (Send is disabled too).
+  it('does not submit on Enter while loading', () => {
+    const handleSubmit = vi.fn()
+    render(<ChatMessagesPanel messages={[]} {...noopFns} handleSubmit={handleSubmit} isLoading />)
+    const textarea = screen.getByRole('textbox')
+    const notPrevented = fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    expect(handleSubmit).not.toHaveBeenCalled()
+    // Still no newline from the bare Enter.
+    expect(notPrevented).toBe(false)
+  })
+
   it('does not submit on Shift+Enter', () => {
     const handleSubmit = vi.fn()
     render(<ChatMessagesPanel messages={[]} {...noopFns} handleSubmit={handleSubmit} />)

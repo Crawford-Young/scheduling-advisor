@@ -69,6 +69,9 @@ export function ChatSurface({
   )
   // ai@7's useChat no longer owns the input — controlled input is the caller's.
   const [input, setInput] = React.useState('')
+  // A send in flight, from the submit until useChat is done with it.
+  const sendingRef = React.useRef(false)
+  const [isSending, setIsSending] = React.useState(false)
 
   // DefaultChatTransport sends UIMessage-shaped messages (with `parts`) by
   // default, but the /api/chat route validates a `{ role, content }[]` body.
@@ -158,15 +161,31 @@ export function ChatSurface({
   async function submit(e?: React.FormEvent): Promise<void> {
     e?.preventDefault()
     const text = input.trim()
-    if (text === '') return
-    let id = conversationId
-    if (id === null) {
-      const created = await onEnsureConversation!()
-      id = created.id
-      setConversationId(id)
-    }
+    if (text === '' || sendingRef.current || isLoading) return
+    // One send at a time. The ref closes the gap before the next render (two
+    // presses in one frame); the cleared composer and `isSending` cover the
+    // lazy create's round trip, during which useChat is still 'ready'. A second
+    // submit there would create a second conversation and a second paid run.
+    sendingRef.current = true
+    setIsSending(true)
     setInput('')
-    await sendMessage({ text }, { body: { conversationId: id } })
+    try {
+      let id = conversationId
+      if (id === null) {
+        try {
+          id = (await onEnsureConversation!()).id
+        } catch (error) {
+          // Nothing was sent: hand the text back, unless something newer was typed.
+          setInput((current) => (current === '' ? input : current))
+          throw error
+        }
+        setConversationId(id)
+      }
+      await sendMessage({ text }, { body: { conversationId: id } })
+    } finally {
+      sendingRef.current = false
+      setIsSending(false)
+    }
   }
 
   const zeroBalanceCta = (
@@ -196,7 +215,7 @@ export function ChatSurface({
       input={input}
       setInput={setInput}
       handleSubmit={submit}
-      isLoading={isLoading}
+      isLoading={isLoading || isSending}
       append={append}
       onScheduleUpdate={onScheduleUpdate}
       onItemConfirmed={onItemConfirmed}
