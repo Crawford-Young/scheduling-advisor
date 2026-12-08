@@ -1,3 +1,5 @@
+import { PgDialect } from 'drizzle-orm/pg-core'
+import type { SQL } from 'drizzle-orm'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // ── DB mock ───────────────────────────────────────────────────────────────────
@@ -57,6 +59,20 @@ describe('listConversations', () => {
     expect(result[0]!.id).toBe('conv-1')
     expect(result[0]!.type).toBe('general')
     expect(result[0]!.title).toBe('Planning session')
+  })
+
+  it("reads only the session user's live rows: not deleted, not expired", async () => {
+    const before = Date.now()
+    await listConversations()
+    const [condition] = mockConvWhere.mock.calls[0] as unknown as [SQL]
+    const { sql, params } = new PgDialect().sqlToQuery(condition)
+    expect(sql).toBe(
+      '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null' +
+        ' and "conversations"."expires_at" > $2)',
+    )
+    expect(params[0]).toBe('user-1')
+    // The expiry cut-off is "now", sent as the column's ISO string.
+    expect(Date.parse(String(params[1]))).toBeGreaterThanOrEqual(before)
   })
 
   it('includes the model tier', async () => {

@@ -47,6 +47,34 @@ export interface ConversationRow {
   readonly lastMessagePreview: string
 }
 
+export interface RecentConversation {
+  readonly id: string
+  readonly type: ConversationRow['type']
+  readonly title: string | null
+}
+
+/**
+ * The caller's `limit` most recently active live conversations, for the Cy
+ * tab's general page: one query, ids and titles only (no message previews).
+ */
+export async function listRecentConversations(limit: number): Promise<RecentConversation[]> {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error('Unauthorized')
+
+  return db
+    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.userId, session.user.id),
+        isNull(conversations.deletedAt),
+        gt(conversations.expiresAt, new Date()),
+      ),
+    )
+    .orderBy(desc(conversations.updatedAt))
+    .limit(limit)
+}
+
 export async function listConversations(): Promise<ConversationRow[]> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
