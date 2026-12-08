@@ -42,6 +42,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 
 type Failure = { error: unknown }
 type GoalResult = { data: { id: string } } | Failure
+/** `measureIds`: the id each measure the client sent was stored under (its own, or a reused one). */
+type CreateGoalResult = { data: { id: string; measureIds: Record<string, string> } } | Failure
 type ArchiveResult = { data: { id: string; archived: boolean } } | Failure
 type DoneEventResult = { data: { goalId: string; eventId: string | null } } | Failure
 
@@ -150,6 +152,24 @@ function resolvedRows(userId: string, input: GoalInput): Promise<GoalRows> {
 }
 
 /**
+ * Client measure id → stored id, for every measure the input sent. The targets
+ * keep their order through `resolveKeyedMeasures`, so a sent measure's stored
+ * id is the one its targets ended up naming (the schema refuses a sent measure no target reads). Nothing here is client-chosen
+ * beyond the ids the write itself already accepted.
+ */
+function storedMeasureIds(input: GoalInput, rows: GoalRows): Record<string, string> {
+  const sent = new Set(input.measures.map((m) => m.id))
+  return Object.fromEntries(
+    input.targets.flatMap((target, index) => {
+      const row = rows.targets[index]
+      return row !== undefined && sent.has(target.measureId)
+        ? [[target.measureId, row.measureId]]
+        : []
+    }),
+  )
+}
+
+/**
  * Whether the write hit the measure-name unique index. drizzle may wrap the
  * driver error, so the SQLSTATE and constraint sit on it or its cause; any
  * other unique violation (a client-chosen measure id already in use) is not
@@ -174,7 +194,7 @@ function writeFailure(error: unknown, label: string): Failure {
 }
 
 /** Creates a goal (ongoing or milestone) with its new measures and targets in one atomic batch. */
-export async function createGoal(input: unknown): Promise<GoalResult> {
+export async function createGoal(input: unknown): Promise<CreateGoalResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
   const parsed = createGoalSchema.safeParse(input)
@@ -188,8 +208,10 @@ export async function createGoal(input: unknown): Promise<GoalResult> {
   if (await activeGoalsFull(userId)) return ACTIVE_CAP
 
   const goalId = randomUUID()
+  let measureIds: Record<string, string>
   try {
     const rows = await resolvedRows(userId, parsed.data)
+    measureIds = storedMeasureIds(parsed.data, rows)
     const refused = await measureError(userId, rows)
     if (refused) return refused
     await writeNewGoal(db, {
@@ -204,7 +226,7 @@ export async function createGoal(input: unknown): Promise<GoalResult> {
     return writeFailure(error, 'createGoal')
   }
   revalidateGoals()
-  return { data: { id: goalId } }
+  return { data: { id: goalId, measureIds } }
 }
 
 /** Renames a goal, sets its kind and target date and replaces its targets in one atomic batch. */

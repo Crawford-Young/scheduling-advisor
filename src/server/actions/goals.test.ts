@@ -198,7 +198,10 @@ describe('createGoal', () => {
       targets: [TARGET_ROW],
       now: NOW,
     })
-    expect(result).toEqual({ data: { id: plan.goalId } })
+    // A measure this save created keeps the id the client sent.
+    expect(result).toEqual({
+      data: { id: plan.goalId, measureIds: { [MEASURE_ID]: MEASURE_ID } },
+    })
     expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
     // The active-goal count binds the session user.
     expect(JSON.stringify(m.count.mock.calls[0])).toContain(USER)
@@ -271,7 +274,10 @@ describe('createGoal', () => {
       targets: [{ ...TARGET_ROW, measureId: EXISTING_ID }],
     })
     m.selectRows = [[{ id: EXISTING_ID }]]
-    expect(await createGoal(MILESTONE)).toHaveProperty('data')
+    // The reused measure is reported under the id the client sent for it.
+    expect(await createGoal(MILESTONE)).toEqual({
+      data: { id: expect.stringMatching(UUID), measureIds: { [MEASURE_ID]: EXISTING_ID } },
+    })
     expect(resolveKeyedMeasures).toHaveBeenCalledWith(db, USER, {
       measures: [{ ...NEW_MEASURE_ROW, key: 'run_distance' }],
       targets: [TARGET_ROW, expect.objectContaining({ kind: 'checkpoint' })],

@@ -44,6 +44,7 @@ const OWN_RUNS: ExistingMeasure = {
   dimension: 'distance',
   freeUnit: null,
 }
+const STORED_MEASURE_ID = '66666666-6666-4666-8666-666666666666'
 const TODAY = '2027-02-17'
 const RACE_DAY = '2027-10-10'
 // Three and ten weeks before the race: the templates' relative due dates.
@@ -68,7 +69,13 @@ beforeEach(() => {
   createSeriesMock.mockReset()
   linkSeriesMock.mockReset()
   toastErrorMock.mockReset()
-  createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+  // The server answers with the id each sent measure was stored under.
+  createGoalMock.mockImplementation(async (input: { measures: { id: string }[] }) => ({
+    data: {
+      id: GOAL_ID,
+      measureIds: Object.fromEntries(input.measures.map((m) => [m.id, STORED_MEASURE_ID])),
+    },
+  }))
   createEventMock.mockResolvedValue({ data: { id: EVENT_ID } })
   setDoneEventMock.mockResolvedValue({ data: { goalId: GOAL_ID, eventId: EVENT_ID } })
   createSeriesMock.mockImplementation(async (input: { title: string }) => ({
@@ -212,8 +219,8 @@ describe('GoalBuilder: starting from templates', () => {
     )
     expect(createSeriesMock.mock.calls[1]?.[0]).toMatchObject({ title: 'Long run' })
     expect(linkSeriesMock.mock.calls.map((c) => c[0])).toEqual([
-      { goalId: GOAL_ID, seriesId: RUN_SERIES_ID, promptMeasureId: measureId },
-      { goalId: GOAL_ID, seriesId: LONG_RUN_SERIES_ID, promptMeasureId: measureId },
+      { goalId: GOAL_ID, seriesId: RUN_SERIES_ID, promptMeasureId: STORED_MEASURE_ID },
+      { goalId: GOAL_ID, seriesId: LONG_RUN_SERIES_ID, promptMeasureId: STORED_MEASURE_ID },
     ])
     expect(toastErrorMock).not.toHaveBeenCalled()
   })
@@ -237,8 +244,11 @@ describe('GoalBuilder: starting from templates', () => {
     expect(createSeriesMock.mock.lastCall?.[0]).toMatchObject({ title: 'Run' })
   })
 
-  it('asks a habit for the measure the person already has, matched by name', async () => {
-    const user = setup([OWN_RUNS])
+  it('asks a habit for the measure the server reused, not a guess by name', async () => {
+    createGoalMock.mockImplementation(async (input: { measures: { id: string }[] }) => ({
+      data: { id: GOAL_ID, measureIds: { [input.measures[0]!.id]: OWN_RUNS.id } },
+    }))
+    const user = setup([{ ...OWN_RUNS, name: 'Running' }])
     await pick(user, 'Run every week')
     await save(user)
     await waitFor(() => expect(linkSeriesMock).toHaveBeenCalledOnce())

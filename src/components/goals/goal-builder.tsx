@@ -23,7 +23,6 @@ import {
   isTemplateDraft,
   mergeDrafts,
   overflowsTargets,
-  savedMeasureId,
   stillNeeded,
 } from '@/lib/goals/builder-form'
 import { composeGoal, type ComposedGoal } from '@/lib/goals/compose'
@@ -43,7 +42,7 @@ import type { MeasureDimension, UnitPrefs } from '@/lib/units'
 import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
 import { AlsoAdd, BuilderNotes, TemplatePicker } from './goal-builder-extras'
-import { missedText, runFollowUps, type FollowUpPlan } from './goal-follow-ups'
+import { missedText, runFollowUps } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
   reach: 'Reach a value',
@@ -223,18 +222,11 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
     setErrors({})
     setFormError(null)
     const sent = built.input.measures
-    const followUps: Omit<FollowUpPlan, 'goalId'> = {
-      doneEvent:
-        composed.doneEventTitle !== null && addEvent
-          ? { title: composed.doneEventTitle, date: targetDate }
-          : null,
-      habits: composed.habits
-        .filter((habit) => !skippedHabits.has(habit.title))
-        .map((habit) => ({
-          habit,
-          promptMeasureId: savedMeasureId(habit.promptMeasure, sent, measures),
-        })),
-    }
+    const doneEvent =
+      composed.doneEventTitle !== null && addEvent
+        ? { title: composed.doneEventTitle, date: targetDate }
+        : null
+    const picked = composed.habits.filter((habit) => !skippedHabits.has(habit.title))
     startTransition(async () => {
       const result = await createGoal(built.input)
       if ('error' in result) {
@@ -243,8 +235,15 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
       }
       // The goal exists from here on: whatever else fails, the person lands on
       // it and is told, so nothing can be saved twice.
-      const goalId = result.data.id
-      const missed = await runFollowUps({ goalId, ...followUps })
+      const { id: goalId, measureIds } = result.data
+      // A habit asks for its template measure under the id the server stored it
+      // as (a reused one of the person's, or the new one); none when the goal
+      // no longer reads that measure.
+      const habits = picked.map((habit) => {
+        const sentId = sent?.find((m) => m.key === habit.promptMeasure)?.id
+        return { habit, promptMeasureId: sentId === undefined ? undefined : measureIds[sentId] }
+      })
+      const missed = await runFollowUps({ goalId, doneEvent, habits })
       if (missed.length > 0) toast.error(missedText(missed))
       React.startTransition(() => router.push(`/goals/${goalId}`))
     })

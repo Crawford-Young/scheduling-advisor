@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { newTargetDraft, type ExistingMeasure } from '@/lib/goals/builder'
+import { newTargetDraft } from '@/lib/goals/builder'
 import {
   dayAfter,
   isTemplateDraft,
   mergeDrafts,
   overflowsTargets,
-  savedMeasureId,
   stillNeeded,
 } from '@/lib/goals/builder-form'
 import { composeGoal } from '@/lib/goals/compose'
@@ -13,13 +12,6 @@ import type { UnitPrefs } from '@/lib/units'
 
 const PREFS: UnitPrefs = { massUnit: 'kg', distanceUnit: 'km' }
 const TODAY = '2027-02-17'
-const SENT_ID = '11111111-1111-4111-8111-111111111111'
-const OWN: ExistingMeasure = {
-  id: '22222222-2222-4222-8222-222222222222',
-  name: 'BODY WEIGHT',
-  dimension: 'mass',
-  freeUnit: null,
-}
 const NO_EDITS = { removed: new Set<string>(), redate: false, blankKey: 't9' }
 
 describe('mergeDrafts', () => {
@@ -66,27 +58,6 @@ describe('stillNeeded', () => {
     )
     expect(stillNeeded(composed, '2027-10-10', rest)).toEqual([])
     expect(stillNeeded(composed, '2027-10-10', [{ ...loss!, kind: 'reach' }])).toEqual([])
-  })
-})
-
-describe('savedMeasureId', () => {
-  const sent = [
-    { id: SENT_ID, name: 'Body weight', dimension: 'mass', key: 'body_weight' },
-  ] as const
-
-  it('is the id this save sends for a new template measure', () => {
-    expect(savedMeasureId('body_weight', sent, [])).toBe(SENT_ID)
-  })
-
-  it('is the person’s own measure of that name and dimension, which the server reuses', () => {
-    expect(savedMeasureId('body_weight', sent, [OWN])).toBe(OWN.id)
-    // Same name in another dimension is a different measure.
-    expect(savedMeasureId('body_weight', sent, [{ ...OWN, dimension: 'count' }])).toBe(SENT_ID)
-  })
-
-  it('is undefined when the goal no longer reads the measure', () => {
-    expect(savedMeasureId('sleep', sent, [])).toBeUndefined()
-    expect(savedMeasureId('sleep', undefined, [])).toBeUndefined()
   })
 })
 
