@@ -5,8 +5,12 @@ import { updateEventSchema } from '@/lib/schemas/event'
 // Calendar multi-select actions (cybond-specs#19). Client-safe: the selection
 // toolbar and the server actions share these shapes.
 
-/** Most events one bulk call may touch (a week of a busy calendar fits). */
-export const MAX_BULK_EVENT_IDS = 50
+/**
+ * Most events one bulk call may touch (#177). Each bulk write is ONE
+ * statement, so the cap bounds the request, not round trips: far past any
+ * week's selection, and a move's three binds stay far under Postgres' limit.
+ */
+export const MAX_BULK_EVENT_IDS = 500
 const MAX_COLOR_LENGTH = 32
 
 function unique(ids: readonly string[]): boolean {

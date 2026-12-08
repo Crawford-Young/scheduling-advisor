@@ -170,6 +170,14 @@ describe('moveEvents', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/events')
   })
 
+  it('moves more than 50 events in the one statement (#177)', async () => {
+    const many = Array.from({ length: 60 }, () => ({ ...MOVE_A, id: crypto.randomUUID() }))
+    mockSelectWhere.mockResolvedValueOnce(many.map((m) => stored(m.id)))
+    const result = await moveEvents({ moves: many })
+    expect(result).toEqual({ data: many.map((m) => ({ id: m.id })) })
+    expect(mockMoveEventRows).toHaveBeenCalledTimes(1)
+  })
+
   it('moves a stored-fixed row when allowFixed is set (a human confirmed it)', async () => {
     mockSelectWhere.mockResolvedValueOnce([stored(A, true)])
     const result = await moveEvents({ moves: [MOVE_A], allowFixed: true })
