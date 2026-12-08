@@ -158,7 +158,7 @@ function Choice({ id, label, checked, onChange }: ChoiceProps): React.JSX.Elemen
   return (
     <div className="flex min-h-10 items-center gap-3">
       <Checkbox id={id} checked={checked} onCheckedChange={(next) => onChange(next === true)} />
-      <Label htmlFor={id} className="flex min-h-10 flex-1 items-center">
+      <Label htmlFor={id} className="flex min-h-10 flex-1 items-center leading-snug">
         {label}
       </Label>
     </div>
