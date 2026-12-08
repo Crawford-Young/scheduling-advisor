@@ -13,6 +13,7 @@ import {
   deleteMeasureEntrySchema,
   entryDateError,
   logMeasureEntrySchema,
+  updateMeasureEntrySchema,
 } from '@/lib/schemas/goals'
 import { wallClockToUtc } from '@/lib/series-generation'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -22,7 +23,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // auth() inside each function; inputs are strict Zod, so a `userId` key is
 // refused. The measure is read back by id AND user before an entry is written
 // (the composite (measure_id, user_id) FK refuses it in SQL as well), and an
-// entry is deleted by id AND user. "Today" is the server's clock in the `tz`
+// entry is read, updated and deleted by id AND user. "Today" is the server's clock in the `tz`
 // zone: the client names the day, never what today is.
 
 type Failure = { error: unknown }
@@ -91,6 +92,60 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
     logger.error({ error }, 'logMeasureEntry failed')
     return { error: 'Failed to save entry' }
   }
+}
+
+/** Edits one of the caller's entries: value (in `unit`), day and note. */
+export async function updateMeasureEntry(input: unknown): Promise<EntryResult> {
+  const caller = await signedInUser()
+  if ('error' in caller) return caller
+  const parsed = updateMeasureEntrySchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { id, measureId, value, unit, date, note } = parsed.data
+  const zone = await getViewerTimeZone()
+  const now = new Date()
+  const today = localDateKey(now, zone)
+  const dateError = entryDateError(date, today)
+  if (dateError !== null) return { error: dateError }
+
+  const owned = and(eq(measureEntries.id, id), eq(measureEntries.userId, caller.userId))
+  // The composite (measure_id, user_id) FK makes the measure the caller's too.
+  const [entry] = await db
+    .select({
+      measureId: measureEntries.measureId,
+      localDate: measureEntries.localDate,
+      dimension: measures.dimension,
+    })
+    .from(measureEntries)
+    .innerJoin(measures, eq(measures.id, measureEntries.measureId))
+    .where(owned)
+    .limit(1)
+  if (!entry || (measureId !== undefined && measureId !== entry.measureId)) {
+    return { error: 'Entry not found' }
+  }
+  const canonical = canonicalEntryValue(entry.dimension, value, unit)
+  if ('error' in canonical) return { error: canonical.error }
+
+  // A moved entry is restamped; one kept on its day keeps its order within it.
+  const moved = date === entry.localDate ? {} : { occurredAt: occurredAt(date, today, zone, now) }
+  try {
+    const rows = await db
+      .update(measureEntries)
+      .set({
+        value: canonical.value,
+        localDate: date,
+        ...moved,
+        note: note ?? null,
+        updatedAt: now,
+      })
+      .where(owned)
+      .returning({ id: measureEntries.id })
+    if (rows.length === 0) return { error: 'Entry not found' }
+  } catch (error) {
+    logger.error({ error }, 'updateMeasureEntry failed')
+    return { error: 'Failed to save entry' }
+  }
+  revalidatePath('/goals', 'layout')
+  return { data: { id } }
 }
 
 /** Deletes one of the caller's entries. */

@@ -23,6 +23,7 @@ import {
   archiveGoalSchema,
   logMeasureEntrySchema,
   updateGoalSchema,
+  updateMeasureEntrySchema,
 } from './goals'
 
 const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
@@ -272,6 +273,38 @@ describe('logMeasureEntrySchema', () => {
 
   it('needs a real calendar date', () => {
     expect(parses({ ...entry, date: '2027-02-30' })).toBe(false)
+  })
+})
+
+describe('updateMeasureEntrySchema', () => {
+  const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
+  const edit = { id: ENTRY_ID, value: 18, unit: 'km', date: '2027-02-16' }
+  const parses = (input: unknown): boolean => updateMeasureEntrySchema.safeParse(input).success
+
+  it('accepts an entry id with a value and date, and an optional measure id', () => {
+    expect(updateMeasureEntrySchema.parse(edit)).toEqual(edit)
+    expect(parses({ ...edit, measureId: MEASURE_ID })).toBe(true)
+    expect(parses({ id: ENTRY_ID, value: 3, date: '2027-02-16' })).toBe(true)
+  })
+
+  it('refuses a userId key, a source key, a missing id and a non-uuid one', () => {
+    expect(parses({ ...edit, userId: 'u' })).toBe(false)
+    expect(parses({ ...edit, source: 'cy' })).toBe(false)
+    expect(parses({ value: 18, unit: 'km', date: '2027-02-16' })).toBe(false)
+    expect(parses({ ...edit, id: 'entry-1' })).toBe(false)
+    expect(parses({ ...edit, measureId: 'm' })).toBe(false)
+  })
+
+  it.each([[-0.1], [MAX_MEASURE_VALUE], [Number.NaN]])('refuses a value of %s', (value) => {
+    expect(parses({ ...edit, value })).toBe(false)
+  })
+
+  it('trims the note, caps it, drops a blank one and needs a real date', () => {
+    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' easy ' }).note).toBe('easy')
+    expect(updateMeasureEntrySchema.parse({ ...edit, note: ' ' }).note).toBeUndefined()
+    expect(parses({ ...edit, note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
+    expect(parses({ ...edit, date: '2027-02-30' })).toBe(false)
+    expect(parses({ ...edit, unit: 'st' })).toBe(false)
   })
 })
 

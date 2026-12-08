@@ -8,6 +8,9 @@ const m = vi.hoisted(() => ({
   values: vi.fn(),
   returning: vi.fn(),
   deleteWhere: vi.fn(),
+  joinOn: vi.fn(),
+  set: vi.fn(),
+  updateWhere: vi.fn(),
 }))
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
@@ -18,13 +21,31 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 vi.mock('@/db', () => ({
   db: {
-    select: () => ({
-      from: () => ({
-        where: (where: unknown) => {
-          m.selectWhere(where)
-          return { limit: () => Promise.resolve(m.measureRows) }
-        },
-      }),
+    select: () => {
+      const where = (clause: unknown): unknown => {
+        m.selectWhere(clause)
+        return { limit: () => Promise.resolve(m.measureRows) }
+      }
+      return {
+        from: () => ({
+          where,
+          innerJoin: (_table: unknown, on: unknown) => {
+            m.joinOn(on)
+            return { where }
+          },
+        }),
+      }
+    },
+    update: () => ({
+      set: (values: unknown) => {
+        m.set(values)
+        return {
+          where: (where: unknown) => {
+            m.updateWhere(where)
+            return { returning: m.returning }
+          },
+        }
+      },
     }),
     insert: () => ({
       values: (values: unknown) => {
@@ -42,7 +63,12 @@ vi.mock('@/db', () => ({
 }))
 vi.mock('@/db/schema', () => ({
   measures: { id: 'measures.id', userId: 'measures.userId', dimension: 'measures.dimension' },
-  measureEntries: { id: 'measureEntries.id', userId: 'measureEntries.userId' },
+  measureEntries: {
+    id: 'measureEntries.id',
+    userId: 'measureEntries.userId',
+    measureId: 'measureEntries.measureId',
+    localDate: 'measureEntries.localDate',
+  },
 }))
 vi.mock('drizzle-orm', () => ({
   and: (...args: unknown[]) => ({ and: args }),
@@ -55,7 +81,7 @@ import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { BACKFILL_ERROR, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
-import { deleteMeasureEntry, logMeasureEntry } from './measures'
+import { deleteMeasureEntry, logMeasureEntry, updateMeasureEntry } from './measures'
 
 const USER = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -147,6 +173,98 @@ describe('logMeasureEntry', () => {
     m.returning.mockRejectedValueOnce(new Error('db down'))
     expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Failed to save entry' })
     expect(logger.error).toHaveBeenCalled()
+  })
+})
+
+describe('updateMeasureEntry', () => {
+  const EDIT = { id: ENTRY_ID, value: 165, unit: 'lb', date: TODAY }
+  const OWNED = {
+    and: [{ eq: ['measureEntries.id', ENTRY_ID] }, { eq: ['measureEntries.userId', USER] }],
+  }
+
+  beforeEach(() => {
+    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'mass' }]
+  })
+
+  it('refuses a signed-out caller and a rate-limited one before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Unauthorized' })
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Too many requests' })
+    expect(m.selectWhere).not.toHaveBeenCalled()
+  })
+
+  it('reads the entry with its measure by id AND user, then updates by id AND user', async () => {
+    expect(await updateMeasureEntry({ ...EDIT, note: 'new scale' })).toEqual({
+      data: { id: ENTRY_ID },
+    })
+    expect(m.joinOn).toHaveBeenCalledWith({ eq: ['measures.id', 'measureEntries.measureId'] })
+    expect(m.selectWhere).toHaveBeenCalledWith(OWNED)
+    expect(m.updateWhere).toHaveBeenCalledWith(OWNED)
+    // Same day: the entry keeps its place within the day.
+    expect(m.set).toHaveBeenCalledWith({
+      value: 165 * 0.45359237,
+      localDate: TODAY,
+      note: 'new scale',
+      updatedAt: NOW,
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+  })
+
+  it('restamps a moved entry at 12:00 in the viewer zone and clears an omitted note', async () => {
+    await updateMeasureEntry({ ...EDIT, date: '2026-12-01' })
+    expect(m.set).toHaveBeenCalledWith({
+      value: 165 * 0.45359237,
+      localDate: '2026-12-01',
+      occurredAt: new Date('2026-12-01T17:00:00Z'),
+      note: null,
+      updatedAt: NOW,
+    })
+  })
+
+  it('restamps an entry moved onto today at now', async () => {
+    m.measureRows = [{ measureId: MEASURE_ID, localDate: '2026-12-01', dimension: 'mass' }]
+    await updateMeasureEntry(EDIT)
+    expect(m.set).toHaveBeenCalledWith(expect.objectContaining({ occurredAt: NOW }))
+  })
+
+  it('refuses a future day and one past the backfill window, from the server’s today', async () => {
+    expect(await updateMeasureEntry({ ...EDIT, date: '2026-12-08' })).toEqual({
+      error: FUTURE_ENTRY_ERROR,
+    })
+    expect(await updateMeasureEntry({ ...EDIT, date: '2025-12-06' })).toEqual({
+      error: BACKFILL_ERROR,
+    })
+    expect(m.set).not.toHaveBeenCalled()
+  })
+
+  it('rejects a userId key, an entry that is not the caller’s and a mismatched measure', async () => {
+    expect(await updateMeasureEntry({ ...EDIT, userId: 'someone' })).toHaveProperty('error')
+    expect(
+      await updateMeasureEntry({ ...EDIT, measureId: '22222222-2222-4222-8222-222222222222' }),
+    ).toEqual({ error: 'Entry not found' })
+    m.measureRows = []
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Entry not found' })
+    expect(m.set).not.toHaveBeenCalled()
+    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'mass' }]
+    expect(await updateMeasureEntry({ ...EDIT, measureId: MEASURE_ID })).toEqual({
+      data: { id: ENTRY_ID },
+    })
+  })
+
+  it('refuses a unit that does not fit the entry’s measure', async () => {
+    m.measureRows = [{ measureId: MEASURE_ID, localDate: TODAY, dimension: 'count' }]
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'This measure takes no unit' })
+    expect(m.set).not.toHaveBeenCalled()
+  })
+
+  it('reports an entry gone before the write, and logs a failed write', async () => {
+    m.returning.mockResolvedValueOnce([])
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Entry not found' })
+    m.returning.mockRejectedValueOnce(new Error('db down'))
+    expect(await updateMeasureEntry(EDIT)).toEqual({ error: 'Failed to save entry' })
+    expect(logger.error).toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

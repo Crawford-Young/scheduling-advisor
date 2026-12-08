@@ -168,8 +168,7 @@ export const goalIdSchema = z.strictObject({ id: z.guid() })
 export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
 export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
 
-export const logMeasureEntrySchema = z.strictObject({
-  measureId: z.guid(),
+const entryFields = {
   // In `unit` when one is named; range-checked again once canonical.
   value: measureValue,
   unit: z.enum(ENTRY_UNITS).optional(),
@@ -180,10 +179,27 @@ export const logMeasureEntrySchema = z.strictObject({
     .max(MAX_ENTRY_NOTE)
     .optional()
     .transform((note) => (note ? note : undefined)),
+}
+
+export const logMeasureEntrySchema = z.strictObject({
+  measureId: z.guid(),
+  ...entryFields,
   // `check_in` is written by the check-in path only (slice 2).
   source: z.enum(['manual', 'cy']).default('manual'),
 })
 export type LogMeasureEntryInput = z.infer<typeof logMeasureEntrySchema>
+
+/**
+ * Replaces an entry's value, day and note. `measureId`, when sent, must be the
+ * entry's own measure (an entry never moves between measures); the source is
+ * kept as it was.
+ */
+export const updateMeasureEntrySchema = z.strictObject({
+  id: z.guid(),
+  measureId: z.guid().optional(),
+  ...entryFields,
+})
+export type UpdateMeasureEntryInput = z.infer<typeof updateMeasureEntrySchema>
 
 /** Null when `date` is in [today - MAX_BACKFILL_DAYS, today], else the refusal. */
 export function entryDateError(date: string, today: string): string | null {
