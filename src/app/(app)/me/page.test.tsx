@@ -166,12 +166,13 @@ describe('MePage', () => {
     expect(screen.getByTestId('friends-see-controls')).toHaveTextContent('private|false')
   })
 
-  it('lists Daily check-in, Settings, Integrations and Tokens, in that order, under Account', async () => {
+  it('lists Daily check-in, Goals, Settings, Integrations and Tokens, in that order, under Account', async () => {
     await renderMe()
     const nav = screen.getByRole('navigation', { name: 'Account' })
     const links = within(nav).getAllByRole('link')
     expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
       ['Daily check-in', '/reflections#day-check-in'],
+      ['Goals', '/goals'],
       ['Settings', '/settings'],
       ['Integrations', '/settings#integrations'],
       ['Tokens42', '/tokens'],

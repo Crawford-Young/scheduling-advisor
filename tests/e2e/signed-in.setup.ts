@@ -28,6 +28,9 @@ const WARM_ROUTES = [
   '/tokens',
   '/reflections',
   '/me',
+  // Goals (cybond-specs#39): the list and the builder (a goal page needs a goal).
+  '/goals',
+  '/goals/new',
   `/u/${SEEDED_USER.username}`,
   // The owner's friend preview (cybond-specs#17), the profile page's other branch.
   `/u/${SEEDED_USER.username}?as=friend`,

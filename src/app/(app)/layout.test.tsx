@@ -241,12 +241,16 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     ['Me', '/me'],
   ]
 
-  it('lists the five destinations in the sidebar, and nothing else', async () => {
+  it('lists the five destinations plus Goals in the sidebar, and nothing else', async () => {
     await renderLayout()
 
     const sidebar = screen.getByLabelText('Main sidebar')
     const links = within(sidebar).getAllByRole('link')
-    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual(NAV)
+    expect(links.map((link) => [link.textContent, link.getAttribute('href')])).toEqual([
+      ...NAV.slice(0, 2),
+      ['Goals', '/goals'],
+      ...NAV.slice(2),
+    ])
   })
 
   it('keeps Me lit on Tokens, Settings and the member’s own profile', async () => {
@@ -256,7 +260,7 @@ describe('AppLayout navigation (company-ops#31 track 1b)', () => {
     expect(me).toHaveAttribute('data-prefixes', '/me /tokens /settings /u/ada')
   })
 
-  it('shows the same five as a tab bar for phones', async () => {
+  it('shows the five, without Goals, as a tab bar for phones', async () => {
     await renderLayout()
 
     const bar = screen.getByRole('navigation', { name: 'Main' })

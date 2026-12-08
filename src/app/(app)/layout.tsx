@@ -19,7 +19,7 @@ import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
 import type { Viewport } from 'next'
 import React from 'react'
-import { navItemsFor } from '@/lib/app-nav'
+import { navItemsFor, sidebarNavFor } from '@/lib/app-nav'
 import { BottomTabBar } from '@/components/ui-shims/bottom-tab-bar'
 import { TOAST_MOBILE_BOTTOM } from '@/lib/tab-bar'
 import { FeedbackSlot } from '@/components/feedback/feedback-slot'
@@ -48,6 +48,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   // a null username gets one here, on the first signed-in page they open.
   const username = await ensureDefaultUsername(session.user.id)
   const navItems = navItemsFor(username)
+  const sidebarItems = sidebarNavFor(username)
   const sidebarHeader = (
     <div className="border-border flex h-14 shrink-0 items-center gap-2.5 border-b px-4">
       <BrandCrest className={SIDEBAR_CREST_CLASS} />
@@ -127,7 +128,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
               footer={sidebarFooter}
               collapsedFooter={sidebarCollapsedFooter}
             >
-              {navItems.map((item) => (
+              {sidebarItems.map((item) => (
                 <ActiveSidebarItem
                   key={item.href}
                   icon={<item.icon className="h-4 w-4" />}
