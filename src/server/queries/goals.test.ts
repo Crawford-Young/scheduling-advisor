@@ -45,6 +45,8 @@ vi.mock('@/db/schema', () => {
       'targetDate',
       'archivedAt',
       'createdAt',
+      'kind',
+      'doneEventId',
     ]),
     goalTargets: table('goalTargets', ['userId', 'goalId', 'position']),
     measures: table('measures', ['id', 'userId', 'name', 'dimension', 'freeUnit']),
@@ -61,7 +63,7 @@ vi.mock('@/db/schema', () => {
     users: table('users', ['id', 'massUnit', 'distanceUnit']),
     goalSeriesLinks: table('goalSeriesLinks', ['goalId', 'userId', 'seriesId', 'promptMeasureId']),
     eventSeries: table('eventSeries', ['id', 'userId', 'title']),
-    events: table('events', ['id', 'userId', 'seriesId']),
+    events: table('events', ['id', 'userId', 'seriesId', 'title', 'startAt', 'status']),
   }
 })
 vi.mock('drizzle-orm', () => ({
@@ -99,7 +101,22 @@ const GOAL = {
   startedOn: '2027-01-03',
   targetDate: null,
   archivedAt: null,
+  kind: 'ongoing',
+  doneEventId: null,
 }
+/** What the query returns for GOAL: the done event resolved, its raw id dropped. */
+const OWNED = {
+  id: GOAL_ID,
+  title: 'Run',
+  startedOn: '2027-01-03',
+  targetDate: null,
+  archivedAt: null,
+  kind: 'ongoing',
+  doneEvent: null,
+}
+const EVENT_ID = '44444444-4444-4444-8444-444444444444'
+const RACE_AT = new Date('2027-04-04T08:00:00Z')
+const MILESTONE = { ...GOAL, kind: 'milestone', targetDate: '2027-04-04', doneEventId: EVENT_ID }
 const TARGET = {
   id: 't-1',
   goalId: GOAL_ID,
@@ -162,7 +179,7 @@ describe('getGoals', () => {
     expect(result).toEqual({
       today: '2027-02-18',
       prefs: { massUnit: 'lb', distanceUnit: 'mi' },
-      goals: [{ ...GOAL, targets: [TARGET], links: [OWNER_LINK] }],
+      goals: [{ ...OWNED, targets: [TARGET], links: [OWNER_LINK] }],
       measures: [{ ...MEASURE, entries: [OLDER, NEWER] }],
     })
     expectOwnerScoped()
@@ -198,8 +215,45 @@ describe('getGoals', () => {
   it('skips the measure read for a goal with no targets', async () => {
     queue('goals', [GOAL])
     queue('goalTargets', [])
-    expect((await getGoals())?.goals).toEqual([{ ...GOAL, targets: [], links: [] }])
+    expect((await getGoals())?.goals).toEqual([{ ...OWNED, targets: [], links: [] }])
     expect(state.chains.some((c) => c.table === 'measures')).toBe(false)
+  })
+
+  it('reads no event when no goal has a done event', async () => {
+    queue('goals', [GOAL])
+    await getGoals()
+    expect(state.chains.some((c) => c.table === 'events')).toBe(false)
+  })
+
+  it('reads a milestone’s kind, target date and its done event’s completion, owner-scoped', async () => {
+    const other = { ...MILESTONE, id: 'g-2', doneEventId: 'e-other' }
+    queue('goals', [MILESTONE, other, GOAL])
+    queue('events', [
+      { id: EVENT_ID, title: 'Marathon', startAt: RACE_AT, status: 'completed' },
+      { id: 'e-other', title: '10K', startAt: null, status: 'pending' },
+    ])
+    const result = await getGoals()
+    expect(result?.goals.map((g) => [g.kind, g.targetDate, g.doneEvent])).toEqual([
+      [
+        'milestone',
+        '2027-04-04',
+        { id: EVENT_ID, title: 'Marathon', startAt: RACE_AT, completed: true },
+      ],
+      ['milestone', '2027-04-04', { id: 'e-other', title: '10K', startAt: null, completed: false }],
+      ['ongoing', null, null],
+    ])
+    expect(result?.goals[0]).not.toHaveProperty('doneEventId')
+    expect(state.chains.find((c) => c.table === 'events')?.where).toEqual({
+      and: [{ eq: ['events.userId', USER] }, { in: ['events.id', [EVENT_ID, 'e-other']] }],
+    })
+    expectOwnerScoped()
+  })
+
+  it('reads a done event that is not the caller’s own as none', async () => {
+    // The user-bound event read returns no row for an id owned by someone else.
+    queue('goals', [MILESTONE])
+    queue('events', [])
+    expect((await getGoals())?.goals[0]?.doneEvent).toBeNull()
   })
 
   it('stamps today in the viewer zone', async () => {
@@ -231,7 +285,7 @@ describe('getGoal', () => {
     queue('measures', [MEASURE])
     queue('measureEntries', [OLDER])
     const result = await getGoal(GOAL_ID)
-    expect(result?.goal).toEqual({ ...GOAL, archivedAt: OCCURRED, targets: [TARGET], links: [] })
+    expect(result?.goal).toEqual({ ...OWNED, archivedAt: OCCURRED, targets: [TARGET], links: [] })
     expect(result?.measures).toEqual([{ ...MEASURE, entries: [OLDER] }])
     expectOwnerScoped()
     const where = JSON.stringify(state.chains.find((c) => c.table === 'goals')?.where)

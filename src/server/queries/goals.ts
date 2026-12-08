@@ -15,7 +15,7 @@ import {
 } from '@/db/schema'
 import { localDateKey } from '@/lib/check-in-prompt'
 import type { StatusEntry, StatusGoal, StatusTarget } from '@/lib/goals/status'
-import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
+import { MAX_ENTRIES_READ, type GoalKind } from '@/lib/schemas/goals'
 import { DEFAULT_UNIT_PREFS, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
@@ -42,10 +42,21 @@ export interface OwnerLink {
   readonly promptMeasureId: string | null
 }
 
+/** A milestone's done event (the race itself); completing it achieves the goal. */
+export interface OwnerDoneEvent {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date | null
+  readonly completed: boolean
+}
+
 export interface OwnerGoal extends StatusGoal {
   readonly id: string
   readonly title: string
   readonly archivedAt: Date | null
+  readonly kind: GoalKind
+  /** Null when the goal has none (or it was deleted: the FK nulls the id). */
+  readonly doneEvent: OwnerDoneEvent | null
   /** In display order. */
   readonly targets: readonly OwnerTarget[]
   /** By series title. */
@@ -98,6 +109,8 @@ const goalColumns = {
   startedOn: goals.startedOn,
   targetDate: goals.targetDate,
   archivedAt: goals.archivedAt,
+  kind: goals.kind,
+  doneEventId: goals.doneEventId,
 }
 
 const measureColumns = {
@@ -162,9 +175,13 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
   if (goalRows.length === 0) return { goals: [], measures: [] }
   const goalIds = goalRows.map((g) => g.id)
 
-  const [targetRows, linkRows] = await Promise.all([
+  const [targetRows, linkRows, doneEvents] = await Promise.all([
     targetsOf(userId, goalIds),
     linksOf(userId, goalIds),
+    doneEventsOf(
+      userId,
+      goalRows.flatMap((g) => (g.doneEventId === null ? [] : [g.doneEventId])),
+    ),
   ])
   const measureIds = [...new Set(targetRows.map((t) => t.measureId))]
   const measureRows =
@@ -178,8 +195,9 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
     measureRows.map(async (m) => ({ ...m, entries: await entriesOf(userId, m.id) })),
   )
   return {
-    goals: goalRows.map((g) => ({
+    goals: goalRows.map(({ doneEventId, ...g }) => ({
       ...g,
+      doneEvent: doneEvents.find((e) => e.id === doneEventId) ?? null,
       targets: targetRows.filter((t) => t.goalId === g.id),
       links: linkRows
         .filter((l) => l.goalId === g.id)
@@ -187,6 +205,19 @@ async function loadGoals(userId: string, filter: SQL | undefined): Promise<Loade
     })),
     measures: withEntries,
   }
+}
+
+/**
+ * The goals' done events. `done_event_id` is a plain FK, so the read binds the
+ * caller again: an event that is not theirs is no done event.
+ */
+async function doneEventsOf(userId: string, eventIds: string[]): Promise<OwnerDoneEvent[]> {
+  if (eventIds.length === 0) return []
+  const rows = await db
+    .select({ id: events.id, title: events.title, startAt: events.startAt, status: events.status })
+    .from(events)
+    .where(and(eq(events.userId, userId), inArray(events.id, eventIds)))
+  return rows.map(({ status, ...event }) => ({ ...event, completed: status === 'completed' }))
 }
 
 function targetsOf(userId: string, goalIds: string[]): Promise<OwnerTarget[]> {

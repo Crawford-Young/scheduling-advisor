@@ -1,4 +1,9 @@
-import type { CreateGoalInput, NewMeasureInput, TargetInput } from '@/lib/schemas/goals'
+import type {
+  CreateGoalRequest,
+  NewMeasureInput,
+  SLICE_1_TARGET_KINDS,
+  TargetInput,
+} from '@/lib/schemas/goals'
 import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 
 // The goal builder's form state and its conversion to `createGoal` input
@@ -6,7 +11,8 @@ import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@
 // units and converted with `toCanonical` here, so the server only ever sees
 // canonical values. The server re-validates everything (strict Zod).
 
-export type DraftKind = TargetInput['kind']
+/** The kinds the hand-built form offers: every kind but `checkpoint`. */
+export type DraftKind = (typeof SLICE_1_TARGET_KINDS)[number]
 export type DraftWindow = TargetInput['window']
 export type DraftAggregation = TargetInput['aggregation']
 
@@ -40,7 +46,7 @@ export interface ExistingMeasure {
 /** Field errors keyed `title` or `<draft key>.<field>`. */
 export type DraftErrors = Readonly<Record<string, string>>
 
-export type BuildResult = { readonly input: CreateGoalInput } | { readonly errors: DraftErrors }
+export type BuildResult = { readonly input: CreateGoalRequest } | { readonly errors: DraftErrors }
 
 export const NEW_MEASURE = 'new'
 const MAINTAIN_KINDS: ReadonlySet<DraftKind> = new Set(['above', 'below', 'range'])

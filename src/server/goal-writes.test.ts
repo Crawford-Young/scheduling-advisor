@@ -4,15 +4,29 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   ...(await importOriginal<typeof import('drizzle-orm')>()),
   and: (...args: unknown[]) => ({ and: args }),
   eq: (col: { name: string }, val: unknown) => ({ eq: [col.name, val] }),
+  or: (...args: unknown[]) => ({ or: args }),
+  inArray: (col: { name?: string }, vals: unknown) => ({ in: [col.name ?? 'lower(name)', vals] }),
 }))
 import { goalTargets, goals, measures } from '@/db/schema'
-import { replaceGoal, writeNewGoal, type GoalWriteDb, type GoalWritePlan } from './goal-writes'
+import {
+  replaceGoal,
+  resolveKeyedMeasures,
+  writeNewGoal,
+  type GoalWriteDb,
+  type GoalWritePlan,
+} from './goal-writes'
 
 // A recording stand-in for drizzle: each builder call returns a tagged query
 // object, so the test can read the batch's statements in order.
-function fakeDb(): { db: GoalWriteDb; batch: ReturnType<typeof vi.fn> } {
+function fakeDb(owned: unknown[] = []): {
+  db: GoalWriteDb
+  batch: ReturnType<typeof vi.fn>
+  selectWhere: ReturnType<typeof vi.fn>
+} {
   const batch = vi.fn().mockResolvedValue([])
+  const selectWhere = vi.fn().mockResolvedValue(owned)
   const db = {
+    select: () => ({ from: () => ({ where: selectWhere }) }),
     insert: (table: unknown) => ({
       values: (values: unknown) => ({ op: 'insert', table, values }),
     }),
@@ -22,7 +36,7 @@ function fakeDb(): { db: GoalWriteDb; batch: ReturnType<typeof vi.fn> } {
     delete: (table: unknown) => ({ where: (where: unknown) => ({ op: 'delete', table, where }) }),
     batch,
   }
-  return { db: db as unknown as GoalWriteDb, batch }
+  return { db: db as unknown as GoalWriteDb, batch, selectWhere }
 }
 
 const NOW = new Date('2026-12-08T03:00:00Z')
@@ -61,6 +75,8 @@ describe('writeNewGoal', () => {
       title: 'Run every week',
       kind: 'ongoing',
       startedOn: '2026-12-07',
+      targetDate: null,
+      templateKeys: [],
       createdAt: NOW,
       updatedAt: NOW,
     })
@@ -71,6 +87,7 @@ describe('writeNewGoal', () => {
         name: 'Run distance',
         dimension: 'distance',
         freeUnit: null,
+        key: null,
         createdAt: NOW,
         updatedAt: NOW,
       },
@@ -87,6 +104,25 @@ describe('writeNewGoal', () => {
         updatedAt: NOW,
       },
     ])
+  })
+
+  it('writes a milestone with its target date, template keys and keyed measures', async () => {
+    const { db, batch } = fakeDb()
+    await writeNewGoal(db, {
+      ...PLAN,
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      templateKeys: ['marathon'],
+      measures: [{ ...PLAN.measures[0]!, key: 'run_distance' }],
+      startedOn: '2026-12-07',
+    })
+    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    expect(queries[0]?.values).toMatchObject({
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      templateKeys: ['marathon'],
+    })
+    expect(queries[1]?.values).toMatchObject([{ id: 'm-1', key: 'run_distance' }])
   })
 
   it('skips the measures insert when every target reads an existing measure', async () => {
@@ -117,7 +153,14 @@ describe('replaceGoal', () => {
       ['insert', measures],
       ['insert', goalTargets],
     ])
-    expect(queries[0]?.set).toEqual({ title: 'Run every week', updatedAt: NOW })
+    // An ongoing goal has no target date and no done event; provenance is kept.
+    expect(queries[0]?.set).toEqual({
+      title: 'Run every week',
+      kind: 'ongoing',
+      targetDate: null,
+      doneEventId: null,
+      updatedAt: NOW,
+    })
     // Both the update and the delete bind the goal id AND the session user.
     expect(queries[0]?.where).toEqual({
       and: [{ eq: ['id', 'g-1'] }, { eq: ['user_id', 'user-1'] }],
@@ -132,5 +175,92 @@ describe('replaceGoal', () => {
     await replaceGoal(db, { ...PLAN, measures: [] })
     const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
     expect(queries.map((q) => q.op)).toEqual(['update', 'delete', 'insert'])
+  })
+})
+
+describe('replaceGoal on a milestone', () => {
+  it('sets the kind, target date and sent template keys, and keeps the done event', async () => {
+    const { db, batch } = fakeDb()
+    await replaceGoal(db, {
+      ...PLAN,
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      templateKeys: ['marathon'],
+    })
+    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    expect(queries[0]?.set).toEqual({
+      title: 'Run every week',
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      templateKeys: ['marathon'],
+      updatedAt: NOW,
+    })
+  })
+})
+
+describe('resolveKeyedMeasures', () => {
+  const RUN = { id: 'm-1', name: 'Run distance', dimension: 'distance', freeUnit: null } as const
+  const KEYED = { ...RUN, key: 'run_distance' } as const
+  const rows = { measures: [KEYED], targets: [TARGET, { ...TARGET, measureId: 'm-9' }] }
+
+  it('reads nothing and changes nothing when no new measure carries a key', async () => {
+    const { db, selectWhere } = fakeDb()
+    const plain = { measures: [RUN, { ...RUN, id: 'm-2', key: null }], targets: [TARGET] }
+    expect(await resolveKeyedMeasures(db, 'user-1', plain)).toEqual(plain)
+    expect(selectWhere).not.toHaveBeenCalled()
+  })
+
+  it('keeps a keyed measure as new when the caller has none like it', async () => {
+    const { db, selectWhere } = fakeDb([])
+    expect(await resolveKeyedMeasures(db, 'user-1', rows)).toEqual(rows)
+    // Owner-bound: the caller's rows with that key, or that name.
+    expect(selectWhere).toHaveBeenCalledWith({
+      and: [
+        { eq: ['user_id', 'user-1'] },
+        { or: [{ in: ['key', ['run_distance']] }, { in: ['lower(name)', ['run distance']] }] },
+      ],
+    })
+  })
+
+  it('reuses the caller’s measure with that key and remaps its targets', async () => {
+    const owned = [
+      { id: 'named', key: null, name: 'Run distance', dimension: 'distance' },
+      { id: 'keyed', key: 'run_distance', name: 'Running', dimension: 'distance' },
+    ]
+    const { db } = fakeDb(owned)
+    expect(await resolveKeyedMeasures(db, 'user-1', rows)).toEqual({
+      measures: [],
+      targets: [
+        { ...TARGET, measureId: 'keyed' },
+        { ...TARGET, measureId: 'm-9' },
+      ],
+    })
+  })
+
+  it('falls back to the caller’s same-name, same-dimension measure', async () => {
+    const owned = [{ id: 'named', key: null, name: 'RUN Distance', dimension: 'distance' }]
+    const { db } = fakeDb(owned)
+    const result = await resolveKeyedMeasures(db, 'user-1', rows)
+    expect(result.measures).toEqual([])
+    expect(result.targets[0]?.measureId).toBe('named')
+  })
+
+  it('does not reuse a same-name measure of another dimension (the name index refuses it)', async () => {
+    const owned = [{ id: 'named', key: null, name: 'Run distance', dimension: 'duration' }]
+    const { db } = fakeDb(owned)
+    expect(await resolveKeyedMeasures(db, 'user-1', rows)).toEqual(rows)
+  })
+
+  it('resolves each keyed measure on its own and leaves unkeyed ones new', async () => {
+    const sleep = { id: 'm-2', name: 'Sleep', dimension: 'duration', freeUnit: null, key: 'sleep' }
+    const plain = { id: 'm-3', name: 'Mood', dimension: 'count', freeUnit: null } as const
+    const owned = [{ id: 'keyed', key: 'run_distance', name: 'Running', dimension: 'distance' }]
+    const { db } = fakeDb(owned)
+    const result = await resolveKeyedMeasures(db, 'user-1', {
+      measures: [KEYED, sleep, plain] as never,
+      targets: [TARGET, { ...TARGET, measureId: 'm-2' }, { ...TARGET, measureId: 'm-3' }],
+    })
+    expect(result.measures).toEqual([sleep, plain])
+    expect(result.targets.map((t) => t.measureId)).toEqual(['keyed', 'm-2', 'm-3'])
   })
 })

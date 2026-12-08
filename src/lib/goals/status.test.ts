@@ -706,6 +706,62 @@ describe('reach targets', () => {
   })
 })
 
+describe('a checkpoint is judged exactly as a reach with the same due date (design §2.3)', () => {
+  // §2.3: "a reach that must have dueOn". So the due-cut final period of an
+  // "at most" checkpoint follows the reach rules: it can fail, and it can meet
+  // only when the span held no whole period (#229). Due Wed Jan 20 2027.
+  const atMost = {
+    window: 'week' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 600,
+    dueOn: '2027-01-20',
+  }
+  const both = (
+    extra: Partial<StatusTarget>,
+    entries: readonly StatusEntry[],
+    today: string,
+  ): { checkpoint: TargetStatusResult; reach: TargetStatusResult } => ({
+    checkpoint: status({ ...atMost, ...extra, kind: 'checkpoint' }, entries, today),
+    reach: status({ ...atMost, ...extra, kind: 'reach' }, entries, today),
+  })
+
+  it('a pass in the due-cut week does not meet it when a whole week failed', () => {
+    const entries = [entry('2027-01-05', 700), entry('2027-01-12', 650), entry('2027-01-19', 200)]
+    const { checkpoint, reach } = both({}, entries, '2027-01-25')
+    expect(checkpoint).toMatchObject({ status: 'missed', metOn: null })
+    expect(checkpoint.periods.at(-1)).toMatchObject({
+      start: '2027-01-17',
+      end: '2027-01-20',
+      passed: null,
+      partial: true,
+    })
+    expect(checkpoint).toEqual(reach)
+  })
+
+  it('a whole week under the limit meets it, as on a reach', () => {
+    const entries = [entry('2027-01-05', 100), entry('2027-01-19', 200)]
+    const { checkpoint, reach } = both({}, entries, '2027-01-25')
+    expect(checkpoint).toMatchObject({ status: 'met', progress: 1 })
+    expect(checkpoint).toEqual(reach)
+  })
+
+  it('the due-cut week can meet it only when the span held no whole week (#229)', () => {
+    // Starts Mon Jan 18: the span is Jan 18-20, inside one week.
+    const cut = { startsOn: '2027-01-18' }
+    const under = both(cut, [entry('2027-01-19', 200)], '2027-01-25')
+    expect(under.checkpoint).toMatchObject({ status: 'met', progress: 1 })
+    expect(under.checkpoint).toEqual(under.reach)
+    // Before the due date is over, nothing is met yet.
+    const early = both(cut, [entry('2027-01-19', 200)], '2027-01-20')
+    expect(early.checkpoint.status).not.toBe('met')
+    expect(early.checkpoint).toEqual(early.reach)
+    const over = both(cut, [entry('2027-01-19', 700)], '2027-01-25')
+    expect(over.checkpoint).toMatchObject({ status: 'missed', metOn: null })
+    expect(over.checkpoint).toEqual(over.reach)
+  })
+})
+
 describe('bucketed achievement periods cut by the due date or the start (PR #226 review)', () => {
   const weeklySum = {
     kind: 'reach' as const,

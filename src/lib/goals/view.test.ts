@@ -55,6 +55,8 @@ function goal(targets: OwnerTarget[], archivedAt: Date | null = null): OwnerGoal
     startedOn: '2027-01-03',
     targetDate: null,
     archivedAt,
+    kind: 'ongoing',
+    doneEvent: null,
     targets,
     links: [],
   }
@@ -502,5 +504,73 @@ describe('buildMeasureViews', () => {
     })
     expect(view?.entries[1]).toMatchObject({ dateLabel: 'Feb 14, 2027', amount: '11.18 mi' })
     expect(view?.entries[1]?.note).toBeNull()
+  })
+})
+
+describe('buildGoalView for a milestone (design §2.5)', () => {
+  const RACE_AT = new Date('2027-04-04T08:00:00Z')
+  const race = (completed: boolean): NonNullable<OwnerGoal['doneEvent']> => ({
+    id: 'ev1',
+    title: 'Marathon',
+    startAt: RACE_AT,
+    completed,
+  })
+  const longRun = target({
+    kind: 'reach',
+    aggregation: 'max',
+    comparator: 'gte',
+    value: 32,
+    dueOn: '2027-04-04',
+  })
+  const milestone = (doneEvent: OwnerGoal['doneEvent']): OwnerGoal => ({
+    ...goal([longRun]),
+    kind: 'milestone',
+    targetDate: '2027-04-04',
+    doneEvent,
+  })
+  const short = [measure({ entries: [entry('2027-02-01', 10)] })]
+  const reached = [measure({ entries: [entry('2027-02-01', 33)] })]
+  const view = (
+    g: OwnerGoal,
+    measures: OwnerMeasure[],
+    today: string,
+  ): ReturnType<typeof buildGoalView> => buildGoalView(g, measures, today, DEFAULT_UNIT_PREFS)
+
+  it('carries the kind, target date and done event to the page', () => {
+    expect(view(milestone(race(false)), short, '2027-02-02')).toMatchObject({
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      doneEvent: { id: 'ev1', title: 'Marathon', startAt: RACE_AT, completed: false },
+    })
+    expect(view(goal([longRun]), short, '2027-02-02')).toMatchObject({
+      kind: 'ongoing',
+      targetDate: null,
+      doneEvent: null,
+    })
+  })
+
+  it('is met at 100% once the done event is completed, whatever the targets say', () => {
+    expect(view(milestone(race(true)), short, '2027-02-02')).toMatchObject({
+      status: 'met',
+      progressPercent: 100,
+    })
+  })
+
+  it('is not met by its targets alone while a done event is still pending', () => {
+    expect(view(milestone(race(false)), reached, '2027-02-02').status).not.toBe('met')
+  })
+
+  it('with no done event, is met once every achievement target is', () => {
+    expect(view(milestone(null), reached, '2027-02-02')).toMatchObject({
+      status: 'met',
+      progressPercent: 100,
+    })
+    // The same targets on an ongoing goal never read met as a whole.
+    expect(view(goal([longRun]), reached, '2027-02-02').status).toBe('maintained')
+  })
+
+  it('is missed after its target date when not met', () => {
+    expect(view(milestone(race(false)), short, '2027-04-05').status).toBe('missed')
+    expect(view(milestone(race(false)), short, '2027-04-04').status).not.toBe('missed')
   })
 })

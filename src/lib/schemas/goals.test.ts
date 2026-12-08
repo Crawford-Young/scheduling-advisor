@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { AGGREGATIONS, MEASURE_DIMENSIONS, TARGET_KINDS, TARGET_WINDOWS } from '@/db/schema'
+import { AGGREGATIONS, MEASURE_DIMENSIONS, TARGET_KINDS, TARGET_WINDOWS, goals } from '@/db/schema'
 import {
   GOAL_AGGREGATIONS,
+  GOAL_KINDS,
   GOAL_MEASURE_DIMENSIONS,
+  GOAL_TARGET_KINDS,
   GOAL_TARGET_WINDOWS,
+  MAX_TEMPLATE_KEYS,
+  MEASURE_KEYS,
+  TARGET_DATE_ERROR,
   SLICE_1_TARGET_KINDS,
   BACKFILL_ERROR,
   FUTURE_ENTRY_ERROR,
@@ -26,6 +31,8 @@ import {
   linkSeriesSchema,
   logCheckInMeasuresSchema,
   logMeasureEntrySchema,
+  setGoalDoneEventSchema,
+  targetDateError,
   targetStartError,
   unlinkSeriesSchema,
   updateGoalSchema,
@@ -77,6 +84,12 @@ describe('enum mirrors', () => {
     expect(GOAL_TARGET_WINDOWS).toEqual(TARGET_WINDOWS)
     expect(GOAL_AGGREGATIONS).toEqual(AGGREGATIONS)
     expect(SLICE_1_TARGET_KINDS).toEqual(TARGET_KINDS.filter((kind) => kind !== 'checkpoint'))
+    expect(GOAL_TARGET_KINDS).toEqual(TARGET_KINDS)
+    expect(GOAL_KINDS).toEqual(goals.kind.enumValues)
+  })
+
+  it('names the four template measure keys (design §4.1)', () => {
+    expect(MEASURE_KEYS).toEqual(['body_weight', 'run_distance', 'sleep', 'pages_read'])
   })
 })
 
@@ -106,9 +119,100 @@ describe('createGoalSchema', () => {
     expect(ok(goal({ measures: [{ ...RUN, userId: 'u' }] }))).toBe(false)
   })
 
-  it('refuses milestone goals and checkpoint targets in slice 1', () => {
-    expect(ok(goal({ kind: 'milestone' }))).toBe(false)
-    expect(ok(target({ kind: 'checkpoint', comparator: 'gte', dueOn: '2027-01-31' }))).toBe(false)
+  describe('milestone goals', () => {
+    const CHECKPOINT = {
+      kind: 'checkpoint',
+      window: 'entry',
+      aggregation: 'max',
+      comparator: 'gte',
+      value: 10,
+      dueOn: '2027-01-31',
+    }
+    const milestone = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      goal({ kind: 'milestone', targetDate: '2027-04-04', ...overrides })
+    const checkpoint = (overrides: Record<string, unknown> = {}): Record<string, unknown> =>
+      milestone({ targets: [{ ...WEEKLY, ...CHECKPOINT, ...overrides }] })
+
+    it('accept a target date, and keep it on the parsed goal', () => {
+      const parsed = createGoalSchema.parse(milestone())
+      expect(parsed.kind).toBe('milestone')
+      expect(parsed.targetDate).toBe('2027-04-04')
+    })
+
+    it('need a target date, which an ongoing goal never has', () => {
+      expect(ok(goal({ kind: 'milestone' }))).toBe(false)
+      expect(ok(milestone({ targetDate: '2027-02-30' }))).toBe(false)
+      expect(ok(goal({ targetDate: '2027-04-04' }))).toBe(false)
+      expect(ok(goal({ kind: 'ongoing', targetDate: '2027-04-04' }))).toBe(false)
+      expect(ok(goal({ kind: 'someday' }))).toBe(false)
+    })
+
+    it('take checkpoint targets, which an ongoing goal refuses', () => {
+      expect(ok(checkpoint())).toBe(true)
+      expect(ok(target(CHECKPOINT))).toBe(false)
+    })
+
+    it('need a due date and a comparator on a checkpoint', () => {
+      expect(ok(checkpoint({ dueOn: undefined }))).toBe(false)
+      expect(ok(checkpoint({ comparator: undefined }))).toBe(false)
+      expect(ok(checkpoint({ comparator: 'lte', window: 'week', aggregation: 'sum' }))).toBe(true)
+    })
+
+    it('keep the dated-target rules on a checkpoint', () => {
+      expect(ok(checkpoint({ baseline: 6 }))).toBe(true)
+      expect(ok(checkpoint({ startsOn: '2027-01-31' }))).toBe(false)
+      expect(ok(checkpoint({ valueHi: 12 }))).toBe(false)
+      expect(ok(checkpoint({ value: -1 }))).toBe(false)
+    })
+
+    it('still take the ongoing target kinds, and stay strict', () => {
+      expect(ok(milestone())).toBe(true)
+      expect(ok(milestone({ userId: 'u' }))).toBe(false)
+      expect(ok(milestone({ doneEventId: MEASURE_ID }))).toBe(false)
+    })
+  })
+
+  describe('template provenance and keyed measures', () => {
+    it('defaults templateKeys to none and keeps the ones sent', () => {
+      expect(createGoalSchema.parse(goal()).templateKeys).toEqual([])
+      const parsed = createGoalSchema.parse(goal({ templateKeys: ['marathon', 'lose_weight'] }))
+      expect(parsed.templateKeys).toEqual(['marathon', 'lose_weight'])
+    })
+
+    it('refuses template keys that are not short distinct slugs, or too many', () => {
+      expect(ok(goal({ templateKeys: ['Marathon!'] }))).toBe(false)
+      expect(ok(goal({ templateKeys: [''] }))).toBe(false)
+      expect(ok(goal({ templateKeys: ['x'.repeat(41)] }))).toBe(false)
+      expect(ok(goal({ templateKeys: ['marathon', 'marathon'] }))).toBe(false)
+      expect(ok(goal({ templateKeys: 'marathon' }))).toBe(false)
+      const many = Array.from({ length: MAX_TEMPLATE_KEYS + 1 }, (_, i) => `t${i}`)
+      expect(ok(goal({ templateKeys: many }))).toBe(false)
+      expect(ok(goal({ templateKeys: many.slice(1) }))).toBe(true)
+    })
+
+    it('takes a new measure carrying one of the template measure keys', () => {
+      const parsed = createGoalSchema.parse(goal({ measures: [{ ...RUN, key: 'run_distance' }] }))
+      expect(parsed.measures[0]?.key).toBe('run_distance')
+      expect(createGoalSchema.parse(goal()).measures[0]?.key).toBeUndefined()
+      expect(ok(goal({ measures: [{ ...RUN, key: 'steps' }] }))).toBe(false)
+    })
+
+    it('refuses two new measures with the same key', () => {
+      const other = { id: OTHER_ID, name: 'Long run', dimension: 'distance', key: 'run_distance' }
+      const targets = [WEEKLY, { ...WEEKLY, measureId: OTHER_ID }]
+      expect(ok(goal({ measures: [{ ...RUN, key: 'run_distance' }, other], targets }))).toBe(false)
+      expect(
+        ok(
+          goal({
+            measures: [
+              { ...RUN, key: 'run_distance' },
+              { ...other, key: 'sleep' },
+            ],
+            targets,
+          }),
+        ),
+      ).toBe(true)
+    })
   })
 
   it('needs 1 to MAX_TARGETS_PER_GOAL targets', () => {
@@ -236,6 +340,46 @@ describe('updateGoalSchema', () => {
 
   it('rejects a userId key', () => {
     expect(updateGoalSchema.safeParse({ ...goal(), id: GOAL_ID, userId: 'u' }).success).toBe(false)
+  })
+
+  it('takes a milestone with its target date and checkpoints', () => {
+    const input = {
+      ...goal({ kind: 'milestone', targetDate: '2027-04-04' }),
+      id: GOAL_ID,
+    }
+    expect(updateGoalSchema.parse(input)).toMatchObject({
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+    })
+    expect(updateGoalSchema.safeParse({ ...input, targetDate: undefined }).success).toBe(false)
+  })
+
+  it('leaves templateKeys unset unless sent, so an edit keeps the provenance', () => {
+    expect(updateGoalSchema.parse({ ...goal(), id: GOAL_ID }).templateKeys).toBeUndefined()
+    expect(
+      updateGoalSchema.parse({ ...goal(), id: GOAL_ID, templateKeys: ['marathon'] }).templateKeys,
+    ).toEqual(['marathon'])
+  })
+})
+
+describe('setGoalDoneEventSchema', () => {
+  it('takes a goal id and an event id or null, strictly', () => {
+    const ok2 = (input: unknown): boolean => setGoalDoneEventSchema.safeParse(input).success
+    expect(ok2({ goalId: GOAL_ID, eventId: OTHER_ID })).toBe(true)
+    expect(ok2({ goalId: GOAL_ID, eventId: null })).toBe(true)
+    expect(ok2({ goalId: GOAL_ID })).toBe(false)
+    expect(ok2({ goalId: 'nope', eventId: null })).toBe(false)
+    expect(ok2({ goalId: GOAL_ID, eventId: 'nope' })).toBe(false)
+    expect(ok2({ goalId: GOAL_ID, eventId: null, userId: 'u' })).toBe(false)
+  })
+})
+
+describe('targetDateError', () => {
+  it('needs a milestone date after the day it is compared with', () => {
+    expect(targetDateError('2027-04-04', '2027-04-03')).toBeNull()
+    expect(targetDateError('2027-04-04', '2027-04-04')).toBe(TARGET_DATE_ERROR)
+    expect(targetDateError('2027-04-03', '2027-04-04')).toBe(TARGET_DATE_ERROR)
+    expect(targetDateError(undefined, '2027-04-04')).toBeNull()
   })
 })
 

@@ -120,6 +120,11 @@ export interface GoalView {
   readonly id: string
   readonly title: string
   readonly archived: boolean
+  readonly kind: OwnerGoal['kind']
+  /** A milestone's date; null for an ongoing goal. */
+  readonly targetDate: string | null
+  /** A milestone's done event, when it has one. */
+  readonly doneEvent: OwnerGoal['doneEvent']
   readonly status: TargetStatus
   readonly progressPercent: number
   readonly targets: readonly TargetView[]
@@ -357,16 +362,19 @@ export function buildGoalView(
     return { kind: target.kind, result, view }
   })
   const rollUp = rollUpGoal({
-    kind: 'ongoing',
+    kind: goal.kind,
     targetDate: goal.targetDate,
     today,
-    doneEventCompleted: null,
+    doneEventCompleted: goal.doneEvent?.completed ?? null,
     targets,
   })
   return {
     id: goal.id,
     title: goal.title,
     archived: goal.archivedAt !== null,
+    kind: goal.kind,
+    targetDate: goal.targetDate,
+    doneEvent: goal.doneEvent,
     status: rollUp.status,
     progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),

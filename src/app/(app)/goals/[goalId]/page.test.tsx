@@ -60,6 +60,8 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
       title: 'Run more',
       startedOn: '2027-02-14',
       targetDate: null,
+      kind: 'ongoing',
+      doneEvent: null,
       archivedAt,
       links: [],
       targets: [
