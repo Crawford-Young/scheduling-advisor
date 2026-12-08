@@ -26,8 +26,13 @@ const idsSchema = z
 // A stored-fixed row is refused unless the call says a person confirmed it.
 const allowFixed = z.boolean().optional()
 
+// Millisecond ISO times only (Date#toISOString): Postgres would keep a finer
+// time, which no Date the app reads back can represent.
+const MOVE_TIME_PRECISION = 3
+const moveTime = z.iso.datetime({ precision: MOVE_TIME_PRECISION })
+
 const moveSchema = z
-  .object({ id: z.uuid(), startAt: z.iso.datetime(), endAt: z.iso.datetime() })
+  .object({ id: z.uuid(), startAt: moveTime, endAt: moveTime })
   .strict()
   .refine((m) => new Date(m.endAt).getTime() > new Date(m.startAt).getTime(), {
     message: 'endAt must be after startAt',

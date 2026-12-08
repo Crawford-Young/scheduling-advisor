@@ -34,6 +34,28 @@ describe('MAX_BULK_EVENT_IDS', () => {
   })
 })
 
+describe('moveEventsSchema times', () => {
+  const ID = randomUUID()
+  const parseTimes = (startAt: string, endAt: string): boolean =>
+    moveEventsSchema.safeParse({ moves: [{ id: ID, startAt, endAt }] }).success
+
+  // The clients send Date#toISOString(): milliseconds, as a JS Date holds. A
+  // finer time would store a start no Date the app reads back can represent.
+  it('accepts millisecond ISO times', () => {
+    expect(parseTimes('2026-01-06T09:00:00.000Z', '2026-01-06T10:00:00.500Z')).toBe(true)
+  })
+
+  it('refuses sub-millisecond precision', () => {
+    expect(parseTimes('2026-01-06T09:00:00.000001Z', '2026-01-06T10:00:00.000Z')).toBe(false)
+    expect(parseTimes('2026-01-06T09:00:00.000Z', '2026-01-06T10:00:00.0000001Z')).toBe(false)
+  })
+
+  it('refuses times without milliseconds', () => {
+    expect(parseTimes('2026-01-06T09:00:00Z', '2026-01-06T10:00:00.000Z')).toBe(false)
+    expect(parseTimes('2026-01-06T09:00:00.000Z', '2026-01-06T10:00Z')).toBe(false)
+  })
+})
+
 describe.each([
   ['moveEventsSchema', (n: number) => moveEventsSchema.safeParse({ moves: moves(n) })],
   ['deleteEventsSchema', (n: number) => deleteEventsSchema.safeParse({ ids: ids(n) })],

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-// The ownership/fixed read: select({ id, fixed, startAt }).from(events).where(...)
+// The ownership/fixed read: select({ id, fixed }).from(events).where(...)
 const mockSelectWhere = vi.hoisted(() => vi.fn())
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
@@ -34,7 +34,7 @@ vi.mock('@/db', () => ({
   db: { select: mockSelect, update: mockUpdate, delete: mockDelete },
 }))
 vi.mock('@/db/schema', () => ({
-  events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed', startAt: 'e.s' },
+  events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -49,8 +49,8 @@ const A = '550e8400-e29b-41d4-a716-446655440000'
 const B = '550e8400-e29b-41d4-a716-446655440001'
 const START = '2026-01-05T09:00:00.000Z'
 
-function stored(id: string, fixed = false, startAt = START): Record<string, unknown> {
-  return { id, fixed, startAt: new Date(startAt) }
+function stored(id: string, fixed = false): Record<string, unknown> {
+  return { id, fixed }
 }
 
 // The WHERE a statement must carry, as the drizzle-orm mock builds it: the
