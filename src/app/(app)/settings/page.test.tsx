@@ -100,6 +100,20 @@ describe('SettingsPage', () => {
     expect(screen.getByLabelText('Birth year')).toHaveValue('')
   })
 
+  // cybond-specs#39: the saved display units seed the unit selects.
+  it('shows the saved weight and distance units', async () => {
+    await renderPage({ massUnit: 'lb', distanceUnit: 'mi' })
+    expect(screen.getByRole('combobox', { name: 'Weight unit' })).toHaveTextContent('lb')
+    expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent('mi')
+  })
+
+  it('falls back to kg and km with no user row', async () => {
+    findUserMock.mockResolvedValueOnce(undefined)
+    await renderPage()
+    expect(screen.getByRole('combobox', { name: 'Weight unit' })).toHaveTextContent('kg')
+    expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent('km')
+  })
+
   it('has one page heading, "Settings"', async () => {
     await renderPage()
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1)

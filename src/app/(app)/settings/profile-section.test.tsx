@@ -1,11 +1,18 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { ProfileSection } from './profile-section'
 
-const DRAFT = { name: 'Crawford Young', bio: 'Hello', username: 'cy', birthYear: '' } as const
+const DRAFT = {
+  name: 'Crawford Young',
+  bio: 'Hello',
+  username: 'cy',
+  birthYear: '',
+  massUnit: 'kg',
+  distanceUnit: 'km',
+} as const
 
 type Props = React.ComponentProps<typeof ProfileSection>
 
@@ -101,6 +108,35 @@ describe('ProfileSection', () => {
       renderSection({ savedUsername: '' })
       expect(screen.queryByRole('link')).toBeNull()
       expect(screen.getByText('Set a username to get your profile page.')).toBeInTheDocument()
+    })
+  })
+
+  // cybond-specs#39: display units for goal measures; storage stays canonical.
+  describe('Units', () => {
+    beforeAll(() => {
+      Element.prototype.hasPointerCapture = vi.fn(() => false)
+      Element.prototype.setPointerCapture = vi.fn()
+      Element.prototype.releasePointerCapture = vi.fn()
+      Element.prototype.scrollIntoView = vi.fn()
+    })
+
+    it('shows the saved weight and distance units', () => {
+      renderSection({ draft: { ...DRAFT, massUnit: 'lb', distanceUnit: 'mi' } })
+      expect(screen.getByRole('combobox', { name: 'Weight unit' })).toHaveTextContent('Pounds (lb)')
+      expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent(
+        'Miles (mi)',
+      )
+    })
+
+    it('reports a picked unit as a new draft', async () => {
+      const user = userEvent.setup()
+      const { onChange } = renderSection()
+      await user.click(screen.getByRole('combobox', { name: 'Weight unit' }))
+      await user.click(await screen.findByRole('option', { name: 'Pounds (lb)' }))
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, massUnit: 'lb' })
+      await user.click(screen.getByRole('combobox', { name: 'Distance unit' }))
+      await user.click(await screen.findByRole('option', { name: 'Miles (mi)' }))
+      expect(onChange).toHaveBeenLastCalledWith({ ...DRAFT, distanceUnit: 'mi' })
     })
   })
 

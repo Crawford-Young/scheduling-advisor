@@ -8,6 +8,7 @@ import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
 import { ScrollToHash } from './scroll-to-hash'
 import { env } from '@/env'
+import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import {
@@ -33,6 +34,8 @@ export default async function SettingsPage() {
           initialBio={user?.bio ?? ''}
           initialUsername={user?.username ?? ''}
           initialBirthYear={user?.birthYear ?? null}
+          initialMassUnit={user?.massUnit ?? DEFAULT_UNIT_PREFS.massUnit}
+          initialDistanceUnit={user?.distanceUnit ?? DEFAULT_UNIT_PREFS.distanceUnit}
           initialWakeMinutes={prefs?.workingHoursStart ?? DEFAULT_WAKE_MINUTES}
           // TimeInput has no 24:00 representation; migrated hour-24 (1440) rows clamp to 23:59.
           initialSleepMinutes={Math.min(

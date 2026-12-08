@@ -3,7 +3,18 @@
 import * as React from 'react'
 import { useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { Button, Input, Label, Switch, Textarea } from '@/lib/ui'
+import {
+  Button,
+  Input,
+  Label,
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Switch,
+  Textarea,
+} from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import {
   getIntroServerSnapshot,
@@ -13,6 +24,7 @@ import {
 } from '@/lib/intro-preference'
 import { PROFILE_NAME_MAX, PROFILE_BIO_MAX } from '@/lib/schemas/profile'
 import { sanitizeUsernameInput, USERNAME_MAX } from '@/lib/schemas/username'
+import type { DistanceUnit, MassUnit } from '@/lib/units'
 import { SettingsSection } from './settings-section'
 
 export interface ProfileDraft {
@@ -21,6 +33,9 @@ export interface ProfileDraft {
   readonly username: string
   /** The birth year as typed: digits only, '' for none (cybond-specs#34). */
   readonly birthYear: string
+  /** Display units for goal measures (cybond-specs#39). */
+  readonly massUnit: MassUnit
+  readonly distanceUnit: DistanceUnit
 }
 
 interface ProfileSectionProps {
@@ -114,8 +129,80 @@ export function ProfileSection({
           errorId={birthYearErrorId}
         />
       </div>
+      <ul className="divide-border mt-4 divide-y">
+        <li>
+          <UnitRow
+            id="mass-unit"
+            label="Weight unit"
+            value={draft.massUnit}
+            options={MASS_UNIT_OPTIONS}
+            onChange={(massUnit) => onChange({ ...draft, massUnit })}
+          />
+        </li>
+        <li>
+          <UnitRow
+            id="distance-unit"
+            label="Distance unit"
+            value={draft.distanceUnit}
+            options={DISTANCE_UNIT_OPTIONS}
+            onChange={(distanceUnit) => onChange({ ...draft, distanceUnit })}
+          />
+        </li>
+      </ul>
       <IntroRow />
     </SettingsSection>
+  )
+}
+
+interface UnitOption<T extends string> {
+  readonly value: T
+  readonly label: string
+}
+
+const MASS_UNIT_OPTIONS: readonly UnitOption<MassUnit>[] = [
+  { value: 'kg', label: 'Kilograms (kg)' },
+  { value: 'lb', label: 'Pounds (lb)' },
+]
+const DISTANCE_UNIT_OPTIONS: readonly UnitOption<DistanceUnit>[] = [
+  { value: 'km', label: 'Kilometres (km)' },
+  { value: 'mi', label: 'Miles (mi)' },
+]
+
+interface UnitRowProps<T extends string> {
+  readonly id: string
+  readonly label: string
+  readonly value: T
+  readonly options: readonly UnitOption<T>[]
+  readonly onChange: (next: T) => void
+}
+
+/** How goal values show (cybond-specs#39); values are stored canonical, so a change is display only. */
+function UnitRow<T extends string>({
+  id,
+  label,
+  value,
+  options,
+  onChange,
+}: UnitRowProps<T>): React.JSX.Element {
+  return (
+    <Row
+      label={label}
+      htmlFor={id}
+      trailing={
+        <Select value={value} onValueChange={(next) => onChange(next as T)}>
+          <SelectTrigger id={id} aria-label={label} className="w-44">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {options.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
   )
 }
 

@@ -10,6 +10,7 @@ import { setUsername, updateProfile } from '@/server/actions/profile'
 import { setBirthYear } from '@/server/actions/day-ratings'
 import { parseBirthYearInput } from '@/lib/day-rating'
 import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
+import type { DistanceUnit, MassUnit } from '@/lib/units'
 import {
   buildCalendarDraft,
   CalendarSection,
@@ -48,6 +49,8 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialBio: string
   readonly initialUsername: string
   readonly initialBirthYear: number | null
+  readonly initialMassUnit: MassUnit
+  readonly initialDistanceUnit: DistanceUnit
   /** Sections that save on their own (Integrations), rendered after Calendar. */
   readonly children?: React.ReactNode
 }
@@ -67,6 +70,8 @@ export function SettingsForm({
   initialBio,
   initialUsername,
   initialBirthYear,
+  initialMassUnit,
+  initialDistanceUnit,
   children,
   ...calendarInitial
 }: SettingsFormProps): React.JSX.Element {
@@ -77,6 +82,8 @@ export function SettingsForm({
       bio: initialBio,
       username: initialUsername,
       birthYear: initialBirthYear === null ? '' : String(initialBirthYear),
+      massUnit: initialMassUnit,
+      distanceUnit: initialDistanceUnit,
     },
     calendar: buildCalendarDraft(calendarInitial),
   }))
@@ -89,7 +96,10 @@ export function SettingsForm({
   const [isSaving, startSaving] = useTransition()
 
   const profileDirty =
-    draft.profile.name !== baseline.profile.name || draft.profile.bio !== baseline.profile.bio
+    draft.profile.name !== baseline.profile.name ||
+    draft.profile.bio !== baseline.profile.bio ||
+    draft.profile.massUnit !== baseline.profile.massUnit ||
+    draft.profile.distanceUnit !== baseline.profile.distanceUnit
   const usernameDirty = draft.profile.username !== baseline.profile.username
   const birthYearDirty = draft.profile.birthYear !== baseline.profile.birthYear
   const calendarDirty = calendarKey(draft.calendar) !== calendarKey(baseline.calendar)
@@ -123,10 +133,11 @@ export function SettingsForm({
       let saved = baseline
       if (profileDirty) {
         try {
-          await updateProfile({ name: sent.profile.name, bio: sent.profile.bio })
+          const { name, bio, massUnit, distanceUnit } = sent.profile
+          await updateProfile({ name, bio, massUnit, distanceUnit })
           saved = {
             ...saved,
-            profile: { ...saved.profile, name: sent.profile.name, bio: sent.profile.bio },
+            profile: { ...saved.profile, name, bio, massUnit, distanceUnit },
           }
         } catch {
           failed.profile = PROFILE_ERROR
