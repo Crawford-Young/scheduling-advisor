@@ -223,6 +223,27 @@ describe('AppLayout topbar and shell', () => {
     expect(tokens).not.toContain('h-screen')
   })
 
+  it('keeps the top bar’s empty left flank before search, in the 1fr / search / 1fr grid', async () => {
+    await renderLayout()
+
+    const header = screen.getByRole('banner')
+    expect(header.className.split(/\s+/)).toContain('sm:grid-cols-[1fr_minmax(0,28rem)_1fr]')
+    const [flank, search] = Array.from(header.children)
+    expect(flank).toBeEmptyDOMElement()
+    expect(flank!.className).toBe('hidden sm:block')
+    expect(search).toBe(within(header).getByLabelText('Global search'))
+    expect(within(header).queryByRole('button', { name: /\(Next quote\)$/ })).toBeNull()
+  })
+
+  it('puts the quote line directly under the top bar, above the scrolling page (cybond-specs#35)', async () => {
+    await renderLayout()
+
+    const line = screen.getByRole('banner').nextElementSibling as HTMLElement
+    expect(line).toHaveAttribute('data-quote-line')
+    expect(within(line).getByRole('button', { name: /\(Next quote\)$/ })).toBeInTheDocument()
+    expect(line.nextElementSibling).toBe(screen.getByRole('main'))
+  })
+
   it('pads the topbar px-4 at every width, so search lines up with the page gutter', async () => {
     await renderLayout()
 
