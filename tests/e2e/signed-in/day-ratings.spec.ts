@@ -355,9 +355,10 @@ test.describe('catching up on earlier days', () => {
     await group.getByRole('radio', { name: 'Rate this day 2 of 5' }).click()
     await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
     await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: missed, rating: 2 }])
-    await expect(dayCell(page, missed)).toHaveAttribute('data-rating', '2')
     await sheet(page).getByRole('button', { name: 'Done' }).click()
     await expect(sheet(page)).toHaveCount(0)
+    // Checked once the sheet is shut: the modal hides the page from role queries.
+    await expect(dayCell(page, missed)).toHaveAttribute('data-rating', '2')
     await expect(dayCell(page, missed)).toBeFocused()
   })
 
