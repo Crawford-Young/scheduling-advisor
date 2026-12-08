@@ -400,6 +400,84 @@ test.describe('at 375px', () => {
   })
 })
 
+// Owner ruling: a phone opens on 3 days, "yesterday, today, and day after".
+test.describe('the phone default at 375px', () => {
+  test.use({ viewport: PHONE_VIEWPORT })
+
+  /** Opens `/calendar` with no view or date, on a clock inside the seeded day. */
+  async function openDefault(page: Page, theme?: Theme): Promise<string> {
+    if (theme !== undefined) {
+      await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    }
+    const today = await seededDay()
+    await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+    await page.goto('/calendar')
+    if (theme !== undefined) {
+      await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    }
+    await expect(viewRegion(page, '3day')).toBeVisible()
+    return today
+  }
+
+  /** The day-of-month numbers that end each header, as the library prints them. */
+  function headerDays(...days: readonly string[]): RegExp[] {
+    return days.map((day) => new RegExp(`\\b${Number(day.slice(-2))}$`))
+  }
+
+  for (const theme of THEMES) {
+    test(`opens 3 days on yesterday, today and tomorrow with no axe violations in the ${theme} theme`, async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const today = await openDefault(page, theme)
+
+      await expect(dayHeaders(page, '3day')).toHaveText(
+        headerDays(addDays(today, -1), today, addDays(today, 1)),
+      )
+      await expect(
+        page
+          .getByRole('radiogroup', { name: 'Calendar view' })
+          .getByRole('radio', { checked: true }),
+      ).toHaveText('3 days')
+      await expectNoSidewaysOverflow(page)
+      await expectNoAxeViolations(page)
+    })
+  }
+
+  test('Next and Previous step 3 days and Today re-anchors on yesterday', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = await openDefault(page)
+    const yesterday = addDays(today, -1)
+
+    await page.getByRole('button', { name: 'Next 3 days' }).click()
+    await expectUrlAt(page, '3day', addDays(yesterday, 3))
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      headerDays(addDays(today, 2), addDays(today, 3), addDays(today, 4)),
+    )
+    await page.getByRole('button', { name: 'Previous 3 days' }).click()
+    await page.getByRole('button', { name: 'Previous 3 days' }).click()
+    await expectUrlAt(page, '3day', addDays(yesterday, -3))
+
+    await page.getByRole('button', { name: 'Today' }).click()
+    await expectUrlAt(page, '3day', yesterday)
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      headerDays(yesterday, today, addDays(today, 1)),
+    )
+  })
+
+  test('a retired ?view=4day link opens 3 days on its date', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = await seededDay()
+    await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+    await page.goto(`/calendar?view=4day&date=${today}`)
+
+    await expect(viewRegion(page, '3day')).toBeVisible()
+    await expect(dayHeaders(page, '3day')).toHaveText(
+      headerDays(today, addDays(today, 1), addDays(today, 2)),
+    )
+  })
+})
+
 test.describe('at 375px with touch', () => {
   test.use({ viewport: PHONE_VIEWPORT, hasTouch: true, isMobile: true })
 

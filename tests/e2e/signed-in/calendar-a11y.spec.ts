@@ -25,7 +25,7 @@ test.beforeAll(async () => {
 const DAY_MS = 86_400_000
 
 /**
- * Opens the phone's 4-day view at `date` (the seeded day, or the Sunday of its
+ * Opens the phone's 3-day view at `date` (the seeded day, or the Sunday of its
  * week) on a clock fixed inside the seeded day, and waits for `title`.
  */
 async function openCalendar(
@@ -40,7 +40,7 @@ async function openCalendar(
   const date = from === 'sunday' ? sunday.toISOString().slice(0, 10) : day
   await page.clock.setFixedTime(new Date(`${day}T${NOW_HOUR_UTC}:${NOW_MINUTE_UTC}:00Z`))
   await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-  await page.goto(`/calendar?view=4day&date=${date}`)
+  await page.goto(`/calendar?view=3day&date=${date}`)
   await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
   await expect(page.getByText(title, { exact: true }).first()).toBeVisible()
   return seeded
@@ -49,11 +49,11 @@ async function openCalendar(
 test('every day column chip opens a popover fully inside a phone viewport', async ({ page }) => {
   test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
   await openCalendar(page, 'light', 'sunday', weekChipTitle(0))
-  // Phones show 4 days at a time: Sun–Wed, then Thu–Sun.
+  // Phones show 3 days at a time: Sun–Tue, Wed–Fri, then Sat–Mon.
   for (let index = 0; index < DAYS_PER_WEEK; index++) {
     const title = weekChipTitle(index)
     if (!(await page.getByText(title, { exact: true }).isVisible())) {
-      await page.getByRole('button', { name: 'Next 4 days' }).click()
+      await page.getByRole('button', { name: 'Next 3 days' }).click()
     }
     await page.getByText(title, { exact: true }).click()
     const popover = page.getByRole('dialog', { name: title })
