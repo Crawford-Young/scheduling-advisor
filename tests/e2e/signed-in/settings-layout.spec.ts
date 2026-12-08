@@ -19,7 +19,10 @@ const EPSILON_PX = 1
 // Birth year joined Profile (cybond-specs#34), measured 2026-12-07 at 375x812:
 // 1382px of a 700px scroller (1.97; 1.80 without it), +120px for its label,
 // field and two-line privacy note. No horizontal overflow. Headroom of about 4%.
-const MAX_SCREENS = 2.05
+// Weight and distance unit rows joined Profile (cybond-specs#39), measured
+// 2026-12-08 at 375x812: 2.16 screens (1.97 without them), two 48px rows in
+// their own list below the fields. Headroom of about 4%.
+const MAX_SCREENS = 2.25
 
 test.use({ viewport: PHONE_VIEWPORT })
 
