@@ -125,6 +125,20 @@ describe('YourDays', () => {
     expect(ahead).not.toHaveClass('bg-rating-none')
   })
 
+  it('draws no square for a day before sign-up, so it never reads as missed', () => {
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} joined="2026-12-02" />)
+    expect(screen.queryByRole('gridcell', { name: /^Tuesday, December 1, 2026/ })).toBeNull()
+    expect(
+      screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: missed' }),
+    ).toBeInTheDocument()
+  })
+
+  it('does not ask about yesterday for someone who signed up today', () => {
+    render(<YourDays today={TODAY} birthYear={null} ratings={[]} joined={TODAY} />)
+    expect(screen.queryByRole('region', { name: 'Catch up on yesterday' })).toBeNull()
+    expect(screen.getAllByRole('gridcell', { name: /: / })).toHaveLength(1)
+  })
+
   it('gives each tab a 44 px target', () => {
     render(<YourDays today={TODAY} birthYear={1990} ratings={RATINGS} />)
     for (const tab of screen.getAllByRole('tab')) expect(tab).toHaveClass('min-h-11')

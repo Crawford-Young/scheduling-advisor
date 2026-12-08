@@ -680,12 +680,12 @@ describe('DayCheckIn', () => {
     })
 
     it('shows a refused rating, keeps the draft, and resends only the rating', async () => {
-      setRatingMock.mockResolvedValueOnce({ error: 'You can only rate the last 7 days' })
+      setRatingMock.mockResolvedValueOnce({ error: 'You can only rate the last 30 days' })
       renderDay()
       fireEvent.click(choice('Walk', 'Did'))
       rate(4)
       await pressSave()
-      expect(alertText()).toBe('You can only rate the last 7 days')
+      expect(alertText()).toBe('You can only rate the last 30 days')
       expect(chosenRating()).toBe('Rate today 4 of 5')
       expect(status()).toHaveTextContent('Not saved yet.')
       await pressSave()

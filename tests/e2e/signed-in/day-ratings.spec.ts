@@ -6,8 +6,10 @@ import {
   dayRatingsOf,
   deleteSession,
   deleteUser,
+  seedDayRating,
   seedReflectionUser,
   setBirthYearOf,
+  setSignedUpAt,
   type ReflectionUser,
 } from '../support/database'
 import {
@@ -28,6 +30,8 @@ const test = base.extend<{ readonly rater: ReflectionUser }>({
     async ({ context, baseURL }, use, testInfo) => {
       testInfo.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
       const user = await seedReflectionUser()
+      // Signed up before the heatmap's first day, so every earlier day is theirs.
+      await setSignedUpAt(user.id, new Date(Date.now() - SIGNED_UP_DAYS_AGO * DAY_MS))
       const token = await createSession(user.id)
       await context.addCookies([
         { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
@@ -61,12 +65,48 @@ const NON_TEXT_CONTRAST = 3
 const BIRTH_YEAR = 1990
 const RATING_LABEL = 'How was today?'
 const CARD_NAME = 'Check in on today'
+const SHEET_LABEL = 'How was this day?'
+const CATCH_UP_NAME = 'Catch up on yesterday'
+const DAY_MS = 24 * 60 * 60 * 1000
+const SIGNED_UP_DAYS_AGO = 400
+// RATING_EDIT_DAYS_BACK: day 30 back can still be rated, day 31 is view-only.
+const LAST_EDITABLE_DAYS_BACK = 30
+const MISSED_DAYS_BACK = 3
+const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 
 type Theme = (typeof THEMES)[number]
 
 /** The seeded day: the date the server reads "today" as (the dev server runs in UTC). */
 function today(): string {
   return new Date().toISOString().slice(0, 10)
+}
+
+/** The local (UTC) date `days` before today. */
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10)
+}
+
+/** One heatmap square by its date. */
+function dayCell(page: Page, date: string): Locator {
+  return yearGrid(page).locator(`[data-cell][data-date="${date}"]`)
+}
+
+function sheet(page: Page): Locator {
+  return page.getByRole('dialog')
+}
+
+/** Taps a square until its sheet opens: a tap before hydration does nothing. */
+async function openSheet(page: Page, date: string): Promise<void> {
+  await expect(async () => {
+    await dayCell(page, date).click()
+    await expect(sheet(page)).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+  }).toPass()
+  await settle(page)
+}
+
+async function shoot(page: Page, name: string): Promise<void> {
+  if (SCREENSHOT_DIR === undefined) return
+  await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png` })
 }
 
 function rate(scope: Locator, rating: number): Locator {
@@ -294,6 +334,81 @@ test.describe('on /reflections', () => {
   }
 })
 
+test.describe('catching up on earlier days', () => {
+  test.use({ viewport: DESKTOP })
+
+  test('an older unrated day is missed grey; its sheet rates it and the heatmap follows', async ({
+    page,
+    rater,
+  }) => {
+    const missed = daysAgo(MISSED_DAYS_BACK)
+    await openReflections(page)
+    await expect(dayCell(page, missed)).toHaveAttribute('data-state', 'missed')
+    expect((await paintedColours(dayCell(page, missed), 'rating-none')).fill).toEqual(
+      (await paintedColours(dayCell(page, missed), 'rating-none')).token,
+    )
+    // Still open, today is an outline, not the missed grey.
+    await expect(dayCell(page, today())).toHaveAttribute('data-state', 'open')
+
+    await openSheet(page, missed)
+    const group = sheet(page).getByRole('radiogroup', { name: SHEET_LABEL })
+    await group.getByRole('radio', { name: 'Rate this day 2 of 5' }).click()
+    await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: missed, rating: 2 }])
+    await expect(dayCell(page, missed)).toHaveAttribute('data-rating', '2')
+    await sheet(page).getByRole('button', { name: 'Done' }).click()
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(dayCell(page, missed)).toBeFocused()
+  })
+
+  test('day 30 back opens the sheet; day 31 back is view-only', async ({ page, rater }) => {
+    const tooOld = daysAgo(LAST_EDITABLE_DAYS_BACK + 1)
+    await seedDayRating(rater.id, tooOld, 4)
+    await openReflections(page)
+    await expect(dayCell(page, daysAgo(LAST_EDITABLE_DAYS_BACK))).toHaveAttribute(
+      'aria-haspopup',
+      'dialog',
+    )
+    await openSheet(page, daysAgo(LAST_EDITABLE_DAYS_BACK))
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toHaveCount(0)
+
+    await expect(dayCell(page, tooOld)).toHaveAttribute('data-rating', '4')
+    await expect(dayCell(page, tooOld)).not.toHaveAttribute('aria-haspopup')
+    await dayCell(page, tooOld).click()
+    await page.keyboard.press('Enter')
+    await expect(sheet(page)).toHaveCount(0)
+  })
+
+  test('prompts ask about today and yesterday only', async ({ page, rater }) => {
+    await openReflections(page)
+    const prompts = page.getByRole('region', { name: /^Catch up/ })
+    await expect(prompts).toHaveCount(1)
+    await expect(prompts).toHaveAccessibleName(CATCH_UP_NAME)
+    const three = prompts.getByRole('radio', { name: 'Rate yesterday 3 of 5' })
+    await expect(async () => {
+      await three.click()
+      await expect(three).toHaveAttribute('aria-checked', 'true', {
+        timeout: HYDRATION_ATTEMPT_TIMEOUT_MS,
+      })
+    }).toPass()
+    await expect(prompts.getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: daysAgo(1), rating: 3 }])
+    // Rated, yesterday is no longer asked about on the next visit; nothing older ever is.
+    await page.reload()
+    await expect(yearGrid(page)).toBeVisible()
+    await expect(page.getByRole('region', { name: /^Catch up/ })).toHaveCount(0)
+  })
+
+  test('days before sign-up are blank, never missed', async ({ page, rater }) => {
+    await setSignedUpAt(rater.id, new Date())
+    await openReflections(page)
+    await expect(dayCell(page, daysAgo(MISSED_DAYS_BACK))).toHaveCount(0)
+    await expect(yearGrid(page).locator('[data-cell]')).toHaveCount(1)
+    await expect(page.getByRole('region', { name: CATCH_UP_NAME })).toHaveCount(0)
+  })
+})
+
 test.describe('the evening card at 375px', () => {
   test.use({ viewport: PHONE, deviceScaleFactor: PHONE_SCALE })
 
@@ -394,6 +509,28 @@ for (const [width, viewport] of WIDTHS) {
         await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
           timeout: SETTLE_TIMEOUT_MS,
         })
+      })
+
+      // With E2E_SCREENSHOT_DIR set, the heatmap and the open sheet are saved.
+      test(`/reflections, the catch-up card and a missed day's sheet, ${theme} theme`, async ({
+        page,
+      }) => {
+        await openReflections(page, theme)
+        await yourDays(page).scrollIntoViewIfNeeded()
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+        await shoot(page, `heatmap-${width}-${theme}`)
+        await openSheet(page, daysAgo(MISSED_DAYS_BACK))
+        await expect(sheet(page).getByRole('radiogroup', { name: SHEET_LABEL })).toBeVisible()
+        expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+        const box = (await sheet(page).boundingBox())!
+        expect(box.x).toBeGreaterThanOrEqual(0)
+        expect(box.x + box.width).toBeLessThanOrEqual(viewport.width)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+        await shoot(page, `sheet-${width}-${theme}`)
       })
 
       test(`the rated evening card, ${theme} theme`, async ({ page }) => {

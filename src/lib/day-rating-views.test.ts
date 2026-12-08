@@ -147,6 +147,30 @@ describe('buildYearHeatmap', () => {
     })
   })
 
+  it('leaves the days before sign-up blank (null), never missed', () => {
+    const map = buildYearHeatmap(MONDAY, [], '2026-12-02')
+    // Rows are weekdays, so the flat cells are not in date order.
+    const days = map.rows
+      .flat()
+      .filter((cell) => cell !== null)
+      .sort((a, b) => a.date.localeCompare(b.date))
+    expect(days.map((day) => day.date)).toEqual([
+      '2026-12-02',
+      '2026-12-03',
+      '2026-12-04',
+      '2026-12-05',
+      '2026-12-06',
+      MONDAY,
+    ])
+    expect(days[0]!.state).toBe('missed')
+    // Without a sign-up date every day of the year is drawn.
+    expect(
+      buildYearHeatmap(MONDAY, [], null)
+        .rows.flat()
+        .filter((cell) => cell !== null),
+    ).toHaveLength(52 * DAYS_PER_WEEK + 1)
+  })
+
   it('lets only the days up to 30 back be edited; older ones are view-only', () => {
     const map = buildYearHeatmap(MONDAY, [rated('2026-11-06', 3)])
     const days = map.rows.flat().filter((cell) => cell !== null)

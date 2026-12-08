@@ -18,6 +18,8 @@ export interface YourDaysViewsProps {
   readonly today: string
   readonly birthYear: number | null
   readonly ratings: readonly RatedDay[]
+  /** The local date of sign-up; the heatmap leaves earlier days blank. */
+  readonly joined: string | null
 }
 
 type View = 'year' | 'life'
@@ -58,6 +60,7 @@ export function YourDaysViews({
   today,
   birthYear,
   ratings,
+  joined,
 }: YourDaysViewsProps): React.JSX.Element {
   const [view, setView] = React.useState<View>('year')
   const [sheet, setSheet] = React.useState<SheetState | null>(null)
@@ -71,7 +74,7 @@ export function YourDaysViews({
 
   const year = (
     <>
-      <YearHeatmapView heatmap={buildYearHeatmap(today, ratings)} onEditDay={editDay} />
+      <YearHeatmapView heatmap={buildYearHeatmap(today, ratings, joined)} onEditDay={editDay} />
       {sheet !== null && (
         <DayRatingSheet
           date={sheet.date}

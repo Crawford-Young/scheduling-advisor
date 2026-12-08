@@ -14,22 +14,31 @@ export interface YourDaysProps {
   readonly today: string
   readonly birthYear: number | null
   readonly ratings: readonly RatedDay[]
+  /** The local date of sign-up; days before it are left blank, never missed. */
+  readonly joined?: string | null
 }
 
 const HEADING_ID = 'your-days-heading'
 
-export function YourDays({ today, birthYear, ratings }: YourDaysProps): React.JSX.Element {
+export function YourDays({
+  today,
+  birthYear,
+  ratings,
+  joined = null,
+}: YourDaysProps): React.JSX.Element {
   const yesterday = shiftDate(today, -1)
   return (
     <section id="your-days" aria-labelledby={HEADING_ID} className="scroll-mt-4 space-y-4">
       <h2 id={HEADING_ID} className="text-lg font-semibold">
         Your days
       </h2>
-      <YesterdayPrompt
-        date={yesterday}
-        rating={ratings.find((day) => day.date === yesterday)?.rating ?? null}
-      />
-      <YourDaysViews today={today} birthYear={birthYear} ratings={ratings} />
+      {(joined === null || joined <= yesterday) && (
+        <YesterdayPrompt
+          date={yesterday}
+          rating={ratings.find((day) => day.date === yesterday)?.rating ?? null}
+        />
+      )}
+      <YourDaysViews today={today} birthYear={birthYear} ratings={ratings} joined={joined} />
       {birthYear === null && (
         <p className="text-muted-foreground text-sm">
           Add your birth year in{' '}

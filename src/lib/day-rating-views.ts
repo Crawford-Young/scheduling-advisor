@@ -162,15 +162,21 @@ function heatmapDay(date: string, today: string, rating: DayRating | null): Heat
  * today. It starts on a Monday at most `HEATMAP_DAYS - 1` days back, so it
  * never reaches past what `getYourDays` reads.
  */
-export function buildYearHeatmap(today: string, ratings: readonly RatedDay[]): YearHeatmap {
+export function buildYearHeatmap(
+  today: string,
+  ratings: readonly RatedDay[],
+  joined: string | null = null,
+): YearHeatmap {
   const from = shiftDate(mondayOf(today), -(HEATMAP_WEEKS - 1) * DAYS_PER_WEEK)
-  const inRange = ratings.filter((day) => day.date >= from && day.date <= today)
+  // Days before sign-up are blank like days ahead: there was nothing to miss.
+  const first = joined !== null && joined > from ? joined : from
+  const inRange = ratings.filter((day) => day.date >= first && day.date <= today)
   const byDate = new Map(inRange.map((day) => [day.date, day.rating]))
 
   const rows = Array.from({ length: DAYS_PER_WEEK }, (_, weekday) =>
     Array.from({ length: HEATMAP_WEEKS }, (_, column) => {
       const date = shiftDate(from, column * DAYS_PER_WEEK + weekday)
-      return date > today ? null : heatmapDay(date, today, byDate.get(date) ?? null)
+      return date > today || date < first ? null : heatmapDay(date, today, byDate.get(date) ?? null)
     }),
   )
   const months = Array.from({ length: HEATMAP_WEEKS }, (_, column) => {

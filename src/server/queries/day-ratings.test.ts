@@ -17,7 +17,7 @@ vi.mock('@/db/schema', () => ({
     date: 'dayRatings.date',
     rating: 'dayRatings.rating',
   },
-  users: { id: 'users.id', birthYear: 'users.birthYear' },
+  users: { id: 'users.id', birthYear: 'users.birthYear', createdAt: 'users.createdAt' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -40,6 +40,8 @@ const NOW = new Date('2026-12-08T03:00:00Z')
 const TODAY = '2026-12-07'
 // HEATMAP_DAYS (371) back, today included.
 const FIRST_DAY = '2025-12-02'
+const JOINED_AT = new Date('2026-06-15T12:00:00Z')
+const JOINED = '2026-06-15'
 
 function signIn(id: string | null = USER_ID): void {
   vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
@@ -58,7 +60,7 @@ beforeEach(() => {
     { date: '2026-12-01', rating: 2 },
     { date: TODAY, rating: 5 },
   ])
-  mockUserLimit.mockResolvedValue([{ birthYear: 1990 }])
+  mockUserLimit.mockResolvedValue([{ birthYear: 1990, createdAt: JOINED_AT }])
 })
 
 afterEach(() => {
@@ -85,9 +87,12 @@ describe('getYourDays', () => {
     expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
   })
 
-  it('reads only the session user’s birth year', async () => {
+  it('reads only the session user’s birth year and sign-up instant', async () => {
     await getYourDays()
-    expect(mockSelect).toHaveBeenCalledWith({ birthYear: users.birthYear })
+    expect(mockSelect).toHaveBeenCalledWith({
+      birthYear: users.birthYear,
+      createdAt: users.createdAt,
+    })
     expect(mockUserWhere).toHaveBeenCalledWith(eq(users.id, USER_ID))
     expect(mockUserLimit).toHaveBeenCalledWith(1)
   })
@@ -101,12 +106,21 @@ describe('getYourDays', () => {
         { date: TODAY, rating: 5 },
       ],
       birthYear: 1990,
+      joined: JOINED,
     })
+  })
+
+  it('dates the sign-up in the viewer’s zone, not UTC', async () => {
+    // 02:00 UTC on 1 March is still 28 February in New York.
+    mockUserLimit.mockResolvedValue([
+      { birthYear: null, createdAt: new Date('2026-03-01T02:00:00Z') },
+    ])
+    expect(await getYourDays()).toMatchObject({ joined: '2026-02-28' })
   })
 
   it('reads a missing user row or unset birth year as null', async () => {
     mockUserLimit.mockResolvedValue([])
-    expect(await getYourDays()).toMatchObject({ birthYear: null })
+    expect(await getYourDays()).toMatchObject({ birthYear: null, joined: null })
     mockUserLimit.mockResolvedValue([{ birthYear: null }])
     expect(await getYourDays()).toMatchObject({ birthYear: null })
   })
