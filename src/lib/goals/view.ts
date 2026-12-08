@@ -16,6 +16,7 @@ import {
   type MeasureDimension,
   type UnitPrefs,
 } from '@/lib/units'
+import type { EntryUnit } from '@/lib/schemas/goals'
 import type { OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
 // Goal page view models (cybond-specs#39). Pure: the owner's goal, its
@@ -78,6 +79,29 @@ export interface TargetView {
   /** "Met 5 of the last 6 weeks", for bucketed maintain targets with judged periods. */
   readonly history: string | null
   readonly chart: ChartModel
+}
+
+/** The entry log shows this many of a measure's newest entries. */
+export const MAX_LISTED_ENTRIES = 50
+
+export interface EntryView {
+  readonly id: string
+  readonly dateLabel: string
+  /** In the owner's display unit: "11.18 mi", "7 h 30 min", "Done". */
+  readonly amount: string
+  readonly note: string | null
+}
+
+export interface MeasureView {
+  readonly id: string
+  readonly name: string
+  readonly dimension: MeasureDimension
+  readonly freeUnit: string | null
+  /** The unit a typed value is in (the owner's pref) for mass and distance; else null. */
+  readonly inputUnit: EntryUnit | null
+  /** Newest first, at most MAX_LISTED_ENTRIES. */
+  readonly entries: readonly EntryView[]
+  readonly totalEntries: number
 }
 
 export interface GoalView {
@@ -311,4 +335,44 @@ export function buildGoalView(
     progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),
   }
+}
+
+function inputUnitOf(dimension: MeasureDimension, prefs: UnitPrefs): EntryUnit | null {
+  if (dimension === 'mass') return prefs.massUnit
+  if (dimension === 'distance') return prefs.distanceUnit
+  return null
+}
+
+/** The measures a goal's targets read (once each, in target order) with their entry log. */
+export function buildMeasureViews(
+  goal: OwnerGoal,
+  measures: readonly OwnerMeasure[],
+  prefs: UnitPrefs,
+): MeasureView[] {
+  const ids = [...new Set(goal.targets.map((t) => t.measureId))]
+  return ids.flatMap((id) => {
+    const measure = measures.find((m) => m.id === id)
+    if (measure === undefined) return []
+    const { dimension, freeUnit } = measure
+    const entries = measure.entries
+      .slice(-MAX_LISTED_ENTRIES)
+      .reverse()
+      .map((e) => ({
+        id: e.id,
+        dateLabel: formatLocalDate(e.localDate),
+        amount: formatMeasureValue(dimension, e.value, prefs, freeUnit),
+        note: e.note,
+      }))
+    return [
+      {
+        id,
+        name: measure.name,
+        dimension,
+        freeUnit,
+        inputUnit: inputUnitOf(dimension, prefs),
+        entries,
+        totalEntries: measure.entries.length,
+      },
+    ]
+  })
 }

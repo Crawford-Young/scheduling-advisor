@@ -1,0 +1,77 @@
+import * as React from 'react'
+import { ViewTransition } from 'react'
+import Link from 'next/link'
+import { notFound } from 'next/navigation'
+import { ArrowLeft } from 'lucide-react'
+import { getGoal } from '@/server/queries/goals'
+import { buildGoalView, buildMeasureViews } from '@/lib/goals/view'
+import { StaggerReveal } from '@/lib/ui'
+import { EntryList } from '@/components/goals/entry-list'
+import { GoalActions } from '@/components/goals/goal-actions'
+import { GoalStatusLine, ProgressBar } from '@/components/goals/goal-progress'
+import { MeasureLogForm } from '@/components/goals/measure-log-form'
+import { TargetCard } from '@/components/goals/target-card'
+
+interface GoalPageProps {
+  readonly params: Promise<{ goalId: string }>
+}
+
+/**
+ * One goal (cybond-specs#39): its derived status, each target with its chart,
+ * and per measure a log form and the entry log. Owner-only: `getGoal` binds the
+ * session user, so someone else's goal id reads as not found.
+ */
+export default async function GoalPage({ params }: GoalPageProps): Promise<React.JSX.Element> {
+  const { goalId } = await params
+  const data = await getGoal(goalId)
+  if (data === null) notFound()
+  const goal = buildGoalView(data.goal, data.measures, data.today, data.prefs)
+  const measures = buildMeasureViews(data.goal, data.measures, data.prefs)
+
+  return (
+    <ViewTransition enter="reveal-enter" default="none">
+      <StaggerReveal className="mx-auto max-w-5xl space-y-6">
+        <section className="space-y-3">
+          <Link
+            href="/goals"
+            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm"
+          >
+            <ArrowLeft aria-hidden="true" className="size-4" />
+            Goals
+          </Link>
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+            <div className="min-w-0 flex-1 space-y-1">
+              <h1 className="text-lg font-semibold break-words">{goal.title}</h1>
+              {goal.archived && <p className="text-muted-foreground text-sm">Archived</p>}
+              <GoalStatusLine status={goal.status} percent={goal.progressPercent} />
+            </div>
+            <GoalActions goalId={goal.id} title={goal.title} archived={goal.archived} />
+          </div>
+          <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
+        </section>
+        <div className="grid gap-4 md:grid-cols-2">
+          {goal.targets.map((target) => (
+            <TargetCard key={target.id} target={target} />
+          ))}
+        </div>
+        {measures.map((measure) => (
+          <section
+            key={measure.id}
+            aria-labelledby={`measure-${measure.id}`}
+            className="bg-card space-y-4 rounded-lg border p-4"
+          >
+            <h2 id={`measure-${measure.id}`} className="text-base font-semibold">
+              {measure.name}
+            </h2>
+            <MeasureLogForm measure={measure} today={data.today} />
+            <EntryList
+              measureName={measure.name}
+              entries={measure.entries}
+              totalEntries={measure.totalEntries}
+            />
+          </section>
+        ))}
+      </StaggerReveal>
+    </ViewTransition>
+  )
+}

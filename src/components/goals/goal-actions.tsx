@@ -1,0 +1,141 @@
+'use client'
+
+import * as React from 'react'
+import { useRouter } from 'next/navigation'
+import { Archive, ArchiveRestore, Trash2 } from 'lucide-react'
+import { archiveGoal, deleteGoal } from '@/server/actions/goals'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import { actionErrorText } from '@/lib/goals/builder'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+  Button,
+  toast,
+} from '@/lib/ui'
+
+interface ConfirmProps {
+  readonly trigger: React.ReactNode
+  readonly title: string
+  readonly description: string
+  readonly action: string
+  readonly disabled: boolean
+  readonly onConfirm: () => void
+}
+
+function ConfirmButton({
+  trigger,
+  title,
+  description,
+  action,
+  disabled,
+  onConfirm,
+}: ConfirmProps): React.JSX.Element {
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button type="button" variant="outline" disabled={disabled}>
+          {trigger}
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{title}</AlertDialogTitle>
+          <AlertDialogDescription>{description}</AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={onConfirm}>{action}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
+interface GoalActionsProps {
+  readonly goalId: string
+  readonly title: string
+  readonly archived: boolean
+}
+
+/** Archive or restore, and delete, each behind a confirmation. */
+export function GoalActions({ goalId, title, archived }: GoalActionsProps): React.JSX.Element {
+  const router = useRouter()
+  const [pending, startTransition] = React.useTransition()
+
+  function setArchived(next: boolean): void {
+    startTransition(async () => {
+      const result = await archiveGoal({ id: goalId, archived: next })
+      if ('error' in result) {
+        toast.error(actionErrorText(result.error, 'Could not update the goal. Try again.'))
+        return
+      }
+      React.startTransition(() => router.refresh())
+    })
+  }
+
+  function remove(): void {
+    startTransition(async () => {
+      const result = await deleteGoal({ id: goalId })
+      if ('error' in result) {
+        toast.error(actionErrorText(result.error, 'Could not delete the goal. Try again.'))
+        return
+      }
+      // A raw push drops under view transitions (TESTING-TRAPS).
+      React.startTransition(() => router.push('/goals'))
+    })
+  }
+
+  return (
+    <div className="flex flex-wrap gap-2">
+      {archived ? (
+        <ConfirmButton
+          trigger={
+            <>
+              <ArchiveRestore aria-hidden="true" />
+              Restore
+            </>
+          }
+          title={`Restore “${title}”?`}
+          description="It returns to your goals list."
+          action="Restore"
+          disabled={pending}
+          onConfirm={() => setArchived(false)}
+        />
+      ) : (
+        <ConfirmButton
+          trigger={
+            <>
+              <Archive aria-hidden="true" />
+              Archive
+            </>
+          }
+          title={`Archive “${title}”?`}
+          description="It leaves your goals list. Its targets and entries stay, and you can restore it here."
+          action="Archive"
+          disabled={pending}
+          onConfirm={() => setArchived(true)}
+        />
+      )}
+      <ConfirmButton
+        trigger={
+          <>
+            <Trash2 aria-hidden="true" />
+            Delete
+          </>
+        }
+        title={`Delete “${title}”?`}
+        description="The goal and its targets are deleted. Its measures and their entries stay."
+        action="Delete"
+        disabled={pending}
+        onConfirm={remove}
+      />
+    </div>
+  )
+}

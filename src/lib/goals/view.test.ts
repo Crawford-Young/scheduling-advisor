@@ -4,7 +4,9 @@ import { DEFAULT_UNIT_PREFS, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
 import {
   STATUS_LABEL,
   STATUS_TONE_CLASS,
+  MAX_LISTED_ENTRIES,
   buildGoalView,
+  buildMeasureViews,
   formatLocalDate,
   plainAmount,
 } from './view'
@@ -285,5 +287,61 @@ describe('buildGoalView', () => {
       progressPercent: 0,
       targets: [],
     })
+  })
+})
+
+describe('buildMeasureViews', () => {
+  it('lists each measure the targets read once, in target order, with its input unit', () => {
+    const views = buildMeasureViews(
+      goal([
+        target({ id: 't1', measureId: 'm2' }),
+        target({ id: 't2', measureId: 'm1' }),
+        target({ id: 't3', measureId: 'm2' }),
+        target({ id: 't4', measureId: 'missing' }),
+      ]),
+      [
+        measure({ id: 'm1', name: 'Distance', dimension: 'distance' }),
+        measure({ id: 'm2', name: 'Weight', dimension: 'mass' }),
+      ],
+      { massUnit: 'lb', distanceUnit: 'mi' },
+    )
+    expect(views.map((v) => [v.id, v.name, v.inputUnit])).toEqual([
+      ['m2', 'Weight', 'lb'],
+      ['m1', 'Distance', 'mi'],
+    ])
+  })
+
+  it('takes no unit for unconverted dimensions', () => {
+    const [sleep, pages] = buildMeasureViews(
+      goal([target({ id: 't1', measureId: 'm1' }), target({ id: 't2', measureId: 'm2' })]),
+      [
+        measure({ id: 'm1', name: 'Sleep', dimension: 'duration' }),
+        measure({ id: 'm2', name: 'Reading', dimension: 'free', freeUnit: 'pages' }),
+      ],
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(sleep).toMatchObject({ dimension: 'duration', inputUnit: null, freeUnit: null })
+    expect(pages).toMatchObject({ dimension: 'free', inputUnit: null, freeUnit: 'pages' })
+  })
+
+  it('shows entries newest first in display units, capped, with notes', () => {
+    const older = entry('2027-02-14', 18)
+    const newer = { ...entry('2027-02-16', 10), note: 'Hills' }
+    const many = Array.from({ length: MAX_LISTED_ENTRIES + 5 }, () => entry('2027-01-01', 1))
+    const [view] = buildMeasureViews(
+      goal([target({})]),
+      [measure({ entries: [...many, older, newer] })],
+      MILES,
+    )
+    expect(view?.entries).toHaveLength(MAX_LISTED_ENTRIES)
+    expect(view?.totalEntries).toBe(MAX_LISTED_ENTRIES + 7)
+    expect(view?.entries[0]).toEqual({
+      id: newer.id,
+      dateLabel: 'Feb 16, 2027',
+      amount: '6.21 mi',
+      note: 'Hills',
+    })
+    expect(view?.entries[1]).toMatchObject({ dateLabel: 'Feb 14, 2027', amount: '11.18 mi' })
+    expect(view?.entries[1]?.note).toBeNull()
   })
 })
