@@ -1,0 +1,1 @@
+ALTER TABLE "day_ratings" ADD COLUMN "note" text;

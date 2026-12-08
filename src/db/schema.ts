@@ -396,6 +396,10 @@ export const dayRatings = pgTable(
       .references(() => users.id, { onDelete: 'cascade' }),
     date: date('date', { mode: 'string' }).notNull(),
     rating: smallint('rating').notNull(),
+    // The optional private day note (migration 0039). Same privacy as the
+    // rating, and stricter in one way: no read but the owner's own Your days
+    // query may select it. Length is capped in Zod (MAX_DAY_NOTE_LENGTH).
+    note: text('note'),
     createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
   },
