@@ -18,7 +18,8 @@ import {
  * Average life expectancy at birth, both sexes, world, in years: UN DESA,
  * World Population Prospects 2024, Summary of Results ("Globally, life
  * expectancy at birth reached 73.3 years in 2024"). One global figure, shown
- * as "average"; no country or health inputs (cybond-specs#34).
+ * as "average"; no country or health inputs (cybond-specs#34). Cited from
+ * memory, not re-checked against the published report.
  */
 export const LIFE_EXPECTANCY_YEARS = 73.3
 
