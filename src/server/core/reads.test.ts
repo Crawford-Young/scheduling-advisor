@@ -828,8 +828,9 @@ describe('getHabitsFor', () => {
 
   it('reports the caller’s habits in the existing summary shape', async () => {
     const result = data(await getHabitsFor(USER_A))
-    expect(Object.keys(result).sort()).toEqual(['habits', 'untrustedFields'])
+    expect(Object.keys(result).sort()).toEqual(['habits', 'timeZone', 'untrustedFields'])
     expect(result.untrustedFields).toEqual(['title'])
+    expect(result.timeZone).toBe(A_ZONE)
     expect(result.habits).toHaveLength(1)
     expect(Object.keys(result.habits[0]!).sort()).toEqual(HABIT_KEYS)
     expect(result.habits[0]).toMatchObject({
@@ -879,6 +880,46 @@ describe('getHabitsFor', () => {
     expect(boundValue('events', 'gte', 'startAt')).toEqual(new Date('2026-12-06T00:00:00Z'))
   })
 
+  it('reads the week in the given zone, says which zone it used and skips the stored one', async () => {
+    // Saturday 5 Dec, 23:00 in New York is Sunday the 6th in UTC: this week only on a UTC clock.
+    fake.tables.events = [
+      eventRow({
+        id: A_SERIES_EVENT,
+        seriesId: A_SERIES,
+        status: 'completed',
+        startAt: new Date('2026-12-06T04:00:00Z'),
+      }),
+    ]
+    const result = data(await getHabitsFor(USER_A, { timeZone: 'UTC' }))
+    expect(result.timeZone).toBe('UTC')
+    expect(result.habits[0]!.completedThisWeek).toBe(1)
+    expect(boundValue('events', 'gte', 'startAt')).toEqual(new Date('2026-12-06T00:00:00Z'))
+    expect(fake.queries.map((query) => query.table)).not.toContain('users')
+    expectNothingOfB({ data: result })
+  })
+
+  it('answers a given zone in the spelling Intl resolves, never the raw input', async () => {
+    const result = data(await getHabitsFor(USER_A, { timeZone: ' america/new_york ' }))
+    expect(result.timeZone).toBe(A_ZONE)
+  })
+
+  it('says UTC when no zone is given and the stored one names none', async () => {
+    fake.tables.users![0]!.timezone = 'Not/AZone'
+    expect(data(await getHabitsFor(USER_A)).timeZone).toBe('UTC')
+    fake.tables.users = []
+    expect(data(await getHabitsFor(USER_A)).timeZone).toBe('UTC')
+  })
+
+  it.each([
+    { timeZone: 'Not/AZone' },
+    { timeZone: '' },
+    { timeZone: 'x'.repeat(65) },
+    { timeZone: 5 },
+  ])('refuses the zone in %j before any query', async (input) => {
+    expect(await getHabitsFor(USER_A, input)).toHaveProperty('error')
+    expect(fake.queries).toEqual([])
+  })
+
   it('cleans a habit title and leaves untracked series out', async () => {
     fake.tables.eventSeries = [
       seriesRow({ title: `Run${RLO} now` }),
@@ -889,6 +930,7 @@ describe('getHabitsFor', () => {
 
   it('refuses any input key, userId included', async () => {
     expect(await getHabitsFor(USER_A, { userId: USER_B })).toHaveProperty('error')
+    expect(await getHabitsFor(USER_A, { timeZone: 'UTC', userId: USER_B })).toHaveProperty('error')
     expect(fake.queries).toEqual([])
   })
 })
