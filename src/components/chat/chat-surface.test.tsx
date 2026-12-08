@@ -91,7 +91,6 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     carriedProposals,
     inlineDayPreview,
     inputReplacement,
-    emptyState,
     error,
     onRetry,
   }: {
@@ -112,7 +111,6 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     carriedProposals?: unknown
     inlineDayPreview?: boolean
     inputReplacement?: React.ReactNode
-    emptyState?: React.ReactNode
     error?: Error
     onRetry?: () => void
   }) => {
@@ -126,7 +124,6 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     capturedInlineDayPreview = inlineDayPreview
     return (
       <form data-testid="surface-form" onSubmit={handleSubmit}>
-        {emptyState}
         {messages.map((m) => (
           <div key={m.id} data-testid="message">
             {messageText(m)}
@@ -460,11 +457,6 @@ describe('ChatSurface', () => {
     renderSurface({ onEventProposed, onEventResolved })
     expect(capturedOnEventProposed).toBe(onEventProposed)
     expect(capturedOnEventResolved).toBe(onEventResolved)
-  })
-
-  it('hands the host empty-state extra to the panel', () => {
-    renderSurface({ emptyState: <p data-testid="empty-extra">Recent</p> })
-    expect(screen.getByTestId('empty-extra')).toHaveTextContent('Recent')
   })
 
   it('forwards inlineDayPreview to the panel', () => {

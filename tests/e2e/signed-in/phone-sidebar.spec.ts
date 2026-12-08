@@ -103,7 +103,7 @@ test('the Cy tab opens Reflections and stays lit there and in a chat', async ({ 
   await expect(page).toHaveURL(/\/reflections$/)
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toHaveCount(0)
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
-  await page.goto('/chat')
+  await page.goto('/chat/new')
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
   await page.getByRole('button', { name: 'Back to reflections' }).click()

@@ -11,7 +11,7 @@ const EVENTS_PATH = '/events?q=completed+errand'
 const ROUTES = [
   { path: EVENTS_PATH, ready: 'E2E completed errand' },
   { path: '/reflections', ready: 'Planning the week' },
-  { path: '/chat', ready: 'Reflections' },
+  { path: '/chat/new', ready: 'Reflections' },
   { path: '/tokens', ready: 'Cy chat' },
   { path: '/settings', ready: 'Show intro animation' },
   { path: '/me', ready: 'Sign out' },
@@ -33,7 +33,7 @@ const PHONE_ROUTES = [
   { path: '/friends', ready: 'Add friend' },
   { path: '/me', ready: 'Sign out' },
   { path: '/reflections', ready: 'Planning the week' },
-  { path: '/chat', ready: 'Reflections' },
+  { path: '/chat/new', ready: 'Reflections' },
 ] as const
 
 // Signed out (no E2E_PG_URL) the fixture skips every test; there is no database to seed.

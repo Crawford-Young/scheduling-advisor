@@ -18,6 +18,18 @@ describe('next.config redirects', () => {
       permanent: true,
     })
   })
+
+  // The /chat index is gone: Reflections is the one home for Cy. Temporary, so
+  // no browser pins the old address to it; `/chat/<id>` and `/chat/new` are other paths.
+  it('redirects the bare /chat index to /reflections and no deeper chat path', async () => {
+    const redirects = await nextConfig.redirects!()
+    expect(redirects).toContainEqual({
+      source: '/chat',
+      destination: '/reflections',
+      permanent: false,
+    })
+    expect(redirects.filter((r) => r.source.startsWith('/chat'))).toHaveLength(1)
+  })
 })
 
 async function cspDirectives(): Promise<Map<string, readonly string[]>> {

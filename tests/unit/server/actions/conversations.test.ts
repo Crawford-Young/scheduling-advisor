@@ -32,6 +32,8 @@ vi.mock('@/auth', () => ({
 vi.mock('@/server/queries/conversations', () => ({
   getConversationMessages: vi.fn(),
 }))
+const revalidatePathMock = vi.hoisted(() => vi.fn())
+vi.mock('next/cache', () => ({ revalidatePath: (path: string) => revalidatePathMock(path) }))
 
 import {
   createConversation,
@@ -161,6 +163,24 @@ describe('setConversationTitle', () => {
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.objectContaining({ title: 'My planning session' }),
     )
+  })
+
+  // #251: the list on /reflections must not keep reading "Untitled" until a reload.
+  it('revalidates the Reflections list once the title is written', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ id: 'conv-1', userId: 'user-1', title: null }])
+    await setConversationTitle('conv-1', 'My planning session')
+    expect(revalidatePathMock).toHaveBeenCalledWith('/reflections')
+    expect(mockUpdateWhere.mock.invocationCallOrder[0]).toBeLessThan(
+      revalidatePathMock.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('revalidates nothing when it writes nothing', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { id: 'conv-1', userId: 'user-1', title: 'Existing title' },
+    ])
+    await setConversationTitle('conv-1', 'New title')
+    expect(revalidatePathMock).not.toHaveBeenCalled()
   })
 
   it('is a no-op if title already set', async () => {

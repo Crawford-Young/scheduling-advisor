@@ -53,6 +53,10 @@ const nextConfig: NextConfig = {
       { source: '/habits', destination: '/events', permanent: true },
       { source: '/activities', destination: '/events', permanent: true },
       { source: '/feed', destination: '/friends', permanent: true },
+      // The /chat index is gone: Reflections is the one home for Cy (check-in,
+      // conversations, New conversation). An exact-path match, so `/chat/<id>`
+      // and `/chat/new` still open; temporary, so no browser pins the old address.
+      { source: '/chat', destination: '/reflections', permanent: false },
     ]
   },
   async headers() {

@@ -114,7 +114,7 @@ test.describe('desktop', () => {
     await expect(quote).toHaveAccessibleName(NEXT_QUOTE)
   })
 
-  for (const path of ['/chat', `/sessions/${SEEDED_SESSION_EVENT_ID}`]) {
+  for (const path of ['/chat/new', `/sessions/${SEEDED_SESSION_EVENT_ID}`]) {
     test(`stays out of the focused flow at ${path}`, async ({ page }) => {
       await page.goto(path)
       await expect(page.getByRole('combobox', { name: 'Global search' })).toBeVisible()

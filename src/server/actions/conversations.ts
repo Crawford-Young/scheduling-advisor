@@ -1,4 +1,5 @@
 'use server'
+import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations } from '@/db/schema'
@@ -76,6 +77,9 @@ export async function setConversationTitle(conversationId: string, title: string
     .update(conversations)
     .set({ title, updatedAt: new Date() })
     .where(eq(conversations.id, conversationId))
+  // The list on Reflections otherwise keeps a just-started chat as "Untitled"
+  // until a reload (#251).
+  revalidatePath('/reflections')
 }
 
 export async function setConversationModel(

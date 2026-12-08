@@ -1,25 +1,22 @@
 import type { Locator, Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
-import {
-  CHAT_FIXTURE_ID,
-  CHAT_FIXTURE_TITLE,
-  seedChatFixtures,
-  touchConversation,
-} from '../support/database'
+import { CHAT_FIXTURE_ID, CHAT_FIXTURE_TITLE, seedChatFixtures } from '../support/database'
 import { E2E_TIMEZONE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
 // Owner ruling: "cy nav should send to reflections not to chat". The Cy tab
 // (tab bar and sidebar) always lands on /reflections, today's check-in above
 // the conversation list, whatever conversations exist and wherever it is
 // tapped from, and it reads as current there and in every chat. It never opens
-// a conversation by itself, and neither does the general /chat page (the
-// earlier owner bug: the tab resumed the most recent conversation).
+// a conversation by itself (the earlier owner bug: the tab resumed the most
+// recent one). Reflections is the one home for Cy: the bare /chat index
+// redirects there, a row opens its own /chat/<id>, and "New conversation"
+// opens /chat/new, which creates its row on the first message (#251).
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const TAB_BAR = 'nav[aria-label="Main"]'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
-const GENERAL_PAGE = /\/chat$/
+const NEW_CHAT_PAGE = /\/chat\/new$/
 const REFLECTIONS_PAGE = /\/reflections$/
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 const THEMES = ['light', 'dark'] as const
@@ -36,15 +33,6 @@ test.beforeAll(async () => {
   // A conversation exists, so an auto-resume would have somewhere to go.
   if (SIGNED_IN_ENABLED) await seedChatFixtures()
 })
-
-test.beforeEach(async () => {
-  // The list holds only the 5 most recent: make the fixture one of them, whatever
-  // other specs (or this one's new chats) created since the seed.
-  if (SIGNED_IN_ENABLED) await touchConversation(CHAT_FIXTURE_ID)
-})
-
-const recentList = (page: Page): Locator =>
-  page.getByRole('navigation', { name: 'Recent conversations' })
 
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message Cy' })
 
@@ -66,14 +54,22 @@ async function expectReflections(page: Page, listed: string = CHAT_FIXTURE_TITLE
   await expect(composer(page)).toHaveCount(0)
 }
 
-/** The general page: a new chat, `listed` in the list under it, and no past conversation open. */
-async function expectGeneralPage(page: Page, listed: string = CHAT_FIXTURE_TITLE): Promise<void> {
-  await expect(page).toHaveURL(GENERAL_PAGE)
+/** The new chat page: a fresh chat, no list of its own, and no past conversation open. */
+async function expectNewChat(page: Page): Promise<void> {
+  await expect(page).toHaveURL(NEW_CHAT_PAGE)
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('New chat')
-  await expect(recentList(page).getByRole('link', { name: listed })).toBeVisible()
   await expect(composer(page)).toBeVisible()
+  // The conversation list lives on Reflections only.
+  await expect(page.getByRole('link', { name: CHAT_FIXTURE_TITLE })).toHaveCount(0)
   // The fixture's history is not on screen: nothing was resumed.
   await expect(page.getByText('Can you look at my week?')).toHaveCount(0)
+}
+
+/** "New conversation" on Reflections: the one in-app way to a new chat. */
+async function openNewChat(page: Page): Promise<void> {
+  await page.goto('/reflections')
+  await page.getByRole('main').getByRole('link', { name: 'New conversation' }).click()
+  await expectNewChat(page)
 }
 
 /** Answers every /api/chat call with one short text reply (a UI-message stream). */
@@ -95,12 +91,12 @@ async function fakeTextReply(page: Page): Promise<void> {
 }
 
 /**
- * Starts a new chat on /chat and waits for its first exchange to title it.
+ * Starts a new chat from Reflections and waits for its first exchange to title it.
  * Returns that title (the first message), unique per call.
  */
 async function startChat(page: Page): Promise<string> {
   await fakeTextReply(page)
-  await page.goto('/chat')
+  await openNewChat(page)
   const message = `Cy tab probe ${Date.now()}`
   await expect(async () => {
     await composer(page).fill(message)
@@ -115,8 +111,9 @@ async function startChat(page: Page): Promise<string> {
 async function expectListedAfter(page: Page, started: string): Promise<void> {
   await expectReflections(page)
   await expect(page.getByText(CY_REPLY)).toHaveCount(0)
-  // The chat's title is saved by a fire-and-forget action after the reply, so
-  // a tap right behind it can list the row untitled until the next load.
+  // The title is saved by an action fired after the reply, which revalidates
+  // this list (#251); a tap that beats that action can still land first, so
+  // the row is given a reload to show its title.
   await expect(async () => {
     await page.reload()
     await expect(page.getByRole('main').getByRole('link', { name: started })).toBeVisible({
@@ -146,18 +143,22 @@ test.describe('phone', () => {
     await shot(page, 'cy-tab-375')
   })
 
-  test('the general /chat page keeps the Cy tab lit and still resumes nothing', async ({
+  test('the bare /chat index redirects to Reflections', async ({ page }) => {
+    await page.goto('/chat')
+    await expectReflections(page)
+  })
+
+  test('New conversation opens a new chat that keeps the Cy tab lit and resumes nothing', async ({
     page,
   }) => {
-    await page.goto('/chat')
-    await expectGeneralPage(page)
+    await openNewChat(page)
     const tabs = page.locator(TAB_BAR).getByRole('link')
     await expect(tabs.and(page.locator('[aria-current]'))).toHaveText(['Cy'])
   })
 
   test('from inside a conversation the Cy tab is lit and goes to Reflections', async ({ page }) => {
-    await page.goto('/chat')
-    await recentList(page).getByRole('link', { name: CHAT_FIXTURE_TITLE }).click()
+    await page.goto('/reflections')
+    await page.getByRole('main').getByRole('link', { name: CHAT_FIXTURE_TITLE }).click()
     await expect(page).toHaveURL(new RegExp(`/chat/${CHAT_FIXTURE_ID}$`))
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(CHAT_FIXTURE_TITLE)
     const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
@@ -166,19 +167,17 @@ test.describe('phone', () => {
     await expectReflections(page)
   })
 
-  test('after a new chat starts on /chat, the Cy tab leaves it for Reflections', async ({
-    page,
-  }) => {
+  test('after a new chat starts, the Cy tab leaves it for Reflections', async ({ page }) => {
     const started = await startChat(page)
     await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
     await expectListedAfter(page, started)
   })
 
   for (const theme of THEMES) {
-    test(`the general page has no axe violations (${theme})`, async ({ page }) => {
+    test(`the new chat page has no axe violations (${theme})`, async ({ page }) => {
       await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
-      await page.goto('/chat')
-      await expectGeneralPage(page)
+      await page.goto('/chat/new')
+      await expectNewChat(page)
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
       await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
         timeout: SETTLE_TIMEOUT_MS,
@@ -196,7 +195,7 @@ test.describe('desktop', () => {
     await expectReflections(page)
   })
 
-  test('after a new chat starts on /chat, the sidebar Cy link leaves it for Reflections', async ({
+  test('after a new chat starts, the sidebar Cy link leaves it for Reflections', async ({
     page,
   }) => {
     const started = await startChat(page)

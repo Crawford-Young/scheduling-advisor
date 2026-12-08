@@ -1,27 +1,18 @@
-'use client'
 import * as React from 'react'
-import { useRouter } from 'next/navigation'
-import { useTransition } from 'react'
+import Link from 'next/link'
 import { MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/lib/ui'
-import { createConversation } from '@/server/actions/conversations'
+
+/** The new chat page creates the row on the first message, so a tap writes nothing (#251). */
+const NEW_CHAT_PATH = '/chat/new'
 
 export function NewConversationButton(): React.JSX.Element {
-  const router = useRouter()
-  const [isPending, startTransition] = useTransition()
-
-  function handleClick(): void {
-    if (isPending) return
-    startTransition(async () => {
-      const { id } = await createConversation('general')
-      router.push(`/chat/${id}`)
-    })
-  }
-
   return (
-    <Button type="button" onClick={handleClick} disabled={isPending}>
-      <MessageSquarePlus className="mr-1 h-4 w-4" aria-hidden />
-      New conversation
+    <Button asChild>
+      <Link href={NEW_CHAT_PATH}>
+        <MessageSquarePlus className="mr-1 h-4 w-4" aria-hidden />
+        New conversation
+      </Link>
     </Button>
   )
 }

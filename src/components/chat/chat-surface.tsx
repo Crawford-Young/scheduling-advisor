@@ -46,8 +46,6 @@ export interface ChatSurfaceProps {
   readonly onTitleGenerated?: (title: string) => void
   // The active signup deal (cybond-specs#21), named in the out-of-tokens note.
   readonly signupDeal?: SignupDeal | null
-  // Shown under the empty-state greeting until the first message.
-  readonly emptyState?: React.ReactNode
 }
 
 export function ChatSurface({
@@ -64,7 +62,6 @@ export function ChatSurface({
   inlineDayPreview,
   onTitleGenerated,
   signupDeal,
-  emptyState,
 }: ChatSurfaceProps): React.JSX.Element {
   const [tokenBalance, setTokenBalance] = React.useState(initialTokenBalance)
   const [conversationId, setConversationId] = React.useState<string | null>(
@@ -208,7 +205,6 @@ export function ChatSurface({
       carriedProposals={carriedProposals}
       inlineDayPreview={inlineDayPreview}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
-      emptyState={emptyState}
       error={error}
       onRetry={regenerate}
     />
