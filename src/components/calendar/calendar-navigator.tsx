@@ -18,7 +18,7 @@ import {
   PopoverTrigger,
 } from '@/lib/ui'
 import {
-  CALENDAR_VIEW_STORAGE_KEY,
+  calendarViewStorageKey,
   fromSwitcherValue,
   initialView,
   isTypingTarget,
@@ -56,7 +56,7 @@ export interface CalendarNav {
 }
 
 interface CalendarNavigatorProps {
-  /** The validated `?view=`; absent means this device's last view, else the width default. */
+  /** The validated `?view=`; absent means this width's last view here, else its default. */
   readonly initialView?: CalendarView
   /**
    * The validated `?date=` (or legacy `?week=`) as `YYYY-MM-DD`; absent means
@@ -100,10 +100,13 @@ const STEP_PHONE_WIDTH = 'w-9'
 
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
-/** The view this device remembered; null when storage is blocked (Safari private, a policy). */
-function readStoredView(): string | null {
+/**
+ * The view this device remembered at its current width; null when storage is
+ * blocked (Safari private, a policy).
+ */
+function readStoredView(phone: boolean): string | null {
   try {
-    return window.localStorage.getItem(CALENDAR_VIEW_STORAGE_KEY)
+    return window.localStorage.getItem(calendarViewStorageKey(phone))
   } catch {
     return null
   }
@@ -111,7 +114,7 @@ function readStoredView(): string | null {
 
 function rememberView(view: CalendarView): void {
   try {
-    window.localStorage.setItem(CALENDAR_VIEW_STORAGE_KEY, view)
+    window.localStorage.setItem(calendarViewStorageKey(isPhoneWidth()), view)
   } catch {
     // Unwritable storage: the view still holds for this page load.
   }
@@ -139,7 +142,8 @@ function openGlobalSearch(): void {
  * header (step, Today, a title that opens a mini-month, the view switcher), a
  * desktop sidebar mini-month, the keyboard shortcuts and the URL. The view and
  * anchor are app state, written to `?view=&date=` (dropping a legacy `?week=`)
- * and the view to localStorage, so this device opens on it next time. It must
+ * and a picked view to localStorage, per width (phone or desktop), so this
+ * device opens on it next time at that width. It must
  * mount on the client only (its first state reads localStorage and the width).
  *
  * resyncToken interaction: none. It only moves the range the grid draws (the
@@ -158,9 +162,10 @@ export function CalendarNavigator({
 }: CalendarNavigatorProps): React.JSX.Element {
   const router = useRouter()
   const phone = useMediaQuery(PHONE_QUERY)
-  const [view, setView] = React.useState<CalendarView>(() =>
-    initialView(urlView, readStoredView(), isPhoneWidth()),
-  )
+  const [view, setView] = React.useState<CalendarView>(() => {
+    const phoneWidth = isPhoneWidth()
+    return initialView(urlView, readStoredView(phoneWidth), phoneWidth)
+  })
   const [anchor, setAnchor] = React.useState<Date>(() =>
     initialDate === undefined ? todayAnchor(new Date()) : parseLocalDay(initialDate),
   )
@@ -182,10 +187,12 @@ export function CalendarNavigator({
     nextAnchor: Date,
     nextPicked: Date | null = null,
   ): void {
+    // Only a view change is a pick worth remembering: a window that crossed
+    // the breakpoint keeps its view, and stepping it there stores nothing.
+    if (nextView !== view) rememberView(nextView)
     setView(nextView)
     setAnchor(nextAnchor)
     setPicked(nextPicked)
-    rememberView(nextView)
     const params = new URLSearchParams(window.location.search)
     params.delete('week')
     params.set('view', nextView)
