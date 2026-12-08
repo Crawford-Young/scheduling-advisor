@@ -1085,6 +1085,49 @@ describe('an entry-window lenient target is met only once its span is over (#229
   })
 })
 
+describe('an entry-window lenient target reads 100% until it fails, then 0%', () => {
+  // As a 0 low end does: a limit not yet broken is not "nearly done" at 90 of
+  // 100, and a broken one never lifts the goal's headline.
+  const runningAtMost = {
+    kind: 'reach' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 100,
+    dueOn: '2027-02-28',
+  }
+
+  it.each([
+    ['a passing entry first', [10, 120]],
+    ['the failing entry first', [120, 10]],
+  ] as const)('missed reads 0, %s', (_, values) => {
+    const entries = values.map((v, i) => entry(`2027-01-0${4 + i}`, v))
+    const result = status(runningAtMost, entries, '2027-01-12')
+    expect(result).toMatchObject({ status: 'missed', progress: 0, current: 130 })
+  })
+
+  it('missed after the due date reads 0', () => {
+    const result = status(runningAtMost, [entry('2027-01-04', 150)], '2027-03-01')
+    expect(result).toMatchObject({ status: 'missed', progress: 0 })
+  })
+
+  it.each([
+    ['paced and behind', runningAtMost, 'behind'],
+    ['undated', { ...runningAtMost, dueOn: null }, 'on_track'],
+  ] as const)('under the limit reads 1: %s', (_, target, state) => {
+    const entries = [entry('2027-01-04', 10), entry('2027-01-05', 80)]
+    const result = status(target, entries, '2027-01-06')
+    expect(result).toMatchObject({ status: state, progress: 1, current: 90 })
+  })
+
+  it('a falling running value judged "at least" reads the same', () => {
+    const lowest = { ...runningAtMost, aggregation: 'min' as const, comparator: 'gte' as const }
+    const target = { ...lowest, value: 5 }
+    expect(status(target, [entry('2027-01-04', 9)], '2027-01-06').progress).toBe(1)
+    const fell = status(target, [entry('2027-01-04', 9), entry('2027-01-05', 3)], '2027-01-06')
+    expect(fell).toMatchObject({ status: 'missed', progress: 0 })
+  })
+})
+
 describe('a lenient target with only truncated periods is judged after its due date (#229)', () => {
   // Fri Feb 19 2027 starts the goal; the due date, Tue Feb 23, cuts the next
   // week short: the span holds no whole week, so its cut periods are all it has.
@@ -1116,7 +1159,7 @@ describe('a lenient target with only truncated periods is judged after its due d
   })
 })
 
-describe('PR #232 review', () => {
+describe('logged zeros, the unlogged flag and 0 low ends', () => {
   // Jan 3 2027 is a Sunday; Wed Jan 6 starts a goal mid-week.
   const midWeek = { goal: { startedOn: '2027-01-06', targetDate: null } }
   const counted = { dimension: 'count' as const }

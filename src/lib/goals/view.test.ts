@@ -317,7 +317,7 @@ describe('buildGoalView', () => {
     expect(counted.targets[0]?.history).toBe('Met last week')
   })
 
-  describe('PR #232 review', () => {
+  describe('unlogged periods: history, hints and a 0 low end', () => {
     const atMost = { kind: 'below' as const, aggregation: 'sum' as const, value: 0 }
     const periodic = [
       target({ ...atMost, window: 'day' }),
@@ -386,6 +386,42 @@ describe('buildGoalView', () => {
       expect(view.targets[0]?.progressPercent).toBe(100)
       expect(view.progressPercent).toBe(100)
     })
+  })
+
+  it('a running at-most total gone over reads 0% and does not lift the goal', () => {
+    const limit = target({
+      kind: 'reach',
+      comparator: 'lte',
+      aggregation: 'sum',
+      value: 100,
+      dueOn: '2027-02-28',
+    })
+    const held = target({
+      id: 't2',
+      measureId: 'm2',
+      kind: 'above',
+      window: 'week',
+      aggregation: 'sum',
+      value: 0,
+    })
+    const spend = (values: readonly number[]): OwnerMeasure =>
+      measure({ entries: values.map((v, i) => entry(`2027-01-0${4 + i}`, v)) })
+    const view = (values: readonly number[]): ReturnType<typeof buildGoalView> =>
+      buildGoalView(
+        goal([limit, held]),
+        [spend(values), measure({ id: 'm2' })],
+        '2027-01-12',
+        DEFAULT_UNIT_PREFS,
+      )
+    const over = view([10, 120])
+    expect(over.targets.map((t) => [t.status, t.progressPercent])).toEqual([
+      ['missed', 0],
+      ['maintained', 100],
+    ])
+    expect(over).toMatchObject({ status: 'missed', progressPercent: 50 })
+    const under = view([10, 80])
+    expect(under.targets[0]).toMatchObject({ status: 'behind', progressPercent: 100 })
+    expect(under.progressPercent).toBe(100)
   })
 
   it('a goal with no targets has no data', () => {

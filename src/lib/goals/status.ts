@@ -571,7 +571,13 @@ function achievementStatus(
   }
   const b = target.baseline ?? first.value
   const c = last.value
-  const progress = t === b ? 0 : clamp01((c - b) / (t - b))
+  // A running limit is not "nearly done" when nearly spent: like a 0 low end it
+  // reads 1 until it fails, then 0, so a broken limit never lifts the goal.
+  const progress = failsForGood
+    ? Number(meets(c, cmp, t))
+    : t === b
+      ? 0
+      : clamp01((c - b) / (t - b))
   const base = { current: c, metOn, periods, history: null, unlogged }
   if (metOn !== null) return { ...base, status: 'met', progress: 1, expected: null }
   const over = span.due !== null && today > span.due
