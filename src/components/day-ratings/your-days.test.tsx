@@ -86,6 +86,20 @@ describe('YourDays', () => {
     expect(missed).toHaveFocus()
   })
 
+  it('opens a missed day from the "Rate an earlier day" list and gives focus back', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const list = screen.getByRole('region', { name: 'Rate an earlier day' })
+    const row = within(list).getByRole('button', { name: 'Wednesday, December 2, 2026: not rated' })
+    await user.click(row)
+    const sheet = screen.getByRole('dialog', { name: 'Wednesday, December 2, 2026' })
+    await user.click(within(sheet).getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(row).toHaveFocus()
+    // A rated day is not on the list.
+    expect(within(list).queryByRole('button', { name: /December 1, 2026/ })).toBeNull()
+  })
+
   it('opens the sheet on a rated day with its rating chosen', async () => {
     const user = userEvent.setup()
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
@@ -126,7 +140,7 @@ describe('YourDays', () => {
   })
 
   it('draws no square for a day before sign-up, so it never reads as missed', () => {
-    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} joined="2026-12-02" />)
+    render(<YourDays today={TODAY} birthYear={null} ratings={[]} joined="2026-12-02" />)
     expect(screen.queryByRole('gridcell', { name: /^Tuesday, December 1, 2026/ })).toBeNull()
     expect(
       screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: missed' }),

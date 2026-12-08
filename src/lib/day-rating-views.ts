@@ -169,7 +169,15 @@ export function buildYearHeatmap(
 ): YearHeatmap {
   const from = shiftDate(mondayOf(today), -(HEATMAP_WEEKS - 1) * DAYS_PER_WEEK)
   // Days before sign-up are blank like days ahead: there was nothing to miss.
-  const first = joined !== null && joined > from ? joined : from
+  // A rating from before `joined` (an odd clock, a back-dated account) still
+  // shows: the grid starts at the earlier of the two.
+  const earliestRating = ratings.reduce<string | null>(
+    (earliest, day) =>
+      day.date >= from && (earliest === null || day.date < earliest) ? day.date : earliest,
+    null,
+  )
+  const signUp = joined !== null && joined > from ? joined : from
+  const first = earliestRating !== null && earliestRating < signUp ? earliestRating : signUp
   const inRange = ratings.filter((day) => day.date >= first && day.date <= today)
   const byDate = new Map(inRange.map((day) => [day.date, day.rating]))
 
@@ -184,6 +192,22 @@ export function buildYearHeatmap(
     return monday.getUTCDate() <= DAYS_PER_WEEK ? monthName.format(monday) : null
   })
   return { from, today, rows, months, summary: summarizeRatings(inRange) }
+}
+
+/**
+ * The days the "Rate an earlier day" list offers: every shown day up to
+ * `RATING_EDIT_DAYS_BACK` back with no rating, today excluded (its own card
+ * asks), most recent first. Days before sign-up are not on the heatmap, so
+ * they are not here either.
+ */
+export function earlierDaysToRate(heatmap: YearHeatmap): readonly HeatmapDay[] {
+  return heatmap.rows
+    .flat()
+    .filter(
+      (day): day is HeatmapDay =>
+        day !== null && day.editable && day.rating === null && day.date !== heatmap.today,
+    )
+    .sort((a, b) => (a.date < b.date ? 1 : -1))
 }
 
 // ------------------------------------------------------------- life in weeks

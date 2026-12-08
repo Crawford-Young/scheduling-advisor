@@ -19,17 +19,17 @@ const SUMMARY_ID = 'your-year-summary'
 // Only every other weekday is labelled, as on GitHub, so the labels never crowd.
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
-const EDIT_HINT = `Tap a day from the last ${RATING_EDIT_DAYS_BACK} to rate it.`
+const EDIT_HINT = `Tap today or a day from the last ${RATING_EDIT_DAYS_BACK} days to rate it.`
 // What marks a cell that opens the rating sheet, for RatingGrid and for AT.
 const EDITABLE_CELL = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 
 export interface YearHeatmapViewProps {
   readonly heatmap: YearHeatmap
   /**
-   * Opens a day from the last `RATING_EDIT_DAYS_BACK` for rating (by its
-   * date); without it every day is view-only.
+   * Opens a day within `RATING_EDIT_DAYS_BACK` for rating (its date and the
+   * activated cell, which gets focus back); without it every day is view-only.
    */
-  readonly onEditDay?: (date: string) => void
+  readonly onEditDay?: (date: string, opener: HTMLElement) => void
 }
 
 /** Rated days take their rating's fill; a missed day is grey; an open one an outline. */
@@ -49,7 +49,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
         label="Your year of days"
         describedBy={SUMMARY_ID}
         hint={editing ? EDIT_HINT : undefined}
-        onActivate={editing ? (cell) => onEditDay(cell.dataset.date!) : undefined}
+        onActivate={editing ? (cell) => onEditDay(cell.dataset.date!, cell) : undefined}
         scroll
         className="flex w-max flex-col gap-0.75"
         aside={

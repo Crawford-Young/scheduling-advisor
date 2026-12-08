@@ -5,6 +5,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 import { buildYearHeatmap, type RatedDay } from '@/lib/day-rating-views'
 import { YearHeatmapView } from './year-heatmap'
+import { EarlierDays } from './earlier-days'
 import { LifeInWeeksView } from './life-in-weeks'
 import { RatingLegend } from './rating-legend'
 import { DayRatingSheet } from './day-rating-sheet'
@@ -67,14 +68,16 @@ export function YourDaysViews({
   // The square that opened the sheet (focused by the tap or the key) gets focus back.
   const opener = React.useRef<HTMLElement | null>(null)
 
-  function editDay(date: string): void {
-    opener.current = document.activeElement as HTMLElement | null
+  function editDay(date: string, activated: HTMLElement): void {
+    opener.current = activated
     setSheet({ date, open: true })
   }
 
+  const heatmap = buildYearHeatmap(today, ratings, joined)
   const year = (
     <>
-      <YearHeatmapView heatmap={buildYearHeatmap(today, ratings, joined)} onEditDay={editDay} />
+      <YearHeatmapView heatmap={heatmap} onEditDay={editDay} />
+      <EarlierDays heatmap={heatmap} onEditDay={editDay} />
       {sheet !== null && (
         <DayRatingSheet
           date={sheet.date}

@@ -72,6 +72,9 @@ const SIGNED_UP_DAYS_AGO = 400
 // RATING_EDIT_DAYS_BACK: day 30 back can still be rated, day 31 is view-only.
 const LAST_EDITABLE_DAYS_BACK = 30
 const MISSED_DAYS_BACK = 3
+const EARLIER_LABEL = 'Rate an earlier day'
+// WCAG 2.5.8 and the app's own touch target: 44 px.
+const TOUCH_TARGET_PX = 44
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 
 type Theme = (typeof THEMES)[number]
@@ -79,6 +82,17 @@ type Theme = (typeof THEMES)[number]
 /** The seeded day: the date the server reads "today" as (the dev server runs in UTC). */
 function today(): string {
   return new Date().toISOString().slice(0, 10)
+}
+
+/** The long name the list and sheet give a date, "Tuesday, December 1, 2026". */
+function dayName(date: string): string {
+  return new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+  })
 }
 
 /** The local (UTC) date `days` before today. */
@@ -89,6 +103,11 @@ function daysAgo(days: number): string {
 /** One heatmap square by its date. */
 function dayCell(page: Page, date: string): Locator {
   return yearGrid(page).locator(`[data-cell][data-date="${date}"]`)
+}
+
+/** The "Rate an earlier day" list, the touch-sized way to open a missed day. */
+function earlierDays(page: Page): Locator {
+  return yourDays(page).getByRole('region', { name: EARLIER_LABEL })
 }
 
 function sheet(page: Page): Locator {
@@ -362,6 +381,34 @@ test.describe('catching up on earlier days', () => {
     await expect(dayCell(page, missed)).toBeFocused()
   })
 
+  test('the earlier-days list opens a missed day, rates it, drops it and returns focus', async ({
+    page,
+    rater,
+  }) => {
+    const missed = daysAgo(MISSED_DAYS_BACK)
+    await openReflections(page)
+    const rows = earlierDays(page).getByRole('button')
+    // Every unrated day from yesterday back to day 30; today has its own card.
+    await expect(rows).toHaveCount(LAST_EDITABLE_DAYS_BACK)
+    await expect(rows.first()).toContainText(/not rated$/)
+    const row = earlierDays(page).getByRole('button', { name: new RegExp(`^${dayName(missed)}`) })
+    await expect(async () => {
+      await row.click()
+      await expect(sheet(page)).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+    }).toPass()
+    await settle(page)
+    await sheet(page)
+      .getByRole('radiogroup', { name: SHEET_LABEL })
+      .getByRole('radio', { name: 'Rate this day 5 of 5' })
+      .click()
+    await expect(sheet(page).getByText('Rating saved.', { exact: true })).toBeVisible()
+    await expect.poll(() => dayRatingsOf(rater.id)).toEqual([{ date: missed, rating: 5 }])
+    await page.keyboard.press('Escape')
+    await expect(sheet(page)).toHaveCount(0)
+    await expect(dayCell(page, missed)).toHaveAttribute('data-rating', '5')
+    await expect(rows).toHaveCount(LAST_EDITABLE_DAYS_BACK - 1)
+  })
+
   test('day 30 back opens the sheet; day 31 back is view-only', async ({ page, rater }) => {
     const tooOld = daysAgo(LAST_EDITABLE_DAYS_BACK + 1)
     await seedDayRating(rater.id, tooOld, 4)
@@ -532,6 +579,33 @@ for (const [width, viewport] of WIDTHS) {
           timeout: SETTLE_TIMEOUT_MS,
         })
         await shoot(page, `sheet-${width}-${theme}`)
+      })
+
+      test(`the earlier-days list: 44 px rows, a missed day's sheet, ${theme} theme`, async ({
+        page,
+      }) => {
+        await openReflections(page, theme)
+        const list = earlierDays(page)
+        await list.scrollIntoViewIfNeeded()
+        const rows = list.getByRole('button')
+        for (const index of [0, LAST_EDITABLE_DAYS_BACK - 1]) {
+          await rows.nth(index).scrollIntoViewIfNeeded()
+          const box = (await rows.nth(index).boundingBox())!
+          expect(box.height).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+          expect(box.width).toBeGreaterThanOrEqual(TOUCH_TARGET_PX)
+        }
+        expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
+        await expect(async () => {
+          await rows.first().click()
+          await expect(sheet(page)).toBeVisible({ timeout: HYDRATION_ATTEMPT_TIMEOUT_MS })
+        }).toPass()
+        await settle(page)
+        await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+          timeout: SETTLE_TIMEOUT_MS,
+        })
       })
 
       test(`the rated evening card, ${theme} theme`, async ({ page }) => {

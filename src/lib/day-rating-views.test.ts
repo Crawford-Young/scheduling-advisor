@@ -5,6 +5,7 @@ import {
   LIFE_WEEKS_PER_ROW,
   buildLifeInWeeks,
   buildYearHeatmap,
+  earlierDaysToRate,
   isoWeekday,
   lifeSummaryText,
   lifeWeekOf,
@@ -330,5 +331,44 @@ describe('lifeSummaryText', () => {
     expect(lifeSummaryText(life)).toBe(
       `Week 6,081, past the average life of ${LIFE_EXPECTANCY_YEARS} years. No days rated yet.`,
     )
+  })
+})
+
+describe('joined never hides a rating', () => {
+  it('starts the grid at the first rating when it is earlier than joined', () => {
+    const map = buildYearHeatmap('2026-12-07', [rated('2026-12-01', 4)], '2026-12-02')
+    const days = map.rows.flat().filter((cell) => cell !== null)
+    expect(days.find((day) => day.date === '2026-12-01')?.rating).toBe(4)
+    expect(days.find((day) => day.date === '2026-11-30')).toBeUndefined()
+    expect(map.summary).toEqual({ ratedDays: 1, average: 4 })
+  })
+
+  it('still blanks days before joined when no rating predates it', () => {
+    const map = buildYearHeatmap('2026-12-07', [rated('2026-12-03', 4)], '2026-12-02')
+    const dates = map.rows.flat().flatMap((cell) => (cell === null ? [] : [cell.date]))
+    expect(dates).not.toContain('2026-12-01')
+    expect(dates).toContain('2026-12-02')
+  })
+})
+
+describe('earlierDaysToRate', () => {
+  it('lists the unrated days up to 30 back, most recent first, never today', () => {
+    const map = buildYearHeatmap(MONDAY, [rated('2026-12-05', 3), rated('2026-11-01', 2)])
+    const days = earlierDaysToRate(map)
+    expect(days).toHaveLength(29)
+    expect(days[0]!.date).toBe('2026-12-06')
+    expect(days[1]!.date).toBe('2026-12-04')
+    expect(days.at(-1)!.date).toBe('2026-11-07')
+    expect(days.map((day) => day.date)).not.toContain(MONDAY)
+    expect(days.every((day) => day.rating === null && day.editable)).toBe(true)
+  })
+
+  it('leaves out days before sign-up', () => {
+    const map = buildYearHeatmap(MONDAY, [], '2026-12-04')
+    expect(earlierDaysToRate(map).map((day) => day.date)).toEqual([
+      '2026-12-06',
+      '2026-12-05',
+      '2026-12-04',
+    ])
   })
 })

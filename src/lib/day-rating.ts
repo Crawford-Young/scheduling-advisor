@@ -49,7 +49,7 @@ export const MIN_BIRTH_AGE = 13
 export const MAX_BIRTH_AGE = 120
 
 export const FUTURE_DATE_ERROR = 'You can only rate today or an earlier day'
-export const STALE_DATE_ERROR = `You can only rate the last ${RATING_EDIT_DAYS_BACK} days`
+export const STALE_DATE_ERROR = `You can only rate today and the ${RATING_EDIT_DAYS_BACK} days before it`
 
 const DAY_MS = 24 * 60 * 60 * 1000
 

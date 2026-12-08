@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { describe, expect, it, vi } from 'vitest'
@@ -93,7 +93,9 @@ describe('YearHeatmapView', () => {
     const user = userEvent.setup()
     const onEditDay = vi.fn()
     renderMap(onEditDay)
-    expect(screen.getByText('Tap a day from the last 30 to rate it.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Tap today or a day from the last 30 days to rate it.'),
+    ).toBeInTheDocument()
     // Day 30 back opens a dialog; day 31 back does not.
     const lastEditable = day(/November 7, 2026/)
     const viewOnly = day(/November 6, 2026/)
@@ -101,12 +103,13 @@ describe('YearHeatmapView', () => {
     expect(viewOnly).not.toHaveAttribute('aria-haspopup')
 
     await user.click(lastEditable)
-    expect(onEditDay).toHaveBeenLastCalledWith('2026-11-07')
+    expect(onEditDay).toHaveBeenLastCalledWith('2026-11-07', lastEditable)
     await user.click(viewOnly)
     expect(onEditDay).toHaveBeenCalledTimes(1)
-    day(/^Monday, December 7, 2026/).focus()
+    const todayCell = day(/^Monday, December 7, 2026/)
+    act(() => todayCell.focus())
     await user.keyboard('{Enter}')
-    expect(onEditDay).toHaveBeenLastCalledWith(TODAY)
+    expect(onEditDay).toHaveBeenLastCalledWith(TODAY, todayCell)
   })
 
   it('scrolls sideways inside its own box, with hidden month and weekday labels', () => {

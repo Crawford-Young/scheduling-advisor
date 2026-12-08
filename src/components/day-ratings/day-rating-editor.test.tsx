@@ -44,7 +44,7 @@ describe('DayRatingEditor', () => {
     expect(radio(4)).toHaveAttribute('aria-checked', 'true')
     const status = await screen.findByText('Rating saved.')
     expect(status).toHaveAttribute('aria-live', 'polite')
-    expect(alertLine()).toBeEmpty()
+    expect(alertLine()).toBeEmptyDOMElement()
   })
 
   it('shows the saved rating and clears it, saying so', async () => {

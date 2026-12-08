@@ -126,7 +126,7 @@ describe('dayRatingDateError', () => {
   it('refuses day 31 back and older', () => {
     expect(dayRatingDateError('2026-11-06', TODAY)).toBe(STALE_DATE_ERROR)
     expect(dayRatingDateError('2025-12-07', TODAY)).toBe(STALE_DATE_ERROR)
-    expect(STALE_DATE_ERROR).toBe('You can only rate the last 30 days')
+    expect(STALE_DATE_ERROR).toBe('You can only rate today and the 30 days before it')
   })
 })
 
