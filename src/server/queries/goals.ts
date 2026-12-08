@@ -207,6 +207,13 @@ export async function getGoal(goalId: string): Promise<OwnerGoalDetail | null> {
   return { today, prefs, goal, measures: loaded.measures }
 }
 
+/** The caller's weight and distance units (the goal builder's inputs); defaults when signed out. */
+export async function getUnitPrefs(): Promise<UnitPrefs> {
+  const userId = await sessionUserId()
+  if (userId === null) return DEFAULT_UNIT_PREFS
+  return unitPrefs(userId)
+}
+
 /** The caller's measures (for the goal builder's "existing measure" picker). */
 export async function getMeasureList(): Promise<OwnerMeasureSummary[]> {
   const userId = await sessionUserId()

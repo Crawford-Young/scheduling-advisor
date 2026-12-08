@@ -67,7 +67,7 @@ vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
-import { getGoal, getGoals, getMeasureList } from './goals'
+import { getGoal, getGoals, getMeasureList, getUnitPrefs } from './goals'
 
 const USER = 'user-1'
 const GOAL_ID = '33333333-3333-4333-8333-333333333333'
@@ -210,5 +210,20 @@ describe('getMeasureList', () => {
     queue('measures', [MEASURE])
     expect(await getMeasureList()).toEqual([MEASURE])
     expectOwnerScoped()
+  })
+})
+
+describe('getUnitPrefs', () => {
+  it('returns the defaults when signed out, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getUnitPrefs()).toEqual({ massUnit: 'kg', distanceUnit: 'km' })
+    expect(state.chains).toEqual([])
+  })
+
+  it('reads the caller’s own units, or the defaults with no row', async () => {
+    queue('users', [{ massUnit: 'lb', distanceUnit: 'mi' }], [])
+    expect(await getUnitPrefs()).toEqual({ massUnit: 'lb', distanceUnit: 'mi' })
+    expect(state.chains[0]).toMatchObject({ table: 'users', where: { eq: ['users.id', USER] } })
+    expect(await getUnitPrefs()).toEqual({ massUnit: 'kg', distanceUnit: 'km' })
   })
 })
