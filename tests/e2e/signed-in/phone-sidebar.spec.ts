@@ -91,18 +91,19 @@ test('the Cy tab is the only chat entry on a phone: no floating Cy button', asyn
   await waitForHydration(page)
   await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()
   await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
-  await expect(page).toHaveURL(/\/chat(\/|$)/)
+  await expect(page).toHaveURL(/\/reflections$/)
 })
 
-test('the Cy tab opens a new chat, Reflections is one tap away and keeps the Cy tab lit', async ({
-  page,
-}) => {
+test('the Cy tab opens Reflections and stays lit there and in a chat', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)
   const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
   await cyTab.click()
-  // Never a past conversation (owner ruling): the general page, see cy-tab.spec.ts.
-  await expect(page).toHaveURL(/\/chat$/)
+  // Reflections, never a chat (owner ruling): see cy-tab.spec.ts.
+  await expect(page).toHaveURL(/\/reflections$/)
+  await expect(page.getByRole('textbox', { name: 'Message Cy' })).toHaveCount(0)
+  await expect(cyTab).toHaveAttribute('aria-current', 'page')
+  await page.goto('/chat')
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
   await page.getByRole('button', { name: 'Back to reflections' }).click()

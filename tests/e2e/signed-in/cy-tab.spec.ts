@@ -7,21 +7,30 @@ import {
   seedChatFixtures,
   touchConversation,
 } from '../support/database'
-import { SIGNED_IN_ENABLED } from '../support/e2e-config'
+import { E2E_TIMEZONE, SIGNED_IN_ENABLED } from '../support/e2e-config'
 
-// Owner bug: the Cy tab opened the most recent conversation. It must always
-// land on the general /chat page: a new chat with the recent conversations
-// listed under it, whatever conversations exist and wherever it is tapped from.
+// Owner ruling: "cy nav should send to reflections not to chat". The Cy tab
+// (tab bar and sidebar) always lands on /reflections, today's check-in above
+// the conversation list, whatever conversations exist and wherever it is
+// tapped from, and it reads as current there and in every chat. It never opens
+// a conversation by itself, and neither does the general /chat page (the
+// earlier owner bug: the tab resumed the most recent conversation).
 const PHONE_VIEWPORT = { width: 375, height: 812 }
 const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
 const TAB_BAR = 'nav[aria-label="Main"]'
 const SIDEBAR = 'aside[aria-label="Main sidebar"]'
 const GENERAL_PAGE = /\/chat$/
+const REFLECTIONS_PAGE = /\/reflections$/
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
 const THEMES = ['light', 'dark'] as const
 // Axe reads colours mid-fade until the page's reveal settles.
 const SETTLE_TIMEOUT_MS = 10_000
 const CY_REPLY = 'Happy to help with that.'
+// How long one load gets to show a just-started chat under its saved title.
+const TITLE_ATTEMPT_MS = 2_000
+
+// The check-in card is "today" in the viewer's zone: pin it to the seed's.
+test.use({ timezoneId: E2E_TIMEZONE })
 
 test.beforeAll(async () => {
   // A conversation exists, so an auto-resume would have somewhere to go.
@@ -38,6 +47,24 @@ const recentList = (page: Page): Locator =>
   page.getByRole('navigation', { name: 'Recent conversations' })
 
 const composer = (page: Page): Locator => page.getByRole('textbox', { name: 'Message Cy' })
+
+/**
+ * Reflections: today's check-in above the conversation list holding `listed`,
+ * and no chat on screen, new or resumed.
+ */
+async function expectReflections(page: Page, listed: string = CHAT_FIXTURE_TITLE): Promise<void> {
+  await expect(page).toHaveURL(REFLECTIONS_PAGE)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Reflections')
+  const checkIn = page.getByRole('heading', { level: 2, name: /^Today · / })
+  const conversation = page.getByRole('main').getByRole('link', { name: listed })
+  await expect(checkIn).toBeVisible()
+  await expect(conversation).toBeVisible()
+  const checkInBox = await checkIn.boundingBox()
+  const conversationBox = await conversation.boundingBox()
+  expect(checkInBox?.y ?? Infinity).toBeLessThan(conversationBox?.y ?? -Infinity)
+  // No chat is open, new or resumed (the table's Preview column may quote a message).
+  await expect(composer(page)).toHaveCount(0)
+}
 
 /** The general page: a new chat, `listed` in the list under it, and no past conversation open. */
 async function expectGeneralPage(page: Page, listed: string = CHAT_FIXTURE_TITLE): Promise<void> {
@@ -84,11 +111,18 @@ async function startChat(page: Page): Promise<string> {
   return message
 }
 
-/** After the Cy tab: the started chat is gone from the screen and listed instead. */
-async function expectFreshAfter(page: Page, started: string): Promise<void> {
-  await expectGeneralPage(page, started)
+/** After the Cy tab: the started chat is gone from the screen and listed on Reflections. */
+async function expectListedAfter(page: Page, started: string): Promise<void> {
+  await expectReflections(page)
   await expect(page.getByText(CY_REPLY)).toHaveCount(0)
-  await expect(composer(page)).toHaveValue('')
+  // The chat's title is saved by a fire-and-forget action after the reply, so
+  // a tap right behind it can list the row untitled until the next load.
+  await expect(async () => {
+    await page.reload()
+    await expect(page.getByRole('main').getByRole('link', { name: started })).toBeVisible({
+      timeout: TITLE_ATTEMPT_MS,
+    })
+  }).toPass()
 }
 
 async function shot(page: Page, name: string): Promise<void> {
@@ -99,30 +133,45 @@ async function shot(page: Page, name: string): Promise<void> {
 test.describe('phone', () => {
   test.use({ viewport: PHONE_VIEWPORT })
 
-  test('the Cy tab lands on the general page, not the latest conversation', async ({ page }) => {
+  test('the Cy tab lands on Reflections, not a chat or the latest conversation', async ({
+    page,
+  }) => {
     await page.goto('/calendar')
+    const tabs = page.locator(TAB_BAR).getByRole('link')
     const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
     await cyTab.click()
-    await expectGeneralPage(page)
+    await expectReflections(page)
     await expect(cyTab).toHaveAttribute('aria-current', 'page')
+    await expect(tabs.and(page.locator('[aria-current]'))).toHaveCount(1)
     await shot(page, 'cy-tab-375')
   })
 
-  test('from inside a conversation the Cy tab still goes back to the general page', async ({
+  test('the general /chat page keeps the Cy tab lit and still resumes nothing', async ({
     page,
   }) => {
+    await page.goto('/chat')
+    await expectGeneralPage(page)
+    const tabs = page.locator(TAB_BAR).getByRole('link')
+    await expect(tabs.and(page.locator('[aria-current]'))).toHaveText(['Cy'])
+  })
+
+  test('from inside a conversation the Cy tab is lit and goes to Reflections', async ({ page }) => {
     await page.goto('/chat')
     await recentList(page).getByRole('link', { name: CHAT_FIXTURE_TITLE }).click()
     await expect(page).toHaveURL(new RegExp(`/chat/${CHAT_FIXTURE_ID}$`))
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(CHAT_FIXTURE_TITLE)
-    await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
-    await expectGeneralPage(page)
+    const cyTab = page.locator(TAB_BAR).getByRole('link', { name: 'Cy' })
+    await expect(cyTab).toHaveAttribute('aria-current', 'page')
+    await cyTab.click()
+    await expectReflections(page)
   })
 
-  test('after a new chat starts on /chat, the Cy tab opens another new chat', async ({ page }) => {
+  test('after a new chat starts on /chat, the Cy tab leaves it for Reflections', async ({
+    page,
+  }) => {
     const started = await startChat(page)
     await page.locator(TAB_BAR).getByRole('link', { name: 'Cy' }).click()
-    await expectFreshAfter(page, started)
+    await expectListedAfter(page, started)
   })
 
   for (const theme of THEMES) {
@@ -141,17 +190,17 @@ test.describe('phone', () => {
 test.describe('desktop', () => {
   test.use({ viewport: DESKTOP_VIEWPORT })
 
-  test('the sidebar Cy link lands on the general page too', async ({ page }) => {
+  test('the sidebar Cy link lands on Reflections too', async ({ page }) => {
     await page.goto('/calendar')
     await page.locator(SIDEBAR).getByRole('link', { name: 'Cy' }).click()
-    await expectGeneralPage(page)
+    await expectReflections(page)
   })
 
-  test('after a new chat starts on /chat, the sidebar Cy link opens another new chat', async ({
+  test('after a new chat starts on /chat, the sidebar Cy link leaves it for Reflections', async ({
     page,
   }) => {
     const started = await startChat(page)
     await page.locator(SIDEBAR).getByRole('link', { name: 'Cy' }).click()
-    await expectFreshAfter(page, started)
+    await expectListedAfter(page, started)
   })
 })
