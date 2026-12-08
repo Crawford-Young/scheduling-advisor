@@ -1,0 +1,183 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const m = vi.hoisted(() => ({
+  measureRows: [] as unknown[],
+  selectWhere: vi.fn(),
+  values: vi.fn(),
+  returning: vi.fn(),
+  deleteWhere: vi.fn(),
+}))
+
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/lib/redis', () => ({ ratelimit: { limit: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
+vi.mock('@/db', () => ({
+  db: {
+    select: () => ({
+      from: () => ({
+        where: (where: unknown) => {
+          m.selectWhere(where)
+          return { limit: () => Promise.resolve(m.measureRows) }
+        },
+      }),
+    }),
+    insert: () => ({
+      values: (values: unknown) => {
+        m.values(values)
+        return { returning: m.returning }
+      },
+    }),
+    delete: () => ({
+      where: (where: unknown) => {
+        m.deleteWhere(where)
+        return { returning: m.returning }
+      },
+    }),
+  },
+}))
+vi.mock('@/db/schema', () => ({
+  measures: { id: 'measures.id', userId: 'measures.userId', dimension: 'measures.dimension' },
+  measureEntries: { id: 'measureEntries.id', userId: 'measureEntries.userId' },
+}))
+vi.mock('drizzle-orm', () => ({
+  and: (...args: unknown[]) => ({ and: args }),
+  eq: (col: unknown, val: unknown) => ({ eq: [col, val] }),
+}))
+
+import { auth } from '@/auth'
+import { ratelimit } from '@/lib/redis'
+import { logger } from '@/lib/logger'
+import { revalidatePath } from 'next/cache'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { BACKFILL_ERROR, FUTURE_ENTRY_ERROR } from '@/lib/schemas/goals'
+import { deleteMeasureEntry, logMeasureEntry } from './measures'
+
+const USER = 'user-1'
+// 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
+const NOW = new Date('2026-12-08T03:00:00Z')
+const TODAY = '2026-12-07'
+const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
+const ENTRY_ID = '44444444-4444-4444-8444-444444444444'
+const ENTRY = { measureId: MEASURE_ID, value: 165, unit: 'lb', date: TODAY }
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(NOW)
+  vi.mocked(auth).mockResolvedValue({ user: { id: USER } } as never)
+  vi.mocked(ratelimit.limit).mockResolvedValue({ success: true } as never)
+  vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
+  m.measureRows = [{ dimension: 'mass' }]
+  m.returning.mockResolvedValue([{ id: ENTRY_ID }])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('logMeasureEntry', () => {
+  it('refuses a signed-out caller and a rate-limited one before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Unauthorized' })
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Too many requests' })
+    expect(m.selectWhere).not.toHaveBeenCalled()
+  })
+
+  it('stores today’s entry canonically for the session user, stamped now', async () => {
+    expect(await logMeasureEntry(ENTRY)).toEqual({ data: { id: ENTRY_ID } })
+    expect(m.selectWhere).toHaveBeenCalledWith({
+      and: [{ eq: ['measures.id', MEASURE_ID] }, { eq: ['measures.userId', USER] }],
+    })
+    expect(m.values).toHaveBeenCalledWith({
+      userId: USER,
+      measureId: MEASURE_ID,
+      value: 165 * 0.45359237,
+      localDate: TODAY,
+      occurredAt: NOW,
+      source: 'manual',
+      note: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+  })
+
+  it('stamps a backfilled day at 12:00 in the viewer zone, with its note and source', async () => {
+    await logMeasureEntry({ ...ENTRY, date: '2026-12-01', note: 'after travel', source: 'cy' })
+    expect(m.values).toHaveBeenCalledWith(
+      expect.objectContaining({
+        localDate: '2026-12-01',
+        occurredAt: new Date('2026-12-01T17:00:00Z'),
+        note: 'after travel',
+        source: 'cy',
+      }),
+    )
+  })
+
+  it('refuses a future day and one past the backfill window, from the server’s today', async () => {
+    expect(await logMeasureEntry({ ...ENTRY, date: '2026-12-08' })).toEqual({
+      error: FUTURE_ENTRY_ERROR,
+    })
+    expect(await logMeasureEntry({ ...ENTRY, date: '2025-12-06' })).toEqual({
+      error: BACKFILL_ERROR,
+    })
+    expect(m.values).not.toHaveBeenCalled()
+  })
+
+  it('rejects a userId key and a measure that is not the caller’s', async () => {
+    expect(await logMeasureEntry({ ...ENTRY, userId: 'someone' })).toHaveProperty('error')
+    m.measureRows = []
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Measure not found' })
+    expect(m.values).not.toHaveBeenCalled()
+  })
+
+  it('refuses a unit that does not fit the measure', async () => {
+    m.measureRows = [{ dimension: 'duration' }]
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'This measure takes no unit' })
+    expect(m.values).not.toHaveBeenCalled()
+  })
+
+  it('logs a failed write', async () => {
+    m.returning.mockRejectedValueOnce(new Error('db down'))
+    expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Failed to save entry' })
+    expect(logger.error).toHaveBeenCalled()
+  })
+})
+
+describe('deleteMeasureEntry', () => {
+  it('deletes by id AND user', async () => {
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ data: { id: ENTRY_ID } })
+    expect(m.deleteWhere).toHaveBeenCalledWith({
+      and: [{ eq: ['measureEntries.id', ENTRY_ID] }, { eq: ['measureEntries.userId', USER] }],
+    })
+    expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+  })
+
+  it('refuses bad input, an unknown entry, a signed-out caller and a failed write', async () => {
+    expect(await deleteMeasureEntry({ id: ENTRY_ID, userId: USER })).toHaveProperty('error')
+    m.returning.mockResolvedValueOnce([])
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Entry not found' })
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Unauthorized' })
+    m.returning.mockRejectedValueOnce(new Error('db down'))
+    expect(await deleteMeasureEntry({ id: ENTRY_ID })).toEqual({ error: 'Failed to delete entry' })
+  })
+})
+
+describe('module boundary', () => {
+  it("is a 'use server' file exporting only async functions", async () => {
+    const source = readFileSync(join(__dirname, 'measures.ts'), 'utf8')
+    expect(source.startsWith("'use server'")).toBe(true)
+    const mod = await import('./measures')
+    for (const value of Object.values(mod)) {
+      expect(value).toBeTypeOf('function')
+      expect((value as () => unknown).constructor.name).toBe('AsyncFunction')
+    }
+  })
+})
