@@ -1,0 +1,439 @@
+import { revalidatePath } from 'next/cache'
+import { z } from 'zod'
+import { db } from '@/db'
+import { events, eventSeries } from '@/db/schema'
+import { and, eq, gt } from 'drizzle-orm'
+import type { SQL } from 'drizzle-orm'
+import { logger } from '@/lib/logger'
+import { reportError } from '@/lib/report-error'
+import {
+  createDaySeriesSchema,
+  createSeriesSchema,
+  updateSeriesSchema,
+  deleteSeriesSchema,
+  type CreateSeries,
+} from '@/lib/schemas/series'
+import { ruleEditWindow } from '@/lib/series-generation'
+import { generateEventsForSeries } from '@/server/generation'
+import { resolveSharingFor } from '@/server/sharing-defaults'
+
+// The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
+// Shift-drag day series, the whole-series edit and delete. A PLAIN module,
+// never 'use server' and never client-reachable: every function takes the
+// caller's `userId` as an argument, so it must only be called with an id
+// already derived from a verified identity (`auth()` in the wrappers in
+// src/server/actions/series.ts). Validation, the fixed guard, the
+// merge-then-validate step and revalidation live here, so every caller shares
+// one write path. tests/unit/server-core-boundary.test.ts enforces the boundary.
+
+export type SeriesRow = (typeof eventSeries)['$inferSelect']
+type SeriesInsert = (typeof eventSeries)['$inferInsert']
+type EventInsert = (typeof events)['$inferInsert']
+export type SeriesResult = { data: SeriesRow } | { error: unknown }
+export type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
+
+// `anchorStartAt - 1 minute` seeds `generatedThrough` so the sliding-window
+// sweep's strict `startAt > generatedThrough` check makes the anchor
+// occurrence itself eligible — generation begins AT the anchor, not today.
+const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
+const RULE_FLOOR_OFFSET_MS = 1
+
+const OCCURRENCES_UPDATE_ERROR =
+  "Couldn't update this series' upcoming events. Save again to retry."
+
+/** This series' occurrences that have not happened yet and are not completed. */
+function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL | undefined {
+  return and(
+    eq(events.seriesId, seriesId),
+    eq(events.userId, userId),
+    eq(events.status, 'pending'),
+    gt(events.startAt, now),
+  )
+}
+
+function numOrNull(value: number | null | undefined): number | null {
+  return value ?? null
+}
+
+function weekdaysEqual(
+  a: readonly number[] | null | undefined,
+  b: readonly number[] | null | undefined,
+): boolean {
+  const ax = a ?? null
+  const bx = b ?? null
+  if (ax === null && bx === null) return true
+  // Unreachable in practice: ruleChanged short-circuits on freq before calling this when freq
+  // changes, and same-freq comparisons can't differ in null-ness (per-freq schema invariant ties
+  // non-null weekdays to freq === 'weekly'). Defensive fallback — DoD branch exemption.
+  if (ax === null || bx === null) return false
+  if (ax.length !== bx.length) return false
+  return ax.every((value, index) => value === bx[index])
+}
+
+function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boolean {
+  return (a?.getTime() ?? null) === (b?.getTime() ?? null)
+}
+
+// The mark that makes generation begin AT `anchor` (see the offset above).
+function anchorMark(anchor: Date): Date {
+  return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
+}
+
+/**
+ * Inserts one series row for `userId` (already derived from a verified
+ * identity by the caller). Shared by `createSeriesFor` and `createDaySeriesFor`. `anchor` (the
+ * input's `anchorStartAt`, never itself a column) is stored as `startsAt`, so a
+ * rule edit never regenerates before it (#202), and seeds `generatedThrough`
+ * so generation begins AT it; null leaves both null.
+ */
+async function insertSeries(
+  userId: string,
+  data: CreateSeries,
+  anchor: Date | null,
+): Promise<SeriesRow | undefined> {
+  // Omitted visibility / location / description flags follow the caller's
+  // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
+  const sharing = await resolveSharingFor(userId, data)
+
+  const [series] = await db
+    .insert(eventSeries)
+    .values({
+      userId,
+      title: data.title,
+      description: data.description ?? null,
+      location: data.location ?? null,
+      color: data.color ?? null,
+      visibility: sharing.visibility,
+      locationVisible: sharing.locationVisible,
+      descriptionVisible: sharing.descriptionVisible,
+      tracked: data.tracked ?? false,
+      weeklyTarget: data.weeklyTarget ?? null,
+      fixed: data.fixed ?? false,
+      remindMinutesBefore: data.remindMinutesBefore ?? null,
+      details: data.details ?? [],
+      freq: data.freq,
+      weekdays: data.weekdays ?? null,
+      dayOfMonth: data.dayOfMonth ?? null,
+      nthOrdinal: data.nthOrdinal ?? null,
+      nthWeekday: data.nthWeekday ?? null,
+      month: data.month ?? null,
+      startMinutes: data.startMinutes,
+      durationMin: data.durationMin,
+      timeZone: data.timeZone ?? null,
+      until: data.until ?? null,
+      startsAt: anchor,
+      generatedThrough: anchor ? anchorMark(anchor) : null,
+    })
+    .returning()
+  return series
+}
+
+/** Validates `input`, inserts one series owned by `userId` and generates it. */
+export async function createSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
+  const parsed = createSeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const data = parsed.data
+
+  // Start-anchor seeding: generation begins at the anchor, not today.
+  const series = await insertSeries(userId, data, data.anchorStartAt ?? null)
+  if (!series) return { error: 'Insert failed' }
+
+  await generateEventsForSeries(series, new Date())
+
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info({ userId, seriesId: series.id }, 'Series created')
+  return { data: series }
+}
+
+/**
+ * A Shift drag across days (cybond-specs#26) as ONE weekly series on the
+ * dragged weekdays, same start and length, ending with the last dragged day.
+ * The client derives the rule (`deriveDaySeries`, src/lib/day-series.ts); a
+ * batch it rejects stays separate events via `createEvents`. Generation runs
+ * over the dragged span itself, not the sliding window from now, so dragged
+ * days already behind now (or past the 8-week horizon) are created too; the
+ * schema caps that span under a week.
+ */
+export async function createDaySeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
+  const parsed = createDaySeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { anchorStartAt, ...rule } = parsed.data
+
+  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorStartAt)
+  if (!series) return { error: 'Insert failed' }
+
+  // `to` is exclusive and `until` inclusive: one past `until` covers the last day.
+  await generateEventsForSeries(series, new Date(), {
+    from: anchorStartAt,
+    to: new Date(rule.until.getTime() + 1),
+  })
+
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info({ userId, seriesId: series.id }, 'Day series created')
+  return { data: series }
+}
+
+/** Validates `input` and edits one whole series, only when `userId` owns it. */
+export async function updateSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
+  const parsed = updateSeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { id, ...fields } = parsed.data
+
+  const [current] = await db
+    .select()
+    .from(eventSeries)
+    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+    .limit(1)
+
+  if (!current) return { error: 'Not found' }
+
+  // Fetch-merge-revalidate (mirrors updateEvent's merge pattern, events.ts): a
+  // partial payload can enforce
+  // field-level rules but not the per-freq cross-field invariants it can't
+  // see. Merge the input over the stored row and re-validate the WHOLE
+  // object against the full create schema BEFORE writing.
+  //
+  // Rule-mode fields (weekdays/dayOfMonth/nthOrdinal/nthWeekday/month) only
+  // fall back to the CURRENT row's value when `freq` is staying the same —
+  // when freq is CHANGING, an unsupplied rule-mode field is treated as
+  // absent (null on write), never carried over from the old freq's rule.
+  // Without this, e.g. a weekly→monthly edit that only supplies `dayOfMonth`
+  // would leak the old `weekdays` into the merged object and fail the
+  // per-freq superRefine (monthly forbids weekdays).
+  //
+  // `details` is the exception to the merge: it joins the merged object (and
+  // the write) only when the input supplies it. An edit that leaves it out
+  // never re-validates or rewrites the stored list, so a stored list that no
+  // longer parses cannot block saving the series' other fields.
+  const freqChanging = fields.freq !== undefined && fields.freq !== current.freq
+  const merged = {
+    title: fields.title !== undefined ? fields.title : current.title,
+    description: fields.description !== undefined ? fields.description : current.description,
+    location: fields.location !== undefined ? fields.location : current.location,
+    color: fields.color !== undefined ? fields.color : current.color,
+    visibility: fields.visibility !== undefined ? fields.visibility : current.visibility,
+    locationVisible:
+      fields.locationVisible !== undefined ? fields.locationVisible : current.locationVisible,
+    descriptionVisible:
+      fields.descriptionVisible !== undefined
+        ? fields.descriptionVisible
+        : current.descriptionVisible,
+    tracked: fields.tracked !== undefined ? fields.tracked : current.tracked,
+    weeklyTarget: fields.weeklyTarget !== undefined ? fields.weeklyTarget : current.weeklyTarget,
+    fixed: fields.fixed !== undefined ? fields.fixed : current.fixed,
+    remindMinutesBefore:
+      fields.remindMinutesBefore !== undefined
+        ? fields.remindMinutesBefore
+        : current.remindMinutesBefore,
+    ...(fields.details !== undefined ? { details: fields.details } : {}),
+    freq: fields.freq !== undefined ? fields.freq : current.freq,
+    weekdays:
+      fields.weekdays !== undefined
+        ? fields.weekdays
+        : freqChanging
+          ? undefined
+          : (current.weekdays ?? undefined),
+    dayOfMonth:
+      fields.dayOfMonth !== undefined
+        ? fields.dayOfMonth
+        : freqChanging
+          ? undefined
+          : (current.dayOfMonth ?? undefined),
+    nthOrdinal:
+      fields.nthOrdinal !== undefined
+        ? fields.nthOrdinal
+        : freqChanging
+          ? undefined
+          : (current.nthOrdinal ?? undefined),
+    nthWeekday:
+      fields.nthWeekday !== undefined
+        ? fields.nthWeekday
+        : freqChanging
+          ? undefined
+          : (current.nthWeekday ?? undefined),
+    month:
+      fields.month !== undefined
+        ? fields.month
+        : freqChanging
+          ? undefined
+          : (current.month ?? undefined),
+    startMinutes: fields.startMinutes !== undefined ? fields.startMinutes : current.startMinutes,
+    durationMin: fields.durationMin !== undefined ? fields.durationMin : current.durationMin,
+    timeZone: fields.timeZone !== undefined ? fields.timeZone : (current.timeZone ?? undefined),
+    until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
+  }
+
+  const revalidated = createSeriesSchema.safeParse(merged)
+  if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
+
+  // A rule-shape edit (any field that changes what/when the sweep generates)
+  // invalidates future not-yet-occurred pending occurrences; a fill-field-only
+  // edit (title/description/location/color/visibility/locationVisible/
+  // descriptionVisible/tracked/weeklyTarget/details) never retro-edits existing
+  // rows — fill fields apply at generation time only. `fixed` and
+  // `remindMinutesBefore` are the exceptions: a change also reaches future
+  // pending occurrences (below).
+  const ruleChanged =
+    merged.freq !== current.freq ||
+    !weekdaysEqual(merged.weekdays, current.weekdays) ||
+    numOrNull(merged.dayOfMonth) !== numOrNull(current.dayOfMonth) ||
+    numOrNull(merged.nthOrdinal) !== numOrNull(current.nthOrdinal) ||
+    numOrNull(merged.nthWeekday) !== numOrNull(current.nthWeekday) ||
+    numOrNull(merged.month) !== numOrNull(current.month) ||
+    merged.startMinutes !== current.startMinutes ||
+    merged.durationMin !== current.durationMin ||
+    (merged.timeZone ?? null) !== (current.timeZone ?? null) ||
+    !untilEqual(merged.until, current.until)
+
+  // Fixed guard (cybond-specs#9), the series twin of updateEvent's: a fixed
+  // series' rule cannot change unless the SAME call clears fixed (the dialog's
+  // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
+  if (ruleChanged && current.fixed && fields.fixed !== false) {
+    return { error: 'This series is fixed' }
+  }
+  const fixedChanged = merged.fixed !== current.fixed
+  const reminderChanged =
+    (merged.remindMinutesBefore ?? null) !== (current.remindMinutesBefore ?? null)
+
+  const now = new Date()
+  // The regeneration window, floored at the series' first day (#202). The stored
+  // mark carries the same floor, so a regeneration that fails after the UPDATE
+  // cannot let a later sweep generate before the first day.
+  const editWindow = ruleEditWindow(now, {
+    startsAt: current.startsAt,
+    timeZone: merged.timeZone ?? null,
+  })
+  const updateValues: Partial<SeriesInsert> = {
+    title: merged.title,
+    description: merged.description ?? null,
+    location: merged.location ?? null,
+    color: merged.color ?? null,
+    visibility: merged.visibility,
+    locationVisible: merged.locationVisible,
+    descriptionVisible: merged.descriptionVisible,
+    tracked: merged.tracked,
+    weeklyTarget: merged.weeklyTarget ?? null,
+    fixed: merged.fixed,
+    remindMinutesBefore: merged.remindMinutesBefore ?? null,
+    ...(merged.details !== undefined ? { details: merged.details } : {}),
+    freq: merged.freq,
+    weekdays: merged.weekdays ?? null,
+    dayOfMonth: merged.dayOfMonth ?? null,
+    nthOrdinal: merged.nthOrdinal ?? null,
+    nthWeekday: merged.nthWeekday ?? null,
+    month: merged.month ?? null,
+    startMinutes: merged.startMinutes,
+    durationMin: merged.durationMin,
+    timeZone: merged.timeZone ?? null,
+    until: merged.until ?? null,
+    updatedAt: now,
+  }
+  if (ruleChanged) {
+    // A floor ahead of `now` is a day boundary: back it off by 1 ms so the
+    // strict `startAt > generatedThrough` check keeps a 00:00 first slot.
+    const floored = editWindow.from.getTime() > now.getTime()
+    updateValues.generatedThrough = floored
+      ? new Date(editWindow.from.getTime() - RULE_FLOOR_OFFSET_MS)
+      : editWindow.from
+  }
+
+  const [updated] = await db
+    .update(eventSeries)
+    .set(updateValues)
+    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+    .returning()
+
+  if (!updated) return { error: 'Not found' }
+
+  if (ruleChanged) {
+    // Only this series' FUTURE PENDING occurrences are invalidated — past and
+    // completed rows, and any other series' rows, are untouched. The rebuilt
+    // rows carry the series' new fill fields, `fixed` and the reminder included.
+    // Never before the series' first day; one starting past the horizon is
+    // rebuilt there instead of lost (#202).
+    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
+    await generateEventsForSeries(updated, now, editWindow)
+  } else if (fixedChanged || reminderChanged) {
+    // Owner ruling: marking a repeating series Fixed fixes the occurrences
+    // already on the calendar too (and un-fixing frees them); a new reminder
+    // lead time reaches them the same way and re-arms each one
+    // (cybond-specs#5). The only exceptions to the fill-field rule; past and
+    // completed rows are untouched. No transactions on neon-http, so the
+    // series row is written first; if this second write fails, the changed
+    // series fields are put back so a re-save sees the change and retries.
+    const carried: Partial<EventInsert> = { updatedAt: now }
+    const revert: Partial<SeriesInsert> = {}
+    if (fixedChanged) {
+      carried.fixed = updated.fixed
+      revert.fixed = current.fixed
+    }
+    if (reminderChanged) {
+      carried.remindMinutesBefore = updated.remindMinutesBefore
+      carried.reminderSentAt = null
+      revert.remindMinutesBefore = current.remindMinutesBefore
+    }
+    try {
+      await db
+        .update(events)
+        .set(carried)
+        .where(futurePendingOccurrences(id, userId, now))
+    } catch (err) {
+      reportError(err)
+      try {
+        await db
+          .update(eventSeries)
+          .set(revert)
+          .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+      } catch (revertErr) {
+        reportError(revertErr)
+      }
+      revalidatePath('/calendar')
+      revalidatePath('/events')
+      return { error: OCCURRENCES_UPDATE_ERROR }
+    }
+  }
+
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info(
+    { userId, seriesId: id, ruleChanged, fixedChanged, reminderChanged },
+    'Series updated',
+  )
+  return { data: updated }
+}
+
+/** Deletes one series `userId` owns, and optionally its future pending occurrences. */
+export async function deleteSeriesFor(userId: string, input: unknown): Promise<DeleteSeriesResult> {
+  const parsed = deleteSeriesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { id, mode } = parsed.data
+  const now = new Date()
+
+  // Sequential deletes (no db.transaction — the neon-http driver used here
+  // does not support transactions). `deleteFuture` removes only
+  // future pending occurrences before the series row goes; `keep` leaves
+  // every occurrence in place — the FK's SET NULL (events.seriesId) unlinks
+  // them from the deleted series. Past/completed rows are untouched either
+  // way.
+  if (mode === 'deleteFuture') {
+    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
+  }
+
+  const deleted = await db
+    .delete(eventSeries)
+    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+    .returning({ id: eventSeries.id })
+
+  if (deleted.length === 0) return { error: 'Not found' }
+
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  logger.info({ userId, seriesId: id, mode }, 'Series deleted')
+  return { data: { success: true } }
+}
