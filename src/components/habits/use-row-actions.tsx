@@ -19,6 +19,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -160,7 +161,12 @@ export interface UseEventActionsResult {
   readonly dialogs: React.ReactNode
 }
 
-/** Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent) wiring for a one-off event. */
+/**
+ * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
+ * wiring for a one-off event. A fixed event is deleted only after the calendar's
+ * own "This is a fixed event" question (`useFixedConfirm`), which stands in for
+ * the plain delete confirm, so the person is asked once.
+ */
 export function useEventActions({
   event,
   use24h,
@@ -170,6 +176,7 @@ export function useEventActions({
   const [editOpen, setEditOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const fixedConfirm = useFixedConfirm()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -225,6 +232,24 @@ export function useEventActions({
     })
   }
 
+  function openDelete(): void {
+    if (!event.fixed) {
+      setDeleteOpen(true)
+      return
+    }
+    // The question names the event by title; a row with no time has no span.
+    const asked = {
+      id: event.id,
+      title: event.title,
+      start: event.startAt ?? '',
+      end: event.endAt ?? '',
+      locked: true,
+    }
+    void fixedConfirm.confirm({ action: 'delete', events: [asked] }).then((ok) => {
+      if (ok) handleConfirmDelete()
+    })
+  }
+
   const dialogs = (
     <>
       {editOpen && (
@@ -261,6 +286,7 @@ export function useEventActions({
         description={DELETE_EVENT_DESCRIPTION}
         onConfirm={handleConfirmDelete}
       />
+      {fixedConfirm.dialog}
     </>
   )
 
@@ -270,7 +296,7 @@ export function useEventActions({
     completeLabel,
     handleComplete,
     openEdit: () => setEditOpen(true),
-    openDelete: () => setDeleteOpen(true),
+    openDelete,
     dialogs,
   }
 }
