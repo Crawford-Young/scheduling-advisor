@@ -1,0 +1,221 @@
+import { z } from 'zod'
+import { daysBetween } from '@/lib/goals/status'
+import {
+  DEFAULT_UNIT_PREFS,
+  isDistanceUnit,
+  isMassUnit,
+  toCanonical,
+  type MeasureDimension,
+} from '@/lib/units'
+
+// Goal inputs (cybond-specs#39, design §1 caps). Every schema is strict, so an
+// extra key such as `userId` rejects the whole input. Target values are
+// CANONICAL (kg, km, minutes...; the form converts with `toCanonical`); an
+// entry names its display unit and the server converts it, because Cy's
+// proposal (slice 4) carries the unit the person spoke in. Slice 1 accepts
+// only ongoing goals: milestones and checkpoint targets arrive in slice 3.
+
+export const MAX_ACTIVE_GOALS = 30
+export const MAX_TARGETS_PER_GOAL = 12
+export const MAX_MEASURES = 60
+export const MAX_LINKS_PER_GOAL = 10
+/** Exclusive, canonical; the `measure_entries_value_range` CHECK matches it. */
+export const MAX_MEASURE_VALUE = 1e6
+export const MAX_BACKFILL_DAYS = 365
+export const MAX_ENTRY_NOTE = 200
+export const MAX_ENTRIES_READ = 5000
+export const MAX_GOAL_TITLE = 80
+export const MAX_MEASURE_NAME = 60
+export const MAX_FREE_UNIT = 16
+export const MAX_TARGET_LABEL = 60
+
+// Mirrors of the schema's enum tuples, kept here so a client form can import
+// this module without pulling in drizzle (a unit test pins them equal).
+export const GOAL_MEASURE_DIMENSIONS = [
+  'mass',
+  'distance',
+  'duration',
+  'count',
+  'free',
+  'done',
+] as const
+/** Slice 1: every target kind except `checkpoint`. */
+export const SLICE_1_TARGET_KINDS = ['reach', 'change', 'above', 'below', 'range'] as const
+export const GOAL_TARGET_WINDOWS = ['entry', 'day', 'week', 'month'] as const
+export const GOAL_AGGREGATIONS = ['latest', 'sum', 'avg', 'min', 'max', 'count'] as const
+export const ENTRY_UNITS = ['kg', 'lb', 'km', 'mi'] as const
+export type EntryUnit = (typeof ENTRY_UNITS)[number]
+
+export const FUTURE_ENTRY_ERROR = 'You can only log today or an earlier day'
+export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} days`
+
+const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change'])
+const MAINTAIN_KINDS: ReadonlySet<string> = new Set(['above', 'below', 'range'])
+
+const localDate = z.iso.date()
+const measureValue = z.number().min(0).lt(MAX_MEASURE_VALUE)
+const text = (max: number): z.ZodString => z.string().trim().min(1).max(max)
+
+const newMeasureSchema = z
+  .strictObject({
+    id: z.guid(),
+    name: text(MAX_MEASURE_NAME),
+    dimension: z.enum(GOAL_MEASURE_DIMENSIONS),
+    freeUnit: text(MAX_FREE_UNIT).optional(),
+  })
+  .refine((m) => (m.dimension === 'free') === (m.freeUnit !== undefined), {
+    message: 'A free measure needs a unit label, and only a free measure has one',
+    path: ['freeUnit'],
+  })
+export type NewMeasureInput = z.infer<typeof newMeasureSchema>
+
+type Issues = z.core.$RefinementCtx
+
+const targetSchema = z
+  .strictObject({
+    measureId: z.guid(),
+    label: text(MAX_TARGET_LABEL),
+    kind: z.enum(SLICE_1_TARGET_KINDS),
+    window: z.enum(GOAL_TARGET_WINDOWS),
+    aggregation: z.enum(GOAL_AGGREGATIONS),
+    comparator: z.enum(['gte', 'lte']).optional(),
+    // A signed delta for `change`; checked per kind below.
+    value: z.number().gt(-MAX_MEASURE_VALUE).lt(MAX_MEASURE_VALUE),
+    valueHi: measureValue.optional(),
+    baseline: measureValue.optional(),
+    startsOn: localDate.optional(),
+    dueOn: localDate.optional(),
+  })
+  .superRefine((t, ctx) => {
+    const issue = (path: string, message: string): void => {
+      ctx.addIssue({ code: 'custom', path: [path], message })
+    }
+    if ((t.kind === 'reach') !== (t.comparator !== undefined)) {
+      issue('comparator', 'A reach target needs a comparator, and only a reach target has one')
+    }
+    if ((t.kind === 'range') !== (t.valueHi !== undefined)) {
+      issue('valueHi', 'A range target needs a high value, and only a range target has one')
+    } else if (t.valueHi !== undefined && t.value >= t.valueHi) {
+      issue('valueHi', 'The high value must be above the low value')
+    }
+    refineValue(t, ctx)
+    if (t.baseline !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
+      issue('baseline', 'Only a reach or change target has a baseline')
+    }
+    if (t.dueOn !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
+      issue('dueOn', 'Only a reach or change target has a due date')
+    }
+    if (t.startsOn !== undefined && t.dueOn !== undefined && t.startsOn >= t.dueOn) {
+      issue('dueOn', 'The due date must be after the start date')
+    }
+    if (t.window === 'entry' && MAINTAIN_KINDS.has(t.kind) && t.aggregation !== 'latest') {
+      issue('aggregation', 'A per-entry target judges each entry, so it reads the latest')
+    }
+  })
+export type TargetInput = z.infer<typeof targetSchema>
+
+function refineValue(t: Pick<TargetInput, 'kind' | 'value' | 'baseline'>, ctx: Issues): void {
+  const issue = (path: string, message: string): void => {
+    ctx.addIssue({ code: 'custom', path: [path], message })
+  }
+  if (t.kind !== 'change') {
+    if (t.value < 0) issue('value', 'The value cannot be negative')
+    return
+  }
+  if (t.baseline === undefined) {
+    issue('baseline', 'A change target needs a starting value')
+    return
+  }
+  if (t.value === 0) issue('value', 'A change target needs a non-zero change')
+  const end = t.baseline + t.value
+  if (end < 0 || end >= MAX_MEASURE_VALUE) issue('value', 'The target value is out of range')
+}
+
+const goalFields = {
+  title: text(MAX_GOAL_TITLE),
+  kind: z.literal('ongoing').default('ongoing'),
+  measures: z.array(newMeasureSchema).max(MAX_TARGETS_PER_GOAL).default([]),
+  targets: z.array(targetSchema).min(1).max(MAX_TARGETS_PER_GOAL),
+}
+
+interface GoalShape {
+  readonly measures: readonly NewMeasureInput[]
+  readonly targets: readonly TargetInput[]
+}
+
+function refineMeasures(goal: GoalShape, ctx: Issues): void {
+  const ids = goal.measures.map((m) => m.id)
+  const names = goal.measures.map((m) => m.name.toLowerCase())
+  if (new Set(ids).size !== ids.length || new Set(names).size !== names.length) {
+    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'Each new measure must differ' })
+  }
+  const used = new Set(goal.targets.map((t) => t.measureId))
+  if (ids.some((id) => !used.has(id))) {
+    ctx.addIssue({ code: 'custom', path: ['measures'], message: 'A new measure has no target' })
+  }
+}
+
+export const createGoalSchema = z.strictObject(goalFields).superRefine(refineMeasures)
+export type CreateGoalInput = z.infer<typeof createGoalSchema>
+
+/** Replaces the title and the whole target list; a change of measure is a delete and an add. */
+export const updateGoalSchema = z
+  .strictObject({ id: z.guid(), ...goalFields })
+  .superRefine(refineMeasures)
+export type UpdateGoalInput = z.infer<typeof updateGoalSchema>
+
+export const goalIdSchema = z.strictObject({ id: z.guid() })
+export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
+export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
+
+export const logMeasureEntrySchema = z.strictObject({
+  measureId: z.guid(),
+  // In `unit` when one is named; range-checked again once canonical.
+  value: measureValue,
+  unit: z.enum(ENTRY_UNITS).optional(),
+  date: localDate,
+  note: z
+    .string()
+    .trim()
+    .max(MAX_ENTRY_NOTE)
+    .optional()
+    .transform((note) => (note ? note : undefined)),
+  // `check_in` is written by the check-in path only (slice 2).
+  source: z.enum(['manual', 'cy']).default('manual'),
+})
+export type LogMeasureEntryInput = z.infer<typeof logMeasureEntrySchema>
+
+/** Null when `date` is in [today - MAX_BACKFILL_DAYS, today], else the refusal. */
+export function entryDateError(date: string, today: string): string | null {
+  const back = daysBetween(date, today)
+  if (back < 0) return FUTURE_ENTRY_ERROR
+  if (back > MAX_BACKFILL_DAYS) return BACKFILL_ERROR
+  return null
+}
+
+export type CanonicalValue = { readonly value: number } | { readonly error: string }
+
+/**
+ * An entry's stored value: converted from `unit`, which mass and distance
+ * require and every other dimension forbids. Counts are whole, done is 0 or 1.
+ */
+export function canonicalEntryValue(
+  dimension: MeasureDimension,
+  value: number,
+  unit: EntryUnit | undefined,
+): CanonicalValue {
+  if (dimension === 'mass' || dimension === 'distance') {
+    const fits = unit !== undefined && (dimension === 'mass' ? isMassUnit : isDistanceUnit)(unit)
+    if (!fits) return { error: `Name a ${dimension} unit` }
+    const prefs =
+      dimension === 'mass'
+        ? { ...DEFAULT_UNIT_PREFS, massUnit: unit as 'kg' | 'lb' }
+        : { ...DEFAULT_UNIT_PREFS, distanceUnit: unit as 'km' | 'mi' }
+    const canonical = toCanonical(dimension, value, prefs)
+    return canonical < MAX_MEASURE_VALUE ? { value: canonical } : { error: 'Value out of range' }
+  }
+  if (unit !== undefined) return { error: 'This measure takes no unit' }
+  if (dimension === 'count' && !Number.isInteger(value)) return { error: 'Enter a whole number' }
+  if (dimension === 'done' && value !== 0 && value !== 1) return { error: 'Enter done or not done' }
+  return { value }
+}

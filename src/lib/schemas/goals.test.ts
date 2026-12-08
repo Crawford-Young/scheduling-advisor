@@ -1,0 +1,322 @@
+import { describe, expect, it } from 'vitest'
+import { AGGREGATIONS, MEASURE_DIMENSIONS, TARGET_KINDS, TARGET_WINDOWS } from '@/db/schema'
+import {
+  GOAL_AGGREGATIONS,
+  GOAL_MEASURE_DIMENSIONS,
+  GOAL_TARGET_WINDOWS,
+  SLICE_1_TARGET_KINDS,
+  BACKFILL_ERROR,
+  FUTURE_ENTRY_ERROR,
+  MAX_ACTIVE_GOALS,
+  MAX_BACKFILL_DAYS,
+  MAX_ENTRIES_READ,
+  MAX_ENTRY_NOTE,
+  MAX_LINKS_PER_GOAL,
+  MAX_MEASURE_VALUE,
+  MAX_MEASURES,
+  MAX_TARGETS_PER_GOAL,
+  canonicalEntryValue,
+  createGoalSchema,
+  deleteMeasureEntrySchema,
+  entryDateError,
+  goalIdSchema,
+  archiveGoalSchema,
+  logMeasureEntrySchema,
+  updateGoalSchema,
+} from './goals'
+
+const MEASURE_ID = '11111111-1111-4111-8111-111111111111'
+const OTHER_ID = '22222222-2222-4222-8222-222222222222'
+const GOAL_ID = '33333333-3333-4333-8333-333333333333'
+
+const RUN = { id: MEASURE_ID, name: 'Run distance', dimension: 'distance' } as const
+const WEEKLY = {
+  measureId: MEASURE_ID,
+  label: 'Weekly running distance',
+  kind: 'above',
+  window: 'week',
+  aggregation: 'sum',
+  value: 30,
+} as const
+
+function goal(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return { title: 'Run every week', measures: [RUN], targets: [WEEKLY], ...overrides }
+}
+
+function target(overrides: Record<string, unknown>): Record<string, unknown> {
+  return goal({ targets: [{ ...WEEKLY, ...overrides }] })
+}
+
+const ok = (input: unknown): boolean => createGoalSchema.safeParse(input).success
+
+describe('caps', () => {
+  it('match the design table', () => {
+    expect([
+      MAX_ACTIVE_GOALS,
+      MAX_TARGETS_PER_GOAL,
+      MAX_MEASURES,
+      MAX_LINKS_PER_GOAL,
+      MAX_MEASURE_VALUE,
+      MAX_BACKFILL_DAYS,
+      MAX_ENTRY_NOTE,
+      MAX_ENTRIES_READ,
+    ]).toEqual([30, 12, 60, 10, 1e6, 365, 200, 5000])
+  })
+})
+
+describe('enum mirrors', () => {
+  it('match the database tuples (slice 1 minus checkpoint)', () => {
+    expect(GOAL_MEASURE_DIMENSIONS).toEqual(MEASURE_DIMENSIONS)
+    expect(GOAL_TARGET_WINDOWS).toEqual(TARGET_WINDOWS)
+    expect(GOAL_AGGREGATIONS).toEqual(AGGREGATIONS)
+    expect(SLICE_1_TARGET_KINDS).toEqual(TARGET_KINDS.filter((kind) => kind !== 'checkpoint'))
+  })
+})
+
+describe('createGoalSchema', () => {
+  it('accepts an ongoing goal with a new measure and a target that references it', () => {
+    const parsed = createGoalSchema.parse(goal())
+    expect(parsed.kind).toBe('ongoing')
+    expect(parsed.targets[0]?.measureId).toBe(MEASURE_ID)
+  })
+
+  it('accepts a target on an existing measure with no new measures', () => {
+    expect(ok(goal({ measures: [], targets: [{ ...WEEKLY, measureId: OTHER_ID }] }))).toBe(true)
+  })
+
+  it('trims the title and refuses a blank or over-long one', () => {
+    expect(createGoalSchema.parse(goal({ title: '  Run  ' })).title).toBe('Run')
+    expect(ok(goal({ title: '   ' }))).toBe(false)
+    expect(ok(goal({ title: 'x'.repeat(81) }))).toBe(false)
+  })
+
+  it.each([['userId'], ['id'], ['shareLevel']])('rejects an extra %s key (strict)', (key) => {
+    expect(ok(goal({ [key]: 'x' }))).toBe(false)
+  })
+
+  it('rejects an extra key on a target or a measure', () => {
+    expect(ok(target({ userId: 'u' }))).toBe(false)
+    expect(ok(goal({ measures: [{ ...RUN, userId: 'u' }] }))).toBe(false)
+  })
+
+  it('refuses milestone goals and checkpoint targets in slice 1', () => {
+    expect(ok(goal({ kind: 'milestone' }))).toBe(false)
+    expect(ok(target({ kind: 'checkpoint', comparator: 'gte', dueOn: '2027-01-31' }))).toBe(false)
+  })
+
+  it('needs 1 to MAX_TARGETS_PER_GOAL targets', () => {
+    expect(ok(goal({ targets: [] }))).toBe(false)
+    const many = Array.from({ length: MAX_TARGETS_PER_GOAL + 1 }, () => WEEKLY)
+    expect(ok(goal({ targets: many }))).toBe(false)
+    expect(ok(goal({ targets: many.slice(1) }))).toBe(true)
+  })
+
+  it('refuses a target whose measure is neither new nor a uuid', () => {
+    expect(ok(target({ measureId: 'body_weight' }))).toBe(false)
+  })
+
+  it('refuses a new measure no target uses, and duplicate new measure ids or names', () => {
+    const unused = { id: OTHER_ID, name: 'Sleep', dimension: 'duration' }
+    expect(ok(goal({ measures: [RUN, unused] }))).toBe(false)
+    expect(ok(goal({ measures: [RUN, RUN] }))).toBe(false)
+    const sameName = { ...unused, name: 'RUN DISTANCE' }
+    expect(
+      ok(
+        goal({ measures: [RUN, sameName], targets: [WEEKLY, { ...WEEKLY, measureId: OTHER_ID }] }),
+      ),
+    ).toBe(false)
+  })
+
+  it('needs a free unit exactly when the dimension is free', () => {
+    const pages = { id: MEASURE_ID, name: 'Pages read', dimension: 'free', freeUnit: 'pages' }
+    expect(ok(goal({ measures: [pages] }))).toBe(true)
+    expect(ok(goal({ measures: [{ ...pages, freeUnit: undefined }] }))).toBe(false)
+    expect(ok(goal({ measures: [{ ...RUN, freeUnit: 'km' }] }))).toBe(false)
+    expect(ok(goal({ measures: [{ ...pages, freeUnit: 'x'.repeat(17) }] }))).toBe(false)
+  })
+
+  it('caps a measure name at 60 characters', () => {
+    expect(ok(goal({ measures: [{ ...RUN, name: 'x'.repeat(61) }] }))).toBe(false)
+  })
+
+  it.each([[-1], [MAX_MEASURE_VALUE], [Number.NaN], [Number.POSITIVE_INFINITY]])(
+    'refuses a threshold of %s',
+    (value) => {
+      expect(ok(target({ value }))).toBe(false)
+    },
+  )
+
+  it('needs a comparator on reach and nowhere else', () => {
+    const reach = { kind: 'reach', window: 'entry', aggregation: 'max', value: 32 }
+    expect(ok(target({ ...reach, comparator: 'gte' }))).toBe(true)
+    expect(ok(target(reach))).toBe(false)
+    expect(ok(target({ comparator: 'gte' }))).toBe(false)
+  })
+
+  it('needs valueHi above value on range and nowhere else', () => {
+    const range = { kind: 'range', aggregation: 'avg', value: 70 }
+    expect(ok(target({ ...range, valueHi: 74 }))).toBe(true)
+    expect(ok(target(range))).toBe(false)
+    expect(ok(target({ ...range, valueHi: 70 }))).toBe(false)
+    expect(ok(target({ ...range, valueHi: MAX_MEASURE_VALUE }))).toBe(false)
+    expect(ok(target({ valueHi: 40 }))).toBe(false)
+  })
+
+  describe('change targets', () => {
+    const lose = { kind: 'change', window: 'entry', aggregation: 'latest', value: -5 }
+
+    it('accept a signed delta with a baseline', () => {
+      expect(ok(target({ ...lose, baseline: 82 }))).toBe(true)
+      expect(ok(target({ ...lose, value: 5, baseline: 82 }))).toBe(true)
+    })
+
+    it('require a baseline and a non-zero delta', () => {
+      expect(ok(target(lose))).toBe(false)
+      expect(ok(target({ ...lose, value: 0, baseline: 82 }))).toBe(false)
+    })
+
+    it('require baseline + value to stay in range', () => {
+      expect(ok(target({ ...lose, value: -83, baseline: 82 }))).toBe(false)
+      expect(ok(target({ ...lose, value: -82, baseline: 82 }))).toBe(true)
+      expect(ok(target({ ...lose, value: MAX_MEASURE_VALUE - 1, baseline: 1 }))).toBe(false)
+      expect(ok(target({ ...lose, value: -MAX_MEASURE_VALUE, baseline: 82 }))).toBe(false)
+    })
+  })
+
+  it('allows a baseline on reach and refuses it on maintain kinds', () => {
+    const reach = { kind: 'reach', window: 'entry', aggregation: 'max', comparator: 'gte' }
+    expect(ok(target({ ...reach, value: 32, baseline: 6 }))).toBe(true)
+    expect(ok(target({ baseline: 6 }))).toBe(false)
+    expect(ok(target({ ...reach, value: 32, baseline: -1 }))).toBe(false)
+  })
+
+  it('allows dueOn only on achievement kinds, after startsOn', () => {
+    const reach = { kind: 'reach', window: 'entry', aggregation: 'max', comparator: 'gte' }
+    expect(ok(target({ ...reach, value: 32, startsOn: '2027-01-04', dueOn: '2027-04-04' }))).toBe(
+      true,
+    )
+    expect(ok(target({ ...reach, value: 32, startsOn: '2027-04-04', dueOn: '2027-04-04' }))).toBe(
+      false,
+    )
+    expect(ok(target({ dueOn: '2027-04-04' }))).toBe(false)
+    expect(ok(target({ startsOn: '2027-01-04' }))).toBe(true)
+    expect(ok(target({ startsOn: '2027-02-30' }))).toBe(false)
+  })
+
+  it('needs latest on an entry-window maintain target', () => {
+    expect(ok(target({ window: 'entry', aggregation: 'sum' }))).toBe(false)
+    expect(ok(target({ window: 'entry', aggregation: 'latest' }))).toBe(true)
+  })
+
+  it('caps the label at 60 characters and refuses a blank one', () => {
+    expect(ok(target({ label: 'x'.repeat(61) }))).toBe(false)
+    expect(ok(target({ label: ' ' }))).toBe(false)
+  })
+})
+
+describe('updateGoalSchema', () => {
+  it('is the create shape plus the goal id', () => {
+    expect(updateGoalSchema.parse({ ...goal(), id: GOAL_ID }).id).toBe(GOAL_ID)
+    expect(updateGoalSchema.safeParse(goal()).success).toBe(false)
+    expect(updateGoalSchema.safeParse({ ...goal(), id: 'nope' }).success).toBe(false)
+  })
+
+  it('keeps the create refinements', () => {
+    expect(updateGoalSchema.safeParse({ ...goal({ targets: [] }), id: GOAL_ID }).success).toBe(
+      false,
+    )
+  })
+
+  it('rejects a userId key', () => {
+    expect(updateGoalSchema.safeParse({ ...goal(), id: GOAL_ID, userId: 'u' }).success).toBe(false)
+  })
+})
+
+describe('id-only and archive schemas', () => {
+  it('accept a uuid and nothing else', () => {
+    expect(goalIdSchema.safeParse({ id: GOAL_ID }).success).toBe(true)
+    expect(goalIdSchema.safeParse({ id: GOAL_ID, userId: 'u' }).success).toBe(false)
+    expect(deleteMeasureEntrySchema.safeParse({ id: 'x' }).success).toBe(false)
+    expect(archiveGoalSchema.safeParse({ id: GOAL_ID, archived: true }).success).toBe(true)
+    expect(archiveGoalSchema.safeParse({ id: GOAL_ID }).success).toBe(false)
+  })
+})
+
+describe('logMeasureEntrySchema', () => {
+  const entry = { measureId: MEASURE_ID, value: 79.4, unit: 'kg', date: '2027-02-14' }
+  const parses = (input: unknown): boolean => logMeasureEntrySchema.safeParse(input).success
+
+  it('accepts an entry and defaults the source to manual', () => {
+    expect(logMeasureEntrySchema.parse(entry).source).toBe('manual')
+    expect(logMeasureEntrySchema.parse({ ...entry, source: 'cy' }).source).toBe('cy')
+  })
+
+  it('refuses a check_in source, a userId key and an unknown unit', () => {
+    expect(parses({ ...entry, source: 'check_in' })).toBe(false)
+    expect(parses({ ...entry, userId: 'u' })).toBe(false)
+    expect(parses({ ...entry, unit: 'st' })).toBe(false)
+  })
+
+  it.each([[-0.1], [MAX_MEASURE_VALUE], [Number.NaN], [Number.NEGATIVE_INFINITY]])(
+    'refuses a value of %s',
+    (value) => {
+      expect(parses({ ...entry, value })).toBe(false)
+    },
+  )
+
+  it('trims the note, caps it, and drops a blank one', () => {
+    expect(logMeasureEntrySchema.parse({ ...entry, note: ' felt good ' }).note).toBe('felt good')
+    expect(logMeasureEntrySchema.parse({ ...entry, note: '  ' }).note).toBeUndefined()
+    expect(parses({ ...entry, note: 'x'.repeat(MAX_ENTRY_NOTE + 1) })).toBe(false)
+  })
+
+  it('needs a real calendar date', () => {
+    expect(parses({ ...entry, date: '2027-02-30' })).toBe(false)
+  })
+})
+
+describe('entryDateError', () => {
+  const today = '2026-12-07'
+  it('accepts today and the oldest backfill day', () => {
+    expect(entryDateError(today, today)).toBeNull()
+    expect(entryDateError('2025-12-07', today)).toBeNull()
+  })
+  it('refuses a future day and one past the window', () => {
+    expect(entryDateError('2026-12-08', today)).toBe(FUTURE_ENTRY_ERROR)
+    expect(entryDateError('2025-12-06', today)).toBe(BACKFILL_ERROR)
+  })
+})
+
+describe('canonicalEntryValue', () => {
+  it('converts mass and distance from the named unit', () => {
+    expect(canonicalEntryValue('mass', 165, 'lb')).toEqual({ value: 165 * 0.45359237 })
+    expect(canonicalEntryValue('mass', 79.4, 'kg')).toEqual({ value: 79.4 })
+    expect(canonicalEntryValue('distance', 20, 'mi')).toEqual({ value: 20 * 1.609344 })
+    expect(canonicalEntryValue('distance', 8, 'km')).toEqual({ value: 8 })
+  })
+
+  it('needs a unit of the right dimension for mass and distance', () => {
+    expect(canonicalEntryValue('mass', 80, undefined)).toHaveProperty('error')
+    expect(canonicalEntryValue('mass', 80, 'km')).toHaveProperty('error')
+    expect(canonicalEntryValue('distance', 8, 'lb')).toHaveProperty('error')
+  })
+
+  it('forbids a unit on every other dimension', () => {
+    for (const dimension of ['duration', 'count', 'free', 'done'] as const) {
+      expect(canonicalEntryValue(dimension, 1, 'kg')).toHaveProperty('error')
+    }
+    expect(canonicalEntryValue('duration', 420, undefined)).toEqual({ value: 420 })
+    expect(canonicalEntryValue('free', 12.5, undefined)).toEqual({ value: 12.5 })
+  })
+
+  it('needs a whole count and a 0 or 1 done value', () => {
+    expect(canonicalEntryValue('count', 3, undefined)).toEqual({ value: 3 })
+    expect(canonicalEntryValue('count', 2.5, undefined)).toHaveProperty('error')
+    expect(canonicalEntryValue('done', 1, undefined)).toEqual({ value: 1 })
+    expect(canonicalEntryValue('done', 2, undefined)).toHaveProperty('error')
+  })
+
+  it('refuses a value that converts past the cap', () => {
+    expect(canonicalEntryValue('distance', 999_999, 'mi')).toHaveProperty('error')
+  })
+})
