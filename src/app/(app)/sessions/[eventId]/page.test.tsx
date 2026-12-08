@@ -58,6 +58,11 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
   getCalendarPrefs: () => getCalendarPrefsMock(),
 }))
 
+const getEventGoalLabelsMock = vi.fn()
+vi.mock('@/server/queries/goals', () => ({
+  getEventGoalLabels: (...args: unknown[]) => getEventGoalLabelsMock(...args),
+}))
+
 vi.mock('@/lib/ui', () => ({
   StaggerReveal: ({
     children,
@@ -171,6 +176,26 @@ describe('SessionPage', () => {
     getSessionForEventMock.mockReset().mockResolvedValue(makeView())
     getCalendarPrefsMock.mockReset().mockResolvedValue({ use24h: true })
     getCheckInForEventMock.mockReset().mockResolvedValue(null)
+    getEventGoalLabelsMock.mockReset().mockResolvedValue([])
+  })
+
+  it("names the goals the session's habit works toward under the h1, each linked", async () => {
+    getEventGoalLabelsMock.mockResolvedValueOnce([{ id: 'goal-1', title: 'Run a marathon' }])
+    render(await renderPage())
+    expect(getEventGoalLabelsMock).toHaveBeenCalledWith(EVENT_ID)
+    const line = screen.getByText(/^for:/)
+    expect(line).toHaveTextContent('for: Run a marathon')
+    expect(within(line).getByRole('link', { name: 'Run a marathon' })).toHaveAttribute(
+      'href',
+      '/goals/goal-1',
+    )
+    const heading = screen.getByRole('heading', { level: 1, name: 'Strength' })
+    expect(heading.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('shows no "for:" line when the habit is linked to no goal', async () => {
+    render(await renderPage())
+    expect(screen.queryByText(/^for:/)).toBeNull()
   })
 
   it('redirects to /login when unauthenticated', async () => {

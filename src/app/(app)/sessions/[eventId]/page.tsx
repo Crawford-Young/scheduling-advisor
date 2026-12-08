@@ -9,6 +9,8 @@ import { SessionBreadcrumb } from '@/components/sessions/session-breadcrumb'
 import { SessionWhen } from '@/components/sessions/session-when'
 import { SessionPlanView } from '@/components/sessions/session-plan-view'
 import { FixedMark } from '@/components/common/fixed-mark'
+import { ForGoals } from '@/components/goals/for-goals'
+import { getEventGoalLabels } from '@/server/queries/goals'
 import { StaggerReveal } from '@/lib/ui'
 import { sessionDurationMinutes } from '@/lib/session-plan-format'
 
@@ -30,10 +32,11 @@ export default async function SessionPage({
   if (!session?.user?.id) redirect('/login')
 
   const { eventId } = await params
-  const [view, prefs, checkIn] = await Promise.all([
+  const [view, prefs, checkIn, goalLabels] = await Promise.all([
     getSessionForEvent(eventId),
     getCalendarPrefs(),
     getCheckInForEvent(eventId),
+    getEventGoalLabels(eventId),
   ])
   if (view === null) notFound()
 
@@ -60,6 +63,7 @@ export default async function SessionPage({
               </h1>
               {view.fixed && <FixedMark className="[&>svg]:size-5" />}
             </div>
+            <ForGoals goals={goalLabels} className="text-sm" />
             {view.description !== null && (
               <p className="text-muted-foreground break-words">{view.description}</p>
             )}
