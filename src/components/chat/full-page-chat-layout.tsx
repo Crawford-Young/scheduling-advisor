@@ -32,7 +32,7 @@ const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> =
 // the split at SSR so the panels render at 60/40 immediately instead of flashing as
 // slivers until the client measures.
 const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
-// A fresh chat (the Cy tab) is headed as one until its first exchange titles it.
+// A fresh chat (the general /chat page, URL only) is headed as one until its first exchange titles it.
 const NEW_CHAT_TITLE = 'New chat'
 const CHAT_PANEL_ID = 'chat-panel'
 const SCHEDULE_PANEL_ID = 'schedule-panel'
@@ -85,15 +85,15 @@ export interface FullPageChatLayoutProps {
   readonly signupDeal?: SignupDeal | null
   /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
   readonly prefill?: string
-  /** Under the greeting until the first message: the Cy tab's recent conversations. */
+  /** Under the greeting until the first message: the general /chat page's recent list. */
   readonly emptyState?: React.ReactNode
 }
 
-/** The general page (the Cy tab): a fresh chat that never opens a past one. */
+/** The general /chat page (URL only): a fresh chat that never opens a past one. */
 const NEW_CHAT_PATH = '/chat'
 const PRIMARY_BUTTON = 0
 
-/** A plain primary click on a same-tab link to the general page (the Cy tab, sidebar or tab bar). */
+/** A plain primary click on a same-tab link to the general /chat page (URL only; no nav link today). */
 function isNewChatLinkClick(event: MouseEvent): boolean {
   if (event.button !== PRIMARY_BUTTON) return false
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false
@@ -106,7 +106,7 @@ function isNewChatLinkClick(event: MouseEvent): boolean {
 
 /**
  * Bumped by every click on a link to `/chat` while a fresh chat is shown. The
- * first send creates its row without leaving `/chat`, so the Cy tab is then a
+ * first send creates its row without leaving `/chat`, so a link to `/chat` is then a
  * same-page navigation that keeps every client component (and `useChat`)
  * mounted; keying the layout on this remounts a new, empty chat instead. A
  * click listener, because neither `usePathname` nor `bfcacheId` changes on a

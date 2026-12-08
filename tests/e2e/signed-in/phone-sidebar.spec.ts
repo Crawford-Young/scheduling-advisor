@@ -86,7 +86,7 @@ test('five tabs, each at least 44px square', async ({ page }) => {
   }
 })
 
-test('the Cy tab is the only chat entry on a phone: no floating Cy button', async ({ page }) => {
+test('a phone has no floating Cy button, and the Cy tab opens Reflections', async ({ page }) => {
   await page.goto('/calendar')
   await waitForHydration(page)
   await expect(page.getByRole('button', { name: 'Open Cy' })).toBeHidden()

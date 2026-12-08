@@ -499,7 +499,7 @@ describe('FullPageChatLayout', () => {
       expect(createConversationMock).not.toHaveBeenCalled()
     })
 
-    // The Cy tab's general page reads as a new chat, never as an untitled conversation.
+    // The general /chat page (URL only) reads as a new chat, never as an untitled conversation.
     it('heads the page "New chat"', () => {
       renderFresh()
       expect(screen.getByTestId('chat-header')).toHaveTextContent('New chat')
@@ -557,10 +557,10 @@ describe('FullPageChatLayout', () => {
     })
   })
 
-  // The URL stays /chat after the first send, so the Cy tab (also /chat) is a
+  // The URL stays /chat after the first send, so a link to /chat is a
   // same-page navigation that keeps every client component mounted: without a
   // reset the user would still see the chat they just started.
-  describe('the Cy tab on /chat starts another new chat', () => {
+  describe('a link to /chat on the general /chat page (URL only) starts another new chat', () => {
     /** A nav link as Next's <Link> renders it: it prevents the browser's own navigation. */
     function NavLink({
       href,

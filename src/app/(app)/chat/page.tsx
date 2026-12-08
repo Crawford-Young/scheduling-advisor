@@ -11,7 +11,7 @@ import React from 'react'
 const RECENT_CONVERSATION_LIMIT = 5
 
 /**
- * The Cy tab's general page. It never opens a past conversation by itself
+ * The general /chat page (URL only). It never opens a past conversation by itself
  * (owner ruling): it is a fresh chat that creates its row on the first message,
  * so a plain GET never writes, with the recent conversations listed under the
  * greeting, each one tap from its own `/chat/<id>`.
