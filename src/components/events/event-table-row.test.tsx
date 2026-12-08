@@ -96,6 +96,32 @@ describe('EventTableRow — a series', () => {
     expect(cell(WHEN)).toHaveTextContent(/Next Dec 9/)
   })
 
+  it('names the goals the series works toward under its title, each a link to the goal', () => {
+    renderRow(
+      seriesTableRow({
+        goals: [
+          { id: 'goal-1', title: 'Run a marathon' },
+          { id: 'goal-2', title: 'Lose weight' },
+        ],
+      }),
+    )
+    expect(cell(TITLE)).toHaveTextContent(/for: Run a marathon, Lose weight/)
+    expect(within(cell(TITLE)).getByRole('link', { name: 'Run a marathon' })).toHaveAttribute(
+      'href',
+      '/goals/goal-1',
+    )
+    expect(within(cell(TITLE)).getByRole('link', { name: 'Lose weight' })).toHaveAttribute(
+      'href',
+      '/goals/goal-2',
+    )
+  })
+
+  it('shows no "for:" line for a series linked to no goal', () => {
+    renderRow(seriesTableRow({ goals: [] }))
+    expect(cell(TITLE)).not.toHaveTextContent('for:')
+    expect(within(cell(TITLE)).queryByRole('link')).toBeNull()
+  })
+
   it('leaves out "Next" when nothing is scheduled, and marks a fixed series', () => {
     renderRow(seriesTableRow({ nextStartIso: null, series: seriesActionsRow({ fixed: true }) }))
     expect(cell(WHEN)).not.toHaveTextContent('Next')

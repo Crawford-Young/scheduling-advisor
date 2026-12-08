@@ -9,6 +9,7 @@ import { nextSeriesStart } from '@/lib/habits'
 import { computeWeeklyFit, computeWeeklyStreak } from '@/lib/weekly-fit'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
+import type { GoalLabel } from '@/server/queries/goals'
 
 /** A series row: a habit (tracked) or a repeating event. */
 export interface SeriesTableRowData {
@@ -20,6 +21,8 @@ export interface SeriesTableRowData {
   readonly completedThisWeek: number
   /** Consecutive weeks the weekly target was met. */
   readonly streak: number
+  /** The active goals this series works toward ("for: <goal>"), by title. */
+  readonly goals: readonly GoalLabel[]
 }
 
 /** A one-off row: an event with no series, which can be tracked on its own. */
@@ -93,11 +96,13 @@ function toEventActionsRow(event: EventRowDb): EventActionsRow {
  * The page's rows in display order. Fit and streak are computed for every
  * series, tracked or not, so the track switch can show progress the moment it
  * flips; `timeZone` is the viewer's, so "this week" is their Sunday–Saturday.
+ * `labelsBySeries` (`getGoalLabelsBySeries`) names each series' goals.
  */
 export function toEventsTableRows(
   data: Pick<EventTableData, 'entries' | 'occurrences'>,
   now: Date,
   timeZone: string,
+  labelsBySeries: Readonly<Record<string, readonly GoalLabel[]>>,
 ): EventsTableRowData[] {
   return data.entries.map((entry): EventsTableRowData => {
     if (entry.kind === 'event') {
@@ -110,6 +115,7 @@ export function toEventsTableRows(
       nextStartIso: toIso(nextSeriesStart(series.id, data.occurrences, now)),
       completedThisWeek: computeWeeklyFit(series, data.occurrences, now, timeZone).completed,
       streak: computeWeeklyStreak(series, data.occurrences, now, timeZone),
+      goals: labelsBySeries[series.id] ?? [],
     }
   })
 }

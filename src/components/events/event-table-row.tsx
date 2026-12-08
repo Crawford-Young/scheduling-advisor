@@ -1,6 +1,7 @@
 'use client'
 import * as React from 'react'
 import { TableCell, TableRow } from '@/lib/ui'
+import { ForGoals } from '@/components/goals/for-goals'
 import type { EventTableRowData, EventsTableRowData, SeriesTableRowData } from './event-table-rows'
 import {
   ColorDot,
@@ -28,9 +29,11 @@ interface TitleCellProps {
   readonly title: string
   readonly color: string | null
   readonly suffix: React.ReactNode
+  /** A line under the title (a series' "for: <goal>"). */
+  readonly below?: React.ReactNode
 }
 
-function TitleCell({ title, color, suffix }: TitleCellProps): React.JSX.Element {
+function TitleCell({ title, color, suffix, below }: TitleCellProps): React.JSX.Element {
   return (
     <TableCell className="py-2">
       <div className="flex min-w-40 items-center gap-2">
@@ -38,6 +41,7 @@ function TitleCell({ title, color, suffix }: TitleCellProps): React.JSX.Element 
         <span className="font-medium">{title}</span>
         {suffix}
       </div>
+      {below}
     </TableCell>
   )
 }
@@ -56,6 +60,7 @@ function SeriesTableRow({
         title={series.title}
         color={series.color}
         suffix={<SeriesTitleSuffix fixed={series.fixed} />}
+        below={<ForGoals goals={row.goals} className="pl-5" />}
       />
       <TableCell className="py-2">{SERIES_TYPE_LABEL}</TableCell>
       <TableCell className="py-2">

@@ -57,6 +57,10 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
   getCalendarPrefs: () => getCalendarPrefsMock(),
 }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: () => getViewerTimeZoneMock() }))
+const getGoalLabelsBySeriesMock = vi.fn()
+vi.mock('@/server/queries/goals', () => ({
+  getGoalLabelsBySeries: () => getGoalLabelsBySeriesMock(),
+}))
 
 vi.mock('@/components/habits/new-habit-button', () => ({
   NewHabitButton: (props: Record<string, unknown>) => (
@@ -74,13 +78,19 @@ vi.mock('@/components/events/events-table', () => ({
     view,
     ...rest
   }: {
-    rows: readonly { kind: string; series?: { title: string }; event?: { title: string } }[]
+    rows: readonly {
+      kind: string
+      series?: { title: string }
+      event?: { title: string }
+      goals?: readonly { title: string }[]
+    }[]
     view: EventsView
   }) => (
     <div data-testid="table" data-view={JSON.stringify(view)} data-rest={JSON.stringify(rest)}>
       {rows.map((row) => (
         <p key={row.series?.title ?? row.event?.title}>
           {`${row.kind}: ${row.series?.title ?? row.event?.title}`}
+          {row.goals !== undefined && ` (for ${row.goals.map((g) => g.title).join(', ')})`}
         </p>
       ))}
     </div>
@@ -136,6 +146,7 @@ beforeEach(() => {
   getSeriesByIdForUserMock.mockReset().mockResolvedValue(null)
   getCalendarPrefsMock.mockReset().mockResolvedValue(null)
   getViewerTimeZoneMock.mockReset().mockResolvedValue('UTC')
+  getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
 })
 
 describe('EventsPage', () => {
@@ -168,7 +179,10 @@ describe('EventsPage', () => {
     getEventTableMock.mockResolvedValue(table({ total: 45, page: 3, pageCount: 3 }))
     await renderPage({ page: '9' })
     const rows = within(screen.getByTestId('table')).getAllByText(/: /)
-    expect(rows.map((row) => row.textContent)).toEqual(['series: Morning run', 'event: Dentist'])
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'series: Morning run (for )',
+      'event: Dentist',
+    ])
     expect(dataOf('table', 'data-view')).toMatchObject({ page: 3 })
     expect(dataOf('table', 'data-rest')).toEqual({
       total: 45,
@@ -177,6 +191,16 @@ describe('EventsPage', () => {
       use24h: false,
       shareDetailsByDefault: false,
     })
+  })
+
+  it('labels each series row with the goals it works toward', async () => {
+    getGoalLabelsBySeriesMock.mockResolvedValue({
+      'ser-1': [{ id: 'goal-1', title: 'Run a marathon' }],
+    })
+    await renderPage()
+    expect(within(screen.getByTestId('table')).getByText(/^series:/)).toHaveTextContent(
+      'series: Morning run (for Run a marathon)',
+    )
   })
 
   it('threads the calendar prefs to the table and the New habit button', async () => {
