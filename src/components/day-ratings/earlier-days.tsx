@@ -26,8 +26,8 @@ export function EarlierDays({ heatmap, onEditDay }: EarlierDaysProps): React.JSX
           Rate or change an earlier day
         </h3>
         <p className="text-muted-foreground text-sm">
-          The last {RATING_EDIT_DAYS_BACK} days, newest first. Tap a day to rate it or change its
-          rating.
+          Yesterday and the {RATING_EDIT_DAYS_BACK - 1} days before it, newest first. Tap a day to
+          rate it or change its rating.
         </p>
       </div>
       <ul className="border-border max-h-72 divide-y overflow-y-auto rounded-lg border">

@@ -22,7 +22,7 @@ describe('EarlierDays', () => {
   it('is a labelled list of every day, rated or missed, newest first, each a 44 px button', () => {
     renderList()
     const section = screen.getByRole('region', { name: 'Rate or change an earlier day' })
-    expect(section).toHaveTextContent('The last 30 days')
+    expect(section).toHaveTextContent('Yesterday and the 29 days before it, newest first.')
     const items = within(within(section).getByRole('list')).getAllByRole('listitem')
     // 30 days back, less today and yesterday (unrated: its own card asks).
     expect(items).toHaveLength(29)

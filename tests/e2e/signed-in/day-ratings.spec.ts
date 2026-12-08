@@ -383,7 +383,7 @@ test.describe('catching up on earlier days', () => {
     await expect(dayCell(page, missed)).toBeFocused()
   })
 
-  test('the earlier-days list opens a missed day, rates it, drops it and returns focus', async ({
+  test('the earlier-days list opens a missed day, rates it, keeps the row with its new rating and returns focus to it', async ({
     page,
     rater,
   }) => {
@@ -446,6 +446,8 @@ test.describe('catching up on earlier days', () => {
     const tooOld = daysAgo(LAST_EDITABLE_DAYS_BACK + 1)
     await seedDayRating(rater.id, tooOld, 4)
     await openReflections(page)
+    // Today is rated on its own card only, so its square never opens a sheet.
+    await expect(dayCell(page, today())).not.toHaveAttribute('aria-haspopup')
     await expect(dayCell(page, daysAgo(LAST_EDITABLE_DAYS_BACK))).toHaveAttribute(
       'aria-haspopup',
       'dialog',

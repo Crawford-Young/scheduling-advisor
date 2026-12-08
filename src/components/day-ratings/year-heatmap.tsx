@@ -19,14 +19,15 @@ const SUMMARY_ID = 'your-year-summary'
 // Only every other weekday is labelled, as on GitHub, so the labels never crowd.
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
-const EDIT_HINT = `Tap today or a day from the last ${RATING_EDIT_DAYS_BACK} days to rate it.`
+// Today is left out: its own card asks, so there is one writer of today's rating.
+const EDIT_HINT = `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it.`
 // What marks a cell that opens the rating sheet, for RatingGrid and for AT.
 const EDITABLE_CELL = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 
 export interface YearHeatmapViewProps {
   readonly heatmap: YearHeatmap
   /**
-   * Opens a day within `RATING_EDIT_DAYS_BACK` for rating (its date and the
+   * Opens a day from yesterday back to `RATING_EDIT_DAYS_BACK` for rating (its date and the
    * activated cell, which gets focus back); without it every day is view-only.
    */
   readonly onEditDay?: (date: string, opener: HTMLElement) => void
@@ -92,7 +93,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
                   data-rating={day.rating ?? undefined}
                   data-state={day.state}
                   data-date={day.date}
-                  {...(editing && day.editable && EDITABLE_CELL)}
+                  {...(editing && day.editable && day.date !== heatmap.today && EDITABLE_CELL)}
                   {...gridCellProps(rowIndex, colIndex, day.date === heatmap.today)}
                   className={cn('size-3 rounded-sm', CELL_FOCUS_CLASS, cellClass(day))}
                 />

@@ -129,6 +129,19 @@ describe('YourDays', () => {
     expect(screen.getByRole('heading', { name: 'Rate or change an earlier day' })).toHaveFocus()
   })
 
+  it("when the opener is gone but the same day is still listed, focus lands on that day's row", async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const square = screen.getByRole('gridcell', { name: /^Wednesday, December 2, 2026/ })
+    await user.click(square)
+    square.remove()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Wednesday, December 2, 2026: missed' }),
+    ).toHaveFocus()
+  })
+
   it('without a list row or heading, focus falls to the heatmap tab stop', async () => {
     const user = userEvent.setup()
     const { rerender } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)

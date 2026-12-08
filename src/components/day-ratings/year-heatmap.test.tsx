@@ -94,7 +94,7 @@ describe('YearHeatmapView', () => {
     const onEditDay = vi.fn()
     renderMap(onEditDay)
     expect(
-      screen.getByText('Tap today or a day from the last 30 days to rate it.'),
+      screen.getByText('Tap yesterday or any day up to 30 days back to rate it.'),
     ).toBeInTheDocument()
     // Day 30 back opens a dialog; day 31 back does not.
     const lastEditable = day(/November 7, 2026/)
@@ -106,10 +106,21 @@ describe('YearHeatmapView', () => {
     expect(onEditDay).toHaveBeenLastCalledWith('2026-11-07', lastEditable)
     await user.click(viewOnly)
     expect(onEditDay).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves today out: its own card asks, so it never opens the sheet', async () => {
+    const user = userEvent.setup()
+    const onEditDay = vi.fn()
+    renderMap(onEditDay)
     const todayCell = day(/^Monday, December 7, 2026/)
+    expect(todayCell).not.toHaveAttribute('aria-haspopup')
+    expect(todayCell).not.toHaveAttribute('data-activate')
+    await user.click(todayCell)
     act(() => todayCell.focus())
     await user.keyboard('{Enter}')
-    expect(onEditDay).toHaveBeenLastCalledWith(TODAY, todayCell)
+    expect(onEditDay).not.toHaveBeenCalled()
+    // Yesterday, the day before today, still opens.
+    expect(day(/^Sunday, December 6, 2026/)).toHaveAttribute('aria-haspopup', 'dialog')
   })
 
   it('scrolls sideways inside its own box, with hidden month and weekday labels', () => {
