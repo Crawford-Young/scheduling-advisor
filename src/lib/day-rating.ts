@@ -69,11 +69,19 @@ const localDateSchema = z.iso.date()
 /** The longest day note, in characters, after trimming. */
 export const MAX_DAY_NOTE_LENGTH = 1000
 
+export const NOTE_TOO_LONG_ERROR = `Keep the note to ${MAX_DAY_NOTE_LENGTH} characters or fewer`
+export const NOTE_NUL_ERROR = 'A note cannot contain a null character'
+
+// Postgres `text` refuses U+0000, so it is turned away here as a validation
+// error rather than surfacing as a failed write.
+const NUL = '\u0000'
+
 /** The optional private day note: trimmed and capped; blank or null means "no note". */
 export const dayNoteSchema = z
   .string()
   .trim()
-  .max(MAX_DAY_NOTE_LENGTH)
+  .max(MAX_DAY_NOTE_LENGTH, NOTE_TOO_LONG_ERROR)
+  .refine((note) => !note.includes(NUL), NOTE_NUL_ERROR)
   .nullable()
   .transform((note) => (note === '' ? null : note))
 

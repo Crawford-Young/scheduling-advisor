@@ -131,4 +131,24 @@ describe('setDayRatingFor', () => {
     expect(logger.error).toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
   })
+
+  it('names the note, not the rating, when a note save fails', async () => {
+    mockOnConflict.mockRejectedValue(new Error('db down'))
+    expect(
+      await setDayRatingFor(USER_B, { date: TODAY, rating: 4, note: 'long walk' }, TODAY),
+    ).toEqual({ error: 'Failed to save note' })
+    expect(await setDayRatingFor(USER_B, { date: TODAY, rating: 4, note: null }, TODAY)).toEqual({
+      error: 'Failed to save note',
+    })
+  })
+
+  it('refuses a null character in the note before any write', async () => {
+    const result = await setDayRatingFor(
+      USER_B,
+      { date: TODAY, rating: 4, note: 'a\u0000b' },
+      TODAY,
+    )
+    expect(result).toMatchObject({ error: { fieldErrors: { note: [expect.any(String)] } } })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
 })

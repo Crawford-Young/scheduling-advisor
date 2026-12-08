@@ -15,6 +15,9 @@ import { dayRatingDateError, setDayRatingSchema, type DayRating } from '@/lib/da
 // optional day note rides the same write and is never returned at all.
 // tests/unit/server-core-boundary.test.ts enforces the boundary.
 
+const RATING_SAVE_FAILED = 'Failed to save rating'
+const NOTE_SAVE_FAILED = 'Failed to save note'
+
 export type SetDayRatingResult = { data: { date: string; rating: DayRating } } | { error: unknown }
 
 /**
@@ -47,7 +50,8 @@ export async function setDayRatingFor(
       })
   } catch (error) {
     logger.error({ error }, 'setDayRating failed')
-    return { error: 'Failed to save rating' }
+    // A write that carried a note is a note save: the editor shows this as is.
+    return { error: note === undefined ? RATING_SAVE_FAILED : NOTE_SAVE_FAILED }
   }
   revalidatePath('/reflections')
   revalidatePath('/calendar')

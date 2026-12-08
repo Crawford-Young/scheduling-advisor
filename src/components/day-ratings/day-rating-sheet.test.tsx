@@ -70,6 +70,42 @@ describe('DayRatingSheet', () => {
     expect(await within(dialog()).findByText('Note saved.')).toBeInTheDocument()
   })
 
+  it.each([
+    [
+      'Done',
+      (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole('button', { name: 'Done' })),
+    ],
+    ['Escape', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
+  ] as const)(
+    'closing with %s saves an unsaved note instead of dropping it',
+    async (_how, close) => {
+      const user = userEvent.setup()
+      render(<Harness rating={2} note="slept well" />)
+      await user.type(
+        within(dialog()).getByRole('textbox', { name: 'Note for this day (optional)' }),
+        ' and walked',
+      )
+      expect(setRatingMock).not.toHaveBeenCalled()
+      await close(user)
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 2,
+        note: 'slept well and walked',
+      })
+    },
+  )
+
+  it('closing with the note untouched writes nothing', async () => {
+    const user = userEvent.setup()
+    render(<Harness rating={2} note="slept well" />)
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(setRatingMock).not.toHaveBeenCalled()
+  })
+
   it('has no axe violations with a note', async () => {
     render(<Harness rating={2} note="slept well" />)
     expect(await axe(dialog())).toHaveNoViolations()

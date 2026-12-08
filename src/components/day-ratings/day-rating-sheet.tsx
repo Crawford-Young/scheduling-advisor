@@ -17,7 +17,8 @@ import { longDayName } from '@/lib/day-rating-views'
 import { DayRatingEditor } from './day-rating-editor'
 
 // The small sheet a tapped day in the Your days heatmap opens: set, change or
-// clear one earlier day's rating and its private note, up to RATING_EDIT_DAYS_BACK days back. Radix
+// clear one earlier day's rating and its private note, up to RATING_EDIT_DAYS_BACK days back.
+// Closing it (Done, Escape, outside) unmounts the editor, which saves an unsaved note. Radix
 // traps focus inside; on close focus goes back to the tapped square or row, or, if a refresh
 // removed it, to `fallbackFocus`.
 

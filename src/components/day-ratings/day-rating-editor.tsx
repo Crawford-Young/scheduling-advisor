@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { Button, Label, Textarea } from '@/lib/ui'
-import { MAX_DAY_NOTE_LENGTH, type DayRating } from '@/lib/day-rating'
+import { MAX_DAY_NOTE_LENGTH, dayNoteSchema, type DayRating } from '@/lib/day-rating'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
 import { RatingChoice } from './rating-choice'
 
@@ -14,12 +14,44 @@ import { RatingChoice } from './rating-choice'
 // lives on the rating's row, so there is none without a rating and clearing the
 // rating removes it. A rating tap sends no `note` field (the server then leaves
 // the saved note alone); "Save note" sends the text with the rating shown.
+// Unsaved text is never lost by closing: when the editor goes away (its sheet
+// closes, the page changes) a note that differs from the saved one is saved.
 
 const SAVE_FAILED = 'Failed to save rating'
 const CLEAR_FAILED = 'Failed to clear rating'
 const NOTE_FAILED = 'Failed to save note'
 const NOTE_HINT = 'Only you can see it. Clearing the rating removes the note.'
 const NOTE_ROWS = 3
+/** The characters-left line appears once this few (or fewer) remain. */
+export const NOTE_COUNT_SHOWN_FROM = 100
+
+/** A note this editor sent: in flight, or saved and not yet echoed by the server. */
+interface SentNote {
+  readonly note: string | null
+}
+
+/** What the editor holds at its last render, for the save made as it goes away. */
+interface Latest {
+  readonly date: string
+  readonly rating: DayRating | null
+  readonly draft: string
+  /** The note the server holds, as far as this editor knows. */
+  readonly saved: string | null
+}
+
+function charactersLeft(draft: string): string | null {
+  const left = MAX_DAY_NOTE_LENGTH - draft.length
+  if (left > NOTE_COUNT_SHOWN_FROM) return null
+  return `${left} ${left === 1 ? 'character' : 'characters'} left`
+}
+
+/** The server's reason when it gave one (a message, or the note's field error). */
+function failureText(error: unknown, fallback: string): string {
+  if (typeof error === 'string') return error
+  const fields = (error as { fieldErrors?: { note?: readonly unknown[] } }).fieldErrors
+  const noteError = fields?.note?.[0]
+  return typeof noteError === 'string' ? noteError : fallback
+}
 
 /** A tapped (or cleared) rating, shown until the server's own value moves elsewhere. */
 interface RatingPick {
@@ -81,10 +113,35 @@ export function DayRatingEditor({
   // refresh that brings the same note never wipes what is being typed.
   const [draft, setDraft] = React.useState(note ?? '')
   const [seenNote, setSeenNote] = React.useState(note)
+  // This editor's own saved note, until the server's note moves: its echo must
+  // not replace what has been typed since.
+  const [ownNote, setOwnNote] = React.useState<SentNote | null>(null)
   if (!saving && note !== seenNote) {
     setSeenNote(note)
-    setDraft(note ?? '')
+    if (ownNote?.note !== note) setDraft(note ?? '')
+    setOwnNote(null)
   }
+  // The note text of a save in flight, so going away mid-save does not send it twice.
+  const sending = React.useRef<SentNote | null>(null)
+  const latest = React.useRef<Latest>({ date, rating: shown, draft, saved: note })
+  React.useEffect(() => {
+    latest.current = { date, rating: shown, draft, saved: ownNote !== null ? ownNote.note : note }
+  })
+  // Going away (the sheet closes, the page changes) with unsaved text saves it.
+  React.useEffect(() => {
+    const held = latest
+    const inFlight = sending
+    return () => {
+      const last = held.current
+      const parsed = dayNoteSchema.safeParse(last.draft)
+      if (last.rating === null || !parsed.success) return
+      const known = inFlight.current !== null ? inFlight.current.note : last.saved
+      if (parsed.data === known) return
+      const request = setDayRating({ date: last.date, rating: last.rating, note: last.draft })
+      // Nothing is left to show a failure in; it must not surface as an unhandled rejection.
+      void request.catch(() => null)
+    }
+  }, [])
 
   /** Runs one write (never two at once), then says how it went. */
   function run(
@@ -109,7 +166,7 @@ export function DayRatingEditor({
           setError(null)
           return
         }
-        const text = typeof result?.error === 'string' ? result.error : failed
+        const text = result === null ? failed : failureText(result.error, failed)
         setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
       })
   }
@@ -121,8 +178,9 @@ export function DayRatingEditor({
     if (value === null) {
       // The note goes with its rating's row.
       run(clearDayRating({ date }), 'Rating cleared.', CLEAR_FAILED, (saved) => {
-        if (saved) setDraft('')
-        else setPick(previous)
+        if (!saved) return setPick(previous)
+        setDraft('')
+        setOwnNote({ note: null })
       })
       return
     }
@@ -131,10 +189,23 @@ export function DayRatingEditor({
     })
   }
 
+  // No in-flight guard: "Save note" is disabled while a write runs, and React
+  // applies that before the next press can arrive.
   function saveNote(current: DayRating): void {
-    if (savingRef.current) return
-    // The typed text stays in the field whether or not the save lands.
-    run(setDayRating({ date, rating: current, note: draft }), 'Note saved.', NOTE_FAILED, () => {})
+    // The typed text stays in the field whether or not the save lands. Text the
+    // schema refuses still goes to the server, whose reason is then shown.
+    const parsed = dayNoteSchema.safeParse(draft)
+    const sent = parsed.success ? { note: parsed.data } : null
+    sending.current = sent
+    run(
+      setDayRating({ date, rating: current, note: draft }),
+      'Note saved.',
+      NOTE_FAILED,
+      (saved) => {
+        sending.current = null
+        if (saved) setOwnNote(sent)
+      },
+    )
   }
 
   return (
@@ -167,12 +238,21 @@ export function DayRatingEditor({
           <p id={noteHintId} className="text-muted-foreground text-sm">
             {NOTE_HINT}
           </p>
+          {/* Always mounted, so it is a live region before the count first shows. */}
+          <p
+            data-note-count=""
+            aria-live="polite"
+            className="text-muted-foreground text-sm empty:hidden"
+          >
+            {charactersLeft(draft)}
+          </p>
           <Button
             type="button"
             variant="outline"
             size="sm"
             className="min-h-11"
             aria-busy={saving}
+            disabled={saving}
             onClick={() => saveNote(shown)}
           >
             Save note

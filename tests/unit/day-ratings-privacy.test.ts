@@ -73,9 +73,45 @@ describe('day ratings privacy', () => {
     const PROFILE_AND_FRIEND_PATHS = CROSS_USER_AND_CY_PATHS.filter(
       (relative) => !CY_PATHS.includes(relative),
     )
-    const NOTE_NAMES = /\b(?:dayRatings\.note|getYourDays|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b/
+    // The note's column, its reader and the reader's module: a Cy, profile or
+    // friend module may name none of them (so it cannot import the reader either).
+    const NOTE_NAMES =
+      /\b(?:dayRatings\s*\??\.\s*note|getYourDays|MAX_DAY_NOTE_LENGTH|dayNoteSchema)\b|queries\/day-ratings\b/
+
+    // Every file that may name the table at all, by any spelling: a named or
+    // namespace import (`schema.dayRatings`), `db.query.dayRatings`, raw SQL.
+    // A new module reading the table fails here until it is added, on purpose.
+    const TABLE_DEFINITION = 'src/db/schema.ts'
+    const TABLE_USERS = [
+      'src/server/actions/day-ratings.ts',
+      'src/server/core/day-ratings.ts',
+      'src/server/queries/day-ratings.ts',
+      'src/server/queries/day-reflection.ts',
+    ]
+    const TABLE_NAMES = /\b(?:dayRatings|day_ratings)\b/
+
+    // Inside the files that use the table, every shape that could carry the
+    // note without naming `dayRatings.note`. They hold no such shape for any
+    // table today, so the patterns need not work out which table a line is on.
+    const UNSAFE_TABLE_USES: readonly (readonly [string, RegExp])[] = [
+      ['a whole-row select', /\.select\(\s*\)/],
+      ['a whole-row returning', /\.returning\(\s*\)/],
+      ['a relational query', /\bquery\s*\.\s*dayRatings\b/],
+      ['every column at once', /\bgetTableColumns\b/],
+      ['bracket access to a column', /\bdayRatings\s*\??\.?\s*\[/],
+      [
+        'an alias, destructure or spread',
+        /=\s*dayRatings\b(?!\s*\.)|\bdayRatings\s+as\b|\.\.\.\s*dayRatings\b/,
+      ],
+      ['raw SQL', /\bsql\s*[`<(.]/],
+    ]
+
+    function unsafeUses(source: string): string[] {
+      return UNSAFE_TABLE_USES.filter(([, pattern]) => pattern.test(source)).map(([name]) => name)
+    }
+
     const WHOLE_ROW_READ =
-      /select\(\s*\)\s*\.from\(\s*dayRatings\b|query\.dayRatings\b|getTableColumns\(\s*dayRatings\b/
+      /select\(\s*\)\s*\.from\(\s*(?:\w+\s*\.\s*)?dayRatings\b|query\.dayRatings\b|getTableColumns\(\s*(?:\w+\s*\.\s*)?dayRatings\b/
 
     function filesNaming(paths: readonly string[], pattern: RegExp): string[] {
       return paths
@@ -85,12 +121,58 @@ describe('day ratings privacy', () => {
     }
 
     it('is selected by the owner’s Your days query and by nothing else in src', () => {
-      expect(filesNaming(['src'], /\bdayRatings\.note\b/)).toEqual(NOTE_READERS)
+      expect(filesNaming(['src'], /\bdayRatings\s*\??\.\s*note\b/)).toEqual(NOTE_READERS)
+    })
+
+    it('the table is named only by its definition and the listed files', () => {
+      expect(filesNaming(['src'], TABLE_NAMES).sort()).toEqual(
+        [TABLE_DEFINITION, ...TABLE_USERS].sort(),
+      )
+      // The spellings a new module could use.
+      for (const use of [
+        'db.select().from(schema.dayRatings)',
+        "import { dayRatings as days } from '@/db/schema'",
+        'db.query.dayRatings.findMany()',
+        "db.query['dayRatings']",
+        'sql`select note from day_ratings`',
+      ]) {
+        expect(TABLE_NAMES.test(use)).toBe(true)
+      }
+      expect(TABLE_NAMES.test('dayRatingsPrivacy')).toBe(false)
+    })
+
+    it.each(TABLE_USERS)('%s uses the table only field by field', (relative) => {
+      expect(unsafeUses(readFileSync(path.join(ROOT, relative), 'utf8'))).toEqual([])
+    })
+
+    it('the unsafe-use patterns catch each way round the note’s name', () => {
+      const caught: readonly (readonly [string, string])[] = [
+        ['db.select().from(dayRatings)', 'a whole-row select'],
+        ['db\n  .select()\n  .from(schema.dayRatings)', 'a whole-row select'],
+        ['.onConflictDoUpdate({ set })\n      .returning()', 'a whole-row returning'],
+        ['db.query.dayRatings.findFirst()', 'a relational query'],
+        ['getTableColumns(dayRatings)', 'every column at once'],
+        ["dayRatings['note']", 'bracket access to a column'],
+        ['const { note: noteColumn } = dayRatings', 'an alias, destructure or spread'],
+        ['const table = dayRatings\n', 'an alias, destructure or spread'],
+        ["import { dayRatings as days } from '@/db/schema'", 'an alias, destructure or spread'],
+        ['{ ...dayRatings }', 'an alias, destructure or spread'],
+        ['note: sql<string>`"note"`', 'raw SQL'],
+        ['sql`select * from day_ratings`', 'raw SQL'],
+      ]
+      for (const [source, name] of caught) expect(unsafeUses(source)).toContain(name)
+      expect(
+        unsafeUses(
+          'const day = dayRatings.date\ndb.select({ rating: dayRatings.rating }).from(dayRatings)\n' +
+            '  .returning({ date: dayRatings.date })',
+        ),
+      ).toEqual([])
     })
 
     it('no read of day_ratings selects whole rows', () => {
       expect(filesNaming(['src'], WHOLE_ROW_READ)).toEqual([])
       expect(WHOLE_ROW_READ.test('db.select().from(dayRatings)')).toBe(true)
+      expect(WHOLE_ROW_READ.test('db.select().from(schema.dayRatings)')).toBe(true)
       expect(WHOLE_ROW_READ.test('db\n  .select()\n  .from(dayRatings)')).toBe(true)
       expect(WHOLE_ROW_READ.test('db.query.dayRatings.findMany()')).toBe(true)
       expect(WHOLE_ROW_READ.test('db.select({ rating: dayRatings.rating }).from(dayRatings)')).toBe(
@@ -112,7 +194,14 @@ describe('day ratings privacy', () => {
     })
 
     it('the pattern catches each note name', () => {
-      for (const name of ['dayRatings.note', 'getYourDays', 'MAX_DAY_NOTE_LENGTH']) {
+      for (const name of [
+        'dayRatings.note',
+        'dayRatings\n  .note',
+        'getYourDays',
+        'MAX_DAY_NOTE_LENGTH',
+        'dayNoteSchema',
+        "from '@/server/queries/day-ratings'",
+      ]) {
         expect(NOTE_NAMES.test(`use ${name} here`)).toBe(true)
       }
       expect(NOTE_NAMES.test('note')).toBe(false)
