@@ -573,4 +573,31 @@ describe('buildGoalView for a milestone (design §2.5)', () => {
     expect(view(milestone(race(false)), short, '2027-04-05').status).toBe('missed')
     expect(view(milestone(race(false)), short, '2027-04-04').status).not.toBe('missed')
   })
+
+  it('reads "Achieved" for a met milestone and keeps each other status label', () => {
+    expect(view(milestone(race(true)), short, '2027-02-02').statusLabel).toBe('Achieved')
+    expect(view(milestone(null), reached, '2027-02-02').statusLabel).toBe('Achieved')
+    expect(view(milestone(race(false)), short, '2027-04-05').statusLabel).toBe('Missed')
+    // An ongoing goal's headline is its worst target's label, as before.
+    expect(view(goal([longRun]), reached, '2027-02-02').statusLabel).toBe('Maintained')
+  })
+
+  it('shows the target date with the days left until it is reached or over', () => {
+    const pending = milestone(race(false))
+    expect(view(pending, short, '2027-02-02').targetDateLine).toBe(
+      'Target date: Apr 4, 2027 · 61 days left',
+    )
+    expect(view(pending, short, '2027-04-03').targetDateLine).toBe(
+      'Target date: Apr 4, 2027 · 1 day left',
+    )
+    expect(view(pending, short, '2027-04-04').targetDateLine).toBe(
+      'Target date: Apr 4, 2027 · today',
+    )
+    expect(view(pending, short, '2027-04-05').targetDateLine).toBe('Target date: Apr 4, 2027')
+    // Achieved: nothing is left to count down.
+    expect(view(milestone(race(true)), short, '2027-02-02').targetDateLine).toBe(
+      'Target date: Apr 4, 2027',
+    )
+    expect(view(goal([longRun]), short, '2027-02-02').targetDateLine).toBeNull()
+  })
 })

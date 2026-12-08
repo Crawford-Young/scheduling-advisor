@@ -105,6 +105,26 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
   }
 }
 
+const EVENT_ID = '66666666-6666-4666-8666-666666666666'
+
+function milestoneDetail(completed: boolean): OwnerGoalDetail {
+  const base = detail()
+  return {
+    ...base,
+    goal: {
+      ...base.goal,
+      kind: 'milestone',
+      targetDate: '2027-04-11',
+      doneEvent: {
+        id: EVENT_ID,
+        title: 'Marathon',
+        startAt: new Date('2027-04-11T07:00:00Z'),
+        completed,
+      },
+    },
+  }
+}
+
 async function renderPage(): Promise<ReturnType<typeof render>> {
   return render(<main>{await GoalPage({ params: Promise.resolve({ goalId: GOAL_ID }) })}</main>)
 }
@@ -135,6 +155,38 @@ describe('GoalPage', () => {
     expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(screen.queryByText('Archived')).not.toBeInTheDocument()
+  })
+
+  it('heads an ongoing goal with its status and no target date', async () => {
+    await renderPage()
+    const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)
+    expect(head.getByText('On track')).toBeInTheDocument()
+    expect(screen.queryByText(/^Target date/)).not.toBeInTheDocument()
+  })
+
+  it('heads a milestone with its target date and the days left', async () => {
+    getGoalMock.mockResolvedValue(milestoneDetail(false))
+    await renderPage()
+    expect(screen.getByText('Target date: Apr 11, 2027 · 52 days left')).toBeInTheDocument()
+    expect(screen.queryByText('Achieved')).not.toBeInTheDocument()
+  })
+
+  it('reads "Achieved" once the milestone’s done event is completed', async () => {
+    getGoalMock.mockResolvedValue(milestoneDetail(true))
+    await renderPage()
+    expect(screen.getByText('Achieved')).toBeInTheDocument()
+    expect(screen.getByText('Target date: Apr 11, 2027')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Run more progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '100',
+    )
+  })
+
+  it('reads "Missed" after the target date when the event was not completed', async () => {
+    getGoalMock.mockResolvedValue({ ...milestoneDetail(false), today: '2027-04-12' })
+    await renderPage()
+    const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)
+    expect(head.getByText('Missed')).toBeInTheDocument()
   })
 
   it('shows each target in the owner’s units', async () => {

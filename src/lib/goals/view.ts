@@ -1,5 +1,6 @@
 import {
   computeTargetStatus,
+  daysBetween,
   rollUpGoal,
   type Aggregation,
   type StatusPeriod,
@@ -126,6 +127,10 @@ export interface GoalView {
   /** A milestone's done event, when it has one. */
   readonly doneEvent: OwnerGoal['doneEvent']
   readonly status: TargetStatus
+  /** The headline word: "Achieved" for a met milestone, else the status label. */
+  readonly statusLabel: string
+  /** "Target date: Apr 11, 2027 · 41 days left" for a milestone; null for an ongoing goal. */
+  readonly targetDateLine: string | null
   readonly progressPercent: number
   readonly targets: readonly TargetView[]
   /** The linked habits' (series') titles, by title. */
@@ -323,6 +328,18 @@ function chartOf(
   }
 }
 
+/** A met milestone is "Achieved" (design §2.5); a target that is met stays "Met". */
+const ACHIEVED_LABEL = 'Achieved'
+
+function targetDateLineOf(targetDate: string | null, today: string, met: boolean): string | null {
+  if (targetDate === null) return null
+  const line = `Target date: ${formatLocalDate(targetDate)}`
+  const left = daysBetween(today, targetDate)
+  if (met || left < 0) return line
+  if (left === 0) return `${line} · today`
+  return `${line} · ${left} ${left === 1 ? 'day' : 'days'} left`
+}
+
 /** A goal's headline and per-target status, readings and chart series, in the owner's units. */
 export function buildGoalView(
   goal: OwnerGoal,
@@ -376,6 +393,11 @@ export function buildGoalView(
     targetDate: goal.targetDate,
     doneEvent: goal.doneEvent,
     status: rollUp.status,
+    statusLabel:
+      goal.kind === 'milestone' && rollUp.status === 'met'
+        ? ACHIEVED_LABEL
+        : STATUS_LABEL[rollUp.status],
+    targetDateLine: targetDateLineOf(goal.targetDate, today, rollUp.status === 'met'),
     progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),
     habits: goal.links.map((link) => link.title),

@@ -44,7 +44,14 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             <div className="min-w-0 flex-1 space-y-1">
               <h1 className="text-lg font-semibold break-words">{goal.title}</h1>
               {goal.archived && <p className="text-muted-foreground text-sm">Archived</p>}
-              <GoalStatusLine status={goal.status} percent={goal.progressPercent} />
+              <GoalStatusLine
+                status={goal.status}
+                label={goal.statusLabel}
+                percent={goal.progressPercent}
+              />
+              {goal.targetDateLine !== null && (
+                <p className="text-muted-foreground text-sm">{goal.targetDateLine}</p>
+              )}
             </div>
             <GoalActions goalId={goal.id} title={goal.title} archived={goal.archived} />
           </div>
