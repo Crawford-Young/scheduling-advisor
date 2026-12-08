@@ -86,7 +86,10 @@ async function handleSql(headers, payload) {
   const client = await pool.connect()
   try {
     if (!Array.isArray(payload.queries)) return shapeResult(await runQuery(client, payload))
-    // Neon-Batch-Deferrable is ignored: the app makes no transaction/batch calls.
+    // drizzle's neon-http `db.batch` (the goal writes, src/server/goal-writes.ts)
+    // arrives here as one { queries } request: all or nothing, as
+    // tests/e2e/signed-in/goals-batch.spec.ts proves. Neon-Batch-Deferrable is
+    // ignored: the app never asks for a deferrable transaction.
     const readOnly = headers['neon-batch-read-only'] === 'true' ? ' READ ONLY' : ''
     await client.query(`BEGIN${isolationClause(headers['neon-batch-isolation-level'])}${readOnly}`)
     try {

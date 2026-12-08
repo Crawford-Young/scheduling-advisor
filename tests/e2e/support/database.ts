@@ -7,6 +7,7 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
+import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
@@ -1071,4 +1072,28 @@ export async function dayRatingsOf(userId: string): Promise<StoredDayRating[]> {
 /** Sets a user's private birth year directly (null clears it). */
 export async function setBirthYearOf(userId: string, birthYear: number | null): Promise<void> {
   await db.update(schema.users).set({ birthYear }).where(eq(schema.users.id, userId))
+}
+
+/**
+ * Runs the app's own goal-create batch (`writeNewGoal`, src/server/goal-writes.ts)
+ * against this database, so a spec can prove its all-or-nothing behaviour.
+ */
+export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }): Promise<void> {
+  await writeNewGoal(db, plan)
+}
+
+export interface GoalRowCounts {
+  readonly goals: number
+  readonly measures: number
+  readonly targets: number
+}
+
+/** How many goal, measure and target rows a user has. */
+export async function goalRowCounts(userId: string): Promise<GoalRowCounts> {
+  const [goals, measures, targets] = await Promise.all([
+    db.$count(schema.goals, eq(schema.goals.userId, userId)),
+    db.$count(schema.measures, eq(schema.measures.userId, userId)),
+    db.$count(schema.goalTargets, eq(schema.goalTargets.userId, userId)),
+  ])
+  return { goals, measures, targets }
 }
