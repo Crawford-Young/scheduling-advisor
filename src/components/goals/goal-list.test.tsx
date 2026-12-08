@@ -15,6 +15,7 @@ const TARGET: TargetView = {
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: null,
+  hint: null,
   chart: { shape: 'bars', unit: 'km', line: { lo: 30, hi: null }, points: [] },
 }
 

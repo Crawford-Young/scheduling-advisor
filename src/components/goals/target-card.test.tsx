@@ -14,6 +14,7 @@ const WEEKLY: TargetView = {
   rule: 'Weekly total: at least 30 km',
   reading: '18 of 30 km this week',
   history: 'Met 5 of the last 6 weeks',
+  hint: null,
   chart: {
     shape: 'bars',
     unit: 'km',
@@ -42,9 +43,16 @@ describe('TargetCard', () => {
     expect(c.getByRole('img', { name: /Weekly running chart/ })).toBeInTheDocument()
   })
 
-  it('leaves out the history line when there is none', () => {
+  it('leaves out the history line and the hint when there are none', () => {
     render(<TargetCard target={{ ...WEEKLY, history: null }} />)
     expect(screen.queryByText(/Met \d+ of/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Log 0/)).not.toBeInTheDocument()
+  })
+
+  it('shows the no-data hint for an unlogged period', () => {
+    render(<TargetCard target={{ ...WEEKLY, hint: 'Log 0 to count a week with none' }} />)
+    const card = within(screen.getByRole('article', { name: 'Weekly running' }))
+    expect(card.getByText('Log 0 to count a week with none')).toBeInTheDocument()
   })
 
   it.each(['dark', 'light'])('has no axe violations (%s)', async (theme) => {
