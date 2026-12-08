@@ -72,6 +72,7 @@ vi.mock('drizzle-orm', () => ({
   inArray: (col: unknown, vals: unknown) => ({ in: [col, vals] }),
   isNull: (col: unknown) => ({ isNull: col }),
   isNotNull: (col: unknown) => ({ isNotNull: col }),
+  gte: (col: unknown, val: unknown) => ({ gte: [col, val] }),
   asc: (col: unknown) => col,
   desc: (col: unknown) => col,
 }))
@@ -84,6 +85,7 @@ import { MAX_ENTRIES_READ } from '@/lib/schemas/goals'
 import {
   getArchivedGoals,
   getCheckInMeasures,
+  getDoneEventOptions,
   getEventGoalLabels,
   getGoal,
   getGoalLabelsBySeries,
@@ -369,6 +371,35 @@ describe('getLinkableSeries', () => {
       table: 'eventSeries',
       where: { eq: ['eventSeries.userId', USER] },
     })
+  })
+})
+
+describe('getDoneEventOptions', () => {
+  it('returns [] when signed out, before any read', async () => {
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await getDoneEventOptions()).toEqual([])
+    expect(state.chains).toEqual([])
+  })
+
+  it('lists only the caller’s own upcoming one-off events, capped', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2027-03-01T15:30:00Z'))
+    const race = { id: 'ev-1', title: 'Marathon', startAt: new Date('2027-04-11T06:00:00Z') }
+    queue('events', [race])
+    expect(await getDoneEventOptions()).toEqual([race])
+    expect(state.chains[0]).toMatchObject({
+      table: 'events',
+      limit: 50,
+      where: {
+        and: [
+          { eq: ['events.userId', USER] },
+          { isNull: 'events.seriesId' },
+          // From a day back, so an all-day event today is still offered in any zone.
+          { gte: ['events.startAt', new Date('2027-02-28T15:30:00Z')] },
+        ],
+      },
+    })
+    vi.useRealTimers()
   })
 })
 

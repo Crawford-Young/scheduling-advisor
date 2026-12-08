@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import { auth } from '@/auth'
 import { db } from '@/db'
@@ -366,6 +366,40 @@ export async function getLinkableSeries(): Promise<SeriesOption[]> {
     .from(eventSeries)
     .where(eq(eventSeries.userId, userId))
     .orderBy(asc(eventSeries.title))
+}
+
+export interface DoneEventOption {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date
+}
+
+/** The picker lists this many events at most, soonest first. */
+export const MAX_DONE_EVENT_OPTIONS = 50
+const MS_PER_DAY = 86_400_000
+
+/**
+ * The caller's own one-off events (no series) from a day back onward, for a
+ * milestone's "done event" picker. `setGoalDoneEvent` reads the picked event
+ * back as the caller's own one-off again before it writes.
+ */
+export async function getDoneEventOptions(): Promise<DoneEventOption[]> {
+  const userId = await sessionUserId()
+  if (userId === null) return []
+  const rows = await db
+    .select({ id: events.id, title: events.title, startAt: events.startAt })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        isNull(events.seriesId),
+        gte(events.startAt, new Date(Date.now() - MS_PER_DAY)),
+      ),
+    )
+    .orderBy(asc(events.startAt))
+    .limit(MAX_DONE_EVENT_OPTIONS)
+  // `start_at >= ...` never matches an event with no time, so every row has one.
+  return rows as DoneEventOption[]
 }
 
 /** The caller's measures (for the goal builder's "existing measure" picker). */
