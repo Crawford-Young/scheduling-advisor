@@ -5,6 +5,9 @@ import { describe, expect, it } from 'vitest'
 
 interface VercelConfig {
   readonly ignoreCommand: string
+  readonly git: {
+    readonly deploymentEnabled: Readonly<Record<string, boolean>>
+  }
 }
 
 const config = JSON.parse(
@@ -36,5 +39,28 @@ describe('vercel.json ignoreCommand', () => {
   it('builds when the ref is empty or unset, so a deploy without git metadata is never skipped', () => {
     expect(exitCodeFor('')).toBe(1)
     expect(exitCodeFor(undefined)).toBe(1)
+  })
+})
+
+describe('vercel.json git.deploymentEnabled', () => {
+  const rules = config.git.deploymentEnabled
+
+  it('lets main create deployments', () => {
+    expect(rules.main).toBe(true)
+  })
+
+  it('turns every other rule off, so main is the only branch that deploys', () => {
+    const enabled = Object.keys(rules).filter((pattern) => rules[pattern])
+    expect(enabled).toEqual(['main'])
+  })
+
+  it('covers branch names with and without a slash, since `*` alone stops at one', () => {
+    expect(rules['*']).toBe(false)
+    expect(rules['**']).toBe(false)
+    expect(rules['claude/**']).toBe(false)
+  })
+
+  it('keeps the ignore command as a second guard', () => {
+    expect(config.ignoreCommand).toContain('VERCEL_GIT_COMMIT_REF')
   })
 })
