@@ -17,8 +17,14 @@ export type CalendarView = 'day' | '3day' | 'week' | 'month'
  */
 export const SLEEP_TOGGLE_LABEL = 'Show sleeping hours'
 
-/** localStorage key holding the view this device last picked. */
-export const CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
+/**
+ * The localStorage key holding the view last picked at this width (owner
+ * ruling, cybond-specs#18): phone and desktop widths remember apart, so a
+ * phone-width pick never changes what a desktop-width window opens on.
+ */
+export function calendarViewStorageKey(phone: boolean): string {
+  return `cybond:calendar-view:${phone ? 'phone' : 'desktop'}`
+}
 
 /** The retired 4-day view (old links, bookmarks, a stored view), read as 3 days. */
 const LEGACY_FOUR_DAY = '4day'
@@ -47,7 +53,7 @@ export function parseViewParam(value: string | null | undefined): CalendarView |
 
 /**
  * The view a fresh calendar opens in: the URL's, else the one this device
- * remembered, else Week on desktop and 3 days on a phone.
+ * remembered at this width (`stored`), else Week on desktop and 3 days on a phone.
  */
 export function initialView(
   urlView: CalendarView | undefined,
