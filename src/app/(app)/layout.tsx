@@ -8,7 +8,7 @@ import { BRAND_WORDMARK, BrandCrest, BrandMark } from '@/components/layout/brand
 import { SplashAnimationClient } from '@/components/splash/splash-animation-client'
 import { SplashProvider } from '@/components/splash/splash-provider'
 import { TokenChipLive } from '@/components/layout/token-chip-live'
-import { TopbarQuote } from '@/components/layout/topbar-quote'
+import { QuoteLine } from '@/components/layout/quote-line'
 import { ChatPopup } from '@/components/chat/chat-popup'
 import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
@@ -140,16 +140,20 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
             </ResponsiveSidebar>
           }
           topbar={
-            <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
-              {/* The left flank: a rotating quote from sm up (cybond-specs#35). */}
-              <TopbarQuote />
-              <GlobalSearch username={username} />
-              <div className="flex items-center justify-end gap-4">
-                {/* Admins only, decided on the server (cybond-specs#16). */}
-                <FeedbackSlot />
-                <TokenChipLive initialBalance={tokenBalance} />
-              </div>
-            </header>
+            <>
+              <header className="border-border grid h-12 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-b px-4 sm:grid-cols-[1fr_minmax(0,28rem)_1fr] sm:gap-4">
+                <div className="hidden sm:block" />
+                <GlobalSearch username={username} />
+                <div className="flex items-center justify-end gap-4">
+                  {/* Admins only, decided on the server (cybond-specs#16). */}
+                  <FeedbackSlot />
+                  <TokenChipLive initialBalance={tokenBalance} />
+                </div>
+              </header>
+              {/* Under the top bar and outside the scroller, so it never scrolls
+                  away; absent on focused flows (cybond-specs#35). */}
+              <QuoteLine />
+            </>
           }
         >
           {/* Grows with its page (main is a column flex box around it, see

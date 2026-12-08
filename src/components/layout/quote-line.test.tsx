@@ -14,8 +14,11 @@ import {
   QUOTE_INTERVAL_MS,
   QUOTE_ROTATION_STORAGE_KEY,
   SSR_QUOTE_SEED,
-  TopbarQuote,
-} from './topbar-quote'
+  QuoteLine,
+} from './quote-line'
+
+const navigation = vi.hoisted(() => ({ pathname: '/calendar' }))
+vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }))
 
 const STORED: QuoteRotation = { seed: 4242, cycle: 0, position: 3 }
 const NEXT_QUOTE = /\(Next quote\)$/
@@ -28,8 +31,17 @@ function button(): HTMLElement {
   return screen.getByRole('button', { name: NEXT_QUOTE })
 }
 
+/** The quote on show: the button's last child, after the hidden sizer. */
 function shownText(): HTMLElement {
+  return button().lastElementChild as HTMLElement
+}
+
+function sizer(): HTMLElement {
   return button().firstElementChild as HTMLElement
+}
+
+function classes(element: Element): string[] {
+  return element.className.split(/\s+/)
 }
 
 function storedRotation(): QuoteRotation {
@@ -60,6 +72,7 @@ function advance(ms: number): void {
 }
 
 beforeEach(() => {
+  navigation.pathname = '/calendar'
   vi.useFakeTimers()
   sessionStorage.clear()
   sessionStorage.setItem(QUOTE_ROTATION_STORAGE_KEY, JSON.stringify(STORED))
@@ -72,17 +85,17 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('TopbarQuote', () => {
+describe('QuoteLine', () => {
   it('renders one stable quote on the server, with no randomness during render', () => {
     const random = vi.spyOn(Math, 'random')
-    const html = renderToString(<TopbarQuote />)
+    const html = renderToString(<QuoteLine />)
     const ssrLabel = labelAt(startRotation(SSR_QUOTE_SEED))
     expect(html).toContain(ssrLabel.replace(/'/g, '&#x27;').replace(/"/g, '&quot;'))
     expect(random).not.toHaveBeenCalled()
   })
 
   it('resumes the session’s stored rotation once mounted', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     expect(shownText()).toHaveTextContent(labelAt(STORED))
     expect(shownText()).toHaveClass('opacity-100')
   })
@@ -90,7 +103,7 @@ describe('TopbarQuote', () => {
   it('seeds a new session when nothing is stored, and keeps that seed', () => {
     sessionStorage.clear()
     vi.spyOn(Math, 'random').mockReturnValue(0.5)
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
 
     const fresh = startRotation(2 ** 31)
     expect(storedRotation()).toEqual(fresh)
@@ -103,34 +116,92 @@ describe('TopbarQuote', () => {
       throw new Error('blocked')
     })
     vi.spyOn(Math, 'random').mockReturnValue(0)
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
 
     expect(shownText()).toHaveTextContent(labelAt(startRotation(0)))
     fireEvent.click(button())
     expect(shownText()).toHaveTextContent(labelAt(nextRotation(startRotation(0), QUOTES.length)))
   })
 
-  it('is a labelled Next quote button carrying the whole quote and author in its name and title', () => {
-    render(<TopbarQuote />)
-    const label = labelAt(STORED)
-    expect(button()).toHaveAccessibleName(`${label} (Next quote)`)
-    expect(button()).toHaveAttribute('title', label)
+  it('is a Next quote button whose name carries the whole quote and its author', () => {
+    render(<QuoteLine />)
+    expect(button()).toHaveAccessibleName(`${labelAt(STORED)} (Next quote)`)
     expect(button()).toHaveAttribute('type', 'button')
   })
 
-  it('truncates to a single line', () => {
-    render(<TopbarQuote />)
-    expect(shownText()).toHaveClass('truncate')
+  it('wraps the whole quote and author instead of cutting it off', () => {
+    render(<QuoteLine />)
+    const tokens = classes(shownText())
+    expect(tokens).not.toContain('truncate')
+    expect(tokens).not.toContain('whitespace-nowrap')
+    expect(tokens.some((token) => token.startsWith('line-clamp'))).toBe(false)
   })
 
+  it('reserves the tallest quote’s height, so a swap never moves the page', () => {
+    render(<QuoteLine />)
+    // Every line sits in the same grid cell as the quote on show, invisibly, so
+    // the cell is as tall as the longest one at whatever width the line has.
+    expect(classes(button())).toContain('grid')
+    expect(classes(sizer())).toEqual(expect.arrayContaining(['invisible', '[grid-area:1/1]']))
+    expect(classes(shownText())).toContain('[grid-area:1/1]')
+    const stacked = Array.from(sizer().children).map((line) => line.textContent)
+    expect(stacked).toEqual(QUOTES.map(quoteLabel))
+  })
+
+  it('keeps the stacked sizer out of the accessibility tree', () => {
+    render(<QuoteLine />)
+    expect(sizer()).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('shows on phones too: no breakpoint or container query hides it', () => {
+    const { container } = render(<QuoteLine />)
+    for (const element of [container.firstElementChild!, button()]) {
+      expect(classes(element)).not.toContain('hidden')
+      expect(
+        classes(element).some(
+          (token) => /^(sm|md|lg|@[^:]+):/.test(token) && token.endsWith('block'),
+        ),
+      ).toBe(false)
+    }
+  })
+
+  it('is a slim strip of its own under the top bar, ruled off from the page', () => {
+    const { container } = render(<QuoteLine />)
+    const strip = container.firstElementChild as HTMLElement
+    expect(strip).toHaveAttribute('data-quote-line')
+    expect(classes(strip)).toEqual(expect.arrayContaining(['shrink-0', 'border-b', 'px-4']))
+    // A whole-pixel 16 px line (text-xs alone is 1/0.75 rem, 15.99996 px), so the strip never
+    // leaves main on a fractional offset that rounds a 44 px target below 44.
+    expect(classes(button())).toEqual(expect.arrayContaining(['text-xs', 'leading-4']))
+  })
+
+  it.each(['/chat', '/chat/conversation-1', '/sessions/event-1'])(
+    'stays out of the focused flow at %s',
+    (pathname) => {
+      navigation.pathname = pathname
+      const { container } = render(<QuoteLine />)
+      expect(container).toBeEmptyDOMElement()
+      expect(vi.getTimerCount()).toBe(0)
+    },
+  )
+
+  it.each(['/calendar', '/events', '/reflections', '/me', '/chatter'])(
+    'shows on the main screen at %s',
+    (pathname) => {
+      navigation.pathname = pathname
+      render(<QuoteLine />)
+      expect(button()).toBeInTheDocument()
+    },
+  )
+
   it('announces nothing on its own: no live region', () => {
-    const { container } = render(<TopbarQuote />)
+    const { container } = render(<QuoteLine />)
     expect(container.querySelector('[aria-live]')).toBeNull()
     expect(container.querySelector('[role="status"], [role="log"], [role="marquee"]')).toBeNull()
   })
 
   it('fades out, swaps, and fades back in every interval', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     const next = nextRotation(STORED, QUOTES.length)
 
     advance(QUOTE_INTERVAL_MS - 1)
@@ -148,7 +219,7 @@ describe('TopbarQuote', () => {
 
   it('swaps at once with no fade under reduced motion', () => {
     setReducedMotion(true)
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
 
     advance(QUOTE_INTERVAL_MS)
     expect(shownText()).toHaveClass('opacity-100')
@@ -157,7 +228,7 @@ describe('TopbarQuote', () => {
   })
 
   it('shows the next quote on tap and gives it a full interval', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     const next = nextRotation(STORED, QUOTES.length)
 
     advance(QUOTE_INTERVAL_MS - 1)
@@ -172,7 +243,7 @@ describe('TopbarQuote', () => {
   })
 
   it('cancels a fade in progress when tapped', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     advance(QUOTE_INTERVAL_MS)
     expect(shownText()).toHaveClass('opacity-0')
 
@@ -184,7 +255,7 @@ describe('TopbarQuote', () => {
   })
 
   it('pauses while the tab is hidden and restarts a full interval when it is visible again', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     advance(QUOTE_INTERVAL_MS - 1)
     setVisibility('hidden')
 
@@ -200,7 +271,7 @@ describe('TopbarQuote', () => {
   })
 
   it('drops a half-finished fade when the tab is hidden, showing the quote again', () => {
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     advance(QUOTE_INTERVAL_MS)
     expect(shownText()).toHaveClass('opacity-0')
 
@@ -212,34 +283,25 @@ describe('TopbarQuote', () => {
 
   it('starts no timer when mounted in a hidden tab', () => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
-    render(<TopbarQuote />)
+    render(<QuoteLine />)
     expect(vi.getTimerCount()).toBe(0)
   })
 
   it('clears its timers on unmount', () => {
-    const { unmount } = render(<TopbarQuote />)
+    const { unmount } = render(<QuoteLine />)
     advance(QUOTE_INTERVAL_MS)
     unmount()
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('stays out of narrow bars: shown only when its slot is wide enough, from sm up', () => {
-    const { container } = render(<TopbarQuote />)
-    const slot = container.firstElementChild as HTMLElement
-    expect(slot.className.split(/\s+/)).toEqual(
-      expect.arrayContaining(['@container', 'hidden', 'sm:block', 'min-w-0']),
-    )
-    expect(button().className.split(/\s+/)).toEqual(
-      expect.arrayContaining(['hidden', '@min-[10rem]:flex']),
-    )
-  })
-
-  it('has no axe violations inside the top bar landmark', async () => {
+  it('has no axe violations between the top bar and the page', async () => {
     vi.useRealTimers()
     const { container } = render(
-      <header>
-        <TopbarQuote />
-      </header>,
+      <>
+        <header>top bar</header>
+        <QuoteLine />
+        <main>page</main>
+      </>,
     )
     expect(await axe(container)).toHaveNoViolations()
   })

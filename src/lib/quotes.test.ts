@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { JOKE_SHARE_TARGET, QUOTE_TEXT_MAX_LENGTH, QUOTES, quoteLabel, type Quote } from './quotes'
+import { JOKE_SHARE_TARGET, QUOTE_LABEL_MAX_LENGTH, QUOTES, quoteLabel, type Quote } from './quotes'
 
-// cybond-specs#35: about 60+ real quotes and about 15 original joke lines.
-const MIN_REAL_QUOTES = 60
+// cybond-specs#35: 50+ real quotes (trimmed so each fits two lines on a phone) and about 15
+// original joke lines.
+const MIN_REAL_QUOTES = 50
 const MIN_JOKE_LINES = 12
 // The owner's ruling is "about 80% real, 20% joke"; this much drift either way still holds it.
 const JOKE_SHARE_TOLERANCE = 0.05
@@ -44,9 +45,10 @@ describe('QUOTES', () => {
     }
   })
 
-  it(`caps every line at ${QUOTE_TEXT_MAX_LENGTH} characters`, () => {
+  it(`fits two lines on a phone: every line as shown, author included, is at most ${QUOTE_LABEL_MAX_LENGTH} characters`, () => {
     for (const quote of QUOTES) {
-      expect(quote.text.length, quote.text).toBeLessThanOrEqual(QUOTE_TEXT_MAX_LENGTH)
+      const label = quoteLabel(quote)
+      expect(label.length, label).toBeLessThanOrEqual(QUOTE_LABEL_MAX_LENGTH)
     }
   })
 

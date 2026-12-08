@@ -20,8 +20,15 @@ export interface JokeLine {
 
 export type Quote = RealQuote | JokeLine
 
-/** No line runs longer than this, so the full text stays readable in a tooltip and a name. */
-export const QUOTE_TEXT_MAX_LENGTH = 140
+/**
+ * The longest a line may be as shown (`quoteLabel`: text, em dash and author), so it wraps to
+ * at most two lines in the quote line on a 375 px phone. Measured in Chromium at 12/16 px over
+ * 343 px of text in the app's own font stack (`system-ui`, Inter in the Linux test container): the
+ * shortest label that needed a third line was 119 characters, the longest that fit in two 114.
+ * Character count only approximates width, so `tests/e2e/signed-in/topbar-quote.spec.ts`
+ * measures the real wrap of every line too.
+ */
+export const QUOTE_LABEL_MAX_LENGTH = 115
 
 /** The owner's mix: about 80% real quotes, 20% joke lines. */
 export const JOKE_SHARE_TARGET = 0.2
@@ -82,24 +89,9 @@ const REAL_QUOTES: readonly RealQuote[] = [
     'On the Happy Life 24, tr. Basore',
   ),
   real(
-    'Such as are thy habitual thoughts, such also will be the character of thy mind; for the soul is dyed by the thoughts.',
-    MARCUS,
-    `${MEDITATIONS} V.16, ${LONG}`,
-  ),
-  real(
     'No longer talk at all about the kind of man that a good man ought to be, but be such.',
     MARCUS,
     `${MEDITATIONS} X.16, ${LONG}`,
-  ),
-  real(
-    'Do not act as if thou wert going to live ten thousand years. Death hangs over thee. While thou livest, while it is in thy power, be good.',
-    MARCUS,
-    `${MEDITATIONS} IV.17, ${LONG}`,
-  ),
-  real(
-    'If thou art pained by any external thing, it is not this thing that disturbs thee, but thy own judgement about it.',
-    MARCUS,
-    `${MEDITATIONS} VIII.47, ${LONG}`,
   ),
   real(
     'Occupy thyself with few things, says the philosopher, if thou wouldst be tranquil.',
@@ -107,19 +99,9 @@ const REAL_QUOTES: readonly RealQuote[] = [
     `${MEDITATIONS} IV.24, ${LONG}`,
   ),
   real(
-    'Since it is possible that thou mayest depart from life this very moment, regulate every act and thought accordingly.',
-    MARCUS,
-    `${MEDITATIONS} II.11, ${LONG}`,
-  ),
-  real(
     'Every man lives only this present time, which is an indivisible point.',
     MARCUS,
     `${MEDITATIONS} III.10, ${LONG}`,
-  ),
-  real(
-    'Nowhere either with more quiet or more freedom from trouble does a man retire than into his own soul.',
-    MARCUS,
-    `${MEDITATIONS} IV.3, ${LONG}`,
   ),
   real(
     'Men are disturbed, not by things, but by the principles and notions which they form concerning things.',
@@ -130,11 +112,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     'There are things which are within our power, and there are things which are beyond our power.',
     EPICTETUS,
     'Enchiridion 1, tr. Higginson',
-  ),
-  real(
-    'Demand not that events should happen as you wish; but wish them to happen as they do happen, and you will go on well.',
-    EPICTETUS,
-    'Enchiridion 8, tr. Higginson',
   ),
   real(
     'No great thing is created suddenly, any more than a bunch of grapes or a fig.',
@@ -153,19 +130,9 @@ const REAL_QUOTES: readonly RealQuote[] = [
   ),
   real('He who is satisfied with his lot is rich.', LAO_TZU, `${TAO_TE_CHING} 33, ${LEGGE}`),
   real(
-    "When the work is done, and one's name is becoming distinguished, to withdraw into obscurity is the way of Heaven.",
-    LAO_TZU,
-    `${TAO_TE_CHING} 9, ${LEGGE}`,
-  ),
-  real(
     'Sincere words are not fine; fine words are not sincere.',
     LAO_TZU,
     `${TAO_TE_CHING} 81, ${LEGGE}`,
-  ),
-  real(
-    'When you know a thing, to hold that you know it; and when you do not know a thing, to allow that you do not know it;—this is knowledge.',
-    CONFUCIUS,
-    `${ANALECTS} II.17, ${LEGGE}`,
   ),
   real(
     'What you do not want done to yourself, do not do to others.',
@@ -194,11 +161,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     `${ANALECTS} XIII.17, ${LEGGE}`,
   ),
   real(
-    'If a man keeps cherishing his old knowledge, so as continually to be acquiring new, he may be a teacher of others.',
-    CONFUCIUS,
-    `${ANALECTS} II.11, ${LEGGE}`,
-  ),
-  real(
     'I went to the woods because I wished to live deliberately.',
     THOREAU,
     `${WALDEN}, Where I Lived, and What I Lived For`,
@@ -215,11 +177,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     'Time is but the stream I go a-fishing in.',
     THOREAU,
     `${WALDEN}, Where I Lived, and What I Lived For`,
-  ),
-  real(
-    'If you have built castles in the air, your work need not be lost; that is where they should be. Now put the foundations under them.',
-    THOREAU,
-    `${WALDEN}, Conclusion`,
   ),
   real(
     'It is not enough to be industrious; so are the ants. What are you industrious about?',
@@ -279,11 +236,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     'The life which is unexamined is not worth living.',
     'Socrates',
     "Plato's Apology, tr. Benjamin Jowett",
-  ),
-  real(
-    'All the unhappiness of men arises from one single fact, that they cannot stay quietly in their own chamber.',
-    'Blaise Pascal',
-    'Pensées 139, tr. W. F. Trotter',
   ),
   real(
     'Better three hours too soon than a minute too late.',
