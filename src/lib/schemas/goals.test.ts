@@ -7,6 +7,7 @@ import {
   GOAL_TARGET_KINDS,
   GOAL_TARGET_WINDOWS,
   MAX_TEMPLATE_KEYS,
+  TEMPLATE_KEYS,
   MEASURE_KEYS,
   TARGET_DATE_ERROR,
   SLICE_1_TARGET_KINDS,
@@ -179,15 +180,17 @@ describe('createGoalSchema', () => {
       expect(parsed.templateKeys).toEqual(['marathon', 'lose_weight'])
     })
 
-    it('refuses template keys that are not short distinct slugs, or too many', () => {
+    it('takes only the real template keys, each once, up to the cap', () => {
+      expect(ok(goal({ templateKeys: [...TEMPLATE_KEYS] }))).toBe(true)
+      expect(TEMPLATE_KEYS.length).toBeLessThanOrEqual(MAX_TEMPLATE_KEYS)
       expect(ok(goal({ templateKeys: ['Marathon!'] }))).toBe(false)
       expect(ok(goal({ templateKeys: [''] }))).toBe(false)
-      expect(ok(goal({ templateKeys: ['x'.repeat(41)] }))).toBe(false)
+      expect(ok(goal({ templateKeys: ['couch_to_5k'] }))).toBe(false)
       expect(ok(goal({ templateKeys: ['marathon', 'marathon'] }))).toBe(false)
       expect(ok(goal({ templateKeys: 'marathon' }))).toBe(false)
-      const many = Array.from({ length: MAX_TEMPLATE_KEYS + 1 }, (_, i) => `t${i}`)
-      expect(ok(goal({ templateKeys: many }))).toBe(false)
-      expect(ok(goal({ templateKeys: many.slice(1) }))).toBe(true)
+      const many = Array.from({ length: MAX_TEMPLATE_KEYS + 1 }, () => 'marathon')
+      const issues = createGoalSchema.safeParse(goal({ templateKeys: many })).error?.issues ?? []
+      expect(issues.map((i) => i.code)).toContain('too_big')
     })
 
     it('takes a new measure carrying one of the template measure keys', () => {

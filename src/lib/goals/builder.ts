@@ -1,8 +1,12 @@
+import { TEMPLATE_MEASURES } from '@/lib/goals/templates'
 import type {
   CreateGoalRequest,
+  GoalKind,
+  MeasureKey,
   NewMeasureInput,
   SLICE_1_TARGET_KINDS,
   TargetInput,
+  TemplateKey,
 } from '@/lib/schemas/goals'
 import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@/lib/units'
 
@@ -13,19 +17,19 @@ import { toCanonical, unitLabel, type MeasureDimension, type UnitPrefs } from '@
 
 /** The kinds the hand-built form offers: every kind but `checkpoint`. */
 export type DraftKind = (typeof SLICE_1_TARGET_KINDS)[number]
+/** Every kind a draft can hold: a template adds `checkpoint` to a milestone. */
+export type GoalDraftKind = TargetInput['kind']
 export type DraftWindow = TargetInput['window']
 export type DraftAggregation = TargetInput['aggregation']
 
-/** A target as the form holds it: strings straight from the inputs. */
-export interface TargetDraft {
+interface DraftFields {
   readonly key: string
-  /** An existing measure id, or `NEW_MEASURE`. */
+  /** An existing measure id, `NEW_MEASURE`, or a `templateMeasureOption`. */
   readonly measure: string
   readonly newName: string
   readonly newDimension: MeasureDimension
   readonly newFreeUnit: string
   readonly label: string
-  readonly kind: DraftKind
   readonly window: DraftWindow
   readonly aggregation: DraftAggregation
   readonly comparator: 'gte' | 'lte'
@@ -34,6 +38,24 @@ export interface TargetDraft {
   readonly valueHi: string
   readonly baseline: string
   readonly dueOn: string
+}
+
+/** A target as the hand-built form holds it: strings straight from the inputs. */
+export interface TargetDraft extends DraftFields {
+  readonly kind: DraftKind
+}
+
+/** Any draft the builder converts: a hand-built one, or a template's (checkpoints included). */
+export interface GoalTargetDraft extends DraftFields {
+  readonly kind: GoalDraftKind
+}
+
+/** The goal-level fields beside the title; a hand-built goal is ongoing with none of them. */
+export interface GoalDraftFields {
+  readonly kind?: GoalKind
+  /** A milestone's date, '' while unset. */
+  readonly targetDate?: string
+  readonly templateKeys?: readonly TemplateKey[]
 }
 
 export interface ExistingMeasure {
@@ -49,8 +71,21 @@ export type DraftErrors = Readonly<Record<string, string>>
 export type BuildResult = { readonly input: CreateGoalRequest } | { readonly errors: DraftErrors }
 
 export const NEW_MEASURE = 'new'
-const MAINTAIN_KINDS: ReadonlySet<DraftKind> = new Set(['above', 'below', 'range'])
-const DUE_KINDS: ReadonlySet<DraftKind> = new Set(['reach', 'change'])
+const TEMPLATE_MEASURE_PREFIX = 'template:'
+const MAINTAIN_KINDS: ReadonlySet<GoalDraftKind> = new Set(['above', 'below', 'range'])
+const DUE_KINDS: ReadonlySet<GoalDraftKind> = new Set(['reach', 'change', 'checkpoint'])
+const COMPARATOR_KINDS: ReadonlySet<GoalDraftKind> = new Set(['reach', 'checkpoint'])
+
+/** A template measure as a draft's `measure`; the server find-or-creates it by key on save. */
+export function templateMeasureOption(key: MeasureKey): string {
+  return `${TEMPLATE_MEASURE_PREFIX}${key}`
+}
+
+function templateMeasureKey(measure: string): MeasureKey | null {
+  if (!measure.startsWith(TEMPLATE_MEASURE_PREFIX)) return null
+  const key = measure.slice(TEMPLATE_MEASURE_PREFIX.length)
+  return Object.hasOwn(TEMPLATE_MEASURES, key) ? (key as MeasureKey) : null
+}
 
 export function newTargetDraft(key: string, measure: string = NEW_MEASURE): TargetDraft {
   return {
@@ -73,19 +108,29 @@ export function newTargetDraft(key: string, measure: string = NEW_MEASURE): Targ
 }
 
 /** A maintain target on the entry window judges each entry, so it always reads the latest. */
-export function readsEachEntry(draft: Pick<TargetDraft, 'kind' | 'window'>): boolean {
+export function readsEachEntry(draft: Pick<GoalTargetDraft, 'kind' | 'window'>): boolean {
   return MAINTAIN_KINDS.has(draft.kind) && draft.window === 'entry'
 }
 
-export function takesDueDate(kind: DraftKind): boolean {
+export function takesDueDate(kind: GoalDraftKind): boolean {
   return DUE_KINDS.has(kind)
 }
 
-/** The measure a draft reads: an existing one, or the new one it describes. */
+/** The measure a draft reads: an existing one, a template's, or the new one it describes. */
 export function draftMeasure(
-  draft: TargetDraft,
+  draft: GoalTargetDraft,
   existing: readonly ExistingMeasure[],
 ): ExistingMeasure | null {
+  const key = templateMeasureKey(draft.measure)
+  if (key !== null) {
+    const spec = TEMPLATE_MEASURES[key]
+    return {
+      id: draft.measure,
+      name: spec.name,
+      dimension: spec.dimension,
+      freeUnit: spec.freeUnit ?? null,
+    }
+  }
   if (draft.measure !== NEW_MEASURE) return existing.find((m) => m.id === draft.measure) ?? null
   return {
     id: NEW_MEASURE,
@@ -96,13 +141,13 @@ export function draftMeasure(
 }
 
 /** Counts are whole entry counts in no unit, so they are never converted. */
-export function isCounting(draft: TargetDraft, dimension: MeasureDimension): boolean {
+export function isCounting(draft: GoalTargetDraft, dimension: MeasureDimension): boolean {
   return draft.aggregation === 'count' || dimension === 'done'
 }
 
 /** The unit a draft's numbers are typed in ('' for counts or an unknown measure). */
 export function draftUnit(
-  draft: TargetDraft,
+  draft: GoalTargetDraft,
   existing: readonly ExistingMeasure[],
   prefs: UnitPrefs,
 ): string {
@@ -126,11 +171,33 @@ interface Converted {
   readonly target: TargetInput | null
 }
 
+/** The id a draft's measure is sent under, and whether this draft is the one that adds it. */
+interface MeasureRef {
+  readonly id: string
+  readonly key?: MeasureKey
+  readonly isNew: boolean
+}
+
+/** Drafts sharing a template measure share one id, and the first of them adds it. */
+function measureRefs(newId: () => string): (draft: GoalTargetDraft, id: string) => MeasureRef {
+  const keyed = new Map<MeasureKey, string>()
+  return (draft, id) => {
+    if (draft.measure === NEW_MEASURE) return { id: newId(), isNew: true }
+    const key = templateMeasureKey(draft.measure)
+    if (key === null) return { id, isNew: false }
+    const known = keyed.get(key)
+    if (known !== undefined) return { id: known, key, isNew: false }
+    const fresh = newId()
+    keyed.set(key, fresh)
+    return { id: fresh, key, isNew: true }
+  }
+}
+
 function convertDraft(
-  draft: TargetDraft,
+  draft: GoalTargetDraft,
   existing: readonly ExistingMeasure[],
   prefs: UnitPrefs,
-  newId: () => string,
+  refOf: (draft: GoalTargetDraft, id: string) => MeasureRef,
   errors: Record<string, string>,
 ): Converted {
   const fail = (field: string, message: string): void => {
@@ -162,50 +229,63 @@ function convertDraft(
     fail('valueHi', 'Enter a high value above the low value')
   }
   const baseline = draft.kind === 'change' ? amount('baseline') : undefined
+  if (draft.kind === 'checkpoint' && draft.dueOn === '') fail('dueOn', 'Enter a due date')
   if (value === null || valueHi === null || baseline === null)
     return { measure: null, target: null }
 
-  const id = draft.measure === NEW_MEASURE ? newId() : measure.id
+  const ref = refOf(draft, measure.id)
   const target: TargetInput = {
-    measureId: id,
+    measureId: ref.id,
     label: draft.label.trim() || measure.name,
     kind: draft.kind,
     window: draft.window,
     aggregation: readsEachEntry(draft) ? 'latest' : draft.aggregation,
     value: draft.kind === 'change' && draft.direction === 'down' ? -value : value,
-    ...(draft.kind === 'reach' ? { comparator: draft.comparator } : {}),
+    ...(COMPARATOR_KINDS.has(draft.kind) ? { comparator: draft.comparator } : {}),
     ...(valueHi === undefined ? {} : { valueHi }),
     ...(baseline === undefined ? {} : { baseline }),
     ...(takesDueDate(draft.kind) && draft.dueOn !== '' ? { dueOn: draft.dueOn } : {}),
   }
-  if (draft.measure !== NEW_MEASURE) return { measure: null, target }
+  if (!ref.isNew) return { measure: null, target }
   return {
     measure: {
-      id,
+      id: ref.id,
       name: measure.name,
       dimension: measure.dimension,
       ...(measure.freeUnit === null ? {} : { freeUnit: measure.freeUnit }),
+      ...(ref.key === undefined ? {} : { key: ref.key }),
     },
     target,
   }
 }
 
-/** The form's state as `createGoal` input, or the field errors that stop it. */
+/**
+ * The form's state as `createGoal` input, or the field errors that stop it.
+ * `goal` carries what a template adds: a milestone's date and the provenance.
+ */
 export function buildGoalInput(
   title: string,
-  drafts: readonly TargetDraft[],
+  drafts: readonly GoalTargetDraft[],
   existing: readonly ExistingMeasure[],
   prefs: UnitPrefs,
   newId: () => string,
+  goal: GoalDraftFields = {},
 ): BuildResult {
   const errors: Record<string, string> = {}
   if (title.trim() === '') errors.title = 'Enter a title'
-  const converted = drafts.map((d) => convertDraft(d, existing, prefs, newId, errors))
+  const kind = goal.kind ?? 'ongoing'
+  const targetDate = goal.targetDate ?? ''
+  const templateKeys = goal.templateKeys ?? []
+  if (kind === 'milestone' && targetDate === '') errors.targetDate = 'Choose a target date'
+  const refOf = measureRefs(newId)
+  const converted = drafts.map((d) => convertDraft(d, existing, prefs, refOf, errors))
   if (Object.keys(errors).length > 0) return { errors }
   return {
     input: {
       title: title.trim(),
-      kind: 'ongoing',
+      kind,
+      ...(kind === 'milestone' ? { targetDate } : {}),
+      ...(templateKeys.length > 0 ? { templateKeys: [...templateKeys] } : {}),
       measures: converted.flatMap((c) => (c.measure === null ? [] : [c.measure])),
       targets: converted.map((c) => c.target as TargetInput),
     },

@@ -32,7 +32,6 @@ export const MAX_FREE_UNIT = 16
 export const MAX_TARGET_LABEL = 60
 /** Provenance only; every template adds at least one target. */
 export const MAX_TEMPLATE_KEYS = MAX_TARGETS_PER_GOAL
-export const MAX_TEMPLATE_KEY = 40
 
 // Mirrors of the schema's enum tuples, kept here so a client form can import
 // this module without pulling in drizzle (a unit test pins them equal).
@@ -53,6 +52,21 @@ export type GoalKind = (typeof GOAL_KINDS)[number]
 /** A template measure's stable ref (design §4.1): one row per user and key. */
 export const MEASURE_KEYS = ['body_weight', 'run_distance', 'sleep', 'pages_read'] as const
 export type MeasureKey = (typeof MEASURE_KEYS)[number]
+/**
+ * The goal templates' keys (design §4.3), in menu order. The bare tuple lives
+ * here so this module never imports `@/lib/goals/templates`, which imports it.
+ */
+export const TEMPLATE_KEYS = [
+  'lose_weight',
+  'weight_range',
+  'weekly_running',
+  'marathon',
+  'half_marathon',
+  'ten_k',
+  'sleep_floor',
+  'weekly_reading',
+] as const
+export type TemplateKey = (typeof TEMPLATE_KEYS)[number]
 export const GOAL_TARGET_WINDOWS = ['entry', 'day', 'week', 'month'] as const
 export const GOAL_AGGREGATIONS = ['latest', 'sum', 'avg', 'min', 'max', 'count'] as const
 export const ENTRY_UNITS = ['kg', 'lb', 'km', 'mi'] as const
@@ -68,7 +82,6 @@ const COMPARATOR_KINDS: ReadonlySet<string> = new Set(['reach', 'checkpoint'])
 const MAINTAIN_KINDS: ReadonlySet<string> = new Set(['above', 'below', 'range'])
 
 const localDate = z.iso.date()
-const TEMPLATE_KEY_PATTERN = /^[a-z0-9_]+$/
 const measureValue = z.number().min(0).lt(MAX_MEASURE_VALUE)
 const text = (max: number): z.ZodString => z.string().trim().min(1).max(max)
 
@@ -154,7 +167,7 @@ function refineValue(t: Pick<TargetInput, 'kind' | 'value' | 'baseline'>, ctx: I
 }
 
 const templateKeys = z
-  .array(z.string().regex(TEMPLATE_KEY_PATTERN).max(MAX_TEMPLATE_KEY))
+  .array(z.enum(TEMPLATE_KEYS))
   .max(MAX_TEMPLATE_KEYS)
   .refine((keys) => new Set(keys).size === keys.length, { message: 'Each template is named once' })
 
