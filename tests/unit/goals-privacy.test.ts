@@ -1,0 +1,120 @@
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
+import { describe, expect, it } from 'vitest'
+
+// cybond-specs#39 slice 1: goals, measures and their entries are the owner's
+// private data. No friend, profile, search or Cy module reads them (sharing is
+// slice 5, through one field-by-field query; Cy's read tool is slice 4), so
+// none of those modules may import the owner-only goal modules or name the
+// goal tables from the schema. The check is import-based rather than a bare
+// word match, so prose such as "your goals" in a prompt never trips it.
+
+const ROOT = path.resolve(__dirname, '../..')
+
+const CROSS_USER_AND_CY_PATHS = [
+  // Profiles, friends and search (docs/agents/profiles-visibility-friends.md).
+  'src/server/queries/profile.ts',
+  'src/server/queries/friends.ts',
+  'src/server/actions/friends.ts',
+  'src/server/actions/search.ts',
+  'src/app/(app)/u',
+  'src/app/(app)/friends',
+  'src/components/profile',
+  'src/components/friends',
+  'src/components/search',
+  // Cy: the chat pages and route, its prompt and context builders, its UI.
+  'src/app/(app)/chat',
+  'src/app/api/chat',
+  'src/lib/chat',
+  'src/components/chat',
+  'src/server/actions/chat-mutations.ts',
+] as const
+
+/** The owner-only goal modules (queries, actions, batch writes). */
+const GOAL_MODULE =
+  /(?:from|import\()\s*['"]@\/server\/(?:queries\/goals|actions\/(?:goals|measures)|goal-writes)['"]/
+const GOAL_TABLES: ReadonlySet<string> = new Set([
+  'goals',
+  'measures',
+  'goalTargets',
+  'measureEntries',
+  'goalSeriesLinks',
+])
+const SCHEMA_IMPORT = /import\s+(?:type\s+)?\{([^}]*)\}\s*from\s*['"]@\/db\/schema['"]/g
+const SCHEMA_MEMBER = /\bschema\.(?:goals|measures|goalTargets|measureEntries|goalSeriesLinks)\b/
+const RAW_TABLE = /\b(?:measure_entries|goal_targets|goal_series_links)\b/
+
+/** The goal tables a source names through an `@/db/schema` named import. */
+function importedGoalTables(source: string): string[] {
+  return [...source.matchAll(SCHEMA_IMPORT)].flatMap((match) =>
+    (match[1] as string)
+      .split(',')
+      .map((part) =>
+        part
+          .trim()
+          .replace(/^type\s+/, '')
+          .split(/\s+as\s+/)[0]
+          ?.trim(),
+      )
+      .filter((name): name is string => name !== undefined && GOAL_TABLES.has(name)),
+  )
+}
+
+/** Why a source reaches goal data, or null when it does not. */
+function goalReach(source: string): string | null {
+  if (GOAL_MODULE.test(source)) return 'imports a goal module'
+  const tables = importedGoalTables(source)
+  if (tables.length > 0) return `imports ${tables.join(', ')} from @/db/schema`
+  if (SCHEMA_MEMBER.test(source)) return 'reads a goal table through schema.*'
+  if (RAW_TABLE.test(source)) return 'names a goal table in SQL'
+  return null
+}
+
+function sourceFiles(relative: string): string[] {
+  const full = path.join(ROOT, relative)
+  if (statSync(full).isFile()) return [full]
+  return readdirSync(full, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && /\.tsx?$/.test(entry.name))
+    .filter((entry) => !/\.test\.tsx?$/.test(entry.name))
+    .map((entry) => path.join(entry.parentPath, entry.name))
+}
+
+describe('goals privacy', () => {
+  it.each(CROSS_USER_AND_CY_PATHS)('%s exists (the scan is not vacuous)', (relative) => {
+    expect(existsSync(path.join(ROOT, relative))).toBe(true)
+    expect(sourceFiles(relative).length).toBeGreaterThan(0)
+  })
+
+  it('no cross-user or Cy module reaches goals, measures or entries', () => {
+    const offending = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles).flatMap((file) => {
+      const reason = goalReach(readFileSync(file, 'utf8'))
+      return reason === null ? [] : [`${path.relative(ROOT, file)}: ${reason}`]
+    })
+    expect(offending).toEqual([])
+  })
+
+  it.each([
+    "import { getGoals } from '@/server/queries/goals'",
+    "import { createGoal } from '@/server/actions/goals'",
+    "import { logMeasureEntry } from '@/server/actions/measures'",
+    "import { writeNewGoal } from '@/server/goal-writes'",
+    "const m = await import('@/server/queries/goals')",
+    "import { events, measureEntries } from '@/db/schema'",
+    "import {\n  users,\n  goals as g,\n} from '@/db/schema'",
+    "import type { goalTargets } from '@/db/schema'",
+    'db.select().from(schema.measures)',
+    'sql`select * from measure_entries`',
+  ])('the scan catches %s', (source) => {
+    expect(goalReach(source)).not.toBeNull()
+  })
+
+  it.each([
+    '// Cy helps you plan around your goals and measures',
+    "const prompt = 'Ask about your goals'",
+    "import { events, users } from '@/db/schema'",
+    "import { goalsLabel } from '@/lib/copy'",
+    "import { computeTargetStatus } from '@/lib/goals/status'",
+  ])('the scan ignores %s', (source) => {
+    expect(goalReach(source)).toBeNull()
+  })
+})

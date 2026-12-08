@@ -15,6 +15,8 @@ import {
   date,
   smallint,
   unique,
+  doublePrecision,
+  foreignKey,
 } from 'drizzle-orm/pg-core'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -48,6 +50,14 @@ export const users = pgTable('users', {
   // Optional, private (cybond-specs#34): sizes the owner's life-in-weeks view
   // only. Never in a friend/profile shape and never sent to Cy.
   birthYear: smallint('birth_year'),
+  // Goal display units (cybond-specs#39): display only, storage is canonical
+  // (kg, km). Private like the goals they format.
+  massUnit: text('mass_unit', { enum: ['kg', 'lb'] })
+    .notNull()
+    .default('kg'),
+  distanceUnit: text('distance_unit', { enum: ['km', 'mi'] })
+    .notNull()
+    .default('km'),
   createdAt: timestamp('created_at').notNull().defaultNow(),
 })
 
@@ -392,6 +402,221 @@ export const dayRatings = pgTable(
   (t) => [
     unique('day_ratings_user_date_unique').on(t.userId, t.date),
     check('day_ratings_rating_range', sql`${t.rating} BETWEEN 1 AND 5`),
+  ],
+)
+
+// ── Goals (cybond-specs#39) ──────────────────────────────────────────────────
+// A goal holds 1-12 targets; each target reads one measure, and each measure
+// has many entries. Status is never stored: src/lib/goals/status.ts derives it
+// from the entries, the target and "today". Values are CANONICAL (kg, km,
+// minutes, count, a free number, done 0/1); src/lib/units.ts converts for
+// display. OWNER-ONLY in slice 1: never in a friend, profile, search or Cy
+// shape (docs/agents/goals.md). Children carry a composite FK
+// (parent_id, user_id) so a cross-user row is impossible even by direct insert.
+
+export const MEASURE_DIMENSIONS = ['mass', 'distance', 'duration', 'count', 'free', 'done'] as const
+export const TARGET_KINDS = ['reach', 'change', 'above', 'below', 'range', 'checkpoint'] as const
+export const TARGET_WINDOWS = ['entry', 'day', 'week', 'month'] as const
+export const AGGREGATIONS = ['latest', 'sum', 'avg', 'min', 'max', 'count'] as const
+export const SHARE_LEVELS = ['private', 'progress', 'values'] as const
+export const ENTRY_SOURCES = ['manual', 'check_in', 'cy'] as const
+
+export const measures = pgTable(
+  'measures',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    // Template ref ('body_weight', 'run_distance', ...); null = user-made.
+    key: text('key'),
+    name: text('name').notNull(),
+    dimension: text('dimension', { enum: MEASURE_DIMENSIONS }).notNull(),
+    // Label only (e.g. 'pages'); set exactly when dimension = 'free'.
+    freeUnit: text('free_unit'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('measures_id_user_unique').on(t.id, t.userId),
+    uniqueIndex('measures_user_name_idx').on(t.userId, sql`lower(${t.name})`),
+    uniqueIndex('measures_user_key_idx')
+      .on(t.userId, t.key)
+      .where(sql`${t.key} IS NOT NULL`),
+    check(
+      'measures_free_unit_iff_free',
+      sql`(${t.dimension} = 'free') = (${t.freeUnit} IS NOT NULL)`,
+    ),
+  ],
+)
+
+export const measureEntries = pgTable(
+  'measure_entries',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    measureId: uuid('measure_id').notNull(),
+    // CANONICAL unit; done = 0 | 1.
+    value: doublePrecision('value').notNull(),
+    // The bucketing key, stamped at write time in the viewer's zone.
+    localDate: date('local_date', { mode: 'string' }).notNull(),
+    // Orders entries within a day.
+    occurredAt: timestamp('occurred_at', { withTimezone: true, mode: 'date' }).notNull(),
+    source: text('source', { enum: ENTRY_SOURCES }).notNull(),
+    // Outlives the check-in, as check_ins outlives its event (slice 2).
+    checkInId: uuid('check_in_id').references(() => checkIns.id, { onDelete: 'set null' }),
+    note: text('note'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'measure_entries_measure_user_fk',
+      columns: [t.measureId, t.userId],
+      foreignColumns: [measures.id, measures.userId],
+    }).onDelete('cascade'),
+    index('measure_entries_user_measure_date_idx').on(t.userId, t.measureId, t.localDate),
+    uniqueIndex('measure_entries_check_in_measure_idx')
+      .on(t.checkInId, t.measureId)
+      .where(sql`${t.checkInId} IS NOT NULL`),
+    // Postgres sorts NaN above every number, so `< 1e6` also refuses NaN and Infinity.
+    check('measure_entries_value_range', sql`${t.value} >= 0 AND ${t.value} < 1000000`),
+  ],
+)
+
+export const goals = pgTable(
+  'goals',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    title: text('title').notNull(),
+    kind: text('kind', { enum: ['ongoing', 'milestone'] })
+      .notNull()
+      .default('ongoing'),
+    // The viewer's local date at creation.
+    startedOn: date('started_on', { mode: 'string' }).notNull(),
+    // Milestone only (slice 3).
+    targetDate: date('target_date', { mode: 'string' }),
+    // The one-off event whose completion achieves a milestone (slice 3).
+    doneEventId: uuid('done_event_id').references(() => events.id, { onDelete: 'set null' }),
+    shareLevel: text('share_level', { enum: SHARE_LEVELS }).notNull().default('private'),
+    // Provenance only (slice 3 templates).
+    templateKeys: jsonb('template_keys').$type<readonly string[]>().notNull().default([]),
+    archivedAt: timestamp('archived_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('goals_id_user_unique').on(t.id, t.userId),
+    index('goals_user_idx').on(t.userId),
+    check(
+      'goals_milestone_has_date',
+      sql`(${t.kind} = 'milestone') = (${t.targetDate} IS NOT NULL)`,
+    ),
+    check(
+      'goals_target_after_start',
+      sql`${t.targetDate} IS NULL OR ${t.targetDate} > ${t.startedOn}`,
+    ),
+  ],
+)
+
+export const goalTargets = pgTable(
+  'goal_targets',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id').notNull(),
+    goalId: uuid('goal_id').notNull(),
+    measureId: uuid('measure_id').notNull(),
+    // Display order within the goal.
+    position: smallint('position').notNull(),
+    label: text('label').notNull(),
+    kind: text('kind', { enum: TARGET_KINDS }).notNull(),
+    window: text('window', { enum: TARGET_WINDOWS }).notNull(),
+    aggregation: text('aggregation', { enum: AGGREGATIONS }).notNull(),
+    // reach | checkpoint only.
+    comparator: text('comparator', { enum: ['gte', 'lte'] }),
+    // Canonical: threshold | signed delta (change) | range low.
+    value: doublePrecision('value').notNull(),
+    // Range high.
+    valueHi: doublePrecision('value_hi'),
+    // change: required, captured at create; reach: optional.
+    baseline: doublePrecision('baseline'),
+    // Null = the goal's startedOn.
+    startsOn: date('starts_on', { mode: 'string' }),
+    // reach optional, checkpoint required.
+    dueOn: date('due_on', { mode: 'string' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    foreignKey({
+      name: 'goal_targets_goal_user_fk',
+      columns: [t.goalId, t.userId],
+      foreignColumns: [goals.id, goals.userId],
+    }).onDelete('cascade'),
+    // A measure in use by a target cannot be deleted. NO ACTION, and in the
+    // database DEFERRABLE INITIALLY DEFERRED (hand-added to 0038's SQL: drizzle
+    // cannot express it), so the check runs at commit, after account deletion's
+    // cascades from `users` have removed the targets too, whatever their order.
+    foreignKey({
+      name: 'goal_targets_measure_user_fk',
+      columns: [t.measureId, t.userId],
+      foreignColumns: [measures.id, measures.userId],
+    }).onDelete('no action'),
+    unique('goal_targets_goal_position_unique').on(t.goalId, t.position),
+    index('goal_targets_measure_idx').on(t.measureId),
+    check(
+      'gt_range_shape',
+      sql`(${t.kind} = 'range') = (${t.valueHi} IS NOT NULL) AND (${t.valueHi} IS NULL OR ${t.value} < ${t.valueHi})`,
+    ),
+    check(
+      'gt_comparator_shape',
+      sql`(${t.kind} IN ('reach','checkpoint')) = (${t.comparator} IS NOT NULL)`,
+    ),
+    check(
+      'gt_change_shape',
+      sql`${t.kind} <> 'change' OR (${t.baseline} IS NOT NULL AND ${t.value} <> 0)`,
+    ),
+    check('gt_checkpoint_due', sql`${t.kind} <> 'checkpoint' OR ${t.dueOn} IS NOT NULL`),
+    check(
+      'gt_dates_ordered',
+      sql`${t.startsOn} IS NULL OR ${t.dueOn} IS NULL OR ${t.startsOn} < ${t.dueOn}`,
+    ),
+    // Maintain kinds judge each entry on its own, so no aggregation applies.
+    check(
+      'gt_entry_maintain',
+      sql`${t.window} <> 'entry' OR ${t.kind} NOT IN ('above','below','range') OR ${t.aggregation} = 'latest'`,
+    ),
+  ],
+)
+
+// Slice 2 (habit links): a tracked series that works toward a goal.
+export const goalSeriesLinks = pgTable(
+  'goal_series_links',
+  {
+    goalId: uuid('goal_id').notNull(),
+    userId: text('user_id').notNull(),
+    seriesId: uuid('series_id')
+      .notNull()
+      .references(() => eventSeries.id, { onDelete: 'cascade' }),
+    // The measure this habit's check-in asks for; app-checked as the user's own.
+    promptMeasureId: uuid('prompt_measure_id').references(() => measures.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.goalId, t.seriesId] }),
+    foreignKey({
+      name: 'goal_series_links_goal_user_fk',
+      columns: [t.goalId, t.userId],
+      foreignColumns: [goals.id, goals.userId],
+    }).onDelete('cascade'),
+    index('goal_series_links_series_idx').on(t.userId, t.seriesId),
   ],
 )
 

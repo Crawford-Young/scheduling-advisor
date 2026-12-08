@@ -1,0 +1,387 @@
+import {
+  computeTargetStatus,
+  rollUpGoal,
+  type Aggregation,
+  type PeriodHistory,
+  type StatusPeriod,
+  type TargetStatus,
+  type TargetStatusResult,
+  type TargetWindow,
+} from '@/lib/goals/status'
+import {
+  formatMeasureValue,
+  fromCanonical,
+  roundForDisplay,
+  unitLabel,
+  type MeasureDimension,
+  type UnitPrefs,
+} from '@/lib/units'
+import type { EntryUnit } from '@/lib/schemas/goals'
+import type { OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
+
+// Goal page view models (cybond-specs#39). Pure: the owner's goal, its
+// measures and "today" in; every string the list and detail pages show out,
+// in the owner's units. Values stay canonical until formatted here.
+
+export const STATUS_LABEL: Readonly<Record<TargetStatus, string>> = {
+  met: 'Met',
+  missed: 'Missed',
+  on_track: 'On track',
+  behind: 'Behind',
+  no_data: 'No data yet',
+  upcoming: 'Upcoming',
+  maintained: 'Maintained',
+  breached: 'Breached',
+}
+
+/** Tone-as-text tokens only (AA in both themes; see testing-and-qa.md). */
+export const STATUS_TONE_CLASS: Readonly<Record<TargetStatus, string>> = {
+  met: 'text-success-text',
+  maintained: 'text-success-text',
+  on_track: 'text-success-text',
+  behind: 'text-warning-text',
+  missed: 'text-destructive-text',
+  breached: 'text-destructive-text',
+  no_data: 'text-muted-foreground',
+  upcoming: 'text-muted-foreground',
+}
+
+export interface ChartPoint {
+  readonly start: string
+  readonly label: string
+  /** In the owner's display unit. */
+  readonly value: number
+  /**
+   * Null when not judged: an unfinished period, a maintain target's leading
+   * partial one, or a truncated period that would trivially pass a lenient target.
+   */
+  readonly passed: boolean | null
+  /** The period is still running: it ends today or later. */
+  readonly inProgress: boolean
+}
+
+export interface ChartModel {
+  /** Bars for day/week/month periods, points for entries. */
+  readonly shape: 'points' | 'bars'
+  readonly unit: string
+  /** The target as a line (hi null) or a band, in the display unit. */
+  readonly line: { readonly lo: number; readonly hi: number | null }
+  readonly points: readonly ChartPoint[]
+}
+
+export interface TargetView {
+  readonly id: string
+  readonly label: string
+  readonly measureId: string
+  readonly measureName: string
+  readonly status: TargetStatus
+  readonly progressPercent: number
+  /** What the target asks: "Weekly total: at least 20 mi". */
+  readonly rule: string
+  /** Where it stands: "11.18 of 20 mi this week". */
+  readonly reading: string
+  /** "Met 5 of the last 6 weeks", for bucketed maintain targets with judged periods. */
+  readonly history: string | null
+  readonly chart: ChartModel
+}
+
+/** The entry log shows this many of a measure's newest entries. */
+export const MAX_LISTED_ENTRIES = 50
+
+export interface EntryView {
+  readonly id: string
+  readonly dateLabel: string
+  /** In the owner's display unit: "11.18 mi", "7 h 30 min", "Done". */
+  readonly amount: string
+  readonly note: string | null
+}
+
+export interface MeasureView {
+  readonly id: string
+  readonly name: string
+  readonly dimension: MeasureDimension
+  readonly freeUnit: string | null
+  /** The unit a typed value is in (the owner's pref) for mass and distance; else null. */
+  readonly inputUnit: EntryUnit | null
+  /** Newest first, at most MAX_LISTED_ENTRIES. */
+  readonly entries: readonly EntryView[]
+  readonly totalEntries: number
+}
+
+export interface GoalView {
+  readonly id: string
+  readonly title: string
+  readonly archived: boolean
+  readonly status: TargetStatus
+  readonly progressPercent: number
+  readonly targets: readonly TargetView[]
+}
+
+type Period = Exclude<TargetWindow, 'entry'>
+
+const PERCENT = 100
+const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
+const WINDOW_ADJECTIVE: Readonly<Record<Period, string>> = {
+  day: 'Daily',
+  week: 'Weekly',
+  month: 'Monthly',
+}
+const PERIOD_NOW: Readonly<Record<Period, string>> = {
+  day: 'today',
+  week: 'this week',
+  month: 'this month',
+}
+const PERIOD_LAST: Readonly<Record<Period, string>> = {
+  day: 'yesterday',
+  week: 'last week',
+  month: 'last month',
+}
+const PERIOD_PLURAL: Readonly<Record<Period, string>> = {
+  day: 'days',
+  week: 'weeks',
+  month: 'months',
+}
+const AGGREGATE_NOUN: Readonly<Record<Aggregation, string>> = {
+  latest: 'latest',
+  sum: 'total',
+  avg: 'average',
+  min: 'lowest',
+  max: 'highest',
+  count: 'count',
+}
+/** Achievement targets on the entry window read a running value. */
+const RUNNING_SCOPE: Readonly<Record<Aggregation, string>> = {
+  latest: 'Latest',
+  sum: 'Running total',
+  avg: 'Average',
+  min: 'Lowest',
+  max: 'Best',
+  count: 'Count',
+}
+
+const DATE_FORMAT = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+})
+
+/** "Feb 14, 2027" for a local `YYYY-MM-DD` date (read as a calendar day, never shifted). */
+export function formatLocalDate(date: string): string {
+  return DATE_FORMAT.format(new Date(`${date}T00:00:00Z`))
+}
+
+/** A stored value as the user reads it, without the unit word: "11.18", "79.4", "1 h 30 min". */
+export function plainAmount(
+  dimension: MeasureDimension,
+  canonical: number,
+  prefs: UnitPrefs,
+  freeUnit: string | null,
+): string {
+  const text = formatMeasureValue(dimension, canonical, prefs, freeUnit)
+  if (dimension === 'duration') return text
+  const label = unitLabel(dimension, prefs, freeUnit)
+  return label === '' ? text : text.slice(0, -(label.length + 1))
+}
+
+interface Measured {
+  readonly dimension: MeasureDimension
+  readonly prefs: UnitPrefs
+  readonly freeUnit: string | null
+  /** Counts read as whole numbers with no unit, whatever the measure. */
+  readonly counting: boolean
+}
+
+function amount(m: Measured, canonical: number): string {
+  if (m.counting) return String(roundForDisplay('count', canonical))
+  return formatMeasureValue(m.dimension, canonical, m.prefs, m.freeUnit)
+}
+
+function plain(m: Measured, canonical: number): string {
+  if (m.counting) return String(roundForDisplay('count', canonical))
+  return plainAmount(m.dimension, canonical, m.prefs, m.freeUnit)
+}
+
+function display(m: Measured, canonical: number): number {
+  if (m.counting) return canonical
+  return roundForDisplay(m.dimension, fromCanonical(m.dimension, canonical, m.prefs))
+}
+
+/** The threshold an achievement target aims at (change: baseline plus the delta). */
+function aimOf(target: OwnerTarget): number {
+  return target.kind === 'change' ? (target.baseline as number) + target.value : target.value
+}
+
+function ruleOf(target: OwnerTarget, m: Measured): string {
+  const scope =
+    target.window !== 'entry'
+      ? `${WINDOW_ADJECTIVE[target.window]} ${AGGREGATE_NOUN[target.aggregation]}`
+      : ACHIEVEMENT_KINDS.has(target.kind)
+        ? RUNNING_SCOPE[target.aggregation]
+        : 'Each entry'
+  const due = target.dueOn === null ? '' : ` by ${formatLocalDate(target.dueOn)}`
+  return `${scope}: ${conditionOf(target, m)}${due}`
+}
+
+function conditionOf(target: OwnerTarget, m: Measured): string {
+  switch (target.kind) {
+    case 'change': {
+      const direction = target.value < 0 ? 'down' : 'up'
+      return `${direction} ${amount(m, Math.abs(target.value))} from ${amount(m, target.baseline as number)}`
+    }
+    case 'range':
+      return `between ${amount(m, target.value)} and ${amount(m, target.valueHi as number)}`
+    case 'below':
+      return `at most ${amount(m, target.value)}`
+    case 'reach':
+    case 'checkpoint':
+      return `${target.comparator === 'lte' ? 'at most' : 'at least'} ${amount(m, target.value)}`
+    default:
+      return `at least ${amount(m, target.value)}`
+  }
+}
+
+function readingOf(target: OwnerTarget, result: TargetStatusResult, m: Measured): string {
+  const { current } = result
+  if (current === null) return 'No entries yet'
+  if (ACHIEVEMENT_KINDS.has(target.kind)) {
+    if (result.metOn !== null) {
+      return `Met on ${formatLocalDate(result.metOn)} (now ${amount(m, current)})`
+    }
+    return `Now ${amount(m, current)}, aiming for ${amount(m, aimOf(target))}`
+  }
+  if (target.window === 'entry') return `Latest ${amount(m, current)}`
+  const now = PERIOD_NOW[target.window]
+  const accumulating = target.aggregation === 'sum' || target.aggregation === 'count'
+  if (accumulating && target.kind !== 'range') {
+    return `${plain(m, current)} of ${amount(m, target.value)} ${now}`
+  }
+  return `So far ${amount(m, current)} ${now}`
+}
+
+function historyOf(window: TargetWindow, history: PeriodHistory | null): string | null {
+  if (history === null || history.judged === 0 || window === 'entry') return null
+  if (history.judged === 1) {
+    return `${history.passed === 1 ? 'Met' : 'Missed'} ${PERIOD_LAST[window]}`
+  }
+  return `Met ${history.passed} of the last ${history.judged} ${PERIOD_PLURAL[window]}`
+}
+
+function chartOf(
+  target: OwnerTarget,
+  result: TargetStatusResult,
+  m: Measured,
+  today: string,
+): ChartModel {
+  const lo = ACHIEVEMENT_KINDS.has(target.kind) ? aimOf(target) : target.value
+  const hi = target.kind === 'range' ? display(m, target.valueHi as number) : null
+  const unit = m.counting ? '' : unitLabel(m.dimension, m.prefs, m.freeUnit)
+  return {
+    shape: target.window === 'entry' ? 'points' : 'bars',
+    unit,
+    line: { lo: display(m, lo), hi },
+    points: result.periods
+      .filter((p): p is StatusPeriod & { readonly value: number } => p.value !== null)
+      .map((p) => ({
+        start: p.start,
+        label: formatLocalDate(p.start),
+        value: display(m, p.value),
+        passed: p.passed,
+        inProgress: p.end >= today,
+      })),
+  }
+}
+
+/** A goal's headline and per-target status, readings and chart series, in the owner's units. */
+export function buildGoalView(
+  goal: OwnerGoal,
+  measures: readonly OwnerMeasure[],
+  today: string,
+  prefs: UnitPrefs,
+): GoalView {
+  const targets = goal.targets.map((target) => {
+    const measure = measures.find((m) => m.id === target.measureId)
+    const dimension = measure?.dimension ?? 'count'
+    const result = computeTargetStatus({
+      target,
+      dimension,
+      goal,
+      entries: measure?.entries ?? [],
+      today,
+    })
+    const m: Measured = {
+      dimension,
+      prefs,
+      freeUnit: measure?.freeUnit ?? null,
+      counting: target.aggregation === 'count' || dimension === 'done',
+    }
+    const view: TargetView = {
+      id: target.id,
+      label: target.label,
+      measureId: target.measureId,
+      measureName: measure?.name ?? 'Unknown measure',
+      status: result.status,
+      progressPercent: Math.round(result.progress * PERCENT),
+      rule: ruleOf(target, m),
+      reading: readingOf(target, result, m),
+      history: historyOf(target.window, result.history),
+      chart: chartOf(target, result, m, today),
+    }
+    return { kind: target.kind, result, view }
+  })
+  const rollUp = rollUpGoal({
+    kind: 'ongoing',
+    targetDate: goal.targetDate,
+    today,
+    doneEventCompleted: null,
+    targets,
+  })
+  return {
+    id: goal.id,
+    title: goal.title,
+    archived: goal.archivedAt !== null,
+    status: rollUp.status,
+    progressPercent: Math.round(rollUp.progress * PERCENT),
+    targets: targets.map((t) => t.view),
+  }
+}
+
+function inputUnitOf(dimension: MeasureDimension, prefs: UnitPrefs): EntryUnit | null {
+  if (dimension === 'mass') return prefs.massUnit
+  if (dimension === 'distance') return prefs.distanceUnit
+  return null
+}
+
+/** The measures a goal's targets read (once each, in target order) with their entry log. */
+export function buildMeasureViews(
+  goal: OwnerGoal,
+  measures: readonly OwnerMeasure[],
+  prefs: UnitPrefs,
+): MeasureView[] {
+  const ids = [...new Set(goal.targets.map((t) => t.measureId))]
+  return ids.flatMap((id) => {
+    const measure = measures.find((m) => m.id === id)
+    if (measure === undefined) return []
+    const { dimension, freeUnit } = measure
+    const entries = measure.entries
+      .slice(-MAX_LISTED_ENTRIES)
+      .reverse()
+      .map((e) => ({
+        id: e.id,
+        dateLabel: formatLocalDate(e.localDate),
+        amount: formatMeasureValue(dimension, e.value, prefs, freeUnit),
+        note: e.note,
+      }))
+    return [
+      {
+        id,
+        name: measure.name,
+        dimension,
+        freeUnit,
+        inputUnit: inputUnitOf(dimension, prefs),
+        entries,
+        totalEntries: measure.entries.length,
+      },
+    ]
+  })
+}

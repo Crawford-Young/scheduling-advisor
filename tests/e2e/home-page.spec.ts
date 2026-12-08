@@ -45,14 +45,16 @@ test.describe('Home page', () => {
   }
 
   // Goals/Tasks were unified into /activities (Wave 2), since renamed /habits
-  // and then /events (which is why neither is in this list). These used to
+  // and then /events (which is why neither is in this list). /goals is a real
+  // route again since cybond-specs#39 (signed-in, behind the proxy), so only
+  // /tasks stays removed. These used to
   // assert a redirect to /login, because the auth proxy's catch-all matcher
   // swallowed every unrouted path and a 404 was genuinely unobservable — the
   // assertion was encoding that soft-404 bug as the expected behavior. The
   // AdSense compliance wave narrowed the matcher to an allow-list, so a removed
   // route now reaches Next's own 404 handler and this can assert removal
   // directly instead of standing in for it.
-  for (const route of ['/goals', '/tasks']) {
+  for (const route of ['/tasks']) {
     test(`removed route ${route} returns a real 404`, async ({ request }) => {
       expect((await request.get(route)).status()).toBe(404)
     })

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { APP_NAV, isNavPathActive, navItemsFor } from '@/lib/app-nav'
+import { APP_NAV, isNavPathActive, navItemsFor, sidebarNavFor } from '@/lib/app-nav'
 
 describe('APP_NAV', () => {
   it('is the five primary destinations, in tab order', () => {
@@ -36,6 +36,26 @@ describe('navItemsFor', () => {
   it('matches every other entry on its own route only', () => {
     const others = navItemsFor('ada').filter((item) => !['Cy', 'Me'].includes(item.label))
     for (const item of others) expect(item.activePrefixes).toEqual([item.href])
+  })
+})
+
+describe('sidebarNavFor (cybond-specs#39)', () => {
+  it('adds Goals after Events, in the sidebar only', () => {
+    expect(sidebarNavFor('ada').map((item) => [item.label, item.href])).toEqual([
+      ['Calendar', '/calendar'],
+      ['Events', '/events'],
+      ['Goals', '/goals'],
+      ['Cy', '/chat'],
+      ['Friends', '/friends'],
+      ['Me', '/me'],
+    ])
+    expect(APP_NAV.map((item) => item.href)).not.toContain('/goals')
+  })
+
+  it('lights Goals on every goal page and keeps the tab entries as navItemsFor has them', () => {
+    const items = sidebarNavFor('ada')
+    expect(items.find((item) => item.label === 'Goals')?.activePrefixes).toEqual(['/goals'])
+    expect(items.filter((item) => item.label !== 'Goals')).toEqual(navItemsFor('ada'))
   })
 })
 

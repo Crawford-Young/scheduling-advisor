@@ -99,7 +99,17 @@ export async function setUsername(raw: string): Promise<SetUsernameResult> {
 export async function updateProfile(raw: UpdateProfileInput): Promise<void> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
-  const { name, bio } = updateProfileSchema.parse(raw)
-  await db.update(users).set({ name, bio }).where(eq(users.id, session.user.id))
+  const { name, bio, massUnit, distanceUnit } = updateProfileSchema.parse(raw)
+  await db
+    .update(users)
+    .set({
+      name,
+      bio,
+      ...(massUnit && { massUnit }),
+      ...(distanceUnit && { distanceUnit }),
+    })
+    .where(eq(users.id, session.user.id))
   revalidatePath('/settings')
+  // Goal pages format every value in these units.
+  if (massUnit || distanceUnit) revalidatePath('/goals', 'layout')
 }

@@ -2,13 +2,14 @@ import { describe, it, expect } from 'vitest'
 import { PAGE_INDEX, filterPages } from '@/lib/search-pages'
 
 describe('PAGE_INDEX', () => {
-  it('indexes the five nav destinations first, in nav order, then Tokens and Settings', () => {
+  it('indexes the five nav destinations first, in nav order, then Goals, Tokens and Settings', () => {
     expect(PAGE_INDEX.map((p) => [p.label, p.route])).toEqual([
       ['Calendar', '/calendar'],
       ['Events', '/events'],
       ['Cy', '/chat'],
       ['Friends', '/friends'],
       ['Me', '/me'],
+      ['Goals', '/goals'],
       ['Tokens', '/tokens'],
       ['Settings', '/settings'],
     ])

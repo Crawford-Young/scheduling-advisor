@@ -1,4 +1,12 @@
-import { Calendar, ListChecks, MessageSquare, User, Users, type LucideIcon } from 'lucide-react'
+import {
+  Calendar,
+  Goal,
+  ListChecks,
+  MessageSquare,
+  User,
+  Users,
+  type LucideIcon,
+} from 'lucide-react'
 
 /**
  * The app's five primary destinations, the one list behind the sidebar, the
@@ -46,6 +54,17 @@ export const APP_NAV: readonly AppNavItem[] = [
   { label: 'Me', href: '/me', icon: User, keywords: ['account', 'profile', 'sign out'] },
 ]
 
+/**
+ * Goals (cybond-specs#39) is a sidebar-only destination: the phone tab bar
+ * keeps its five tabs, and phones reach Goals through a row on Me.
+ */
+export const GOALS_NAV: AppNavItem = {
+  label: 'Goals',
+  href: '/goals',
+  icon: Goal,
+  keywords: ['targets', 'progress', 'measures', 'weight', 'distance', 'track'],
+}
+
 const EXTRA_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   '/chat': ['/reflections'],
   '/me': ['/tokens', '/settings'],
@@ -63,4 +82,12 @@ export function navItemsFor(username: string | null): readonly AppNavLink[] {
 /** True when `pathname` is one of `prefixes` or sits below one (segment-aware). */
 export function isNavPathActive(pathname: string, prefixes: readonly string[]): boolean {
   return prefixes.some((prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`))
+}
+
+/** The sidebar's entries: navItemsFor plus the sidebar-only Goals, after Events. */
+export function sidebarNavFor(username: string | null): readonly AppNavLink[] {
+  const items = navItemsFor(username)
+  const goals: AppNavLink = { ...GOALS_NAV, activePrefixes: [GOALS_NAV.href] }
+  const at = items.findIndex((item) => item.href === '/events') + 1
+  return [...items.slice(0, at), goals, ...items.slice(at)]
 }

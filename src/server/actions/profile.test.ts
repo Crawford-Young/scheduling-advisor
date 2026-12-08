@@ -229,4 +229,25 @@ describe('updateProfile', () => {
     await updateProfile({ name: 'Crawford', bio: 'hello there' })
     expect(mockUpdateSet).toHaveBeenCalledWith({ name: 'Crawford', bio: 'hello there' })
   })
+
+  // cybond-specs#39: display units for goal measures ride the profile save.
+  it('saves the weight and distance units when given', async () => {
+    await updateProfile({ name: 'Crawford', bio: '', massUnit: 'lb', distanceUnit: 'mi' })
+    expect(mockUpdateSet).toHaveBeenCalledWith({
+      name: 'Crawford',
+      bio: null,
+      massUnit: 'lb',
+      distanceUnit: 'mi',
+    })
+  })
+
+  it('refuses a unit outside kg/lb or km/mi without touching db', async () => {
+    await expect(
+      updateProfile({ name: 'Crawford', bio: '', massUnit: 'st' as never }),
+    ).rejects.toThrow()
+    await expect(
+      updateProfile({ name: 'Crawford', bio: '', distanceUnit: 'yd' as never }),
+    ).rejects.toThrow()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
 })

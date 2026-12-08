@@ -267,6 +267,13 @@
       "when": 1796683671662,
       "tag": "0037_day_ratings",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796692297727,
+      "tag": "0038_goals",
+      "breakpoints": true
     }
   ]
 }

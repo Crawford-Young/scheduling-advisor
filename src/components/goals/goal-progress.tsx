@@ -1,0 +1,50 @@
+import * as React from 'react'
+import type { TargetStatus } from '@/lib/goals/status'
+import { STATUS_LABEL, STATUS_TONE_CLASS } from '@/lib/goals/view'
+import { cn } from '@/lib/utils'
+
+const PERCENT_MAX = 100
+
+interface ProgressBarProps {
+  readonly percent: number
+  readonly label: string
+}
+
+/** A thin progress track. Server-safe (no client hooks), so pages render it directly. */
+export function ProgressBar({ percent, label }: ProgressBarProps): React.JSX.Element {
+  return (
+    <div
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={PERCENT_MAX}
+      aria-valuenow={percent}
+      className="bg-muted h-2 w-full overflow-hidden rounded-full"
+    >
+      <div className="bg-primary h-full rounded-full" style={{ width: `${percent}%` }} />
+    </div>
+  )
+}
+
+interface GoalStatusLineProps {
+  readonly status: TargetStatus
+  readonly percent: number
+  readonly className?: string
+}
+
+/** "On track · 60% there", the status in its tone-as-text token. */
+export function GoalStatusLine({
+  status,
+  percent,
+  className,
+}: GoalStatusLineProps): React.JSX.Element {
+  return (
+    <p className={cn('flex flex-wrap items-center gap-x-2 text-sm', className)}>
+      <span className={cn('font-medium', STATUS_TONE_CLASS[status])}>{STATUS_LABEL[status]}</span>
+      <span aria-hidden="true" className="text-muted-foreground">
+        ·
+      </span>
+      <span className="text-muted-foreground">{`${percent}% there`}</span>
+    </p>
+  )
+}

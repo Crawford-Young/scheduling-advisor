@@ -44,6 +44,8 @@ const DEFAULTS = {
   initialBio: 'Hello',
   initialUsername: 'ada',
   initialBirthYear: null,
+  initialMassUnit: 'kg',
+  initialDistanceUnit: 'km',
   initialWakeMinutes: 540,
   initialSleepMinutes: 1020,
   initialUse24h: false,
@@ -221,9 +223,30 @@ describe('the save bar', () => {
     expect(profileActions.updateProfile).toHaveBeenCalledWith({
       name: 'Ada Lovelace',
       bio: 'Hello!',
+      massUnit: 'kg',
+      distanceUnit: 'km',
     })
     expect(profileActions.setUsername).not.toHaveBeenCalled()
     expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+  })
+
+  // cybond-specs#39: the unit selects ride the profile save.
+  it('saves a changed weight unit with the profile, and nothing else', async () => {
+    const user = userEvent.setup()
+    vi.mocked(profileActions.updateProfile).mockResolvedValueOnce(undefined)
+    renderForm({ initialDistanceUnit: 'mi' })
+    await selectOption(user, 'Weight unit', 'Pounds (lb)')
+    expect(bar()).not.toBeNull()
+    await save(user)
+    expect(profileActions.updateProfile).toHaveBeenCalledWith({
+      name: 'Ada Lovelace',
+      bio: 'Hello',
+      massUnit: 'lb',
+      distanceUnit: 'mi',
+    })
+    expect(profileActions.setUsername).not.toHaveBeenCalled()
+    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(bar()).toBeNull()
   })
 
   it('on success toasts "Settings saved.", refreshes the route and hides the bar', async () => {

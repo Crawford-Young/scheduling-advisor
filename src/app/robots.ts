@@ -22,6 +22,7 @@ export default function robots(): MetadataRoute.Robots {
           '/chat',
           '/events',
           '/friends',
+          '/goals',
           '/me',
           '/reflections',
           '/sessions',

@@ -1,0 +1,158 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { KG_PER_LB, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
+import type { ExistingMeasure } from '@/lib/goals/builder'
+import { GoalBuilder } from './goal-builder'
+
+const pushMock = vi.hoisted(() => vi.fn())
+const createGoalMock = vi.hoisted(() => vi.fn())
+
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: pushMock }) }))
+vi.mock('@/server/actions/goals', () => ({ createGoal: (input: unknown) => createGoalMock(input) }))
+
+const IMPERIAL: UnitPrefs = { massUnit: 'lb', distanceUnit: 'mi' }
+const RUNS: ExistingMeasure = {
+  id: '33333333-3333-4333-8333-333333333333',
+  name: 'Distance',
+  dimension: 'distance',
+  freeUnit: null,
+}
+const GOAL_ID = '11111111-1111-4111-8111-111111111111'
+const TODAY = '2027-02-17'
+
+beforeEach(() => {
+  pushMock.mockReset()
+  createGoalMock.mockReset()
+})
+
+function target(n: number): ReturnType<typeof within> {
+  return within(screen.getByRole('group', { name: `Target ${n}` }))
+}
+
+describe('GoalBuilder', () => {
+  it('creates a goal with a new weight measure, converting lb to kg, then opens it', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Get lighter')
+    const t1 = target(1)
+    await user.type(t1.getByLabelText('Measure name'), 'Weight')
+    await user.selectOptions(t1.getByLabelText('Reach'), 'lte')
+    await user.type(t1.getByLabelText('Value (lb)'), '170')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith(`/goals/${GOAL_ID}`))
+    const input = createGoalMock.mock.lastCall?.[0]
+    expect(input).toMatchObject({
+      title: 'Get lighter',
+      measures: [{ name: 'Weight', dimension: 'mass' }],
+      targets: [{ kind: 'reach', comparator: 'lte', label: 'Weight' }],
+    })
+    expect(input.targets[0].value).toBeCloseTo(170 * KG_PER_LB, 9)
+    expect(input.targets[0].measureId).toBe(input.measures[0].id)
+  })
+
+  it('shows each field error next to its field and announces the form error', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
+    const title = screen.getByLabelText('Title')
+    expect(title).toHaveAttribute('aria-invalid', 'true')
+    expect(title).toHaveAccessibleDescription('Enter a title')
+    expect(target(1).getByLabelText('Measure name')).toHaveAccessibleDescription('Name the measure')
+    expect(target(1).getByLabelText('Value (lb)')).toHaveAccessibleDescription('Enter a number')
+    expect(createGoalMock).not.toHaveBeenCalled()
+  })
+
+  it('reads an existing measure in a weekly range, with a change target added and one removed', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
+    render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Run')
+    await user.selectOptions(target(1).getByLabelText('Measure'), RUNS.id)
+    await user.selectOptions(target(1).getByLabelText('Goal type'), 'range')
+    expect(target(1).queryByLabelText('Reach')).not.toBeInTheDocument()
+    expect(target(1).queryByLabelText('Due (optional)')).not.toBeInTheDocument()
+    // A range on each entry reads every entry: no aggregation to choose.
+    expect(target(1).queryByLabelText('Using')).not.toBeInTheDocument()
+    await user.selectOptions(target(1).getByLabelText('Judged'), 'week')
+    await user.selectOptions(target(1).getByLabelText('Using'), 'sum')
+    await user.type(target(1).getByLabelText('Low (mi)'), '10')
+    await user.type(target(1).getByLabelText('High (mi)'), '20')
+
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.click(target(3).getByRole('button', { name: 'Remove target 3' }))
+    expect(screen.queryByRole('group', { name: 'Target 3' })).not.toBeInTheDocument()
+    const t2 = target(2)
+    await user.type(t2.getByLabelText('Measure name'), 'Weight')
+    await user.type(t2.getByLabelText('Target name (optional)'), 'Lose 5 lb')
+    await user.selectOptions(t2.getByLabelText('Goal type'), 'change')
+    await user.selectOptions(t2.getByLabelText('Direction'), 'up')
+    await user.type(t2.getByLabelText('Starting value (lb)'), '150')
+    await user.type(t2.getByLabelText('Amount (lb)'), '5')
+    // The picker offers today onward: a past due date would be missed on arrival.
+    expect(t2.getByLabelText('Due (optional)')).toHaveAttribute('min', TODAY)
+    await user.type(t2.getByLabelText('Due (optional)'), '2027-06-01')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+
+    await waitFor(() => expect(createGoalMock).toHaveBeenCalledOnce())
+    const input = createGoalMock.mock.lastCall?.[0]
+    expect(input.targets[0]).toMatchObject({ measureId: RUNS.id, kind: 'range', window: 'week' })
+    expect(input.targets[0].valueHi).toBeCloseTo(20 * KM_PER_MILE, 9)
+    expect(input.targets[1]).toMatchObject({
+      label: 'Lose 5 lb',
+      kind: 'change',
+      dueOn: '2027-06-01',
+    })
+    expect(input.targets[1].value).toBeCloseTo(5 * KG_PER_LB, 9)
+  })
+
+  it('a free measure asks for its unit; a count target names no unit', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.selectOptions(target(1).getByLabelText('It measures'), 'free')
+    await user.type(target(1).getByLabelText('Unit'), 'pages')
+    expect(target(1).getByLabelText('Value (pages)')).toBeInTheDocument()
+    await user.selectOptions(target(1).getByLabelText('Using'), 'count')
+    expect(target(1).getByLabelText('Value')).toBeInTheDocument()
+  })
+
+  it('shows the server refusal and lets the person retry', async () => {
+    const user = userEvent.setup()
+    createGoalMock.mockResolvedValue({ error: 'A measure with that name already exists' })
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    await user.type(screen.getByLabelText('Title'), 'Again')
+    await user.type(target(1).getByLabelText('Measure name'), 'Weight')
+    await user.type(target(1).getByLabelText('Value (lb)'), '150')
+    await user.click(screen.getByRole('button', { name: 'Create goal' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A measure with that name already exists',
+    )
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled()
+  })
+
+  it('stops offering Add target at the cap', async () => {
+    const user = userEvent.setup()
+    render(<GoalBuilder measures={[]} prefs={IMPERIAL} today={TODAY} />)
+    for (let i = 1; i < 12; i += 1) {
+      await user.click(screen.getByRole('button', { name: 'Add target' }))
+    }
+    expect(screen.queryByRole('button', { name: 'Add target' })).not.toBeInTheDocument()
+  })
+
+  it.each(['dark', 'light'])(
+    'has no axe violations with errors shown (%s theme)',
+    async (theme) => {
+      document.documentElement.className = theme
+      const user = userEvent.setup()
+      const { container } = render(<GoalBuilder measures={[RUNS]} prefs={IMPERIAL} today={TODAY} />)
+      await user.click(screen.getByRole('button', { name: 'Create goal' }))
+      expect(await axe(container)).toHaveNoViolations()
+    },
+  )
+})

@@ -7,6 +7,7 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
+import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
   E2E_DATABASE_URL,
@@ -1071,4 +1072,167 @@ export async function dayRatingsOf(userId: string): Promise<StoredDayRating[]> {
 /** Sets a user's private birth year directly (null clears it). */
 export async function setBirthYearOf(userId: string, birthYear: number | null): Promise<void> {
   await db.update(schema.users).set({ birthYear }).where(eq(schema.users.id, userId))
+}
+
+/**
+ * Runs the app's own goal-create batch (`writeNewGoal`, src/server/goal-writes.ts)
+ * against this database, so a spec can prove its all-or-nothing behaviour.
+ */
+export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }): Promise<void> {
+  await writeNewGoal(db, plan)
+}
+
+export interface GoalRowCounts {
+  readonly goals: number
+  readonly measures: number
+  readonly targets: number
+}
+
+/**
+ * A fresh user for the goals spec: a generated username, no goals, the first
+ * run stamped done (or `/calendar` would show it) and the sharing step answered
+ * (or its modal covers every page). Delete with `deleteUser`.
+ */
+export async function seedGoalsUser(): Promise<{ readonly id: string }> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
+  return { id }
+}
+
+export interface RunningGoalSeed {
+  readonly title: string
+  readonly measureName: string
+  readonly archived: boolean
+}
+
+export interface SeededRunningGoal {
+  readonly goalId: string
+  readonly measureId: string
+}
+
+/** Days before today, and km, of the seeded runs: four weeks of history. */
+export const RUNNING_GOAL_ENTRIES: readonly (readonly [number, number])[] = [
+  [27, 5],
+  [24, 9],
+  [20, 12],
+  [17, 6],
+  [13, 10],
+  [10, 14],
+  [6, 7],
+  [3, 11],
+]
+const RUNNING_GOAL_START_DAYS_AGO = 28
+const RUNNING_GOAL_WEEKLY_KM = 30
+const RUNNING_GOAL_EACH_RUN_KM = 8
+
+function daysAgo(days: number): string {
+  return new Date(Date.now() - days * DAY_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * A distance goal started four weeks ago through the app's own create batch,
+ * with a weekly total target (bars) and an each-run target (points), and eight
+ * runs on it, so both chart shapes and judged history render. `archived` sets
+ * `archived_at`, for the list's Archived section and the Restore view.
+ */
+export async function seedRunningGoal(
+  userId: string,
+  seed: RunningGoalSeed,
+): Promise<SeededRunningGoal> {
+  const goalId = randomUUID()
+  const measureId = randomUUID()
+  const target = {
+    measureId,
+    comparator: null,
+    valueHi: null,
+    baseline: null,
+    startsOn: null,
+    dueOn: null,
+  } as const
+  await writeNewGoal(db, {
+    userId,
+    goalId,
+    title: seed.title,
+    startedOn: daysAgo(RUNNING_GOAL_START_DAYS_AGO),
+    measures: [{ id: measureId, name: seed.measureName, dimension: 'distance', freeUnit: null }],
+    targets: [
+      {
+        ...target,
+        label: 'Weekly distance',
+        kind: 'above',
+        window: 'week',
+        aggregation: 'sum',
+        value: RUNNING_GOAL_WEEKLY_KM,
+      },
+      {
+        ...target,
+        label: 'Each run',
+        kind: 'above',
+        window: 'entry',
+        aggregation: 'latest',
+        value: RUNNING_GOAL_EACH_RUN_KM,
+      },
+    ],
+    now: new Date(),
+  })
+  await db.insert(schema.measureEntries).values(
+    RUNNING_GOAL_ENTRIES.map(([days, km]) => ({
+      userId,
+      measureId,
+      value: km,
+      localDate: daysAgo(days),
+      occurredAt: new Date(`${daysAgo(days)}T${NOON_UTC_HOUR}:00:00Z`),
+      source: 'manual' as const,
+    })),
+  )
+  if (seed.archived) {
+    await db
+      .update(schema.goals)
+      .set({ archivedAt: new Date() })
+      .where(and(eq(schema.goals.id, goalId), eq(schema.goals.userId, userId)))
+  }
+  return { goalId, measureId }
+}
+
+/** Logs one manual entry on a user's measure, at noon UTC on `localDate`. */
+export async function addMeasureEntry(
+  userId: string,
+  measureId: string,
+  value: number,
+  localDate: string,
+): Promise<void> {
+  await db.insert(schema.measureEntries).values({
+    userId,
+    measureId,
+    value,
+    localDate,
+    occurredAt: new Date(`${localDate}T${NOON_UTC_HOUR}:00:00Z`),
+    source: 'manual',
+  })
+}
+
+/**
+ * Deletes one of a user's measures in a statement of its own, which commits on
+ * return, so a deferred foreign key is checked before this resolves.
+ */
+export async function deleteMeasure(userId: string, measureId: string): Promise<void> {
+  await db
+    .delete(schema.measures)
+    .where(and(eq(schema.measures.id, measureId), eq(schema.measures.userId, userId)))
+}
+
+/** How many measure entries a user has. */
+export async function measureEntryCount(userId: string): Promise<number> {
+  return db.$count(schema.measureEntries, eq(schema.measureEntries.userId, userId))
+}
+
+/** How many goal, measure and target rows a user has. */
+export async function goalRowCounts(userId: string): Promise<GoalRowCounts> {
+  const [goals, measures, targets] = await Promise.all([
+    db.$count(schema.goals, eq(schema.goals.userId, userId)),
+    db.$count(schema.measures, eq(schema.measures.userId, userId)),
+    db.$count(schema.goalTargets, eq(schema.goalTargets.userId, userId)),
+  ])
+  return { goals, measures, targets }
 }

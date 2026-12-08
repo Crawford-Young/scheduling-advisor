@@ -1,0 +1,158 @@
+import { render, screen, within } from '@testing-library/react'
+import { axe } from 'jest-axe'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OwnerGoalDetail } from '@/server/queries/goals'
+import GoalPage from './page'
+
+const getGoalMock = vi.hoisted(() => vi.fn())
+
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>()
+  return {
+    ...actual,
+    ViewTransition: ({ children }: { readonly children: React.ReactNode }) => <>{children}</>,
+  }
+})
+vi.mock('next/navigation', () => ({
+  notFound: vi.fn(() => {
+    throw new Error('NOT_FOUND')
+  }),
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+}))
+vi.mock('@/server/queries/goals', () => ({ getGoal: (id: string) => getGoalMock(id) }))
+vi.mock('@/server/actions/goals', () => ({ archiveGoal: vi.fn(), deleteGoal: vi.fn() }))
+vi.mock('@/server/actions/measures', () => ({
+  logMeasureEntry: vi.fn(),
+  deleteMeasureEntry: vi.fn(),
+}))
+// The real StaggerReveal animates (motion), which happy-dom cancels after the test.
+vi.mock('@/lib/ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/ui')>()),
+  StaggerReveal: ({
+    children,
+    className,
+  }: {
+    readonly children: React.ReactNode
+    readonly className?: string
+  }) => (
+    <div data-testid="stagger-reveal" className={className}>
+      {children}
+    </div>
+  ),
+}))
+
+const GOAL_ID = '11111111-1111-4111-8111-111111111111'
+const MEASURE_ID = '33333333-3333-4333-8333-333333333333'
+
+function detail(archivedAt: Date | null = null): OwnerGoalDetail {
+  return {
+    today: '2027-02-18',
+    prefs: { massUnit: 'kg', distanceUnit: 'mi' },
+    goal: {
+      id: GOAL_ID,
+      title: 'Run more',
+      startedOn: '2027-02-14',
+      targetDate: null,
+      archivedAt,
+      targets: [
+        {
+          id: 't1',
+          goalId: GOAL_ID,
+          measureId: MEASURE_ID,
+          position: 0,
+          label: 'Weekly running',
+          kind: 'above',
+          window: 'week',
+          aggregation: 'sum',
+          comparator: null,
+          value: 30,
+          valueHi: null,
+          baseline: null,
+          startsOn: null,
+          dueOn: null,
+        },
+      ],
+    },
+    measures: [
+      {
+        id: MEASURE_ID,
+        name: 'Distance',
+        dimension: 'distance',
+        freeUnit: null,
+        entries: [
+          {
+            id: 'e1',
+            value: 18,
+            localDate: '2027-02-16',
+            occurredAt: new Date('2027-02-16T12:00:00Z'),
+            createdAt: new Date('2027-02-16T12:00:00Z'),
+            source: 'manual',
+            note: null,
+          },
+        ],
+      },
+    ],
+  }
+}
+
+async function renderPage(): Promise<ReturnType<typeof render>> {
+  return render(<main>{await GoalPage({ params: Promise.resolve({ goalId: GOAL_ID }) })}</main>)
+}
+
+beforeEach(() => {
+  getGoalMock.mockReset()
+  getGoalMock.mockResolvedValue(detail())
+})
+
+describe('GoalPage', () => {
+  it('is not found for a goal the caller cannot read', async () => {
+    getGoalMock.mockResolvedValue(null)
+    await expect(GoalPage({ params: Promise.resolve({ goalId: 'nope' }) })).rejects.toThrow(
+      'NOT_FOUND',
+    )
+    expect(getGoalMock).toHaveBeenCalledWith('nope')
+  })
+
+  it('heads the page with the goal, its derived status and a way back', async () => {
+    await renderPage()
+    expect(getGoalMock).toHaveBeenCalledWith(GOAL_ID)
+    expect(screen.getByRole('heading', { level: 1, name: 'Run more' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Goals' })).toHaveAttribute('href', '/goals')
+    expect(screen.getByRole('progressbar', { name: 'Run more progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '60',
+    )
+    expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
+    expect(screen.queryByText('Archived')).not.toBeInTheDocument()
+  })
+
+  it('shows each target in the owner’s units', async () => {
+    await renderPage()
+    const card = within(screen.getByRole('article', { name: 'Weekly running' }))
+    expect(card.getByText('Weekly total: at least 18.64 mi')).toBeInTheDocument()
+    expect(card.getByText('11.18 of 18.64 mi this week')).toBeInTheDocument()
+  })
+
+  it('offers a log form and the entry log for each measure', async () => {
+    await renderPage()
+    const log = within(screen.getByRole('form', { name: 'Log Distance' }))
+    expect(log.getByLabelText('Value (mi)')).toBeInTheDocument()
+    expect(log.getByLabelText('Date')).toHaveValue('2027-02-18')
+    const entries = within(screen.getByRole('list', { name: 'Distance entries' }))
+    expect(entries.getByText('11.18 mi')).toBeInTheDocument()
+  })
+
+  it('marks an archived goal and offers to restore it', async () => {
+    getGoalMock.mockResolvedValue(detail(new Date('2027-02-17T00:00:00Z')))
+    await renderPage()
+    expect(screen.getByText('Archived')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeInTheDocument()
+  })
+
+  it.each(['dark', 'light'])('has no axe violations (%s theme)', async (theme) => {
+    document.documentElement.className = theme
+    const { container } = await renderPage()
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})

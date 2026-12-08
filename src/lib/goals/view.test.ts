@@ -1,0 +1,357 @@
+import { describe, expect, it } from 'vitest'
+import type { OwnerEntry, OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
+import { DEFAULT_UNIT_PREFS, KM_PER_MILE, type UnitPrefs } from '@/lib/units'
+import {
+  STATUS_LABEL,
+  STATUS_TONE_CLASS,
+  MAX_LISTED_ENTRIES,
+  buildGoalView,
+  buildMeasureViews,
+  formatLocalDate,
+  plainAmount,
+} from './view'
+
+const MILES: UnitPrefs = { massUnit: 'kg', distanceUnit: 'mi' }
+
+let seq = 0
+function entry(localDate: string, value: number): OwnerEntry {
+  seq += 1
+  const at = new Date(`${localDate}T12:00:00Z`)
+  return {
+    id: `e${seq}`,
+    value,
+    localDate,
+    occurredAt: at,
+    createdAt: at,
+    source: 'manual',
+    note: null,
+  }
+}
+
+function target(overrides: Partial<OwnerTarget>): OwnerTarget {
+  return {
+    id: 't1',
+    goalId: 'g1',
+    measureId: 'm1',
+    position: 0,
+    label: 'Target',
+    kind: 'above',
+    window: 'entry',
+    aggregation: 'latest',
+    comparator: null,
+    value: 1,
+    valueHi: null,
+    baseline: null,
+    startsOn: null,
+    dueOn: null,
+    ...overrides,
+  }
+}
+
+function goal(targets: OwnerTarget[], archivedAt: Date | null = null): OwnerGoal {
+  return {
+    id: 'g1',
+    title: 'Run more',
+    startedOn: '2027-01-03',
+    targetDate: null,
+    archivedAt,
+    targets,
+  }
+}
+
+function measure(overrides: Partial<OwnerMeasure>): OwnerMeasure {
+  return {
+    id: 'm1',
+    name: 'Distance',
+    dimension: 'distance',
+    freeUnit: null,
+    entries: [],
+    ...overrides,
+  }
+}
+
+describe('formatLocalDate', () => {
+  it('reads a local date as a short day without shifting zones', () => {
+    expect(formatLocalDate('2027-02-14')).toBe('Feb 14, 2027')
+  })
+})
+
+describe('plainAmount', () => {
+  it('drops the unit word for unit dimensions and keeps duration and done whole', () => {
+    expect(plainAmount('distance', 18, MILES, null)).toBe('11.18')
+    expect(plainAmount('free', 3, DEFAULT_UNIT_PREFS, 'pages')).toBe('3')
+    expect(plainAmount('count', 4, DEFAULT_UNIT_PREFS, null)).toBe('4')
+    expect(plainAmount('duration', 90, DEFAULT_UNIT_PREFS, null)).toBe('1 h 30 min')
+  })
+})
+
+describe('status presentation', () => {
+  it('labels every status and gives each a tone class', () => {
+    expect(STATUS_LABEL.on_track).toBe('On track')
+    expect(STATUS_LABEL.no_data).toBe('No data yet')
+    expect(STATUS_TONE_CLASS.breached).toBe('text-destructive-text')
+    expect(STATUS_TONE_CLASS.maintained).toBe('text-success-text')
+    expect(STATUS_TONE_CLASS.behind).toBe('text-warning-text')
+    expect(STATUS_TONE_CLASS.upcoming).toBe('text-muted-foreground')
+  })
+})
+
+describe('buildGoalView', () => {
+  it('example B: a weekly distance total in miles reads "11.18 of 20 mi this week"', () => {
+    const weekly = target({
+      label: 'Weekly running',
+      window: 'week',
+      aggregation: 'sum',
+      value: 20 * KM_PER_MILE,
+      startsOn: '2027-02-07',
+    })
+    const m = measure({
+      entries: [
+        entry('2027-02-07', 17),
+        entry('2027-02-09', 16),
+        entry('2027-02-14', 8),
+        entry('2027-02-16', 10),
+      ],
+    })
+    const view = buildGoalView(goal([weekly]), [m], '2027-02-18', MILES)
+    const [t] = view.targets
+    expect(t?.status).toBe('on_track')
+    expect(t?.reading).toBe('11.18 of 20 mi this week')
+    expect(t?.rule).toBe('Weekly total: at least 20 mi')
+    expect(t?.history).toBe('Met last week')
+    expect(t?.progressPercent).toBe(56)
+    expect(view.status).toBe('on_track')
+    expect(view.progressPercent).toBe(56)
+    expect(view.archived).toBe(false)
+    expect(t?.chart.shape).toBe('bars')
+    expect(t?.chart.unit).toBe('mi')
+    expect(t?.chart.line).toEqual({ lo: 20, hi: null })
+    expect(t?.chart.points.map((p) => p.label)).toEqual(['Feb 7, 2027', 'Feb 14, 2027'])
+    expect(t?.chart.points.at(-1)).toMatchObject({ inProgress: true, passed: null })
+  })
+
+  it('a leading partial week that is over is not in progress; the current week is', () => {
+    const weekly = target({ window: 'week', aggregation: 'sum', value: 30, startsOn: '2027-02-10' })
+    const m = measure({ entries: [entry('2027-02-11', 12), entry('2027-02-15', 5)] })
+    const view = buildGoalView(goal([weekly]), [m], '2027-02-16', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]?.chart.points).toEqual([
+      { start: '2027-02-07', label: 'Feb 7, 2027', value: 12, passed: null, inProgress: false },
+      { start: '2027-02-14', label: 'Feb 14, 2027', value: 5, passed: null, inProgress: true },
+    ])
+  })
+
+  it('example A: a change target names its start and its pace', () => {
+    const lose = target({
+      label: 'Lose 5 kg',
+      kind: 'change',
+      value: -5,
+      baseline: 82,
+      startsOn: '2027-01-04',
+      dueOn: '2027-04-04',
+    })
+    const m = measure({ name: 'Weight', dimension: 'mass', entries: [entry('2027-02-14', 79.4)] })
+    const view = buildGoalView(goal([lose]), [m], '2027-02-15', DEFAULT_UNIT_PREFS)
+    const [t] = view.targets
+    expect(t?.status).toBe('on_track')
+    expect(t?.rule).toBe('Latest: down 5.0 kg from 82.0 kg by Apr 4, 2027')
+    expect(t?.reading).toBe('Now 79.4 kg, aiming for 77.0 kg')
+    expect(t?.progressPercent).toBe(52)
+    expect(t?.chart.shape).toBe('points')
+    expect(t?.chart.line).toEqual({ lo: 77, hi: null })
+  })
+
+  it('a met reach target says when, and an up change reads "up"', () => {
+    const reach = target({ kind: 'reach', comparator: 'gte', aggregation: 'max', value: 10 })
+    const gain = target({ id: 't2', kind: 'change', value: 2, baseline: 1 })
+    const m = measure({ entries: [entry('2027-01-24', 10.5)] })
+    const view = buildGoalView(goal([reach, gain]), [m], '2027-02-01', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]?.reading).toBe('Met on Jan 24, 2027 (now 10.5 km)')
+    expect(view.targets[0]?.rule).toBe('Best: at least 10 km')
+    expect(view.targets[1]?.rule).toBe('Latest: up 2 km from 1 km')
+  })
+
+  it('a reach at most, a lowest, a running total and a count read their scope', () => {
+    const atMost = target({ kind: 'reach', comparator: 'lte', aggregation: 'min', value: 5 })
+    const total = target({
+      id: 't2',
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'sum',
+      value: 9,
+    })
+    const avg = target({ id: 't3', kind: 'reach', comparator: 'gte', aggregation: 'avg', value: 9 })
+    const count = target({
+      id: 't4',
+      kind: 'reach',
+      comparator: 'gte',
+      aggregation: 'count',
+      value: 9,
+    })
+    const view = buildGoalView(
+      goal([atMost, total, avg, count]),
+      [measure({})],
+      '2027-02-01',
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(view.targets.map((t) => t.rule)).toEqual([
+      'Lowest: at most 5 km',
+      'Running total: at least 9 km',
+      'Average: at least 9 km',
+      'Count: at least 9',
+    ])
+    expect(view.targets[0]?.reading).toBe('No entries yet')
+    expect(view.status).toBe('no_data')
+  })
+
+  it('example C: a weekly average range breached last week shows the current week so far', () => {
+    const band = target({
+      kind: 'range',
+      window: 'week',
+      aggregation: 'avg',
+      value: 70,
+      valueHi: 74,
+    })
+    const m = measure({
+      name: 'Weight',
+      dimension: 'mass',
+      entries: [
+        entry('2027-02-07', 73.8),
+        entry('2027-02-09', 74.6),
+        entry('2027-02-11', 74.1),
+        entry('2027-02-15', 73.9),
+      ],
+    })
+    const view = buildGoalView(goal([band]), [m], '2027-02-18', DEFAULT_UNIT_PREFS)
+    const [t] = view.targets
+    expect(t?.status).toBe('breached')
+    expect(t?.rule).toBe('Weekly average: between 70.0 kg and 74.0 kg')
+    expect(t?.reading).toBe('So far 73.9 kg this week')
+    expect(t?.history).toBe('Missed last week')
+    expect(t?.chart.line).toEqual({ lo: 70, hi: 74 })
+  })
+
+  it('a daily and a monthly maintain read their period and history counts', () => {
+    const daily = target({ kind: 'below', window: 'day', aggregation: 'count', value: 3 })
+    const monthly = target({
+      id: 't2',
+      kind: 'above',
+      window: 'month',
+      aggregation: 'max',
+      value: 1,
+    })
+    const m = measure({
+      name: 'Coffee',
+      dimension: 'count',
+      entries: [entry('2027-01-04', 1), entry('2027-01-05', 1), entry('2027-03-01', 1)],
+    })
+    const view = buildGoalView(goal([daily, monthly]), [m], '2027-03-01', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]?.rule).toBe('Daily count: at most 3')
+    expect(view.targets[0]?.reading).toBe('1 of 3 today')
+    expect(view.targets[0]?.history).toMatch(/^Met \d+ of the last \d+ days$/)
+    expect(view.targets[1]?.rule).toBe('Monthly highest: at least 1')
+    expect(view.targets[1]?.reading).toBe('So far 1 this month')
+    expect(view.targets[1]?.history).toBeNull()
+  })
+
+  it('a maintain on each entry reads the latest value and has no history', () => {
+    const sleep = target({ kind: 'above', value: 420 })
+    const m = measure({ name: 'Sleep', dimension: 'duration', entries: [entry('2027-02-01', 400)] })
+    const view = buildGoalView(goal([sleep]), [m], '2027-02-02', DEFAULT_UNIT_PREFS)
+    expect(view.targets[0]?.rule).toBe('Each entry: at least 7 h')
+    expect(view.targets[0]?.reading).toBe('Latest 6 h 40 min')
+    expect(view.targets[0]?.history).toBeNull()
+    expect(view.targets[0]?.chart.unit).toBe('min')
+  })
+
+  it('a done measure and a free unit render; a missing measure has no entries', () => {
+    const done = target({ kind: 'above', window: 'week', aggregation: 'count', value: 3 })
+    const pages = target({
+      id: 't2',
+      measureId: 'm2',
+      kind: 'above',
+      window: 'week',
+      aggregation: 'sum',
+      value: 50,
+    })
+    const orphan = target({ id: 't3', measureId: 'missing' })
+    const view = buildGoalView(
+      goal([done, pages, orphan], new Date()),
+      [
+        measure({ name: 'Stretch', dimension: 'done' }),
+        measure({ id: 'm2', name: 'Reading', dimension: 'free', freeUnit: 'pages' }),
+      ],
+      '2027-02-02',
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(view.archived).toBe(true)
+    expect(view.targets[0]?.rule).toBe('Weekly count: at least 3')
+    expect(view.targets[1]?.rule).toBe('Weekly total: at least 50 pages')
+    expect(view.targets[1]?.chart.unit).toBe('pages')
+    expect(view.targets[2]?.measureName).toBe('Unknown measure')
+    expect(view.targets[2]?.reading).toBe('No entries yet')
+  })
+
+  it('a goal with no targets has no data', () => {
+    expect(buildGoalView(goal([]), [], '2027-02-02', DEFAULT_UNIT_PREFS)).toMatchObject({
+      status: 'no_data',
+      progressPercent: 0,
+      targets: [],
+    })
+  })
+})
+
+describe('buildMeasureViews', () => {
+  it('lists each measure the targets read once, in target order, with its input unit', () => {
+    const views = buildMeasureViews(
+      goal([
+        target({ id: 't1', measureId: 'm2' }),
+        target({ id: 't2', measureId: 'm1' }),
+        target({ id: 't3', measureId: 'm2' }),
+        target({ id: 't4', measureId: 'missing' }),
+      ]),
+      [
+        measure({ id: 'm1', name: 'Distance', dimension: 'distance' }),
+        measure({ id: 'm2', name: 'Weight', dimension: 'mass' }),
+      ],
+      { massUnit: 'lb', distanceUnit: 'mi' },
+    )
+    expect(views.map((v) => [v.id, v.name, v.inputUnit])).toEqual([
+      ['m2', 'Weight', 'lb'],
+      ['m1', 'Distance', 'mi'],
+    ])
+  })
+
+  it('takes no unit for unconverted dimensions', () => {
+    const [sleep, pages] = buildMeasureViews(
+      goal([target({ id: 't1', measureId: 'm1' }), target({ id: 't2', measureId: 'm2' })]),
+      [
+        measure({ id: 'm1', name: 'Sleep', dimension: 'duration' }),
+        measure({ id: 'm2', name: 'Reading', dimension: 'free', freeUnit: 'pages' }),
+      ],
+      DEFAULT_UNIT_PREFS,
+    )
+    expect(sleep).toMatchObject({ dimension: 'duration', inputUnit: null, freeUnit: null })
+    expect(pages).toMatchObject({ dimension: 'free', inputUnit: null, freeUnit: 'pages' })
+  })
+
+  it('shows entries newest first in display units, capped, with notes', () => {
+    const older = entry('2027-02-14', 18)
+    const newer = { ...entry('2027-02-16', 10), note: 'Hills' }
+    const many = Array.from({ length: MAX_LISTED_ENTRIES + 5 }, () => entry('2027-01-01', 1))
+    const [view] = buildMeasureViews(
+      goal([target({})]),
+      [measure({ entries: [...many, older, newer] })],
+      MILES,
+    )
+    expect(view?.entries).toHaveLength(MAX_LISTED_ENTRIES)
+    expect(view?.totalEntries).toBe(MAX_LISTED_ENTRIES + 7)
+    expect(view?.entries[0]).toEqual({
+      id: newer.id,
+      dateLabel: 'Feb 16, 2027',
+      amount: '6.21 mi',
+      note: 'Hills',
+    })
+    expect(view?.entries[1]).toMatchObject({ dateLabel: 'Feb 14, 2027', amount: '11.18 mi' })
+    expect(view?.entries[1]?.note).toBeNull()
+  })
+})

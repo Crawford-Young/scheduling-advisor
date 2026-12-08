@@ -1,0 +1,114 @@
+'use client'
+
+import * as React from 'react'
+import { useRouter } from 'next/navigation'
+import { Trash2 } from 'lucide-react'
+import { deleteMeasureEntry } from '@/server/actions/measures'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import type { EntryView } from '@/lib/goals/view'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  toast,
+} from '@/lib/ui'
+
+const DELETE_ERROR = 'Could not delete the entry. Try again.'
+
+interface EntryListProps {
+  readonly measureName: string
+  /** Newest first. */
+  readonly entries: readonly EntryView[]
+  readonly totalEntries: number
+}
+
+function describeEntry(entry: EntryView): string {
+  return `${entry.amount} on ${entry.dateLabel}`
+}
+
+/** A measure's logged values, newest first, each deletable after a confirmation. */
+export function EntryList({
+  measureName,
+  entries,
+  totalEntries,
+}: EntryListProps): React.JSX.Element {
+  const router = useRouter()
+  const [pendingDelete, setPendingDelete] = React.useState<EntryView | null>(null)
+  const [deleting, startTransition] = React.useTransition()
+
+  function handleConfirm(): void {
+    const entry = pendingDelete as EntryView
+    startTransition(async () => {
+      const result = await deleteMeasureEntry({ id: entry.id })
+      if ('error' in result) {
+        toast.error(DELETE_ERROR)
+        return
+      }
+      router.refresh()
+    })
+  }
+
+  if (entries.length === 0) {
+    return <p className="text-muted-foreground text-sm">No entries yet.</p>
+  }
+
+  return (
+    <div className="space-y-2">
+      <ul aria-label={`${measureName} entries`} className="divide-y rounded-lg border">
+        {entries.map((entry) => (
+          <li key={entry.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+            <div className="min-w-0 flex-1">
+              <p>
+                <span className="font-medium">{entry.amount}</span>
+                <span className="text-muted-foreground">{` · ${entry.dateLabel}`}</span>
+              </p>
+              {entry.note !== null && (
+                <p className="text-muted-foreground truncate">{entry.note}</p>
+              )}
+            </div>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              aria-label={`Delete ${describeEntry(entry)}`}
+              disabled={deleting}
+              onClick={() => setPendingDelete(entry)}
+            >
+              <Trash2 aria-hidden="true" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {totalEntries > entries.length && (
+        <p className="text-muted-foreground text-sm">
+          {`Showing the newest ${entries.length} of ${totalEntries} entries.`}
+        </p>
+      )}
+      <AlertDialog
+        open={pendingDelete !== null}
+        // No trigger: the trash buttons open it, so any change is a close.
+        onOpenChange={() => setPendingDelete(null)}
+      >
+        <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this entry?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingDelete !== null &&
+                `${describeEntry(pendingDelete)} leaves the log and every target re-reads without it.`}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction onClick={handleConfirm}>Delete</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  )
+}
