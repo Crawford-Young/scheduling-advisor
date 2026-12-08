@@ -1,0 +1,96 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The userId-parameter core (cybond-specs#37): identity is the caller's
+// argument and "today" is the caller's too, because the MCP path has no `tz`
+// cookie. The full behaviour is pinned through the action wrapper in
+// src/server/actions/day-ratings.test.ts; these cases pin the core's own
+// contract.
+
+const mockOnConflict = vi.hoisted(() => vi.fn())
+const mockValues = vi.hoisted(() => vi.fn().mockReturnValue({ onConflictDoUpdate: mockOnConflict }))
+const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValues }))
+
+const mockAuth = vi.hoisted(() => vi.fn())
+const mockCheckRateLimit = vi.hoisted(() => vi.fn())
+const mockViewerTimeZone = vi.hoisted(() => vi.fn())
+
+vi.mock('@/auth', () => ({ auth: mockAuth }))
+vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: mockViewerTimeZone }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn() } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/db', () => ({ db: { insert: mockInsert } }))
+vi.mock('@/db/schema', () => ({
+  dayRatings: { userId: 'dayRatings.userId', date: 'dayRatings.date' },
+}))
+
+import { revalidatePath } from 'next/cache'
+import { dayRatings } from '@/db/schema'
+import { logger } from '@/lib/logger'
+import { FUTURE_DATE_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
+import { setDayRatingFor } from '@/server/core/day-ratings'
+
+const USER_B = 'user-b'
+const TODAY = '2026-12-07'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mockOnConflict.mockResolvedValue(undefined)
+})
+
+describe('setDayRatingFor', () => {
+  it('takes identity and today from its arguments: no session, limiter or cookie read', async () => {
+    expect(await setDayRatingFor(USER_B, { date: TODAY, rating: 4 }, TODAY)).toEqual({
+      data: { date: TODAY, rating: 4 },
+    })
+    expect(mockAuth).not.toHaveBeenCalled()
+    expect(mockCheckRateLimit).not.toHaveBeenCalled()
+    expect(mockViewerTimeZone).not.toHaveBeenCalled()
+  })
+
+  it('upserts the given user’s row on (user_id, date), so it can never land on another user', async () => {
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 2 }, TODAY)
+    expect(mockInsert).toHaveBeenCalledWith(dayRatings)
+    expect(mockValues).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER_B, date: TODAY, rating: 2 }),
+    )
+    expect(mockOnConflict).toHaveBeenCalledWith(
+      expect.objectContaining({ target: [dayRatings.userId, dayRatings.date] }),
+    )
+    expect(revalidatePath).toHaveBeenCalledWith('/reflections')
+    expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+  })
+
+  it('runs the strict parse itself: another user’s id in the input is refused, no write', async () => {
+    const result = await setDayRatingFor(
+      USER_B,
+      { date: TODAY, rating: 4, userId: 'user-a' },
+      TODAY,
+    )
+    expect(result).toHaveProperty('error')
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it('applies the window rule against the today it was given', async () => {
+    expect(await setDayRatingFor(USER_B, { date: '2026-12-08', rating: 3 }, TODAY)).toEqual({
+      error: FUTURE_DATE_ERROR,
+    })
+    expect(await setDayRatingFor(USER_B, { date: '2026-11-06', rating: 3 }, TODAY)).toEqual({
+      error: STALE_DATE_ERROR,
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+    // The same date is in the window for a caller whose today is a day later.
+    expect(await setDayRatingFor(USER_B, { date: '2026-12-08', rating: 3 }, '2026-12-08')).toEqual({
+      data: { date: '2026-12-08', rating: 3 },
+    })
+  })
+
+  it('logs a DB failure and returns an error, never a throw', async () => {
+    mockOnConflict.mockRejectedValue(new Error('db down'))
+    expect(await setDayRatingFor(USER_B, { date: TODAY, rating: 4 }, TODAY)).toEqual({
+      error: 'Failed to save rating',
+    })
+    expect(logger.error).toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+})
