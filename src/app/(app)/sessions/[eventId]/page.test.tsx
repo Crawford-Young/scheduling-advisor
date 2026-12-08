@@ -59,8 +59,10 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
 }))
 
 const getEventGoalLabelsMock = vi.fn()
+const getCheckInMeasuresMock = vi.fn()
 vi.mock('@/server/queries/goals', () => ({
   getEventGoalLabels: (...args: unknown[]) => getEventGoalLabelsMock(...args),
+  getCheckInMeasures: (...args: unknown[]) => getCheckInMeasuresMock(...args),
 }))
 
 vi.mock('@/lib/ui', () => ({
@@ -114,7 +116,9 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
     checkIn,
     canCheckIn,
     durationMin,
+    measureFields,
   }: {
+    measureFields?: readonly { id: string; inputUnit: string | null }[]
     eventId: string
     title: string
     startAt: string | null
@@ -129,6 +133,7 @@ vi.mock('@/components/sessions/session-plan-view', () => ({
       data-title={title}
       data-start-at={startAt ?? ''}
       data-can-check-in={String(canCheckIn)}
+      data-measures={(measureFields ?? []).map((f) => `${f.id}:${f.inputUnit}`).join('|')}
       data-route-ids={plan?.routes.map((r) => r.id).join('|') ?? 'none'}
       data-check-in={
         checkIn === null
@@ -177,6 +182,28 @@ describe('SessionPage', () => {
     getCalendarPrefsMock.mockReset().mockResolvedValue({ use24h: true })
     getCheckInForEventMock.mockReset().mockResolvedValue(null)
     getEventGoalLabelsMock.mockReset().mockResolvedValue([])
+    getCheckInMeasuresMock
+      .mockReset()
+      .mockResolvedValue({ prefs: { massUnit: 'kg', distanceUnit: 'km' }, byEvent: {} })
+  })
+
+  it("hands the plan view this event's goal values in the viewer's units", async () => {
+    getCheckInMeasuresMock.mockResolvedValueOnce({
+      prefs: { massUnit: 'kg', distanceUnit: 'mi' },
+      byEvent: {
+        [EVENT_ID]: [
+          { id: 'm-1', name: 'Run distance', dimension: 'distance', freeUnit: null, saved: 8 },
+        ],
+      },
+    })
+    render(await renderPage())
+    expect(getCheckInMeasuresMock).toHaveBeenCalledWith([EVENT_ID])
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-measures', 'm-1:mi')
+  })
+
+  it('hands no goal values when the habit asks for none', async () => {
+    render(await renderPage())
+    expect(screen.getByTestId('plan-view')).toHaveAttribute('data-measures', '')
   })
 
   it("names the goals the session's habit works toward under the h1, each linked", async () => {

@@ -10,7 +10,8 @@ import { SessionWhen } from '@/components/sessions/session-when'
 import { SessionPlanView } from '@/components/sessions/session-plan-view'
 import { FixedMark } from '@/components/common/fixed-mark'
 import { ForGoals } from '@/components/goals/for-goals'
-import { getEventGoalLabels } from '@/server/queries/goals'
+import { getCheckInMeasures, getEventGoalLabels } from '@/server/queries/goals'
+import { checkInMeasureFields } from '@/lib/goals/check-in-measures'
 import { StaggerReveal } from '@/lib/ui'
 import { sessionDurationMinutes } from '@/lib/session-plan-format'
 
@@ -32,11 +33,12 @@ export default async function SessionPage({
   if (!session?.user?.id) redirect('/login')
 
   const { eventId } = await params
-  const [view, prefs, checkIn, goalLabels] = await Promise.all([
+  const [view, prefs, checkIn, goalLabels, prompts] = await Promise.all([
     getSessionForEvent(eventId),
     getCalendarPrefs(),
     getCheckInForEvent(eventId),
     getEventGoalLabels(eventId),
+    getCheckInMeasures([eventId]),
   ])
   if (view === null) notFound()
 
@@ -77,6 +79,7 @@ export default async function SessionPage({
           checkIn={checkIn}
           canCheckIn={view.startAt !== null}
           durationMin={sessionDurationMinutes(view.startAt, view.endAt, view.allDay)}
+          measureFields={checkInMeasureFields(prompts.byEvent[view.id] ?? [], prompts.prefs)}
         />
       </StaggerReveal>
     </ViewTransition>

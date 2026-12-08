@@ -10,6 +10,7 @@ import { SessionPlanView } from './session-plan-view'
 import { SessionWhen } from './session-when'
 
 vi.mock('@/server/actions/check-ins', () => ({ saveCheckIn: vi.fn() }))
+vi.mock('@/server/actions/check-in-measures', () => ({ logCheckInMeasures: vi.fn() }))
 
 const THEMES = ['dark', 'light'] as const
 
