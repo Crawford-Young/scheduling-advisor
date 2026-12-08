@@ -378,6 +378,29 @@ describe('DayCheckIn', () => {
     expect(status()).toHaveTextContent('Saved.')
   })
 
+  it('never sends an unanswered draft over a row answered elsewhere', async () => {
+    const { rerender } = renderDay([WALK, READ])
+    // A note typed and deleted leaves an unanswered draft for Walk behind.
+    fireEvent.click(screen.getByRole('button', { name: 'Add a note, Walk' }))
+    const walkNote = screen.getByRole('textbox', { name: 'Note, Walk' })
+    fireEvent.change(walkNote, { target: { value: 'maybe' } })
+    fireEvent.change(walkNote, { target: { value: '' } })
+    // Walk is then answered somewhere else (another tab, its session page).
+    rerender(
+      <DayCheckIn
+        reflection={reflection([{ ...WALK, answer: 'did', checkedIn: true }, READ])}
+        canTalkToCy={false}
+      />,
+    )
+    fireEvent.click(choice('Read', "Didn't"))
+    await pressSave()
+    expect(saveMock).toHaveBeenCalledTimes(1)
+    expect(saveMock).toHaveBeenCalledWith({
+      entries: [{ eventId: READ_ID, answer: 'didnt', note: '' }],
+    })
+    expect(alertText()).toBe('')
+  })
+
   it('never sends a stale or untouched row when props changed under the user', async () => {
     const walkDid = { ...WALK, answer: 'did', checkedIn: true } as const
     const { rerender } = renderDay([walkDid, READ])
