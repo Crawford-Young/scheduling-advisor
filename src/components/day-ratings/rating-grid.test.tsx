@@ -2,12 +2,19 @@ import * as React from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { RatingGrid } from './rating-grid'
 import { gridCellProps } from './rating-styles'
 
-// A 3 x 3 grid with a hole at row 2, column 2 (a day after today).
-function Grid({ scroll = false }: { readonly scroll?: boolean }): React.JSX.Element {
+interface GridProps {
+  readonly scroll?: boolean
+  readonly hint?: string
+  readonly onActivate?: (cell: HTMLElement) => void
+}
+
+// A 3 x 3 grid with a hole at row 2, column 2 (a day after today). Row 1's
+// cells can be activated (opened); the others only read out.
+function Grid({ scroll = false, hint, onActivate }: GridProps): React.JSX.Element {
   return (
     <>
       <p id="summary">Nine days</p>
@@ -15,6 +22,8 @@ function Grid({ scroll = false }: { readonly scroll?: boolean }): React.JSX.Elem
         label="Test days"
         describedBy="summary"
         scroll={scroll}
+        hint={hint}
+        onActivate={onActivate}
         aside={<span data-testid="aside" aria-hidden="true" />}
         header={<span data-testid="header" aria-hidden="true" />}
       >
@@ -28,6 +37,7 @@ function Grid({ scroll = false }: { readonly scroll?: boolean }): React.JSX.Elem
                   role="gridcell"
                   key={col}
                   aria-label={`r${row}c${col}`}
+                  data-activate={row === 1 ? '' : undefined}
                   {...gridCellProps(row, col, row === 1 && col === 1)}
                 />
               ),
@@ -131,6 +141,43 @@ describe('RatingGrid', () => {
     expect(readout).toHaveTextContent('r0c1')
     expect(cell('r0c1')).toHaveAttribute('tabindex', '0')
     expect(cell('r1c1')).toHaveAttribute('tabindex', '-1')
+  })
+
+  it('shows a given hint in place of the default one', () => {
+    render(<Grid hint="Tap a day to rate it." />)
+    expect(screen.getByText('Tap a day to rate it.')).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  it('activates a marked cell on a tap, Enter or Space, and nothing else', async () => {
+    const user = userEvent.setup()
+    const onActivate = vi.fn()
+    render(<Grid onActivate={onActivate} />)
+    await user.click(cell('r1c0'))
+    expect(onActivate).toHaveBeenLastCalledWith(cell('r1c0'))
+    await user.keyboard('{ArrowRight}{Enter}')
+    expect(onActivate).toHaveBeenLastCalledWith(cell('r1c1'))
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    cell('r1c1').dispatchEvent(space)
+    // Space would scroll the page; the cell takes it instead.
+    expect(space.defaultPrevented).toBe(true)
+    expect(onActivate).toHaveBeenCalledTimes(3)
+
+    // An unmarked (view-only) cell, a key that is not Enter or Space, the grid itself.
+    await user.click(cell('r0c0'))
+    await user.keyboard('{Enter}')
+    const other = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })
+    cell('r1c1').dispatchEvent(other)
+    expect(other.defaultPrevented).toBe(false)
+    fireEvent.click(screen.getByRole('grid'))
+    expect(onActivate).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves Enter and taps alone with no onActivate', () => {
+    render(<Grid />)
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+    cell('r1c0').dispatchEvent(enter)
+    expect(enter.defaultPrevented).toBe(false)
+    fireEvent.click(cell('r1c0'))
   })
 
   it('ignores focus that lands on the grid itself', () => {

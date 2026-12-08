@@ -30,6 +30,18 @@ describe('RatingChoice', () => {
     )
   })
 
+  it('names its ratings for another day when given one', () => {
+    render(
+      <RatingChoice label="How was this day?" subject="this day" value={null} onChange={vi.fn()} />,
+    )
+    const radios = within(
+      screen.getByRole('radiogroup', { name: 'How was this day?' }),
+    ).getAllByRole('radio')
+    expect(radios.map((r) => r.getAttribute('aria-label'))).toEqual(
+      DAY_RATINGS.map((n) => `Rate this day ${n} of 5`),
+    )
+  })
+
   it('shows each rating’s number AND an icon, so colour is never the only cue', () => {
     renderChoice()
     for (const radio of within(group()).getAllByRole('radio')) {

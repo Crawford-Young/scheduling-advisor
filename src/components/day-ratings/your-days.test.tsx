@@ -1,7 +1,14 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const setRatingMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/day-ratings', () => ({
+  setDayRating: (input: unknown) => setRatingMock(input),
+  clearDayRating: vi.fn(),
+}))
+
 import { YourDays } from './your-days'
 
 const TODAY = '2026-12-07'
@@ -11,6 +18,17 @@ const RATINGS = [{ date: '2026-12-01', rating: 4 }] as const
 function section(): HTMLElement {
   return screen.getByRole('region', { name: 'Your days' })
 }
+
+function keyItems(): (string | null)[] {
+  const key = within(section()).getByRole('list', { name: 'Other squares' })
+  return within(key)
+    .getAllByRole('listitem')
+    .map((li) => li.textContent)
+}
+
+beforeEach(() => {
+  setRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-02', rating: 2 } })
+})
 
 describe('YourDays', () => {
   it('without a birth year: the year heatmap alone, and where to add the year', () => {
@@ -25,15 +43,135 @@ describe('YourDays', () => {
     )
   })
 
-  it('carries the rating legend and a key to the grey squares', () => {
+  it('carries the rating legend and a key to the missed and open days', () => {
     render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
     expect(within(section()).getByRole('list', { name: 'Rating colours' })).toBeInTheDocument()
-    const key = within(section()).getByRole('list', { name: 'Other squares' })
+    expect(keyItems()).toEqual(['Missed', 'Not rated yet'])
+    // The key paints its swatches the way the heatmap paints its squares.
+    const [missed, open] = within(within(section()).getByRole('list', { name: 'Other squares' }))
+      .getAllByRole('listitem')
+      .map((li) => li.querySelector('span'))
+    expect(missed).toHaveClass('bg-rating-none')
+    expect(open).toHaveClass('border', 'border-muted-foreground')
+    expect(open).not.toHaveClass('bg-rating-none')
+  })
+
+  it('asks about yesterday while it has no rating, and not once it has one', () => {
+    const { unmount } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
     expect(
-      within(key)
-        .getAllByRole('listitem')
-        .map((li) => li.textContent),
-    ).toEqual(['Not rated'])
+      within(section()).getByRole('region', { name: 'Catch up on yesterday' }),
+    ).toHaveTextContent('Sunday, December 6, 2026')
+    unmount()
+    render(
+      <YourDays
+        today={TODAY}
+        birthYear={null}
+        ratings={[...RATINGS, { date: '2026-12-06', rating: 3 }]}
+      />,
+    )
+    expect(screen.queryByRole('region', { name: 'Catch up on yesterday' })).toBeNull()
+  })
+
+  it('opens a sheet for a tapped missed day, rates it, and gives focus back', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const missed = screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: missed' })
+    await user.click(missed)
+    const sheet = screen.getByRole('dialog', { name: 'Wednesday, December 2, 2026' })
+    await user.click(within(sheet).getByRole('radio', { name: 'Rate this day 2 of 5' }))
+    expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-02', rating: 2 })
+    await within(sheet).findByText('Rating saved.')
+    await user.click(within(sheet).getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(missed).toHaveFocus()
+  })
+
+  it('opens a missed day from the "Rate or change an earlier day" list and gives focus back', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const list = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+    const row = within(list).getByRole('button', { name: 'Wednesday, December 2, 2026: missed' })
+    await user.click(row)
+    const sheet = screen.getByRole('dialog', { name: 'Wednesday, December 2, 2026' })
+    await user.click(within(sheet).getByRole('button', { name: 'Done' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(row).toHaveFocus()
+  })
+
+  it('lists a rated day as a row that reopens its sheet to change it', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const list = screen.getByRole('region', { name: 'Rate or change an earlier day' })
+    // Yesterday is the card's while unrated; day 30 back is the list's last row.
+    expect(within(list).queryByRole('button', { name: /December 6, 2026/ })).toBeNull()
+    expect(within(list).getAllByRole('button').at(-1)).toHaveAccessibleName(
+      'Saturday, November 7, 2026: missed',
+    )
+    await user.click(
+      within(list).getByRole('button', { name: 'Tuesday, December 1, 2026: 4 of 5, Good' }),
+    )
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('radio', { name: 'Rate this day 4 of 5' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+  })
+
+  it('when a refresh removes the opener row, focus lands on the list heading, not <body>', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('button', { name: 'Wednesday, December 2, 2026: missed' }))
+    // The row's day falls before sign-up on the next render: the row is gone.
+    rerender(<YourDays today={TODAY} birthYear={null} ratings={[]} joined="2026-12-04" />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(screen.getByRole('heading', { name: 'Rate or change an earlier day' })).toHaveFocus()
+  })
+
+  it("when the opener is gone but the same day is still listed, focus lands on that day's row", async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    const square = screen.getByRole('gridcell', { name: /^Wednesday, December 2, 2026/ })
+    await user.click(square)
+    // The opener has left the page as far as focus restore can tell (a revalidated
+    // list dropped it): report it disconnected rather than ripping out a React node.
+    Object.defineProperty(square, 'isConnected', { value: false, configurable: true })
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Wednesday, December 2, 2026: missed' }),
+    ).toHaveFocus()
+  })
+
+  it('without a list row or heading, focus falls to the heatmap tab stop', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Wednesday, December 2, 2026/ }))
+    // Joined today: no day before it is shown, so the list and the opener cell are gone.
+    rerender(<YourDays today={TODAY} birthYear={null} ratings={[]} joined={TODAY} />)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(document.activeElement).not.toBe(document.body)
+    expect(document.activeElement).toHaveAttribute('data-cell')
+  })
+
+  it('opens the sheet on a rated day with its rating chosen', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Tuesday, December 1, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('radio', { name: 'Rate this day 4 of 5' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    )
+  })
+
+  it('leaves a day more than 30 back view-only: no sheet', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Friday, November 6, 2026/ }))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('with a birth year: Year first, Life in weeks a tab away', async () => {
@@ -47,19 +185,28 @@ describe('YourDays', () => {
     await user.click(within(tabs).getByRole('tab', { name: 'Life in weeks' }))
     expect(screen.getByRole('grid', { name: 'Your life in weeks' })).toBeInTheDocument()
     expect(screen.queryByRole('grid', { name: 'Your year of days' })).toBeNull()
-    const key = within(section()).getByRole('list', { name: 'Other squares' })
-    expect(
-      within(key)
-        .getAllByRole('listitem')
-        .map((li) => li.textContent),
-    ).toEqual(['Not rated', 'Ahead'])
+    expect(keyItems()).toEqual(['Not rated', 'Ahead'])
     // The key paints its swatches the way the grid paints its squares.
-    const [notRated, ahead] = within(key)
+    const [notRated, ahead] = within(within(section()).getByRole('list', { name: 'Other squares' }))
       .getAllByRole('listitem')
       .map((li) => li.querySelector('span'))
     expect(notRated).toHaveClass('bg-rating-none')
     expect(ahead).toHaveClass('border', 'border-muted-foreground')
     expect(ahead).not.toHaveClass('bg-rating-none')
+  })
+
+  it('draws no square for a day before sign-up, so it never reads as missed', () => {
+    render(<YourDays today={TODAY} birthYear={null} ratings={[]} joined="2026-12-02" />)
+    expect(screen.queryByRole('gridcell', { name: /^Tuesday, December 1, 2026/ })).toBeNull()
+    expect(
+      screen.getByRole('gridcell', { name: 'Wednesday, December 2, 2026: missed' }),
+    ).toBeInTheDocument()
+  })
+
+  it('does not ask about yesterday for someone who signed up today', () => {
+    render(<YourDays today={TODAY} birthYear={null} ratings={[]} joined={TODAY} />)
+    expect(screen.queryByRole('region', { name: 'Catch up on yesterday' })).toBeNull()
+    expect(screen.getAllByRole('gridcell', { name: /: / })).toHaveLength(1)
   })
 
   it('gives each tab a 44 px target', () => {

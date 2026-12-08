@@ -1080,6 +1080,16 @@ export async function dayRatingsOf(userId: string): Promise<StoredDayRating[]> {
     .orderBy(asc(schema.dayRatings.date))
 }
 
+/** Moves a user's sign-up instant back, so earlier days are theirs to have missed. */
+export async function setSignedUpAt(userId: string, createdAt: Date): Promise<void> {
+  await db.update(schema.users).set({ createdAt }).where(eq(schema.users.id, userId))
+}
+
+/** Stores one day rating directly (a day the UI may no longer reach). */
+export async function seedDayRating(userId: string, date: string, rating: number): Promise<void> {
+  await db.insert(schema.dayRatings).values({ userId, date, rating })
+}
+
 /** Sets a user's private birth year directly (null clears it). */
 export async function setBirthYearOf(userId: string, birthYear: number | null): Promise<void> {
   await db.update(schema.users).set({ birthYear }).where(eq(schema.users.id, userId))

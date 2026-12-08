@@ -10,6 +10,8 @@ import {
   MAX_DAY_RATING,
   MIN_DAY_RATING,
   daysBefore,
+  isEditableDay,
+  isPromptDay,
   shiftDate,
   type DayRating,
 } from './day-rating'
@@ -102,10 +104,23 @@ function bucketOf(average: number): DayRating {
 
 // ---------------------------------------------------------------- year heatmap
 
+/**
+ * A heatmap day's state, computed on read: rated; open (today or yesterday,
+ * still to be rated); or missed (older, never rated). Nothing is stored for a
+ * missed day.
+ */
+export type HeatmapDayState = 'rated' | 'open' | 'missed'
+
 export interface HeatmapDay {
   readonly date: string
   readonly rating: DayRating | null
-  /** The cell's accessible name: the date and its rating, or "not rated". */
+  readonly state: HeatmapDayState
+  /**
+   * The server accepts a write for this date (within `RATING_EDIT_DAYS_BACK`); older days are
+   * view-only. The view still leaves today unactivatable: its own card writes it.
+   */
+  readonly editable: boolean
+  /** The cell's accessible name: the date and its rating, "not rated yet" or "missed". */
   readonly label: string
 }
 
@@ -122,10 +137,27 @@ export interface YearHeatmap {
 
 const HEATMAP_WEEKS = HEATMAP_DAYS / DAYS_PER_WEEK
 
-function heatmapDay(date: string, rating: DayRating | null): HeatmapDay {
+/** "Tuesday, December 1, 2026": the long name of a local date. */
+export function longDayName(date: string): string {
+  return dayName.format(utc(date))
+}
+
+function heatmapDay(date: string, today: string, rating: DayRating | null): HeatmapDay {
+  const open = isPromptDay(date, today)
+  const state: HeatmapDayState = rating !== null ? 'rated' : open ? 'open' : 'missed'
   const verdict =
-    rating === null ? 'not rated' : `${rating} of ${MAX_DAY_RATING}, ${DAY_RATING_LABELS[rating]}`
-  return { date, rating, label: `${dayName.format(utc(date))}: ${verdict}` }
+    rating !== null
+      ? `${rating} of ${MAX_DAY_RATING}, ${DAY_RATING_LABELS[rating]}`
+      : open
+        ? 'not rated yet'
+        : 'missed'
+  return {
+    date,
+    rating,
+    state,
+    editable: isEditableDay(date, today),
+    label: `${longDayName(date)}: ${verdict}`,
+  }
 }
 
 /**
@@ -133,15 +165,29 @@ function heatmapDay(date: string, rating: DayRating | null): HeatmapDay {
  * today. It starts on a Monday at most `HEATMAP_DAYS - 1` days back, so it
  * never reaches past what `getYourDays` reads.
  */
-export function buildYearHeatmap(today: string, ratings: readonly RatedDay[]): YearHeatmap {
+export function buildYearHeatmap(
+  today: string,
+  ratings: readonly RatedDay[],
+  joined: string | null = null,
+): YearHeatmap {
   const from = shiftDate(mondayOf(today), -(HEATMAP_WEEKS - 1) * DAYS_PER_WEEK)
-  const inRange = ratings.filter((day) => day.date >= from && day.date <= today)
+  // Days before sign-up are blank like days ahead: there was nothing to miss.
+  // A rating from before `joined` (an odd clock, a back-dated account) still
+  // shows: the grid starts at the earlier of the two.
+  const earliestRating = ratings.reduce<string | null>(
+    (earliest, day) =>
+      day.date >= from && (earliest === null || day.date < earliest) ? day.date : earliest,
+    null,
+  )
+  const signUp = joined !== null && joined > from ? joined : from
+  const first = earliestRating !== null && earliestRating < signUp ? earliestRating : signUp
+  const inRange = ratings.filter((day) => day.date >= first && day.date <= today)
   const byDate = new Map(inRange.map((day) => [day.date, day.rating]))
 
   const rows = Array.from({ length: DAYS_PER_WEEK }, (_, weekday) =>
     Array.from({ length: HEATMAP_WEEKS }, (_, column) => {
       const date = shiftDate(from, column * DAYS_PER_WEEK + weekday)
-      return date > today ? null : heatmapDay(date, byDate.get(date) ?? null)
+      return date > today || date < first ? null : heatmapDay(date, today, byDate.get(date) ?? null)
     }),
   )
   const months = Array.from({ length: HEATMAP_WEEKS }, (_, column) => {
@@ -149,6 +195,27 @@ export function buildYearHeatmap(today: string, ratings: readonly RatedDay[]): Y
     return monday.getUTCDate() <= DAYS_PER_WEEK ? monthName.format(monday) : null
   })
   return { from, today, rows, months, summary: summarizeRatings(inRange) }
+}
+
+/**
+ * The days the "Rate or change an earlier day" list offers: every shown day up
+ * to `RATING_EDIT_DAYS_BACK` back, rated or not, today excluded (its own card
+ * asks) and yesterday excluded while it is unrated (the catch-up card asks;
+ * once rated it is a normal row), most recent first. Days before sign-up are
+ * not on the heatmap, so they are not here either.
+ */
+export function earlierDaysToRate(heatmap: YearHeatmap): readonly HeatmapDay[] {
+  const yesterday = shiftDate(heatmap.today, -1)
+  return heatmap.rows
+    .flat()
+    .filter(
+      (day): day is HeatmapDay =>
+        day !== null &&
+        day.editable &&
+        day.date !== heatmap.today &&
+        !(day.date === yesterday && day.rating === null),
+    )
+    .sort((a, b) => (a.date < b.date ? 1 : -1))
 }
 
 // ------------------------------------------------------------- life in weeks

@@ -19,6 +19,8 @@ export interface RatingChoiceProps {
   readonly onClear?: () => void
   /** A save is in flight: announced, but focus and controls stay put. */
   readonly busy?: boolean
+  /** The day each item names: "Rate <subject> N of 5". */
+  readonly subject?: string
 }
 
 export function RatingChoice({
@@ -27,6 +29,7 @@ export function RatingChoice({
   onChange,
   onClear,
   busy = false,
+  subject = 'today',
 }: RatingChoiceProps): React.JSX.Element {
   const ref = React.useRef<HTMLDivElement>(null)
 
@@ -59,7 +62,7 @@ export function RatingChoice({
             <ToggleGroupItem
               key={rating}
               value={String(rating)}
-              aria-label={`Rate today ${rating} of ${MAX_DAY_RATING}`}
+              aria-label={`Rate ${subject} ${rating} of ${MAX_DAY_RATING}`}
               className={cn('min-w-11 gap-1 px-2', RATING_CHOSEN_CLASSES[rating])}
             >
               <Icon aria-hidden="true" className="size-4" />
