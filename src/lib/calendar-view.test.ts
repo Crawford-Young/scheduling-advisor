@@ -9,6 +9,7 @@ import {
   rangeTitle,
   shortcutFor,
   stepAnchor,
+  switchAnchor,
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
@@ -83,6 +84,60 @@ describe('todayAnchor', () => {
       expect(iso(anchor)).toBe('2026-03-08')
       expect(anchor.getHours()).toBe(0)
     })
+  })
+})
+
+describe('switchAnchor', () => {
+  it('opens Day, Week and Month on today when leaving the 3 days around today', () => {
+    // Wed 9 Dec 2026: the default 3 days are Tue 8 – Thu 10.
+    const now = day('2026-12-09', 15)
+    const anchor = todayAnchor('3day', now)
+    for (const view of ['day', 'week', 'month'] as const) {
+      const next = switchAnchor('3day', view, anchor, now)
+      expect(iso(next)).toBe('2026-12-09')
+      expect(next.getHours()).toBe(0)
+    }
+  })
+
+  it('opens Week on the week holding today when yesterday was last week (a Sunday)', () => {
+    // Sun 13 Dec 2026: the 3 days start on Sat 12, the last day of the week before.
+    const now = day('2026-12-13')
+    const next = switchAnchor('3day', 'week', todayAnchor('3day', now), now)
+    const { start, end } = viewRange('week', next)
+    expect([iso(start), iso(end)]).toEqual(['2026-12-13', '2026-12-19'])
+  })
+
+  it('opens Month on the month holding today when yesterday was last month (the 1st)', () => {
+    // Fri 1 Jan 2027: the 3 days start on Thu 31 Dec 2026.
+    const now = day('2027-01-01')
+    const next = switchAnchor('3day', 'month', todayAnchor('3day', now), now)
+    expect(rangeTitle('month', next)).toBe('January 2027')
+  })
+
+  it('opens on today from any 3 days that show it, first or last', () => {
+    const now = day('2026-12-09')
+    expect(iso(switchAnchor('3day', 'day', day('2026-12-09', 0), now))).toBe('2026-12-09')
+    expect(iso(switchAnchor('3day', 'day', day('2026-12-07', 0), now))).toBe('2026-12-09')
+  })
+
+  it('keeps the first day of 3 days that do not show today, as every switch did before', () => {
+    const now = day('2026-12-09')
+    for (const view of ['day', 'week', 'month'] as const) {
+      expect(iso(switchAnchor('3day', view, day('2026-12-20', 0), now))).toBe('2026-12-20')
+      expect(iso(switchAnchor('3day', view, day('2026-12-10', 0), now))).toBe('2026-12-10')
+      expect(iso(switchAnchor('3day', view, day('2026-12-06', 0), now))).toBe('2026-12-06')
+    }
+  })
+
+  it('keeps the anchor when staying on 3 days or switching from any other view', () => {
+    const now = day('2026-12-09')
+    const yesterday = day('2026-12-08', 0)
+    expect(switchAnchor('3day', '3day', yesterday, now)).toBe(yesterday)
+    for (const from of ['day', 'week', 'month'] as const) {
+      for (const to of ['day', '3day', 'week', 'month'] as const) {
+        expect(switchAnchor(from, to, yesterday, now)).toBe(yesterday)
+      }
+    }
   })
 })
 

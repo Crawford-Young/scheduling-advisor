@@ -18,6 +18,7 @@ import {
   rangeTitle,
   shortcutFor,
   stepAnchor,
+  switchAnchor,
   SWITCHER_LABELS,
   todayAnchor,
   toSwitcherValue,
@@ -170,8 +171,12 @@ export function CalendarNavigator({
     navigate(view, date, date)
   }
 
+  function switchView(nextView: CalendarView): void {
+    navigate(nextView, switchAnchor(view, nextView, anchor, new Date()))
+  }
+
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
-    if (action.type === 'view') navigate(action.view, anchor)
+    if (action.type === 'view') switchView(action.view)
     else if (action.type === 'today') navigate(view, todayAnchor(view, new Date()))
     else if (action.type === 'step') navigate(view, stepAnchor(view, anchor, action.direction))
     else if (action.type === 'create') onCreate()
@@ -279,7 +284,7 @@ export function CalendarNavigator({
           </span>
           <CalendarViewSwitcher
             value={toSwitcherValue(view)}
-            onValueChange={(next) => navigate(fromSwitcherValue(next), anchor)}
+            onValueChange={(next) => switchView(fromSwitcherValue(next))}
             labels={SWITCHER_LABELS}
             size="lg"
             className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"

@@ -465,6 +465,40 @@ test.describe('the phone default at 375px', () => {
     )
   })
 
+  // Sun 1 Nov 2026: yesterday is in last week and last month, so a switch that
+  // kept the 3 days' first day would open Day, Week and Month in the past.
+  test('switching away opens Day, Week and Month on today, not yesterday', async ({ page }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    const today = '2026-11-01'
+    await page.clock.setFixedTime(new Date(`${today}T12:20:00Z`))
+    await page.goto('/calendar')
+    await expect(viewRegion(page, '3day')).toBeVisible()
+    const switcher = page.getByRole('radiogroup', { name: 'Calendar view' })
+    const backToDefault = async (): Promise<void> => {
+      await switcher.getByRole('radio', { name: '3 days', exact: true }).click()
+      await page.getByRole('button', { name: 'Today' }).click()
+      await expectUrlAt(page, '3day', addDays(today, -1))
+    }
+
+    await switcher.getByRole('radio', { name: 'Day', exact: true }).click()
+    await expect(viewRegion(page, 'day')).toBeVisible()
+    await expectUrlAt(page, 'day', today)
+    await expect(titleButton(page)).toHaveText('Sun, Nov 1, 2026')
+
+    await backToDefault()
+    await switcher.getByRole('radio', { name: 'Week', exact: true }).click()
+    await expect(viewRegion(page, 'week')).toBeVisible()
+    await expectUrlAt(page, 'week', today)
+    await expect(titleButton(page)).toHaveText('Nov 1 – 7, 2026')
+    await expect(dayHeaders(page, 'week').first()).toHaveText(headerDays(today)[0]!)
+
+    await backToDefault()
+    await switcher.getByRole('radio', { name: 'Month', exact: true }).click()
+    await expect(viewRegion(page, 'month')).toBeVisible()
+    await expectUrlAt(page, 'month', today)
+    await expect(titleButton(page)).toHaveText('November 2026')
+  })
+
   test('a retired ?view=4day link opens 3 days on its date', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await seededDay()

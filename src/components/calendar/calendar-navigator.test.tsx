@@ -451,6 +451,63 @@ describe('CalendarNavigator — keyboard shortcuts', () => {
     }
   })
 
+  describe('leaving the default 3 days, which start on yesterday', () => {
+    function title(): HTMLElement {
+      return screen.getByRole('button', { name: /^Choose date/ })
+    }
+
+    it('d opens Day on today, not yesterday', () => {
+      stubPhone(true)
+      renderNavigator()
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+      expect(title()).toHaveTextContent('Wed, Dec 9, 2026')
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
+    })
+
+    it('w on a Sunday opens the week holding today, not last week', () => {
+      vi.setSystemTime(new Date(2026, 11, 13, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('w')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-13')
+      expect(title()).toHaveTextContent('Dec 13 – 19, 2026')
+    })
+
+    it('m on the 1st opens the month holding today, not last month', () => {
+      vi.setSystemTime(new Date(2027, 0, 1, 12))
+      stubPhone(true)
+      renderNavigator()
+      press('m')
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it('the switcher opens Day, Week and Month on today too', async () => {
+      vi.setSystemTime(new Date(2027, 0, 3, 12))
+      stubPhone(true)
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+      renderNavigator()
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await user.click(screen.getByRole('radio', { name: 'Day' }))
+      expect(title()).toHaveTextContent('Sun, Jan 3, 2027')
+      await user.click(screen.getByRole('radio', { name: '3 days' }))
+      press('t')
+      expect(title()).toHaveTextContent('Jan 2 – 4, 2027')
+      await user.click(screen.getByRole('radio', { name: 'Week' }))
+      expect(title()).toHaveTextContent('Jan 3 – 9, 2027')
+      press('x')
+      press('t')
+      await user.click(screen.getByRole('radio', { name: 'Month' }))
+      expect(title()).toHaveTextContent('January 2027')
+    })
+
+    it('keeps the place of 3 days moved away from today', () => {
+      renderNavigator({ view: '3day', date: '2026-12-20' })
+      press('d')
+      expect(grid()).toHaveAttribute('data-anchor', '2026-12-20')
+    })
+  })
+
   it('steps with j, k and the arrows, and t returns to today', () => {
     renderNavigator({ view: 'day', date: '2026-12-20' })
     press('j')
