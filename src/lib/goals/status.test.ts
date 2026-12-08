@@ -1384,3 +1384,98 @@ describe('rollUpGoal', () => {
     expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: 0 })
   })
 })
+
+// Design §2.6 D, end to end: one run log feeds all three targets of a
+// milestone started Sun Jan 3 with the race on Apr 11; today is Mon Mar 1.
+describe('example D: marathon milestone (above week sum, reach entry max, checkpoint)', () => {
+  const MARATHON = { startedOn: '2027-01-03', targetDate: '2027-04-11' } as const
+  const TODAY = '2027-03-01'
+  const RUNS: readonly StatusEntry[] = [
+    // Weeks from Jan 3: 14, 16, 18 (misses), then 30.5, 31, 32 (passes).
+    entry('2027-01-03', 6),
+    entry('2027-01-05', 8),
+    entry('2027-01-10', 8),
+    entry('2027-01-13', 8),
+    entry('2027-01-17', 9),
+    entry('2027-01-20', 9),
+    entry('2027-01-24', 10.5),
+    entry('2027-01-26', 10),
+    entry('2027-01-28', 10),
+    entry('2027-01-31', 12),
+    entry('2027-02-02', 10),
+    entry('2027-02-04', 9),
+    entry('2027-02-07', 14),
+    entry('2027-02-09', 10),
+    entry('2027-02-11', 8),
+    // Feb 14-20: 18, a miss. Feb 21-27: 32, with the longest run so far.
+    entry('2027-02-14', 10),
+    entry('2027-02-17', 8),
+    entry('2027-02-21', 24),
+    entry('2027-02-24', 8),
+    // The current week (from Sun Feb 28).
+    entry('2027-02-28', 12),
+  ]
+  type Spec = Partial<StatusTarget> & Pick<StatusTarget, 'kind'>
+  const WEEKLY: Spec = {
+    kind: 'above',
+    window: 'week',
+    aggregation: 'sum',
+    comparator: null,
+    value: 30,
+  }
+  const LONGEST: Spec = { kind: 'reach', aggregation: 'max', value: 32, dueOn: '2027-03-21' }
+  const CHECKPOINT: Spec = {
+    kind: 'checkpoint',
+    aggregation: 'max',
+    value: 10,
+    dueOn: '2027-01-31',
+  }
+  const LONGEST_PROGRESS = (24 - 6) / (32 - 6)
+  const TARGETS = [
+    ['weekly km >= 30', WEEKLY, 'on_track', 12 / 30],
+    ['longest run >= 32 km by Mar 21', LONGEST, 'on_track', LONGEST_PROGRESS],
+    ['checkpoint: a 10 km run by Jan 31', CHECKPOINT, 'met', 1],
+  ] as const
+  const compute = (target: Partial<StatusTarget>): TargetStatusResult =>
+    status(target, RUNS, TODAY, { goal: MARATHON })
+
+  it.each(TARGETS)('%s', (_name, target, expected, progress) => {
+    const result = compute(target)
+    expect(result.status).toBe(expected)
+    expect(result.progress).toBeCloseTo(progress, 10)
+  })
+
+  it('weekly: f = 1/7 on Monday, and 3 of the last 4 complete weeks passed', () => {
+    const result = compute(WEEKLY)
+    expect(result.current).toBe(12)
+    expect(result.expected).toBeCloseTo(30 / 7, 10)
+    const complete = result.periods.filter((p) => !p.partial)
+    expect(complete.slice(-4).map((p) => p.passed)).toEqual([true, true, false, true])
+    expect(result.history).toEqual({ passed: 4, judged: 8 })
+  })
+
+  it('longest run: paced from the first run (6) to 32 over 77 days, 57 in', () => {
+    const result = compute(LONGEST)
+    expect(result.current).toBe(24)
+    expect(result.expected).toBeCloseTo(6 + (26 * 57) / 77, 10)
+    // On track down to E - tol = 25.25 - 2.6 = 22.65.
+    expect(24).toBeGreaterThanOrEqual((result.expected as number) - PACE_TOLERANCE * 26)
+  })
+
+  it('checkpoint: met by the 10.5 km run on Jan 24', () => {
+    expect(compute(CHECKPOINT).metOn).toBe('2027-01-24')
+  })
+
+  it('goal: on track at 70% while the race is pending, met once it is completed', () => {
+    const targets = TARGETS.map(([, target]) => ({ kind: target.kind, result: compute(target) }))
+    const goal = { kind: 'milestone', targetDate: MARATHON.targetDate, today: TODAY } as const
+    const pending = rollUpGoal({ ...goal, doneEventCompleted: false, targets })
+    expect(pending.status).toBe('on_track')
+    expect(pending.progress).toBeCloseTo((0.4 + LONGEST_PROGRESS + 1) / 3, 10)
+    expect(Math.round(pending.progress * 100)).toBe(70)
+    expect(rollUpGoal({ ...goal, doneEventCompleted: true, targets })).toEqual({
+      status: 'met',
+      progress: 1,
+    })
+  })
+})
