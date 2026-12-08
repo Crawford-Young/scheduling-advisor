@@ -145,7 +145,7 @@ function RotatingQuote(): React.JSX.Element {
         type="button"
         onClick={handleClick}
         aria-label={`${label} (Next quote)`}
-        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring grid w-full rounded-sm py-1 text-left text-xs transition-colors focus-visible:ring-2 focus-visible:outline-none"
+        className="text-muted-foreground hover:text-foreground focus-visible:ring-ring grid w-full rounded-sm py-1 text-left text-xs leading-4 transition-colors focus-visible:ring-2 focus-visible:outline-none"
       >
         {QUOTE_SIZER}
         <span

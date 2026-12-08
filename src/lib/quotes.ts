@@ -22,12 +22,13 @@ export type Quote = RealQuote | JokeLine
 
 /**
  * The longest a line may be as shown (`quoteLabel`: text, em dash and author), so it wraps to
- * at most two lines in the quote line on a 375 px phone. Measured in Chromium, Geist 12/16 px
- * over 343 px of text: the shortest label that needed a third line was 123 characters (Lao Tzu,
- * Tao Te Ching 9), so the budget sits a few characters under it. Character count only
- * approximates width, so `tests/e2e/signed-in/topbar-quote.spec.ts` measures the real wrap too.
+ * at most two lines in the quote line on a 375 px phone. Measured in Chromium at 12/16 px over
+ * 343 px of text in the app's own font stack (`system-ui`, Inter in the Linux test container): the
+ * shortest label that needed a third line was 119 characters, the longest that fit in two 114.
+ * Character count only approximates width, so `tests/e2e/signed-in/topbar-quote.spec.ts`
+ * measures the real wrap of every line too.
  */
-export const QUOTE_LABEL_MAX_LENGTH = 120
+export const QUOTE_LABEL_MAX_LENGTH = 115
 
 /** The owner's mix: about 80% real quotes, 20% joke lines. */
 export const JOKE_SHARE_TARGET = 0.2
@@ -101,11 +102,6 @@ const REAL_QUOTES: readonly RealQuote[] = [
     'Every man lives only this present time, which is an indivisible point.',
     MARCUS,
     `${MEDITATIONS} III.10, ${LONG}`,
-  ),
-  real(
-    'Nowhere either with more quiet or more freedom from trouble does a man retire than into his own soul.',
-    MARCUS,
-    `${MEDITATIONS} IV.3, ${LONG}`,
   ),
   real(
     'Men are disturbed, not by things, but by the principles and notions which they form concerning things.',

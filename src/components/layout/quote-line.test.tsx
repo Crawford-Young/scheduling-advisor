@@ -170,7 +170,9 @@ describe('QuoteLine', () => {
     const strip = container.firstElementChild as HTMLElement
     expect(strip).toHaveAttribute('data-quote-line')
     expect(classes(strip)).toEqual(expect.arrayContaining(['shrink-0', 'border-b', 'px-4']))
-    expect(classes(button())).toContain('text-xs')
+    // A whole-pixel 16 px line (text-xs alone is 1/0.75 rem, 15.99996 px), so the strip never
+    // leaves main on a fractional offset that rounds a 44 px target below 44.
+    expect(classes(button())).toEqual(expect.arrayContaining(['text-xs', 'leading-4']))
   })
 
   it.each(['/chat', '/chat/conversation-1', '/sessions/event-1'])(
