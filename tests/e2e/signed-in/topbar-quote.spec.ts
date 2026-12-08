@@ -12,10 +12,10 @@ const PHONE_VIEWPORT = { width: 375, height: 812 }
 const NEXT_QUOTE = /\(Next quote\)$/
 // Sub-pixel layout rounding allowance when comparing edges.
 const EDGE_TOLERANCE_PX = 1
-// Measured in Geist at text-xs: at 1280 every line fits in one; at 375 the
-// longest few (about 150 characters with the author) need a third line.
+// Measured in Geist at text-xs: at 1280 every line fits on one; at 375 every line fits in two
+// (QUOTE_LABEL_MAX_LENGTH in src/lib/quotes.ts keeps it so).
 const DESKTOP_MAX_LINES = 1
-const PHONE_MAX_LINES = 3
+const PHONE_MAX_LINES = 2
 // Taps that walk the rotation while watching the page's top edge.
 const TAPS_FOR_SHIFT_CHECK = 12
 const THEMES = ['light', 'dark'] as const
