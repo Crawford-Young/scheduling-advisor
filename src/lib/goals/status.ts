@@ -87,7 +87,8 @@ export interface TargetStatusResult {
   /**
    * The latest closed period had no entries and was not judged, because an
    * empty period can only fail: nothing logged would have passed it (#229).
-   * Logging a 0 makes such a period count.
+   * Set only when logging a 0 there would count: never once a target is met,
+   * nor for a truncated period a lenient target never meets in.
    */
   readonly unlogged: boolean
 }
@@ -189,6 +190,15 @@ function byOccurrence(a: StatusEntry, b: StatusEntry): number {
   )
 }
 
+/**
+ * Whether an entry adds to a count: a done measure's done entries, any other
+ * measure's entries above 0. A logged 0 means nothing happened: it still marks
+ * its period as logged, but counts for nothing.
+ */
+function counts(dimension: MeasureDimension, v: number): boolean {
+  return dimension === 'done' ? v >= DONE_THRESHOLD : v > 0
+}
+
 /** The aggregate of entries in order; null when empty and not sum/count. */
 function aggregate(
   aggregation: Aggregation,
@@ -196,10 +206,7 @@ function aggregate(
   entries: readonly StatusEntry[],
 ): number | null {
   const values = entries.map((e) => e.value)
-  if (aggregation === 'count') {
-    // A done measure counts only its done entries.
-    return dimension === 'done' ? values.filter((v) => v >= DONE_THRESHOLD).length : values.length
-  }
+  if (aggregation === 'count') return values.filter((v) => counts(dimension, v)).length
   if (aggregation === 'sum') return values.reduce((total, v) => total + v, 0)
   const last = values.at(-1)
   if (last === undefined) return null
@@ -219,18 +226,18 @@ function runningValues(
   entries: readonly StatusEntry[],
 ): { readonly localDate: string; readonly value: number }[] {
   let sum = 0
-  let done = 0
+  let count = 0
   let min = Infinity
   let max = -Infinity
   return entries.map((e, i) => {
     sum += e.value
-    if (e.value >= DONE_THRESHOLD) done += 1
+    if (counts(dimension, e.value)) count += 1
     min = Math.min(min, e.value)
     max = Math.max(max, e.value)
     const byAggregation: Readonly<Record<Aggregation, number>> = {
       latest: e.value,
       sum,
-      count: dimension === 'done' ? done : i + 1,
+      count,
       min,
       max,
       avg: sum / (i + 1),
@@ -483,9 +490,11 @@ function achievementPoints(input: StatusInput, span: Span, inSpan: readonly Stat
   // but never meet, unless the span is over and held no whole period at all.
   const onlyTruncated = closedOn !== null && closed.every((b) => b.truncated)
   const passes = (v: number): boolean => meets(v, cmp, t)
+  // Whether a pass in this period would count toward the target.
+  const mayPass = (b: AchievementBucket): boolean => !(lenient && b.truncated && !onlyTruncated)
   const points: Point[] = closed.flatMap((b) => {
     if (b.value === null || unloggedPass(b, passes)) return []
-    const judged = !(lenient && b.truncated && !onlyTruncated && passes(b.value))
+    const judged = mayPass(b) || !passes(b.value)
     return [
       {
         date: b.end,
@@ -499,7 +508,9 @@ function achievementPoints(input: StatusInput, span: Span, inSpan: readonly Stat
     ]
   })
   const lastClosed = closed.at(-1)
-  const unlogged = lastClosed !== undefined && unloggedPass(lastClosed, passes)
+  // A logged 0 there would pass, so it is worth asking for only if that pass would count.
+  const unlogged =
+    lastClosed !== undefined && unloggedPass(lastClosed, passes) && mayPass(lastClosed)
   const shown = current !== null && current.value !== null ? current : null
   if (shown !== null && leniency === 'strict' && passes(shown.value as number)) {
     points.push({
@@ -523,7 +534,8 @@ function achievementStatus(
 ): TargetStatusResult {
   const { target, today } = input
   const { t, cmp } = achievementThreshold(target)
-  const { points: shown, partial, unlogged, failsForGood } = achievementPoints(input, span, inSpan)
+  const found = achievementPoints(input, span, inSpan)
+  const { points: shown, partial, failsForGood } = found
   const passedOf = (p: Point): boolean | null => {
     if (!p.judged) return null
     if (!meets(p.value, cmp, t)) return false
@@ -541,6 +553,8 @@ function achievementStatus(
   const points = shown.filter((p) => p.judged)
   const metPoint = points.find((p) => p.mayMeet && meets(p.value, cmp, t))
   const metOn = metPoint?.date ?? null
+  // Met is sticky: a logged 0 can no longer change anything.
+  const unlogged = found.unlogged && metOn === null
   const first = points[0]
   const last = points.at(-1)
   if (first === undefined || last === undefined) {
@@ -634,6 +648,12 @@ function earlyRead(target: StatusTarget, direction: Direction, v: number | null)
   return { decided: null, paced }
 }
 
+/** How far a rising period has come toward its low end; a 0 low end is met unless already failed. */
+function pacedProgress(lo: number, partial: number, read: EarlyRead): number {
+  if (lo <= 0) return read.decided === 'fail' ? 0 : 1
+  return clamp01(partial / lo)
+}
+
 function bucketMaintainStatus(
   input: StatusInput,
   span: Span,
@@ -649,8 +669,11 @@ function bucketMaintainStatus(
   const lastComplete = buckets.complete.at(-1)
   const history = { passed: judged.filter((j) => j.passed).length, judged: judged.length }
   const periods: StatusPeriod[] = judged.map((j) => toPeriod(j.bucket, j.passed, false))
-  if (buckets.leading !== null && buckets.leading.value !== null) {
-    periods.unshift(toPeriod(buckets.leading, null, true))
+  const { leading } = buckets
+  // Over and empty, it is no data like any other closed period nothing logged would pass.
+  const leadingUnlogged = leading !== null && leading.end < today && unloggedPass(leading, passes)
+  if (leading !== null && leading.value !== null && !leadingUnlogged) {
+    periods.unshift(toPeriod(leading, null, true))
   }
   const current = buckets.current
   if (current !== null && current.value !== null) periods.push(toPeriod(current, null, true))
@@ -682,7 +705,7 @@ function bucketMaintainStatus(
   const f = elapsedFraction(current, today)
   const partial = current.value ?? 0
   const expected = read.paced ? target.value * f : null
-  const progress = read.paced ? clamp01(partial / target.value) : periodProgress
+  const progress = read.paced ? pacedProgress(target.value, partial, read) : periodProgress
   const base = { ...fromHistory, current: current.value, expected, progress }
   if (read.decided === 'pass') return { ...base, status: 'maintained' }
   if (read.decided === 'fail') return { ...base, status: 'breached' }
