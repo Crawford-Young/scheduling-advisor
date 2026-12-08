@@ -54,6 +54,7 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
       startedOn: '2027-02-14',
       targetDate: null,
       archivedAt,
+      links: [],
       targets: [
         {
           id: 't1',

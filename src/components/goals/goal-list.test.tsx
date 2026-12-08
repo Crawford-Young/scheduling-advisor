@@ -26,6 +26,7 @@ const GOALS: GoalView[] = [
     status: 'on_track',
     progressPercent: 60,
     targets: [TARGET],
+    habits: ['Run'],
   },
   {
     id: '22222222-2222-4222-8222-222222222222',
@@ -34,6 +35,7 @@ const GOALS: GoalView[] = [
     status: 'breached',
     progressPercent: 30,
     targets: [],
+    habits: [],
   },
 ]
 

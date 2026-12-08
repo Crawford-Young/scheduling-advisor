@@ -115,6 +115,8 @@ export interface GoalView {
   readonly status: TargetStatus
   readonly progressPercent: number
   readonly targets: readonly TargetView[]
+  /** The linked habits' (series') titles, by title. */
+  readonly habits: readonly string[]
 }
 
 type Period = Exclude<TargetWindow, 'entry'>
@@ -343,6 +345,7 @@ export function buildGoalView(
     status: rollUp.status,
     progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),
+    habits: goal.links.map((link) => link.title),
   }
 }
 
