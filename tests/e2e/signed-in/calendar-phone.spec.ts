@@ -511,7 +511,7 @@ test.describe('at 375px', () => {
   test('the Add menu opens from the keyboard and starts a new event', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
-    const add = page.getByRole('button', { name: 'Add' })
+    const add = page.getByRole('button', { name: 'Add', exact: true })
     await expectTapTarget(add, 'Add')
 
     await add.focus()
@@ -529,7 +529,7 @@ test.describe('at 375px', () => {
   test('closing the new event dialog returns focus to Add', async ({ page }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openView(page, '3day')
-    const add = page.getByRole('button', { name: 'Add' })
+    const add = page.getByRole('button', { name: 'Add', exact: true })
     await add.focus()
     await page.keyboard.press('Enter')
     await expect(page.getByRole('menuitem', { name: 'Event' })).toBeFocused()
@@ -662,6 +662,77 @@ test.describe('the phone default at 375px', () => {
     await expect(dayHeaders(page, '3day')).toHaveText(
       headerDays(addDays(today, -1), today, addDays(today, 1)),
     )
+  })
+})
+
+// Owner ruling (cybond-specs#18): Week by default on desktop, then the view
+// the person last picked, remembered per device and apart for phone and
+// desktop widths, so a phone-width pick never changes the desktop's.
+test.describe('the remembered view', () => {
+  /** Opens `/calendar` with no view or date and waits for `view`'s grid. */
+  async function openPlain(page: Page, view: View): Promise<void> {
+    await page.goto('/calendar')
+    await expect(viewRegion(page, view)).toBeVisible()
+    await expect(page).not.toHaveURL(/[?&]view=/)
+  }
+
+  /** Picks a view from the desktop header's switcher. */
+  async function switchTo(page: Page, view: View): Promise<void> {
+    await page
+      .getByRole('radiogroup', { name: 'Calendar view' })
+      .getByRole('radio', { name: VIEW_LABELS[view], exact: true })
+      .click()
+    await expect(viewRegion(page, view)).toBeVisible()
+  }
+
+  test.beforeEach(async ({ page }) => {
+    await page.clock.setFixedTime(new Date(`${await seededDay()}T12:20:00Z`))
+  })
+
+  test.describe('at 1280px', () => {
+    test.use({ viewport: DESKTOP_VIEWPORT })
+
+    test('opens on Week, then on the view last picked, which a phone width does not get', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await openPlain(page, 'week')
+      await expect(page.getByRole('radio', { name: 'Week', exact: true })).toHaveAttribute(
+        'aria-checked',
+        'true',
+      )
+
+      await switchTo(page, 'day')
+      await page.reload()
+      await expect(viewRegion(page, 'day')).toBeVisible()
+      await openPlain(page, 'day')
+
+      await page.setViewportSize(PHONE_VIEWPORT)
+      await openPlain(page, '3day')
+      await expect(viewMenu(page)).toHaveAccessibleName('Calendar view, 3 days')
+    })
+  })
+
+  test.describe('at 375px', () => {
+    test.use({ viewport: PHONE_VIEWPORT })
+
+    test('a phone remembers its own pick, which neither reaches a desktop width nor beats the URL', async ({
+      page,
+    }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      await openPlain(page, '3day')
+
+      await chooseView(page, 'month')
+      await openPlain(page, 'month')
+
+      await page.setViewportSize(DESKTOP_VIEWPORT)
+      await openPlain(page, 'week')
+
+      await page.setViewportSize(PHONE_VIEWPORT)
+      await openPlain(page, 'month')
+      await page.goto('/calendar?view=day')
+      await expect(viewRegion(page, 'day')).toBeVisible()
+    })
   })
 })
 
