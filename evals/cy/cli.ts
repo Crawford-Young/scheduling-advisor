@@ -83,7 +83,7 @@ const CHECKS_FILE = 'checks.jsonl'
 const GRADES_FILE = 'grades.jsonl'
 const MEASUREMENT_FILE = 'measurement.json'
 const MEASUREMENT_VERSION = 1
-/** The stated margin over the measured p95 that a request is reserved at once a measurement exists. */
+/** The stated margin over the measured p95 that a case's hold is sized at; a request is always reserved at its full worst case. */
 const MEASURED_MARGIN = 1.5
 /** Files only a spending run writes: with one present, a missing ledger is refused. */
 const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
@@ -125,7 +125,7 @@ const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
   --repeats <n>        runs per case and model
   --concurrency <n>    requests in flight at once (sweep, grade)
   --cap-usd <n>        a spend cap below the configured one; it can never raise it
-  --measurement <file> the measurement a sweep reserves from (default: measurement.json in --results)
+  --measurement <file> the measurement a sweep sizes its holds from (default: measurement.json in --results)
   --cases-planned <n>  the number of cases measure forecasts for (default: the cases found)
 
 The API key is read from ${API_KEY_ENV} in the environment, and from no other variable: with --confirm-spend to send, and by ${KEY_CHECK_MODE} to search for it.`
@@ -175,7 +175,7 @@ const measuredRequestSchema = measuredUsageSchema.extend({
   estimatedInputTokens: z.number().int().positive(),
 })
 
-/** What `measure` saw, per model: the file a later sweep reserves from. */
+/** What `measure` saw, per model: the file a later sweep sizes its holds from. */
 const measurementSchema = z.object({
   version: z.literal(MEASUREMENT_VERSION),
   models: z
@@ -403,7 +403,8 @@ function readMeasurement(options: Options): Measurement | null {
 }
 
 /**
- * What a request on `model` is reserved at once a measurement exists: the
+ * What a request on `model` is held at once a measurement exists (its
+ * reservation stays its full worst case): the
  * largest measured output (the p95 of so few requests is the largest) and the
  * largest measured share of the input estimate. A model that was not measured
  * itself takes the largest across the ones that were.
@@ -909,7 +910,7 @@ function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerVie
   ]
   if (forecast.measured) {
     lines.push(
-      `Measured turns: ${usd(forecast.measured.turns)} (each request reserved at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
+      `Measured turns: ${usd(forecast.measured.turns)} (each request is still reserved at its full worst case when it is sent; held per request at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
       `Measured grading reserve: ${usd(forecast.measured.grading)} (${measuredGraderMicro(ctx) === null ? `${config.graderModel} was not measured: one worst-case grader call per turn, for a reply up to the measured bound` : `one grader call per turn at the measured grader call x ${MEASURED_MARGIN}, never above its worst case`}; a grader retry is paid from free budget or not sent)`,
       `Measured total: ${usd(forecast.measured.total)} (measured: turns + grading reserve, what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
       `In-flight margin: ${usd(forecast.measured.margin)} (left free beside each case's hold, as the ledger requires before it holds one: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,

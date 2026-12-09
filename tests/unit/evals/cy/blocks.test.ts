@@ -384,7 +384,7 @@ describe('measured reservation', () => {
     expect(text).toContain('Sweep forecast for 30 case(s) x 3 model(s) x 2 repeat(s)')
   })
 
-  it('a sweep in the same directory, or given --measurement, prints both forecasts and reserves from the measured one', async () => {
+  it('a sweep in the same directory, or given --measurement, prints both forecasts and sizes its holds from the measured one', async () => {
     const m = await measured()
     const fromFile = ['--measurement', path.join(m.results, 'measurement.json')]
     const elsewhere = ['--cases', m.base[1]!, '--results', path.join(tmpdir(), 'cy-none')]
@@ -396,6 +396,9 @@ describe('measured reservation', () => {
       expect(lines[at + 1]).toMatch(
         /^Measured turns: \$[\d.]+ \(.*largest measured usage x 1\.5, never above 100 output tokens; with 4 measured requests the p95 is the largest\)/,
       )
+      // The measurement sizes the holds; every request is still reserved at its full worst case.
+      expect(lines[at + 1]).toContain('held per request at the largest measured usage x 1.5')
+      expect(lines[at + 1]).toContain('each request is still reserved at its full worst case')
       expect(lines[at + 2]).toMatch(/^Measured grading reserve: \$/)
       expect(lines[at + 3]).toMatch(/^Measured total: \$/)
       expect(dollars(lines, 'Measured total:')).toBeLessThan(dollars(lines, 'Worst case total:'))
