@@ -12,6 +12,7 @@ import {
 const NY = 'America/New_York'
 const LA = 'America/Los_Angeles'
 const TOKYO = 'Asia/Tokyo'
+const SANTIAGO = 'America/Santiago'
 const HOUR_MS = 60 * 60 * 1000
 const WEEK_MS = 7 * 24 * HOUR_MS
 
@@ -92,6 +93,38 @@ describe('zonedWeekBoundsForDay', () => {
     const { start } = zonedWeekBoundsForDay('UTC', { year: 2026, month: 0, day: 1 })
 
     expect(start).toEqual(at('2025-12-28T00:00:00.000Z'))
+  })
+
+  // #150: Santiago springs forward at Sunday 2026-09-06 00:00 (UTC-4) straight
+  // to 01:00 (UTC-3), so that Sunday has no midnight. Its week opens at the
+  // first instant of the day, 04:00Z, never at 03:00Z (Saturday 23:00 local).
+  describe('a week whose Sunday midnight is skipped by DST (#150)', () => {
+    const FIRST_INSTANT_OF_SUNDAY = at('2026-09-06T04:00:00.000Z')
+
+    it("opens at the skipped Sunday's first instant and is an hour short", () => {
+      const { start, end } = zonedWeekBoundsForDay(SANTIAGO, { year: 2026, month: 8, day: 9 })
+
+      expect(start).toEqual(FIRST_INSTANT_OF_SUNDAY)
+      expect(end).toEqual(at('2026-09-13T03:00:00.000Z'))
+      expect(end.getTime() - start.getTime()).toBe(WEEK_MS - HOUR_MS)
+    })
+
+    it('closes the week before at that same instant, a full seven days long', () => {
+      const { start, end } = zonedWeekBoundsForDay(SANTIAGO, { year: 2026, month: 8, day: 2 })
+
+      expect(start).toEqual(at('2026-08-30T04:00:00.000Z'))
+      expect(end).toEqual(FIRST_INSTANT_OF_SUNDAY)
+      expect(end.getTime() - start.getTime()).toBe(WEEK_MS)
+    })
+
+    it('puts the last Saturday millisecond and the first Sunday instant in adjoining weeks', () => {
+      const lastOfSaturday = new Date(FIRST_INSTANT_OF_SUNDAY.getTime() - 1)
+
+      expect(zonedWeekBounds(lastOfSaturday, SANTIAGO).end).toEqual(FIRST_INSTANT_OF_SUNDAY)
+      expect(zonedWeekBounds(FIRST_INSTANT_OF_SUNDAY, SANTIAGO).start).toEqual(
+        FIRST_INSTANT_OF_SUNDAY,
+      )
+    })
   })
 })
 

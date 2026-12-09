@@ -53,6 +53,20 @@ vi.mock('@/components/chat/action-confirm-card', () => ({
     </div>
   ),
 }))
+vi.mock('@/components/chat/measure-proposal-card', () => ({
+  MeasureProposalCard: ({
+    proposal,
+    append,
+  }: {
+    proposal: { measureName: string; amount: string; date: string }
+    append?: (message: { role: 'user'; content: string }) => void
+  }) => (
+    <div data-testid="measure-proposal">
+      <span>{`${proposal.measureName} | ${proposal.amount} | ${proposal.date}`}</span>
+      <button onClick={() => append?.({ role: 'user', content: '[DENY]' })}>measure-deny</button>
+    </div>
+  ),
+}))
 vi.mock('@/components/chat/event-proposal-card', () => ({
   EventProposalCard: ({
     title,
@@ -118,6 +132,15 @@ function makeInvocation(toolName: string, result: unknown) {
   return { toolCallId: 'tc1', toolName, args: {}, state: 'result' as const, result }
 }
 
+const MEASURE_PROPOSAL = {
+  measureId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  measureName: 'Body weight',
+  value: 79.4,
+  unit: 'kg',
+  date: '2027-02-14',
+  amount: '79.4 kg',
+}
+
 // Every live chat tool, the legacy card tools old persisted messages still
 // carry, and names the renderer has never known, with an output it can draw.
 const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
@@ -129,6 +152,7 @@ const TOOL_OUTPUTS: readonly (readonly [string, unknown])[] = [
   ['deleteEvent', { id: 'e1' }],
   ['proposeAction', { action: 'Run', entityType: 'event' }],
   ['proposeEvent', { title: 'Standup', date: '2026-06-02', start: '09:00', end: '10:00' }],
+  ['proposeMeasureEntry', MEASURE_PROPOSAL],
   ['showWeekCalendar', { weekStart: '2026-06-02', events: [] }],
   ['showScheduleSuggestion', {}],
   ['showLifeBalance', {}],
@@ -146,7 +170,36 @@ describe('rendersToolResult', () => {
     const { container } = render(
       <ToolResultRenderer toolInvocation={makeInvocation(toolName, result)} />,
     )
-    expect(rendersToolResult(toolName)).toBe(container.childElementCount > 0)
+    expect(rendersToolResult(toolName, result)).toBe(container.childElementCount > 0)
+  })
+
+  // A refused proposal (unknown or foreign measure, bad day or unit) is an
+  // error for the model to read: no card, and no empty Cy row for it.
+  it.each([
+    ['a tool error', { error: 'Measure not found' }],
+    ['an output that is not a proposal', { ...MEASURE_PROPOSAL, measureId: 'not-a-guid' }],
+    ['an output with an extra key', { ...MEASURE_PROPOSAL, html: '<b>hi</b>' }],
+  ])('draws no measure card for %s', (_label, result) => {
+    const { container } = render(
+      <ToolResultRenderer toolInvocation={makeInvocation('proposeMeasureEntry', result)} />,
+    )
+    expect(container.childElementCount).toBe(0)
+    expect(rendersToolResult('proposeMeasureEntry', result)).toBe(false)
+  })
+
+  it('draws the measure card with the parsed proposal and the chat append', async () => {
+    const append = vi.fn()
+    render(
+      <ToolResultRenderer
+        toolInvocation={makeInvocation('proposeMeasureEntry', MEASURE_PROPOSAL)}
+        append={append}
+      />,
+    )
+    expect(screen.getByTestId('measure-proposal')).toHaveTextContent(
+      'Body weight | 79.4 kg | 2027-02-14',
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'measure-deny' }))
+    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
   })
 
   it('draws nothing for the tools that only feed the model', () => {

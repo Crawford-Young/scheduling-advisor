@@ -164,6 +164,23 @@ describe('buildGoalView', () => {
     expect(t?.chart.line).toEqual({ lo: 77, hi: null })
   })
 
+  it("an entry chart of an achievement target carries the target's status for its dots", () => {
+    const lose = target({ kind: 'change', value: -5, baseline: 82, dueOn: '2027-04-04' })
+    const each = target({ id: 't2', kind: 'above', aggregation: 'latest', value: 70 })
+    const weekly = target({ id: 't3', kind: 'reach', comparator: 'gte', window: 'week', value: 9 })
+    const m = measure({ name: 'Weight', dimension: 'mass', entries: [entry('2027-02-14', 79.4)] })
+    const view = buildGoalView(goal([lose, each, weekly]), [m], '2027-02-15', DEFAULT_UNIT_PREFS)
+    // 79.4 kg has not reached 77 kg, so the entry itself reads not passed ...
+    expect(view.targets[0]?.chart.points.map((p) => p.passed)).toEqual([false])
+    // ... while the target is on track: the dots follow that, not the entry.
+    expect(view.targets[0]?.status).toBe('on_track')
+    expect(view.targets[0]?.chart.pointStatus).toBe('on_track')
+    // A maintain target's entries are each a pass or a breach of their own,
+    // and period bars are judged per period.
+    expect(view.targets[1]?.chart.pointStatus).toBeUndefined()
+    expect(view.targets[2]?.chart.pointStatus).toBeUndefined()
+  })
+
   it('a met reach target says when, and an up change reads "up"', () => {
     const reach = target({ kind: 'reach', comparator: 'gte', aggregation: 'max', value: 10 })
     const gain = target({ id: 't2', kind: 'change', value: 2, baseline: 1 })

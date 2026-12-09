@@ -13,14 +13,18 @@ export const ADVISOR_MAX_STEPS = 5
 // go through proposeEvent for user approval, whose card creates them. It keeps
 // updateEvent/deleteEvent (proposeAction-gated) and proposeEvent. There is no
 // habit create tool: habits arrive through proposeEvent (habits slice 8).
+// getGoals is read-only and session-bound (cybond-specs#39 slice 4);
+// proposeMeasureEntry writes nothing: its card logs the entry on the person's confirm.
 export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
   'getWeekSchedule',
   'getHabits',
+  'getGoals',
   'showWeekCalendar',
   'showScheduleSuggestion',
   'showLifeBalance',
   'proposeAction',
   'proposeEvent',
+  'proposeMeasureEntry',
   'updateEvent',
   'deleteEvent',
 ] as const

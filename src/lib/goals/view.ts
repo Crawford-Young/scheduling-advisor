@@ -91,6 +91,12 @@ export interface ChartModel {
   readonly points: readonly ChartPoint[]
   /** Set on a milestone's entry-window chart only; without it points are spaced evenly. */
   readonly timeline?: ChartTimeline
+  /**
+   * Set on an achievement target's entry chart: its dots take the target's
+   * status, because an entry short of the target is progress, not a miss.
+   * A maintain target's entries each pass or breach on their own.
+   */
+  readonly pointStatus?: TargetStatus
 }
 
 export interface TargetView {
@@ -399,12 +405,14 @@ function chartOf(
       inProgress: p.end >= today,
     }))
   const timeline = timelineOf(target, goal, m, points)
+  const entries = target.window === 'entry'
   return {
-    shape: target.window === 'entry' ? 'points' : 'bars',
+    shape: entries ? 'points' : 'bars',
     unit,
     line: { lo: display(m, lo), hi },
     points,
     ...(timeline === undefined ? {} : { timeline }),
+    ...(entries && ACHIEVEMENT_KINDS.has(target.kind) ? { pointStatus: result.status } : {}),
   }
 }
 

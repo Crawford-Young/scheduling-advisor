@@ -70,4 +70,53 @@ describe('buildSystemPrompt', () => {
     expect(sys).toMatch(/switch tracking on[^.]*from the Events page/i)
     expect(sys).toMatch(/calendar's \*\*Add\*\* menu[^.]*\*\*Habit\*\*/)
   })
+
+  // cybond-specs#39 slice 4: Cy proposes a measure entry; the person's confirm
+  // on the card is the only thing that logs it.
+  describe('measure entries and goals', () => {
+    const sys = buildSystemPrompt()
+
+    it('lists proposeMeasureEntry among the propose tools with its inputs', () => {
+      expect(sys).toMatch(/`proposeMeasureEntry\(measureId, value, unit\?, date\?\)`/)
+      expect(sys).toMatch(
+        /\*\*Propose tools\*\*[\s\S]*proposeMeasureEntry[\s\S]*\*\*Mutation tools\*\*/,
+      )
+    })
+
+    it('says the proposal writes nothing and the entry is logged only on the confirm', () => {
+      expect(sys).toMatch(/`proposeMeasureEntry`[^.]*writes nothing/i)
+      expect(sys).toMatch(/logged only (?:when|after) the user confirms/i)
+      expect(sys).toMatch(/never say (?:a value|an entry) is logged before/i)
+    })
+
+    it('takes the measure id and unit from getGoals and never makes one up', () => {
+      expect(sys).toMatch(/`measureId`[^.]*`getGoals`/)
+      expect(sys).toMatch(/never (?:invent|guess) a measure id/i)
+    })
+
+    it('documents [CONFIRMED] Logged: the entry is saved, acknowledge and do not propose again', () => {
+      expect(sys).toMatch(/\[CONFIRMED\] Logged/)
+      expect(sys).toMatch(/entry is already saved/i)
+      expect(sys).toMatch(/do not call `proposeMeasureEntry` again/i)
+    })
+
+    it('revises on [DENY] and treats a tool error as nothing shown', () => {
+      expect(sys).toMatch(/\[DENY\] reason: \.\.\.`[^.]*`proposeMeasureEntry` again/i)
+      expect(sys).toMatch(/error[^.]*no card was shown/i)
+    })
+
+    it('suggests habits for a goal as text, with at most one recurring proposeEvent on request', () => {
+      expect(sys).toMatch(/suggest[^.]*habits[^.]*as text/i)
+      expect(sys).toMatch(/one recurring `proposeEvent`/i)
+      expect(sys).toMatch(/link it to the goal from the goal's page/i)
+    })
+
+    it('says Cy cannot create, edit, archive, share or link goals', () => {
+      expect(sys).toMatch(/cannot create, edit, archive, share or link goals/i)
+    })
+
+    it('stays byte-stable across calls', () => {
+      expect(buildSystemPrompt()).toBe(sys)
+    })
+  })
 })

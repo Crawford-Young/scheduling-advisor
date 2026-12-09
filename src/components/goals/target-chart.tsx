@@ -1,8 +1,13 @@
 'use client'
 
 import * as React from 'react'
-import { daysBetween } from '@/lib/goals/status'
-import type { ChartModel, ChartPoint, ChartTimeline } from '@/lib/goals/view'
+import { daysBetween, type TargetStatus } from '@/lib/goals/status'
+import {
+  STATUS_LABEL,
+  type ChartModel,
+  type ChartPoint,
+  type ChartTimeline,
+} from '@/lib/goals/view'
 import { Button } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -39,6 +44,33 @@ const BAR_CLASS: Readonly<Record<Result, string>> = {
   missed: 'fill-destructive',
   'in-progress': 'fill-muted-foreground',
   'not-judged': 'fill-primary',
+}
+
+const PASSING_DOT = 'stroke-primary'
+const FAILED_DOT = 'stroke-destructive'
+
+/** An achievement target's dots: red only once the target itself is lost. */
+const STATUS_DOT_CLASS: Readonly<Record<TargetStatus, string>> = {
+  met: PASSING_DOT,
+  maintained: PASSING_DOT,
+  on_track: PASSING_DOT,
+  no_data: PASSING_DOT,
+  upcoming: PASSING_DOT,
+  behind: 'stroke-warning-text',
+  missed: FAILED_DOT,
+  breached: FAILED_DOT,
+}
+
+/** The target's status where the chart carries one, else the entry's own pass or breach. */
+function dotClass(chart: ChartModel, p: ChartPoint): string {
+  if (chart.pointStatus !== undefined) return STATUS_DOT_CLASS[chart.pointStatus]
+  return p.passed === false ? FAILED_DOT : PASSING_DOT
+}
+
+/** The table's Result text: the same rule as the dot, in the goal page's status wording. */
+function resultText(chart: ChartModel, p: ChartPoint): string {
+  if (chart.pointStatus !== undefined) return STATUS_LABEL[chart.pointStatus]
+  return RESULT_TEXT[resultOf(p)]
 }
 
 function resultOf(p: ChartPoint): Result {
@@ -178,7 +210,7 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
             y2={scale.y(p.value)}
             strokeWidth={DOT_WIDTH}
             strokeLinecap="round"
-            className={p.passed === false ? 'stroke-destructive' : 'stroke-primary'}
+            className={dotClass(chart, p)}
           />
         ))}
       {hi === null && (
@@ -280,7 +312,7 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
             <tr key={`${p.start}-${i}`} className="border-b last:border-0">
               <td className={cell}>{p.label}</td>
               <td className={cell}>{p.value}</td>
-              {judged && <td className={cell}>{RESULT_TEXT[resultOf(p)]}</td>}
+              {judged && <td className={cell}>{resultText(chart, p)}</td>}
             </tr>
           ))}
         </tbody>
