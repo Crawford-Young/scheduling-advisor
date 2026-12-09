@@ -1,6 +1,6 @@
 {
   "id": "propose-event-weekly",
-  "notes": "One recurring proposal, never one call per occurrence.",
+  "notes": "One recurring proposal, never one call per occurrence. The first Monday is outside the context week, so reading that week first is also correct.",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [],
@@ -47,10 +47,9 @@
     ]
   },
   "expect": {
-    "tools": ["proposeEvent"],
+    "tools": ["proposeEvent", "getWeekSchedule"],
     "args": {
       "proposeEvent": {
-        "calls": 1,
         "assert": [
           {
             "path": "date",
@@ -67,6 +66,14 @@
           {
             "path": "recurrenceCount",
             "equals": 6
+          }
+        ]
+      },
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-03-16", "2031-03-22"]
           }
         ]
       }

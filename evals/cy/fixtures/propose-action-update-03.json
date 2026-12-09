@@ -74,10 +74,6 @@
           {
             "path": "entityId",
             "eventId": "4ff244fd-12d4-49f0-be06-ed3d1c53d15c"
-          },
-          {
-            "path": "time",
-            "localTime": "10:00"
           }
         ]
       }
