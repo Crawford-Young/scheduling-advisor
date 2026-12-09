@@ -585,6 +585,9 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       .map(({ evalCase }) => evalCase.id),
   )
   const dropped = [...turns.values()].filter((turn) => incomplete.has(turn.caseId))
+  const graderPrice = requirePrices(config, [config.graderModel])[config.graderModel]!
+  /** Per whole case, the turns the grader owes an answer for. */
+  const gradable = new Map<string, string[]>()
   for (const turn of turns.values()) {
     if (incomplete.has(turn.caseId)) continue
     const evalCase = cases.find((candidate) => candidate.id === turn.caseId)
@@ -603,6 +606,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     const result = await runDeterministicChecks(evalCase, response)
     if (result.pass) passed += 1
     const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
+    if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
     checkLines.push(JSON.stringify({ key: turn.key, ...meta, ...result }))
     // A refusal has no reply to grade and a truncated turn only part of one:
     // each stays the outcome it is and is never graded as a normal reply.
@@ -610,13 +614,27 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       ungraded.push(result.outcome)
       continue
     }
+    gradable.get(turn.caseId)!.push(turn.key)
     // An already graded turn is not paid for twice.
     if (!graded.has(turn.key)) {
+      const request = graderRequest(ctx, evalCase, response)
       // The task carries the turn's model for the record only: the grader never sees it.
       tasks.push({
         key: `grade:${turn.key}`,
         meta,
-        request: graderRequest(ctx, evalCase, response),
+        request,
+        // Paid from the reserve the sweep held back for this case; a call the
+        // reserve does not cover needs free budget, or it is not sent.
+        draw: {
+          kind: 'grading',
+          label: turn.caseId,
+          plannedMicroUsd: worstCaseMicroUsd(
+            graderPrice,
+            request.estimatedInputTokens,
+            request.maxOutputTokens,
+          ),
+          releaseUnused: false,
+        },
       })
     }
   }
@@ -641,15 +659,25 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
         ? parseGrade(record.response.text)
         : { status: 'failed' as const }
       counts[outcome.status] += 1
+      if (outcome.status !== 'failed') graded.add(record.key.slice('grade:'.length))
       ctx.append(GRADES_FILE, {
         ...recordLine(record, { graderModel: record.model, ...outcome }),
         key: record.key.slice('grade:'.length),
         model: undefined,
       })
     },
-    report: async () => [
-      `Rubric grades: ${counts.graded} graded, ${counts.unparseable} unparseable, ${counts.failed} failed`,
-    ],
+    report: async (_records, ledger) => {
+      // A case with nothing left to grade needs no reserve: what it did not use is free again.
+      for (const [caseId, keys] of gradable) {
+        if (!ledger.blocked && keys.every((key) => graded.has(key))) {
+          ledger.releaseHold('grading', caseId)
+        }
+      }
+      return [
+        `Rubric grades: ${counts.graded} graded, ${counts.unparseable} unparseable, ${counts.failed} failed`,
+        `Grading reserve still held: ${usd(ledger.heldUsd)} (for turns not graded yet).`,
+      ]
+    },
   }
 }
 

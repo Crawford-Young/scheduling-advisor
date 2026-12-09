@@ -206,3 +206,104 @@ describe('case blocks', () => {
     )
   })
 })
+
+describe('grading reserve', () => {
+  function readLedgerFile(results: string): {
+    capMicroUsd: number
+    spentMicroUsd: number
+    holds?: { kind: string; label: string; microUsd: number }[]
+  } {
+    return JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8'))
+  }
+
+  it('prints turns, grading reserve and total on separate lines of a dry run', async () => {
+    const { lines } = await run([
+      'sweep',
+      '--cases',
+      casesDir(),
+      '--results',
+      path.join(tmpdir(), 'cy-none'),
+    ])
+    const at = lines.findIndex((line) => line.startsWith('Worst case: $'))
+    expect(lines[at + 1]).toMatch(/^Grading reserve: \$\d+\.\d{4} /)
+    expect(lines[at + 2]).toMatch(/^Worst case total: \$\d+\.\d{4} \(turns \+ grading reserve\)$/)
+    expect(dollars(lines, 'Worst case total:')).toBeCloseTo(
+      dollars(lines, 'Worst case: $') + dollars(lines, 'Grading reserve:'),
+      3,
+    )
+  })
+
+  it('is held per case as its own kind by the sweep, and used up and released by grade', async () => {
+    const cases = casesDir()
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-reserve-'))
+    const base = ['--cases', cases, '--results', results]
+
+    await run(['sweep', ...base, '--confirm-spend'])
+    const held = readLedgerFile(results).holds!
+    expect(held.map((hold) => hold.kind)).toEqual(['grading', 'grading', 'grading'])
+    expect(new Set(held.map((hold) => hold.label))).toEqual(
+      new Set(loadCases(cases).map(({ id }) => id)),
+    )
+    const resweep = await run(['sweep', ...base])
+    expect(dollars(resweep.lines, 'Grading reserve:')).toBe(0)
+
+    const graded = await run(['grade', ...base, '--confirm-spend'])
+
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.sent).toHaveLength(3 * TURNS_PER_CASE)
+    expect(readLedgerFile(results).holds).toBeUndefined()
+    expect(graded.lines).toContain(
+      'Grading reserve still held: $0.0000 (for turns not graded yet).',
+    )
+  })
+
+  it('keeps measure + sweep + grade under one cap when every request is billed its maximum', async () => {
+    const cases = casesDir()
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-reserve-'))
+    const base = ['--cases', cases, '--results', results]
+    const total = dollars((await run(['sweep', ...base])).lines, 'Worst case total:')
+    const cap = ['--cap-usd', (total * 0.9).toFixed(4)]
+    const capMicro = Math.floor(Number(cap[1]) * MICRO)
+
+    expect((await run(['measure', ...base, ...cap, '--confirm-spend'])).code).toBe(EXIT_OK)
+    expect(readLedgerFile(results).spentMicroUsd).toBeLessThanOrEqual(capMicro)
+    const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'])
+    expect(swept.code).toBe(EXIT_CAP_REACHED)
+    const turns = recorded(results)
+    expect(turns.length % TURNS_PER_CASE).toBe(0)
+    expect(turns.length).toBeGreaterThan(0)
+    // No free budget at all from here on: grading can only be paid from the reserve.
+    const file = path.join(results, 'ledger.json')
+    const before = readLedgerFile(results)
+    const tight = before.spentMicroUsd + before.holds!.reduce((sum, hold) => sum + hold.microUsd, 0)
+    expect(tight).toBeLessThanOrEqual(capMicro)
+    writeFileSync(file, JSON.stringify({ ...before, capMicroUsd: tight }))
+    const graded = await run(['grade', ...base, ...cap, '--confirm-spend'])
+
+    // Every completed turn is graded inside the cap: the reserve was held back for it.
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.sent).toHaveLength(turns.length)
+    const ledger = readLedgerFile(results)
+    expect(ledger.capMicroUsd).toBe(tight)
+    expect(ledger.spentMicroUsd).toBeLessThanOrEqual(tight)
+  })
+
+  it('refuses a turn it has neither reserve nor headroom for, in a ledger written before holds existed', async () => {
+    const cases = casesDir()
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-reserve-'))
+    const base = ['--cases', cases, '--results', results]
+    await run(['sweep', ...base, '--confirm-spend'])
+    const file = path.join(results, 'ledger.json')
+    const { holds, ...old } = JSON.parse(readFileSync(file, 'utf8'))
+    expect(holds).toHaveLength(3)
+    // No reserve, and a cent of room: less than any grader call can cost.
+    writeFileSync(file, JSON.stringify({ ...old, capMicroUsd: old.spentMicroUsd + 10_000 }))
+
+    const graded = await run(['grade', ...base, '--confirm-spend'])
+
+    expect(graded.code).toBe(EXIT_CAP_REACHED)
+    expect(graded.sent).toEqual([])
+    expect(graded.lines.join('\n')).toContain('Spend cap reached: 12 request(s) not sent.')
+    expect(readLedgerFile(results).spentMicroUsd).toBe(old.spentMicroUsd)
+  })
+})
