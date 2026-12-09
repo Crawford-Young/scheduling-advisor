@@ -10,12 +10,18 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import { checkIns, events, eventSeries, goals, users } from '@/db/schema'
+import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
+import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
-import { CHECK_IN_WINDOW_DAYS, CHECK_IN_WINDOW_ERROR } from '@/server/core/check-ins'
+import {
+  CHECK_IN_WINDOW_DAYS,
+  CHECK_IN_WINDOW_ERROR,
+  EVENT_HAS_NO_TIME,
+  FIXED_DIDNT_ERROR,
+} from '@/server/core/check-ins'
 import {
   FIXED_EVENT_ERROR,
   deleteEventFor,
@@ -42,6 +48,8 @@ const EVERY_SCOPE: readonly McpScope[] = ['cybond.read', 'cybond.write', 'cybond
 const CHECKINS_ONLY: readonly McpScope[] = ['cybond.checkins']
 const MS_PER_HOUR = 3_600_000
 const HOURS_PER_DAY = 24
+const ISO_DATE_LENGTH = 10
+const ANSWERS = ['did', 'didnt'] as const
 const SKIPPED = 'skipped'
 const NOT_FOUND = 'Not found'
 const EVENT_NOT_FOUND = 'Event not found'
@@ -102,6 +110,11 @@ function hoursFromNow(hours: number): Date {
 
 function daysAgo(days: number): Date {
   return hoursFromNow(-days * HOURS_PER_DAY)
+}
+
+/** The UTC date `days` days back (the actor's zone is UTC), as `rate_day` takes it. */
+function dateDaysAgo(days: number): string {
+  return daysAgo(days).toISOString().slice(0, ISO_DATE_LENGTH)
 }
 
 /** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
@@ -205,6 +218,14 @@ async function answersOf(eventId: string): Promise<SavedAnswer[]> {
     const [first] = row.results as unknown as { status: string; note?: string }[]
     return [first?.status, first?.note] satisfies SavedAnswer
   })
+}
+
+async function ratingsOf(userId: string, date: string): Promise<number[]> {
+  const rows = await db
+    .select({ rating: dayRatings.rating })
+    .from(dayRatings)
+    .where(and(eq(dayRatings.userId, userId), eq(dayRatings.date, date)))
+  return rows.map((row) => row.rating)
 }
 
 async function seedSeries(values: NewSeries = {}, userId: string = OWNER): Promise<string> {
@@ -582,6 +603,212 @@ describe('another user’s event', () => {
     expect(await eventRow(id)).toEqual(theirs)
     expect(await seriesExists(seriesId)).toBe(true)
     expect(await answersOf(id)).toEqual([['done', 'kept note']])
+  })
+})
+
+describe('log_check_in: the fixed rule, the window and an event with no time', () => {
+  it.each([
+    ['checkins alone', CHECKINS_ONLY],
+    ['every scope', EVERY_SCOPE],
+  ])('%s: a didnt on a fixed event that is not tracked is refused', async (_what, scopes) => {
+    const event = await seedEvent({ fixed: true })
+
+    expectRefused(
+      await call('log_check_in', { eventId: event.id, answer: 'didnt' }, actor(scopes)),
+      FIXED_DIDNT_ERROR,
+    )
+
+    expect(await eventRow(event.id)).toEqual(event)
+    expect(await answersOf(event.id)).toEqual([])
+  })
+
+  it('a didnt on a fixed event that is tracked is saved', async () => {
+    const event = await seedEvent({ fixed: true, tracked: true, status: 'completed' })
+
+    expectSaved(await call('log_check_in', { eventId: event.id, answer: 'didnt', note: 'No' }))
+
+    expect(await eventRow(event.id)).toEqual({
+      ...event,
+      status: 'pending',
+      updatedAt: expect.any(Date),
+    })
+    expect(await answersOf(event.id)).toEqual([[SKIPPED, 'No']])
+  })
+
+  it.each<[string, NewEvent]>([
+    ['has not started', { startAt: hoursFromNow(1), endAt: hoursFromNow(2) }],
+    [
+      'ended before the window',
+      { startAt: daysAgo(CHECK_IN_WINDOW_DAYS + 2), endAt: daysAgo(CHECK_IN_WINDOW_DAYS + 1) },
+    ],
+    [
+      'has no end and started before the window',
+      { startAt: daysAgo(CHECK_IN_WINDOW_DAYS + 1), endAt: null },
+    ],
+  ])('an event that %s is refused for either answer', async (_what, times) => {
+    const event = await seedEvent(times)
+
+    for (const answer of ANSWERS) {
+      expectRefused(
+        await call('log_check_in', { eventId: event.id, answer }),
+        CHECK_IN_WINDOW_ERROR,
+      )
+    }
+
+    expect(await eventRow(event.id)).toEqual(event)
+    expect(await answersOf(event.id)).toEqual([])
+  })
+
+  it('an event with no end is read by its start: inside the window it is saved', async () => {
+    const event = await seedEvent({ endAt: null })
+
+    expectSaved(await call('log_check_in', { eventId: event.id, answer: 'did' }))
+
+    expect(await eventRow(event.id)).toMatchObject({ status: 'completed', endAt: null })
+    expect(await answersOf(event.id)).toEqual([['done', undefined]])
+  })
+
+  it('the person’s own auto-delete setting shortens the window', async () => {
+    await db.insert(calendarPrefs).values({ userId: OTHER, ttlDays: 1 })
+    const old = await seedEvent({ startAt: daysAgo(3), endAt: daysAgo(2) }, OTHER)
+    const recent = await seedEvent({}, OTHER)
+    const as = actor(EVERY_SCOPE, OTHER)
+
+    expectRefused(
+      await call('log_check_in', { eventId: old.id, answer: 'did' }, as),
+      CHECK_IN_WINDOW_ERROR,
+    )
+    expectSaved(await call('log_check_in', { eventId: recent.id, answer: 'did' }, as))
+
+    expect(await eventRow(old.id)).toEqual(old)
+    expect(await answersOf(old.id)).toEqual([])
+    expect(await eventRow(recent.id)).toMatchObject({ status: 'completed' })
+  })
+})
+
+describe('an event with no time', () => {
+  it('create_event stores one, update_event renames it and log_check_in refuses it', async () => {
+    const created = await call('create_event', { title: 'Someday' })
+    expectSaved(created)
+    const { id } = created.structuredContent!.event as { id: string }
+    expect(await eventRow(id)).toMatchObject({ userId: OWNER, startAt: null, endAt: null })
+
+    expectSaved(await call('update_event', { id, scope: 'this', title: 'One day' }))
+    const renamed = await eventRow(id)
+    expect(renamed).toMatchObject({ title: 'One day', startAt: null, endAt: null })
+
+    for (const answer of ANSWERS) {
+      expectRefused(await call('log_check_in', { eventId: id, answer }), EVENT_HAS_NO_TIME)
+    }
+    expect(await eventRow(id)).toEqual(renamed)
+    expect(await answersOf(id)).toEqual([])
+  })
+})
+
+describe('rate_day', () => {
+  it('stores the rating for the actor alone, and a second call replaces it', async () => {
+    const date = dateDaysAgo(1)
+
+    const reply = await call('rate_day', { date, rating: 4 })
+    expectSaved(reply)
+    expect(reply.structuredContent).toMatchObject({ date, rating: 4 })
+    expect(await ratingsOf(OWNER, date)).toEqual([4])
+
+    expectSaved(await call('rate_day', { date, rating: 2 }))
+    expect(await ratingsOf(OWNER, date)).toEqual([2])
+    expect(await ratingsOf(OTHER, date)).toEqual([])
+  })
+
+  it.each([
+    ['after today', -2, FUTURE_DATE_ERROR],
+    ['before the rating window', RATING_EDIT_DAYS_BACK + 2, STALE_DATE_ERROR],
+  ])('a date %s is refused and no rating is stored', async (_what, daysBack, message) => {
+    const date = dateDaysAgo(daysBack)
+
+    expectRefused(await call('rate_day', { date, rating: 4 }), message)
+
+    expect(await ratingsOf(OWNER, date)).toEqual([])
+  })
+})
+
+describe('update_event with scope series', () => {
+  it('changes the named event, the upcoming pending occurrences and the series row', async () => {
+    const id = await seedSeries({ location: 'Gym' })
+    const next = { seriesId: id, location: 'Gym' }
+    const named = await seedEvent({ ...next, startAt: hoursFromNow(24), endAt: hoursFromNow(25) })
+    const second = await seedEvent({ ...next, startAt: hoursFromNow(48), endAt: hoursFromNow(49) })
+    const done = await seedEvent({
+      ...next,
+      startAt: hoursFromNow(72),
+      endAt: hoursFromNow(73),
+      status: 'completed',
+    })
+    const past = await seedEvent(next)
+
+    const reply = await call('update_event', {
+      id: named.id,
+      scope: 'series',
+      title: 'Renamed',
+      location: null,
+    })
+
+    expectSaved(reply)
+    expect(reply.structuredContent).toMatchObject({ updated: 2 })
+    for (const row of [named, second]) {
+      expect(await eventRow(row.id)).toEqual({
+        ...row,
+        title: 'Renamed',
+        location: null,
+        updatedAt: expect.any(Date),
+      })
+    }
+    // Upcoming but completed, and pending but past: neither is in reach.
+    expect(await eventRow(done.id)).toEqual(done)
+    expect(await eventRow(past.id)).toEqual(past)
+    expect(await seriesRowOf(id)).toMatchObject({
+      title: 'Renamed',
+      location: null,
+      fixed: false,
+      startMinutes: 600,
+      durationMin: 60,
+    })
+  })
+
+  it('a move shifts every upcoming occurrence, and the series rule, by the same amount', async () => {
+    const id = await seedSeries()
+    const named = await seedEvent({
+      seriesId: id,
+      startAt: hoursFromNow(24),
+      endAt: hoursFromNow(25),
+    })
+    const second = await seedEvent({
+      seriesId: id,
+      startAt: hoursFromNow(48),
+      endAt: hoursFromNow(49),
+    })
+    const past = await seedEvent({ seriesId: id, status: 'completed' })
+    const later = (from: Date, hours: number): Date =>
+      new Date(from.getTime() + hours * MS_PER_HOUR)
+
+    // An hour later, and half an hour longer.
+    const reply = await call('update_event', {
+      id: named.id,
+      scope: 'series',
+      startAt: later(named.startAt!, 1).toISOString(),
+      endAt: later(named.endAt!, 1.5).toISOString(),
+    })
+
+    expectSaved(reply)
+    expect(reply.structuredContent).toMatchObject({ updated: 2 })
+    for (const row of [named, second]) {
+      expect(await eventRow(row.id)).toMatchObject({
+        title: 'Seeded',
+        startAt: later(row.startAt!, 1),
+        endAt: later(row.endAt!, 1.5),
+      })
+    }
+    expect(await eventRow(past.id)).toEqual(past)
+    expect(await seriesRowOf(id)).toMatchObject({ startMinutes: 660, durationMin: 90 })
   })
 })
 
