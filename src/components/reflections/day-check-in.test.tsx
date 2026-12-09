@@ -1339,6 +1339,81 @@ describe('DayCheckIn — goal values', () => {
         expect(setRatingMock).not.toHaveBeenCalled()
       })
 
+      // Stored 4 with a note, "Clear rating", "Save check-in" (the clear is in
+      // flight), a new pick, more text, then away: the clear removes the note,
+      // and the note's own save never writes a rating the server does not hold.
+      it('writes nothing when the card goes away with a new pick and text while a saved clear is in flight', async () => {
+        let land: (result: unknown) => void = () => undefined
+        clearRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+        const { unmount } = render(day(4, 'abc'))
+        fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+        await pressSave()
+        expect(clearRatingMock).toHaveBeenCalledTimes(1)
+        rate(3)
+        fireEvent.change(noteBox(), { target: { value: 'abcd' } })
+        unmount()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land({ data: { date: '2026-12-07' } })
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+      })
+
+      it('saves that text with the stored rating when the clear in flight is refused', async () => {
+        let land: (result: unknown) => void = () => undefined
+        clearRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+        const { unmount } = render(day(4, 'abc'))
+        fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+        await pressSave()
+        rate(3)
+        fireEvent.change(noteBox(), { target: { value: 'abcd' } })
+        unmount()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        land({ error: 'Too many requests' })
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: 'abcd' })
+      })
+
+      it('writes nothing more when a first save is in flight, the rating is cleared and the card goes away', async () => {
+        let land: (result: unknown) => void = () => undefined
+        setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+        const { unmount } = render(day(null, null))
+        rate(4)
+        fireEvent.change(noteBox(), { target: { value: 'abc' } })
+        await pressSave()
+        fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+        unmount()
+        land({ data: { date: '2026-12-07', rating: 4 } })
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: 'abc' })
+        expect(clearRatingMock).not.toHaveBeenCalled()
+      })
+
+      // The clear took the saved note, not the text typed beside a later pick.
+      it('keeps text typed beside a new pick when the clear lands, and the next save sends it', async () => {
+        let land: (result: unknown) => void = () => undefined
+        clearRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+        render(day(4, 'abc'))
+        fireEvent.click(screen.getByRole('button', { name: 'Clear rating' }))
+        await pressSave()
+        rate(3)
+        fireEvent.change(noteBox(), { target: { value: 'Typed after the clear' } })
+        await act(async () => land({ data: { date: '2026-12-07' } }))
+        await settle()
+        expect(noteBox()).toHaveValue('Typed after the clear')
+        expect(status()).toHaveTextContent('Not saved yet.')
+        expect(setRatingMock).not.toHaveBeenCalled()
+        await pressSave()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: '2026-12-07',
+          rating: 3,
+          note: 'Typed after the clear',
+        })
+        expect(status()).toHaveTextContent('Saved.')
+      })
+
       it('writes no note when the card goes away with the clear still unsaved', () => {
         const { unmount } = render(day(3, null))
         fireEvent.change(noteBox(), { target: { value: NOTE } })

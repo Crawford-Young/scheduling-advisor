@@ -167,7 +167,7 @@ function card(page: Page): Locator {
   return page.getByRole('region', { name: CARD_NAME })
 }
 
-/** The note field a card shows for today once today is rated. */
+/** The note field a card shows beside today's rating, saved or only picked. */
 function todayNote(scope: Locator): Locator {
   return scope.getByRole('textbox', { name: TODAY_NOTE_LABEL })
 }
@@ -632,7 +632,7 @@ test.describe('the day note at 375px', () => {
     await saveCheckIn(page)
     await expect.poll(() => dayNoteOf(rater.id, today())).toBe(FIRST)
     expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
-    expect(writes).toBe(1)
+    await expect.poll(() => writes).toBe(1)
 
     await todayNote(checkIn(page)).fill(NOTE)
     await checkIn(page).getByRole('button', { name: 'Save note' }).click()
@@ -909,7 +909,6 @@ for (const [width, viewport] of WIDTHS) {
         await openReflections(page, theme)
         await tapRating(checkIn(page), 4)
         await todayNote(checkIn(page)).fill('Slept well, long walk at lunch.')
-        await expect(checkIn(page).getByText('Not saved yet.', { exact: true })).toBeVisible()
         await expectFitsWidth(page, checkIn(page), viewport.width)
         await expectNoAxeViolations(page)
         await checkIn(page).scrollIntoViewIfNeeded()

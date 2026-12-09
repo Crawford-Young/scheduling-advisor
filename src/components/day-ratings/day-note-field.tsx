@@ -28,7 +28,10 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // shows, and a first note goes out with its rating in the host's one write) and
 // what the server holds as `stored`: "Save note" and the save made on going
 // away carry only a stored rating, so neither saves a pick nobody pressed Save
-// for, and "Save note" is not offered until a rating is stored.
+// for, and "Save note" is not offered until a rating is stored. It is told of
+// every rating write the host makes alone, a clear included (`ref.carry`): the
+// save made on going away waits for one that changes the rating, and follows a
+// clear that landed with nothing.
 
 /** The line a host announces once a note save landed. */
 export const NOTE_SAVED = 'Note saved.'
@@ -46,7 +49,8 @@ interface SentNote {
 
 /** A write of the day's rating in flight: this field's own, or its host's. */
 interface Flight {
-  readonly rating: DayRating
+  /** The rating it writes; null when it clears the day, and the note with it. */
+  readonly rating: DayRating | null
   /** The note it carries when the schema takes it; null when it carries none. */
   readonly note: SentNote | null
   /** Whether the server took it. */
@@ -86,11 +90,11 @@ export interface DayNoteFieldHandle {
    */
   readonly flush: (rating: DayRating) => Promise<string | null>
   /**
-   * The host's own write of `rating` alone is in flight until `write` settles
-   * (null when it saved), so the save made on going away never puts the older
-   * rating back over it.
+   * The host's own write of `rating` alone (null clears the day) is in flight
+   * until `write` settles (null when it saved; a rejection reads as refused),
+   * so the save made on going away never puts the older rating back over it.
    */
-  readonly carry: (rating: DayRating, write: Promise<string | null>) => void
+  readonly carry: (rating: DayRating | null, write: Promise<string | null>) => void
 }
 
 export interface DayNoteFieldProps {
@@ -145,11 +149,12 @@ export function DayNoteField({
   // not replace what has been typed since.
   const [ownNote, setOwnNote] = React.useState<SentNote | null>(null)
   // The note went with its rating's row: the field empties, and the server's
-  // echo of that removal is this field's own.
+  // echo of that removal is this field's own. Text beside a rating picked since
+  // (one the server does not hold) is not that note: it stays, unsaved.
   const [seenCleared, setSeenCleared] = React.useState(cleared)
   if (cleared !== seenCleared) {
     setSeenCleared(cleared)
-    setDraft('')
+    if (rating === null || rating === stored) setDraft('')
     setOwnNote({ note: null })
   }
   const waiting = saving || busy
@@ -194,7 +199,8 @@ export function DayNoteField({
       }
       if (flight === null || flight.rating === last.stored) return leave(last.stored)
       // A write in flight is changing the rating: which one the server holds is
-      // known once it lands, and this write goes after it.
+      // known once it lands, and this write goes after it. A clear that landed
+      // took the note with it, so nothing follows it.
       void flight.landed.then((landed) => leave(landed ? flight.rating : last.stored))
     }
   }, [])
@@ -203,16 +209,24 @@ export function DayNoteField({
   // (aria-disabled), so a second press arrives and must find the first one.
   const writing = React.useRef(false)
 
-  /** Holds a write of `rating` as in flight until it settles (null when it saved). */
+  /** Holds a write of `carried` as in flight until it settles (null when it saved). */
   function track(
-    rating: DayRating,
+    carried: DayRating | null,
     sent: SentNote | null,
     write: Promise<string | null>,
   ): Promise<string | null> {
-    flying.current = { rating, note: sent, landed: write.then((failure) => failure === null) }
-    return write.finally(() => {
-      flying.current = null
+    // A write that throws was not taken.
+    const landed = write.then(
+      (failure) => failure === null,
+      () => false,
+    )
+    const flight: Flight = { rating: carried, note: sent, landed }
+    flying.current = flight
+    // A later write may have taken its place by the time this one settles.
+    void landed.then(() => {
+      if (flying.current === flight) flying.current = null
     })
+    return write
   }
 
   /** The one note write: null when it saved, else the message to show. */

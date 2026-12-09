@@ -56,7 +56,10 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // its rating are one press and one write. The field's own "Save note" is
 // offered once a rating is stored and carries that stored rating; it and the
 // card's own save wait for each other. A cleared rating, saved or not, hides
-// the field, so no note write can bring the day back.
+// the field, and the field is told of a clear being saved like any other rating
+// write, so the save it makes on going away waits for that clear and writes
+// nothing once it landed, whatever was picked or typed since. While the card
+// stays, a clear that lands leaves text typed beside a rating picked since.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -409,8 +412,9 @@ export function DayCheckIn({
     if (!ratingDirty) return null
     const write = writeRating(date, rating)
     // The field is told, so text typed while this is in flight and saved on
-    // going away goes with the new rating, not the one being replaced.
-    if (rating !== null) noteField.current?.carry(rating, write)
+    // going away goes with the new rating, not the one being replaced, and
+    // with nothing after a clear.
+    noteField.current?.carry(rating, write)
     return write
   }
 
@@ -586,8 +590,8 @@ export function DayCheckIn({
         {/* The field shows for the rating picked, so a first note is saved with
             it by "Save check-in"; the note's own writes carry the stored rating.
             Keyed by day, and mounted around a cleared rating (told as soon as
-            it is cleared here, saved or not) so going away never brings the
-            day back. */}
+            it is cleared here, saved or not) and told of each rating write, so
+            going away never brings a cleared day back. */}
         <DayNoteField
           key={date}
           ref={noteField}
