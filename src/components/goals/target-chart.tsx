@@ -2,7 +2,12 @@
 
 import * as React from 'react'
 import { daysBetween, type TargetStatus } from '@/lib/goals/status'
-import type { ChartModel, ChartPoint, ChartTimeline } from '@/lib/goals/view'
+import {
+  STATUS_LABEL,
+  type ChartModel,
+  type ChartPoint,
+  type ChartTimeline,
+} from '@/lib/goals/view'
 import { Button } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -60,6 +65,12 @@ const STATUS_DOT_CLASS: Readonly<Record<TargetStatus, string>> = {
 function dotClass(chart: ChartModel, p: ChartPoint): string {
   if (chart.pointStatus !== undefined) return STATUS_DOT_CLASS[chart.pointStatus]
   return p.passed === false ? FAILED_DOT : PASSING_DOT
+}
+
+/** The table's Result text: the same rule as the dot, in the goal page's status wording. */
+function resultText(chart: ChartModel, p: ChartPoint): string {
+  if (chart.pointStatus !== undefined) return STATUS_LABEL[chart.pointStatus]
+  return RESULT_TEXT[resultOf(p)]
 }
 
 function resultOf(p: ChartPoint): Result {
@@ -301,7 +312,7 @@ function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
             <tr key={`${p.start}-${i}`} className="border-b last:border-0">
               <td className={cell}>{p.label}</td>
               <td className={cell}>{p.value}</td>
-              {judged && <td className={cell}>{RESULT_TEXT[resultOf(p)]}</td>}
+              {judged && <td className={cell}>{resultText(chart, p)}</td>}
             </tr>
           ))}
         </tbody>
