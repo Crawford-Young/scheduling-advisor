@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -313,6 +314,72 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(lines).toContain(`Cases: 1 from ${path.join(evalDir, 'fixtures')}`)
     expect(lines.join('\n')).toContain(`spent so far in ${path.join(evalDir, 'results')}`)
     expect(existsSync(path.join(evalDir, 'results'))).toBe(false)
+  })
+
+  describe('a spending run keeps its results outside the repository', () => {
+    const REPO_ROOT = path.resolve(EVAL_DIR, '..', '..')
+
+    async function confirmed(
+      mode: (typeof SPENDING_MODES)[number],
+      results: readonly string[],
+    ): Promise<{ code: number; lines: string[]; clients: number }> {
+      const lines: string[] = []
+      let clients = 0
+      const code = await main({
+        argv: [mode, '--confirm-spend', '--cases', twoCases(), ...results],
+        env: ENV,
+        out: (line) => lines.push(line),
+        createClient: () => {
+          clients += 1
+          throw new Error('no client may be built')
+        },
+        config: CONFIG,
+        evalDir: EVAL_DIR,
+        proc: NO_PROC,
+      })
+      return { code, lines, clients }
+    }
+
+    it.each(SPENDING_MODES)(
+      '%s refuses the default, a directory in the repository and a link into it',
+      async (mode) => {
+        const inside = path.join(REPO_ROOT, `cy-results-${mode}-never-created`)
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(EVAL_DIR, link)
+
+        for (const results of [[], ['--results', inside], ['--results', path.join(link, 'out')]]) {
+          const { code, lines, clients } = await confirmed(mode, results)
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toMatch(
+            /^Refused: --results .* is inside the repository at .*: a spending run keeps its ledger and records outside it/,
+          )
+          expect(clients).toBe(0)
+        }
+        expect(existsSync(inside)).toBe(false)
+        expect(existsSync(path.join(EVAL_DIR, 'results'))).toBe(false)
+        expect(existsSync(path.join(EVAL_DIR, 'out'))).toBe(false)
+      },
+    )
+
+    it('a dry run may still read a directory in the repository', async () => {
+      const lines: string[] = []
+
+      const code = await main({
+        argv: ['sweep', '--cases', twoCases(), '--results', path.join(REPO_ROOT, 'cy-dry-never')],
+        env: {},
+        out: (line) => lines.push(line),
+        createClient: () => {
+          throw new Error('a dry run builds no client')
+        },
+        config: CONFIG,
+        evalDir: EVAL_DIR,
+        proc: NO_PROC,
+      })
+
+      expect(code).toBe(EXIT_OK)
+      expect(lines.at(-1)).toMatch(/^Dry run: /)
+    })
   })
 
   it('with a config whose prices are unfilled refuses and creates nothing', async () => {

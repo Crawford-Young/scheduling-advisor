@@ -1,4 +1,11 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
@@ -111,7 +118,8 @@ const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
 
   --confirm-spend      send requests; without it the run is a dry run that prints the plan
   --cases <dir>        case files (default: the synthetic fixtures)
-  --results <dir>      ledger and records (default: evals/cy/results, git-ignored)
+  --results <dir>      ledger and records; with --confirm-spend it must be outside the repository
+                       (default: evals/cy/results, so a dry run only)
   --model <id>         the model measured by measure
   --models <a,b>       the models swept by sweep and estimated by measure
   --repeats <n>        runs per case and model
@@ -294,6 +302,21 @@ function numberFlag(
   return value
 }
 
+/** Where a write under `dir` would land: links resolved along the part of it that exists. */
+function realTarget(dir: string): string {
+  const resolved = path.resolve(dir)
+  // The filesystem root always exists, so the walk up ends.
+  return existsSync(resolved)
+    ? realpathSync(resolved)
+    : path.join(realTarget(path.dirname(resolved)), path.basename(resolved))
+}
+
+/** True when `dir` is `root` or lies under it, links followed. */
+function isInside(dir: string, root: string): boolean {
+  const relative = path.relative(realTarget(root), realTarget(dir))
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+}
+
 function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   const { values, positionals } = parseArgs({
     args: [...deps.argv],
@@ -336,11 +359,20 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
     ),
   ]
   if (sweepModels.length === 0) throw new Error('--models names no model')
+  const confirmSpend = values['confirm-spend'] === true
+  const resultsDir = values.results ?? path.join(deps.evalDir, 'results')
+  // The repository is public: a spending run never writes its ledger or records into it.
+  const repoRoot = path.resolve(deps.evalDir, '..', '..')
+  if (confirmSpend && isInside(resultsDir, repoRoot)) {
+    throw new Error(
+      `--results ${resultsDir} is inside the repository at ${repoRoot}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+    )
+  }
   return {
     mode,
-    confirmSpend: values['confirm-spend'] === true,
+    confirmSpend,
     casesDir: values.cases ?? path.join(deps.evalDir, 'fixtures'),
-    resultsDir: values.results ?? path.join(deps.evalDir, 'results'),
+    resultsDir,
     measureModel: values.model ?? config.measureModel,
     sweepModels,
     repeats: numberFlag('repeats', values.repeats, config.repeats, shape.repeats),
