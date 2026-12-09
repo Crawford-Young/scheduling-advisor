@@ -27,8 +27,7 @@ const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
-vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({ db: { select: mockSelect, update: mockUpdate } }))
 vi.mock('@/db/schema', () => ({
@@ -51,6 +50,7 @@ vi.mock('drizzle-orm', () => ({
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
+import { logger } from '@/lib/logger'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 
@@ -258,6 +258,57 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
 
     expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
     expect(mockUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs only the class name when the series row’s write throws: the error carries the title', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    readEditedAndSeries()
+    const failure = Object.assign(
+      new Error('Failed query: update "event_series" set "title" = $1 params: a secret title'),
+      { name: 'DrizzleQueryError', params: ['a secret title', SERIES_ID, USER_B] },
+    )
+    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockRejectedValueOnce(failure)
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'a secret title' } },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series row update failed after its occurrences changed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
+  })
+
+  it('logs a thrown value that is no Error as unknown, on the app’s unguarded path too', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    readEditedAndSeries()
+    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateWhere
+      .mockImplementationOnce(() =>
+        Object.assign(Promise.resolve(undefined), { returning: mockUpdateReturning }),
+      )
+      .mockImplementationOnce(() => Promise.reject('a secret title'))
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      fields: { title: 'a secret title' },
+    })
+
+    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series row update failed after its occurrences changed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
   })
 
   it('with unlessFixed, refuses a change that is not a move and leaves the series row alone', async () => {

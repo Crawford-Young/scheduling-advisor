@@ -3,8 +3,8 @@ import { z } from 'zod'
 import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { reportError } from '@/lib/report-error'
 import {
   SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
@@ -225,7 +225,11 @@ export async function updateSeriesOccurrencesFor(
         await write.where(seriesWritable)
       }
     } catch (err) {
-      reportError(err)
+      // The name only: a driver error holds the statement and its bound values, the title included.
+      logger.error(
+        { userId, seriesId, errorName: errorName(err) },
+        'Series row update failed after its occurrences changed',
+      )
       revalidateCalendar()
       return { error: SERIES_UPDATE_ERROR }
     }

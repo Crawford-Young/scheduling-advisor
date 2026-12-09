@@ -4,8 +4,8 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gt, notExists } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { reportError } from '@/lib/report-error'
 import {
   createDaySeriesSchema,
   createSeriesSchema,
@@ -392,14 +392,21 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         .set(carried)
         .where(futurePendingOccurrences(id, userId, now))
     } catch (err) {
-      reportError(err)
+      // The name only, here and below: a driver error holds the statement and its bound values.
+      logger.error(
+        { userId, seriesId: id, errorName: errorName(err) },
+        'Series occurrences update failed',
+      )
       try {
         await db
           .update(eventSeries)
           .set(revert)
           .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
       } catch (revertErr) {
-        reportError(revertErr)
+        logger.error(
+          { userId, seriesId: id, errorName: errorName(revertErr) },
+          'Series revert failed',
+        )
       }
       revalidatePath('/calendar')
       revalidatePath('/events')

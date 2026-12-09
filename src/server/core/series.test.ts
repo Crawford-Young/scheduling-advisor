@@ -35,8 +35,7 @@ const mockGenerateEventsForSeries = vi.hoisted(() => vi.fn().mockResolvedValue(0
 
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
-vi.mock('@/lib/report-error', () => ({ reportError: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/server/generation', () => ({ generateEventsForSeries: mockGenerateEventsForSeries }))
 vi.mock('@/server/sharing-defaults', () => ({
@@ -70,6 +69,7 @@ vi.mock('drizzle-orm', () => ({
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
+import { logger } from '@/lib/logger'
 import {
   SERIES_FIXED,
   createDaySeriesFor,
@@ -226,6 +226,42 @@ describe('updateSeriesFor', () => {
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
     expect(mockDeleteWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+  })
+})
+
+describe('updateSeriesFor when the occurrences’ write fails', () => {
+  const failure = (text: string): Error =>
+    Object.assign(new Error(`Failed query: update ... params: ${text}`), {
+      name: 'DrizzleQueryError',
+      params: [text],
+    })
+
+  it('logs only the class name of the failure and of a failed revert', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateWhere
+      .mockReturnValueOnce({ returning: mockUpdateReturning })
+      .mockRejectedValueOnce(failure('a secret value'))
+      .mockRejectedValueOnce('another secret value')
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+
+    expect(result).toEqual({ error: expect.any(String) })
+    expect(logger.error).toHaveBeenCalledTimes(2)
+    expect(logger.error).toHaveBeenNthCalledWith(
+      1,
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series occurrences update failed',
+    )
+    expect(logger.error).toHaveBeenNthCalledWith(
+      2,
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series revert failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(consoleError).not.toHaveBeenCalled()
+    consoleError.mockRestore()
   })
 })
 

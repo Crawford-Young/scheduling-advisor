@@ -34,7 +34,7 @@ vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
 
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
@@ -74,6 +74,7 @@ vi.mock('@/server/generation', () => ({
 
 import { createDaySeries, createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
 import { revalidatePath } from 'next/cache'
+import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, gt } from 'drizzle-orm'
@@ -728,7 +729,11 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, fixed: true })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(reportError).toHaveBeenCalledWith(dbError)
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        'Series occurrences update failed',
+      )
+      expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdate).toHaveBeenCalledTimes(3)
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false })
@@ -753,8 +758,15 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, fixed: false })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(reportError).toHaveBeenCalledWith(first)
-      expect(reportError).toHaveBeenCalledWith(second)
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        'Series occurrences update failed',
+      )
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        'Series revert failed',
+      )
+      expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: true })
     })
   })
@@ -869,7 +881,11 @@ describe('updateSeries', () => {
       const result = await updateSeries({ id: VALID_ID, remindMinutesBefore: 60 })
 
       expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
-      expect(reportError).toHaveBeenCalledWith(dbError)
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+        'Series occurrences update failed',
+      )
+      expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ remindMinutesBefore: 10 })
     })
