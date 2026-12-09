@@ -8,8 +8,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 //   tool's own read run too): what each tool stores, and what it refuses.
 //   There a read in front of the write answers most refusals.
 // - The write statement as the one that refuses (from "Everything above goes
-//   through the tools" down): the core called with the tools' own option, or
-//   the row changed between the reads and the write (`justBefore`).
+//   through the tools" down): the core called with the tools' own option or
+//   another user's ids, a row of another user's planted where only that
+//   statement reaches it, or the row changed between the reads and the write
+//   (`justBefore`).
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -858,6 +860,7 @@ const READ_AS_UTC = [1]
 const STORED_ZONES: readonly StoredZone[] = [
   { stored: '+02:00', used: '+02:00', onDay: [0, 1] },
   { stored: '-0500', used: '-05:00', onDay: [2] },
+  { stored: '-05', used: '-05:00', onDay: [2] },
   { stored: 'Etc/GMT-2', used: 'Etc/GMT-2', onDay: [0, 1] },
   { stored: 'UTC+2', used: 'UTC', onDay: READ_AS_UTC },
   { stored: 'Not/AZone', used: 'UTC', onDay: READ_AS_UTC },
@@ -1281,6 +1284,17 @@ const RACED_CHECK_INS: readonly RacedCheckIn[] = [
     answer: 'did',
     change: (event) => seedCheckIn(event, 'done', 'main'),
     answers: [['done', 'kept note']],
+  },
+  {
+    what: 'named by another user’s goal and moved out of the window (the reason read’s owner)',
+    seed: {},
+    scopes: CHECKINS_ONLY,
+    answer: 'did',
+    change: async (event) => {
+      await seedGoal(event.id, OTHER)
+      await changeEvent(event.id, { startAt: hoursFromNow(24), endAt: hoursFromNow(25) })
+    },
+    answers: [],
   },
   {
     what: 'handed to another user (the owner)',
