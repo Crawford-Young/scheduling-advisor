@@ -80,7 +80,7 @@ export async function runProbe(deps: ProbeDeps): Promise<number> {
   } catch (error) {
     if (error instanceof EvalRequestError && error.status === HTTP_UNAUTHORIZED) {
       deps.out(
-        `Probe passed: proxy egress works (the API answered ${HTTP_UNAUTHORIZED} to a credential that is not a key; nothing was spent or written).`,
+        `Probe passed: the API host answered ${HTTP_UNAUTHORIZED} from here to a credential that is not a key. Nothing was spent and nothing was written.`,
       )
       return EXIT_PROBE_PASSED
     }

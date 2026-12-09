@@ -171,8 +171,11 @@ describe('cy-eval probe: one request that cannot spend', () => {
     const { code, lines, sent, clientsBuilt, evalDir } = await probe()
 
     expect(code).toBe(EXIT_OK)
-    expect(lines.at(-1)).toContain('proxy egress works')
-    expect(lines.at(-1)).toContain('401')
+    // What a 401 proves and no more: which route the request took is not something the probe sees.
+    expect(lines.at(-1)).toBe(
+      'Probe passed: the API host answered 401 from here to a credential that is not a key. Nothing was spent and nothing was written.',
+    )
+    expect(lines.join('\n')).not.toMatch(/proxy|egress/i)
     // The sweep's own client construction, handed the credential that is not a key.
     expect(clientsBuilt).toEqual([PROBE_CREDENTIAL])
     expect(sent).toHaveLength(1)
@@ -203,7 +206,7 @@ describe('cy-eval probe: one request that cannot spend', () => {
       expect(sent).toHaveLength(1)
       expect(text).toContain(`Probe FAILED: expected HTTP 401, got HTTP ${status}`)
       expect(text).toContain('docs/agents/cy-eval.md')
-      expect(text).not.toContain('proxy egress works')
+      expect(text).not.toContain('Probe passed')
       expect(readdirSync(evalDir)).toEqual([])
     },
   )
@@ -226,7 +229,7 @@ describe('cy-eval probe: one request that cannot spend', () => {
     expect(sent).toHaveLength(1)
     expect(text).toContain('Probe FAILED: expected HTTP 401, got a reply')
     expect(text).toContain('docs/agents/cy-eval.md')
-    expect(text).not.toContain('proxy egress works')
+    expect(text).not.toContain('Probe passed')
   })
 
   it('fails on a network error and names the error class and code, with no status', async () => {
@@ -245,7 +248,7 @@ describe('cy-eval probe: one request that cannot spend', () => {
     expect(text).toContain('UND_ERR_CONNECT_TIMEOUT')
     expect(text).toContain('Connect Timeout Error')
     expect(text).toContain('docs/agents/cy-eval.md')
-    expect(text).not.toContain('proxy egress works')
+    expect(text).not.toContain('Probe passed')
     expect(readdirSync(evalDir)).toEqual([])
   })
 
