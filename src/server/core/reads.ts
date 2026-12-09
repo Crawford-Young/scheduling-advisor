@@ -1,5 +1,19 @@
 import { z } from 'zod'
-import { and, asc, eq, gte, ilike, isNotNull, lt, lte, or, sql } from 'drizzle-orm'
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  gte,
+  ilike,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, dayRatings, events, users } from '@/db/schema'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
@@ -23,6 +37,7 @@ import { wallClockToUtc } from '@/lib/series-generation'
 import { escapeLikePattern } from '@/lib/sql-like'
 import { resolveTimeZone, resolveViewerTimeZone } from '@/lib/viewer-time-zone'
 import { zonedWeekBounds } from '@/lib/weekly-fit'
+import { cursorSchema, encodeCursor, fitPage, pageLimitSchema } from '@/server/core/paging'
 import { getSeriesForUser } from '@/server/queries/series'
 
 // The read core for the MCP read tools (cybond-specs#37,
@@ -40,6 +55,12 @@ import { getSeriesForUser } from '@/server/queries/series'
 // A read never throws. Input that does not parse answers `{ error }` before
 // any query, and a failure while reading (the database, above all) is logged
 // by ids only and answers the fixed `READ_FAILED`.
+//
+// Every list read is paged (`paging.ts`): it takes `limit` and `cursor`,
+// answers at most `limit` items and at most `ANSWER_BYTE_BUDGET` bytes, and
+// answers `nextCursor`, the position after its last item, when the list goes
+// on (null on the last page). A cursor only names a position: the owner bind
+// stays in every query.
 
 export const NOT_FOUND = 'Not found'
 /** What every read answers when the database fails, whatever the cause. */
@@ -47,22 +68,19 @@ export const READ_FAILED = 'Could not read that. Try again.'
 
 /** The longest span `getScheduleFor` reads, both end dates included. */
 export const MAX_SCHEDULE_DAYS = 31
-/** The most events one `getScheduleFor` answer holds; a longer range is cut and says so. */
-export const MAX_SCHEDULE_EVENTS = 500
 /** The longest span `getDayRatingsFor` reads, both end dates included. */
 export const MAX_DAY_RATING_DAYS = 92
-export const MIN_SEARCH_LIMIT = 1
-export const MAX_SEARCH_LIMIT = 25
-export const DEFAULT_SEARCH_LIMIT = 10
 
 /** The years a date may fall in: wide for a calendar, and far inside what `Date` can hold. */
 export const MIN_DATE_YEAR = 2000
 export const MAX_DATE_YEAR = 2100
 
 const SINGLE_ROW_LIMIT = 1
-/** One row past the cap is asked for, so a cut is known without a count query. */
-const TRUNCATION_PROBE_ROWS = 1
+/** One row past the page is asked for, so a cut is known without a count query. */
+const NEXT_PAGE_PROBE_ROWS = 1
 const YEAR_DIGITS = 4
+/** The first year a cursor's instant may hold: Postgres has no year 0. Four digits cap the last. */
+const MIN_INSTANT_YEAR = 1
 /** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
 const NUL = String.fromCodePoint(0)
 /** Hour, minute, second and millisecond of the start of a day. */
@@ -116,13 +134,14 @@ export interface McpDayRating {
 export interface McpSchedule {
   readonly timeZone: string
   readonly events: readonly McpEvent[]
-  /** True when the range held more than `MAX_SCHEDULE_EVENTS` and the latest were left out. */
-  readonly truncated: boolean
+  /** Where the next page starts; null on the last page. */
+  readonly nextCursor: string | null
   readonly untrustedFields: readonly string[]
 }
 
 export interface McpSearchResults {
   readonly events: readonly McpEventSummary[]
+  readonly nextCursor: string | null
   readonly untrustedFields: readonly string[]
 }
 
@@ -135,20 +154,32 @@ export interface McpHabits {
   /** The zone "this week" was counted in, so a caller can see a UTC fallback. */
   readonly timeZone: string
   readonly habits: readonly HabitToolSummary[]
+  readonly nextCursor: string | null
   readonly untrustedFields: readonly string[]
 }
 
 export interface McpDayRatings {
   readonly ratings: readonly McpDayRating[]
+  readonly nextCursor: string | null
   readonly untrustedFields: readonly string[]
 }
 
-export const EVENT_UNTRUSTED_FIELDS = ['title', 'description', 'location', 'details'] as const
-export const EVENT_RESULT_UNTRUSTED_FIELDS = [...EVENT_UNTRUSTED_FIELDS, 'checkIn.note'] as const
-export const SUMMARY_UNTRUSTED_FIELDS = ['title', 'location'] as const
-export const HABIT_UNTRUSTED_FIELDS = ['title'] as const
+// Frozen: every answer hands out the same list, so a caller that changed one
+// would change what every later answer marks as typed text.
+export const EVENT_UNTRUSTED_FIELDS = Object.freeze([
+  'title',
+  'description',
+  'location',
+  'details',
+] as const)
+export const EVENT_RESULT_UNTRUSTED_FIELDS = Object.freeze([
+  ...EVENT_UNTRUSTED_FIELDS,
+  'checkIn.note',
+] as const)
+export const SUMMARY_UNTRUSTED_FIELDS = Object.freeze(['title', 'location'] as const)
+export const HABIT_UNTRUSTED_FIELDS = Object.freeze(['title'] as const)
 /** A rating is a date and a number: no typed text. */
-export const DAY_RATING_UNTRUSTED_FIELDS = [] as const
+export const DAY_RATING_UNTRUSTED_FIELDS = Object.freeze([] as const)
 
 // A zone is any name Intl accepts (`resolveTimeZone`, the check the `tz`
 // cookie gets), read in any letter case and answered in the spelling Intl
@@ -181,8 +212,33 @@ function rangeDays({ from, to }: DateRange): number {
   return daysBefore(from, to) + 1
 }
 
+// Each list's cursor holds the sort key of the last item answered, and the
+// query asks for the rows after it. Its name is checked, so one list's cursor
+// is refused by another.
+// An instant's year is bounded by what Postgres holds, not by the date range
+// a request may ask for: a search hit (and so its cursor) may start in any
+// year an event can. Postgres has no year 0, which `z.iso.datetime()` takes:
+// such a cursor would fail the query instead of answering INVALID_CURSOR.
+const instantSchema = z.iso
+  .datetime()
+  .refine((instant) => Number(instant.slice(0, YEAR_DIGITS)) >= MIN_INSTANT_YEAR)
+const scheduleCursor = cursorSchema('schedule', { startAt: instantSchema, id: z.guid() })
+const searchCursor = cursorSchema('search', {
+  anchor: instantSchema,
+  startAt: instantSchema.nullable(),
+  id: z.guid(),
+})
+const habitsCursor = cursorSchema('habits', { offset: z.int().positive() })
+const ratingsCursor = cursorSchema('ratings', { date: dateSchema })
+
 const scheduleSchema = z
-  .strictObject({ from: dateSchema, to: dateSchema, timeZone: timeZoneSchema.optional() })
+  .strictObject({
+    from: dateSchema,
+    to: dateSchema,
+    timeZone: timeZoneSchema.optional(),
+    limit: pageLimitSchema,
+    cursor: scheduleCursor.optional(),
+  })
   .refine((range) => rangeDays(range) >= 1, '`to` must not be before `from`')
   .refine(
     (range) => rangeDays(range) <= MAX_SCHEDULE_DAYS,
@@ -190,21 +246,32 @@ const scheduleSchema = z
   )
 
 const searchSchema = z.strictObject({
+  // The length is checked before the trim, which would otherwise run first.
   query: z
     .string()
+    .max(SEARCH_QUERY_MAX_LENGTH, { abort: true })
     .trim()
     .min(1)
-    .max(SEARCH_QUERY_MAX_LENGTH)
     .refine((query) => !query.includes(NUL), 'The query holds a character that cannot be searched'),
-  limit: z.int().min(MIN_SEARCH_LIMIT).max(MAX_SEARCH_LIMIT).default(DEFAULT_SEARCH_LIMIT),
+  limit: pageLimitSchema,
+  cursor: searchCursor.optional(),
 })
 
 const eventIdSchema = z.strictObject({ id: z.guid() })
 
-const habitsSchema = z.strictObject({ timeZone: timeZoneSchema.optional() })
+const habitsSchema = z.strictObject({
+  timeZone: timeZoneSchema.optional(),
+  limit: pageLimitSchema,
+  cursor: habitsCursor.optional(),
+})
 
 const dayRatingsSchema = z
-  .strictObject({ from: dateSchema, to: dateSchema })
+  .strictObject({
+    from: dateSchema,
+    to: dateSchema,
+    limit: pageLimitSchema,
+    cursor: ratingsCursor.optional(),
+  })
   .refine((range) => rangeDays(range) >= 1, '`to` must not be before `from`')
   .refine(
     (range) => rangeDays(range) <= MAX_DAY_RATING_DAYS,
@@ -322,12 +389,17 @@ async function guarded<T>(
   }
 }
 
+/** The rows after (`startAt`, `id`) in start-then-id order. */
+function afterStart(startAt: Date, id: string): SQL | undefined {
+  return or(gt(events.startAt, startAt), and(eq(events.startAt, startAt), gt(events.id, id)))
+}
+
 /**
  * `userId`'s timed events that start on the local dates `from` to `to` (both
- * included, at most `MAX_SCHEDULE_DAYS`), in start order. The dates are read
- * in `timeZone` when given, else in the user's stored zone; the zone changes
- * how dates are read and nothing else. At most `MAX_SCHEDULE_EVENTS` come
- * back, the earliest; `truncated` says when later ones were left out.
+ * included, at most `MAX_SCHEDULE_DAYS`), in start order, ties by id. The
+ * dates are read in `timeZone` when given, else in the user's stored zone;
+ * the zone changes how dates are read and nothing else. One page: at most
+ * `limit`, after `cursor` when given.
  */
 export async function getScheduleFor(
   userId: string,
@@ -335,11 +407,11 @@ export async function getScheduleFor(
 ): Promise<ReadResult<McpSchedule>> {
   const parsed = scheduleSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { from, to } = parsed.data
+  const { from, to, limit, cursor } = parsed.data
 
   return guarded('getScheduleFor', userId, async () => {
     const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
-    // The id breaks a tie between equal starts, so the cut is the same every time.
+    // The id breaks a tie between equal starts, so a page ends at the same place every time.
     const rows = await db
       .select(EVENT_COLUMNS)
       .from(events)
@@ -348,25 +420,59 @@ export async function getScheduleFor(
           eq(events.userId, userId),
           gte(events.startAt, zonedMidnight(from, timeZone)),
           lt(events.startAt, zonedMidnight(shiftDate(to, 1), timeZone)),
+          cursor === undefined ? undefined : afterStart(new Date(cursor.startAt), cursor.id),
         ),
       )
       .orderBy(asc(events.startAt), asc(events.id))
-      .limit(MAX_SCHEDULE_EVENTS + TRUNCATION_PROBE_ROWS)
+      .limit(limit + NEXT_PAGE_PROBE_ROWS)
+    const page = rows.slice(0, limit)
     return {
-      data: {
-        timeZone,
-        events: rows.slice(0, MAX_SCHEDULE_EVENTS).map(toMcpEvent),
-        truncated: rows.length > MAX_SCHEDULE_EVENTS,
-        untrustedFields: EVENT_UNTRUSTED_FIELDS,
-      },
+      data: fitPage(
+        page.map(toMcpEvent),
+        rows.length > limit,
+        // Every event in a schedule has a start: the range is on `startAt`.
+        (last) => encodeCursor('schedule', { startAt: last.startAt, id: last.id }),
+        (kept, nextCursor) => ({
+          timeZone,
+          events: kept,
+          nextCursor,
+          untrustedFields: EVENT_UNTRUSTED_FIELDS,
+        }),
+      ),
     }
   })
 }
 
 /**
+ * The search hits after `after`, in the search order read at `anchor`:
+ * upcoming hits by start, then past hits latest first, then undated ones,
+ * each tie by id.
+ */
+function afterSearchHit(
+  anchor: Date,
+  after: { readonly startAt: string | null; readonly id: string },
+): SQL | undefined {
+  const undated = isNull(events.startAt)
+  if (after.startAt === null) return and(undated, gt(events.id, after.id))
+  const startAt = new Date(after.startAt)
+  // An upcoming hit: the later upcoming ones, then every past and undated one.
+  if (startAt >= anchor)
+    return or(afterStart(startAt, after.id), lt(events.startAt, anchor), undated)
+  // A past hit: the earlier past ones (the nearest past comes first), then every undated one.
+  return or(
+    lt(events.startAt, startAt),
+    and(eq(events.startAt, startAt), gt(events.id, after.id)),
+    undated,
+  )
+}
+
+/**
  * `userId`'s events whose title, description or location contains `query`
  * (case-insensitive; `%` and `_` are plain characters), nearest upcoming
- * first, the same match and order as the app's global search.
+ * first, the same match and order as the app's global search, ties by id.
+ * One page: at most `limit`, after `cursor` when given. "Upcoming" is read
+ * at the moment of the first page, which every later cursor carries, so the
+ * pages of one search are one list however long the caller takes.
  */
 export async function searchEventsFor(
   userId: string,
@@ -374,8 +480,9 @@ export async function searchEventsFor(
 ): Promise<ReadResult<McpSearchResults>> {
   const parsed = searchSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const pattern = `%${escapeLikePattern(parsed.data.query)}%`
-  const now = new Date()
+  const { query, limit, cursor } = parsed.data
+  const pattern = `%${escapeLikePattern(query)}%`
+  const anchor = cursor === undefined ? new Date() : new Date(cursor.anchor)
 
   return guarded('searchEventsFor', userId, async () => {
     const rows = await db
@@ -389,16 +496,32 @@ export async function searchEventsFor(
             ilike(events.description, pattern),
             ilike(events.location, pattern),
           ),
+          cursor === undefined ? undefined : afterSearchHit(anchor, cursor),
         ),
       )
       .orderBy(
         sql`${events.startAt} IS NULL`,
-        sql`${events.startAt} < ${now}`,
-        sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${now})))`,
+        sql`${events.startAt} < ${anchor}`,
+        sql`ABS(EXTRACT(EPOCH FROM (${events.startAt} - ${anchor})))`,
+        asc(events.id),
       )
-      .limit(parsed.data.limit)
+      .limit(limit + NEXT_PAGE_PROBE_ROWS)
     return {
-      data: { events: rows.map(toMcpEventSummary), untrustedFields: SUMMARY_UNTRUSTED_FIELDS },
+      data: fitPage(
+        rows.slice(0, limit).map(toMcpEventSummary),
+        rows.length > limit,
+        (last) =>
+          encodeCursor('search', {
+            anchor: anchor.toISOString(),
+            startAt: last.startAt,
+            id: last.id,
+          }),
+        (kept, nextCursor) => ({
+          events: kept,
+          nextCursor,
+          untrustedFields: SUMMARY_UNTRUSTED_FIELDS,
+        }),
+      ),
     }
   })
 }
@@ -459,7 +582,14 @@ export async function getEventFor(
  * in `timeZone` when given, else in the user's stored zone, else in UTC; the
  * answer names the zone it used. Any other key is refused. Occurrences are
  * loaded from the start of that week on: the count and the next session need
- * nothing earlier.
+ * nothing earlier. One page: at most `limit`, in title order with ties by
+ * id, after `cursor` when given.
+ *
+ * Paged in memory, after the shared sort: `getSeriesForUser` is the query the
+ * app shares and has no order, and the title order is `listHabits`' own
+ * (`localeCompare`), which SQL cannot repeat. A person's series are few. The
+ * cursor is the count already answered, so a habit added or removed between
+ * two pages can shift the rest by one.
  */
 export async function getHabitsFor(
   userId: string,
@@ -467,6 +597,8 @@ export async function getHabitsFor(
 ): Promise<ReadResult<McpHabits>> {
   const parsed = habitsSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { limit, cursor } = parsed.data
+  const offset = cursor?.offset ?? 0
 
   return guarded('getHabitsFor', userId, async () => {
     const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
@@ -489,7 +621,10 @@ export async function getHabitsFor(
           ),
         ),
     ])
-    const habits = listHabits(series, occurrences, now, timeZone).map((habit) => {
+    // In id order first: `listHabits` sorts by title and keeps the order of a tie.
+    const byId = [...series].sort((a, b) => (a.id < b.id ? -1 : 1))
+    const listed = listHabits(byId, occurrences, now, timeZone)
+    const habits = listed.slice(offset, offset + limit).map((habit) => {
       const summary = toHabitToolSummary(habit)
       return {
         id: summary.id,
@@ -500,14 +635,27 @@ export async function getHabitsFor(
         nextEventAt: summary.nextEventAt,
       }
     })
-    return { data: { timeZone, habits, untrustedFields: HABIT_UNTRUSTED_FIELDS } }
+    return {
+      data: fitPage(
+        habits,
+        listed.length > offset + limit,
+        (_last, count) => encodeCursor('habits', { offset: offset + count }),
+        (kept, nextCursor) => ({
+          timeZone,
+          habits: kept,
+          nextCursor,
+          untrustedFields: HABIT_UNTRUSTED_FIELDS,
+        }),
+      ),
+    }
   })
 }
 
 /**
  * `userId`'s day ratings for the local dates `from` to `to` (both included,
- * at most `MAX_DAY_RATING_DAYS`), oldest first. Owner data: it is returned
- * only to its owner and never goes to Cy.
+ * at most `MAX_DAY_RATING_DAYS`), oldest first. One page: at most `limit`,
+ * after `cursor` when given (a date: a person has one rating a day). Owner
+ * data: it is returned only to its owner and never goes to Cy.
  */
 export async function getDayRatingsFor(
   userId: string,
@@ -515,21 +663,33 @@ export async function getDayRatingsFor(
 ): Promise<ReadResult<McpDayRatings>> {
   const parsed = dayRatingsSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const { from, to } = parsed.data
+  const { from, to, limit, cursor } = parsed.data
 
   return guarded('getDayRatingsFor', userId, async () => {
     const rows = await db
       .select({ date: dayRatings.date, rating: dayRatings.rating })
       .from(dayRatings)
       .where(
-        and(eq(dayRatings.userId, userId), gte(dayRatings.date, from), lte(dayRatings.date, to)),
+        and(
+          eq(dayRatings.userId, userId),
+          gte(dayRatings.date, from),
+          lte(dayRatings.date, to),
+          cursor === undefined ? undefined : gt(dayRatings.date, cursor.date),
+        ),
       )
       .orderBy(asc(dayRatings.date))
+      .limit(limit + NEXT_PAGE_PROBE_ROWS)
     return {
-      data: {
-        ratings: rows.map((row) => ({ date: row.date, rating: row.rating })),
-        untrustedFields: DAY_RATING_UNTRUSTED_FIELDS,
-      },
+      data: fitPage(
+        rows.slice(0, limit).map((row) => ({ date: row.date, rating: row.rating })),
+        rows.length > limit,
+        (last) => encodeCursor('ratings', { date: last.date }),
+        (kept, nextCursor) => ({
+          ratings: kept,
+          nextCursor,
+          untrustedFields: DAY_RATING_UNTRUSTED_FIELDS,
+        }),
+      ),
     }
   })
 }

@@ -40,7 +40,7 @@ import { getHabitsFor, getScheduleFor } from '@/server/core/reads'
 import { SERIES_FIXED, createSeriesFor, deleteSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { getWriteTargetFor } from '@/server/core/write-guard'
-import type { McpActor, McpScope } from '@/server/mcp/actor'
+import type { McpActorClaims, McpScope } from '@/server/mcp/actor'
 import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 import {
   FIXED_EVENT_MESSAGE,
@@ -85,7 +85,7 @@ const ALLOW_WRITES: WriteHooks = {
   afterWrite: async () => undefined,
 }
 
-function actor(scopes: readonly McpScope[] = EVERY_SCOPE, userId: string = OWNER): McpActor {
+function actor(scopes: readonly McpScope[] = EVERY_SCOPE, userId: string = OWNER): McpActorClaims {
   return {
     userId,
     grantId: 'pg-grant',
@@ -100,7 +100,7 @@ function actor(scopes: readonly McpScope[] = EVERY_SCOPE, userId: string = OWNER
 async function call(
   name: string,
   args: Record<string, unknown>,
-  as: McpActor = actor(),
+  as: McpActorClaims = actor(),
 ): Promise<ToolCallReply> {
   const connection = await connectTo(createMcpServer(as, { writeHooks: ALLOW_WRITES }))
   const reply = await connection.request('tools/call', { name, arguments: args })
