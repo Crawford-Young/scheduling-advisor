@@ -35,6 +35,8 @@ import {
 } from '@/server/core/reads'
 import { SITE_URL } from '@/lib/site-routes'
 import { MCP_SCOPES, type McpActor, type McpScope } from '@/server/mcp/actor'
+import { READ_TOOLS } from '@/server/mcp/read-tools'
+import { WRITE_TOOLS } from '@/server/mcp/write-tools'
 import {
   MCP_SERVER_INSTRUCTIONS,
   PLAN_INACTIVE_MESSAGE,
@@ -1293,6 +1295,20 @@ describe('malformed input', () => {
         default: 100,
       })
       expect(properties.cursor, name).toMatchObject({ type: 'string', maxLength: 256 })
+    }
+  })
+})
+
+describe('the tool definitions', () => {
+  it('are frozen, the lists and each tool’s annotations too: no call can change a later one', () => {
+    expect(Object.isFrozen(READ_TOOLS)).toBe(true)
+    expect(Object.isFrozen(WRITE_TOOLS)).toBe(true)
+    for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) {
+      expect(Object.isFrozen(tool), tool.name).toBe(true)
+      expect(Object.isFrozen(tool.annotations), tool.name).toBe(true)
+      expect(() => {
+        ;(tool as { scope: string }).scope = 'cybond.read'
+      }, tool.name).toThrow(TypeError)
     }
   })
 })

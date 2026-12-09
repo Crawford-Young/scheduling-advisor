@@ -145,9 +145,13 @@ const GOAL_CHECK_IN_REFUSAL: Readonly<ToolRefusal> = Object.freeze({
 })
 
 /** The core sentences that mean "a fixed row is in the way". All answer `FIXED_EVENT_MESSAGE`. */
-const FIXED_SENTENCES: readonly string[] = [FIXED_EVENT_ERROR, SERIES_FIXED_ERROR, SERIES_FIXED]
+const FIXED_SENTENCES: readonly string[] = Object.freeze([
+  FIXED_EVENT_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_FIXED,
+])
 /** The core sentences a write tool passes on as they are. Any other is a failure. */
-const WRITE_REFUSALS: readonly string[] = [
+const WRITE_REFUSALS: readonly string[] = Object.freeze([
   NOT_FOUND,
   NOT_IN_SERIES,
   NO_TIME,
@@ -159,7 +163,7 @@ const WRITE_REFUSALS: readonly string[] = [
   FIXED_DIDNT_ERROR,
   FUTURE_DATE_ERROR,
   STALE_DATE_ERROR,
-]
+])
 
 type CoreResult<Data> = { data: Data } | { error: unknown }
 type CoreData<Result> = Extract<Result, { data: unknown }>['data']
@@ -228,7 +232,7 @@ function instants(input: TimeInput): TimeInput {
   }
 }
 
-const WRITE_TOOL = { kind: 'write', failure: WRITE_FAILED } as const
+const WRITE_TOOL = Object.freeze({ kind: 'write', failure: WRITE_FAILED } as const)
 function annotations(destructiveHint: boolean, idempotentHint: boolean): ToolAnnotations {
   return { readOnlyHint: false, openWorldHint: false, destructiveHint, idempotentHint }
 }
@@ -389,7 +393,7 @@ type RateDayResult = CoreData<SetDayRatingResult> & {
 }
 
 /** The write tools in the order `tools/list` reports them. The order is part of the contract. */
-export const WRITE_TOOLS: readonly McpTool[] = [
+export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
   defineTool({
     ...WRITE_TOOL,
     name: 'create_event',
@@ -588,4 +592,4 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       }
     },
   }),
-]
+])

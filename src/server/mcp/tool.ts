@@ -131,9 +131,12 @@ export function defineTool<
   Output extends z.ZodType<Record<string, unknown>>,
 >(spec: ToolSpec<Input, Output>): McpTool {
   const { call, ...tool } = spec
-  return {
+  // Frozen, annotations too (read tools share one object): a call cannot
+  // change what a later call, or another server, is told or checks.
+  return Object.freeze({
     ...tool,
-    run: async (actor, args) => {
+    annotations: Object.freeze({ ...tool.annotations }),
+    run: async (actor: McpActor, args: unknown): Promise<ToolAnswer> => {
       const parsed = spec.inputSchema.safeParse(args, { error: cappedKeysMessage })
       if (!parsed.success) {
         return {
@@ -149,7 +152,7 @@ export function defineTool<
       // The schema is strict and changes nothing, so what passed is sent as it was built.
       return { outcome: 'ok', data: { ...reply.data } }
     },
-  }
+  })
 }
 
 interface CoreData<Data> {

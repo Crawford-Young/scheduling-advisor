@@ -898,6 +898,48 @@ describe('searchEventsFor', () => {
   })
 })
 
+describe('a cursor instant Postgres cannot hold', () => {
+  const YEAR_ZERO = '0000-01-01T00:00:00.000Z'
+  const FIRST_YEAR = '0001-01-01T00:00:00.000Z'
+  const LAST_YEAR = '9999-12-31T23:59:59.999Z'
+  const DAY = { from: '2026-12-07', to: '2026-12-07' }
+
+  it('answers INVALID_CURSOR for year 0000, before any query, in a schedule and a search', async () => {
+    for (const result of [
+      await getScheduleFor(USER_A, {
+        ...DAY,
+        cursor: encodeCursor('schedule', { startAt: YEAR_ZERO, id: idOf(0) }),
+      }),
+      await searchEventsFor(USER_A, {
+        query: 'dentist',
+        cursor: encodeCursor('search', { anchor: YEAR_ZERO, startAt: null, id: idOf(0) }),
+      }),
+      await searchEventsFor(USER_A, {
+        query: 'dentist',
+        cursor: encodeCursor('search', { anchor: FIRST_YEAR, startAt: YEAR_ZERO, id: idOf(0) }),
+      }),
+    ]) {
+      expect(JSON.stringify(result)).toContain(INVALID_CURSOR)
+    }
+    expect(fake.queries).toEqual([])
+  })
+
+  it('still reads an instant from year 0001 to 9999: an event may start in any of them', async () => {
+    expect(
+      await getScheduleFor(USER_A, {
+        ...DAY,
+        cursor: encodeCursor('schedule', { startAt: FIRST_YEAR, id: idOf(0) }),
+      }),
+    ).toHaveProperty('data')
+    expect(
+      await searchEventsFor(USER_A, {
+        query: 'dentist',
+        cursor: encodeCursor('search', { anchor: FIRST_YEAR, startAt: LAST_YEAR, id: idOf(0) }),
+      }),
+    ).toHaveProperty('data')
+  })
+})
+
 describe('getEventFor', () => {
   it('returns the caller’s event with a null check-in when none is saved', async () => {
     const result = data(await getEventFor(USER_A, { id: A_EVENT }))

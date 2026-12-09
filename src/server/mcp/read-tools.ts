@@ -53,11 +53,18 @@ import {
 // `actor.userId`. Titles and descriptions are static: nothing a person or a
 // client wrote is ever put in one.
 
-const READ_ANNOTATIONS: ToolAnnotations = { readOnlyHint: true, openWorldHint: false }
+const READ_ANNOTATIONS: Readonly<ToolAnnotations> = Object.freeze({
+  readOnlyHint: true,
+  openWorldHint: false,
+})
 /** What every read tool is, beside its own name, schemas and core call. */
-const READ_TOOL = { kind: 'read', annotations: READ_ANNOTATIONS, failure: READ_FAILED } as const
+const READ_TOOL = Object.freeze({
+  kind: 'read',
+  annotations: READ_ANNOTATIONS,
+  failure: READ_FAILED,
+} as const)
 /** The core sentences a read tool passes on as they are. Any other is a failure. */
-const READ_REFUSALS: readonly string[] = [NOT_FOUND]
+const READ_REFUSALS: readonly string[] = Object.freeze([NOT_FOUND])
 
 function read<Data>(result: ReadResult<Data>): ToolReply<Data> {
   return coreReply(result, READ_REFUSALS, READ_FAILED)
@@ -104,7 +111,7 @@ const firstDateInput = dateInput().describe('The first local date, YYYY-MM-DD.')
 const lastDateInput = dateInput().describe('The last local date, YYYY-MM-DD, included.')
 
 /** The read tools in the order `tools/list` reports them. The order is part of the contract. */
-export const READ_TOOLS: readonly McpTool[] = [
+export const READ_TOOLS: readonly McpTool[] = Object.freeze([
   defineTool({
     ...READ_TOOL,
     name: 'get_schedule',
@@ -270,4 +277,4 @@ export const READ_TOOLS: readonly McpTool[] = [
       }
     },
   }),
-]
+])

@@ -79,6 +79,8 @@ const SINGLE_ROW_LIMIT = 1
 /** One row past the page is asked for, so a cut is known without a count query. */
 const NEXT_PAGE_PROBE_ROWS = 1
 const YEAR_DIGITS = 4
+/** The first year a cursor's instant may hold: Postgres has no year 0. Four digits cap the last. */
+const MIN_INSTANT_YEAR = 1
 /** Postgres text cannot hold U+0000: a query carrying one would fail in the driver. */
 const NUL = String.fromCodePoint(0)
 /** Hour, minute, second and millisecond of the start of a day. */
@@ -162,12 +164,22 @@ export interface McpDayRatings {
   readonly untrustedFields: readonly string[]
 }
 
-export const EVENT_UNTRUSTED_FIELDS = ['title', 'description', 'location', 'details'] as const
-export const EVENT_RESULT_UNTRUSTED_FIELDS = [...EVENT_UNTRUSTED_FIELDS, 'checkIn.note'] as const
-export const SUMMARY_UNTRUSTED_FIELDS = ['title', 'location'] as const
-export const HABIT_UNTRUSTED_FIELDS = ['title'] as const
+// Frozen: every answer hands out the same list, so a caller that changed one
+// would change what every later answer marks as typed text.
+export const EVENT_UNTRUSTED_FIELDS = Object.freeze([
+  'title',
+  'description',
+  'location',
+  'details',
+] as const)
+export const EVENT_RESULT_UNTRUSTED_FIELDS = Object.freeze([
+  ...EVENT_UNTRUSTED_FIELDS,
+  'checkIn.note',
+] as const)
+export const SUMMARY_UNTRUSTED_FIELDS = Object.freeze(['title', 'location'] as const)
+export const HABIT_UNTRUSTED_FIELDS = Object.freeze(['title'] as const)
 /** A rating is a date and a number: no typed text. */
-export const DAY_RATING_UNTRUSTED_FIELDS = [] as const
+export const DAY_RATING_UNTRUSTED_FIELDS = Object.freeze([] as const)
 
 // A zone is any name Intl accepts (`resolveTimeZone`, the check the `tz`
 // cookie gets), read in any letter case and answered in the spelling Intl
@@ -203,7 +215,13 @@ function rangeDays({ from, to }: DateRange): number {
 // Each list's cursor holds the sort key of the last item answered, and the
 // query asks for the rows after it. Its name is checked, so one list's cursor
 // is refused by another.
-const instantSchema = z.iso.datetime()
+// An instant's year is bounded by what Postgres holds, not by the date range
+// a request may ask for: a search hit (and so its cursor) may start in any
+// year an event can. Postgres has no year 0, which `z.iso.datetime()` takes:
+// such a cursor would fail the query instead of answering INVALID_CURSOR.
+const instantSchema = z.iso
+  .datetime()
+  .refine((instant) => Number(instant.slice(0, YEAR_DIGITS)) >= MIN_INSTANT_YEAR)
 const scheduleCursor = cursorSchema('schedule', { startAt: instantSchema, id: z.guid() })
 const searchCursor = cursorSchema('search', {
   anchor: instantSchema,

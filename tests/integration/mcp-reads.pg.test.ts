@@ -45,6 +45,9 @@ const DAY_END = new Date(`${DAY}T10:00:00Z`)
 const SHARED_WORD = 'zebrafinch'
 const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 86_400_000
+/** How far ahead the search cases' upcoming hits are seeded, and the length of `YYYY-MM-DD`. */
+const UPCOMING_LEAD_DAYS = 30
+const ISO_DATE_LENGTH = 10
 const OWNER_RATING = 4
 const OTHER_RATING = 1
 /** Rows sharing one start in the paging cases, and a page size that splits them. */
@@ -246,6 +249,12 @@ function byId(rows: readonly { readonly id: string }[]): string[] {
 describe('paging (the cursor is a position, never an identity, and ties resume by id)', () => {
   const PAGED_DAY = '2027-06-14'
   const at = (time: string): Date => new Date(`${PAGED_DAY}T${time}Z`)
+  // A search orders hits by how they stand to the moment it runs, so its
+  // upcoming hits are seeded from the clock: a fixed date turns past one day.
+  const UPCOMING_DAY = new Date(Date.now() + UPCOMING_LEAD_DAYS * MS_PER_DAY)
+    .toISOString()
+    .slice(0, ISO_DATE_LENGTH)
+  const upcomingAt = (time: string): Date => new Date(`${UPCOMING_DAY}T${time}Z`)
   const PAGE_WORD = 'quokkapage'
   const TIE_WORD = 'pangolintie'
 
@@ -277,12 +286,12 @@ describe('paging (the cursor is a position, never an identity, and ties resume b
   it('search_events with another user’s nextCursor answers only the person’s hits after it', async () => {
     await seedEvent(OTHER, {
       title: `Their first ${PAGE_WORD}`,
-      startAt: at('08:00:00'),
+      startAt: upcomingAt('08:00:00'),
       endAt: null,
     })
     await seedEvent(OTHER, {
       title: `Their second ${PAGE_WORD}`,
-      startAt: at('10:00:00'),
+      startAt: upcomingAt('10:00:00'),
       endAt: null,
     })
     await seedEvent(OTHER, {
@@ -293,13 +302,13 @@ describe('paging (the cursor is a position, never an identity, and ties resume b
     })
     await seedEvent(OWNER, {
       title: `Mine before ${PAGE_WORD}`,
-      startAt: at('07:00:00'),
+      startAt: upcomingAt('07:00:00'),
       endAt: null,
     })
     const mine = await seedEvent(OWNER, {
       title: 'Mine after',
       location: PAGE_WORD,
-      startAt: at('11:00:00'),
+      startAt: upcomingAt('11:00:00'),
       endAt: null,
     })
     const theirCursor = dataOf(
@@ -344,7 +353,7 @@ describe('paging (the cursor is a position, never an identity, and ties resume b
   it('search_events pages through tied upcoming, tied past and undated hits, each once, in order', async () => {
     // Upcoming hits nearest first, then past hits latest first, then undated
     // ones; every tie by id. Each group has a tie that straddles a page.
-    const upcoming = new Date('2027-07-01T09:00:00Z')
+    const upcoming = upcomingAt('09:00:00')
     const past = new Date('2020-07-01T09:00:00Z')
     const seed = (title: string, startAt: Date | null): Promise<EventRow> =>
       seedEvent(OWNER, { title: `${title} ${TIE_WORD}`, startAt, endAt: null })
@@ -356,7 +365,10 @@ describe('paging (the cursor is a position, never an identity, and ties resume b
       pastTies.push(await seed(`Past ${index}`, past))
       undated.push(await seed(`Undated ${index}`, null))
     }
-    const furtherUpcoming = await seed('Further upcoming', new Date('2027-07-02T09:00:00Z'))
+    const furtherUpcoming = await seed(
+      'Further upcoming',
+      new Date(upcoming.getTime() + MS_PER_DAY),
+    )
     const earlierPast = await seed('Earlier past', new Date('2020-06-30T09:00:00Z'))
 
     const ids = await readAllPages(async (cursor) =>

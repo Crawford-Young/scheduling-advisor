@@ -49,14 +49,14 @@ export const ACTOR_ERROR =
   'actor must be { userId, grantId, clientName, scopes, timeZone, planActive }: a uuid userId, known scopes in an array and a boolean planActive. No server was built.'
 
 /**
- * `actor` checked at run time, as a frozen copy of its own: a list or an
+ * `given` checked at run time, as a frozen copy of its own: a list or an
  * object the caller changes afterwards changes nothing here, and no code a
  * tool runs can change the copy (`actor.scopes.push(...)` throws), so a
  * scope check reads the grant the route verified. Anything that is not an
  * actor throws `ACTOR_ERROR`, never the value or zod's own message.
  */
-export function checkedActor(actor: unknown): McpActor {
-  const parsed = actorSchema.safeParse(actor)
+export function checkedActor(given: unknown): McpActor {
+  const parsed = actorSchema.safeParse(given)
   if (!parsed.success) throw new TypeError(ACTOR_ERROR)
   return Object.freeze({ ...parsed.data, scopes: Object.freeze([...parsed.data.scopes]) })
 }
