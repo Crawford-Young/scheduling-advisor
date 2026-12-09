@@ -5,10 +5,9 @@ import { z } from 'zod'
 import { loadCases, type EvalCase } from './case-schema'
 import { EVAL_CONFIG, evalConfigSchema, requirePrices, type EvalConfig } from './config'
 import { buildGraderRequest, parseGrade, runDeterministicChecks, toolArgsValid } from './grading'
-import { openLedger, priceUsage, type SpendLedger } from './ledger'
+import { openLedger, priceUsage, readLedger, type LedgerOptions, type LedgerView } from './ledger'
 import { buildEvalRequest } from './request'
 import {
-  MAX_CONSECUTIVE_FAILURES,
   runTasks,
   type EvalClient,
   type EvalTask,
@@ -26,7 +25,10 @@ import {
 export const EXIT_OK = 0
 /** Refused before sending anything, or stopped by the runner's circuit breaker. */
 export const EXIT_REFUSED = 1
+/** The spend cap was reached, or a request was billed above its reservation. */
 export const EXIT_CAP_REACHED = 2
+/** Ended by SIGINT or SIGTERM while requests were in flight. */
+export const EXIT_INTERRUPTED = 130
 
 const MODES = ['measure', 'sweep', 'grade'] as const
 type Mode = (typeof MODES)[number]
@@ -36,11 +38,23 @@ const MEASURE_REQUESTS = 4
 const API_KEY_ENV = 'ANTHROPIC_API_KEY'
 const REDACTED = '[redacted]'
 const USD_DECIMALS = 4
+const MICRO_PER_USD = 1_000_000
 const LEDGER_FILE = 'ledger.json'
 const MEASURE_FILE = 'measure.jsonl'
 const TURNS_FILE = 'turns.jsonl'
 const CHECKS_FILE = 'checks.jsonl'
 const GRADES_FILE = 'grades.jsonl'
+/** Files only a spending run writes: with one present, a missing ledger is refused. */
+const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
+const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
+
+/** The part of the Node process the CLI uses: its id for the lock, and its stop signals. */
+export interface ProcessHooks {
+  readonly pid: number
+  once(signal: (typeof STOP_SIGNALS)[number], handler: () => void): unknown
+  off(signal: (typeof STOP_SIGNALS)[number], handler: () => void): unknown
+  exit(code: number): unknown
+}
 
 const USAGE = `Usage: just cy-eval <measure|sweep|grade> [flags]
 
@@ -68,6 +82,7 @@ export interface CliDeps {
   readonly createClient: (apiKey: string) => EvalClient
   /** The `evals/cy` directory: fixtures, rubric and the default results directory. */
   readonly evalDir: string
+  readonly proc: ProcessHooks
   readonly config?: EvalConfig
 }
 
@@ -110,7 +125,7 @@ interface ModePlan {
   readonly models: readonly string[]
   readonly concurrency: number
   readonly onRecord: (record: TaskRecord) => void | Promise<void>
-  readonly report: (records: readonly TaskRecord[], ledger: SpendLedger) => Promise<string[]>
+  readonly report: (records: readonly TaskRecord[], ledger: LedgerView) => Promise<string[]>
 }
 
 interface RunContext {
@@ -125,6 +140,10 @@ interface RunContext {
 
 function usd(amount: number): string {
   return `$${amount.toFixed(USD_DECIMALS)}`
+}
+
+function microUsd(amount: number | undefined): string {
+  return usd((amount ?? 0) / MICRO_PER_USD)
 }
 
 function numberFlag(name: string, raw: string | undefined, fallback: number, schema: z.ZodType) {
@@ -256,7 +275,7 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
 function measureReport(
   ctx: RunContext,
   records: readonly TaskRecord[],
-  ledger: SpendLedger,
+  ledger: LedgerView,
 ): string[] {
   const { options, config, cases } = ctx
   const prices = requirePrices(config, [...options.sweepModels, options.measureModel])
@@ -470,23 +489,27 @@ async function run(
     `Planned requests: ${plan.tasks.length} (at most ${plan.tasks.length * attempts} with retries)`,
   )
 
-  const prices = requirePrices(config, plan.models)
-  const ledger = openLedger({
+  const ledgerOptions: LedgerOptions = {
     capUsd: options.capUsd,
-    prices,
+    prices: requirePrices(config, plan.models),
     filePath: path.join(options.resultsDir, LEDGER_FILE),
-  })
+    resultsFiles: SPEND_RECORD_FILES,
+  }
+  // Read-only: a dry run takes no lock and leaves the ledger file as it found it.
+  const view = readLedger(ledgerOptions)
   const worstCase = plan.tasks.reduce(
     (sum, { request }) =>
       sum +
       attempts *
-        ledger.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens),
+        view.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens),
     0,
   )
-  out(`Cap: ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far in ${options.resultsDir})`)
+  out(`Cap: ${usd(view.capUsd)} (${usd(view.spentUsd)} spent so far in ${options.resultsDir})`)
   out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
   if (!options.confirmSpend) {
-    out('Dry run: nothing was sent. Add --confirm-spend to send these requests.')
+    out(
+      'Dry run: nothing was sent and nothing was written. Add --confirm-spend to send these requests.',
+    )
     return EXIT_OK
   }
 
@@ -494,31 +517,53 @@ async function run(
   if (!apiKey) throw new Error(`${API_KEY_ENV} is not set in the environment`)
   setSecret(apiKey)
   mkdirSync(options.resultsDir, { recursive: true })
-  const outcome = await runTasks({
-    tasks: plan.tasks,
-    client: deps.createClient(apiKey),
-    ledger,
-    concurrency: plan.concurrency,
-    maxRetries: config.maxRetries,
-    onRecord: plan.onRecord,
+  // Takes the directory's lock, then reads the ledger again under it.
+  const ledger = openLedger({
+    ...ledgerOptions,
+    lockOwner: { pid: deps.proc.pid, startedAt: new Date().toISOString() },
   })
-  for (const line of await plan.report(outcome.records, ledger)) out(line)
-  out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
-  const unsent = plan.tasks.length - outcome.records.length
-  if (outcome.stoppedByFailures) {
-    const last = outcome.records.filter((record) => record.error !== undefined).at(-1)
-    out(
-      `Stopped after ${MAX_CONSECUTIVE_FAILURES} consecutive failures (last: ${last?.error}): ${unsent} request(s) not sent. Each failure was charged its full reservation; fix the cause, then re-run to resume. Partial results are kept in ${options.resultsDir}.`,
-    )
-    return EXIT_REFUSED
+  // A request in flight at a signal stays an open reservation: the next run charges it in full.
+  const onSignal = (): void => {
+    ledger.close()
+    deps.proc.exit(EXIT_INTERRUPTED)
   }
-  if (outcome.stoppedByCap) {
-    out(
-      `Spend cap reached: ${unsent} request(s) not sent. Partial results are kept in ${options.resultsDir}.`,
-    )
-    return EXIT_CAP_REACHED
+  for (const signal of STOP_SIGNALS) deps.proc.once(signal, onSignal)
+  try {
+    const outcome = await runTasks({
+      tasks: plan.tasks,
+      client: deps.createClient(apiKey),
+      ledger,
+      concurrency: plan.concurrency,
+      maxRetries: config.maxRetries,
+      onRecord: plan.onRecord,
+    })
+    for (const line of await plan.report(outcome.records, ledger)) out(line)
+    out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
+    const unsent = plan.tasks.length - outcome.records.length
+    const kept = `Partial results are kept in ${options.resultsDir}.`
+    if (outcome.overrun) {
+      const { label, costMicroUsd, reservedMicroUsd } = outcome.overrun
+      out(
+        `Stopped: ${label} was billed ${microUsd(costMicroUsd)}, above its reservation of ${microUsd(reservedMicroUsd)}, so the input estimate is not an upper bound and the cap can no longer be guaranteed. ${unsent} request(s) not sent. Do not re-run until the estimate is fixed. ${kept}`,
+      )
+      return EXIT_CAP_REACHED
+    }
+    if (outcome.stoppedByFailures) {
+      const last = outcome.records.filter((record) => record.error !== undefined).at(-1)
+      out(
+        `Stopped after ${outcome.failureLimit} consecutive failures (last: ${last?.error}): ${unsent} request(s) not sent. Each failure was charged its full reservation; fix the cause, then re-run to resume. ${kept}`,
+      )
+      return EXIT_REFUSED
+    }
+    if (outcome.stoppedByCap) {
+      out(`Spend cap reached: ${unsent} request(s) not sent. ${kept}`)
+      return EXIT_CAP_REACHED
+    }
+    return EXIT_OK
+  } finally {
+    for (const signal of STOP_SIGNALS) deps.proc.off(signal, onSignal)
+    ledger.close()
   }
-  return EXIT_OK
 }
 
 /** Runs one CLI invocation and returns its exit code. Never throws for a refusal. */

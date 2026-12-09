@@ -29,6 +29,7 @@ const PRICE: ModelPrice = {
   cacheReadPerMTok: 100_000,
 }
 const CAP = 10
+const MICRO = 1_000_000
 // Worst case per request: 1 estimated input token at the cache-write price (2) + 3 output = 5.
 const REQUEST: ModelRequest = {
   model: 'model-a',
@@ -181,14 +182,16 @@ describe('spend cap: the run stops', () => {
   it('counts earlier spend when a run is resumed from the persisted ledger', async () => {
     const filePath = ledgerFile()
     const first = fakeClient(async () => response(USAGE))
+    const firstLedger = ledgerAt(filePath)
     await runTasks({
       tasks: tasks(10),
       client: first,
-      ledger: ledgerAt(filePath),
+      ledger: firstLedger,
       concurrency: 1,
       maxRetries: 0,
     })
     expect(first.calls).toBe(3)
+    firstLedger.close()
 
     const resumed = ledgerAt(filePath)
     expect(resumed.spentUsd).toBe(3 * ACTUAL)
@@ -261,7 +264,7 @@ describe('spend cap: the run stops', () => {
       maxRetries: 2,
     })
     expect(client.calls).toBe(3)
-    expect(ledger.entries.map((e) => e.costUsd)).toEqual([ACTUAL, WORST, ACTUAL])
+    expect(ledger.entries.map((e) => e.costMicroUsd / MICRO)).toEqual([ACTUAL, WORST, ACTUAL])
     expect(outcome.records[0]).toMatchObject({ attempts: 3 })
     expect(outcome.records[0]!.error).toBeUndefined()
     expect(outcome.stoppedByCap).toBe(false)
@@ -441,6 +444,7 @@ describe('ledger', () => {
     expect(crashed.reserve('model-a', 'in flight', 1, 3)).not.toBeNull()
     const persisted = JSON.parse(readFileSync(filePath, 'utf8')) as { open: unknown[] }
     expect(persisted.open).toHaveLength(1)
+    crashed.close()
     const reopened = ledgerAt(filePath)
     expect(reopened.spentUsd).toBe(WORST)
     expect(reopened.reservedUsd).toBe(0)

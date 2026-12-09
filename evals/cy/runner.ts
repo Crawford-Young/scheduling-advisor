@@ -1,4 +1,4 @@
-import type { SpendLedger, TokenUsage } from './ledger'
+import type { LedgerEntry, Reservation, SpendLedger, TokenUsage } from './ledger'
 import type { ModelRequest } from './request'
 
 /** A tool call as the model wrote it: recorded, never executed. */
@@ -80,6 +80,13 @@ export interface RunOutcome {
   readonly stoppedByCap: boolean
   /** True when the circuit breaker ended the run: tasks may be unsent, and no retry was owed. */
   readonly stoppedByFailures: boolean
+  /** The consecutive-failure limit this run used. */
+  readonly failureLimit: number
+  /**
+   * Set when a request was billed above its reservation, which ended the run:
+   * the first such ledger entry. The input estimate was not an upper bound.
+   */
+  readonly overrun?: LedgerEntry
 }
 
 function errorMessage(error: unknown): string {
@@ -93,7 +100,8 @@ function errorMessage(error: unknown): string {
  * ends when the queue is empty, every worker has been refused, or the circuit
  * breaker trips: after `maxConsecutiveFailures` failed requests in a row no
  * task is started and no retry is sent; requests already in flight are still
- * settled and recorded. Any success resets the count.
+ * settled and recorded. Any success resets the count. A request billed above
+ * its reservation ends the run the same way, whether it succeeded or failed.
  */
 export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   const { client, ledger, maxRetries, onRecord } = options
@@ -103,6 +111,13 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let sent = 0
   let consecutiveFailures = 0
   let tripped = false
+  let overrun: LedgerEntry | undefined
+
+  /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
+  function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
+    const entry = ledger.settle(reservation, usage)
+    if (entry.overReservation) overrun ??= entry
+  }
 
   async function runTask(task: EvalTask): Promise<TaskRecord | null> {
     const { request } = task
@@ -119,16 +134,16 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
       const startedAt = Date.now()
       try {
         const response = await client.send(request)
-        ledger.settle(reservation, response.usage)
+        settle(reservation, response.usage)
         consecutiveFailures = 0
         return { ...base, latencyMs: Date.now() - startedAt, response }
       } catch (error) {
         // The provider may have billed a failed request: the reservation is
         // charged in full unless the error carries usage that proves less.
-        ledger.settle(reservation, error instanceof EvalRequestError ? error.usage : undefined)
+        settle(reservation, error instanceof EvalRequestError ? error.usage : undefined)
         consecutiveFailures += 1
         if (consecutiveFailures >= failureLimit) tripped = true
-        if (attempt > maxRetries || tripped) {
+        if (attempt > maxRetries || tripped || overrun) {
           return { ...base, latencyMs: Date.now() - startedAt, error: errorMessage(error) }
         }
       }
@@ -136,7 +151,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   }
 
   async function worker(): Promise<void> {
-    while (!tripped) {
+    while (!tripped && !overrun) {
       const task = queue.shift()
       if (task === undefined) return
       const record = await runTask(task)
@@ -153,7 +168,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   return {
     records,
     sent,
-    stoppedByCap: queue.length > 0 && !tripped,
+    stoppedByCap: queue.length > 0 && !tripped && !overrun,
     stoppedByFailures: tripped,
+    failureLimit,
+    ...(overrun ? { overrun } : {}),
   }
 }

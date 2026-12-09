@@ -13,15 +13,17 @@ const NO_SDK_RETRIES = 0
 /**
  * The SDK's usage shape, reduced to the four classes the ledger prices. The
  * SDK's top-level `inputTokens` is the TOTAL (uncached + cache read + cache
- * write); the uncached share is `inputTokenDetails.noCacheTokens`.
+ * write); the uncached share is `inputTokenDetails.noCacheTokens`. A count
+ * that is not a non-negative integer fails the whole shape.
  */
+const tokenCountSchema = z.number().int().nonnegative().optional()
 const sdkUsageSchema = z.object({
   inputTokenDetails: z.object({
-    noCacheTokens: z.number().optional(),
-    cacheReadTokens: z.number().optional(),
-    cacheWriteTokens: z.number().optional(),
+    noCacheTokens: tokenCountSchema,
+    cacheReadTokens: tokenCountSchema,
+    cacheWriteTokens: tokenCountSchema,
   }),
-  outputTokens: z.number().optional(),
+  outputTokens: tokenCountSchema,
 })
 
 type SdkUsage = z.infer<typeof sdkUsageSchema>
@@ -35,9 +37,13 @@ function toTokenUsage(usage: SdkUsage): TokenUsage {
   }
 }
 
-/** The usage a thrown error carries, when it carries one in the SDK's shape. */
-function usageOfError(error: unknown): TokenUsage | undefined {
-  const parsed = z.object({ usage: sdkUsageSchema }).safeParse(error)
+/**
+ * The usage of a response, or of a thrown error that carries one. Anything
+ * that is not the SDK's shape with sound counts is no usage at all, so the
+ * ledger charges the request its full reservation.
+ */
+function usageOf(source: unknown): TokenUsage | undefined {
+  const parsed = z.object({ usage: sdkUsageSchema }).safeParse(source)
   return parsed.success ? toTokenUsage(parsed.data.usage) : undefined
 }
 
@@ -77,12 +83,12 @@ export function createEvalClient(resolveModel: (modelId: string) => LanguageMode
           toolCalls: result.toolCalls.map((call) => ({ name: call.toolName, args: call.input })),
           finishReason: result.finishReason,
           rawFinishReason: result.rawFinishReason,
-          usage: toTokenUsage(result.usage),
+          usage: usageOf(result),
         }
       } catch (error) {
         throw new EvalRequestError(
           error instanceof Error ? error.message : String(error),
-          usageOfError(error),
+          usageOf(error),
         )
       }
     },

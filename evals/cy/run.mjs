@@ -16,4 +16,5 @@ process.exitCode = await main({
   out: (line) => process.stdout.write(`${line}\n`),
   createClient: (apiKey) => createAnthropicEvalClient(apiKey),
   evalDir,
+  proc: process,
 })

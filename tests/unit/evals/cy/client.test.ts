@@ -183,6 +183,7 @@ describe('createEvalClient: the response', () => {
 })
 
 describe('createEvalClient: usage reaches the ledger', () => {
+  const MICRO = 1_000_000
   function ledger() {
     const filePath = path.join(mkdtempSync(path.join(tmpdir(), 'cy-client-')), 'ledger.json')
     return openLedger({ capUsd: 100, prices: { [MODEL]: PRICE }, filePath })
@@ -214,9 +215,31 @@ describe('createEvalClient: usage reaches the ledger', () => {
     const { spend, worst } = await runOne(createEvalClient(() => model))
 
     expect(spend.entries).toHaveLength(1)
-    expect(spend.entries[0]).toMatchObject({ basis: 'worst-case', costUsd: worst })
+    expect(spend.entries[0]).toMatchObject({
+      basis: 'worst-case',
+      costMicroUsd: Math.round(worst * MICRO),
+    })
     expect(spend.spentUsd).toBe(worst)
   })
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['negative', -5],
+    ['fractional', 1.5],
+  ])(
+    'drops a %s token count on the success path, so the request settles at its full reservation',
+    async (_name, bad) => {
+      const model = mockModel(
+        generated([{ type: 'text', text: 'Sure.' }], undefined, providerUsage(bad, 0, 0, 50)),
+      )
+
+      const { spend, outcome, worst } = await runOne(createEvalClient(() => model))
+
+      expect(outcome.records[0]!.response).toMatchObject({ text: 'Sure.', usage: undefined })
+      expect(spend.entries[0]).toMatchObject({ basis: 'worst-case', reason: 'no usage reported' })
+      expect(spend.spentUsd).toBe(worst)
+    },
+  )
 
   it('settles a response with usage to what was reported', async () => {
     const model = mockModel(generated([{ type: 'text', text: 'Sure.' }]))
@@ -244,7 +267,10 @@ describe('createEvalClient: usage reaches the ledger', () => {
     expect(model.doGenerateCalls).toHaveLength(1)
     expect(outcome.records[0]).toMatchObject({ attempts: 1, error: 'Overloaded' })
     // No usage on the error: the provider may have billed it, so the reservation stands.
-    expect(spend.entries[0]).toMatchObject({ basis: 'worst-case', costUsd: worst })
+    expect(spend.entries[0]).toMatchObject({
+      basis: 'worst-case',
+      costMicroUsd: Math.round(worst * MICRO),
+    })
   })
 
   it('surfaces the usage a provider error carries so the ledger settles to it', async () => {

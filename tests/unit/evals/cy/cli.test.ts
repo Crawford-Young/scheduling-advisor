@@ -4,13 +4,21 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
-import { EXIT_CAP_REACHED, EXIT_OK, EXIT_REFUSED, main } from '../../../../evals/cy/cli'
+import {
+  EXIT_CAP_REACHED,
+  EXIT_INTERRUPTED,
+  EXIT_OK,
+  EXIT_REFUSED,
+  main,
+  type ProcessHooks,
+} from '../../../../evals/cy/cli'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import type { TokenUsage } from '../../../../evals/cy/ledger'
 import type { ModelRequest } from '../../../../evals/cy/request'
@@ -18,6 +26,8 @@ import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
 
 const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
 const KEY = 'test-key-not-real'
+const PID = 4242
+const MICRO = 1_000_000
 const ENV = { ANTHROPIC_API_KEY: KEY }
 // Per million tokens, sized so one turn costs a readable amount.
 const PRICE: ModelPrice = {
@@ -50,6 +60,20 @@ const USAGE: TokenUsage = {
   cacheWriteTokens: 0,
 }
 const TURN_COST = 0.1 + 0.06 + 0.5
+/** A sound ledger file: 1 dollar spent and one 2 dollar reservation left open. */
+const LEDGER_BODY = {
+  version: 2,
+  capMicroUsd: 100 * MICRO,
+  spentMicroUsd: MICRO,
+  open: [{ id: 'r2', model: 'model-a', label: 'left open', worstCaseMicroUsd: 2 * MICRO }],
+  entries: [{ id: 'r1', model: 'model-a', label: 'earlier', costMicroUsd: MICRO, basis: 'usage' }],
+}
+const NO_PROC: ProcessHooks = {
+  pid: PID,
+  once: () => undefined,
+  off: () => undefined,
+  exit: () => undefined,
+}
 const GOOD_GRADE = '{"grounded":5,"responsive":4,"concise":4,"protocol":5,"rationale":"Fine."}'
 const YOGA = { title: 'Yoga', date: '2031-03-17', start: '07:00', end: '08:00' }
 
@@ -97,6 +121,9 @@ interface Harness {
   ): Promise<number>
   jsonl(file: string): Record<string, unknown>[]
   ledger(): { spentUsd: number; entries: { label: string; model: string }[] }
+  /** The handlers the run registered for a stop signal, and the exit codes it asked for. */
+  readonly signals: Map<string, () => void>
+  readonly exits: number[]
   output(): string
 }
 
@@ -112,6 +139,8 @@ function harness(
     lines: [],
     keysGiven: [],
     results,
+    signals: new Map(),
+    exits: [],
     maxInFlight: 0,
     run: (args, overrides = {}) => {
       const client: EvalClient = {
@@ -134,6 +163,12 @@ function harness(
         },
         config: overrides.config ?? CONFIG,
         evalDir: EVAL_DIR,
+        proc: {
+          pid: PID,
+          once: (signal, handler) => h.signals.set(signal, handler),
+          off: (signal) => h.signals.delete(signal),
+          exit: (code) => h.exits.push(code),
+        },
       })
     },
     jsonl: (file) =>
@@ -142,7 +177,13 @@ function harness(
         // A line cut short (the resume test writes one) is not a record.
         .filter((line) => line.endsWith('}'))
         .map((line) => JSON.parse(line) as Record<string, unknown>),
-    ledger: () => JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8')),
+    ledger: () => {
+      const file = JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8')) as {
+        spentMicroUsd: number
+        entries: { label: string; model: string }[]
+      }
+      return { spentUsd: file.spentMicroUsd / MICRO, entries: file.entries }
+    },
     output: () => h.lines.join('\n'),
   }
   return h
@@ -236,6 +277,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
       },
       config: CONFIG,
       evalDir,
+      proc: NO_PROC,
     })
 
     expect(code).toBe(EXIT_OK)
@@ -258,6 +300,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
         throw new Error('no client may be built')
       },
       evalDir: EVAL_DIR,
+      proc: NO_PROC,
     })
 
     expect(code).toBe(EXIT_REFUSED)
@@ -279,10 +322,13 @@ describe('cy-eval: nothing is sent without clearance', () => {
       },
       config: CONFIG,
       evalDir: EVAL_DIR,
+      proc: NO_PROC,
     })
 
     expect(code).toBe(EXIT_REFUSED)
     expect(lines.at(-1)).toBe('Refused: no client for [redacted]')
+    // The run that failed to start still released its lock.
+    expect(existsSync(path.join(h.results, 'ledger.json.lock'))).toBe(false)
   })
 
   it('refuses a repeat or concurrency value the config would not accept', async () => {
@@ -562,6 +608,7 @@ describe('cy-eval grade', () => {
       path.join(h.results, 'turns.jsonl'),
       `${JSON.stringify({ key, model: 'model-a', caseId: 'plain-advice-no-tool', repeat: 1, finishReason: 'stop' })}\n`,
     )
+    writeFileSync(path.join(h.results, 'ledger.json'), JSON.stringify(LEDGER_BODY))
 
     expect(await h.run(['grade'])).toBe(EXIT_OK)
 
@@ -655,5 +702,135 @@ describe('cy-eval grade', () => {
     h.sent.length = 0
     expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
+  })
+})
+
+describe('cy-eval: one budget per results directory', () => {
+  function withFile(h: Harness, name: string, body: string): string {
+    mkdirSync(h.results, { recursive: true })
+    const file = path.join(h.results, name)
+    writeFileSync(file, body)
+    return file
+  }
+
+  it('refuses a spending run while another run holds the lock, and sends nothing', async () => {
+    const h = harness()
+    const lock = withFile(h, 'ledger.json.lock', '{"pid":7,"startedAt":"2031-03-17T09:00:00.000Z"}')
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
+
+    expect(h.sent).toEqual([])
+    expect(h.output()).toContain(`Another run holds ${lock} (pid 7, started 2031-03-17`)
+    expect(h.output()).toContain(`delete ${lock}`)
+    // The refused run leaves the other run's lock and writes nothing.
+    expect(readdirSync(h.results)).toEqual(['ledger.json.lock'])
+  })
+
+  it('lets a dry run through a held lock, and it writes nothing', async () => {
+    const h = harness()
+    withFile(h, 'ledger.json.lock', '{"pid":7,"startedAt":"2031-03-17T09:00:00.000Z"}')
+
+    expect(await h.run(['sweep'])).toBe(EXIT_OK)
+
+    expect(readdirSync(h.results)).toEqual(['ledger.json.lock'])
+  })
+
+  it('holds the lock for the run under its own pid and releases it at the end', async () => {
+    let lockDuringRun = ''
+    const h: Harness = harness((request) => {
+      lockDuringRun = readFileSync(path.join(h.results, 'ledger.json.lock'), 'utf8')
+      return turnReply(request)
+    })
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(JSON.parse(lockDuringRun)).toMatchObject({ pid: PID })
+    expect(existsSync(path.join(h.results, 'ledger.json.lock'))).toBe(false)
+    expect(h.signals.size).toBe(0)
+    expect(h.exits).toEqual([])
+  })
+
+  it.each(['SIGINT', 'SIGTERM'])(
+    'on %s releases the lock, exits 130 and leaves the request in flight reserved',
+    async (signal) => {
+      const seen: { lock: boolean; open: unknown[] }[] = []
+      const h: Harness = harness((request, call) => {
+        if (call === 1) {
+          h.signals.get(signal)!()
+          const file = JSON.parse(readFileSync(path.join(h.results, 'ledger.json'), 'utf8')) as {
+            open: unknown[]
+          }
+          seen.push({
+            lock: existsSync(path.join(h.results, 'ledger.json.lock')),
+            open: file.open,
+          })
+        }
+        return turnReply(request)
+      })
+
+      await h.run(['sweep', '--confirm-spend', '--concurrency', '1'])
+
+      expect(h.exits).toEqual([EXIT_INTERRUPTED])
+      expect(seen).toEqual([{ lock: false, open: [expect.objectContaining({ model: 'model-a' })] }])
+    },
+  )
+
+  it('leaves an existing ledger byte for byte on a dry run, counting its open reservation (probe P8)', async () => {
+    const h = harness()
+    const body = JSON.stringify(LEDGER_BODY)
+    const file = withFile(h, 'ledger.json', body)
+
+    expect(await h.run(['sweep'])).toBe(EXIT_OK)
+
+    expect(readFileSync(file, 'utf8')).toBe(body)
+    expect(readdirSync(h.results)).toEqual(['ledger.json'])
+    expect(h.output()).toContain('$3.0000 spent so far')
+  })
+
+  it('refuses a ledger cut short, dry or not, and sends nothing (probe P9)', async () => {
+    const h = harness()
+    withFile(h, 'ledger.json', '{"version":2,"spentMicroUsd":99900000,"open":[],"ent')
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep'])).toBe(EXIT_REFUSED)
+
+    expect(h.sent).toEqual([])
+    expect(h.output()).toContain('Unreadable spend ledger')
+  })
+
+  it('refuses to start from zero when the ledger is gone but recorded turns remain', async () => {
+    const h = harness()
+    withFile(h, 'turns.jsonl', '')
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep'])).toBe(EXIT_REFUSED)
+
+    expect(h.sent).toEqual([])
+    expect(h.output()).toContain('is missing but turns.jsonl exists')
+  })
+
+  it('holds a later run to the lower cap an earlier run used here', async () => {
+    const h = harness()
+    await h.run(['sweep', '--confirm-spend', '--cap-usd', '50'])
+    h.lines.length = 0
+
+    expect(await h.run(['sweep'])).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Cap: $50.0000')
+  })
+
+  it('stops with exit 2 and its own message when a request is billed above its reservation', async () => {
+    // 5000 output tokens against a ceiling of 100: more than the reservation covers.
+    const h = harness((request) => turnReply(request, { ...USAGE, outputTokens: 5000 }))
+
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_CAP_REACHED)
+
+    expect(h.sent).toHaveLength(1)
+    expect(h.jsonl('turns.jsonl')).toHaveLength(1)
+    expect(h.output()).toMatch(
+      /Stopped: turn:model-a:\S+ was billed \$50\.1600, above its reservation of \$\d+\.\d{4}/,
+    )
+    expect(h.output()).toContain(`${SWEEP_TURNS - 1} request(s) not sent`)
+    expect(h.output()).not.toContain('Spend cap reached')
   })
 })
