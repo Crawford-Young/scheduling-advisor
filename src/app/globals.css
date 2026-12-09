@@ -67,6 +67,15 @@
   --tab-bar-clearance: calc(var(--tab-bar-height) + env(safe-area-inset-bottom));
 }
 
+/* Desktop chrome a panel that sticks inside main sizes itself against (the
+   session page's details column, #215). Each mirrors a class, so change the
+   pair together: the (app) header's `h-12`, and the shell's `md:pb-24`, which
+   is the Cy fab's 3.5rem, its 1.5rem inset and a 1rem gap. */
+:root {
+  --topbar-height: 3rem;
+  --fab-clearance: calc(3.5rem + 1.5rem + 1rem);
+}
+
 /* Day ratings 1-5 (cybond-specs#34): a muted red to a calm green, never the
    only cue (the number or an icon goes with it). Each fill clears 3:1 against
    the page and the card (a non-text mark) and its foreground clears 4.5:1 on
