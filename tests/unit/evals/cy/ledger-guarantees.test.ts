@@ -547,6 +547,53 @@ describe('a retry refused for budget is final for the run', () => {
     ])
     expect(ledger.spentUsd).toBeLessThanOrEqual(ledger.capUsd)
   })
+
+  it('gives back the refused task its own unused turns share, and no sibling loses its share', async () => {
+    const PLANNED = 4
+    const ATTEMPTS = 2
+    const TASKS = 2
+    const filePath = path.join(dir(), 'ledger.json')
+    // Every attempt of both turns held, and one dollar free: a retry needs the gap of
+    // its worst case (5) over its plan (4), which t1's failed first attempt used up.
+    const ledger = ledgerAt(filePath, TASKS * ATTEMPTS * PLANNED + 1)
+    expect(ledger.holdBlock('c1', TASKS * ATTEMPTS * PLANNED * MICRO, 0, 0)).toBe(true)
+    const draw = { kind: 'turns' as const, label: 'c1', plannedMicroUsd: PLANNED * MICRO }
+    let heldAtSecond: unknown
+    let calls = 0
+    const client: EvalClient = {
+      send: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('overloaded')
+        heldAtSecond = stored(filePath).holds
+        return {
+          text: 'ok',
+          toolCalls: [],
+          finishReason: 'stop',
+          rawFinishReason: undefined,
+          usage: usage(1),
+        }
+      },
+    }
+
+    const outcome = await runTasks({
+      tasks: ['t1', 't2'].map((key) => ({
+        key,
+        meta: {},
+        request: REQUEST,
+        draw: { ...draw, releaseUnused: true },
+      })),
+      client,
+      ledger,
+      concurrency: 1,
+      maxRetries: ATTEMPTS - 1,
+    })
+
+    expect(outcome.retriesNotSent).toBe(1)
+    expect(outcome.records.map(({ key }) => key)).toEqual(['t2'])
+    // While t2 was out: t1 had given back its one unused attempt, t2 had drawn one and kept its retry.
+    expect(heldAtSecond).toEqual([{ kind: 'turns', label: 'c1', microUsd: PLANNED * MICRO }])
+    expect(stored(filePath).holds).toBeUndefined()
+  })
 })
 
 describe('the circuit breaker reports its own limit', () => {

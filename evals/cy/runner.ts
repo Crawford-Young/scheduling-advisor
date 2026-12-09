@@ -66,7 +66,7 @@ export interface EvalTask {
   readonly block?: string
   /**
    * The hold each attempt is paid from; `releaseUnused` gives back the attempts
-   * a finished task did not need. With `firstAttemptOnly` the hold covers one
+   * a finished task did not need, or did not send because a retry was refused. With `firstAttemptOnly` the hold covers one
    * attempt: a retry draws nothing from it and must fit in free budget.
    */
   readonly draw?: HoldDraw & {
@@ -233,12 +233,19 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     }
   }
 
+  /** Gives back the share of the attempts a finished task did not send; never a sibling's share. */
+  function releaseUnused({ draw }: EvalTask, attemptsSent: number): void {
+    if (!draw?.releaseUnused) return
+    const unused = maxRetries + 1 - attemptsSent
+    ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
+  }
+
   async function worker(): Promise<void> {
     try {
       while (!tripped && !overrun && !failure) {
         const task = queue.shift()
         if (task === undefined) return
-        const { block, draw } = task
+        const { block } = task
         if (block !== undefined && !started.has(block)) {
           // Blocks are queued in order, so nothing behind a refused block has started either.
           blockRefused ||= !options.startBlock!(block)
@@ -253,14 +260,13 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         const record = await runTask(task, request)
         if ('refusedAttempt' in record) {
           // A refused first attempt is back on the queue: this worker has no room and stops.
-          // A refused retry is final for its task, and the next task may have its own hold.
           if (record.refusedAttempt === 1) return
+          // A refused retry is final for its task: its own unused attempts go back, and the
+          // next task may have a hold of its own.
+          releaseUnused(task, record.refusedAttempt - 1)
           continue
         }
-        if (draw?.releaseUnused) {
-          const unused = maxRetries + 1 - record.attempts
-          ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
-        }
+        releaseUnused(task, record.attempts)
         records.push(record)
         await onRecord?.(record)
       }
