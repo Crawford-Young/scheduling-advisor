@@ -20,15 +20,16 @@ const SUMMARY_ID = 'your-year-summary'
 const WEEKDAY_LABELS = ['Mon', '', 'Wed', '', 'Fri', '', ''] as const
 
 // Today is left out: its own card asks, so there is one writer of today's rating.
-const EDIT_HINT = `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it.`
-// What marks a cell that opens the rating sheet, for RatingGrid and for AT.
-const EDITABLE_CELL = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
+const EDIT_HINT = `Tap yesterday or any day up to ${RATING_EDIT_DAYS_BACK} days back to rate it, or an older rated day to read it.`
+// What marks a cell that opens the day's sheet, for RatingGrid and for AT.
+const OPENS_SHEET = { 'data-activate': '', 'aria-haspopup': 'dialog' } as const
 
 export interface YearHeatmapViewProps {
   readonly heatmap: YearHeatmap
   /**
-   * Opens a day from yesterday back to `RATING_EDIT_DAYS_BACK` for rating (its date and the
-   * activated cell, which gets focus back); without it every day is view-only.
+   * Opens a day's sheet (its date and the activated cell, which gets focus back): a day from
+   * yesterday back to `RATING_EDIT_DAYS_BACK` to rate it, an older rated day to read it.
+   * Without it every day is view-only.
    */
   readonly onEditDay?: (date: string, opener: HTMLElement) => void
 }
@@ -37,6 +38,12 @@ export interface YearHeatmapViewProps {
 function cellClass(day: HeatmapDay): string {
   if (day.rating !== null) return RATING_FILL_CLASSES[day.rating]
   return day.state === 'open' ? OPEN_CLASS : NOT_RATED_CLASS
+}
+
+/** A day in the edit window opens to be rated; an older one only when it has a rating to read. */
+function opensSheet(day: HeatmapDay, today: string): boolean {
+  if (day.date === today) return false
+  return day.editable || day.rating !== null
 }
 
 export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): React.JSX.Element {
@@ -93,7 +100,7 @@ export function YearHeatmapView({ heatmap, onEditDay }: YearHeatmapViewProps): R
                   data-rating={day.rating ?? undefined}
                   data-state={day.state}
                   data-date={day.date}
-                  {...(editing && day.editable && day.date !== heatmap.today && EDITABLE_CELL)}
+                  {...(editing && opensSheet(day, heatmap.today) && OPENS_SHEET)}
                   {...gridCellProps(rowIndex, colIndex, day.date === heatmap.today)}
                   className={cn('size-3 rounded-sm', CELL_FOCUS_CLASS, cellClass(day))}
                 />

@@ -1,17 +1,21 @@
 import { describe, expect, it } from 'vitest'
+import { z } from 'zod'
 import {
   DAY_RATINGS,
   DAY_RATING_LABELS,
   FUTURE_DATE_ERROR,
   HEATMAP_DAYS,
+  MAX_DAY_NOTE_LENGTH,
   MAX_BIRTH_AGE,
   MIN_BIRTH_AGE,
+  NOTE_NUL_ERROR,
   PROMPT_WINDOW_DAYS,
   RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
   birthYearBounds,
   birthYearSchema,
   clearDayRatingSchema,
+  dayNoteSchema,
   dayRatingDateError,
   daysBefore,
   isDayRating,
@@ -72,6 +76,48 @@ describe('setDayRatingSchema', () => {
     [{ date: '2026-12-07', rating: 3, userId: 'someone-else' }],
   ])('rejects %j', (input) => {
     expect(setDayRatingSchema.safeParse(input).success).toBe(false)
+  })
+})
+
+describe('setDayRatingSchema note', () => {
+  const base = { date: '2026-12-07', rating: 4 }
+
+  it('leaves the note out when the input has none, so a rating tap never touches it', () => {
+    expect('note' in setDayRatingSchema.parse(base)).toBe(false)
+  })
+
+  it('trims the note', () => {
+    expect(setDayRatingSchema.parse({ ...base, note: '  a long walk\n' }).note).toBe('a long walk')
+  })
+
+  it.each([[''], ['   \n '], [null]])('reads %j as null, which clears the note', (note) => {
+    expect(setDayRatingSchema.parse({ ...base, note }).note).toBeNull()
+  })
+
+  it('caps the note at MAX_DAY_NOTE_LENGTH after trimming', () => {
+    const longest = 'a'.repeat(MAX_DAY_NOTE_LENGTH)
+    expect(setDayRatingSchema.parse({ ...base, note: ` ${longest} ` }).note).toBe(longest)
+    expect(setDayRatingSchema.safeParse({ ...base, note: `${longest}a` }).success).toBe(false)
+  })
+
+  it('refuses a null character (Postgres text cannot hold one) as a plain validation error', () => {
+    const result = setDayRatingSchema.safeParse({ ...base, note: 'slept\u0000well' })
+    expect(result.success).toBe(false)
+    expect(z.flattenError(result.error!).fieldErrors.note).toEqual([NOTE_NUL_ERROR])
+    expect(dayNoteSchema.safeParse('\u0000').success).toBe(false)
+    expect(dayNoteSchema.parse('tabs\tand\nlines are fine')).toBe('tabs\tand\nlines are fine')
+  })
+
+  it('says how long a note may be when it is over the cap', () => {
+    const result = dayNoteSchema.safeParse('a'.repeat(MAX_DAY_NOTE_LENGTH + 1))
+    expect(z.flattenError(result.error!).formErrors).toEqual([
+      `Keep the note to ${MAX_DAY_NOTE_LENGTH} characters or fewer`,
+    ])
+  })
+
+  it('refuses a note that is not text', () => {
+    expect(setDayRatingSchema.safeParse({ ...base, note: 7 }).success).toBe(false)
+    expect(setDayRatingSchema.safeParse({ ...base, note: ['a'] }).success).toBe(false)
   })
 })
 

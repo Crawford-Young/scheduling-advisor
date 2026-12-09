@@ -13,6 +13,7 @@ const getCalendarConnectionMock = vi.fn()
 const getTokenBalanceMock = vi.fn()
 const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
+const getDayNoteMock = vi.fn()
 const getViewerTimeZoneMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
@@ -88,6 +89,10 @@ vi.mock('@/server/promotions', () => ({
 
 vi.mock('@/server/queries/day-reflection', () => ({
   getDayReflection: () => getDayReflectionMock(),
+}))
+
+vi.mock('@/server/queries/day-ratings', () => ({
+  getDayNote: (date: string) => getDayNoteMock(date),
 }))
 
 vi.mock('@/server/viewer-zone', () => ({
@@ -201,6 +206,7 @@ describe('CalendarPage', () => {
     getTokenBalanceMock.mockReset().mockResolvedValue(0)
     getActiveSignupDealMock.mockReset().mockResolvedValue(null)
     getDayReflectionMock.mockReset().mockResolvedValue(null)
+    getDayNoteMock.mockReset().mockResolvedValue(null)
     getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
   })
 
@@ -465,6 +471,7 @@ describe('CalendarPage', () => {
 
     it('hands the card today’s events, the viewer’s zone and the unsaved day, above the grid', async () => {
       getUserEventsMock.mockResolvedValue([WALK, GYM, TOMORROW])
+      getDayNoteMock.mockResolvedValue('long walk')
       getDayReflectionMock.mockResolvedValue({
         dayLabel: 'Monday, December 7',
         date: '2026-12-07',
@@ -485,11 +492,27 @@ describe('CalendarPage', () => {
         // The day's rating (cybond-specs#34), saved on the card against this date.
         date: '2026-12-07',
         rating: 4,
+        // That day's private note, read for the owner alone.
+        note: 'long walk',
       })
+      expect(getDayNoteMock).toHaveBeenCalledTimes(1)
+      expect(getDayNoteMock).toHaveBeenCalledWith('2026-12-07')
       const prompt = screen.getByTestId('check-in-prompt')
       expect(prompt.compareDocumentPosition(screen.getByTestId('calendar-client'))).toBe(
         Node.DOCUMENT_POSITION_FOLLOWING,
       )
+    })
+
+    it('reads no note when the card cannot mount', async () => {
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      getDayReflectionMock.mockResolvedValue({
+        dayLabel: 'Monday, December 7',
+        date: '2026-12-07',
+        rating: 4,
+        events: [],
+      })
+      await CalendarPage({ searchParams: Promise.resolve({}) })
+      expect(getDayNoteMock).not.toHaveBeenCalled()
     })
 
     it('reads the day only after the sweeps, like the events', async () => {

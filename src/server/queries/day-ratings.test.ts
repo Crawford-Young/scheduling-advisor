@@ -5,7 +5,9 @@ const mockRatingWhere = vi.hoisted(() => vi.fn().mockReturnValue({ orderBy: mock
 const mockUserLimit = vi.hoisted(() => vi.fn())
 const mockUserWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockUserLimit }))
 const mockFrom = vi.hoisted(() => vi.fn())
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
+const mockNoteWhere = vi.hoisted(() => vi.fn())
+const mockNoteFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockNoteWhere }))
+const mockSelect = vi.hoisted(() => vi.fn())
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: vi.fn() }))
@@ -16,6 +18,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'dayRatings.userId',
     date: 'dayRatings.date',
     rating: 'dayRatings.rating',
+    note: 'dayRatings.note',
   },
   users: { id: 'users.id', birthYear: 'users.birthYear', createdAt: 'users.createdAt' },
 }))
@@ -25,14 +28,15 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
+  isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
 }))
 
 import { auth } from '@/auth'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { reportMessage } from '@/lib/report-error'
 import { dayRatings, users } from '@/db/schema'
-import { and, asc, eq, gte, lte } from 'drizzle-orm'
-import { getAllDayRatings, getYourDays } from './day-ratings'
+import { and, asc, eq, gte, isNotNull, lte } from 'drizzle-orm'
+import { getAllDayRatings, getDayNote, getYourDays } from './day-ratings'
 
 const USER_ID = 'user-1'
 // 03:00 UTC on Dec 8 is still Monday Dec 7 in New York.
@@ -42,6 +46,8 @@ const TODAY = '2026-12-07'
 const FIRST_DAY = '2025-12-02'
 const JOINED_AT = new Date('2026-06-15T12:00:00Z')
 const JOINED = '2026-06-15'
+// RATING_EDIT_DAYS_BACK (30) before today: the oldest day the sheet can open.
+const FIRST_NOTE_DAY = '2026-11-07'
 
 function signIn(id: string | null = USER_ID): void {
   vi.mocked(auth).mockResolvedValue((id === null ? null : { user: { id } }) as never)
@@ -53,6 +59,11 @@ beforeEach(() => {
   vi.setSystemTime(NOW)
   signIn()
   vi.mocked(getViewerTimeZone).mockResolvedValue('America/New_York')
+  // The note read is its own select: the only one that names the note column.
+  mockSelect.mockImplementation((fields: object) =>
+    'note' in fields ? { from: mockNoteFrom } : { from: mockFrom },
+  )
+  mockNoteWhere.mockResolvedValue([{ date: '2026-12-01', note: 'slept well' }])
   mockFrom.mockImplementation((table: unknown) =>
     table === users ? { where: mockUserWhere } : { where: mockRatingWhere },
   )
@@ -105,9 +116,34 @@ describe('getYourDays', () => {
         { date: '2026-12-01', rating: 2 },
         { date: TODAY, rating: 5 },
       ],
+      notes: { '2026-12-01': 'slept well' },
       birthYear: 1990,
       joined: JOINED,
     })
+  })
+
+  it('reads the session user’s notes only for the days the sheet can open', async () => {
+    await getYourDays()
+    expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, note: dayRatings.note })
+    expect(mockNoteFrom).toHaveBeenCalledWith(dayRatings)
+    expect(mockNoteWhere).toHaveBeenCalledWith(
+      and(
+        eq(dayRatings.userId, USER_ID),
+        gte(dayRatings.date, FIRST_NOTE_DAY),
+        lte(dayRatings.date, TODAY),
+        isNotNull(dayRatings.note),
+      ),
+    )
+  })
+
+  it('keeps the note out of the ratings list, which the views draw as squares', async () => {
+    const days = (await getYourDays())!
+    for (const day of days.ratings) expect(Object.keys(day)).toEqual(['date', 'rating'])
+  })
+
+  it('reads no notes as an empty map and skips a null one', async () => {
+    mockNoteWhere.mockResolvedValue([{ date: '2026-12-02', note: null }])
+    expect((await getYourDays())!.notes).toEqual({})
   })
 
   it('dates the sign-up in the viewer’s zone, not UTC', async () => {
@@ -149,5 +185,38 @@ describe('getAllDayRatings', () => {
     ])
     expect(mockRatingWhere).toHaveBeenCalledWith(eq(dayRatings.userId, USER_ID))
     expect(mockRatingOrderBy).toHaveBeenCalledWith(asc(dayRatings.date))
+  })
+
+  it('never reads the note: the life-in-weeks history is ratings only', async () => {
+    await getAllDayRatings()
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockSelect).toHaveBeenCalledWith({ date: dayRatings.date, rating: dayRatings.rating })
+    expect(mockNoteFrom).not.toHaveBeenCalled()
+  })
+})
+
+describe('getDayNote', () => {
+  it('returns null when signed out, before any read', async () => {
+    signIn(null)
+    expect(await getDayNote(TODAY)).toBeNull()
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reads the note column alone, for the session user and that one day', async () => {
+    mockNoteWhere.mockResolvedValue([{ note: 'long walk' }])
+    expect(await getDayNote(TODAY)).toBe('long walk')
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockSelect).toHaveBeenCalledWith({ note: dayRatings.note })
+    expect(mockNoteFrom).toHaveBeenCalledWith(dayRatings)
+    expect(mockNoteWhere).toHaveBeenCalledWith(
+      and(eq(dayRatings.userId, USER_ID), eq(dayRatings.date, TODAY)),
+    )
+  })
+
+  it('reads an unrated day, or a rated one without a note, as null', async () => {
+    mockNoteWhere.mockResolvedValue([])
+    expect(await getDayNote(TODAY)).toBeNull()
+    mockNoteWhere.mockResolvedValue([{ note: null }])
+    expect(await getDayNote(TODAY)).toBeNull()
   })
 })

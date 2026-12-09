@@ -30,7 +30,11 @@ const EVENING = '2026-12-08T00:00:00.000Z' // 19:00 local
 
 const DATE = '2026-12-07'
 
-function prompt(checkedIn = false, rating: DayRating | null = null): React.JSX.Element {
+function prompt(
+  checkedIn = false,
+  rating: DayRating | null = null,
+  note: string | null = null,
+): React.JSX.Element {
   return (
     <CheckInPrompt
       timeZone={ZONE}
@@ -38,6 +42,7 @@ function prompt(checkedIn = false, rating: DayRating | null = null): React.JSX.E
       checkedIn={checkedIn}
       date={DATE}
       rating={rating}
+      note={note}
     />
   )
 }
@@ -333,6 +338,115 @@ describe('CheckInPrompt', () => {
       vi.useFakeTimers({ toFake: ['Date'] })
       vi.setSystemTime(new Date(EVENING))
       const { container } = render(<main>{prompt(false, 4)}</main>)
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(container)).toHaveNoViolations()
+      }
+    })
+  })
+
+  describe('day note (private, beside the rating)', () => {
+    const NOTE = 'Slept badly, long walk helped'
+    const NOTE_LABEL = 'Note for today (optional)'
+
+    function noteBox(): HTMLTextAreaElement {
+      return screen.getByRole('textbox', { name: NOTE_LABEL })
+    }
+
+    function saveNote(): HTMLElement {
+      return screen.getByRole('button', { name: 'Save note' })
+    }
+
+    async function pressSaveNote(): Promise<void> {
+      await act(async () => {
+        fireEvent.click(saveNote())
+      })
+    }
+
+    it('shows the day’s saved note beside its rating', () => {
+      render(prompt(false, 4, NOTE))
+      expect(noteBox()).toHaveValue(NOTE)
+    })
+
+    it('has no note field until the day has a rating, then offers it', async () => {
+      renderPrompt()
+      expect(screen.queryByRole('textbox', { name: NOTE_LABEL })).toBeNull()
+      await tapRating(3)
+      expect(noteBox()).toHaveValue('')
+    })
+
+    it('saves the note with the shown rating and says so politely', async () => {
+      render(prompt(false, 4))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: NOTE })
+      expect(screen.getByText('Note saved.').closest('[aria-live]')).toHaveAttribute(
+        'aria-live',
+        'polite',
+      )
+      expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    })
+
+    it('shows a failed note save in the card’s alert, cleared by the next save', async () => {
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      render(prompt(false, 4))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(screen.getByRole('alert')).toHaveTextContent('Too many requests')
+      expect(screen.queryByText('Note saved.')).toBeNull()
+      expect(noteBox()).toHaveValue(NOTE)
+      await pressSaveNote()
+      expect(screen.getByRole('alert')).toBeEmptyDOMElement()
+    })
+
+    it('ignores a rating tap while a note save is in flight, and marks the group busy', async () => {
+      let land: (value: unknown) => void = () => {}
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+      render(prompt(false, 4))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(ratingGroup()).toHaveAttribute('aria-busy', 'true')
+      await tapRating(1)
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      await act(async () => land({ data: { date: DATE, rating: 4 } }))
+      expect(ratingGroup()).toHaveAttribute('aria-busy', 'false')
+      await tapRating(1)
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 1 })
+      expect(screen.queryByText('Note saved.')).toBeNull()
+      expect(screen.getByText('Rating saved.')).toBeInTheDocument()
+    })
+
+    it('holds "Save note" while a rating tap is saving', async () => {
+      let land: (value: unknown) => void = () => {}
+      setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
+      render(prompt(false, 4))
+      await tapRating(2)
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'true')
+      expect(saveNote()).not.toHaveAttribute('disabled')
+      saveNote().focus()
+      await pressSaveNote()
+      expect(saveNote()).toHaveFocus()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      await act(async () => land({ data: { date: DATE, rating: 2 } }))
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'false')
+    })
+
+    it('saves unsaved note text when the card is dismissed', () => {
+      render(prompt(false, 4))
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      fireEvent.click(
+        screen.getByRole('button', { name: 'Dismiss the check-in reminder for today' }),
+      )
+      expect(card()).toBeNull()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: NOTE })
+    })
+
+    it('has no axe violations with a note, in either theme', async () => {
+      vi.useRealTimers()
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(EVENING))
+      const { container } = render(<main>{prompt(false, 4, NOTE)}</main>)
       for (const theme of ['dark', 'light']) {
         document.documentElement.className = theme
         expect(await axe(container)).toHaveNoViolations()

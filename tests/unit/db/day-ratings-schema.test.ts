@@ -36,6 +36,13 @@ describe('day_ratings table', () => {
     expect(config.checks.map((c) => c.name)).toContain('day_ratings_rating_range')
   })
 
+  it('stores the optional day note as nullable text with no default (migration 0039)', () => {
+    const note = column('note')
+    expect(note.notNull).toBe(false)
+    expect(note.hasDefault).toBe(false)
+    expect(note.getSQLType()).toBe('text')
+  })
+
   it('has timestamptz created_at and updated_at', () => {
     for (const name of ['created_at', 'updated_at']) {
       expect(column(name).notNull).toBe(true)

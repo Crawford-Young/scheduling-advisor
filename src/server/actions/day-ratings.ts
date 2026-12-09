@@ -8,21 +8,32 @@ import { dayRatings, users } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
-import { birthYearSchema, clearDayRatingSchema, dayRatingDateError } from '@/lib/day-rating'
+import {
+  birthYearSchema,
+  clearDayRatingSchema,
+  dayRatingDateError,
+  readDayNoteSchema,
+} from '@/lib/day-rating'
 import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
-// comes ONLY from auth() inside each function; the client supplies a date and a
-// rating (or a birth year), every write binds the session user, and the upsert
-// key includes user_id, so a caller can never read, write or clear anyone
-// else's rating. No export takes a userId; setDayRating's write lives in the
-// userId-parameter core (src/server/core/day-ratings.ts, docs/agents/mcp-core.md),
-// which is handed the session user and the viewer's today. "Today" is the server's clock in the viewer's zone (the `tz`
-// cookie), so a client cannot rate a future day or one past the window.
+// comes ONLY from auth() inside each function; the client supplies a date, a
+// rating and an optional note (setDayRating), a date alone (clearDayRating,
+// readDayNote) or a birth year, each parsed by its schema; every read and write
+// binds the session user, and the upsert key includes user_id, so a caller can
+// never read, write or clear anyone else's rating or note. No export takes a
+// userId; setDayRating's write lives in the userId-parameter core
+// (src/server/core/day-ratings.ts, docs/agents/mcp-core.md), which is handed
+// the session user and the viewer's today. "Today" is the server's clock in the
+// viewer's zone (the `tz` cookie), so a client cannot rate a future day or one
+// past the window.
+// readDayNote is the one read here: it returns the caller's own note for one
+// date and nothing else, and no log line carries the date or the note.
 
 type Failure = { error: unknown }
 type ClearDayRatingResult = { data: { date: string } } | Failure
+type ReadDayNoteResult = { data: { note: string | null } } | Failure
 type SetBirthYearResult = { data: { birthYear: number | null } } | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
@@ -78,6 +89,29 @@ export async function clearDayRating(input: unknown): Promise<ClearDayRatingResu
   }
   revalidateRatingViews()
   return { data: { date } }
+}
+
+/**
+ * The caller's private note for one of their own days, for the read-only sheet
+ * of a day past the edit window. Only the note column is read, bound to the
+ * session user; an unrated day or one without a note reads as null.
+ */
+export async function readDayNote(input: unknown): Promise<ReadDayNoteResult> {
+  const caller = await signedInUser()
+  if ('error' in caller) return caller
+  const parsed = readDayNoteSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  try {
+    const rows = await db
+      .select({ note: dayRatings.note })
+      .from(dayRatings)
+      .where(and(eq(dayRatings.userId, caller.userId), eq(dayRatings.date, parsed.data.date)))
+    return { data: { note: rows[0]?.note ?? null } }
+  } catch (error) {
+    logger.error({ error }, 'readDayNote failed')
+    return { error: 'Failed to load note' }
+  }
 }
 
 /** Sets the caller's optional, private birth year; null clears it. */

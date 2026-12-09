@@ -1,5 +1,6 @@
 // Pure core of day ratings (cybond-specs#34): one private 1-5 rating per local
-// day, plus the optional birth year that sizes the owner's life-in-weeks view.
+// day with an optional private note beside it, plus the optional birth year
+// that sizes the owner's life-in-weeks view.
 // No server dependencies, so the actions, the queries and the UI share it.
 //
 // A date is the viewer's LOCAL calendar date as `YYYY-MM-DD` (Postgres `date`,
@@ -65,14 +66,39 @@ export function isDayRating(value: unknown): value is DayRating {
 // `z.iso.date()` is strict `YYYY-MM-DD` and refuses impossible dates (Feb 30).
 const localDateSchema = z.iso.date()
 
+/** The longest day note, in characters, after trimming. */
+export const MAX_DAY_NOTE_LENGTH = 1000
+
+export const NOTE_TOO_LONG_ERROR = `Keep the note to ${MAX_DAY_NOTE_LENGTH} characters or fewer`
+export const NOTE_NUL_ERROR = 'A note cannot contain a null character'
+
+// Postgres `text` refuses U+0000, so it is turned away here as a validation
+// error rather than surfacing as a failed write.
+const NUL = '\u0000'
+
+/** The optional private day note: trimmed and capped; blank or null means "no note". */
+export const dayNoteSchema = z
+  .string()
+  .trim()
+  .max(MAX_DAY_NOTE_LENGTH, NOTE_TOO_LONG_ERROR)
+  .refine((note) => !note.includes(NUL), NOTE_NUL_ERROR)
+  .nullable()
+  .transform((note) => (note === '' ? null : note))
+
+// `note` has three readings: absent leaves a saved note untouched (a rating tap
+// sends none), null or blank clears it, text replaces it.
 export const setDayRatingSchema = z.strictObject({
   date: localDateSchema,
   rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING),
+  note: dayNoteSchema.optional(),
 })
 export type SetDayRatingInput = z.infer<typeof setDayRatingSchema>
 
 export const clearDayRatingSchema = z.strictObject({ date: localDateSchema })
 export type ClearDayRatingInput = z.infer<typeof clearDayRatingSchema>
+
+/** One day's note, asked for by its owner; any of their days, however old. */
+export const readDayNoteSchema = z.strictObject({ date: localDateSchema })
 
 function dateToUtcMs(date: string): number {
   return Date.parse(`${date}T00:00:00Z`)
