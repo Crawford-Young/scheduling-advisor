@@ -470,6 +470,45 @@ describe('scrub rules', () => {
   })
 })
 
+describe('scrub time', () => {
+  /** One unbroken line of this many characters per case. */
+  const HOSTILE_LENGTH = 1_048_576
+  /** Well under a second: a rule that rescans the line from every position takes minutes here. */
+  const BUDGET_MS = 500
+
+  function repeated(unit: string): string {
+    return unit.repeat(Math.ceil(HOSTILE_LENGTH / unit.length))
+  }
+
+  it.each([
+    ['one run of letters', repeated('a')],
+    ['a dotted chain', repeated('a.')],
+    ['hex groups joined by dashes', repeated('abcdef01-')],
+    ['digits and spaces, then a letter', `${repeated('1 ')}a`],
+    ['one run of digits, then a letter', `${repeated('1')}a`],
+    ['digits and brackets', repeated('1(')],
+    ['a number, then words', `1 ${repeated('ab ')}`],
+    ['numbers between words', repeated('12 ab cd ef gh ')],
+    ['at signs', repeated('@')],
+    ['letters and at signs', repeated('a@')],
+    ['dashes', repeated('-')],
+    ['www prefixes', repeated('www.')],
+    ['scheme marks', repeated('a://')],
+    ['profile paths', repeated('/u/-')],
+    ['the account name glued to itself', repeated('robin')],
+    ['name parts and spaces', repeated('robin  ')],
+    ['words of marks', repeated('é.-_')],
+  ])('scrubs a long hostile line of %s in linear time', (_label, line) => {
+    const scrubber = createScrubber(IDENTITY)
+    const started = performance.now()
+    const scrubbed = scrubber.scrub(line, FIXED_SHIFT_DAYS)
+    const elapsed = performance.now() - started
+
+    expect(scrubbed.length).toBeGreaterThan(0)
+    expect(elapsed).toBeLessThan(BUDGET_MS)
+  })
+})
+
 describe('exportChats', () => {
   it('writes the scrubbed conversations under fresh keys, with the manual-pass flag on top', async () => {
     const keys = ['key-one', 'key-two']

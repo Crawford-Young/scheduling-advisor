@@ -173,6 +173,13 @@ interface ExportedConversation {
 /** A refusal with a fixed message: it never carries an argument, a path or a row. */
 class Refusal extends Error {}
 
+/*
+ * Every pattern below has to run in time linear in the line, because a stored
+ * message can be one very long unbroken token. The two shapes that keep it so:
+ * a rule that opens with a run of some class is tried only where that run
+ * starts (the negative look-behind on the same class), and a rule that may turn
+ * a candidate down takes the whole candidate first and decides afterwards.
+ */
 const LETTER_OR_DIGIT = String.raw`[\p{L}\p{N}]`
 const WORD_CHAR = String.raw`[\p{L}\p{N}_]`
 const NOT_IN_WORD = `(?<!${WORD_CHAR})`
@@ -181,6 +188,15 @@ const ISO_DATE_SHAPE = String.raw`\d{4}-\d{2}-\d{2}(?!\d)`
 const HANDLE_NAME = String.raw`[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?`
 const URL_END = String.raw`[^\s<>"'.,;:!?)\]]`
 const URL_BODY = String.raw`[^\s<>"']*${URL_END}`
+/** A character of a host name, dots included: the run a bare domain is looked for in. */
+const DOMAIN_RUN_CHAR = String.raw`[A-Za-z0-9.-]`
+const DOMAIN_LABEL_END = String.raw`[A-Za-z0-9-]`
+const TOP_LEVEL_NAME = String.raw`[A-Za-z]{2,}`
+const EMAIL_LOCAL_CHAR = String.raw`[A-Za-z0-9._%+-]`
+const EMAIL_LABEL = String.raw`[A-Za-z0-9-]+`
+const EMAIL_DOMAIN = String.raw`${EMAIL_LABEL}(?:\.${EMAIL_LABEL})+`
+const PHONE_DIGIT = String.raw`\d`
+const PHONE_SEPARATOR = String.raw` \t().-`
 const ADDRESS_NAME_WORD = String.raw`[ \t]+\p{L}[\p{L}\p{N}'.-]*`
 
 /** Street words that are rarely anything else: matched in any letter case. */
@@ -224,7 +240,7 @@ const CONFIRM_LINE = /^\[CONFIRM\] (.*)$/
 const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
 const WHITESPACE = /\s+/
-const NOT_A_DIGIT = /\D/g
+const NOT_A_PHONE_DIGIT = new RegExp(`[^${PHONE_DIGIT}]`, 'gu')
 
 /** A pattern that matches `literal` in any letter case, with its other characters taken literally. */
 function anyCase(literal: string): string {
@@ -252,6 +268,14 @@ interface PatternRule {
   readonly pattern: string
   /** What replaces a match; returning the match itself leaves it and counts nothing. */
   readonly replace: (match: string, shiftDays: number) => string
+  /** A match the rule leaves as it is stays closed to the rules after it all the same. */
+  readonly closesUnchanged?: boolean
+}
+
+/** A stretch of a line: still open to the rules, or closed (a replacement, never read again). */
+interface Piece {
+  readonly text: string
+  readonly closed: boolean
 }
 
 function placeholder(rule: ScrubRule, pattern: string, text: string): PatternRule {
@@ -270,9 +294,9 @@ function namePatterns(name: string | null): string[] {
 }
 
 /**
- * The rules as one alternation, tried in this order at every position of a
- * line. One pass, so a placeholder is never scrubbed again and a date already
- * handled is never read as a phone number.
+ * The rules in the order they run: each takes one pass over what the rules
+ * before it left open, so a placeholder is never scrubbed again and a date
+ * already handled is never read as a phone number.
  */
 function patternRules(identity: AccountIdentity): PatternRule[] {
   const streetWords = [...STREET_WORDS.map(anyCase), ...STREET_WORDS_CAPITALISED].join('|')
@@ -281,19 +305,15 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
   const rules: PatternRule[] = [
     placeholder(
       'url',
-      String.raw`https?://${URL_BODY}|www\.${URL_BODY}|(?<!${LETTER_OR_DIGIT})[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/(?:${URL_BODY})?`,
+      String.raw`https?://${URL_BODY}|www\.${URL_BODY}|(?<!${DOMAIN_RUN_CHAR})${DOMAIN_RUN_CHAR}*${DOMAIN_LABEL_END}\.${TOP_LEVEL_NAME}/(?:${URL_BODY})?`,
       '[URL]',
     ),
     placeholder(
       'ownEmail',
-      String.raw`(?<![A-Za-z0-9._%+-])${anyCase(identity.email)}(?![A-Za-z0-9-])`,
+      String.raw`(?<!${EMAIL_LOCAL_CHAR})${anyCase(identity.email)}(?![A-Za-z0-9-])`,
       '[OWN_EMAIL]',
     ),
-    placeholder(
-      'email',
-      String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
-      '[EMAIL]',
-    ),
+    placeholder('email', `(?<!${EMAIL_LOCAL_CHAR})${EMAIL_LOCAL_CHAR}+@${EMAIL_DOMAIN}`, '[EMAIL]'),
     placeholder(
       'uuid',
       String.raw`(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z])`,
@@ -303,6 +323,8 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
       rule: 'date',
       pattern: String.raw`(?<!\d)${ISO_DATE_SHAPE}`,
       replace: shiftIsoDate,
+      // Digits in the shape of a date that are no real date are not a phone number either.
+      closesUnchanged: true,
     },
     placeholder(
       'address',
@@ -311,10 +333,10 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
     ),
     {
       rule: 'phone',
-      // A run of digits and separators that never starts at, or runs into, an ISO date.
-      pattern: String.raw`(?<![\p{L}\p{N}.])(?!\(?${ISO_DATE_SHAPE})[+(]?\d(?:(?!${ISO_DATE_SHAPE})[\d \t().-]){5,}\d(?!${LETTER_OR_DIGIT})`,
+      // Every run of digits and separators is taken whole; the count of its digits decides.
+      pattern: String.raw`(?<![\p{L}\p{N}.])[+(]?${PHONE_DIGIT}(?:[${PHONE_DIGIT}${PHONE_SEPARATOR}]*${PHONE_DIGIT})?(?!${LETTER_OR_DIGIT})`,
       replace: (match) => {
-        const digits = match.replace(NOT_A_DIGIT, '').length
+        const digits = match.replace(NOT_A_PHONE_DIGIT, '').length
         return digits >= MIN_PHONE_DIGITS ? '[PHONE]' : match
       },
     },
@@ -348,17 +370,51 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
     ScrubRule,
     number
   >
-  const rules = patternRules(identity)
-  const pattern = new RegExp(rules.map((rule) => `(${rule.pattern})`).join('|'), 'gu')
+  const rules = patternRules(identity).map((rule) => ({
+    ...rule,
+    expression: new RegExp(rule.pattern, 'u'),
+  }))
+
+  /**
+   * One rule over one open stretch. The search starts again on what is left
+   * after every match, so a look-behind never sees text a match has taken.
+   */
+  function applyRule(rule: (typeof rules)[number], text: string, shiftDays: number): Piece[] {
+    const pieces: Piece[] = []
+    let open = ''
+    let rest = text
+    for (
+      let match = rule.expression.exec(rest);
+      match !== null;
+      match = rule.expression.exec(rest)
+    ) {
+      const [found] = match
+      const end = match.index + found.length
+      const replaced = rule.replace(found, shiftDays)
+      if (replaced === found && rule.closesUnchanged !== true) {
+        open += rest.slice(0, end)
+      } else {
+        if (replaced !== found) counts[rule.rule] += 1
+        pieces.push(
+          { text: open + rest.slice(0, match.index), closed: false },
+          { text: replaced, closed: true },
+        )
+        open = ''
+      }
+      rest = rest.slice(end)
+    }
+    pieces.push({ text: open + rest, closed: false })
+    return pieces
+  }
 
   function scrubFreeText(text: string, shiftDays: number): string {
-    return text.replace(pattern, (match: string, ...rest: unknown[]) => {
-      // One capturing group per rule: the one that is set names the rule that matched.
-      const rule = rules[rest.findIndex((group) => group !== undefined)]!
-      const replaced = rule.replace(match, shiftDays)
-      if (replaced !== match) counts[rule.rule] += 1
-      return replaced
-    })
+    let pieces: readonly Piece[] = [{ text, closed: false }]
+    for (const rule of rules) {
+      pieces = pieces.flatMap((piece) =>
+        piece.closed || piece.text === '' ? [piece] : applyRule(rule, piece.text, shiftDays),
+      )
+    }
+    return pieces.map((piece) => piece.text).join('')
   }
 
   /**
