@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { EXIT_REFUSED, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import { openLedger, readLedger, type SpendLedger } from '../../../../evals/cy/ledger'
 import type { ModelRequest } from '../../../../evals/cy/request'
@@ -423,7 +424,7 @@ describe('the CLI when a write outside a request throws', () => {
       },
     }
     const deps = (argv: readonly string[]): Parameters<typeof main>[0] => ({
-      argv: [...argv, '--results', results],
+      argv: withVerifiedMeasurement([...argv, '--results', results], CONFIG),
       env: { CY_EVAL_ANTHROPIC_KEY: KEY },
       out: (line) => lines.push(line),
       createClient: () => client,

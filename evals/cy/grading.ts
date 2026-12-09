@@ -45,18 +45,37 @@ export function turnOutcome(finishReason: string): TurnOutcome {
   return 'answered'
 }
 
+/** A dated snapshot suffix: a dash and exactly eight digits, at the end of the id. */
+const SNAPSHOT_SUFFIX = /^-\d{8}$/
+
+/**
+ * Whether the model a response names is the one asked for: the same id, or
+ * that id followed by a dated snapshot suffix (`-YYYYMMDD`). Anything else is
+ * another model.
+ */
+export function servedModelMatches(requestedModel: string, servedModel: string): boolean {
+  if (servedModel === requestedModel) return true
+  return (
+    servedModel.startsWith(requestedModel) &&
+    SNAPSHOT_SUFFIX.test(servedModel.slice(requestedModel.length))
+  )
+}
+
 /**
  * The outcome of a response to a request for `requestedModel`. A response the
- * provider says another model served is `model-mismatch` whatever its finish
- * reason: it is final, never checked or graded as the asked model's reply. A
- * response that names no model has nothing to compare and is read by its
- * finish reason alone.
+ * provider says another model served (see `servedModelMatches`) is
+ * `model-mismatch` whatever its finish reason: it is final, never checked or
+ * graded as the asked model's reply. A response that names no model has
+ * nothing to compare and is read by its finish reason alone.
  */
 export function responseOutcome(
   requestedModel: string,
   response: Pick<ModelResponse, 'finishReason' | 'servedModel'>,
 ): TurnOutcome {
-  if (response.servedModel !== undefined && response.servedModel !== requestedModel) {
+  if (
+    response.servedModel !== undefined &&
+    !servedModelMatches(requestedModel, response.servedModel)
+  ) {
     return 'model-mismatch'
   }
   return turnOutcome(response.finishReason)

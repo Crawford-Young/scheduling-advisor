@@ -11,6 +11,7 @@ import {
   main,
   type ProcessHooks,
 } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
@@ -72,6 +73,7 @@ function maximal(request: ModelRequest): ModelResponse {
     toolCalls: [],
     finishReason: 'stop',
     rawFinishReason: undefined,
+    servedModel: request.model,
     usage: {
       inputTokens: request.estimatedInputTokens,
       outputTokens: request.maxOutputTokens,
@@ -92,7 +94,7 @@ async function run(argv: string[], client?: EvalClient, config: EvalConfig = CON
   const sent: ModelRequest[] = []
   const inner = client ?? { send: async (request) => maximal(request) }
   const code = await main({
-    argv,
+    argv: withVerifiedMeasurement(argv, config),
     env: ENV,
     out: (line) => lines.push(line),
     createClient: () => ({
@@ -441,7 +443,7 @@ describe('measured reservation', () => {
 
   it('refuses a measurement file that is not one', async () => {
     const m = await measured()
-    writeFileSync(path.join(m.results, 'measurement.json'), '{"version":1,"models":{}}')
+    writeFileSync(path.join(m.results, 'measurement.json'), '{"version":1}')
     const bad = await run(['sweep', ...m.base])
     expect(bad.code).toBe(EXIT_REFUSED)
     expect(bad.lines.at(-1)).toContain('is not a measurement file')

@@ -5,6 +5,7 @@ import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases } from '../../../../evals/cy/case-schema'
 import { EXIT_CAP_REACHED, EXIT_OK, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import { buildGraderRequest } from '../../../../evals/cy/grading'
 import type { ModelRequest } from '../../../../evals/cy/request'
@@ -46,6 +47,8 @@ const CONFIG: EvalConfig = {
 }
 const TURNS_PER_CASE = 4
 const TURN_REQUESTS = 4
+/** The four turns, one probe for model-b and the grader request. */
+const PLANNED_REQUESTS = TURN_REQUESTS + 2
 const FIXTURES = [
   'plain-advice-no-tool.json',
   'propose-event-weekly.json',
@@ -76,6 +79,7 @@ function maximal(request: ModelRequest): ModelResponse {
     toolCalls: [],
     finishReason: 'stop',
     rawFinishReason: undefined,
+    servedModel: request.model,
     usage: {
       inputTokens: request.estimatedInputTokens,
       outputTokens: request.maxOutputTokens,
@@ -106,7 +110,7 @@ async function run(argv: string[], client?: EvalClient, config: EvalConfig = CON
   const sent: ModelRequest[] = []
   const inner = client ?? { send: async (request) => maximal(request) }
   const code = await main({
-    argv,
+    argv: withVerifiedMeasurement(argv, config),
     env: ENV,
     out: (line) => lines.push(line),
     createClient: () => ({
@@ -336,11 +340,12 @@ describe('measured grader call', () => {
     const measured = await run([...argv, '--confirm-spend'], small(1200))
 
     expect(dry.lines).toContain(
-      `Planned requests: ${TURN_REQUESTS + 1} (at most ${(TURN_REQUESTS + 1) * 2} with retries)`,
+      `Planned requests: ${PLANNED_REQUESTS} (at most ${PLANNED_REQUESTS * 2} with retries)`,
     )
     expect(measured.code).toBe(EXIT_OK)
     expect(measured.sent.map((request) => request.model)).toEqual([
       ...Array.from({ length: TURN_REQUESTS }, () => 'model-a'),
+      'model-b',
       'grader',
     ])
     // The grader request grades a measured reply with the real rubric.
@@ -383,7 +388,7 @@ describe('measured grader call', () => {
     expect(graderDown.lines.join('\n')).toContain(
       'Grader not measured (its request reported no usage): the grading reserve stays at its worst case.',
     )
-    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS)
+    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS + 1)
     expect(refusedTurns.lines.join('\n')).toContain(
       'Grader not measured (no measured turn was answered): the grading reserve stays at its worst case.',
     )
@@ -460,6 +465,7 @@ describe('one fit figure', () => {
         version: 1,
         models: { 'model-a': { prefixCachedOnSecondRequest: false, requests: [request] } },
         graders: { grader: { ...request, inputTokens: 40, outputTokens: 10 } },
+        probe: { failures: [], verified: [...CONFIG.sweepModels, CONFIG.graderModel] },
       }),
     )
     return file
@@ -666,6 +672,66 @@ describe('one fit figure', () => {
     expect(refused.lines.join('\n')).toContain(
       `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $${dollars(open.lines, 'In-flight margin:').toFixed(4)} in-flight margin + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)})`,
     )
+  })
+
+  describe('smoke is gated on the same measured sweep fit', () => {
+    it('refuses with the sweep message and exit code when the measured sweep plus the smoke grading does not fit, sending nothing', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const open = await run(['sweep', ...shape, '--results', resultsDir()])
+      const smoke = (await smokeMicro(shape)) / MICRO
+
+      for (const confirm of [[], ['--confirm-spend']]) {
+        const refused = await run(
+          ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', '0.0001', ...confirm],
+          small(),
+        )
+
+        expect(refused.code).toBe(EXIT_CAP_REACHED)
+        expect(refused.sent).toHaveLength(0)
+        expect(refused.lines.join('\n')).toContain(
+          `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $${dollars(open.lines, 'In-flight margin:').toFixed(4)} in-flight margin + $${smoke.toFixed(4)} smoke grading + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
+        )
+      }
+    })
+
+    it('goes ahead at the cap the measure verdict calls a fit, and is refused a micro-dollar below it', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const open = await run(['sweep', ...shape, '--results', resultsDir()])
+      const smoke = await smokeMicro(shape)
+      const figure =
+        Math.round(
+          (dollars(open.lines, 'Measured total:') + dollars(open.lines, 'In-flight margin:')) *
+            MICRO,
+        ) + smoke
+      const capAt = (micro: number): string => ((micro + 0.5) / MICRO).toFixed(7)
+
+      const fits = await run(
+        ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', capAt(figure)],
+        small(),
+      )
+      const below = await run(
+        ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', capAt(figure - 1)],
+        small(),
+      )
+
+      expect(fits.code).toBe(EXIT_OK)
+      expect(below.code).toBe(EXIT_CAP_REACHED)
+    })
+
+    it('without a measurement says nothing more than a sweep does: the worst case is stated, not refused', async () => {
+      const refused = await run([
+        'smoke',
+        '--cases',
+        casesDir(),
+        '--results',
+        resultsDir(),
+        '--cap-usd',
+        '0.0001',
+      ])
+
+      expect(refused.code).toBe(EXIT_OK)
+      expect(refused.lines.join('\n')).not.toContain('Measured forecast exceeds the cap')
+    })
   })
 
   it('scales the figure to --cases-planned and says so', async () => {
