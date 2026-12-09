@@ -271,7 +271,7 @@ describe('updateSeriesFor', () => {
       updated,
       expect.any(Date),
       expect.anything(),
-      { skipFixedDays: true },
+      { skipFixedDays: true, skipStartedDay: true },
     )
   })
 

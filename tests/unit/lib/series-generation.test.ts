@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   HORIZON_WEEKS,
   generateSeriesSeeds,
+  localDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
   ruleEditWindow,
@@ -596,6 +597,21 @@ describe('generateSeriesSeeds — kept occurrences on a DST night (keptStartAts)
         expected,
       )
     }
+  })
+})
+
+describe('localDayStart', () => {
+  it('is midnight of the instant’s day in the named zone', () => {
+    // 03:30 UTC on Jan 6 is still Jan 5 in New York (EST, UTC-5).
+    expect(localDayStart(NY, new Date('2026-01-06T03:30:00.000Z')).toISOString()).toBe(
+      '2026-01-05T05:00:00.000Z',
+    )
+  })
+
+  it('reads a series with no zone as UTC', () => {
+    expect(localDayStart(null, new Date('2026-01-06T03:30:00.000Z')).toISOString()).toBe(
+      '2026-01-06T00:00:00.000Z',
+    )
   })
 })
 

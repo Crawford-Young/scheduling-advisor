@@ -14,6 +14,7 @@ import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
   generateSeriesSeeds,
+  localDayStart,
   nextGeneratedThrough,
   resolveGenerationWindow,
   type GenerationWindow,
@@ -30,6 +31,15 @@ export interface GenerationOptions {
    * the sweep, where a fixed occurrence holds only its own instant.
    */
   readonly skipFixedDays?: boolean
+  /**
+   * A rule edit's rebuild (#291): the window's first local day gets no new
+   * occurrence when one of the series' already started on it. The edit's DELETE
+   * and the read below both look past `now`, so that occurrence is neither
+   * removed nor seen, and the new rule's slot later the same day would land
+   * beside it. Any status counts: a series holds one occurrence a day, done or
+   * not. Off for the sweep, whose mark already covers the day.
+   */
+  readonly skipStartedDay?: boolean
 }
 
 /**
@@ -51,7 +61,8 @@ export interface GenerationOptions {
  * span itself (cybond-specs#26), so dragged days already behind `now`, or
  * past the 8-week horizon, still generate. The mark never moves backwards.
  *
- * `options.skipFixedDays` is the rule edit's (see `GenerationOptions`).
+ * `options.skipFixedDays` and `options.skipStartedDay` are the rule edit's (see
+ * `GenerationOptions`).
  */
 export async function generateEventsForSeries(
   series: SeriesRow,
@@ -87,6 +98,22 @@ export async function generateEventsForSeries(
       keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
     } else {
       keptStartAts.push(row.startAt)
+    }
+  }
+  if (options.skipStartedDay === true) {
+    const startedRows = await db
+      .select({ startAt: events.startAt })
+      .from(events)
+      .where(
+        and(
+          eq(events.userId, series.userId),
+          eq(events.seriesId, series.id),
+          gte(events.startAt, localDayStart(series.timeZone, window.from)),
+          lt(events.startAt, window.from),
+        ),
+      )
+    for (const row of startedRows) {
+      if (row.startAt !== null) keptStartAts.push(row.startAt)
     }
   }
 

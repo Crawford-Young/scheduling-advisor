@@ -422,7 +422,9 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     //
     // An occurrence the person fixed on its own is kept (#285): nothing bulk
     // removes a fixed event, so the DELETE's own WHERE leaves it out and the
-    // rebuild skips the local day it sits on (`skipFixedDays`). A series that
+    // rebuild skips the local day it sits on (`skipFixedDays`), as it skips
+    // today when today's occurrence has already started (`skipStartedDay`,
+    // #291): the DELETE leaves that one, so today has its occurrence. A series that
     // was fixed itself reaches here only when this call un-fixes it, which
     // frees its upcoming occurrences (cybond-specs#9): all of them are rebuilt.
     //
@@ -437,7 +439,10 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
       await db
         .delete(events)
         .where(current.fixed ? upcoming : and(upcoming, eq(events.fixed, false)))
-      await generateEventsForSeries(updated, now, editWindow, { skipFixedDays: true })
+      await generateEventsForSeries(updated, now, editWindow, {
+        skipFixedDays: true,
+        skipStartedDay: true,
+      })
     } catch (err) {
       logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series rebuild failed')
       await revertSeries(id, userId, storedRule(current))

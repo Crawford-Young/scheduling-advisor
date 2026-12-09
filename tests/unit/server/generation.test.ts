@@ -365,6 +365,78 @@ describe('generateEventsForSeries', () => {
     expect(starts).not.toContain('2026-01-06T10:00:00.000Z')
   })
 
+  // #291 case 3b. The rule edit's DELETE and the read above both look past
+  // `now`, so an occurrence that started earlier today is neither removed nor
+  // seen, and the new rule's slot later today would land beside it.
+  it('with skipStartedDay, a day whose occurrence already started gets no second one (#291)', async () => {
+    const now = new Date('2026-01-05T09:30:00.000Z')
+    // The rule moved from 09:00 to 18:00 at 09:30; today's 09:00 has started.
+    const series = makeSeriesRow({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 18 * 60,
+      generatedThrough: now,
+    })
+    mockSelectWhere
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ startAt: new Date('2026-01-05T09:00:00.000Z') }, { startAt: null }])
+
+    await generateEventsForSeries(series, now, undefined, {
+      skipFixedDays: true,
+      skipStartedDay: true,
+    })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).not.toContain('2026-01-05T18:00:00.000Z')
+    expect(starts[0]).toBe('2026-01-06T18:00:00.000Z')
+    // The read: this user's occurrences of this series, of any status, that
+    // started on the window's first local day and before the window opens.
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(
+      2,
+      and(
+        eq(events.userId, 'user-123'),
+        eq(events.seriesId, 'series-1'),
+        gte(events.startAt, new Date('2026-01-05T00:00:00.000Z')),
+        lt(events.startAt, now),
+      ),
+    )
+  })
+
+  it('with skipStartedDay, the day is read in the series’ own zone (#291)', async () => {
+    // 03:30 UTC on Jan 6 is 22:30 on Jan 5 in New York, whose day began at 05:00 UTC.
+    const now = new Date('2026-01-06T03:30:00.000Z')
+    const series = makeSeriesRow({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 23 * 60,
+      timeZone: 'America/New_York',
+      generatedThrough: now,
+    })
+    mockSelectWhere
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ startAt: new Date('2026-01-05T14:00:00.000Z') }])
+
+    await generateEventsForSeries(series, now, undefined, { skipStartedDay: true })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    // 23:00 on New York's Jan 5 is skipped; Jan 6 is the first new one.
+    expect(starts[0]).toBe('2026-01-07T04:00:00.000Z')
+    expect(gte).toHaveBeenCalledWith(events.startAt, new Date('2026-01-05T05:00:00.000Z'))
+  })
+
+  it('without skipStartedDay, the started day is not read: the sweep', async () => {
+    const now = new Date('2026-01-05T09:30:00.000Z')
+    const series = makeSeriesRow({ freq: 'daily', weekdays: null, startMinutes: 18 * 60 })
+
+    await generateEventsForSeries(series, now)
+
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect((insertedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-05T18:00:00.000Z')
+  })
+
   it('without skipFixedDays, a fixed occurrence holds only its own instant: the sweep', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')
     const series = makeSeriesRow({ id: 'series-1' })

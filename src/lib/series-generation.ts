@@ -163,10 +163,15 @@ export function ruleEditWindow(
   series: { readonly startsAt: Date | null; readonly timeZone: string | null },
 ): GenerationWindow {
   if (series.startsAt === null) return resolveGenerationWindow(now)
-  const timeZone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const day = zonedWallClock(timeZone, series.startsAt)
-  const firstDay = wallClockToUtc(timeZone, day.year, day.month, day.day, 0, 0, 0, 0)
+  const firstDay = localDayStart(series.timeZone, series.startsAt)
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
+}
+
+/** Midnight of `instant`'s local calendar day in `timeZone` (UTC when null). */
+export function localDayStart(timeZone: string | null, instant: Date): Date {
+  const zone = timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, instant)
+  return wallClockToUtc(zone, day.year, day.month, day.day, 0, 0, 0, 0)
 }
 
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────
