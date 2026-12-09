@@ -31,6 +31,14 @@ export const modelPriceSchema = z.strictObject({
 
 export type ModelPrice = z.infer<typeof modelPriceSchema>
 
+/**
+ * The efforts the grader may run at. Thinking is turned off for the grader,
+ * and the provider accepts disabled thinking only at effort `high` or lower.
+ */
+export const graderEffortSchema = z.enum(['low', 'medium', 'high'])
+
+export type GraderEffort = z.infer<typeof graderEffortSchema>
+
 export const evalConfigSchema = z.strictObject({
   /** Hard stop for everything a results directory spends: measure + sweep + grade. */
   capUsd: z.number().positive(),
@@ -42,6 +50,8 @@ export const evalConfigSchema = z.strictObject({
    */
   maxOutputTokens: z.number().int().positive(),
   graderMaxOutputTokens: z.number().int().positive(),
+  /** Sent explicitly on every grader request, with thinking turned off. */
+  graderEffort: graderEffortSchema,
   concurrency: z.number().int().min(1).max(MAX_CONCURRENCY),
   /** Retries per request after the first try; each one is reserved in the ledger. */
   maxRetries: z.number().int().min(0).max(MAX_RETRIES),
@@ -49,12 +59,28 @@ export const evalConfigSchema = z.strictObject({
   measureModel: z.string().min(1),
   graderModel: z.string().min(1),
   sweepModels: z.array(z.string().min(1)).min(1),
+  /**
+   * Per candidate, the swept model it would replace. `grade` compares each pair
+   * it swept, candidate minus baseline, and prints a verdict by the decision rule.
+   */
+  baselines: z.record(z.string(), z.string().min(1)),
   prices: z.record(z.string(), modelPriceSchema.nullable()),
   /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
   minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
 })
 
 export type EvalConfig = z.infer<typeof evalConfigSchema>
+
+/** The cases the smoke run picks: each is graded once with its oracle reply and once with the null reply. */
+export const SMOKE_CASES = 10
+/** The smoke run passes only when the oracle replies pass every deterministic check... */
+export const SMOKE_ORACLE_MIN_PASS_RATE = 1
+/** ...their mean judge score is at least this... */
+export const SMOKE_ORACLE_MIN_SCORE = 4
+/** ...no null reply passes the checks... */
+export const SMOKE_NULL_MAX_PASS_RATE = 0
+/** ...and the null replies' mean judge score is at most this. */
+export const SMOKE_NULL_MAX_SCORE = 2
 
 /** The month the price table and the cache minimums below were read off the published page. */
 const PRICES_VERIFIED = '2026-11'
@@ -78,13 +104,20 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   capUsd: 100,
   maxOutputTokens: 8000,
   graderMaxOutputTokens: 1000,
+  graderEffort: 'high',
   concurrency: 4,
   maxRetries: 1,
   repeats: 3,
   measureModel: 'claude-sonnet-4-6',
-  graderModel: 'claude-opus-4-8',
+  // Never one of the swept models (a test holds it), so no candidate grades itself.
+  graderModel: 'claude-opus-5',
   // The first two are the ids in src/lib/ai.ts (a test holds them to it).
   sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+  // Each candidate against the model of its tier the app runs today (a test holds both to sweepModels).
+  baselines: {
+    'claude-sonnet-5-5': 'claude-sonnet-4-6',
+    'claude-opus-5-5': 'claude-opus-4-8',
+  },
   // verified: 2026-11. Source: Anthropic published model pricing, US dollars per
   // million tokens; 5-minute cache write = 1.25x input; cache read = 0.1x input,
   // 0.05x on the two 5.5 models. Re-read the published page and move the month
@@ -95,10 +128,12 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
     'claude-opus-4-8': price(5, 25, 6.25, 0.5),
     'claude-sonnet-5-5': price(2, 10, 2.5, 0.1),
     'claude-opus-5-5': price(4, 20, 5, 0.2),
+    'claude-opus-5': price(5, 25, 6.25, 0.5),
   },
   // verified: 2026-11, same source. A prefix shorter than this is sent and billed
   // as plain input and never cached, so `measure` reports per model whether the
-  // prefix cached.
+  // prefix cached. claude-opus-5 has no entry: its minimum was not read off the
+  // published page, so `measure` prints it as not recorded rather than a guess.
   minCacheablePrefixTokens: {
     'claude-sonnet-4-6': 1024,
     'claude-opus-4-8': 1024,

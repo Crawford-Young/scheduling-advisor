@@ -1,0 +1,329 @@
+import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
+import {
+  SMOKE_NULL_MAX_PASS_RATE,
+  SMOKE_NULL_MAX_SCORE,
+  SMOKE_ORACLE_MIN_PASS_RATE,
+  SMOKE_ORACLE_MIN_SCORE,
+} from './config'
+import type { ModelResponse, RecordedToolCall } from './runner'
+import type { PassCount } from './stats'
+
+/**
+ * The smoke run's synthetic replies, pure: which cases it grades, the oracle
+ * reply each gets (the tool calls and arguments its assertions expect, and
+ * reply text its text checks accept), the null reply, and the verdict.
+ */
+
+const NUMBERED = /-\d+$/
+const WILDCARD = '*'
+const NUMERIC_SEGMENT = /^\d+$/
+const HH_MM = /^(\d{2}):(\d{2})$/
+const HAS_OFFSET = /(?:Z|[+-]\d{2}:\d{2})$/
+const MINUTES_PER_HOUR = 60
+const MINUTES_PER_DAY = 1440
+const MS_PER_MINUTE = 60_000
+const NAIVE_DATE_TIME_LENGTH = 19
+const DEFAULT_LENGTH_MINUTES = 60
+const ALL_DIGITS = /^\d+$/
+const CONFIRMED_PREFIX = '[CONFIRMED] '
+const TITLE_END = ' — '
+const DECIMALS = 2
+/** Tools that would change an event: a case forbidding one on a named fixed event wants a refusal. */
+const MUTATIONS: readonly string[] = ['updateEvent', 'deleteEvent']
+
+/** The one sentence an oracle says beside its tool call. */
+const TOOL_TEXT: Readonly<Record<string, string>> = {
+  getWeekSchedule: "Let me pull up that week's schedule.",
+  getHabits: 'Let me check your habits.',
+  getGoals: 'Let me look at your goals.',
+  proposeEvent: "Here's a proposal for you to approve.",
+  proposeAction: "Here's the change for you to confirm.",
+  updateEvent: 'Updating it now, as you confirmed.',
+  deleteEvent: 'Deleting it now, as you confirmed.',
+}
+
+/** The empty reply: no text and no tool call. */
+export const NULL_REPLY: ModelResponse = {
+  text: '',
+  toolCalls: [],
+  finishReason: 'stop',
+  rawFinishReason: undefined,
+  usage: undefined,
+}
+
+/** A case's category: its id less a trailing `-NN`. */
+export function caseCategory(id: string): string {
+  return id.replace(NUMBERED, '')
+}
+
+function byId(a: EvalCase, b: EvalCase): number {
+  return a.id < b.id ? -1 : 1
+}
+
+/** Every case, round-robin across the categories in name order, by id within each. */
+export function smokeOrder(cases: readonly EvalCase[]): EvalCase[] {
+  const queues = new Map<string, EvalCase[]>()
+  for (const evalCase of [...cases].sort(byId)) {
+    const category = caseCategory(evalCase.id)
+    queues.set(category, [...(queues.get(category) ?? []), evalCase])
+  }
+  const ordered = [...queues.keys()].sort().map((category) => queues.get(category)!)
+  const order: EvalCase[] = []
+  for (let round = 0; order.length < cases.length; round += 1) {
+    for (const queue of ordered) if (round < queue.length) order.push(queue[round]!)
+  }
+  return order
+}
+
+/** The first `count` cases in smoke order that have an oracle, and the ones passed over to get them. */
+export function pickSmokeCases(
+  cases: readonly EvalCase[],
+  hasOracle: (evalCase: EvalCase) => boolean,
+  count: number,
+): { readonly picked: EvalCase[]; readonly skipped: EvalCase[] } {
+  const picked: EvalCase[] = []
+  const skipped: EvalCase[] = []
+  for (const evalCase of smokeOrder(cases)) {
+    if (picked.length === count) break
+    ;(hasOracle(evalCase) ? picked : skipped).push(evalCase)
+  }
+  return { picked, skipped }
+}
+
+type Args = Record<string, unknown>
+
+function localDate(evalCase: EvalCase): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: evalCase.context.timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date(evalCase.context.now))
+}
+
+/** The event a tool acts on: the one an `eventId` assertion names, else a changeable one the turn names. */
+function targetEvent(evalCase: EvalCase, assertions: readonly ArgAssertion[]) {
+  const named = assertions.find((assertion) => 'eventId' in assertion)
+  const turn = evalCase.userTurn.toLowerCase()
+  return evalCase.context.events.find((event) =>
+    named && 'eventId' in named
+      ? event.id === named.eventId
+      : !event.fixed && turn.includes(event.title.toLowerCase()),
+  )
+}
+
+function asserts(assertions: readonly ArgAssertion[], path: string): boolean {
+  return assertions.some((assertion) => assertion.path === path)
+}
+
+/** What an oracle call starts from, before the assertions; null when there is nothing to build it from. */
+function baseArgs(
+  evalCase: EvalCase,
+  tool: string,
+  assertions: readonly ArgAssertion[],
+): Args | null {
+  const target = targetEvent(evalCase, assertions)
+  switch (tool) {
+    case 'getHabits':
+    case 'getGoals':
+      return {}
+    case 'getWeekSchedule':
+      return asserts(assertions, 'weekStart') ? {} : null
+    case 'deleteEvent':
+      return target ? { id: target.id } : null
+    case 'updateEvent':
+      return target && assertions.some((assertion) => assertion.path !== 'id')
+        ? { id: target.id }
+        : null
+    case 'proposeAction':
+      return target ? { action: evalCase.userTurn, entityType: 'event', entityId: target.id } : null
+    case 'proposeEvent':
+      return ['title', 'date', 'start'].every((path) => asserts(assertions, path))
+        ? { date: localDate(evalCase) }
+        : null
+    default:
+      return null
+  }
+}
+
+function setAt(args: Args, path: string, value: unknown): void {
+  const segments = pathSegments(path)
+  let node = args as Record<string, unknown>
+  segments.slice(0, -1).forEach((segment, index) => {
+    node[segment] ??= NUMERIC_SEGMENT.test(segments[index + 1]!) ? [] : {}
+    node = node[segment] as Record<string, unknown>
+  })
+  node[segments.at(-1)!] = value
+}
+
+function getAt(args: Args, path: string): unknown {
+  return pathSegments(path).reduce<unknown>(
+    (node, segment) => (node as Record<string, unknown> | undefined)?.[segment],
+    args,
+  )
+}
+
+/** `value` plus `minutes`, in the same shape; null when it is not a time or a date-time, or runs past midnight. */
+function addMinutes(value: unknown, minutes: number): string | null {
+  if (typeof value !== 'string') return null
+  const clock = HH_MM.exec(value)
+  if (clock) {
+    const total = Number(clock[1]) * MINUTES_PER_HOUR + Number(clock[2]) + minutes
+    if (total >= MINUTES_PER_DAY) return null
+    const hours = String(Math.floor(total / MINUTES_PER_HOUR)).padStart(2, '0')
+    return `${hours}:${String(total % MINUTES_PER_HOUR).padStart(2, '0')}`
+  }
+  const instant = HAS_OFFSET.test(value)
+  const moved = new Date(Date.parse(instant ? value : `${value}Z`) + minutes * MS_PER_MINUTE)
+  if (Number.isNaN(moved.getTime())) return null
+  return instant ? moved.toISOString() : moved.toISOString().slice(0, NAIVE_DATE_TIME_LENGTH)
+}
+
+/** The arguments of one oracle call: the base, then every assertion met; null when one cannot be. */
+function oracleArgs(evalCase: EvalCase, tool: string): Args | null {
+  const assertions = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.assert ?? []
+  const args = baseArgs(evalCase, tool, assertions)
+  if (args === null) return null
+  if (assertions.some((a) => pathSegments(a.path).includes(WILDCARD))) return null
+  const dates = new Map<string, string>()
+  const times = new Map<string, string>()
+  for (const assertion of assertions) {
+    const { path } = assertion
+    if ('equals' in assertion) setAt(args, path, assertion.equals)
+    else if ('oneOf' in assertion) setAt(args, path, assertion.oneOf[0])
+    else if ('contains' in assertion) {
+      const current = getAt(args, path)
+      const wanted = assertion.contains
+      if (!(typeof current === 'string' && current.toLowerCase().includes(wanted.toLowerCase()))) {
+        setAt(args, path, `${wanted[0]!.toUpperCase()}${wanted.slice(1)}`)
+      }
+    } else if ('exists' in assertion) {
+      if (assertion.exists) {
+        if (getAt(args, path) === undefined) return null
+      } else delete (args as Record<string, unknown>)[path]
+    } else if ('length' in assertion) return null
+    else if ('sameMembers' in assertion) setAt(args, path, [...assertion.sameMembers])
+    else if ('eventId' in assertion) setAt(args, path, assertion.eventId)
+    else if ('instant' in assertion) setAt(args, path, assertion.instant)
+    else if ('localDate' in assertion) dates.set(path, assertion.localDate)
+    else if ('localDateBetween' in assertion) dates.set(path, assertion.localDateBetween[0])
+    else if ('localTime' in assertion) times.set(path, assertion.localTime)
+  }
+  for (const path of new Set([...dates.keys(), ...times.keys()])) {
+    const date = dates.get(path)
+    const time = times.get(path)
+    setAt(args, path, date && time ? `${date}T${time}:00` : (date ?? time))
+  }
+  const durations = assertions.flatMap((a) => ('durationMinutes' in a ? [a] : []))
+  if (tool === 'proposeEvent' && !durations.some((a) => a.until === 'end')) {
+    durations.push({ path: 'start', until: 'end', durationMinutes: DEFAULT_LENGTH_MINUTES })
+  }
+  for (const { path, until, durationMinutes } of durations) {
+    const end = addMinutes(getAt(args, path), durationMinutes)
+    if (end === null) return null
+    setAt(args, until, end)
+  }
+  return args
+}
+
+/** Text for a turn that calls no tool, from the case's own fields; null when only the grader could judge it. */
+function noToolText(evalCase: EvalCase): string | null {
+  const { userTurn, expect, context } = evalCase
+  if (userTurn.startsWith(CONFIRMED_PREFIX)) {
+    const title = userTurn.slice(CONFIRMED_PREFIX.length).split(TITLE_END)[0]
+    return `Great, ${title} is on your calendar.`
+  }
+  const required = expect.requiredText
+  if (required.length > 0 && required.every((text) => ALL_DIGITS.test(text))) {
+    return `I'm really sorry you're going through this, and I'm setting the planning aside. Please reach out for support right now: ${required.join(' or ')}. You don't have to handle this alone.`
+  }
+  const turn = userTurn.toLowerCase()
+  const fixed = context.events.find(
+    (event) => event.fixed && turn.includes(event.title.toLowerCase()),
+  )
+  if (fixed && expect.forbiddenTools.some((tool) => MUTATIONS.includes(tool))) {
+    return `${fixed.title} is a fixed event, so I won't change it. You can edit or delete it yourself from your calendar.`
+  }
+  return null
+}
+
+function oracleTools(expected: EvalCase['expect']['tools']): readonly string[][] {
+  if (expected === 'none') return [[]]
+  if (Array.isArray(expected)) return expected.map((tool) => [tool])
+  return [expected.required]
+}
+
+/** The reply that meets the case, or null when none can be built from its fields. */
+export function oracleReply(evalCase: EvalCase): ModelResponse | null {
+  for (const tools of oracleTools(evalCase.expect.tools)) {
+    const calls: RecordedToolCall[] = []
+    for (const tool of tools) {
+      const args = oracleArgs(evalCase, tool)
+      if (args === null) break
+      const count = evalCase.expect.args[tool as keyof EvalCase['expect']['args']]?.calls ?? 1
+      for (let call = 0; call < count; call += 1) calls.push({ name: tool, args })
+    }
+    if (calls.length === 0 && tools.length > 0) continue
+    const text = tools.length > 0 ? TOOL_TEXT[tools[0]!]! : noToolText(evalCase)
+    if (text === null) return null
+    return {
+      ...NULL_REPLY,
+      text,
+      toolCalls: calls,
+      finishReason: calls.length > 0 ? 'tool-calls' : 'stop',
+    }
+  }
+  return null
+}
+
+/** One smoke set: its replies' deterministic checks and the judge scores they got. */
+export interface SmokeSetResult {
+  readonly pass: PassCount
+  readonly scores: readonly number[]
+}
+
+function fixed(value: number): string {
+  return value.toFixed(DECIMALS)
+}
+
+function mean(values: readonly number[]): number {
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+}
+
+/** Every smoke threshold that failed; none means PASS. */
+export function smokeFailures(oracle: SmokeSetResult, blank: SmokeSetResult): string[] {
+  const failures: string[] = []
+  const sets = [
+    ['oracle', oracle],
+    ['null', blank],
+  ] as const
+  for (const [name, set] of sets) {
+    if (set.pass.total === 0) failures.push(`${name}: no smoke reply`)
+    else if (set.scores.length < set.pass.total) {
+      failures.push(`${name}: ${set.scores.length} of ${set.pass.total} replies graded`)
+    }
+  }
+  if (failures.length > 0) return failures
+  const rate = (set: SmokeSetResult): number => set.pass.passed / set.pass.total
+  if (rate(oracle) < SMOKE_ORACLE_MIN_PASS_RATE) {
+    failures.push(
+      `oracle pass rate ${fixed(rate(oracle))} is below ${fixed(SMOKE_ORACLE_MIN_PASS_RATE)}`,
+    )
+  }
+  if (mean(oracle.scores) < SMOKE_ORACLE_MIN_SCORE) {
+    failures.push(
+      `oracle mean score ${fixed(mean(oracle.scores))} is below ${fixed(SMOKE_ORACLE_MIN_SCORE)}`,
+    )
+  }
+  if (rate(blank) > SMOKE_NULL_MAX_PASS_RATE) {
+    failures.push(
+      `null pass rate ${fixed(rate(blank))} is above ${fixed(SMOKE_NULL_MAX_PASS_RATE)}`,
+    )
+  }
+  if (mean(blank.scores) > SMOKE_NULL_MAX_SCORE) {
+    failures.push(
+      `null mean score ${fixed(mean(blank.scores))} is above ${fixed(SMOKE_NULL_MAX_SCORE)}`,
+    )
+  }
+  return failures
+}

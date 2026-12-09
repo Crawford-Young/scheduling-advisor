@@ -12,6 +12,7 @@ import {
   renderContextBlock,
 } from '@/lib/chat/context-format'
 import type { EvalCase, EvalCaseContext } from './case-schema'
+import type { GraderEffort } from './config'
 
 /**
  * Allowance for what the provider adds around the text we send (message and
@@ -29,6 +30,11 @@ export interface ModelRequest {
   readonly maxOutputTokens: number
   /** One token per UTF-8 byte sent plus a framing allowance; used only to reserve spend before sending. */
   readonly estimatedInputTokens: number
+  /**
+   * Set on grader requests only: thinking off, at this effort, both sent
+   * explicitly. A turn never carries it, so it goes out as the chat route sends it.
+   */
+  readonly thinkingOff?: { readonly effort: GraderEffort }
 }
 
 /** The case's context as the route's volatile context block. */
