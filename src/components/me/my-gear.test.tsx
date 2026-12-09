@@ -372,6 +372,73 @@ describe('MyGear', () => {
     })
   })
 
+  describe('focus after adding a suggestion', () => {
+    it('moves to the next suggestion in the group when activated from the keyboard', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      screen.getByRole('button', { name: 'Add dumbbells to Workout' }).focus()
+      await user.keyboard('{Enter}')
+      expect(addGear).toHaveBeenCalledWith({ name: 'Dumbbells', group: 'workout' })
+      expect(screen.getByRole('button', { name: 'Add kettlebell to Workout' })).toHaveFocus()
+    })
+
+    it('moves to the next suggestion from the middle of a group', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add laptop to Code' }))
+      expect(screen.getByRole('button', { name: 'Add second monitor to Code' })).toHaveFocus()
+    })
+
+    it('moves to the suggestion before when the last of several goes', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add foam roller to Stretch' }))
+      expect(screen.getByRole('button', { name: 'Add yoga mat to Stretch' })).toHaveFocus()
+    })
+
+    it("moves to the new item's remove button when the group's last suggestion goes, and stays there once saved", async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[MAT]} />)
+      await user.click(screen.getByRole('button', { name: 'Add foam roller to Stretch' }))
+      expect(screen.getByRole('button', { name: 'Remove Foam roller' })).toHaveFocus()
+      call.settle({ data: { id: SAVED_ID, name: 'Foam roller', group: 'stretch' } })
+      await screen.findByText('Added Foam roller to Stretch')
+      expect(screen.getByRole('button', { name: 'Remove Foam roller' })).toHaveFocus()
+    })
+
+    it("moves to the new item's remove button when the group had one suggestion and no items", async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add e-reader to Read' }))
+      expect(screen.getByRole('button', { name: 'Remove E-reader' })).toHaveFocus()
+    })
+
+    it('moves to the name field when the focused new item is taken back by a failed save', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add e-reader to Read' }))
+      call.settle({ error: 'Failed to save gear', code: 'failed' })
+      await screen.findByRole('alert')
+      expect(nameInput()).toHaveFocus()
+    })
+
+    it('leaves focus where the person has moved it when an earlier save fails', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[BENCH]} />)
+      await user.click(screen.getByRole('button', { name: 'Add e-reader to Read' }))
+      screen.getByRole('button', { name: 'Remove Bench' }).focus()
+      call.settle({ error: 'Failed to save gear', code: 'failed' })
+      await screen.findByRole('alert')
+      expect(screen.getByRole('button', { name: 'Remove Bench' })).toHaveFocus()
+    })
+  })
+
   describe('removing', () => {
     it('removes at once, saves by id and announces it', async () => {
       const user = userEvent.setup()

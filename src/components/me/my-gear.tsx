@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useRef, useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 import { Plus, X } from 'lucide-react'
 import {
   Button,
@@ -23,6 +23,7 @@ import {
   gearKey,
   groupGear,
   type GearGroup,
+  type GearGroupView,
   type GearItem,
 } from '@/lib/gear'
 
@@ -30,6 +31,7 @@ const SAVE_ERROR = 'Could not save. Try again.'
 const HEADING_ID = 'me-gear'
 const GROUP_HEADING_ID_PREFIX = 'me-gear-group-'
 const REMOVE_ID_PREFIX = 'me-gear-remove-'
+const SUGGESTION_ID_PREFIX = 'me-gear-suggestion-'
 const INPUT_ID = 'me-gear-name'
 const ERROR_ID = 'me-gear-error'
 const DEFAULT_GROUP: GearGroup = 'workout'
@@ -56,6 +58,11 @@ function isPending(id: string): boolean {
   return id.startsWith(PENDING_ID_PREFIX)
 }
 
+/** A suggestion button's id: its place among the suggestions its group shows now. */
+function suggestionId(group: GearGroup, position: number): string {
+  return `${SUGGESTION_ID_PREFIX}${group}-${position}`
+}
+
 /**
  * "My gear" on the Me tab: what the person owns, in five groups, with one-tap
  * suggestions and an add form. Owner-only (docs/agents/gear.md). Each add or
@@ -71,7 +78,15 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
   const [announcement, setAnnouncement] = useState('')
   const attempt = useRef(0)
   const inputRef = useRef<HTMLInputElement>(null)
+  // The id of an element to focus once it is on the page: a chip that is not rendered yet.
+  const focusOnceShown = useRef<string | null>(null)
   const [, startSaving] = useTransition()
+
+  useEffect(() => {
+    if (focusOnceShown.current === null) return
+    document.getElementById(focusOnceShown.current)?.focus()
+    focusOnceShown.current = null
+  })
 
   const views = groupGear(items)
   const fieldError = notice?.field === true
@@ -83,7 +98,8 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
     return attempt.current
   }
 
-  function add(itemName: string, itemGroup: GearGroup, typed: string | null): void {
+  /** Shows the item at once and saves it. Returns the id its chip carries until the save answers. */
+  function add(itemName: string, itemGroup: GearGroup, typed: string | null): string {
     const current = begin()
     const pendingId = `${PENDING_ID_PREFIX}${current}`
     setItems((latest) => [...latest, { id: pendingId, name: itemName, group: itemGroup }])
@@ -100,12 +116,30 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
         setAnnouncement(`Added ${saved.name} to ${GEAR_GROUP_LABELS[saved.group]}`)
         return
       }
+      // The chip about to go may hold focus: the last suggestion of a group hands it there.
+      if (document.activeElement?.id === `${REMOVE_ID_PREFIX}${pendingId}`) {
+        inputRef.current?.focus()
+      }
       setItems((latest) => latest.filter((item) => item.id !== pendingId))
       // Hand the typed text back unless the person has started on something else.
       if (typed !== null) setName((latest) => (latest === '' ? typed : latest))
       const message = result && REFUSAL_CODES.has(result.code) ? result.error : SAVE_ERROR
       setNotice({ attempt: current, message, field: false })
     })
+    return pendingId
+  }
+
+  /**
+   * Adding a suggestion takes its button away, so focus moves first: to the
+   * next suggestion in the group, else the one before, else (none left) the
+   * new item's remove button once it shows.
+   */
+  function addSuggestion(view: GearGroupView, suggestion: string, position: number): void {
+    const neighbour = position + 1 < view.suggestions.length ? position + 1 : position - 1
+    const target = document.getElementById(suggestionId(view.group, neighbour))
+    target?.focus()
+    const pendingId = add(suggestion, view.group, null)
+    if (target === null) focusOnceShown.current = `${REMOVE_ID_PREFIX}${pendingId}`
   }
 
   /** A name the form will not send: the reason shows against the field. */
@@ -205,14 +239,15 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
                       </Button>
                     </li>
                   ))}
-                  {view.suggestions.map((suggestion) => (
+                  {view.suggestions.map((suggestion, position) => (
                     <li key={`suggestion-${suggestion}`}>
                       <Button
                         type="button"
                         variant="outline"
+                        id={suggestionId(view.group, position)}
                         className="h-11 rounded-full border-dashed"
                         aria-label={`Add ${suggestion.toLowerCase()} to ${view.label}`}
-                        onClick={() => add(suggestion, view.group, null)}
+                        onClick={() => addSuggestion(view, suggestion, position)}
                       >
                         <Plus aria-hidden="true" className={ICON_CLASS} />
                         {suggestion}
