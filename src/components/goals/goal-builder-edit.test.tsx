@@ -288,6 +288,32 @@ describe('GoalBuilder editing a goal', () => {
     expect(sent.targets[3]).not.toHaveProperty('id')
   })
 
+  it('refuses a saved checkpoint dated outside the goal, on its Due field, until it is re-dated', async () => {
+    const user = userEvent.setup()
+    // Saved before checkpoints were bound to the goal: after its target date, untouched here.
+    const late = stored({ ...MARATHON.targets[1], dueOn: '2027-11-01' })
+    renderEdit({ ...MARATHON, targets: [MARATHON.targets[0]!, late] })
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
+    const due = target(2).getByLabelText('Due')
+    expect(due).toHaveAccessibleDescription('A checkpoint cannot be after the target date')
+    expect(updateGoalMock).not.toHaveBeenCalled()
+
+    fireEvent.change(due, { target: { value: '2027-10-10' } })
+    const sent = await save()
+    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-10-10' })
+  })
+
+  it('refuses a saved checkpoint dated before the goal started, on its Due field', async () => {
+    const early = stored({ ...MARATHON.targets[1], dueOn: '2027-01-09' })
+    renderEdit({ ...MARATHON, targets: [MARATHON.targets[0]!, early] })
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(target(2).getByLabelText('Due')).toHaveAccessibleDescription(
+      'A checkpoint cannot be before the goal starts',
+    )
+    expect(updateGoalMock).not.toHaveBeenCalled()
+  })
+
   it('has no checkpoints to move on a goal without one', () => {
     renderEdit({ ...MARATHON, targets: [MARATHON.targets[0] as StoredTarget] })
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
