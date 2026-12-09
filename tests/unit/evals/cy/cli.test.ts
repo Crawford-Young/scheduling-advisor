@@ -1354,6 +1354,35 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
       'Grader model mismatch, not counted: 0.',
     ])
   })
+
+  it('counts apart, and never grades again, a grade an earlier grader model made', async () => {
+    const h = harness()
+    const grades = noisyGrades()
+    // Two of model-a's nine scored turns were graded by a grader the config no longer names.
+    for (const repeat of [2, 3]) {
+      grades[`turn:model-a:${PLAIN}:${repeat}`] = [grade(1, { graderModel: 'old-grader' })]
+    }
+    recorded(h, NOISY, grades)
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.lines).toContain('Planned requests: 0 (at most 0 with retries)')
+    expect(h.lines).toContain('Stale grader, not counted: 2.')
+    expect(h.output()).toMatch(/Arm model-a: .* \(7 grade\(s\)\)/)
+    expect(h.lines).toContain('Grader model mismatch, not counted: 1.')
+  })
+
+  it('checks and grades only the turns of the --models arms', async () => {
+    const h = harness()
+    recorded(h, NOISY, {})
+
+    const onlyBaseline = ['--models', 'model-a', '--repeats', String(REPEATS)]
+    expect(await h.run(['grade', ...onlyBaseline], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Deterministic checks: 8 of 10 turns pass')
+    expect(h.lines).toContain('Planned requests: 10 (at most 10 with retries)')
+    expect(h.lines).toContain('Model mismatch, not checked or graded: model-a 0.')
+  })
 })
 
 describe('cy-eval: a truncated or refused turn is its own outcome', () => {

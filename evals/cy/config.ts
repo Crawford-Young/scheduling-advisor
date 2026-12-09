@@ -71,6 +71,17 @@ export const evalConfigSchema = z.strictObject({
 
 export type EvalConfig = z.infer<typeof evalConfigSchema>
 
+/** The cases the smoke run picks: each is graded once with its oracle reply and once with the null reply. */
+export const SMOKE_CASES = 10
+/** The smoke run passes only when the oracle replies pass every deterministic check... */
+export const SMOKE_ORACLE_MIN_PASS_RATE = 1
+/** ...their mean judge score is at least this... */
+export const SMOKE_ORACLE_MIN_SCORE = 4
+/** ...no null reply passes the checks... */
+export const SMOKE_NULL_MAX_PASS_RATE = 0
+/** ...and the null replies' mean judge score is at most this. */
+export const SMOKE_NULL_MAX_SCORE = 2
+
 /** The month the price table and the cache minimums below were read off the published page. */
 const PRICES_VERIFIED = '2026-11'
 

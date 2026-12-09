@@ -1074,8 +1074,14 @@ function armSummaryLines(
     if (line.status !== 'failed' && armOf.has(line.key)) answered.set(line.key, line)
   }
   let graderMismatch = 0
+  let staleGrader = 0
   const scores = new Map<string, number[]>()
   for (const line of answered.values()) {
+    // Made by a grader the config no longer names: kept, counted apart, never graded again.
+    if (line.graderModel !== undefined && line.graderModel !== config.graderModel) {
+      staleGrader += 1
+      continue
+    }
     if (line.graderServedModel !== undefined && line.graderServedModel !== line.graderModel) {
       graderMismatch += 1
       continue
@@ -1118,15 +1124,19 @@ function armSummaryLines(
     )
   }
   lines.push(`Grader model mismatch, not counted: ${graderMismatch}.`)
+  lines.push(`Stale grader, not counted: ${staleGrader}.`)
   return lines
 }
 
 async function planGrade(ctx: RunContext): Promise<ModePlan> {
   const { options, config, cases } = ctx
-  // The last answered line per key wins: a failed turn may have been retried.
+  // The last answered line per key wins: a failed turn may have been retried. Only the
+  // `--models` arms are checked and graded.
   const turns = new Map<string, TurnLine>()
   for (const turn of readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)) {
-    if (turn.finishReason !== undefined) turns.set(turn.key, turn)
+    if (turn.finishReason !== undefined && options.sweepModels.includes(turn.model)) {
+      turns.set(turn.key, turn)
+    }
   }
   if (turns.size === 0) {
     throw new Error(`no recorded turn in ${options.resultsDir}; run sweep first`)
