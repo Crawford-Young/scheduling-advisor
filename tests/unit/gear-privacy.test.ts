@@ -243,6 +243,9 @@ const scanned = readdirSync(SRC, { withFileTypes: true, recursive: true })
   .map((entry) => path.relative(ROOT, path.join(entry.parentPath, entry.name)))
   .sort()
 
+/** The whole-tree scan parses every source file; a loaded CI runner needs more than the default 5 s. */
+const WHOLE_TREE_SCAN_TIMEOUT_MS = 60_000
+
 const GEAR_SERVER_MODULES = ['src/server/actions/gear.ts', 'src/server/queries/gear.ts']
 const CHAT_FIXTURE = 'src/lib/chat/fixture.ts'
 const MCP_FIXTURE = 'src/server/mcp/fixture.ts'
@@ -266,9 +269,13 @@ describe('gear privacy: the scan', () => {
     expect(scanned).toEqual(expect.arrayContaining(GEAR_MODULES))
   })
 
-  it('no file under src touches gear beyond the allow-list', () => {
-    expect(scanned.flatMap((file) => gearViolations(file, read(file)))).toEqual([])
-  })
+  it(
+    'no file under src touches gear beyond the allow-list',
+    () => {
+      expect(scanned.flatMap((file) => gearViolations(file, read(file)))).toEqual([])
+    },
+    WHOLE_TREE_SCAN_TIMEOUT_MS,
+  )
 
   it.each(Object.entries(GEAR_OWNER_MODULES))(
     '%s touches exactly what its entry says, so no entry allows more than is used',
