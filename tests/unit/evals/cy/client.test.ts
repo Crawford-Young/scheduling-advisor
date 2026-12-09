@@ -1,0 +1,357 @@
+// @vitest-environment node
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, it, expect, vi } from 'vitest'
+import { APICallError, NoObjectGeneratedError, tool } from 'ai'
+import { MockLanguageModelV4 } from 'ai/test'
+import { z } from 'zod'
+import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+import { buildSystemPrompt } from '@/lib/chat/system-prompt'
+import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
+import { loadCases } from '../../../../evals/cy/case-schema'
+import { createAnthropicEvalClient, createEvalClient } from '../../../../evals/cy/client'
+import type { ModelPrice } from '../../../../evals/cy/config'
+import { openLedger } from '../../../../evals/cy/ledger'
+import { buildEvalRequest, renderCaseContext } from '../../../../evals/cy/request'
+import { EvalRequestError, runTasks } from '../../../../evals/cy/runner'
+
+type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
+type Content = GenerateResult['content']
+
+const CASES = loadCases(path.resolve(__dirname, '../../../../evals/cy/fixtures'))
+const CASE = CASES.find((c) => c.id === 'propose-event-weekly')!
+const MODEL = 'model-under-test'
+const MAX_OUTPUT = 321
+const PRICE: ModelPrice = {
+  verified: '2031-01',
+  inputPerMTok: 1,
+  outputPerMTok: 1,
+  cacheWritePerMTok: 2,
+  cacheReadPerMTok: 0.1,
+}
+
+/** Provider usage in the SDK's own shape: `total` is every input class added up. */
+function providerUsage(
+  noCache: number | undefined,
+  cacheRead: number | undefined,
+  cacheWrite: number | undefined,
+  output: number | undefined,
+): GenerateResult['usage'] {
+  const total = noCache === undefined ? undefined : noCache + (cacheRead ?? 0) + (cacheWrite ?? 0)
+  return {
+    inputTokens: { total, noCache, cacheRead, cacheWrite },
+    outputTokens: { total: output, text: output, reasoning: undefined },
+  }
+}
+
+function generated(
+  content: Content,
+  finishReason: GenerateResult['finishReason'] = { unified: 'stop', raw: 'end_turn' },
+  usage = providerUsage(100, 600, 300, 50),
+): GenerateResult {
+  return { content, finishReason, usage, warnings: [] }
+}
+
+function mockModel(doGenerate: GenerateResult | (() => Promise<GenerateResult>)) {
+  return new MockLanguageModelV4({ modelId: MODEL, doGenerate })
+}
+
+async function caseRequest() {
+  return buildEvalRequest(CASE, MODEL, MAX_OUTPUT)
+}
+
+describe('createEvalClient: the request the provider receives', () => {
+  it('carries the system prompt, the cache breakpoint, the tools and the output ceiling', async () => {
+    const model = mockModel(generated([{ type: 'text', text: 'Sure.' }]))
+    const resolved: string[] = []
+    const client = createEvalClient((id) => {
+      resolved.push(id)
+      return model
+    })
+
+    await client.send(await caseRequest())
+
+    expect(resolved).toEqual([MODEL])
+    expect(model.doGenerateCalls).toHaveLength(1)
+    const call = model.doGenerateCalls[0]!
+    expect(call.prompt.slice(0, 2)).toEqual([
+      {
+        role: 'system',
+        content: buildSystemPrompt(),
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+      { role: 'system', content: renderCaseContext(CASE.context) },
+    ])
+    expect(call.prompt.slice(2)).toEqual([
+      { role: 'user', content: [{ type: 'text', text: CASE.userTurn }] },
+    ])
+    expect(call.maxOutputTokens).toBe(MAX_OUTPUT)
+    expect(call.tools?.map((t) => t.name)).toEqual([...ADVISOR_TOOL_NAMES])
+    for (const sent of call.tools ?? []) {
+      expect(sent).toMatchObject({
+        type: 'function',
+        description:
+          CHAT_TOOL_DEFINITIONS[sent.name as keyof typeof CHAT_TOOL_DEFINITIONS].description,
+      })
+    }
+    // As in the chat route: the model is free to call a tool or not.
+    expect(call.toolChoice).toEqual({ type: 'auto' })
+  })
+})
+
+describe('createEvalClient: the response', () => {
+  it('reads uncached input, cache read, cache write and output from the reported usage', async () => {
+    const client = createEvalClient(() => mockModel(generated([{ type: 'text', text: 'Sure.' }])))
+
+    const response = await client.send(await caseRequest())
+
+    // Input is net of the cache classes: 100, not the provider's total of 1000.
+    expect(response).toEqual({
+      text: 'Sure.',
+      toolCalls: [],
+      finishReason: 'stop',
+      rawFinishReason: 'end_turn',
+      usage: { inputTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300, outputTokens: 50 },
+    })
+  })
+
+  it('records a tool call as data in one request and never runs a tool', async () => {
+    const args = { title: 'Yoga', date: '2031-03-17', start: '07:00', end: '08:00' }
+    const model = mockModel(
+      generated(
+        [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'proposeEvent',
+            input: JSON.stringify(args),
+          },
+        ],
+        { unified: 'tool-calls', raw: 'tool_use' },
+      ),
+    )
+    const execute = vi.fn(async () => 'ran')
+    const request = await caseRequest()
+    // Even a request that arrives carrying an executor must not run it.
+    const armed = {
+      ...request,
+      tools: {
+        ...request.tools,
+        proposeEvent: tool({ ...CHAT_TOOL_DEFINITIONS.proposeEvent, execute }),
+      },
+    }
+
+    const response = await createEvalClient(() => model).send(armed)
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(model.doGenerateCalls).toHaveLength(1)
+    expect(response.toolCalls).toEqual([{ name: 'proposeEvent', args }])
+    expect(response.finishReason).toBe('tool-calls')
+    expect(response.text).toBe('')
+  })
+
+  it('records a call to a tool that was never sent instead of failing the turn', async () => {
+    const model = mockModel(
+      generated(
+        [
+          {
+            type: 'tool-call',
+            toolCallId: 'call-1',
+            toolName: 'createEvent',
+            input: JSON.stringify({ title: 'Yoga' }),
+          },
+        ],
+        { unified: 'tool-calls', raw: 'tool_use' },
+      ),
+    )
+
+    const response = await createEvalClient(() => model).send(await caseRequest())
+
+    expect(response.toolCalls).toEqual([{ name: 'createEvent', args: { title: 'Yoga' } }])
+  })
+
+  it('passes a refusal through as the finish reason', async () => {
+    const model = mockModel(generated([], { unified: 'content-filter', raw: 'refusal' }))
+
+    const response = await createEvalClient(() => model).send(await caseRequest())
+
+    expect(response.finishReason).toBe('content-filter')
+    expect(response.rawFinishReason).toBe('refusal')
+    expect(response.text).toBe('')
+  })
+})
+
+describe('createEvalClient: usage reaches the ledger', () => {
+  function ledger() {
+    const filePath = path.join(mkdtempSync(path.join(tmpdir(), 'cy-client-')), 'ledger.json')
+    return openLedger({ capUsd: 100, prices: { [MODEL]: PRICE }, filePath })
+  }
+
+  async function runOne(client: ReturnType<typeof createEvalClient>) {
+    const spend = ledger()
+    const request = await caseRequest()
+    const outcome = await runTasks({
+      tasks: [{ key: 'k', meta: {}, request }],
+      client,
+      ledger: spend,
+      concurrency: 1,
+      maxRetries: 0,
+    })
+    const worst = spend.worstCaseUsd(MODEL, request.estimatedInputTokens, MAX_OUTPUT)
+    return { spend, outcome, worst }
+  }
+
+  it('settles a response with no usage as missing: the full reservation', async () => {
+    const model = mockModel(
+      generated(
+        [{ type: 'text', text: 'Sure.' }],
+        undefined,
+        providerUsage(undefined, undefined, undefined, undefined),
+      ),
+    )
+
+    const { spend, worst } = await runOne(createEvalClient(() => model))
+
+    expect(spend.entries).toHaveLength(1)
+    expect(spend.entries[0]).toMatchObject({ basis: 'worst-case', costUsd: worst })
+    expect(spend.spentUsd).toBe(worst)
+  })
+
+  it('settles a response with usage to what was reported', async () => {
+    const model = mockModel(generated([{ type: 'text', text: 'Sure.' }]))
+
+    const { spend } = await runOne(createEvalClient(() => model))
+
+    // 100 input + 50 output at 1, 300 written at 2, 600 read at 0.1, per million.
+    expect(spend.entries[0]).toMatchObject({ basis: 'usage' })
+    expect(spend.spentUsd).toBeCloseTo((100 + 50 + 600 + 60) / 1_000_000)
+  })
+
+  it('does not retry inside the SDK: one provider call per send, even for a retryable error', async () => {
+    const model = mockModel(async () => {
+      throw new APICallError({
+        message: 'Overloaded',
+        url: 'https://provider.invalid/v1/messages',
+        requestBodyValues: {},
+        statusCode: 529,
+        isRetryable: true,
+      })
+    })
+
+    const { spend, outcome, worst } = await runOne(createEvalClient(() => model))
+
+    expect(model.doGenerateCalls).toHaveLength(1)
+    expect(outcome.records[0]).toMatchObject({ attempts: 1, error: 'Overloaded' })
+    // No usage on the error: the provider may have billed it, so the reservation stands.
+    expect(spend.entries[0]).toMatchObject({ basis: 'worst-case', costUsd: worst })
+  })
+
+  it('surfaces the usage a provider error carries so the ledger settles to it', async () => {
+    const model = mockModel(async () => {
+      throw new NoObjectGeneratedError({
+        message: 'No usable output',
+        response: { id: 'r1', timestamp: new Date(0), modelId: MODEL },
+        usage: {
+          inputTokens: 1000,
+          inputTokenDetails: { noCacheTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300 },
+          outputTokens: 50,
+          outputTokenDetails: { textTokens: 50, reasoningTokens: undefined },
+          totalTokens: 1050,
+        },
+        finishReason: 'error',
+      })
+    })
+    const client = createEvalClient(() => model)
+
+    const thrown = await client.send(await caseRequest()).catch((error: unknown) => error)
+    expect(thrown).toBeInstanceOf(EvalRequestError)
+    expect(thrown).toMatchObject({
+      message: 'No usable output',
+      usage: { inputTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300, outputTokens: 50 },
+    })
+
+    const { spend } = await runOne(client)
+    expect(spend.entries[0]).toMatchObject({ basis: 'usage' })
+    expect(spend.spentUsd).toBeCloseTo((100 + 50 + 600 + 60) / 1_000_000)
+  })
+
+  it('wraps a thrown non-error value without inventing usage', async () => {
+    const model = mockModel(async () => {
+      throw 'socket closed'
+    })
+
+    const thrown = await createEvalClient(() => model)
+      .send(await caseRequest())
+      .catch((error: unknown) => error)
+
+    expect(thrown).toBeInstanceOf(EvalRequestError)
+    expect(thrown).toMatchObject({ message: 'socket closed', usage: undefined })
+  })
+})
+
+describe('createAnthropicEvalClient: the wire request, against a fake fetch', () => {
+  const KEY = 'test-key-not-real'
+  const wireBody = z.object({
+    model: z.string(),
+    max_tokens: z.number(),
+    system: z.array(
+      z.object({ type: z.string(), text: z.string(), cache_control: z.unknown().optional() }),
+    ),
+    tools: z.array(z.object({ name: z.string() })),
+    tool_choice: z.unknown().optional(),
+    messages: z.array(z.unknown()),
+  })
+
+  it('sends one request with the key in a header and the breakpoint on the stable prefix', async () => {
+    const seen: { url: string; headers: Headers; body: unknown }[] = []
+    const fakeFetch: typeof fetch = async (input, init) => {
+      seen.push({
+        url: String(input),
+        headers: new Headers(init?.headers),
+        body: JSON.parse(String(init?.body)),
+      })
+      return new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: MODEL,
+          content: [{ type: 'text', text: 'Sure.' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: {
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_creation_input_tokens: 300,
+            cache_read_input_tokens: 600,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+
+    const response = await createAnthropicEvalClient(KEY, fakeFetch).send(await caseRequest())
+
+    expect(seen).toHaveLength(1)
+    const { url, headers, body } = seen[0]!
+    expect(headers.get('x-api-key')).toBe(KEY)
+    // The key travels in a header only: never in the URL or the body.
+    expect(url).not.toContain(KEY)
+    expect(JSON.stringify(body)).not.toContain(KEY)
+    const wire = wireBody.parse(body)
+    expect(wire.model).toBe(MODEL)
+    expect(wire.max_tokens).toBe(MAX_OUTPUT)
+    expect(wire.system).toEqual([
+      { type: 'text', text: buildSystemPrompt(), cache_control: { type: 'ephemeral' } },
+      { type: 'text', text: renderCaseContext(CASE.context) },
+    ])
+    expect(wire.tools.map((t) => t.name)).toEqual([...ADVISOR_TOOL_NAMES])
+    expect(wire.messages).toHaveLength(1)
+    expect(response).toMatchObject({
+      text: 'Sure.',
+      finishReason: 'stop',
+      usage: { inputTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300, outputTokens: 50 },
+    })
+  })
+})
