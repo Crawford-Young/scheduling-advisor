@@ -9,11 +9,15 @@ import type { OAuthClient } from './store'
 
 /**
  * The client an authorize request names: a DCR client, a fresh CIMD client,
- * or a CIMD client fetched now under the SSRF guard and its per-host limit
- * (design note §2.2). Null for anything else.
+ * or a CIMD client fetched now under the SSRF guard and its per-IP and
+ * per-client-id limit, keyed on the caller's `ip` (design note §2.2). Null for
+ * anything else.
  */
-export async function resolveAuthorizeClient(clientId: string): Promise<OAuthClient | null> {
-  return resolveClient(clientId)
+export async function resolveAuthorizeClient(
+  clientId: string,
+  ip: string,
+): Promise<OAuthClient | null> {
+  return resolveClient(clientId, ip)
 }
 
 /** The `oauth-az:u:` limiter (§9): 20 per 10 minutes per user, fails CLOSED. */

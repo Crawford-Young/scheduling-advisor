@@ -10,6 +10,9 @@ import type { McpScope } from '@/server/mcp/actor'
 export const ISSUER = SITE_URL
 export const MCP_RESOURCE = `${SITE_URL}/api/mcp`
 
+/** The longest client id stored: `oauth_clients_id_length`, so a CIMD URL too. */
+export const MAX_CLIENT_ID_LENGTH = 255
+
 export const OAUTH_SCOPES: readonly McpScope[] = Object.freeze([
   'cybond.read',
   'cybond.write',

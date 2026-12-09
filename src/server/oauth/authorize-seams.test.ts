@@ -20,16 +20,21 @@ beforeEach(() => {
 })
 
 describe('resolveAuthorizeClient', () => {
-  it('answers the CIMD-aware lookup', async () => {
+  it('answers the CIMD-aware lookup, passing the caller IP for its fetch limit', async () => {
     const client = { id: 'https://client.example/meta.json' }
     mockResolveClient.mockResolvedValue(client)
-    expect(await resolveAuthorizeClient('https://client.example/meta.json')).toBe(client)
-    expect(mockResolveClient).toHaveBeenCalledWith('https://client.example/meta.json')
+    expect(await resolveAuthorizeClient('https://client.example/meta.json', '203.0.113.9')).toBe(
+      client,
+    )
+    expect(mockResolveClient).toHaveBeenCalledWith(
+      'https://client.example/meta.json',
+      '203.0.113.9',
+    )
   })
 
   it('answers null for an unknown client', async () => {
     mockResolveClient.mockResolvedValue(null)
-    expect(await resolveAuthorizeClient('dcr_none')).toBeNull()
+    expect(await resolveAuthorizeClient('dcr_none', '203.0.113.9')).toBeNull()
   })
 })
 

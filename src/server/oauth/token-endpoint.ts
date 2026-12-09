@@ -1,9 +1,9 @@
 import { clientIp } from '@/lib/client-ip'
-import { reportError } from '@/lib/report-error'
 import { MCP_RESOURCE, isMcpResource, parseScopeParam, scopeString } from './config'
 import { NO_STORE_HEADERS, limitResponse, oauthError, readForm } from './http'
 import { tokenMintLimit } from './limits'
 import { exchangeCode, refreshTokens, type TokenResult } from './tokens'
+import { reportRedacted } from './report'
 
 // POST /api/oauth/token (design §2.4, docs/agents/mcp-oauth.md). Form-encoded
 // only, at most 8 KiB, nothing in the query string. Every answer is
@@ -88,12 +88,12 @@ function grant(params: Params): Promise<Response> | Response {
 export async function handleToken(req: Request): Promise<Response> {
   const params = await readForm(req)
   if (params instanceof Response) return params
-  const limit = await tokenMintLimit(clientIp(req), params.get('client_id') ?? null)
+  const limit = await tokenMintLimit(clientIp(req))
   if (limit !== 'ok') return limitResponse(limit)
   try {
     return await grant(params)
   } catch (error) {
-    reportError(error)
+    reportRedacted(error, 'token')
     return oauthError('server_error', HTTP_SERVER_ERROR)
   }
 }

@@ -42,35 +42,44 @@ beforeEach(() => {
   for (const limiter of Object.values(limiters)) limiter.limit.mockResolvedValue(OK)
 })
 
+/** A limiter that counts per key and refuses past `max`, like the real sliding window. */
+function countingLimiter(max: number): (key: string) => Promise<{ success: boolean }> {
+  const counts = new Map<string, number>()
+  return async (key) => {
+    const count = (counts.get(key) ?? 0) + 1
+    counts.set(key, count)
+    return { success: count <= max }
+  }
+}
+
+const TOKEN_PER_IP = 30
+
 describe('tokenMintLimit', () => {
-  it('checks the caller IP, then the client, on the token limiter', async () => {
-    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('ok')
-    expect(limiters.oauthTokenRatelimit.limit.mock.calls).toEqual([
-      ['oauth-tok:ip:203.0.113.9'],
-      ['oauth-tok:c:dcr_abc'],
-    ])
+  it('checks the caller IP alone on the token limiter: the body client_id is never a key', async () => {
+    expect(await tokenMintLimit('203.0.113.9')).toBe('ok')
+    expect(limiters.oauthTokenRatelimit.limit.mock.calls).toEqual([['oauth-tok:ip:203.0.113.9']])
     expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
   })
 
-  it('checks only the IP when the request names no client', async () => {
-    expect(await tokenMintLimit('203.0.113.9', null)).toBe('ok')
-    expect(limiters.oauthTokenRatelimit.limit).toHaveBeenCalledOnce()
+  it('never refuses many requests for one shared client from different IPs', async () => {
+    limiters.oauthTokenRatelimit.limit.mockImplementation(countingLimiter(TOKEN_PER_IP))
+    const outcomes = await Promise.all(
+      Array.from({ length: TOKEN_PER_IP * 4 }, (_, i) => tokenMintLimit(`198.51.100.${i}`)),
+    )
+    expect(outcomes.every((outcome) => outcome === 'ok')).toBe(true)
   })
 
-  it('stops at an IP over its limit without counting the client', async () => {
-    limiters.oauthTokenRatelimit.limit.mockResolvedValueOnce(OVER)
-    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('limited')
-    expect(limiters.oauthTokenRatelimit.limit).toHaveBeenCalledOnce()
-  })
-
-  it('answers limited for a client over its limit', async () => {
-    limiters.oauthTokenRatelimit.limit.mockResolvedValueOnce(OK).mockResolvedValueOnce(OVER)
-    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('limited')
+  it('still refuses one IP over its limit', async () => {
+    limiters.oauthTokenRatelimit.limit.mockImplementation(countingLimiter(TOKEN_PER_IP))
+    for (let i = 0; i < TOKEN_PER_IP; i += 1) {
+      expect(await tokenMintLimit('203.0.113.9')).toBe('ok')
+    }
+    expect(await tokenMintLimit('203.0.113.9')).toBe('limited')
   })
 
   it('fails CLOSED when the limiter is down: no token is minted unbounded', async () => {
     limiters.oauthTokenRatelimit.limit.mockImplementation(outage)
-    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('unavailable')
+    expect(await tokenMintLimit('203.0.113.9')).toBe('unavailable')
     expect(reportError).toHaveBeenCalled()
   })
 })
@@ -88,14 +97,32 @@ describe('registerLimit', () => {
 })
 
 describe('cimdFetchLimit', () => {
-  it('keys outbound metadata fetches by host on its own limiter', async () => {
-    expect(await cimdFetchLimit('client.example')).toBe('ok')
-    expect(limiters.cimdFetchRatelimit.limit).toHaveBeenCalledWith('cimd:host:client.example')
+  const ID = 'https://client.example/meta.json'
+
+  it('keys outbound metadata fetches by the caller IP, then the full client id', async () => {
+    expect(await cimdFetchLimit('203.0.113.9', ID)).toBe('ok')
+    expect(limiters.cimdFetchRatelimit.limit.mock.calls).toEqual([
+      ['cimd:ip:203.0.113.9'],
+      [`cimd:id:${ID}`],
+    ])
+  })
+
+  it('stops at an IP over its limit without counting the client id', async () => {
+    limiters.cimdFetchRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await cimdFetchLimit('203.0.113.9', ID)).toBe('limited')
+    expect(limiters.cimdFetchRatelimit.limit).toHaveBeenCalledOnce()
+  })
+
+  it('never drains one host: random paths on it each have their own bucket', async () => {
+    limiters.cimdFetchRatelimit.limit.mockImplementation(countingLimiter(1))
+    expect(await cimdFetchLimit('198.51.100.1', 'https://client.example/a')).toBe('ok')
+    expect(await cimdFetchLimit('198.51.100.2', 'https://client.example/b')).toBe('ok')
+    expect(await cimdFetchLimit('198.51.100.3', ID)).toBe('ok')
   })
 
   it('fails CLOSED when the limiter is down: no unbounded outbound requests', async () => {
     limiters.cimdFetchRatelimit.limit.mockImplementation(outage)
-    expect(await cimdFetchLimit('client.example')).toBe('unavailable')
+    expect(await cimdFetchLimit('203.0.113.9', ID)).toBe('unavailable')
   })
 })
 

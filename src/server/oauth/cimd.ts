@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { logger } from '@/lib/logger'
 import { DEFAULT_CIMD_DEPS } from './cimd-transport'
 import { checkedClientMetadata } from './client-metadata'
+import { MAX_CLIENT_ID_LENGTH } from './config'
 import type { CimdClientInput } from './store'
 
 // Client ID Metadata Documents (design §2.2, §10, docs/agents/mcp-oauth.md):
@@ -12,13 +13,12 @@ import type { CimdClientInput } from './store'
 // address checked against the block list, the connection pinned to a vetted
 // address, no redirects, one 3 s deadline over DNS and the request, 16 KiB,
 // JSON only, and the document must name itself exactly. A refusal is never
-// cached; the caller limits fetches per host (limits.ts, fail closed).
+// cached; the caller limits fetches per IP and client id (limits.ts, fail closed).
 
 export const CIMD_TIMEOUT_MS = 3000
 export const CIMD_MAX_BYTES = 16 * 1024
 export const CIMD_MIN_CACHE_SECONDS = 5 * 60
 export const CIMD_MAX_CACHE_SECONDS = 24 * 60 * 60
-const MAX_CLIENT_ID_LENGTH = 2048
 const HTTP_OK = 200
 const JSON_MEDIA_TYPE = 'application/json'
 const MAX_AGE = /(?:^|[\s,])max-age=(\d+)/i

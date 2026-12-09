@@ -53,8 +53,20 @@ describe('GET /oauth/authorize', () => {
 
   it('resolves clients through the CIMD-ready seam and limits through the fail-closed one', async () => {
     const { deps } = await callGet()
-    expect(deps.resolveClient).toBe(resolveAuthorizeClient)
     expect(deps.rateLimit).toBe(limitAuthorize)
+    vi.mocked(resolveAuthorizeClient).mockResolvedValue(null)
+    await expect(deps.resolveClient('dcr_abc')).resolves.toBeNull()
+    expect(resolveAuthorizeClient).toHaveBeenCalledWith('dcr_abc', 'unknown')
+  })
+
+  it("passes the caller's IP from the client-ip helper to the client seam", async () => {
+    await GET(new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9' } }))
+    const [, deps] = mockHandle.mock.lastCall as [URL, Deps]
+    await deps.resolveClient('https://client.example/meta.json')
+    expect(resolveAuthorizeClient).toHaveBeenCalledWith(
+      'https://client.example/meta.json',
+      '203.0.113.9',
+    )
   })
 
   it('signs the consent cookie with the key derived from AUTH_SECRET', async () => {

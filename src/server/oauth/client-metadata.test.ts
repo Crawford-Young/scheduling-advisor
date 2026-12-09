@@ -62,6 +62,15 @@ describe('checkedClientMetadata', () => {
     ).toMatchObject({ ok: true, metadata: { clientName: 'app.example' } })
   })
 
+  it(`cuts the fallback redirect-host name to ${MAX_CLIENT_NAME_LENGTH} characters`, () => {
+    const host = `${'h'.repeat(60)}.${'k'.repeat(60)}.example`
+    const result = checkedClientMetadata({ redirect_uris: [`https://${host}/cb`] })
+    expect(result).toMatchObject({
+      ok: true,
+      metadata: { clientName: host.slice(0, MAX_CLIENT_NAME_LENGTH) },
+    })
+  })
+
   it(`accepts a name of ${MAX_CLIENT_NAME_LENGTH} characters after cleaning, refuses one longer`, () => {
     const name = 'n'.repeat(MAX_CLIENT_NAME_LENGTH)
     expect(checkedClientMetadata({ client_name: `${name}\u202e`, redirect_uris: [APP] }).ok).toBe(

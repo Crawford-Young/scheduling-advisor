@@ -16,15 +16,13 @@ import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 // and outbound fetches fail CLOSED, and so do MCP writes; revoking, MCP reads
 // and the per-client and per-token MCP limits fail OPEN (rulings).
 
-/** Token endpoint: the caller's IP, then the client it names. Fails closed. */
-export async function tokenMintLimit(
-  ip: string,
-  clientId: string | null,
-): Promise<RateLimitOutcome> {
-  const options = { failClosed: true, limiter: oauthTokenRatelimit }
-  const byIp = await checkRateLimit(`oauth-tok:ip:${ip}`, options)
-  if (byIp !== 'ok' || clientId === null) return byIp
-  return checkRateLimit(`oauth-tok:c:${clientId}`, options)
+/**
+ * Token endpoint, per caller IP. Fails closed. Never keyed on the body's
+ * `client_id`: it is unauthenticated, so a bucket on it would let anyone lock
+ * every user of a shared client out of code exchange and refresh.
+ */
+export function tokenMintLimit(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`oauth-tok:ip:${ip}`, { failClosed: true, limiter: oauthTokenRatelimit })
 }
 
 /** Dynamic client registration, per IP. Fails closed. */
@@ -32,9 +30,16 @@ export function registerLimit(ip: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`dcr:ip:${ip}`, { failClosed: true, limiter: oauthRegisterRatelimit })
 }
 
-/** A client metadata document fetch, per host. Fails closed: it makes outbound requests. */
-export function cimdFetchLimit(host: string): Promise<RateLimitOutcome> {
-  return checkRateLimit(`cimd:host:${host}`, { failClosed: true, limiter: cimdFetchRatelimit })
+/**
+ * A client metadata document fetch: the caller's IP, then the full client id
+ * (never its host, which random paths would drain for the real client). Fails
+ * closed: it makes outbound requests.
+ */
+export async function cimdFetchLimit(ip: string, clientId: string): Promise<RateLimitOutcome> {
+  const options = { failClosed: true, limiter: cimdFetchRatelimit }
+  const byIp = await checkRateLimit(`cimd:ip:${ip}`, options)
+  if (byIp !== 'ok') return byIp
+  return checkRateLimit(`cimd:id:${clientId}`, options)
 }
 
 /** RFC 7009 revocation, per IP. Fails open: revoking must still work. */

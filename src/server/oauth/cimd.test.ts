@@ -131,6 +131,15 @@ describe('isCimdClientId', () => {
   })
 })
 
+describe('isCimdClientId length', () => {
+  // oauth_clients_id_length: a stored id is at most 255 characters.
+  const base = 'https://client.example/'
+  it('accepts an id of exactly 255 characters and refuses 256', () => {
+    expect(isCimdClientId(`${base}${'a'.repeat(255 - base.length)}`)).toBe(true)
+    expect(isCimdClientId(`${base}${'a'.repeat(256 - base.length)}`)).toBe(false)
+  })
+})
+
 describe('cacheSecondsOf', () => {
   it.each([
     ['max-age=3600', 3600],

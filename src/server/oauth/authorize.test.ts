@@ -96,6 +96,21 @@ describe('open redirect: an unproven client or redirect URI gets an error page',
     expect(await response.text()).toContain("Can't connect this app")
   })
 
+  it('looks up a client_id of 255 characters, never one of 256 (oauth_clients_id_length)', async () => {
+    const base = 'https://x.example/'
+    await handleAuthorize(
+      withParams({ client_id: `${base}${'a'.repeat(255 - base.length)}` }),
+      deps,
+    )
+    expect(resolveClient).toHaveBeenCalledOnce()
+    const response = await handleAuthorize(
+      withParams({ client_id: `${base}${'a'.repeat(256 - base.length)}` }),
+      deps,
+    )
+    expect(response.status).toBe(400)
+    expect(resolveClient).toHaveBeenCalledOnce()
+  })
+
   it('does not look up a client it was given twice, and shows the page', async () => {
     const url = authorizeUrl(VALID, '&client_id=dcr_other')
     const response = await handleAuthorize(url, deps)
@@ -206,6 +221,26 @@ describe('after the redirect is proven, errors go back to it with state and iss'
   })
 })
 
+describe('Location origin', () => {
+  // Built from the configured issuer, never the request URL's host.
+  const foreign = (): URL => {
+    const url = withParams({})
+    return new URL(`https://attacker.example${url.pathname}${url.search}`)
+  }
+
+  it('sends a signed-out person to the issuer /login, whatever host the request named', async () => {
+    sessionUserId.mockResolvedValue(null)
+    const location = locationOf(await handleAuthorize(foreign(), deps))
+    expect(location.origin).toBe(ORIGIN)
+    expect(location.pathname).toBe('/login')
+  })
+
+  it('sends a signed-in person to the issuer consent page, whatever host the request named', async () => {
+    const response = await handleAuthorize(foreign(), deps)
+    expect(locationOf(response).href).toBe(`${ORIGIN}/oauth/consent`)
+  })
+})
+
 describe('signed out', () => {
   it('sends the person to /login with a callbackUrl back to this request', async () => {
     sessionUserId.mockResolvedValue(null)
@@ -294,12 +329,12 @@ describe('signed in', () => {
     const long = `https://claude.ai/${'a'.repeat(2000)}`
     resolveClient.mockResolvedValue({
       ...CLIENT,
-      id: `https://claude.ai/${'c'.repeat(1500)}`,
+      id: `https://claude.ai/${'c'.repeat(237)}`,
       redirectUris: [long],
     })
     const response = await handleAuthorize(
       withParams({
-        client_id: `https://claude.ai/${'c'.repeat(1500)}`,
+        client_id: `https://claude.ai/${'c'.repeat(237)}`,
         redirect_uri: long,
         state: 's'.repeat(MAX_STATE_LENGTH),
       }),

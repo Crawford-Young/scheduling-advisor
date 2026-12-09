@@ -1,6 +1,12 @@
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import type { McpScope } from '@/server/mcp/actor'
-import { ISSUER, MCP_RESOURCE, isMcpResource, parseScopeParam } from './config'
+import {
+  ISSUER,
+  MAX_CLIENT_ID_LENGTH,
+  MCP_RESOURCE,
+  isMcpResource,
+  parseScopeParam,
+} from './config'
 import {
   consentCookieHeader,
   newConsentTicket,
@@ -8,7 +14,7 @@ import {
   type AuthorizationRequest,
 } from './consent-cookie'
 import { isCodeChallenge } from './crypto'
-import { isRegisteredRedirect, MAX_REDIRECT_URI_LENGTH } from './redirect-uri'
+import { isRegisteredRedirect } from './redirect-uri'
 import type { OAuthClient } from './store'
 
 // GET /oauth/authorize (cybond-specs#37, design note §2.3, §10, §11). A PLAIN
@@ -18,10 +24,9 @@ import type { OAuthClient } from './store'
 // nobody registered. (2) Every other check redirects to that URI with error,
 // state and iss. (3) Signed out → /login with a callbackUrl back here.
 // (4) The limiter (fail closed). (5) The signed consent cookie, then consent.
+// Every Location on this host is built from ISSUER, never the request's host.
 
 export const MAX_STATE_LENGTH = 512
-/** A CIMD client id is a URL: the redirect-URI cap is generous for it too. */
-export const MAX_CLIENT_ID_LENGTH = MAX_REDIRECT_URI_LENGTH
 /** Browsers drop a cookie over 4096 bytes with its attributes; stay well clear. */
 export const MAX_CONSENT_COOKIE_LENGTH = 3800
 
@@ -153,7 +158,7 @@ function loginRedirect(url: URL): Response {
   // Re-serialised: every `/`, `:` and `\` in a value is percent-encoded, so
   // the callbackUrl passes /login's open-redirect rule (`loginCallbackTarget`).
   const callback = `/oauth/authorize?${new URLSearchParams(url.searchParams).toString()}`
-  const login = new URL('/login', url)
+  const login = new URL('/login', ISSUER)
   login.searchParams.set('callbackUrl', callback)
   return seeOther(login.href)
 }
@@ -189,5 +194,5 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
   }
   const sealed = sealConsent(newConsentTicket(request, userId, deps.nowSeconds()), deps.consentKey)
   if (sealed.length > MAX_CONSENT_COOKIE_LENGTH) return back('invalid_request')
-  return seeOther(new URL('/oauth/consent', url).href, consentCookieHeader(sealed))
+  return seeOther(new URL('/oauth/consent', ISSUER).href, consentCookieHeader(sealed))
 }

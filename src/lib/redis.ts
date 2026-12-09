@@ -51,7 +51,7 @@ export const oauthRegisterRatelimit = new Ratelimit({
   analytics: true,
 })
 
-/** Outbound client metadata document fetches, per host. */
+/** Outbound client metadata document fetches, per caller IP and per client id. */
 export const cimdFetchRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(30, '1 h'),

@@ -151,6 +151,14 @@ describe('exchangeCode', () => {
     expect(store.revokeCodeFamily).not.toHaveBeenCalled()
   })
 
+  it('treats a spent code as a replay even after it expired: the family is revoked', async () => {
+    store.findCode.mockResolvedValueOnce({ ...CODE, used: true, expired: true })
+    expect(await exchangeCode(EXCHANGE)).toEqual(INVALID_GRANT)
+    expect(store.revokeCodeFamily).toHaveBeenCalledWith(hashSecret('the-code'))
+    expect(store.spendCode).not.toHaveBeenCalled()
+    expect(store.redeemCode).not.toHaveBeenCalled()
+  })
+
   it('revokes the family of a used code and logs the replay', async () => {
     store.findCode.mockResolvedValueOnce({ ...CODE, used: true })
     store.revokeCodeFamily.mockResolvedValueOnce(2)
@@ -280,6 +288,18 @@ describe('refreshTokens', () => {
       expect.any(String),
     )
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain(REFRESH_REQUEST.refreshToken)
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('revokes the family on reuse of a rotated token even when another client presents it', async () => {
+    store.findRefreshToken.mockResolvedValueOnce({
+      ...REFRESH,
+      clientId: 'dcr_someone-else',
+      live: false,
+      revokedReason: 'rotated',
+    })
+    expect(await refreshTokens(REFRESH_REQUEST)).toEqual(INVALID_GRANT)
+    expect(store.revokeReusedFamily).toHaveBeenCalledWith(hashSecret(REFRESH_REQUEST.refreshToken))
     expect(store.rotateRefreshToken).not.toHaveBeenCalled()
   })
 

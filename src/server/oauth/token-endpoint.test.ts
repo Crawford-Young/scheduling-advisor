@@ -34,6 +34,18 @@ import { OAUTH_BODY_MAX_BYTES } from './http'
 import type { CodeRecord, RefreshRecord } from './store'
 import { handleToken } from './token-endpoint'
 
+/** A drizzle-shaped failure: its message and `params` carry what the query held. */
+function leakyDbError(secret: string): Error {
+  const error = new Error(`Failed query: select 1 where token_hash = $1\nparams: ${secret}`)
+  return Object.assign(error, { params: [secret] })
+}
+
+/** What reportError got, as text: none of the query's params may be in it. */
+function reportedText(): string {
+  const [reported] = reportError.mock.lastCall as [Error]
+  return `${reported.message} ${JSON.stringify(reported)}`
+}
+
 const USER = '0d000000-0000-4000-8000-00000000000d'
 const GRANT = '1a000000-0000-4000-8000-00000000001a'
 const CLIENT = 'dcr_service-client'
@@ -129,7 +141,7 @@ describe('POST /api/oauth/token: authorization_code (PKCE through exchange)', ()
       scope: 'cybond.read cybond.write',
     })
     expect(store.findCode).toHaveBeenCalledWith(hashSecret(CODE_VALUE))
-    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7', CLIENT)
+    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7')
   })
 
   it('accepts the resource in any scheme/host case (normalised before compare)', async () => {
@@ -306,7 +318,7 @@ describe('POST /api/oauth/token: request shape', () => {
 
   it('counts a request with no client by IP only', async () => {
     await token({ grant_type: 'refresh_token' })
-    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7', null)
+    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7')
   })
 
   it('answers 429 slow_down when over the limit, minting nothing', async () => {
@@ -323,9 +335,11 @@ describe('POST /api/oauth/token: request shape', () => {
   })
 
   it('answers 500 server_error when the store fails, issuing nothing (minting fails closed)', async () => {
-    store.redeemCode.mockRejectedValueOnce(new Error('db down'))
+    store.redeemCode.mockRejectedValueOnce(leakyDbError('a'.repeat(64)))
     const res = await token(CODE_GRANT)
     await expectError(res, 'server_error', 500)
     expect(reportError).toHaveBeenCalled()
+    expect(reportedText()).not.toContain('a'.repeat(64))
+    expect(reportedText()).not.toContain('Failed query')
   })
 })

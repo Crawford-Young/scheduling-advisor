@@ -33,8 +33,10 @@ export const CODE_RETENTION_SECONDS = SECONDS_PER_DAY
 export const TOKEN_RETENTION_SECONDS = 7 * SECONDS_PER_DAY
 /** A revoked connection stays listed (and its audit rows linked) this long. */
 export const REVOKED_GRANT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
-/** A DCR registration nobody approved within a day is removed. */
-export const UNUSED_DCR_CLIENT_SECONDS = SECONDS_PER_DAY
+/** A client (DCR or CIMD) with no grant at all, made over a day ago, may be removed. */
+export const UNUSED_CLIENT_SECONDS = SECONDS_PER_DAY
+/** ...a CIMD one only once its metadata has been stale this long too. */
+export const STALE_CIMD_CLIENT_SECONDS = SECONDS_PER_DAY
 /** MCP audit rows are kept this long (design §4). */
 export const AUDIT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
 /** A grant's `last_used_at` moves at most this often: the stamp is self-throttling. */
@@ -299,6 +301,16 @@ async function rowsOf<Row>(statement: SQL): Promise<Row[]> {
   return result.rows as Row[]
 }
 
+/**
+ * `t.scopes AS scopes`, cut to those its grant `g` still holds, in the
+ * token's order: defence in depth should a family outlive a narrowing.
+ */
+const GRANTED_TOKEN_SCOPES = sql.raw(`(
+  SELECT coalesce(jsonb_agg(s.scope ORDER BY s.ord), '[]'::jsonb)
+  FROM jsonb_array_elements_text(t.scopes) WITH ORDINALITY AS s(scope, ord)
+  WHERE g.scopes @> jsonb_build_array(s.scope)
+) AS scopes`)
+
 const CLIENT_COLUMNS = sql.raw(
   'id, kind, client_name, redirect_uris, client_uri, metadata_expires_at',
 )
@@ -352,18 +364,34 @@ export async function insertDcrClient(input: ClientMetadata): Promise<OAuthClien
  * The consent's grant: the user's ONE live connection to this client, made or
  * updated. The partial unique index `oauth_grants_user_client_live` is the
  * conflict target, so concurrent approvals end in one live row, and a
- * reconnect after a revoke (the old row no longer live) makes a new one.
+ * reconnect after a revoke (the old row no longer live) makes a new one. A
+ * re-consent that narrows the scopes (the new set does not hold every old
+ * one) revokes the grant's live tokens in the same statement
+ * (`user_revoked`), so no family keeps the wider scopes; the client asks again.
  */
 export async function upsertGrant(input: GrantInput): Promise<string> {
+  const scopes = jsonb(input.scopes)
   const [row] = await rowsOf<{ readonly id: string }>(sql`
-    INSERT INTO oauth_grants (user_id, client_id, client_name_snapshot, redirect_host, scopes)
-    VALUES (${input.userId}, ${input.clientId}, ${input.clientName}, ${input.redirectHost},
-      ${jsonb(input.scopes)})
-    ON CONFLICT (user_id, client_id) WHERE revoked_at IS NULL DO UPDATE SET
-      scopes = EXCLUDED.scopes,
-      client_name_snapshot = EXCLUDED.client_name_snapshot,
-      redirect_host = EXCLUDED.redirect_host
-    RETURNING id`)
+    WITH prior AS (
+      SELECT id, scopes FROM oauth_grants
+      WHERE user_id = ${input.userId} AND client_id = ${input.clientId} AND revoked_at IS NULL
+    ), upserted AS (
+      INSERT INTO oauth_grants (user_id, client_id, client_name_snapshot, redirect_host, scopes)
+      VALUES (${input.userId}, ${input.clientId}, ${input.clientName}, ${input.redirectHost},
+        ${scopes})
+      ON CONFLICT (user_id, client_id) WHERE revoked_at IS NULL DO UPDATE SET
+        scopes = EXCLUDED.scopes,
+        client_name_snapshot = EXCLUDED.client_name_snapshot,
+        redirect_host = EXCLUDED.redirect_host
+      RETURNING id
+    ), narrowed AS (
+      UPDATE oauth_tokens t SET revoked_at = now(), revoked_reason = 'user_revoked'
+      FROM prior p
+      WHERE t.grant_id = p.id AND t.user_id = ${input.userId} AND t.revoked_at IS NULL
+        AND NOT (${scopes} @> p.scopes)
+      RETURNING 1
+    )
+    SELECT id FROM upserted`)
   return row!.id
 }
 
@@ -457,7 +485,8 @@ export async function revokeCodeFamily(codeHash: string): Promise<number> {
 /** A refresh token with its state, its grant's state and the user's plan, read once; it spends nothing. */
 export async function findRefreshToken(tokenHash: string): Promise<RefreshRecord | null> {
   const [row] = await rowsOf<RefreshRow>(sql`
-    SELECT t.user_id, t.grant_id, t.client_id, t.scopes, t.resource, t.revoked_reason,
+    SELECT t.user_id, t.grant_id, t.client_id, ${GRANTED_TOKEN_SCOPES}, t.resource,
+      t.revoked_reason,
       (t.revoked_at IS NULL AND t.expires_at > now() AND t.family_expires_at > now()) AS live,
       g.revoked_at IS NULL AS grant_live, u.plan
     FROM oauth_tokens t
@@ -550,7 +579,7 @@ export async function findAccessToken(
 ): Promise<AccessTokenRecord | null> {
   const [row] = await rowsOf<AccessRow>(sql`
     SELECT t.id AS token_id, t.user_id, t.grant_id, t.client_id,
-      g.client_name_snapshot AS client_name, t.scopes,
+      g.client_name_snapshot AS client_name, ${GRANTED_TOKEN_SCOPES},
       u.plan, u.timezone AS time_zone, t.expires_at
     FROM oauth_tokens t
     JOIN oauth_grants g ON g.id = t.grant_id AND g.user_id = t.user_id AND g.revoked_at IS NULL
@@ -678,9 +707,13 @@ export async function finishAuditRow(input: AuditFinish): Promise<void> {
  * goes once its family is a week past its cap, or a week after it expired or
  * was revoked, EXCEPT a `rotated` refresh token: that row is what detects a
  * reuse, so it stays until its family is past its cap. Revoked grants go
- * after 90 days (their tokens and codes cascade). A DCR client goes a day
- * after registering if no grant was ever made for it. MCP audit rows go
- * after 90 days.
+ * after 90 days (their tokens and codes cascade). A client made over a day
+ * ago with no grant row at all (live or revoked) goes: a DCR one at once, a
+ * CIMD one once its metadata is a day stale. A grant committing while the
+ * sweep runs is not in its snapshot: that narrow race remains (the grant can
+ * be lost with its client, by its foreign key or the cascade), and the person
+ * then approves again.
+ * MCP audit rows go after 90 days.
  */
 export async function sweep(): Promise<SweepCounts> {
   const [row] = await rowsOf<SweepCounts>(sql`
@@ -699,8 +732,10 @@ export async function sweep(): Promise<SweepCounts> {
       RETURNING 1
     ), clients AS (
       DELETE FROM oauth_clients c
-      WHERE c.kind = 'dcr' AND c.created_at < ${agoNow(UNUSED_DCR_CLIENT_SECONDS)}
+      WHERE c.created_at < ${agoNow(UNUSED_CLIENT_SECONDS)}
         AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)
+        AND (c.kind = 'dcr' OR (c.kind = 'cimd'
+          AND c.metadata_expires_at < ${agoNow(STALE_CIMD_CLIENT_SECONDS)}))
       RETURNING 1
     ), audit AS (
       DELETE FROM mcp_audit_log WHERE created_at < ${agoNow(AUDIT_RETENTION_SECONDS)}

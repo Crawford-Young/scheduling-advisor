@@ -20,6 +20,18 @@ import { hashSecret } from './crypto'
 import { OAUTH_BODY_MAX_BYTES } from './http'
 import { handleRevoke } from './revoke-endpoint'
 
+/** A drizzle-shaped failure: its message and `params` carry what the query held. */
+function leakyDbError(secret: string): Error {
+  const error = new Error(`Failed query: select 1 where token_hash = $1\nparams: ${secret}`)
+  return Object.assign(error, { params: [secret] })
+}
+
+/** What reportError got, as text: none of the query's params may be in it. */
+function reportedText(): string {
+  const [reported] = reportError.mock.lastCall as [Error]
+  return `${reported.message} ${JSON.stringify(reported)}`
+}
+
 const CLIENT = 'dcr_service-client'
 const TOKEN = 'cyb_rt_some-refresh-token'
 const ENDPOINT = 'https://cybond.test/api/oauth/revoke'
@@ -105,10 +117,11 @@ describe('POST /api/oauth/revoke', () => {
   })
 
   it('answers 503 when the store fails, and reports it', async () => {
-    store.revokeFamily.mockRejectedValueOnce(new Error('db down'))
+    store.revokeFamily.mockRejectedValueOnce(leakyDbError('e'.repeat(64)))
     const res = await revoke({ token: TOKEN, client_id: CLIENT })
     expect(res.status).toBe(503)
     expect(await res.json()).toEqual({ error: 'temporarily_unavailable' })
     expect(reportError).toHaveBeenCalled()
+    expect(reportedText()).not.toContain('e'.repeat(64))
   })
 })

@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { clientIp } from '@/lib/client-ip'
-import { reportError } from '@/lib/report-error'
 import { checkedClientMetadata } from './client-metadata'
 import {
   JSON_CONTENT_TYPE,
@@ -13,6 +12,7 @@ import {
 } from './http'
 import { registerLimit } from './limits'
 import { insertDcrClient } from './store'
+import { reportRedacted } from './report'
 
 // POST /api/oauth/register: RFC 7591 dynamic client registration (design
 // §2.2, docs/agents/mcp-oauth.md). Public clients only: no secret is minted,
@@ -91,7 +91,7 @@ export async function handleRegister(req: Request): Promise<Response> {
       { status: HTTP_CREATED, headers: NO_STORE_HEADERS },
     )
   } catch (error) {
-    reportError(error)
+    reportRedacted(error, 'register')
     return oauthError('server_error', HTTP_SERVER_ERROR)
   }
 }

@@ -15,6 +15,18 @@ vi.mock('@/lib/report-error', () => ({ reportError }))
 import { OAUTH_BODY_MAX_BYTES } from './http'
 import { handleRegister } from './register-endpoint'
 
+/** A drizzle-shaped failure: its message and `params` carry what the query held. */
+function leakyDbError(secret: string): Error {
+  const error = new Error(`Failed query: select 1 where token_hash = $1\nparams: ${secret}`)
+  return Object.assign(error, { params: [secret] })
+}
+
+/** What reportError got, as text: none of the query's params may be in it. */
+function reportedText(): string {
+  const [reported] = reportError.mock.lastCall as [Error]
+  return `${reported.message} ${JSON.stringify(reported)}`
+}
+
 const APP = 'https://app.example/callback'
 const CLIENT_ID = 'dcr_AAAAAAAAAAAAAAAAAAAAAA'
 
@@ -174,10 +186,11 @@ describe('POST /api/oauth/register', () => {
   })
 
   it('answers 500 server_error when the store fails, and reports it', async () => {
-    store.insertDcrClient.mockRejectedValueOnce(new Error('db down'))
+    store.insertDcrClient.mockRejectedValueOnce(leakyDbError('dcr_secret-id'))
     const res = await register({ redirect_uris: [APP] })
     expect(res.status).toBe(500)
     expect(await res.json()).toEqual({ error: 'server_error' })
     expect(reportError).toHaveBeenCalled()
+    expect(reportedText()).not.toContain('dcr_secret-id')
   })
 })

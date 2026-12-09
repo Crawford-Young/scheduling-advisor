@@ -30,7 +30,8 @@ import {
   GRANT_TOUCH_INTERVAL_SECONDS,
   REVOKED_GRANT_RETENTION_SECONDS,
   TOKEN_RETENTION_SECONDS,
-  UNUSED_DCR_CLIENT_SECONDS,
+  UNUSED_CLIENT_SECONDS,
+  STALE_CIMD_CLIENT_SECONDS,
   findAccessToken,
   listConnections,
   revokeConnection,
@@ -494,6 +495,34 @@ describe('grant upsert', () => {
     expect(await liveGrantsOf(OTHER, SECOND_CLIENT)).toEqual([ids[0]])
   })
 
+  it('a narrowing re-consent kills the write-scope family; a widening one leaves it live', async () => {
+    const tokens = await pairFor(OWNER, EVERY_SCOPE)
+    const grantId = await grantFor(OWNER, DCR_CLIENT, EVERY_SCOPE)
+    expect((await verifyAccessToken(tokens.accessToken, RESOURCE))?.scopes).toEqual(EVERY_SCOPE)
+
+    expect(await grantFor(OWNER, DCR_CLIENT, READ_ONLY)).toBe(grantId)
+    expect(await verifyAccessToken(tokens.accessToken, RESOURCE)).toBeNull()
+    for (const row of await familyOf(tokens.refreshToken)) {
+      expect(row.revokedReason).toBe('user_revoked')
+    }
+    expect(await refresh(tokens.refreshToken)).toEqual(INVALID_GRANT)
+
+    const narrow = await pairFor(OWNER, READ_ONLY)
+    await grantFor(OWNER, DCR_CLIENT, EVERY_SCOPE)
+    expect((await verifyAccessToken(narrow.accessToken, RESOURCE))?.scopes).toEqual(READ_ONLY)
+  })
+
+  it("a token row wider than its grant's scopes reads as the intersection", async () => {
+    const tokens = await pairFor(OWNER, EVERY_SCOPE)
+    const { grantId } = await tokenRow(tokens.accessToken)
+    // Narrowed behind the store's back: defence in depth if a family outlives a narrowing.
+    await db.update(oauthGrants).set({ scopes: READ_ONLY }).where(eq(oauthGrants.id, grantId))
+    expect((await verifyAccessToken(tokens.accessToken, RESOURCE))?.scopes).toEqual(READ_ONLY)
+    const rotated = tokensOf(await refresh(tokens.refreshToken))
+    expect(rotated.scopes).toEqual(READ_ONLY)
+    await db.update(oauthGrants).set({ scopes: EVERY_SCOPE }).where(eq(oauthGrants.id, grantId))
+  })
+
   it('a reconnect after a revoke makes a new grant and leaves the old one revoked', async () => {
     const first = await grantFor(OTHER, SECOND_CLIENT, READ_ONLY)
     expect(await revokeConnection(OTHER, first)).toBe(true)
@@ -732,6 +761,10 @@ describe('sweep', () => {
   const OLD_UNUSED = 'dcr_pg-sweep-old-unused'
   const NEW_UNUSED = 'dcr_pg-sweep-new-unused'
   const OLD_CIMD = 'https://sweep.example.test/oauth/metadata.json'
+  const STALE_CIMD = 'https://sweep.example.test/stale.json'
+  const RECENT_CIMD = 'https://sweep.example.test/recent.json'
+  const NEW_STALE_CIMD = 'https://sweep.example.test/new-stale.json'
+  const GRANTED_CIMD = 'https://sweep.example.test/granted.json'
 
   /** Just inside the retention (kept) and just past it (deleted). */
   const inside = (retention: number): Date => secondsAgo(retention - MARGIN_SECONDS)
@@ -760,7 +793,7 @@ describe('sweep', () => {
   beforeAll(async () => {
     // Every earlier case's rows go first (the cascade takes grants, codes and tokens).
     await db.delete(oauthClients)
-    const daysOld = secondsAgo(2 * UNUSED_DCR_CLIENT_SECONDS)
+    const daysOld = secondsAgo(2 * UNUSED_CLIENT_SECONDS)
     const dcr = (id: string, createdAt: Date): typeof oauthClients.$inferInsert => ({
       id,
       kind: 'dcr',
@@ -768,15 +801,30 @@ describe('sweep', () => {
       redirectUris: [REDIRECT_URI],
       createdAt,
     })
-    await db
-      .insert(oauthClients)
-      .values([
-        dcr(SWEEP_CLIENT, daysOld),
-        dcr(ORPHANED_CLIENT, daysOld),
-        dcr(OLD_UNUSED, past(UNUSED_DCR_CLIENT_SECONDS)),
-        dcr(NEW_UNUSED, inside(UNUSED_DCR_CLIENT_SECONDS)),
-        { ...dcr(OLD_CIMD, daysOld), kind: 'cimd' },
-      ])
+    const cimd = (
+      id: string,
+      createdAt: Date,
+      metadataExpiresAt: Date,
+    ): typeof oauthClients.$inferInsert => ({
+      ...dcr(id, createdAt),
+      kind: 'cimd',
+      metadataFetchedAt: createdAt,
+      metadataExpiresAt,
+    })
+    await db.insert(oauthClients).values([
+      dcr(SWEEP_CLIENT, daysOld),
+      dcr(ORPHANED_CLIENT, daysOld),
+      dcr(OLD_UNUSED, past(UNUSED_CLIENT_SECONDS)),
+      dcr(NEW_UNUSED, inside(UNUSED_CLIENT_SECONDS)),
+      { ...dcr(OLD_CIMD, daysOld), kind: 'cimd' },
+      // Unused CIMD rows go once their metadata is a day stale; a row still
+      // inside that day, a row made inside the last day, or one with any
+      // grant (revoked too) stays.
+      cimd(STALE_CIMD, daysOld, past(STALE_CIMD_CLIENT_SECONDS)),
+      cimd(RECENT_CIMD, daysOld, inside(STALE_CIMD_CLIENT_SECONDS)),
+      cimd(NEW_STALE_CIMD, inside(UNUSED_CLIENT_SECONDS), past(STALE_CIMD_CLIENT_SECONDS)),
+      cimd(GRANTED_CIMD, daysOld, past(STALE_CIMD_CLIENT_SECONDS)),
+    ])
     const grant = (clientId: string, revokedAt: Date | null): typeof oauthGrants.$inferInsert => ({
       userId: OWNER,
       clientId,
@@ -791,6 +839,7 @@ describe('sweep', () => {
         grant(SWEEP_CLIENT, null),
         grant(SWEEP_CLIENT, inside(REVOKED_GRANT_RETENTION_SECONDS)),
         grant(ORPHANED_CLIENT, past(REVOKED_GRANT_RETENTION_SECONDS)),
+        grant(GRANTED_CIMD, inside(REVOKED_GRANT_RETENTION_SECONDS)),
       ])
       .returning({ id: oauthGrants.id })
     const [live, revokedKept, revokedGone] = grants.map((row) => row.id) as [string, string, string]
@@ -895,7 +944,7 @@ describe('sweep', () => {
   }
 
   it('deletes each row just past its retention and keeps each row just inside it', async () => {
-    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 1, audit: 2 })
+    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 2, audit: 2 })
     expect(await exists('audit', kept.audit!)).toBe(true)
     expect(await exists('audit', deleted.audit!)).toBe(false)
     expect(await exists('audit', deleted.auditOrphan!)).toBe(false)
@@ -926,6 +975,10 @@ describe('sweep', () => {
     expect(await exists('clients', NEW_UNUSED)).toBe(true)
     expect(await exists('clients', SWEEP_CLIENT)).toBe(true)
     expect(await exists('clients', OLD_CIMD)).toBe(true)
+    expect(await exists('clients', STALE_CIMD)).toBe(false)
+    expect(await exists('clients', RECENT_CIMD)).toBe(true)
+    expect(await exists('clients', NEW_STALE_CIMD)).toBe(true)
+    expect(await exists('clients', GRANTED_CIMD)).toBe(true)
     // One statement, one snapshot: the client whose only grant this sweep
     // deleted still had it in view, so it goes on the next run.
     expect(await exists('clients', ORPHANED_CLIENT)).toBe(true)

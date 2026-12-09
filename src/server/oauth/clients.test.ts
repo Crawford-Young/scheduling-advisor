@@ -12,6 +12,7 @@ const NOW = new Date('2026-12-09T12:00:00Z')
 const HOUR_MS = 60 * 60 * 1000
 const CIMD_ID = 'https://client.example.com/oauth/metadata.json'
 const DCR_ID = 'dcr_abc123'
+const IP = '203.0.113.9'
 
 const dcrClient: OAuthClient = {
   id: DCR_ID,
@@ -64,7 +65,7 @@ describe('resolveClient', () => {
 
   it('returns a stored DCR client without any fetch', async () => {
     deps = makeDeps(dcrClient)
-    await expect(resolveClient(DCR_ID, deps)).resolves.toBe(dcrClient)
+    await expect(resolveClient(DCR_ID, IP, deps)).resolves.toBe(dcrClient)
     expect(deps.findClient).toHaveBeenCalledWith(DCR_ID)
     expect(deps.cimdFetchLimit).not.toHaveBeenCalled()
     expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
@@ -73,7 +74,7 @@ describe('resolveClient', () => {
   it('returns a cached CIMD client whose metadata has not expired', async () => {
     const fresh = cimdClient(new Date(NOW.getTime() + 1))
     deps = makeDeps(fresh)
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBe(fresh)
+    await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBe(fresh)
     expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
   })
 
@@ -82,27 +83,27 @@ describe('resolveClient', () => {
     ['expiring this instant', NOW],
   ])('refetches a CIMD client whose metadata is %s', async (_label, expiresAt) => {
     deps = makeDeps(cimdClient(expiresAt))
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBe(upserted)
-    expect(deps.cimdFetchLimit).toHaveBeenCalledWith('client.example.com')
+    await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBe(upserted)
+    expect(deps.cimdFetchLimit).toHaveBeenCalledWith(IP, CIMD_ID)
     expect(deps.fetchClientMetadata).toHaveBeenCalledWith(CIMD_ID)
     expect(deps.upsertCimdClient).toHaveBeenCalledWith(fetched)
   })
 
   it('refetches a CIMD row that carries no expiry at all', async () => {
     deps = makeDeps({ ...cimdClient(NOW), metadataExpiresAt: null })
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBe(upserted)
+    await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBe(upserted)
   })
 
   it('fetches and stores an unknown CIMD client', async () => {
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBe(upserted)
+    await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBe(upserted)
     expect(deps.upsertCimdClient).toHaveBeenCalledWith(fetched)
   })
 
   it.each(['limited', 'unavailable'] as const)(
-    'fetches nothing when the per-host limit answers %s',
+    'fetches nothing when the per-IP or per-client-id limit answers %s',
     async (outcome) => {
       deps.cimdFetchLimit.mockResolvedValue(outcome)
-      await expect(resolveClient(CIMD_ID, deps)).resolves.toBeNull()
+      await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBeNull()
       expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
       expect(deps.upsertCimdClient).not.toHaveBeenCalled()
     },
@@ -111,15 +112,21 @@ describe('resolveClient', () => {
   it('never reuses a stale entry when the refetch is refused', async () => {
     deps = makeDeps(cimdClient(new Date(NOW.getTime() - HOUR_MS)))
     deps.fetchClientMetadata.mockResolvedValue(null)
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBeNull()
+    await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBeNull()
     expect(deps.upsertCimdClient).not.toHaveBeenCalled()
   })
 
-  it('never reuses a stale entry when the limiter blocks the refetch', async () => {
-    deps = makeDeps(cimdClient(new Date(NOW.getTime() - HOUR_MS)))
-    deps.cimdFetchLimit.mockResolvedValue('unavailable')
-    await expect(resolveClient(CIMD_ID, deps)).resolves.toBeNull()
-  })
+  it.each(['limited', 'unavailable'] as const)(
+    'serves the stored stale row when the limiter answers %s, fetching nothing',
+    async (outcome) => {
+      const stale = cimdClient(new Date(NOW.getTime() - HOUR_MS))
+      deps = makeDeps(stale)
+      deps.cimdFetchLimit.mockResolvedValue(outcome)
+      await expect(resolveClient(CIMD_ID, IP, deps)).resolves.toBe(stale)
+      expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
+      expect(deps.upsertCimdClient).not.toHaveBeenCalled()
+    },
+  )
 
   it.each([
     ['an unknown DCR id', DCR_ID],
@@ -127,14 +134,14 @@ describe('resolveClient', () => {
     ['an IP literal', 'https://203.0.113.7/metadata.json'],
     ['an empty id', ''],
   ])('returns null for %s without a fetch', async (_label, id) => {
-    await expect(resolveClient(id, deps)).resolves.toBeNull()
+    await expect(resolveClient(id, IP, deps)).resolves.toBeNull()
     expect(deps.cimdFetchLimit).not.toHaveBeenCalled()
     expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
   })
 
   it('lets a store failure propagate rather than answering a client', async () => {
     deps.findClient.mockRejectedValue(new Error('db down'))
-    await expect(resolveClient(CIMD_ID, deps)).rejects.toThrow('db down')
+    await expect(resolveClient(CIMD_ID, IP, deps)).rejects.toThrow('db down')
     expect(deps.fetchClientMetadata).not.toHaveBeenCalled()
   })
 

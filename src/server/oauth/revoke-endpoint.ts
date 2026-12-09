@@ -1,8 +1,8 @@
 import { clientIp } from '@/lib/client-ip'
-import { reportError } from '@/lib/report-error'
 import { NO_STORE_HEADERS, limitResponse, oauthError, readForm } from './http'
 import { revokeLimit } from './limits'
 import { revokeToken } from './tokens'
+import { reportRedacted } from './report'
 
 // POST /api/oauth/revoke: RFC 7009 (design §2.5, docs/agents/mcp-oauth.md).
 // One statement revokes the whole family of whichever token was sent. The
@@ -23,7 +23,7 @@ export async function handleRevoke(req: Request): Promise<Response> {
   try {
     await revokeToken(token, clientId)
   } catch (error) {
-    reportError(error)
+    reportRedacted(error, 'revoke')
     return oauthError('temporarily_unavailable', HTTP_SERVICE_UNAVAILABLE)
   }
   return new Response(null, { status: 200, headers: NO_STORE_HEADERS })

@@ -26,7 +26,8 @@ import {
   REFRESH_TOKEN_TTL_SECONDS,
   REVOKED_GRANT_RETENTION_SECONDS,
   TOKEN_RETENTION_SECONDS,
-  UNUSED_DCR_CLIENT_SECONDS,
+  UNUSED_CLIENT_SECONDS,
+  STALE_CIMD_CLIENT_SECONDS,
   findAccessToken,
   findClient,
   findCode,
@@ -65,6 +66,9 @@ const PAIR = {
   refreshHash: 'b'.repeat(64),
 } as const
 const SECONDS_PER_DAY = 86_400
+/** A token's scopes as read: only those its grant still holds, in the token's order. */
+const INTERSECTED_SCOPES =
+  /\(select coalesce\(jsonb_agg\(s.scope order by s.ord\), '\[\]'::jsonb\) from jsonb_array_elements_text\(t.scopes\) with ordinality as s\(scope, ord\) where g.scopes @> jsonb_build_array\(s.scope\)\) as scopes/
 
 /** The statements sent: whitespace collapsed (none inside brackets) and lower-cased, so a case reads its shape. */
 function sent(): { readonly text: string; readonly params: readonly unknown[] }[] {
@@ -174,9 +178,38 @@ describe('grants and codes', () => {
     expect(id).toBe(GRANT)
     const { text, params } = only()
     expect(text).toMatch(
-      /on conflict \(user_id, client_id\) where revoked_at is null do update set scopes = excluded.scopes, client_name_snapshot = excluded.client_name_snapshot, redirect_host = excluded.redirect_host returning id$/,
+      /^with prior as \(select id, scopes from oauth_grants where user_id = \$1 and client_id = \$2 and revoked_at is null\)/,
     )
-    expect(params).toEqual([USER, CLIENT, 'Store client', 'client.example.test', '["cybond.read"]'])
+    expect(text).toMatch(
+      /on conflict \(user_id, client_id\) where revoked_at is null do update set scopes = excluded.scopes, client_name_snapshot = excluded.client_name_snapshot, redirect_host = excluded.redirect_host returning id\)/,
+    )
+    expect(params).toEqual([
+      USER,
+      CLIENT,
+      USER,
+      CLIENT,
+      'Store client',
+      'client.example.test',
+      '["cybond.read"]',
+      USER,
+      '["cybond.read"]',
+    ])
+  })
+
+  it('revokes the live tokens of a grant whose re-consent narrows its scopes, in the same statement', async () => {
+    client.rows.push([{ id: GRANT }])
+    await upsertGrant({
+      userId: USER,
+      clientId: CLIENT,
+      clientName: 'Store client',
+      redirectHost: 'client.example.test',
+      scopes: ['cybond.read'],
+    })
+    const { text } = only()
+    expect(text).toMatch(
+      /narrowed as \(update oauth_tokens t set revoked_at = now\(\), revoked_reason = 'user_revoked' from prior p where t.grant_id = p.id and t.user_id = \$8 and t.revoked_at is null and not \(\$9::jsonb @> p.scopes\) returning 1\)/,
+    )
+    expect(text).toMatch(/select id from upserted$/)
   })
 
   it('inserts a code that expires in SQL time', async () => {
@@ -310,6 +343,8 @@ describe('refresh tokens', () => {
     })
     expect(await findRefreshToken('h')).toBeNull()
     const [first] = sent()
+    expect(first!.text).toMatch(INTERSECTED_SCOPES)
+    expect(first!.text).not.toMatch(/t\.scopes,/)
     expect(first!.text).toMatch(
       /\(t.revoked_at is null and t.expires_at > now\(\) and t.family_expires_at > now\(\)\) as live/,
     )
@@ -385,6 +420,8 @@ describe('the verifier query', () => {
     })
     expect(await findAccessToken('h', RESOURCE)).toBeNull()
     const { text, params } = sent()[0]!
+    expect(text).toMatch(INTERSECTED_SCOPES)
+    expect(text).not.toMatch(/t\.scopes,/)
     expect(text).toMatch(
       /join oauth_grants g on g.id = t.grant_id and g.user_id = t.user_id and g.revoked_at is null join users u on u.id = t.user_id where t.token_hash = \$1 and t.kind = 'access' and t.revoked_at is null and t.expires_at > now\(\) and t.resource = \$2$/,
     )
@@ -426,10 +463,10 @@ describe('sweep', () => {
     )
     expect(text).toMatch(/delete from oauth_grants where revoked_at < now\(\) - \$5::int/)
     expect(text).toMatch(
-      /delete from oauth_clients c where c.kind = 'dcr' and c.created_at < now\(\) - \$6::int \* interval '1 second' and not exists \(select 1 from oauth_grants g where g.client_id = c.id\)/,
+      /delete from oauth_clients c where c.created_at < now\(\) - \$6::int \* interval '1 second' and not exists \(select 1 from oauth_grants g where g.client_id = c.id\) and \(c.kind = 'dcr' or \(c.kind = 'cimd' and c.metadata_expires_at < now\(\) - \$7::int \* interval '1 second'\)\)/,
     )
     expect(text).toMatch(
-      /delete from mcp_audit_log where created_at < now\(\) - \$7::int \* interval '1 second'/,
+      /delete from mcp_audit_log where created_at < now\(\) - \$8::int \* interval '1 second'/,
     )
     expect(text).toMatch(/\(select count\(\*\) from audit\)::int as audit$/)
     expect(params).toEqual([
@@ -438,7 +475,8 @@ describe('sweep', () => {
       TOKEN_RETENTION_SECONDS,
       TOKEN_RETENTION_SECONDS,
       REVOKED_GRANT_RETENTION_SECONDS,
-      UNUSED_DCR_CLIENT_SECONDS,
+      UNUSED_CLIENT_SECONDS,
+      STALE_CIMD_CLIENT_SECONDS,
       AUDIT_RETENTION_SECONDS,
     ])
   })
@@ -447,7 +485,8 @@ describe('sweep', () => {
     expect(CODE_RETENTION_SECONDS).toBe(SECONDS_PER_DAY)
     expect(TOKEN_RETENTION_SECONDS).toBe(7 * SECONDS_PER_DAY)
     expect(REVOKED_GRANT_RETENTION_SECONDS).toBe(90 * SECONDS_PER_DAY)
-    expect(UNUSED_DCR_CLIENT_SECONDS).toBe(SECONDS_PER_DAY)
+    expect(UNUSED_CLIENT_SECONDS).toBe(SECONDS_PER_DAY)
+    expect(STALE_CIMD_CLIENT_SECONDS).toBe(SECONDS_PER_DAY)
     expect(AUDIT_RETENTION_SECONDS).toBe(90 * SECONDS_PER_DAY)
     expect([CODE_TTL_SECONDS, ACCESS_TOKEN_TTL_SECONDS]).toEqual([60, 1800])
     expect([REFRESH_TOKEN_TTL_SECONDS, FAMILY_TTL_SECONDS]).toEqual([

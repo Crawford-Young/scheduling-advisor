@@ -53,7 +53,7 @@ function isAllowedClientUri(uri: string): boolean {
 /**
  * The metadata to store, or the RFC 7591 error: one to five redirect URIs,
  * every one allowed (§10); a cleaned name of at most 80 characters, or the
- * first redirect host when none is left; an https `client_uri` if any.
+ * first redirect host (cut to 80) when none is left; an https `client_uri`.
  */
 export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMetadata {
   const uris = raw.redirect_uris
@@ -75,7 +75,10 @@ export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMeta
   return {
     ok: true,
     metadata: {
-      clientName: name === '' ? redirectHostOf(firstUri) : name,
+      clientName:
+        name === ''
+          ? [...redirectHostOf(firstUri)].slice(0, MAX_CLIENT_NAME_LENGTH).join('')
+          : name,
       redirectUris: [...uris],
       clientUri,
     },

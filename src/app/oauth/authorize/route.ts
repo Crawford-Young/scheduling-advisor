@@ -1,5 +1,6 @@
 import { auth } from '@/auth'
 import { env } from '@/env'
+import { clientIp } from '@/lib/client-ip'
 import { handleAuthorize } from '@/server/oauth/authorize'
 import { limitAuthorize, resolveAuthorizeClient } from '@/server/oauth/authorize-seams'
 import { consentKey } from '@/server/oauth/consent-cookie'
@@ -13,7 +14,8 @@ const MS_PER_SECOND = 1000
 
 export async function GET(request: Request): Promise<Response> {
   return handleAuthorize(new URL(request.url), {
-    resolveClient: resolveAuthorizeClient,
+    // The caller's IP keys the CIMD fetch limit (limits.ts).
+    resolveClient: (clientId) => resolveAuthorizeClient(clientId, clientIp(request)),
     rateLimit: limitAuthorize,
     sessionUserId: async () => (await auth())?.user?.id ?? null,
     consentKey: consentKey(env.AUTH_SECRET),

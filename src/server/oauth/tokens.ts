@@ -128,17 +128,21 @@ export async function issueAuthorizationCode(request: CodeRequest): Promise<stri
  * `grant_type=authorization_code`. One read (code, grant state, plan), then
  * ONE write: a failed check still spends the code (a wrong verifier cannot be
  * retried), and a passing one spends it and issues the pair in the same
- * statement. Whenever the code turns out already used (a replay, or a lost
- * race with a concurrent redeem) the family minted from it is revoked.
+ * statement. Whenever the code turns out already used (a replay, expired or
+ * not, or a lost race with a concurrent redeem) the family minted from it is
+ * revoked.
  */
 export async function exchangeCode(input: CodeExchange): Promise<TokenResult> {
   const codeHash = hashSecret(input.code)
   const code = await findCode(codeHash)
-  if (!code || code.expired) return INVALID_GRANT
+  if (!code) return INVALID_GRANT
+  // Spent before expired: a replay of a spent code revokes its family even
+  // after the code's minute is up.
   if (code.used) {
     await codeReplayed(codeHash, code.userId, code.grantId)
     return INVALID_GRANT
   }
+  if (code.expired) return INVALID_GRANT
   const matches =
     code.clientId === input.clientId &&
     code.redirectUri === input.redirectUri &&
@@ -162,16 +166,19 @@ export async function exchangeCode(input: CodeExchange): Promise<TokenResult> {
  * grant, a lapsed plan or a widened scope never spends the token. Then ONE
  * statement rotates it and issues the new pair. A rotated token presented
  * again (a reuse, or the loser of two refreshes racing; no grace window)
- * revokes the whole family.
+ * revokes the whole family, checked before the client so any presenter
+ * triggers it.
  */
 export async function refreshTokens(input: RefreshExchange): Promise<TokenResult> {
   const tokenHash = hashSecret(input.refreshToken)
   const token = await findRefreshToken(tokenHash)
-  if (!token || token.clientId !== input.clientId) return INVALID_GRANT
+  if (!token) return INVALID_GRANT
+  // Reuse first: a rotated token revokes its family whoever presents it.
   if (token.revokedReason === 'rotated') {
     await refreshReused(tokenHash)
     return INVALID_GRANT
   }
+  if (token.clientId !== input.clientId) return INVALID_GRANT
   if (!token.live || !token.grantLive) return INVALID_GRANT
   if (!isActivePlan(token.plan)) return { ok: false, error: 'plan_inactive' }
   if (input.resource !== null && input.resource !== token.resource) {
