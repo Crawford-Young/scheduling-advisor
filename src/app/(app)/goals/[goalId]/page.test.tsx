@@ -21,13 +21,28 @@ vi.mock('next/navigation', () => ({
 }))
 vi.mock('@/server/queries/goals', () => ({
   getGoal: (id: string) => getGoalMock(id),
+  getDoneEventOptions: async () => [
+    {
+      id: '77777777-7777-4777-8777-777777777777',
+      title: 'Time trial',
+      // 03:00 UTC on Mar 7 is still Mar 6 in Denver.
+      startAt: new Date('2027-03-07T03:00:00Z'),
+    },
+  ],
   getLinkableSeries: async () => [
     { id: '44444444-4444-4444-8444-444444444444', title: 'Run' },
     { id: '55555555-5555-4555-8555-555555555555', title: 'Swim' },
   ],
 }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Denver' }))
+vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
+vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
 vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn(), unlinkSeries: vi.fn() }))
-vi.mock('@/server/actions/goals', () => ({ archiveGoal: vi.fn(), deleteGoal: vi.fn() }))
+vi.mock('@/server/actions/goals', () => ({
+  archiveGoal: vi.fn(),
+  deleteGoal: vi.fn(),
+  setGoalDoneEvent: vi.fn(),
+}))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: vi.fn(),
   deleteMeasureEntry: vi.fn(),
@@ -60,6 +75,8 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
       title: 'Run more',
       startedOn: '2027-02-14',
       targetDate: null,
+      kind: 'ongoing',
+      doneEvent: null,
       archivedAt,
       links: [],
       targets: [
@@ -103,6 +120,26 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
   }
 }
 
+const EVENT_ID = '66666666-6666-4666-8666-666666666666'
+
+function milestoneDetail(completed: boolean): OwnerGoalDetail {
+  const base = detail()
+  return {
+    ...base,
+    goal: {
+      ...base.goal,
+      kind: 'milestone',
+      targetDate: '2027-04-11',
+      doneEvent: {
+        id: EVENT_ID,
+        title: 'Marathon',
+        startAt: new Date('2027-04-11T07:00:00Z'),
+        completed,
+      },
+    },
+  }
+}
+
 async function renderPage(): Promise<ReturnType<typeof render>> {
   return render(<main>{await GoalPage({ params: Promise.resolve({ goalId: GOAL_ID }) })}</main>)
 }
@@ -133,6 +170,98 @@ describe('GoalPage', () => {
     expect(screen.getByRole('button', { name: 'Archive' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeInTheDocument()
     expect(screen.queryByText('Archived')).not.toBeInTheDocument()
+  })
+
+  it('links an active goal to its edit page, and an archived one nowhere', async () => {
+    const { unmount } = await renderPage()
+    expect(screen.getByRole('link', { name: 'Edit' })).toHaveAttribute(
+      'href',
+      `/goals/${GOAL_ID}/edit`,
+    )
+    unmount()
+    getGoalMock.mockResolvedValue(detail(new Date('2027-02-17T12:00:00Z')))
+    await renderPage()
+    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
+  it('gives the title a line of its own when the actions cannot sit beside it', async () => {
+    await renderPage()
+    // flex-basis is what lets the actions wrap under the title instead of crushing it.
+    const head = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement
+    expect(head).toHaveClass('min-w-0', 'flex-1', 'basis-64')
+    expect(head.parentElement).toHaveClass('flex', 'flex-wrap')
+  })
+
+  it('heads an ongoing goal with its status and no target date', async () => {
+    await renderPage()
+    const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)
+    expect(head.getByText('On track')).toBeInTheDocument()
+    expect(screen.queryByText(/^Target date/)).not.toBeInTheDocument()
+  })
+
+  it('heads a milestone with its target date and the days left', async () => {
+    getGoalMock.mockResolvedValue(milestoneDetail(false))
+    await renderPage()
+    expect(screen.getByText('Target date: Apr 11, 2027 · 52 days left')).toBeInTheDocument()
+    expect(screen.queryByText('Achieved')).not.toBeInTheDocument()
+  })
+
+  it('reads "Achieved" once the milestone’s done event is completed', async () => {
+    getGoalMock.mockResolvedValue(milestoneDetail(true))
+    await renderPage()
+    expect(screen.getByText('Achieved')).toBeInTheDocument()
+    expect(screen.getByText('Target date: Apr 11, 2027')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar', { name: 'Run more progress' })).toHaveAttribute(
+      'aria-valuenow',
+      '100',
+    )
+  })
+
+  it('reads "Missed" after the target date when the event was not completed', async () => {
+    getGoalMock.mockResolvedValue({ ...milestoneDetail(false), today: '2027-04-12' })
+    await renderPage()
+    const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)
+    expect(head.getByText('Missed')).toBeInTheDocument()
+  })
+
+  it('shows a milestone’s done event on its local day, linked to that day, with other events to pick', async () => {
+    getGoalMock.mockResolvedValue(milestoneDetail(false))
+    await renderPage()
+    const done = within(screen.getByRole('region', { name: 'Done event' }))
+    expect(done.getByRole('link', { name: 'Marathon' })).toHaveAttribute(
+      'href',
+      '/calendar?view=day&date=2027-04-11',
+    )
+    expect(done.getByText('Apr 11, 2027 · Not completed yet')).toBeInTheDocument()
+    expect(done.getByRole('option', { name: 'Time trial (Mar 6, 2027)' })).toBeInTheDocument()
+  })
+
+  it('offers to add the event on the target date when a milestone has none, or one with no time', async () => {
+    const base = milestoneDetail(false)
+    getGoalMock.mockResolvedValue({ ...base, goal: { ...base.goal, doneEvent: null } })
+    const { unmount } = await renderPage()
+    expect(
+      screen.getByRole('button', { name: 'Add “Run more” on Apr 11, 2027' }),
+    ).toBeInTheDocument()
+    unmount()
+    getGoalMock.mockResolvedValue({
+      ...base,
+      goal: { ...base.goal, doneEvent: { ...base.goal.doneEvent!, startAt: null } },
+    })
+    await renderPage()
+    expect(screen.getByRole('link', { name: 'Marathon' })).toHaveAttribute('href', '/calendar')
+  })
+
+  it('has no done event section on an ongoing goal', async () => {
+    await renderPage()
+    expect(screen.queryByRole('region', { name: 'Done event' })).not.toBeInTheDocument()
+  })
+
+  it.each(['dark', 'light'])('has no axe violations as a milestone (%s theme)', async (theme) => {
+    document.documentElement.className = theme
+    getGoalMock.mockResolvedValue(milestoneDetail(false))
+    const { container } = await renderPage()
+    expect(await axe(container)).toHaveNoViolations()
   })
 
   it('shows each target in the owner’s units', async () => {

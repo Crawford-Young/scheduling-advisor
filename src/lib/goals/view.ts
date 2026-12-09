@@ -1,5 +1,6 @@
 import {
   computeTargetStatus,
+  daysBetween,
   rollUpGoal,
   type Aggregation,
   type StatusPeriod,
@@ -60,6 +61,27 @@ export interface ChartPoint {
   readonly inProgress: boolean
 }
 
+/** A checkpoint on a milestone's chart: its due date and the value it asks for. */
+export interface ChartMarker {
+  readonly date: string
+  readonly dateLabel: string
+  readonly label: string
+  /** In the owner's display unit, on the chart's own y axis. */
+  readonly value: number
+  /** The value with its unit: "10 km". */
+  readonly amount: string
+}
+
+/** The time axis of a milestone's entry chart: x runs from `start` to `end` by date. */
+export interface ChartTimeline {
+  readonly start: string
+  readonly end: string
+  readonly targetDate: string
+  readonly targetDateLabel: string
+  /** The goal's checkpoints on this chart's measure, by due date. */
+  readonly checkpoints: readonly ChartMarker[]
+}
+
 export interface ChartModel {
   /** Bars for day/week/month periods, points for entries. */
   readonly shape: 'points' | 'bars'
@@ -67,6 +89,8 @@ export interface ChartModel {
   /** The target as a line (hi null) or a band, in the display unit. */
   readonly line: { readonly lo: number; readonly hi: number | null }
   readonly points: readonly ChartPoint[]
+  /** Set on a milestone's entry-window chart only; without it points are spaced evenly. */
+  readonly timeline?: ChartTimeline
 }
 
 export interface TargetView {
@@ -120,7 +144,16 @@ export interface GoalView {
   readonly id: string
   readonly title: string
   readonly archived: boolean
+  readonly kind: OwnerGoal['kind']
+  /** A milestone's date; null for an ongoing goal. */
+  readonly targetDate: string | null
+  /** A milestone's done event, when it has one. */
+  readonly doneEvent: OwnerGoal['doneEvent']
   readonly status: TargetStatus
+  /** The headline word: "Achieved" for a met milestone, else the status label. */
+  readonly statusLabel: string
+  /** "Target date: Apr 11, 2027 · 41 days left" for a milestone; null for an ongoing goal. */
+  readonly targetDateLine: string | null
   readonly progressPercent: number
   readonly targets: readonly TargetView[]
   /** The linked habits' (series') titles, by title. */
@@ -293,8 +326,62 @@ function hintOf(
   return `${action} to count a ${window as Period} with none`
 }
 
+function isCounting(target: OwnerTarget, dimension: MeasureDimension): boolean {
+  return target.aggregation === 'count' || dimension === 'done'
+}
+
+function latest(dates: readonly string[]): string {
+  return dates.reduce((a, b) => (a > b ? a : b))
+}
+
+/** Checkpoints share the chart's y axis: same measure, and counted alike. */
+function timelineOf(
+  target: OwnerTarget,
+  goal: OwnerGoal,
+  m: Measured,
+  points: readonly ChartPoint[],
+): ChartTimeline | undefined {
+  if (goal.kind !== 'milestone' || goal.targetDate === null || target.window !== 'entry') {
+    return undefined
+  }
+  const checkpoints = goal.targets
+    .filter(
+      (t) =>
+        t.kind === 'checkpoint' &&
+        t.measureId === target.measureId &&
+        isCounting(t, m.dimension) === m.counting,
+    )
+    .flatMap((t) =>
+      t.dueOn === null
+        ? []
+        : [
+            {
+              date: t.dueOn,
+              dateLabel: formatLocalDate(t.dueOn),
+              label: t.label,
+              value: display(m, t.value),
+              amount: amount(m, t.value),
+            },
+          ],
+    )
+    .sort((a, b) => a.date.localeCompare(b.date))
+  const first = points[0]?.start ?? goal.startedOn
+  return {
+    start: first < goal.startedOn ? first : goal.startedOn,
+    end: latest([
+      goal.targetDate,
+      ...points.map((p) => p.start),
+      ...checkpoints.map((c) => c.date),
+    ]),
+    targetDate: goal.targetDate,
+    targetDateLabel: formatLocalDate(goal.targetDate),
+    checkpoints,
+  }
+}
+
 function chartOf(
   target: OwnerTarget,
+  goal: OwnerGoal,
   result: TargetStatusResult,
   m: Measured,
   today: string,
@@ -302,20 +389,35 @@ function chartOf(
   const lo = ACHIEVEMENT_KINDS.has(target.kind) ? aimOf(target) : target.value
   const hi = target.kind === 'range' ? display(m, target.valueHi as number) : null
   const unit = m.counting ? '' : unitLabel(m.dimension, m.prefs, m.freeUnit)
+  const points = result.periods
+    .filter((p): p is StatusPeriod & { readonly value: number } => p.value !== null)
+    .map((p) => ({
+      start: p.start,
+      label: formatLocalDate(p.start),
+      value: display(m, p.value),
+      passed: p.passed,
+      inProgress: p.end >= today,
+    }))
+  const timeline = timelineOf(target, goal, m, points)
   return {
     shape: target.window === 'entry' ? 'points' : 'bars',
     unit,
     line: { lo: display(m, lo), hi },
-    points: result.periods
-      .filter((p): p is StatusPeriod & { readonly value: number } => p.value !== null)
-      .map((p) => ({
-        start: p.start,
-        label: formatLocalDate(p.start),
-        value: display(m, p.value),
-        passed: p.passed,
-        inProgress: p.end >= today,
-      })),
+    points,
+    ...(timeline === undefined ? {} : { timeline }),
   }
+}
+
+/** A met milestone is "Achieved" (design §2.5); a target that is met stays "Met". */
+const ACHIEVED_LABEL = 'Achieved'
+
+function targetDateLineOf(targetDate: string | null, today: string, met: boolean): string | null {
+  if (targetDate === null) return null
+  const line = `Target date: ${formatLocalDate(targetDate)}`
+  const left = daysBetween(today, targetDate)
+  if (met || left < 0) return line
+  if (left === 0) return `${line} · today`
+  return `${line} · ${left} ${left === 1 ? 'day' : 'days'} left`
 }
 
 /** A goal's headline and per-target status, readings and chart series, in the owner's units. */
@@ -339,7 +441,7 @@ export function buildGoalView(
       dimension,
       prefs,
       freeUnit: measure?.freeUnit ?? null,
-      counting: target.aggregation === 'count' || dimension === 'done',
+      counting: isCounting(target, dimension),
     }
     const view: TargetView = {
       id: target.id,
@@ -352,22 +454,30 @@ export function buildGoalView(
       reading: readingOf(target, result, m),
       history: historyOf(target.window, result),
       hint: hintOf(target.window, dimension, result),
-      chart: chartOf(target, result, m, today),
+      chart: chartOf(target, goal, result, m, today),
     }
     return { kind: target.kind, result, view }
   })
   const rollUp = rollUpGoal({
-    kind: 'ongoing',
+    kind: goal.kind,
     targetDate: goal.targetDate,
     today,
-    doneEventCompleted: null,
+    doneEventCompleted: goal.doneEvent?.completed ?? null,
     targets,
   })
   return {
     id: goal.id,
     title: goal.title,
     archived: goal.archivedAt !== null,
+    kind: goal.kind,
+    targetDate: goal.targetDate,
+    doneEvent: goal.doneEvent,
     status: rollUp.status,
+    statusLabel:
+      goal.kind === 'milestone' && rollUp.status === 'met'
+        ? ACHIEVED_LABEL
+        : STATUS_LABEL[rollUp.status],
+    targetDateLine: targetDateLineOf(goal.targetDate, today, rollUp.status === 'met'),
     progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),
     habits: goal.links.map((link) => link.title),
