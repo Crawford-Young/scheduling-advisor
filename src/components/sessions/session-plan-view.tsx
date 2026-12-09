@@ -54,6 +54,15 @@ const DONE_ANNOUNCEMENT = 'Done'
 const NO_TIME_LINE = "This session has no time, so it can't be checked in."
 const DETAILS_HINT = 'Open Details on an exercise to see it here.'
 const ICON_CLASS = 'size-4'
+const DETAILS_COLUMN_LABEL = 'Exercise details'
+// From lg the details column sticks under main's top edge (`lg:top-4`, the
+// `--spacing(4)` below) and is never taller than what main shows between that
+// and the Cy fab's strip above the action bar; past that it scrolls inside
+// itself (#215). `--topbar-height` and `--fab-clearance` live in globals.css,
+// and the bar publishes its own height. It takes focus so the keyboard can
+// scroll it when no field is inside.
+const DETAILS_COLUMN_CLASS =
+  'border-border focus-visible:ring-ring rounded-xl border p-4 focus-visible:ring-2 focus-visible:outline-none lg:sticky lg:top-4 lg:max-h-[calc(100dvh-var(--topbar-height)-(--spacing(4))-var(--sticky-action-bar-height,0px)-var(--fab-clearance))] lg:overflow-y-auto'
 // From lg the open row's details sit in a second column beside the list.
 const NO_MEASURE_FIELDS: readonly CheckInMeasureField[] = []
 const WIDE_QUERY = '(min-width: 1024px)'
@@ -399,7 +408,7 @@ export function SessionPlanView({
   return (
     // `relative` keeps the sr-only live region from escaping into the scroller.
     <div className="relative">
-      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 lg:max-w-5xl">
+      <div className="mx-auto w-full max-w-2xl space-y-6 pb-6 md:pb-0 lg:max-w-5xl">
         {(durationMin !== null || route !== null) && (
           <p
             data-testid="session-stats"
@@ -602,7 +611,14 @@ export function SessionPlanView({
               </div>
               {isWide && firstWithDetails !== undefined && (
                 // Sticky, so a row far down the list opens its details in view.
-                <div className="border-border rounded-xl border p-4 lg:sticky lg:top-4">
+                // Keyed by the item, so another item starts at the top.
+                <div
+                  key={detailItem?.id}
+                  role="region"
+                  aria-label={DETAILS_COLUMN_LABEL}
+                  tabIndex={0}
+                  className={DETAILS_COLUMN_CLASS}
+                >
                   {detailItem === null ? (
                     <p className="text-muted-foreground text-sm">{DETAILS_HINT}</p>
                   ) : (
@@ -630,7 +646,9 @@ export function SessionPlanView({
       </div>
 
       {showBar && (
-        <StickyActionBar label="Session actions">
+        // The bar cancels the shell's md:pb-24 and the Cy fab lifts above it,
+        // so from md the fab clearance moves above the bar (md:mt-24).
+        <StickyActionBar label="Session actions" className="md:mt-24">
           <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center gap-x-3 gap-y-2 lg:max-w-5xl">
             {timedItems.length > 0 && (
               <Button
