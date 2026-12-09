@@ -576,15 +576,16 @@ async function run(
 
   out(`Mode: ${options.mode}`)
   out(`Cases: ${cases.length} from ${options.casesDir}`)
-  const plan = await PLANNERS[options.mode](ctx)
+  // What a dry run prints. A spending run plans again once it holds the lock.
+  const preview = await PLANNERS[options.mode](ctx)
   const attempts = 1 + config.maxRetries
   out(
-    `Planned requests: ${plan.tasks.length} (at most ${plan.tasks.length * attempts} with retries)`,
+    `Planned requests: ${preview.tasks.length} (at most ${preview.tasks.length * attempts} with retries)`,
   )
 
   const ledgerOptions: LedgerOptions = {
     capUsd: options.capUsd,
-    prices: requirePrices(config, plan.models),
+    prices: requirePrices(config, preview.models),
     filePath: path.join(options.resultsDir, LEDGER_FILE),
     resultsFiles: SPEND_RECORD_FILES,
   }
@@ -596,7 +597,7 @@ async function run(
       blockedMessage(view.blocked, view.entries, options.resultsDir, ledgerOptions.filePath),
     )
   }
-  const worstCase = plan.tasks.reduce(
+  const worstCase = preview.tasks.reduce(
     (sum, { request }) =>
       sum +
       attempts *
@@ -645,6 +646,14 @@ async function run(
   }
   for (const signal of STOP_SIGNALS) deps.proc.once(signal, onSignal)
   try {
+    // Planned again under the lock: another run may have recorded turns between
+    // the plan above and the lock, and what is recorded is never sent twice.
+    const plan = await PLANNERS[options.mode]({ ...ctx, out: () => undefined })
+    if (plan.tasks.length !== preview.tasks.length) {
+      out(
+        `Planned again under the lock: ${plan.tasks.length} request(s) to send (the results directory changed after the plan above).`,
+      )
+    }
     plan.prepare()
     const outcome = await runTasks({
       tasks: plan.tasks,

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -357,6 +357,7 @@ describe('the CLI when a write outside a request throws', () => {
     lines: string[]
     state: { sends: number; lockAtEverySettle: boolean; sendsAtFail: number }
     run: (...argv: string[]) => Promise<number>
+    deps: (argv: readonly string[]) => Parameters<typeof main>[0]
   } {
     const results = mkdtempSync(path.join(tmpdir(), 'cy-abort-cli-'))
     const lockPath = path.join(results, 'ledger.json.lock')
@@ -373,23 +374,43 @@ describe('the CLI when a write outside a request throws', () => {
         return RESPONSE
       },
     }
-    return {
-      results,
-      lockPath,
-      lines,
-      state,
-      run: (...argv) =>
-        main({
-          argv: [...argv, '--results', results],
-          env: { CY_EVAL_ANTHROPIC_KEY: KEY },
-          out: (line) => lines.push(line),
-          createClient: () => client,
-          evalDir: EVAL_DIR,
-          proc: PROC,
-          config: CONFIG,
-        }),
-    }
+    const deps = (argv: readonly string[]): Parameters<typeof main>[0] => ({
+      argv: [...argv, '--results', results],
+      env: { CY_EVAL_ANTHROPIC_KEY: KEY },
+      out: (line) => lines.push(line),
+      createClient: () => client,
+      evalDir: EVAL_DIR,
+      proc: PROC,
+      config: CONFIG,
+    })
+    return { results, lockPath, lines, state, deps, run: (...argv) => main(deps(argv)) }
   }
+
+  it('plans a confirmed run under the lock, so turns another run recorded meanwhile are not sent again', async () => {
+    const done = cli()
+    expect(await done.run('sweep', '--confirm-spend')).toBe(0)
+    const turns = done.state.sends
+    expect(turns).toBeGreaterThan(0)
+    const h = cli()
+    // The other run finishes after this one printed its plan and before it holds the lock:
+    // the key is read between the two.
+    const env = {
+      get CY_EVAL_ANTHROPIC_KEY(): string {
+        for (const file of ['ledger.json', 'turns.jsonl']) {
+          copyFileSync(path.join(done.results, file), path.join(h.results, file))
+        }
+        return KEY
+      },
+    }
+    expect(await main({ ...h.deps(['sweep', '--confirm-spend']), env })).toBe(0)
+    expect(h.lines).toContain(`Planned requests: ${turns} (at most ${turns * 2} with retries)`)
+    expect(h.lines).toContain(
+      'Planned again under the lock: 0 request(s) to send (the results directory changed after the plan above).',
+    )
+    expect(h.state.sends).toBe(0)
+    expect(h.lines).toContain('Sweep: 0 turn(s) recorded, 0 failed.')
+    expect(existsSync(h.lockPath)).toBe(false)
+  })
 
   it('says how many requests were sent, exits 1 and releases the lock only after the last settle', async () => {
     const h = cli()
