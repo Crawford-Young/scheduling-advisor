@@ -61,9 +61,10 @@ function gearCount(userId: string) {
  * Adds an item to the caller's gear. ONE statement carries the write, the cap
  * and the duplicate rule (neon-http has no transactions): INSERT ... SELECT
  * from the caller's own users row WHERE their item count is under the cap, ON
- * CONFLICT (user_id, name_key) DO NOTHING. Two adds racing at 49 can both land;
- * the overshoot is bounded and harmless. No row back means a duplicate (named
- * with the group it is in) or the cap.
+ * CONFLICT (user_id, name_key) DO NOTHING. Concurrent adds each read the count
+ * before any of them commits, so the cap can be overshot by the number of adds
+ * in flight (the rate limiter bounds that while it is up); own data only. No
+ * row back means a duplicate (named with the group it is in) or the cap.
  */
 export async function addGear(input: unknown): Promise<AddGearResult> {
   const caller = await signedInUser()
