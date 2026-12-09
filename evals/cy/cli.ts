@@ -1101,7 +1101,17 @@ interface ArmSummary {
   readonly pass: PassCount
   readonly scores: readonly number[]
   readonly refusals: number
-  readonly costMicro: number
+  /** Every ledger entry of the arm's turns, dropped and incomplete cases included: real money. */
+  readonly totalCostMicro: number
+  /** The arm's whole cases, the ones its checks and verdict count. */
+  readonly completeCases: number
+  /** The ledger entries of the arm's turns in those cases. */
+  readonly completeCostMicro: number
+}
+
+/** The cost of a whole case of this arm, which a verdict compares; `n/a` with no whole case. */
+function perCaseCost(arm: ArmSummary): string {
+  return arm.completeCases === 0 ? 'n/a' : microUsd(arm.completeCostMicro / arm.completeCases)
 }
 
 /** `0.80 [0.49, 0.94]`, or with `sign` `-0.10 [-0.44, +0.26]`; `n/a` for no interval. */
@@ -1118,7 +1128,8 @@ function intervalText(interval: Interval | null, sign: boolean): string {
 function verdictText(result: Verdict, candidate: ArmSummary, baseline: ArmSummary): string {
   if (result === 'worse') return `worse; ${baseline.model} stays.`
   if (result === 'not-enough-data') return 'not enough data for a verdict.'
-  return `within noise; cost and refusals decide (cost ${microUsd(candidate.costMicro)} vs ${microUsd(baseline.costMicro)}, refusals ${candidate.refusals} vs ${baseline.refusals}).`
+  const name = result === 'better' ? 'better' : 'within noise'
+  return `${name}; cost and refusals decide (cost per complete case ${perCaseCost(candidate)} vs ${perCaseCost(baseline)}, refusals ${candidate.refusals} vs ${baseline.refusals}).`
 }
 
 /**
@@ -1165,6 +1176,8 @@ function armSummaryLines(
   const arms = new Map(
     options.sweepModels.map((model): [string, ArmSummary] => {
       const turns = checkLines.filter((line) => line.turnModel === model)
+      const turnKeys = new Set(turns.map((line) => line.key))
+      const armEntries = entries.filter((entry) => entry.label.startsWith(`turn:${model}:`))
       return [
         model,
         {
@@ -1172,8 +1185,10 @@ function armSummaryLines(
           pass: { passed: turns.filter((line) => line.pass).length, total: turns.length },
           scores: scores.get(model) ?? [],
           refusals: turns.filter((line) => line.outcome === 'refused').length,
-          costMicro: entries
-            .filter((entry) => entry.label.startsWith(`turn:${model}:`))
+          totalCostMicro: armEntries.reduce((sum, entry) => sum + entry.costMicroUsd, 0),
+          completeCases: new Set(turns.map((line) => line.caseId)).size,
+          completeCostMicro: armEntries
+            .filter((entry) => turnKeys.has(entry.label))
             .reduce((sum, entry) => sum + entry.costMicroUsd, 0),
         },
       ]
@@ -1181,7 +1196,7 @@ function armSummaryLines(
   )
   const lines = [...arms.values()].map(
     (arm) =>
-      `Arm ${arm.model}: pass ${intervalText(wilsonInterval(arm.pass), false)} (${arm.pass.passed} of ${arm.pass.total} turns), judge score ${intervalText(meanInterval(arm.scores), false)} (${arm.scores.length} grade(s)), refusals ${arm.refusals}, cost ${microUsd(arm.costMicro)}.`,
+      `Arm ${arm.model}: pass ${intervalText(wilsonInterval(arm.pass), false)} (${arm.pass.passed} of ${arm.pass.total} turns), judge score ${intervalText(meanInterval(arm.scores), false)} (${arm.scores.length} grade(s)), refusals ${arm.refusals}, cost ${microUsd(arm.totalCostMicro)} spent in total, ${perCaseCost(arm)} per complete case.`,
   )
   for (const [candidateModel, baselineModel] of Object.entries(config.baselines)) {
     const candidate = arms.get(candidateModel)

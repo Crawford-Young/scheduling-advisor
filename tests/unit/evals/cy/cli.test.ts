@@ -1216,6 +1216,13 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
     const entries = [
       { id: 'r1', model: 'model-a', label: `turn:model-a:${PLAIN}:1`, costMicroUsd: 1.5 * MICRO },
       { id: 'r2', model: 'model-b', label: `turn:model-b:${PLAIN}:1`, costMicroUsd: 0.75 * MICRO },
+      // A turn of a case that is not whole: real money, in the arm's total and in no case.
+      {
+        id: 'r4',
+        model: 'model-a',
+        label: 'turn:model-a:dropped-case:1',
+        costMicroUsd: 0.5 * MICRO,
+      },
       {
         id: 'r3',
         model: 'grader',
@@ -1276,13 +1283,13 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
     expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
 
     expect(h.lines).toContain(
-      'Arm model-a: pass 0.80 [0.49, 0.94] (8 of 10 turns), judge score 4.44 [4.10, 4.79] (9 grade(s)), refusals 0, cost $1.5000.',
+      'Arm model-a: pass 0.80 [0.49, 0.94] (8 of 10 turns), judge score 4.44 [4.10, 4.79] (9 grade(s)), refusals 0, cost $2.0000 spent in total, $0.7500 per complete case.',
     )
     expect(h.lines).toContain(
-      'Arm model-b: pass 0.70 [0.40, 0.89] (7 of 10 turns), judge score 4.50 [4.13, 4.87] (8 grade(s)), refusals 1, cost $0.7500.',
+      'Arm model-b: pass 0.70 [0.40, 0.89] (7 of 10 turns), judge score 4.50 [4.13, 4.87] (8 grade(s)), refusals 1, cost $0.7500 spent in total, $0.3750 per complete case.',
     )
     expect(h.lines).toContain(
-      'model-b vs model-a: pass -0.10 [-0.44, +0.26], score +0.06 [-0.45, +0.56] -> within noise; cost and refusals decide (cost $0.7500 vs $1.5000, refusals 1 vs 0).',
+      'model-b vs model-a: pass -0.10 [-0.44, +0.26], score +0.06 [-0.45, +0.56] -> within noise; cost and refusals decide (cost per complete case $0.3750 vs $0.7500, refusals 1 vs 0).',
     )
     expect(h.lines).toContain('Grader model mismatch, not counted: 1.')
     expect(h.sent).toEqual([])
@@ -1299,10 +1306,33 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
     expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
 
     expect(h.lines).toContain(
-      'Arm model-a: pass 1.00 [0.72, 1.00] (10 of 10 turns), judge score n/a (0 grade(s)), refusals 0, cost $1.5000.',
+      'Arm model-a: pass 1.00 [0.72, 1.00] (10 of 10 turns), judge score n/a (0 grade(s)), refusals 0, cost $2.0000 spent in total, $0.7500 per complete case.',
     )
     expect(h.lines).toContain(
       'model-b vs model-a: pass -0.50 [-0.76, -0.12], score n/a -> worse; model-a stays.',
+    )
+  })
+
+  it('calls a candidate better, not within noise, when a difference interval lies wholly above 0, and cost and refusals still decide', async () => {
+    const h = harness()
+    const better = {
+      'model-a': { [PLAIN]: ['fail', 'fail', 'fail', 'fail', 'fail'], [PROPOSE]: ALL_PASS },
+      'model-b': { [PLAIN]: ALL_PASS, [PROPOSE]: ALL_PASS },
+    } as const
+    const grades: Record<string, Record<string, unknown>[]> = {}
+    for (const repeat of [1, 2, 3, 4, 5]) {
+      for (const caseId of [PLAIN, PROPOSE]) {
+        grades[`turn:model-a:${caseId}:${repeat}`] = [grade(repeat % 2 === 0 ? 2 : 3)]
+        grades[`turn:model-b:${caseId}:${repeat}`] = [grade(repeat % 2 === 0 ? 4 : 5)]
+      }
+    }
+    recorded(h, better, grades)
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    const line = h.lines.find((candidate) => candidate.startsWith('model-b vs model-a:'))
+    expect(line).toMatch(
+      /^model-b vs model-a: pass \+0\.50 \[\+0\.12, \+0\.76\], score \+2\.\d\d \[\+\d\.\d\d, \+\d\.\d\d\] -> better; cost and refusals decide \(cost per complete case \$0\.3750 vs \$0\.7500, refusals 0 vs 0\)\.$/,
     )
   })
 
@@ -1332,7 +1362,7 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
     const priced = { ...COMPARED, prices: { ...COMPARED.prices, 'model-c': PRICE } }
     expect(await h.run(['grade', ...unswept], { config: priced })).toBe(EXIT_OK)
     expect(h.lines).toContain(
-      'Arm model-c: pass n/a (0 of 0 turns), judge score n/a (0 grade(s)), refusals 0, cost $0.0000.',
+      'Arm model-c: pass n/a (0 of 0 turns), judge score n/a (0 grade(s)), refusals 0, cost $0.0000 spent in total, n/a per complete case.',
     )
   })
 
@@ -1345,10 +1375,10 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
     // Four turns an arm, each graded 5, 4, 4, 5: a judge score of 4.5 on every turn.
     const armA = h.lines.filter((line) => line.startsWith('Arm model-a:'))
     expect(armA).toEqual([
-      `Arm model-a: pass 1.00 [0.51, 1.00] (4 of 4 turns), judge score 4.50 [4.50, 4.50] (4 grade(s)), refusals 0, cost $${(4 * TURN_COST).toFixed(4)}.`,
+      `Arm model-a: pass 1.00 [0.51, 1.00] (4 of 4 turns), judge score 4.50 [4.50, 4.50] (4 grade(s)), refusals 0, cost $${(4 * TURN_COST).toFixed(4)} spent in total, $${((4 * TURN_COST) / 2).toFixed(4)} per complete case.`,
     ])
     expect(h.lines).toContain(
-      `model-b vs model-a: pass +0.00 [-0.49, +0.49], score +0.00 [+0.00, +0.00] -> within noise; cost and refusals decide (cost $${(4 * TURN_COST).toFixed(4)} vs $${(4 * TURN_COST).toFixed(4)}, refusals 0 vs 0).`,
+      `model-b vs model-a: pass +0.00 [-0.49, +0.49], score +0.00 [+0.00, +0.00] -> within noise; cost and refusals decide (cost per complete case $${((4 * TURN_COST) / 2).toFixed(4)} vs $${((4 * TURN_COST) / 2).toFixed(4)}, refusals 0 vs 0).`,
     )
     expect(h.lines.filter((line) => line.startsWith('Grader model mismatch'))).toEqual([
       'Grader model mismatch, not counted: 0.',
