@@ -273,6 +273,63 @@ describe('runTasks when a write outside a request throws', () => {
   })
 })
 
+describe('a reservation is settled once and never sent unwritten', () => {
+  const USAGE = RESPONSE.usage
+  const OPTIONS = { capUsd: 100, prices: { m: PRICE } }
+
+  it('adds no second entry when a reservation is settled twice', () => {
+    const h = harness()
+    const reservation = h.ledger.reserve('m', 'a', 10, 10)!
+    const first = h.ledger.settle(reservation, USAGE)
+    // A second settle, e.g. with no usage, would charge the worst case on top.
+    expect(h.ledger.settle(reservation, undefined)).toBe(first)
+    expect(h.ledger.entries).toHaveLength(1)
+    expect(h.ledger.spentUsd).toBe(first.costMicroUsd / 1_000_000)
+    h.ledger.close()
+    expect(readDisk(h.filePath).entries).toHaveLength(1)
+  })
+
+  it('keeps the one entry when the write inside settle throws and the caller settles again', () => {
+    const h = harness()
+    const reservation = h.ledger.reserve('m', 'a', 10, 10)!
+    fsControl.failRename = () => true
+    expect(() => h.ledger.settle(reservation, USAGE)).toThrow('could not be written')
+    fsControl.failRename = () => false
+    const again = h.ledger.settle(reservation, undefined)
+    expect(again.basis).toBe('usage')
+    expect(h.ledger.entries).toHaveLength(1)
+    expect(h.ledger.reservedUsd).toBe(0)
+    expect(h.ledger.close()).toBe(true)
+    const disk = readDisk(h.filePath)
+    expect(disk.entries.map((entry) => entry.id)).toEqual(['r1'])
+    expect(disk.open).toEqual([])
+  })
+
+  it('refuses to settle a reservation this ledger never made', () => {
+    const h = harness()
+    expect(() =>
+      h.ledger.settle({ id: 'r99', model: 'm', label: 'x', worstCaseMicroUsd: 1 }, USAGE),
+    ).toThrow('r99 is not open')
+    expect(h.ledger.entries).toHaveLength(0)
+    h.ledger.close()
+  })
+
+  it('keeps a reservation whose write failed as charged: it is not handed out, and the next run pays it in full', () => {
+    const h = harness()
+    fsControl.failRename = () => true
+    // Thrown, not returned: there is nothing to send with.
+    expect(() => h.ledger.reserve('m', 'a', 10, 10)).toThrow('could not be written')
+    fsControl.failRename = () => false
+    const held = h.ledger.worstCaseUsd('m', 10, 10)
+    expect(h.ledger.reservedUsd).toBe(held)
+    expect(h.ledger.close()).toBe(true)
+    expect(readDisk(h.filePath).open.map((open) => open.id)).toEqual(['r1'])
+    const next = readLedger({ ...OPTIONS, filePath: h.filePath })
+    expect(next.spentUsd).toBe(held)
+    expect(next.entries.at(-1)).toMatchObject({ id: 'r1', reason: 'left open by an earlier run' })
+  })
+})
+
 describe('the CLI when a write outside a request throws', () => {
   const CONFIG: EvalConfig = {
     ...EVAL_CONFIG,

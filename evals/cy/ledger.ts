@@ -17,6 +17,8 @@ import { acquireLock, type LockOwner } from './lock'
  *   the cap by rounding. Prices and costs round UP; the cap rounds DOWN.
  * - `openLedger` holds an exclusive lock file for as long as the ledger is
  *   open, so two processes never spend from one directory at once.
+ * - A reservation is settled once: a second `settle` for the same id returns
+ *   the entry already made and adds nothing.
  * - `settle` replaces a reservation with the billed cost. Usage that is
  *   missing or not a count is charged the full reservation. A bill ABOVE its
  *   reservation is recorded as billed and ends the run: nothing is reserved
@@ -408,10 +410,22 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       const reservation: Reservation = { id: `r${nextId}`, model, label, worstCaseMicroUsd: worst }
       nextId += 1
       open.set(reservation.id, reservation)
+      // Held before the write on purpose: if the write throws, the caller gets
+      // no reservation to send with, and the amount stays reserved here and is
+      // charged in full by the next run (over-counted, never under-counted).
       persist(reservation.id)
       return reservation
     },
     settle(reservation, usage) {
+      if (!open.has(reservation.id)) {
+        // Settled already (a caller that saw the write throw and tried again):
+        // the entry stands as it was made, and nothing is charged twice.
+        const settled = entries.find((entry) => entry.id === reservation.id)
+        if (settled === undefined) {
+          throw new Error(`Reservation ${reservation.id} is not open in this ledger`)
+        }
+        return settled
+      }
       const reserved = reservation.worstCaseMicroUsd
       const problem = usageProblem(usage)
       const billed = priceUsageMicro(pricer.priceOf(reservation.model), usage)
