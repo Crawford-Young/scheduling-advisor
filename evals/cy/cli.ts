@@ -492,14 +492,14 @@ function readMeasurement(options: Options): Measurement | null {
  * reservation stays its full worst case): the
  * largest measured output (the p95 of so few requests is the largest) and the
  * largest measured share of the input estimate, from that model's own measured
- * requests only. A model with none is null: it is held at its full worst case.
+ * requests only. A model with none (an absent entry; the schema refuses an empty list) is null: it is held at its full worst case.
  */
 function measuredBounds(
   measurement: Measurement,
   model: string,
 ): { outputTokens: number; inputShare: number } | null {
   const requests = measurement.models[model]?.requests
-  if (requests === undefined || requests.length === 0) return null
+  if (requests === undefined) return null
   return {
     outputTokens: Math.ceil(
       Math.max(...requests.map((request) => request.outputTokens)) * MEASURED_MARGIN,
@@ -724,7 +724,9 @@ async function measureReport(
   }
   const graderRecord = records.find((record) => record.key === measureGraderKey(config))
   const turnRecords = records.filter((record) => record.meta.role === undefined)
-  const lines = turnRecords.map((record, index) => usageLine(record, `Request ${index + 1}`))
+  const lines = turnRecords.map((record, index) =>
+    usageLine(record, `Request ${index + 1} (${record.model})`),
+  )
   const armModels = measuredModels(options)
   const turnsOf = (model: string): TaskRecord[] =>
     turnRecords.filter((record) => record.model === model)
@@ -1000,7 +1002,6 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
             kind: 'turns',
             label: evalCase.id,
             plannedMicroUsd,
-            releaseUnused: false,
             firstAttemptOnly: true,
           },
         })
@@ -1458,7 +1459,6 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
                 kind: 'grading' as const,
                 label: turn.caseId,
                 plannedMicroUsd: share,
-                releaseUnused: false,
                 firstAttemptOnly: true,
               },
             }),

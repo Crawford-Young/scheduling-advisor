@@ -693,8 +693,12 @@ describe('cy-eval measure', () => {
     expect(
       new Set(h.sent.slice(0, 4).map((request) => JSON.stringify(request.instructions[0]))).size,
     ).toBe(1)
-    expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
-    expect(h.output()).toContain('Request 8: input 100, cache write 0, cache read 600, output 50')
+    expect(h.output()).toContain(
+      'Request 1 (model-a): input 100, cache write 600, cache read 0, output 50',
+    )
+    expect(h.output()).toContain(
+      'Request 8 (model-b): input 100, cache write 0, cache read 600, output 50',
+    )
     expect(h.output()).toContain(
       'Prefix cached on model-a (minimum cacheable prefix: not recorded): yes (a request after the first read from the cache)',
     )
@@ -776,7 +780,7 @@ describe('cy-eval measure', () => {
 
     const silent = harness(silentReply)
     expect(await silent.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
-    expect(silent.output()).toContain('Request 1: no usage reported')
+    expect(silent.output()).toContain('Request 1 (model-a): no usage reported')
     expect(silent.output()).toContain('No usage was reported, so there is no estimate.')
   })
 
@@ -792,7 +796,9 @@ describe('cy-eval measure', () => {
 
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
-    expect(h.output()).toContain('Request 1: input 100, cache write 0, cache read 0, output 50')
+    expect(h.output()).toContain(
+      'Request 1 (model-a): input 100, cache write 0, cache read 0, output 50',
+    )
     expect(h.output()).toMatch(/^Prefix cached on model-a \(.*\): no /m)
   })
 
@@ -2280,6 +2286,51 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
         failures: [],
         verified: ['model-a', 'model-b', 'grader'],
       })
+    })
+
+    it('lifts a recorded failure of the grader once a clean full measure checked it', async () => {
+      const h = harness(answeredBy({}))
+      earlier(h, {
+        ...EARLIER,
+        probe: { failures: [{ model: 'grader', reason: 'old failure' }], verified: ['model-a'] },
+      })
+
+      expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+      expect(measurementOf(h).probe).toEqual({
+        failures: [],
+        verified: ['model-a', 'model-b', 'grader'],
+      })
+    })
+
+    it('says a model with no turn usage is not measured, and prints no $NaN', async () => {
+      const h = harness((request) =>
+        request.model === 'model-b'
+          ? { ...served(turnReply(request), request.model), usage: undefined }
+          : answeredBy({})(request),
+      )
+
+      await h.run(['measure', '--confirm-spend'])
+
+      expect(h.output()).toContain('model-b: not measured, so not in the expected spend')
+      expect(h.output()).not.toContain('NaN')
+    })
+
+    it('measures the --model model too when it is not a sweep model', async () => {
+      const h = harness(answeredBy({}))
+
+      expect(
+        await h.run(['measure', '--confirm-spend', '--models', 'model-b', '--model', 'model-a']),
+      ).toBe(EXIT_OK)
+
+      const turnModels = h.sent
+        .filter((request) => !isGrader(request))
+        .map((request) => request.model)
+      expect(turnModels).toEqual([
+        ...Array<string>(TURNS_PER_MODEL).fill('model-a'),
+        ...Array<string>(TURNS_PER_MODEL).fill('model-b'),
+      ])
+      expect(h.output()).toMatch(/^Prefix cached on model-a /m)
     })
   })
 

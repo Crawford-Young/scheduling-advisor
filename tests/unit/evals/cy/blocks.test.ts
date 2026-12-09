@@ -756,7 +756,7 @@ describe('retries', () => {
 })
 
 describe('the one-attempt turn hold, driven through the runner', () => {
-  it('gives a finished turn back only its own attempt, never a sibling share', async () => {
+  it('pays only the first attempt of each turn from the hold; a retry draws nothing from it', async () => {
     const W = 5 * MICRO
     const ledger = openLedger({
       capUsd: 1000,
@@ -781,18 +781,25 @@ describe('the one-attempt turn hold, driven through the runner', () => {
         kind: 'turns' as const,
         label: 'case',
         plannedMicroUsd: W,
-        releaseUnused: true,
         firstAttemptOnly: true,
       },
     }))
     const held: number[] = []
+    let sends = 0
     await runTasks({
       tasks,
       ledger,
       concurrency: 1,
       maxRetries: 2,
       startBlock: () => true,
-      client: { send: async () => maximal(request) },
+      client: {
+        // The first turn's first attempt fails, so its retry must come from free budget.
+        send: async () => {
+          sends += 1
+          if (sends === 1) throw new Error('overloaded')
+          return maximal(request)
+        },
+      },
       onRecord: () => held.push(ledger.heldMicro('turns', 'case')),
     })
     expect(held).toEqual([2 * W, W, 0])
