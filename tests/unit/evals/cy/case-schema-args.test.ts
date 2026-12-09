@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { CONVERSATION_TYPES, evalCaseSchema, loadCases } from '../../../../evals/cy/case-schema'
@@ -7,7 +8,6 @@ import { conversations } from '@/db/schema'
 import { modelTierSchema } from '@/lib/chat/model-tier-core'
 
 const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
-const SHIPPED_FIXTURES = 12
 const POTTERY = '11111111-1111-4111-8111-111111111111'
 const REVIEW = '22222222-2222-4222-8222-222222222222'
 
@@ -36,15 +36,25 @@ function withAssertion(assertion: Record<string, unknown>, tool = 'proposeEvent'
 }
 
 describe('case labels: tier and conversationType', () => {
-  it('keeps every shipped fixture valid with no label, no args and no overlap flag', () => {
-    const cases = loadCases(FIXTURES)
-    expect(cases).toHaveLength(SHIPPED_FIXTURES)
-    for (const evalCase of cases) {
-      expect(evalCase.tier).toBeUndefined()
-      expect(evalCase.conversationType).toBeUndefined()
-      expect(evalCase.expect.args).toEqual({})
-      expect(evalCase.expect.noOverlapWithFixed).toBe(false)
+  // Whatever the fixture directory holds, labelled or not: each file passes the schema on its own.
+  it('holds every shipped fixture file to the case schema', () => {
+    const files = readdirSync(FIXTURES).filter((name) => name.endsWith('.json'))
+    expect(files.length).toBeGreaterThan(0)
+    for (const name of files) {
+      const parsed = evalCaseSchema.safeParse(
+        JSON.parse(readFileSync(path.join(FIXTURES, name), 'utf8')),
+      )
+      expect(parsed.error, name).toBeUndefined()
     }
+    expect(loadCases(FIXTURES)).toHaveLength(files.length)
+  })
+
+  it('leaves a case with no label, no args and no overlap flag unlabelled and unasserted', () => {
+    const parsed = withExpect({})
+    expect(parsed.data?.tier).toBeUndefined()
+    expect(parsed.data?.conversationType).toBeUndefined()
+    expect(parsed.data?.expect.args).toEqual({})
+    expect(parsed.data?.expect.noOverlapWithFixed).toBe(false)
   })
 
   it("takes the app's own tiers and conversation types and refuses any other value", () => {

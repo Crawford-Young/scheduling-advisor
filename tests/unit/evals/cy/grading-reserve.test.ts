@@ -18,6 +18,8 @@ import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
  */
 
 const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const TEST_CASES = path.resolve(__dirname, 'cases')
 const ENV = { CY_EVAL_ANTHROPIC_KEY: 'test-key-not-real' }
 const MICRO = 1_000_000
 const MEASURED_MARGIN = 1.5
@@ -59,8 +61,7 @@ const NO_PROC: ProcessHooks = {
 
 function casesDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'cy-reserve-cases-'))
-  for (const name of FIXTURES)
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+  for (const name of FIXTURES) copyFileSync(path.join(TEST_CASES, name), path.join(dir, name))
   return dir
 }
 
@@ -154,7 +155,7 @@ function heldTotal(results: string): number {
 
 describe('rubric prefix', () => {
   it('carries a cache breakpoint on the rubric, and nothing after it does', () => {
-    const [evalCase] = loadCases(path.join(EVAL_DIR, 'fixtures'))
+    const [evalCase] = loadCases(TEST_CASES)
     const reply: ModelResponse = { ...maximal({ model: 'model-a' } as ModelRequest), text: 'Hi.' }
 
     const request = buildGraderRequest(evalCase!, reply, 'THE RUBRIC', 'grader', 100)

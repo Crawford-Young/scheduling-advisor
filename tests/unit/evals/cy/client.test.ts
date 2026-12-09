@@ -24,7 +24,8 @@ import { EvalRequestError, runTasks } from '../../../../evals/cy/runner'
 type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
 type Content = GenerateResult['content']
 
-const CASES = loadCases(path.resolve(__dirname, '../../../../evals/cy/fixtures'))
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const CASES = loadCases(path.resolve(__dirname, 'cases'))
 const CASE = CASES.find((c) => c.id === 'propose-event-weekly')!
 const MODEL = 'model-under-test'
 const MAX_OUTPUT = 321

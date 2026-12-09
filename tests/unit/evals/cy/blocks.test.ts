@@ -22,6 +22,8 @@ import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
  */
 
 const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const TEST_CASES = path.resolve(__dirname, 'cases')
 const ENV = { CY_EVAL_ANTHROPIC_KEY: 'test-key-not-real' }
 const MICRO = 1_000_000
 const PRICE: ModelPrice = {
@@ -59,8 +61,7 @@ const NO_PROC: ProcessHooks = {
 
 function casesDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'cy-block-cases-'))
-  for (const name of FIXTURES)
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+  for (const name of FIXTURES) copyFileSync(path.join(TEST_CASES, name), path.join(dir, name))
   return dir
 }
 
@@ -453,7 +454,7 @@ describe('measured reservation', () => {
   it('stops mid-case when the bills run far above the measurement, and grade drops that case whole', async () => {
     // One case, one request at a time: 4 turns, each billed its full reservation, far above the measured one.
     const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
     const results = mkdtempSync(path.join(tmpdir(), 'cy-measured-'))
     const base = ['--cases', cases, '--results', results, '--concurrency', '1']
     expect((await run(['measure', ...base, '--confirm-spend'], modest())).code).toBe(EXIT_OK)
@@ -597,7 +598,7 @@ describe('retries', () => {
 
   it('does not start a case whose every attempt does not fit, where one attempt each would', async () => {
     const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
     const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
     const base = ['--cases', cases, '--results', results, '--concurrency', '1']
     const dry = (await run(['sweep', ...base], undefined, RETRY)).lines

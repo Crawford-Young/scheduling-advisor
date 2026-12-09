@@ -102,10 +102,13 @@ const NO_PROC: ProcessHooks = {
 const GOOD_GRADE = '{"grounded":5,"responsive":4,"concise":4,"protocol":5,"rationale":"Fine."}'
 const YOGA = { title: 'Yoga', date: '2031-03-17', start: '07:00', end: '08:00' }
 
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const TEST_CASES = path.resolve(__dirname, 'cases')
+
 function twoCases(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'cy-cli-cases-'))
   for (const name of ['plain-advice-no-tool.json', 'propose-event-weekly.json']) {
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+    copyFileSync(path.join(TEST_CASES, name), path.join(dir, name))
   }
   return dir
 }

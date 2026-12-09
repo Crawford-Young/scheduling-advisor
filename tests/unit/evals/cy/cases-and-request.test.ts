@@ -98,7 +98,10 @@ describe('loadCases', () => {
 })
 
 describe('buildEvalRequest', () => {
-  const [first] = loadCases(FIXTURES).filter((c) => c.id === 'update-after-confirm')
+  // A test-only copy: a change to the shipped fixture moves nothing pinned here.
+  const [first] = loadCases(path.resolve(__dirname, 'cases')).filter(
+    (c) => c.id === 'update-after-confirm',
+  )
   const evalCase = first as EvalCase
 
   it('builds the route’s request: stable prefix with the cache breakpoint, then the context', async () => {
