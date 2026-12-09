@@ -1,4 +1,5 @@
 import { TEMPLATE_MEASURES } from '@/lib/goals/templates'
+import { checkpointDateError } from '@/lib/schemas/goals'
 import type {
   CreateGoalRequest,
   GoalKind,
@@ -56,6 +57,8 @@ export interface GoalDraftFields {
   /** A milestone's date, '' while unset. */
   readonly targetDate?: string
   readonly templateKeys?: readonly TemplateKey[]
+  /** The day the goal starts (today for a new one): a checkpoint is not dated before it. */
+  readonly startedOn?: string
 }
 
 export interface ExistingMeasure {
@@ -279,6 +282,16 @@ export function buildGoalInput(
   if (kind === 'milestone' && targetDate === '') errors.targetDate = 'Choose a target date'
   const refOf = measureRefs(newId)
   const converted = drafts.map((d) => convertDraft(d, existing, prefs, refOf, errors))
+  if (goal.startedOn !== undefined) {
+    const span = { startedOn: goal.startedOn, targetDate: targetDate === '' ? null : targetDate }
+    for (const draft of drafts) {
+      const outside =
+        draft.kind === 'checkpoint' && draft.dueOn !== ''
+          ? checkpointDateError(draft.dueOn, span)
+          : null
+      if (outside !== null) errors[`${draft.key}.dueOn`] = outside
+    }
+  }
   if (Object.keys(errors).length > 0) return { errors }
   return {
     input: {

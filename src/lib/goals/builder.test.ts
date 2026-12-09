@@ -336,6 +336,31 @@ describe('template measures, checkpoints and milestones', () => {
     ).toEqual({ errors: { targetDate: 'Choose a target date' } })
   })
 
+  it('a checkpoint falls within the goal: from its start to its target date', () => {
+    const fields = { kind: 'milestone', targetDate: '2027-04-04', startedOn: '2027-01-15' } as const
+    const built = (dueOn: string): unknown =>
+      buildGoalInput('Race', [checkpoint({ dueOn })], [], DEFAULT_UNIT_PREFS, ids(), fields)
+    expect(built('2027-01-14')).toEqual({
+      errors: { 'c.dueOn': 'A checkpoint cannot be before the goal starts' },
+    })
+    expect(built('2027-04-05')).toEqual({
+      errors: { 'c.dueOn': 'A checkpoint cannot be after the target date' },
+    })
+    expect(built('2027-01-15')).toHaveProperty('input')
+    expect(built('2027-04-04')).toHaveProperty('input')
+    // Another kind of dated target is not a checkpoint.
+    expect(
+      buildGoalInput(
+        'Race',
+        [checkpoint({ kind: 'reach', dueOn: '2027-04-05' })],
+        [],
+        DEFAULT_UNIT_PREFS,
+        ids(),
+        fields,
+      ),
+    ).toHaveProperty('input')
+  })
+
   it('an ongoing goal sends no target date, and no template keys when there are none', () => {
     const result = buildGoalInput(
       'Run',

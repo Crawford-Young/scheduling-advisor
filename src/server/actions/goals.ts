@@ -15,6 +15,7 @@ import {
   MAX_MEASURES,
   archiveGoalSchema,
   changeEndError,
+  checkpointsError,
   createGoalSchema,
   editedTargetDateError,
   goalIdSchema,
@@ -297,9 +298,11 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
   const parsed = createGoalSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const startedOn = await viewerToday()
+  const { targets, targetDate } = parsed.data
   const badDate =
-    targetStartError(parsed.data.targets, startedOn) ??
-    targetDateError(parsed.data.targetDate, startedOn)
+    targetStartError(targets, startedOn) ??
+    targetDateError(targetDate, startedOn) ??
+    checkpointsError(targets, { startedOn, targetDate })
   if (badDate) return { error: badDate }
   const { userId } = caller
   if (await activeGoalsFull(userId)) return ACTIVE_CAP
@@ -358,7 +361,10 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   if (!owned) return NOT_FOUND
   // The edit page is not found for an archived goal; a direct call agrees.
   if (owned.archivedAt !== null) return GOAL_ARCHIVED
-  const badDate = editedTargetDateError(targetDate, owned, today)
+  // A checkpoint is dated within the goal, kept or new, wherever a shift left it.
+  const badDate =
+    editedTargetDateError(targetDate, owned, today) ??
+    checkpointsError(parsed.data.targets, { startedOn: owned.startedOn, targetDate })
   if (badDate) return { error: badDate }
 
   try {

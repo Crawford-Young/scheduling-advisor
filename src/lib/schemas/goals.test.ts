@@ -23,8 +23,12 @@ import {
   MAX_MEASURES,
   MAX_TARGETS_PER_GOAL,
   START_BACKFILL_ERROR,
+  CHECKPOINT_EARLY_ERROR,
+  CHECKPOINT_LATE_ERROR,
   canonicalEntryValue,
   changeEndError,
+  checkpointDateError,
+  checkpointsError,
   createGoalSchema,
   deleteMeasureEntrySchema,
   editedTargetDateError,
@@ -464,6 +468,35 @@ describe('targetDateError', () => {
     expect(targetDateError('2027-04-04', '2027-04-04')).toBe(TARGET_DATE_ERROR)
     expect(targetDateError('2027-04-03', '2027-04-04')).toBe(TARGET_DATE_ERROR)
     expect(targetDateError(undefined, '2027-04-04')).toBeNull()
+  })
+})
+
+describe('checkpointDateError', () => {
+  const GOAL = { startedOn: '2026-06-01', targetDate: '2027-04-04' }
+
+  it('takes a date from the goal’s start to its target date, both ends included', () => {
+    expect(checkpointDateError('2026-06-01', GOAL)).toBeNull()
+    expect(checkpointDateError('2027-04-04', GOAL)).toBeNull()
+    expect(checkpointDateError('2026-05-31', GOAL)).toBe(CHECKPOINT_EARLY_ERROR)
+    expect(checkpointDateError('2027-04-05', GOAL)).toBe(CHECKPOINT_LATE_ERROR)
+  })
+
+  it('judges only the start while the goal has no target date yet', () => {
+    expect(checkpointDateError('2030-01-01', { ...GOAL, targetDate: null })).toBeNull()
+    expect(checkpointDateError('2030-01-01', { startedOn: '2026-06-01' })).toBeNull()
+    expect(checkpointDateError('2026-01-01', { ...GOAL, targetDate: null })).toBe(
+      CHECKPOINT_EARLY_ERROR,
+    )
+  })
+
+  it('names the first checkpoint out of the goal, and no other kind of target', () => {
+    const reach = { kind: 'reach', dueOn: '2030-01-01' } as const
+    const inside = { kind: 'checkpoint', dueOn: '2026-12-01' } as const
+    expect(checkpointsError([reach, inside], GOAL)).toBeNull()
+    expect(checkpointsError([inside, { kind: 'checkpoint', dueOn: '2027-04-05' }], GOAL)).toBe(
+      CHECKPOINT_LATE_ERROR,
+    )
+    expect(checkpointsError([{ kind: 'checkpoint' }], GOAL)).toBeNull()
   })
 })
 

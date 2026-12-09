@@ -238,7 +238,8 @@ export function buildGoalUpdate(
   newId: () => string,
   fields: Pick<GoalDraftFields, 'kind' | 'targetDate'>,
 ): UpdateResult {
-  const built = buildGoalInput(title, drafts, existing, prefs, newId, fields)
+  const dated = { ...fields, startedOn: goal.startedOn }
+  const built = buildGoalInput(title, drafts, existing, prefs, newId, dated)
   if ('errors' in built) return built
   const targets = built.input.targets.map((target, index): UpdateTarget => {
     const draft = drafts[index] as GoalTargetDraft
@@ -256,16 +257,22 @@ export function daysMoved(from: string | null, to: string): number {
 }
 
 /**
- * The drafts with each dated checkpoint moved by `days`: the days the target
- * date moved. Applied only when the person asks for it.
+ * The drafts with each stored checkpoint moved by `days`: the days the target
+ * date moved. Applied only when the person asks for it, and only to a
+ * checkpoint this edit left where it was stored: one just added, re-dated or
+ * moved to another measure stays where the person put it. Where a moved one
+ * lands is judged like any other date (`checkpointDateError`).
  */
 export function shiftCheckpoints(
+  goal: Pick<StoredGoal, 'targets'>,
   drafts: readonly GoalTargetDraft[],
   days: number,
 ): readonly GoalTargetDraft[] {
-  return drafts.map((d) =>
-    d.kind === 'checkpoint' && d.dueOn !== '' ? { ...d, dueOn: addDays(d.dueOn, days) } : d,
-  )
+  return drafts.map((d) => {
+    const storedDue = editedTarget(goal, d)?.dueOn ?? null
+    const untouched = d.kind === 'checkpoint' && storedDue !== null && storedDue === d.dueOn
+    return untouched ? { ...d, dueOn: addDays(storedDue, days) } : d
+  })
 }
 
 /**

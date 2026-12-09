@@ -191,6 +191,42 @@ describe('GoalBuilder editing a goal', () => {
     expect(moved.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-15' })
   })
 
+  it('moves only the checkpoints this edit left alone', async () => {
+    const user = userEvent.setup()
+    const second = stored({
+      ...MARATHON.targets[1],
+      id: LOSS_ID,
+      label: 'Second checkpoint',
+      dueOn: '2027-09-01',
+    })
+    renderEdit({ ...MARATHON, targets: [MARATHON.targets[0]!, MARATHON.targets[1]!, second] })
+    // The person re-dates one checkpoint, then moves the target date and asks for the shift.
+    fireEvent.change(target(3).getByLabelText('Due'), { target: { value: '2027-09-20' } })
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Move checkpoints by the same number of days' }),
+    )
+    const sent = await save()
+    expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-15' })
+    expect(sent.targets[2]).toMatchObject({ id: LOSS_ID, dueOn: '2027-09-20' })
+  })
+
+  it('refuses a move that puts a checkpoint before the goal starts, and saves nothing', async () => {
+    const user = userEvent.setup()
+    const early = stored({ ...MARATHON.targets[1], dueOn: '2027-01-20' })
+    renderEdit({ ...MARATHON, targets: [MARATHON.targets[0]!, early] })
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-09-10' } })
+    await user.click(
+      screen.getByRole('checkbox', { name: 'Move checkpoints by the same number of days' }),
+    )
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
+    expect(target(2).getByLabelText('Due')).toHaveAccessibleDescription(
+      'A checkpoint cannot be before the goal starts',
+    )
+    expect(updateGoalMock).not.toHaveBeenCalled()
+  })
+
   it('counts an earlier target date in days, and hides the choice when nothing would move', () => {
     renderEdit()
     const date = screen.getByLabelText('Target date')
@@ -210,7 +246,11 @@ describe('GoalBuilder editing a goal', () => {
 
   it('saves a milestone whose own date has passed, but refuses a changed date that is not after today', async () => {
     const user = userEvent.setup()
-    renderEdit({ ...MARATHON, startedOn: '2026-01-10', targetDate: '2026-10-10' })
+    // A goal already over: its checkpoint is behind today, inside the goal.
+    const past = MARATHON.targets.map((t) =>
+      t.kind === 'checkpoint' ? { ...t, dueOn: '2026-08-01' } : t,
+    )
+    renderEdit({ ...MARATHON, startedOn: '2026-01-10', targetDate: '2026-10-10', targets: past })
     const date = screen.getByLabelText('Target date')
     expect(date).not.toHaveAttribute('aria-invalid')
     expect(await save()).toMatchObject({ targetDate: '2026-10-10' })

@@ -243,7 +243,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
   }
 
   function saveEdit(goal: StoredGoal): void {
-    const sent = moveCheckpoints ? shiftCheckpoints(drafts, movedDays) : drafts
+    const sent = moveCheckpoints ? shiftCheckpoints(goal, drafts, movedDays) : drafts
     const built = buildGoalUpdate(goal, title, sent, measures, prefs, newId, {
       kind,
       targetDate,
@@ -270,6 +270,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       kind,
       targetDate,
       templateKeys,
+      startedOn: today,
     })
     if (refused('errors' in built ? built.errors : null) || 'errors' in built) return
     const sent = built.input.measures

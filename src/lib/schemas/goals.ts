@@ -77,6 +77,8 @@ export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} da
 export const START_BACKFILL_ERROR = `A target can start at most ${MAX_BACKFILL_DAYS} days before today`
 export const TARGET_DATE_ERROR = 'The target date must be after the goal starts'
 export const DUE_AFTER_START_ERROR = 'The due date must be after the start date'
+export const CHECKPOINT_EARLY_ERROR = 'A checkpoint cannot be before the goal starts'
+export const CHECKPOINT_LATE_ERROR = 'A checkpoint cannot be after the target date'
 
 const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
 const COMPARATOR_KINDS: ReadonlySet<string> = new Set(['reach', 'checkpoint'])
@@ -363,6 +365,35 @@ export function targetStartError(
     (t) => t.startsOn !== undefined && daysBetween(t.startsOn, today) > MAX_BACKFILL_DAYS,
   )
   return tooOld ? START_BACKFILL_ERROR : null
+}
+
+/** The goal a checkpoint is dated within; `targetDate` is absent while none is set. */
+export interface CheckpointSpan {
+  readonly startedOn: string
+  readonly targetDate?: string | null | undefined
+}
+
+/**
+ * What is wrong with a checkpoint's date, or null: it falls within its goal,
+ * from the day the goal started to its target date, both included. Today plays
+ * no part, since an old goal has checkpoints behind it. Shared by the builder
+ * (a field error) and both goal actions, which know the goal's start.
+ */
+export function checkpointDateError(dueOn: string, goal: CheckpointSpan): string | null {
+  if (dueOn < goal.startedOn) return CHECKPOINT_EARLY_ERROR
+  if (goal.targetDate != null && dueOn > goal.targetDate) return CHECKPOINT_LATE_ERROR
+  return null
+}
+
+/** The first checkpoint target dated outside its goal, as `checkpointDateError` words it. */
+export function checkpointsError(
+  targets: readonly { readonly kind: string; readonly dueOn?: string | undefined }[],
+  goal: CheckpointSpan,
+): string | null {
+  const errors = targets.flatMap((t) =>
+    t.kind === 'checkpoint' && t.dueOn !== undefined ? [checkpointDateError(t.dueOn, goal)] : [],
+  )
+  return errors.find((error) => error !== null) ?? null
 }
 
 /**

@@ -387,17 +387,72 @@ describe('buildGoalUpdate', () => {
 })
 
 describe('shiftCheckpoints', () => {
-  const drafts: readonly GoalTargetDraft[] = [
-    { ...newTargetDraft('a', RUNS_ID), kind: 'checkpoint', dueOn: '2027-01-31' },
-    { ...newTargetDraft('b', RUNS_ID), kind: 'reach', dueOn: '2027-03-01' },
-    { ...newTargetDraft('c', RUNS_ID), kind: 'checkpoint', dueOn: '' },
-  ]
+  const run = (n: number, fields: Partial<StoredTarget>): StoredTarget =>
+    stored({ id: targetId(n), measureId: RUNS_ID, comparator: 'gte', ...fields })
+  const before = goal([
+    run(1, { kind: 'checkpoint', dueOn: '2027-01-31' }),
+    run(2, { kind: 'reach', dueOn: '2027-03-01' }),
+    run(3, { kind: 'checkpoint', dueOn: '2027-06-01' }),
+  ])
+  const drafts = goalToDrafts(before, MEASURES, PREFS)
+  const LATER = daysMoved('2027-04-11', '2027-04-25')
+  const dues = (shifted: readonly GoalTargetDraft[]): string[] => shifted.map((d) => d.dueOn)
 
-  it('moves each dated checkpoint by the days the target date moved, either way', () => {
-    const later = shiftCheckpoints(drafts, daysMoved('2027-04-11', '2027-04-25'))
-    expect(later.map((d) => d.dueOn)).toEqual(['2027-02-14', '2027-03-01', ''])
-    const earlier = shiftCheckpoints(drafts, daysMoved('2027-04-11', '2027-03-11'))
-    expect(earlier.map((d) => d.dueOn)).toEqual(['2026-12-31', '2027-03-01', ''])
+  it('moves each stored checkpoint by the days the target date moved, either way', () => {
+    expect(dues(shiftCheckpoints(before, drafts, LATER))).toEqual([
+      '2027-02-14',
+      '2027-03-01',
+      '2027-06-15',
+    ])
+    const earlier = shiftCheckpoints(before, drafts, daysMoved('2027-04-11', '2027-03-11'))
+    expect(dues(earlier)).toEqual(['2026-12-31', '2027-03-01', '2027-05-01'])
+  })
+
+  it('leaves a checkpoint added in this edit where the person put it', () => {
+    const added: GoalTargetDraft = {
+      ...newTargetDraft('t1', RUNS_ID),
+      kind: 'checkpoint',
+      dueOn: '2027-05-05',
+    }
+    const blank: GoalTargetDraft = { ...added, key: 't2', dueOn: '' }
+    expect(dues(shiftCheckpoints(before, [...drafts, added, blank], LATER)).slice(2)).toEqual([
+      '2027-06-15',
+      '2027-05-05',
+      '',
+    ])
+  })
+
+  it('leaves a checkpoint re-dated in this edit where the person put it', () => {
+    const [first, ...rest] = drafts
+    const redated = [{ ...first!, dueOn: '2027-02-20' }, ...rest]
+    expect(dues(shiftCheckpoints(before, redated, LATER))).toEqual([
+      '2027-02-20',
+      '2027-03-01',
+      '2027-06-15',
+    ])
+  })
+
+  it('leaves a checkpoint moved to another measure: that is a delete and an add', () => {
+    const [first, ...rest] = drafts
+    const remade = [{ ...first!, measure: WEIGHT_ID }, ...rest]
+    expect(dues(shiftCheckpoints(before, remade, LATER))[0]).toBe('2027-01-31')
+  })
+
+  it('refuses a shifted checkpoint that lands before the goal starts, or after its date', () => {
+    const fields = { kind: 'milestone', targetDate: '2027-09-09' } as const
+    const early = shiftCheckpoints(before, drafts, daysMoved('2027-10-10', '2027-09-09'))
+    expect(dues(early)[0]).toBe('2026-12-31')
+    expect(buildGoalUpdate(before, 'T', early, MEASURES, PREFS, noId, fields)).toEqual({
+      errors: { [`${targetId(1)}.dueOn`]: 'A checkpoint cannot be before the goal starts' },
+    })
+    // Unshifted, a checkpoint the new date leaves behind is refused as well.
+    const sooner = { kind: 'milestone', targetDate: '2027-05-01' } as const
+    expect(buildGoalUpdate(before, 'T', drafts, MEASURES, PREFS, noId, sooner)).toEqual({
+      errors: { [`${targetId(3)}.dueOn`]: 'A checkpoint cannot be after the target date' },
+    })
+    expect(buildGoalUpdate(before, 'T', drafts, MEASURES, PREFS, noId, fields)).toHaveProperty(
+      'input',
+    )
   })
 
   it('counts the days a date moved, and none while a side has no date', () => {

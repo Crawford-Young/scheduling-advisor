@@ -274,7 +274,25 @@ describe('createGoal', () => {
       error: 'The target date must be after the goal starts',
     })
     expect(writeNewGoal).not.toHaveBeenCalled()
-    expect(await createGoal({ ...MILESTONE, targetDate: '2026-12-08' })).toHaveProperty('data')
+    const dayAfter = { ...MILESTONE, targets: [WEEKLY, { ...CHECKPOINT, dueOn: '2026-12-08' }] }
+    expect(await createGoal({ ...dayAfter, targetDate: '2026-12-08' })).toHaveProperty('data')
+  })
+
+  it('refuses a checkpoint before today or after the target date, writing nothing', async () => {
+    const dated = (dueOn: string): unknown => ({
+      ...MILESTONE,
+      targets: [WEEKLY, { ...CHECKPOINT, dueOn }],
+    })
+    expect(await createGoal(dated('2026-12-06'))).toEqual({
+      error: 'A checkpoint cannot be before the goal starts',
+    })
+    expect(await createGoal(dated('2027-04-05'))).toEqual({
+      error: 'A checkpoint cannot be after the target date',
+    })
+    expect(writeNewGoal).not.toHaveBeenCalled()
+    // The goal's first and last day are both inside it.
+    expect(await createGoal(dated(TODAY))).toHaveProperty('data')
+    expect(await createGoal(dated('2027-04-04'))).toHaveProperty('data')
   })
 
   it('resolves keyed measures for the SESSION user, then writes and caps what is left', async () => {
@@ -339,6 +357,7 @@ describe('updateGoal', () => {
 
   const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null, archivedAt: null }
   const DATE_ERROR = { error: 'The target date must be after the goal starts' }
+  const TARGET_ID = '55555555-5555-4555-8555-555555555555'
 
   it('turns a goal into a milestone dated after today in the zone', async () => {
     const milestone = { ...update, kind: 'milestone', targetDate: '2026-12-08' }
@@ -404,6 +423,29 @@ describe('updateGoal', () => {
     expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
     expect(replaceGoal).not.toHaveBeenCalled()
     expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses a checkpoint outside the goal, from its stored start to the date sent', async () => {
+    const RACE = { ...OWNED, startedOn: '2026-06-01', targetDate: '2027-04-04' }
+    const dated = (dueOn: string): unknown => ({
+      ...update,
+      kind: 'milestone',
+      targetDate: '2027-04-04',
+      targets: [{ ...CHECKPOINT, id: TARGET_ID, measureId: EXISTING_ID, dueOn }],
+    })
+    const kept = { id: TARGET_ID, measureId: EXISTING_ID, baseline: null, startsOn: null }
+    m.selectRows = [[RACE]]
+    expect(await updateGoal(dated('2026-05-31'))).toEqual({
+      error: 'A checkpoint cannot be before the goal starts',
+    })
+    m.selectRows = [[RACE]]
+    expect(await updateGoal(dated('2027-04-05'))).toEqual({
+      error: 'A checkpoint cannot be after the target date',
+    })
+    expect(replaceGoal).not.toHaveBeenCalled()
+    // A checkpoint already behind today is still inside the goal: an old goal has them.
+    m.selectRows = [[RACE], [kept], [{ id: EXISTING_ID }]]
+    expect(await updateGoal(dated('2026-07-01'))).toEqual({ data: { id: GOAL_ID } })
   })
 
   it('refuses a goal archived after the read: the batch itself matched no active goal', async () => {
