@@ -61,14 +61,17 @@ describe('listConversations', () => {
     expect(result[0]!.title).toBe('Planning session')
   })
 
-  it("reads only the session user's live rows: not deleted, not expired", async () => {
+  it("reads only the session user's live rows with a message: not deleted, not expired, not empty", async () => {
     const before = Date.now()
     await listConversations()
     const [condition] = mockConvWhere.mock.calls[0] as unknown as [SQL]
     const { sql, params } = new PgDialect().sqlToQuery(condition)
     expect(sql).toBe(
       '("conversations"."user_id" = $1 and "conversations"."deleted_at" is null' +
-        ' and "conversations"."expires_at" > $2)',
+        ' and "conversations"."expires_at" > $2' +
+        // An opened but never used chat stays off the list (no "Untitled" row).
+        ' and exists (select 1 from "messages"' +
+        ' where "messages"."conversation_id" = "conversations"."id"))',
     )
     expect(params[0]).toBe('user-1')
     // The expiry cut-off is "now", sent as the column's ISO string.

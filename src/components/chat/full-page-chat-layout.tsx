@@ -8,7 +8,7 @@ import { SchedulePanel, type ScheduleState } from '@/components/chat/schedule-pa
 import type { AppEvent, EventProposal, CreatedEvent } from '@/components/chat/tool-result-renderer'
 import type { ConversationRow } from '@/server/queries/conversations'
 import type { ConversationMessage } from '@/server/queries/conversations'
-import { createConversation, setConversationModel } from '@/server/actions/conversations'
+import { setConversationModel } from '@/server/actions/conversations'
 import { clearPendingProposals, readPendingProposals } from '@/lib/chat/pending-proposals'
 import { weekParamFromDate } from '@/lib/calendar-week-param'
 import { normalizeTier, type ModelTier } from '@/lib/chat/model-tier-core'
@@ -31,8 +31,7 @@ const ENTITY_COLOR: Record<'habit' | 'goal' | 'event', CalendarEvent['color']> =
 // `defaultLayout` is a flexGrow map (unitless ratios) keyed by panel id — it seeds
 // the split at SSR so the panels render at 60/40 immediately instead of flashing as
 // slivers until the client measures.
-const DEFAULT_MODEL_TIER: ModelTier = 'sonnet'
-// A fresh chat (the general /chat page, URL only) is headed as one until its first exchange titles it.
+// A chat with no message and no title yet is headed as new until its first exchange titles it.
 const NEW_CHAT_TITLE = 'New chat'
 const CHAT_PANEL_ID = 'chat-panel'
 const SCHEDULE_PANEL_ID = 'schedule-panel'
@@ -77,67 +76,21 @@ function weekStartOf(date: string): string {
 }
 
 export interface FullPageChatLayoutProps {
-  /** `null` is a fresh chat: the row is created on the first message, never on render. */
-  readonly conversation: ConversationRow | null
+  readonly conversation: ConversationRow
   readonly initialMessages: readonly ConversationMessage[]
   readonly tokenBalance: number
   /** The active signup deal for the out-of-tokens note (cybond-specs#21). */
   readonly signupDeal?: SignupDeal | null
   /** Seeds the composer (the day reflection, cybond-specs#29); the user sends it. */
   readonly prefill?: string
-  /** Under the greeting until the first message: the general /chat page's recent list. */
-  readonly emptyState?: React.ReactNode
 }
 
-/** The general /chat page (URL only): a fresh chat that never opens a past one. */
-const NEW_CHAT_PATH = '/chat'
-const PRIMARY_BUTTON = 0
-
-/** A plain primary click on a same-tab link to the general /chat page (URL only; no nav link today). */
-function isNewChatLinkClick(event: MouseEvent): boolean {
-  if (event.button !== PRIMARY_BUTTON) return false
-  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return false
-  const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-  if (!(link instanceof HTMLAnchorElement)) return false
-  if (link.target !== '' && link.target !== '_self') return false
-  const url = new URL(link.href)
-  return url.origin === window.location.origin && url.pathname === NEW_CHAT_PATH
-}
-
-/**
- * Bumped by every click on a link to `/chat` while a fresh chat is shown. The
- * first send creates its row without leaving `/chat`, so a link to `/chat` is then a
- * same-page navigation that keeps every client component (and `useChat`)
- * mounted; keying the layout on this remounts a new, empty chat instead. A
- * click listener, because neither `usePathname` nor `bfcacheId` changes on a
- * same-page navigation, and a key minted per server render would also remount
- * mid-chat on the refresh a revalidating server action triggers.
- */
-function useNewChatGeneration(enabled: boolean): number {
-  const [generation, setGeneration] = React.useState(0)
-  React.useEffect(() => {
-    if (!enabled) return
-    function handleClick(event: MouseEvent): void {
-      if (isNewChatLinkClick(event)) setGeneration((g) => g + 1)
-    }
-    document.addEventListener('click', handleClick)
-    return () => document.removeEventListener('click', handleClick)
-  }, [enabled])
-  return generation
-}
-
-export function FullPageChatLayout(props: FullPageChatLayoutProps): React.JSX.Element {
-  const generation = useNewChatGeneration(props.conversation === null)
-  return <ChatLayoutBody key={generation} {...props} />
-}
-
-function ChatLayoutBody({
+export function FullPageChatLayout({
   conversation,
   initialMessages,
   tokenBalance: initialBalance,
   signupDeal,
   prefill,
-  emptyState,
 }: FullPageChatLayoutProps): React.JSX.Element {
   const router = useRouter()
   const isPhone = React.useSyncExternalStore(
@@ -145,15 +98,11 @@ function ChatLayoutBody({
     isPhoneWidth,
     isPhoneWidthOnServer,
   )
-  const [model, setModel] = React.useState<ModelTier>(
-    conversation ? normalizeTier(conversation.model) : DEFAULT_MODEL_TIER,
-  )
-  // A fresh chat's row, once the first message created it.
-  const [createdId, setCreatedId] = React.useState<string | null>(null)
-  const conversationId = conversation?.id ?? createdId
+  const [model, setModel] = React.useState<ModelTier>(normalizeTier(conversation.model))
+  const conversationId = conversation.id
   // Seeded from the row; ChatSurface reports the auto-generated title after the
   // first exchange so the header stops reading "Untitled" without a reload.
-  const [title, setTitle] = React.useState<string | null>(conversation?.title ?? null)
+  const [title, setTitle] = React.useState<string | null>(conversation.title)
   // No weekStart until a tool or proposal names one: ClientWeekCalendar then
   // opens on the viewer's own current week (a UTC date substring is the wrong
   // day near midnight away from UTC — issue #98's class).
@@ -171,12 +120,11 @@ function ChatLayoutBody({
   // guard keeps StrictMode's dev double-invoke from dropping the carried set.
   const [carriedProposals, setCarriedProposals] = React.useState<readonly EventProposal[]>([])
   const hydratedRef = React.useRef(false)
-  const persistedId = conversation?.id
 
   React.useEffect(() => {
-    if (hydratedRef.current || !persistedId) return
+    if (hydratedRef.current) return
     hydratedRef.current = true
-    const carried = readPendingProposals(persistedId)
+    const carried = readPendingProposals(conversationId)
     // Deliberate post-mount browser read (sessionStorage). Reading during render
     // would diverge from the server render (window undefined there) and trigger a
     // hydration mismatch that drops the carried proposals — the fab-hydration
@@ -184,8 +132,8 @@ function ChatLayoutBody({
     // set-state-in-effect guidance is waived here.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     if (carried.length) setCarriedProposals(carried)
-    clearPendingProposals(persistedId)
-  }, [persistedId])
+    clearPendingProposals(conversationId)
+  }, [conversationId])
 
   function bumpResync(): void {
     setResyncToken((t) => t + 1)
@@ -193,14 +141,8 @@ function ChatLayoutBody({
 
   function handleModelChange(tier: ModelTier): void {
     setModel(tier)
-    if (conversationId) void setConversationModel(conversationId, tier)
+    void setConversationModel(conversationId, tier)
   }
-
-  const ensureConversation = React.useCallback(async () => {
-    const created = await createConversation('general', model)
-    setCreatedId(created.id)
-    return created
-  }, [model])
 
   function handleScheduleUpdate(weekStart: string, events: readonly AppEvent[]): void {
     const calEvents: CalendarEvent[] = events.map((e) => ({
@@ -290,7 +232,7 @@ function ChatLayoutBody({
   return (
     <div className="flex h-full flex-col">
       <ChatHeader
-        title={title ?? (conversation ? null : NEW_CHAT_TITLE)}
+        title={title ?? (initialMessages.length === 0 ? NEW_CHAT_TITLE : null)}
         onBack={() => router.push('/reflections')}
         model={model}
         onModelChange={handleModelChange}
@@ -299,8 +241,7 @@ function ChatLayoutBody({
         <Panel id={CHAT_PANEL_ID} defaultSize={CHAT_DEFAULT_SIZE} minSize={CHAT_MIN_SIZE}>
           <div className="flex h-full flex-col overflow-hidden">
             <ChatSurface
-              conversation={conversationId ? { id: conversationId, title } : null}
-              onEnsureConversation={conversation ? undefined : ensureConversation}
+              conversation={{ id: conversationId, title }}
               initialMessages={initialMessages}
               initialTokenBalance={initialBalance}
               onScheduleUpdate={handleScheduleUpdate}
@@ -312,7 +253,6 @@ function ChatLayoutBody({
               onTitleGenerated={setTitle}
               signupDeal={signupDeal}
               prefill={prefill}
-              emptyState={emptyState}
             />
           </div>
         </Panel>

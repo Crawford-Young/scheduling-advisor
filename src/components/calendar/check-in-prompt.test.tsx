@@ -16,6 +16,8 @@ vi.mock('@/server/actions/day-ratings', () => ({
 const ZONE = 'America/New_York'
 const DISMISSED_TODAY = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-07`
 const MINUTE_MS = 60_000
+/** A key the prompt does not own: clearing old dismissals must leave it be. */
+const UNRELATED_KEY = 'theme'
 
 // Monday, December 7, 2026 in New York (EST, UTC-5): a walk 09:00–10:00 and
 // reading 13:00–14:00 local.
@@ -177,12 +179,12 @@ describe('CheckInPrompt', () => {
   it('drops older days’ dismissals when it stores today’s', () => {
     const yesterday = `${CHECK_IN_PROMPT_DISMISSED_PREFIX}2026-12-06`
     window.localStorage.setItem(yesterday, '1')
-    window.localStorage.setItem('cybond:calendar-view', 'week')
+    window.localStorage.setItem(UNRELATED_KEY, 'dark')
     renderPrompt()
     fireEvent.click(dismissButton())
     expect(window.localStorage.getItem(yesterday)).toBeNull()
     expect(window.localStorage.getItem(DISMISSED_TODAY)).not.toBeNull()
-    expect(window.localStorage.getItem('cybond:calendar-view')).toBe('week')
+    expect(window.localStorage.getItem(UNRELATED_KEY)).toBe('dark')
   })
 
   it('still shows, and still dismisses, when storage is blocked', () => {

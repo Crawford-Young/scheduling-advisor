@@ -1965,7 +1965,8 @@ describe('SessionPlanView — goal values', () => {
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Failed to save measures')).toBeInTheDocument()
     expect(saveCheckIn).toHaveBeenCalledTimes(1)
-    expect(screen.getByText('Not saved yet.')).toBeInTheDocument()
+    // The error can paint while the save is still pending ("Saving…").
+    expect(await screen.findByText('Not saved yet.')).toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: 'Save check-in' }))
     expect(await screen.findByText('Saved.')).toBeInTheDocument()

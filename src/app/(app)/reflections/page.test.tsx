@@ -184,6 +184,21 @@ describe('ReflectionsPage', () => {
     expect(getTokenBalanceMock).toHaveBeenCalledWith('user-1')
   })
 
+  // Reflections is the one home for Cy: the check-in on top, then the
+  // conversations with "New conversation" in their control row.
+  it('lists the conversations, with New conversation, below the Today check-in', async () => {
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    const today = screen.getByTestId('day-check-in')
+    const newConversation = screen.getByText('New conversation')
+    const list = screen.getByText(/conversations, filtered/)
+    expect(
+      today.compareDocumentPosition(newConversation) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+    expect(
+      newConversation.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+  })
+
   it('offers Cy only with at least one token', async () => {
     getTokenBalanceMock.mockResolvedValueOnce(0)
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))

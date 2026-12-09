@@ -83,6 +83,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     input,
     setInput,
     handleSubmit,
+    isLoading,
     append,
     onScheduleUpdate,
     onItemConfirmed,
@@ -91,7 +92,6 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     carriedProposals,
     inlineDayPreview,
     inputReplacement,
-    emptyState,
     error,
     onRetry,
   }: {
@@ -99,6 +99,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     input: string
     setInput: (value: string) => void
     handleSubmit: (e?: React.FormEvent) => void
+    isLoading: boolean
     append: (message: { role: 'user'; content: string }) => void
     onScheduleUpdate?: (weekStart: string, events: readonly AppEvent[]) => void
     onItemConfirmed?: (
@@ -112,7 +113,6 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     carriedProposals?: unknown
     inlineDayPreview?: boolean
     inputReplacement?: React.ReactNode
-    emptyState?: React.ReactNode
     error?: Error
     onRetry?: () => void
   }) => {
@@ -125,8 +125,7 @@ vi.mock('@/components/chat/chat-messages-panel', () => ({
     capturedCarriedProposals = carriedProposals
     capturedInlineDayPreview = inlineDayPreview
     return (
-      <form data-testid="surface-form" onSubmit={handleSubmit}>
-        {emptyState}
+      <form data-testid="surface-form" data-loading={String(isLoading)} onSubmit={handleSubmit}>
         {messages.map((m) => (
           <div key={m.id} data-testid="message">
             {messageText(m)}
@@ -281,6 +280,182 @@ describe('ChatSurface', () => {
       { text: 'hi there' },
       { body: { conversationId: 'new-id' } },
     )
+  })
+
+  describe('one send at a time', () => {
+    interface Deferred {
+      readonly promise: Promise<{ id: string }>
+      readonly resolve: (value: { id: string }) => void
+      readonly reject: (reason: Error) => void
+    }
+
+    function deferred(): Deferred {
+      let resolve!: (value: { id: string }) => void
+      let reject!: (reason: Error) => void
+      const promise = new Promise<{ id: string }>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    function type(text: string): void {
+      fireEvent.change(screen.getByLabelText('chat input'), { target: { value: text } })
+    }
+
+    // The panel hands back the surface's submit, whose promise the form ignores.
+    function submitNow(): Promise<void> {
+      return Promise.resolve(capturedPanelSubmit?.())
+    }
+
+    it('creates and sends once when the same submit fires twice during the create', async () => {
+      const create = deferred()
+      const onEnsureConversation = vi.fn(() => create.promise)
+      renderSurface({ conversation: null, onEnsureConversation })
+      type('hello')
+      // Two presses inside one frame: both handlers still see the typed text.
+      const press = capturedPanelSubmit
+      await act(async () => {
+        void press?.()
+        void press?.()
+        create.resolve({ id: 'new-id' })
+        await create.promise
+      })
+      expect(onEnsureConversation).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).toHaveBeenCalledWith(
+        { text: 'hello' },
+        { body: { conversationId: 'new-id' } },
+      )
+    })
+
+    it('ignores a message typed and submitted while the create is still in flight', async () => {
+      const create = deferred()
+      const onEnsureConversation = vi.fn(() => create.promise)
+      renderSurface({ conversation: null, onEnsureConversation })
+      type('hello')
+      fireEvent.submit(screen.getByTestId('surface-form'))
+      type('again')
+      fireEvent.submit(screen.getByTestId('surface-form'))
+      await act(async () => {
+        create.resolve({ id: 'new-id' })
+        await create.promise
+      })
+      expect(onEnsureConversation).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).toHaveBeenCalledWith(
+        { text: 'hello' },
+        { body: { conversationId: 'new-id' } },
+      )
+      // What was typed meanwhile is still there to send next.
+      expect(screen.getByLabelText('chat input')).toHaveValue('again')
+    })
+
+    it('clears the composer and reads as loading before the create returns', async () => {
+      const create = deferred()
+      renderSurface({ conversation: null, onEnsureConversation: () => create.promise })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
+      type('hello')
+      fireEvent.submit(screen.getByTestId('surface-form'))
+      expect(screen.getByLabelText('chat input')).toHaveValue('')
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'true')
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      await act(async () => {
+        create.resolve({ id: 'new-id' })
+        await create.promise
+      })
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
+    })
+
+    it('puts the text back when the create fails, and a retry sends it once', async () => {
+      const failure = new Error('create failed')
+      const onEnsureConversation = vi
+        .fn<() => Promise<{ id: string }>>()
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValueOnce({ id: 'new-id' })
+      renderSurface({ conversation: null, onEnsureConversation })
+      type('  hello  ')
+      let thrown: unknown
+      await act(async () => {
+        thrown = await submitNow().catch((error: unknown) => error)
+      })
+      // Still reported: the failure is not swallowed.
+      expect(thrown).toBe(failure)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('  hello  ')
+      expect(screen.getByTestId('surface-form')).toHaveAttribute('data-loading', 'false')
+
+      await act(async () => {
+        await submitNow()
+      })
+      expect(onEnsureConversation).toHaveBeenCalledTimes(2)
+      expect(sendMessageMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).toHaveBeenCalledWith(
+        { text: 'hello' },
+        { body: { conversationId: 'new-id' } },
+      )
+    })
+
+    it('keeps what was typed during a create that then fails', async () => {
+      const create = deferred()
+      renderSurface({ conversation: null, onEnsureConversation: () => create.promise })
+      type('hello')
+      let pending: Promise<unknown> | undefined
+      act(() => {
+        pending = submitNow().catch((error: unknown) => error)
+      })
+      type('newer')
+      await act(async () => {
+        create.reject(new Error('create failed'))
+        await pending
+      })
+      expect(screen.getByLabelText('chat input')).toHaveValue('newer')
+    })
+
+    it('ignores a submit while a reply is still streaming, keeping the text', async () => {
+      useChatStatus = 'streaming'
+      renderSurface()
+      type('one more thing')
+      await act(async () => {
+        await submitNow()
+      })
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(screen.getByLabelText('chat input')).toHaveValue('one more thing')
+    })
+
+    it('sends the next message once the first has gone', async () => {
+      renderSurface()
+      type('first')
+      await act(async () => {
+        await submitNow()
+      })
+      type('second')
+      await act(async () => {
+        await submitNow()
+      })
+      expect(sendMessageMock).toHaveBeenCalledTimes(2)
+      expect(sendMessageMock).toHaveBeenLastCalledWith(
+        { text: 'second' },
+        { body: { conversationId: 'c1' } },
+      )
+    })
+
+    it('lets the next message through after a send that threw', async () => {
+      const failure = new Error('send failed')
+      sendMessageMock.mockRejectedValueOnce(failure)
+      renderSurface()
+      type('first')
+      let thrown: unknown
+      await act(async () => {
+        thrown = await submitNow().catch((error: unknown) => error)
+      })
+      expect(thrown).toBe(failure)
+      type('second')
+      await act(async () => {
+        await submitNow()
+      })
+      expect(sendMessageMock).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('dispatches token-balance-changed on finish and refreshes balance', async () => {
@@ -460,11 +635,6 @@ describe('ChatSurface', () => {
     renderSurface({ onEventProposed, onEventResolved })
     expect(capturedOnEventProposed).toBe(onEventProposed)
     expect(capturedOnEventResolved).toBe(onEventResolved)
-  })
-
-  it('hands the host empty-state extra to the panel', () => {
-    renderSurface({ emptyState: <p data-testid="empty-extra">Recent</p> })
-    expect(screen.getByTestId('empty-extra')).toHaveTextContent('Recent')
   })
 
   it('forwards inlineDayPreview to the panel', () => {

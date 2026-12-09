@@ -189,24 +189,6 @@ describe('ChatMessagesPanel', () => {
     expect(screen.getByText('Ask me anything about your schedule.')).toBeInTheDocument()
   })
 
-  it('shows the host empty-state extra under the greeting until the first message', () => {
-    const extra = <p data-testid="empty-extra">Recent</p>
-    const { rerender } = render(<ChatMessagesPanel messages={[]} {...noopFns} emptyState={extra} />)
-    const greeting = screen.getByText('Ask me anything about your schedule.')
-    expect(
-      greeting.compareDocumentPosition(screen.getByTestId('empty-extra')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy()
-    rerender(
-      <ChatMessagesPanel
-        messages={[textMessage('1', 'user', 'Hello AI')]}
-        {...noopFns}
-        emptyState={extra}
-      />,
-    )
-    expect(screen.queryByTestId('empty-extra')).toBeNull()
-  })
-
   it('renders user message', () => {
     const messages = [textMessage('1', 'user', 'Hello AI')]
     render(<ChatMessagesPanel messages={messages} {...noopFns} />)
@@ -242,6 +224,17 @@ describe('ChatMessagesPanel', () => {
     const textarea = screen.getByRole('textbox')
     fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
     expect(handleSubmit).toHaveBeenCalled()
+  })
+
+  // A reply still on its way: Enter must not start a second send (Send is disabled too).
+  it('does not submit on Enter while loading', () => {
+    const handleSubmit = vi.fn()
+    render(<ChatMessagesPanel messages={[]} {...noopFns} handleSubmit={handleSubmit} isLoading />)
+    const textarea = screen.getByRole('textbox')
+    const notPrevented = fireEvent.keyDown(textarea, { key: 'Enter', shiftKey: false })
+    expect(handleSubmit).not.toHaveBeenCalled()
+    // Still no newline from the bare Enter.
+    expect(notPrevented).toBe(false)
   })
 
   it('does not submit on Shift+Enter', () => {

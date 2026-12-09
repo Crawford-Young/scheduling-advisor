@@ -53,7 +53,7 @@ test('every day column chip opens a popover fully inside a phone viewport', asyn
   for (let index = 0; index < DAYS_PER_WEEK; index++) {
     const title = weekChipTitle(index)
     if (!(await page.getByText(title, { exact: true }).isVisible())) {
-      await page.getByRole('button', { name: 'Next 3 days' }).click()
+      await page.getByRole('button', { name: 'Next 3 days', exact: true }).click()
     }
     await page.getByText(title, { exact: true }).click()
     const popover = page.getByRole('dialog', { name: title })
