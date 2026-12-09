@@ -190,6 +190,19 @@ describe('cap arithmetic', () => {
 
     expect(ledger.worstCaseUsd('m', 1, 0)).toBe(9)
   })
+
+  it('stops counting a settled request towards the in-flight margin of a later hold', () => {
+    const ledger = ledgerAt(path.join(dir(), 'ledger.json'))
+    // No draw, so the whole worst case (5) is reserved above any planned share.
+    const reservation = ledger.reserve('m', 't1', 1, 3)!
+    ledger.settle(reservation, usage(1))
+    // 4 spent: a margin of 6 fills the cap exactly, one of 7 is a dollar over it.
+    const SPENT = 4
+
+    expect(ledger.spentUsd).toBe(SPENT)
+    expect(ledger.holdBlock('c1', 0, 0, (CAP - SPENT + 1) * MICRO)).toBe(false)
+    expect(ledger.holdBlock('c1', 0, 0, (CAP - SPENT) * MICRO)).toBe(true)
+  })
 })
 
 describe('a bill above its reservation stops the run', () => {
