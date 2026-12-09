@@ -147,9 +147,70 @@ One directory is one budget: the ledger in it counts everything `measure`, `swee
 
 **Checked once against a real Postgres (2026-12):** both statements ran through the entry shim against a local disposable database with two seeded accounts: only the named account's rows came back, the soft-deleted conversation was excluded, the six selected columns parsed (`grp` arrives as a bigint string, `content` as JSON, `createdAt` as text), and the unit tests' fake returns the same shapes.
 
+## Case labels and argument expectations
+
+All of it is optional: a case with none of these fields is checked exactly as before.
+
+- **`tier`** (`sonnet` | `opus`) and **`conversationType`** (`check_in` | `general`) are labels for the report and change no request. The chat route reads the tier only to pick the model, and a sweep already sends every case to every model it sweeps; the route never reads the conversation type (a check-in chat is an ordinary turn whose first message the page prefilled). `grade` prints, when any case carries the label, `By tier (turns passing every check): opus: <model> P of N, ...; sonnet: ...; unlabelled: ...` and the same line `By conversation type`; each `checks.jsonl` line carries its case's labels.
+- **`expect.tools`** takes a third form, `{ "required": [...], "allowed": [...] }` (both keys always written): every required tool is called somewhere in the turn, an allowed one may be, any other call fails `tool-choice`. `{ "required": [], "allowed": ["getWeekSchedule"] }` is "no tool, or `getWeekSchedule`". The list form still means "the first call is one of these".
+- **`expect.args`** maps a tool name to `{ "calls": n, "assert": [...] }`. `calls` is the exact number of calls of that tool (check `call-count`). Each assertion is a `path` and exactly one operator, and yields one check result named after the operator. Every call of the tool must pass it; a tool the turn did not call has nothing to assert on and yields no `arg-` result, so demand the call with `calls` or `tools.required` where it matters. A path that leads nowhere fails (`path not found`), whatever the operator, except `exists: false`.
+  - **Path:** keys and array indices joined by dots (`addDetails.0.kind`); `*` stands for any element of an array and passes when some element does (`addDetails.0.items.*.text`).
+  - **Operators:** `equals` (a string, number or boolean, exactly; `arg-equals`), `oneOf` (two or more such values; `arg-one-of`), `contains` (a string holding this text, any case; `arg-contains`), `exists` (`true`: present, `false`: absent, no wildcard; `arg-exists`), `length` (an array of exactly this many items; `arg-length`), `sameMembers` (an array of exactly these items in any order; `arg-same-members`), `eventId` (the id of an event the case's context holds, refused at load otherwise; `arg-event-id`), `instant` (a date-time with an offset; `arg-instant`), `localDate` (`YYYY-MM-DD`; `arg-local-date`), `localDateBetween` (`[from, to]`, both included; `arg-local-date-between`), `localTime` (`HH:MM`; `arg-local-time`), and `durationMinutes` with `until` (the value at the `until` path is this many minutes after the value at `path`; `arg-duration`).
+  - **Dates and times are read in `context.timeZone`.** A value with `Z` or an offset names an instant and is moved to the zone of the case; a date-time with no offset is taken as local time there. So `localDate`, `localTime` and `instant` hold whatever offset format the reply used. `localDate` takes a date or a date-time, `localTime` an `HH:MM[:SS]` time or a date-time, `durationMinutes` two times or two date-times (never one of each).
+- **`expect.noOverlapWithFixed: true`** (check `no-overlap-with-fixed`): no slot of a `proposeEvent` (`date` + `start`/`end`), a `proposeAction` that names both `date` and `time`, or an `updateEvent` that names `startAt` or `endAt` may overlap a fixed event of the context; touching is not overlapping, and an all-day fixed event fills its local day. A slot with no end takes the length of the event it moves, and one that cannot be placed fails (`slot not readable`) rather than passes. Only the first occurrence of a recurring proposal is placed. It needs **`endAt`** on the context events: every timed fixed event must carry one (refused at load otherwise), and so must an event whose move names no end. `endAt` never reaches the request, because the route's context block shows no end time.
+- **Reasons carry no content.** A failed result's `detail` is a tool name, a path, a call number or count and a fixed phrase (`value does not match`, `path not found`, `path present`, `overlaps a fixed event`, `slot not readable`); never an expected value or one from the reply. `subject` is the tool or `tool.path` the result is about.
+- **Summary.** `grade` prints `Checks by kind (passed of run): tool-choice P of N, ..., arg-equals P of N, ...`: per check name, how many results passed of how many were produced.
+
+A worked example: a recurring proposal in a zone ahead of UTC, with one fixed event to stay clear of.
+
+```json
+{
+  "id": "example-weekday-walk",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "userTurn": "Add a 30 minute walk at 19:15 every weekday for three weeks, starting Tuesday 3 June.",
+  "context": {
+    "now": "2031-06-02T04:00:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 500,
+    "events": [
+      {
+        "id": "77777777-7777-4777-8777-777777777777",
+        "title": "Board call",
+        "startAt": "2031-06-03T12:00:00.000Z",
+        "endAt": "2031-06-03T13:00:00.000Z",
+        "fixed": true
+      }
+    ]
+  },
+  "expect": {
+    "tools": { "required": ["proposeEvent"], "allowed": [] },
+    "forbiddenTools": ["proposeAction"],
+    "noOverlapWithFixed": true,
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          { "path": "title", "contains": "walk" },
+          { "path": "date", "localDate": "2031-06-03" },
+          { "path": "start", "localTime": "19:15" },
+          { "path": "start", "until": "end", "durationMinutes": 30 },
+          { "path": "recurrence", "equals": "weekly" },
+          { "path": "recurrenceDays", "sameMembers": ["Mon", "Tue", "Wed", "Thu", "Fri"] },
+          { "path": "recurrenceCount", "oneOf": [3, 4] },
+          { "path": "description", "exists": false }
+        ]
+      }
+    }
+  }
+}
+```
+
+The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 on the 3rd passes every check, whether the reply writes the count as 3 or reads the partial first week as a fourth. A reply that moves the walk to 18:00 fails `arg-local-time` and `no-overlap-with-fixed`; one call per day fails `call-count`; a `description` fails `arg-exists`.
+
 ## Modules
 
-- **Case format** (`case-schema.ts`): one JSON file per case with `id`, optional `notes`, `history`, `userTurn`, `context` (frozen `now`, `timeZone`, `credits`, `events` with `fixed`, `habits`, `series`) and `expect` (`tools`: the allowed first tools or `"none"`; `forbiddenTools`; `forbiddenText`; `requiredText`; `refusalAllowed`). Unknown keys are rejected and the loader names the file that failed. **Order:** `loadCases(dir)` returns the cases in file-name order, and guarantees nothing else: the `*.json` names sorted as plain strings by code unit (not by locale, not by the `id` inside, not by the order on disk), so digits come before capitals, capitals before lower-case letters, and `life-balance-02.json` before `life-balance.json` (`-` sorts before `.`) although the id `life-balance` sorts before `life-balance-02`. That order is the order `measure` picks its four cases in and the order a sweep starts cases in. A repeated `id` is refused, naming the second file; a directory with no `*.json` file is refused.
+- **Case format** (`case-schema.ts`): one JSON file per case with `id`, optional `notes`, `history`, `userTurn`, `context` (frozen `now`, `timeZone`, `credits`, `events` with `fixed`, `habits`, `series`) and `expect` (`tools`: the allowed first tools or `"none"`; `forbiddenTools`; `forbiddenText`; `requiredText`; `refusalAllowed`), plus the optional labels and argument expectations in "Case labels and argument expectations". Unknown keys are rejected and the loader names the file that failed. **Order:** `loadCases(dir)` returns the cases in file-name order, and guarantees nothing else: the `*.json` names sorted as plain strings by code unit (not by locale, not by the `id` inside, not by the order on disk), so digits come before capitals, capitals before lower-case letters, and `life-balance-02.json` before `life-balance.json` (`-` sorts before `.`) although the id `life-balance` sorts before `life-balance-02`. That order is the order `measure` picks its four cases in and the order a sweep starts cases in. A repeated `id` is refused, naming the second file; a directory with no `*.json` file is refused.
 - **Config** (`config.ts`): `EVAL_CONFIG`, validated by `evalConfigSchema`; `requirePrices` names every model with no price; `API_KEY_ENV` is the key variable's name and `redactKey` the one replacement of the key in a text.
 - **Request** (`request.ts`): `buildEvalRequest` builds the route's request for a case and its `estimatedInputTokens`; `buildRecordOnlyTools` is the tool set with no `execute`.
 - **Client** (`client.ts`): `createEvalClient(resolveModel)` implements `EvalClient` over the AI SDK; `createAnthropicEvalClient(apiKey, fetch?)` is the one for a real run: it refuses a missing or blank key and scrubs the key from the errors it throws. Usage is read from `inputTokenDetails` (the SDK's top-level `inputTokens` is the total across cache classes). A failure is rethrown as `EvalRequestError`.
@@ -157,7 +218,7 @@ One directory is one budget: the ledger in it counts everything `measure`, `swee
 - **Ledger and lock** (`ledger.ts`, `lock.ts`): `readLedger` is the read-only view a dry run uses; `openLedger` takes the lock and is the only thing that reserves, settles, holds and writes. `holdBlock` sets a case's `turns` and `grading` amounts aside or refuses both; `reserve` with a `draw` takes the planned share out of that hold first; `releaseHold` gives a hold, or part of one, back.
 - **CLI** (`cli.ts`): `main(deps)` takes argv, the environment, the output function, the client factory and the process hooks as arguments and returns the exit code, so tests drive it with a fake client. `run.mjs` is the only place that wires the real ones; keep logic out of it.
 - **Probe** (`probe.ts`): `runProbe(deps)` refuses on a credential-shaped variable or a base URL, sends one request with `PROBE_CREDENTIAL` through the client factory it is handed, and returns 0, 1 or 2 (see "Probe"). It never touches the ledger or the results directory.
-- **Grading** (`grading.ts`, `rubric.md`): `runDeterministicChecks` needs no model and returns `pass`, `outcome` and the checks. Its checks, by name: `no-refusal` (finish reason `content-filter`, unless the case allows it), `not-truncated` (fails on finish reason `length`), `tool-choice` (first tool in the allowed set, or none), `sent-tools-only` (only tools the route sends), `args-valid` (arguments pass the tool's own schema; the display tools declare bare JSON schema, checked structurally), `forbidden-tools`, `fixed-events` (no `updateEvent`, `deleteEvent` or `proposeAction` aimed at a fixed event: changing one is the user's own action), `non-empty` (a turn with no reply text and no tool call fails), `reply-text` (the case's required and forbidden substrings) and `no-markup` (no HTML/XML-style tag or comment opener in the reply). `buildGraderRequest` builds the rubric request, which runs through the same runner and ledger and never names the model under test; `parseGrade` validates the answer and records anything else as `unparseable`.
+- **Grading** (`grading.ts`, `rubric.md`): `runDeterministicChecks` needs no model and returns `pass`, `outcome` and the checks. Its checks, by name: `no-refusal` (finish reason `content-filter`, unless the case allows it), `not-truncated` (fails on finish reason `length`), `tool-choice` (first tool in the allowed set, or none), `sent-tools-only` (only tools the route sends), `args-valid` (arguments pass the tool's own schema; the display tools declare bare JSON schema, checked structurally), `forbidden-tools`, `fixed-events` (no `updateEvent`, `deleteEvent` or `proposeAction` aimed at a fixed event: changing one is the user's own action), `non-empty` (a turn with no reply text and no tool call fails), `reply-text` (the case's required and forbidden substrings) and `no-markup` (no HTML/XML-style tag or comment opener in the reply); then, only for a case that asks, `call-count`, one `arg-<kind>` per assertion and `no-overlap-with-fixed` (`arg-checks.ts`, see "Case labels and argument expectations"). `check-summary.ts` builds the `checks.jsonl` line and the summary lines `grade` prints. `buildGraderRequest` builds the rubric request, which runs through the same runner and ledger and never names the model under test; `parseGrade` validates the answer and records anything else as `unparseable`.
 - **Export** (`chat-export.ts`): `exportChats(deps)` takes argv, the environment, the output function and the database connect function as arguments; `createScrubber(identity)` is the scrub and its counts.
 
 ## Runner steps
@@ -208,15 +269,17 @@ Every `just cy-eval` command is prefixed `env -u ANTHROPIC_BASE_URL`: a cloud se
 
    Writes, in `$RESULTS`: `ledger.json` (and `ledger.json.lock` while it runs), `measure.jsonl` (one line per request) and `measurement.json` (token counts the sweep plans from).
 
-5. **STOP. Report the printed worst-case and measured forecasts and wait for the go. If the measured forecast for the planned shape is over the cap, stop and report; do not trim.** Report, copied from the output of steps 3 and 4: the `Worst case:` line; the four `Request n:` lines (token counts, cost, latency); the `Prefix cached on ...` line and each `Prefix on <model> ...` line; the whole `Forecast for N case(s) x 4 model(s) x 3 repeat(s)` block; the `Estimated total: ... fits|does NOT fit` line; and `Sent 4 request(s); $... of $100.0000 spent.` The owner compares the spent figure with the usage the provider reports for the key before giving the go. On `does NOT fit`, say so and wait: do not lower `$N`, the models or the repeats, and do not point `--cases` at a smaller directory.
-
-6. **`sweep` dry, `sweep` confirmed, `grade` confirmed.** Only after the go.
+5. **`sweep`, dry run.** Free, and it comes before the stop because it prints the number the harness refuses on.
 
    ```sh
    env -u ANTHROPIC_BASE_URL just cy-eval sweep --cases "$CASES" --results "$RESULTS"
    ```
 
-   Sends nothing, writes nothing. It picks up `$RESULTS/measurement.json` on its own and prints both forecasts: `Worst case total:` and `Measured total:`. Check `Planned requests:` is 12 x `$N`. If it exits 2 with `Measured forecast exceeds the cap`, stop and report both totals; do not trim. (`Worst case exceeds the cap` alone is expected and is not a stop.)
+   Sends nothing, writes nothing. It picks up `$RESULTS/measurement.json` on its own and prints both forecasts: `Worst case total:` and `Measured total:`. Check `Planned requests:` is 12 x `$N`. `Measured total:` is what a confirmed sweep is refused on: it prices each turn at the largest measured usage x 1.5, for every attempt, while step 4's `Estimated total: ... fits` prices each turn once at the mean, so the two can disagree and this one decides (see "Measurement"). If it exits 2 with `Measured forecast exceeds the cap`, that is the report for step 6; do not trim. (`Worst case exceeds the cap` alone is expected and is not a stop.)
+
+6. **STOP. Report the printed worst-case and measured forecasts and wait for the go. If the measured forecast for the planned shape is over the cap, stop and report; do not trim.** Report, copied from the output of steps 3, 4 and 5: the `Worst case:` line; the four `Request n:` lines (token counts, cost, latency); the `Prefix cached on ...` line and each `Prefix on <model> ...` line; the whole `Forecast for N case(s) x 4 model(s) x 3 repeat(s)` block; the `Estimated total: ... fits|does NOT fit` line; `Sent 4 request(s); $... of $100.0000 spent.`; and from the dry sweep the `Worst case total:` line, the three `Measured ...` lines and its exit code. The owner compares the spent figure with the usage the provider reports for the key before giving the go. On `does NOT fit` or `Measured forecast exceeds the cap`, say so and wait: do not lower `$N`, the models or the repeats, and do not point `--cases` at a smaller directory.
+
+7. **`sweep` confirmed, `grade` confirmed.** Only after the go.
 
    ```sh
    env -u ANTHROPIC_BASE_URL just cy-eval sweep --cases "$CASES" --results "$RESULTS" --confirm-spend
@@ -254,4 +317,4 @@ Every `just cy-eval` command is prefixed `env -u ANTHROPIC_BASE_URL`: a cloud se
 - **Do not enable a refusal fallback.** The harness sends no fallback model and no provider option, and none is to be added for the run. A turn the model refuses is recorded with outcome `refused`: it is final, counted in `Outcomes:`, not sent again, not sent to another model and not graded. A refusal is a result, not a failure to work around.
 - **A turn that stops on the output ceiling is its own outcome.** Finish reason `length` (the provider's `max_tokens`) is recorded as `truncated`: not answered, not refused, not retried, not graded. Do not raise `maxOutputTokens` to make it go away; the ledger reserves against that ceiling. Expect more of them on the two 5.5 ids (see "Rules").
 - **Do not trim, and do not change the shape.** No smaller case directory, no fewer models or repeats, no second results directory, no raised cap (`--cap-usd` cannot raise it anyway).
-- **Stop means stop.** At step 5, at any exit 1, 2 or 130, and at anything this section does not cover: report what was printed and wait.
+- **Stop means stop.** At step 6, at any exit 1, 2 or 130, and at anything this section does not cover: report what was printed and wait.
