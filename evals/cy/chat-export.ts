@@ -59,6 +59,7 @@ export const SCRUB_RULES = [
   'ownName',
   'date',
   'confirmedLine',
+  'confirmLine',
   'denyLine',
 ] as const
 
@@ -218,6 +219,8 @@ const STREET_WORDS_CAPITALISED = [
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
 const CONFIRMED_LINE =
   /^\[CONFIRMED\] (.*) — (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})–(\d{2}:\d{2})( \(recurring\))?$/
+/** The line the action card writes: `[CONFIRM] <the proposed action, in the model's words>`. */
+const CONFIRM_LINE = /^\[CONFIRM\] (.*)$/
 const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
 const WHITESPACE = /\s+/
@@ -359,9 +362,9 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
   }
 
   /**
-   * The two lines the approval card writes keep their fixed wording: only the
-   * free text in them (the title, the reason) is scrubbed, and the date moves
-   * with the rest of the conversation.
+   * The three lines the approval cards write keep their fixed wording: only
+   * the free text in them (the title, the action, the reason) is scrubbed, and
+   * the date moves with the rest of the conversation.
    */
   function scrubLine(line: string, shiftDays: number): string {
     const confirmed = CONFIRMED_LINE.exec(line)
@@ -377,6 +380,12 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
       const shifted = shiftIsoDate(date, shiftDays)
       if (shifted !== date) counts.date += 1
       return `[CONFIRMED] ${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
+    }
+    const confirm = CONFIRM_LINE.exec(line)
+    if (confirm) {
+      counts.confirmLine += 1
+      // The pattern matched, so its one group (the action, possibly empty) exists.
+      return `[CONFIRM] ${scrubFreeText(confirm[1]!, shiftDays)}`
     }
     const denied = DENY_LINE.exec(line)
     if (denied) {

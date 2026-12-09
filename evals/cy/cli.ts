@@ -596,6 +596,13 @@ async function run(
   )
   out(`Cap: ${usd(view.capUsd)} (${usd(view.spentUsd)} spent so far in ${options.resultsDir})`)
   out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
+  // Said, never refused: the cap is held request by request, by `reserve`. Written
+  // like the ledger's own check, so anything but a proven fit is reported.
+  if (!(view.spentUsd + worstCase <= view.capUsd)) {
+    out(
+      `Worst case exceeds the cap (${usd(worstCase)} worst case + ${usd(view.spentUsd)} spent is above ${usd(view.capUsd)}): the run stops at the cap, possibly before every request is sent. Each request is reserved in full before it is sent, so the cap holds; a re-run resumes what was left.`,
+    )
+  }
   if (!options.confirmSpend) {
     out(
       'Dry run: nothing was sent and nothing was written. Add --confirm-spend to send these requests.',

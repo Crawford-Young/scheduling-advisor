@@ -52,6 +52,9 @@ const CONFIG: EvalConfig = {
 }
 // 2 cases x 2 repeats x 2 models.
 const SWEEP_TURNS = 8
+/** Far above the worst case of every plan in this file. */
+const ROOMY_CAP_USD = 100_000
+const WORST_CASE_ABOVE_CAP = 'Worst case exceeds the cap'
 // 100 input + 600 cache read + 50 output at the prices above.
 const USAGE: TokenUsage = {
   inputTokens: 100,
@@ -549,6 +552,64 @@ describe('cy-eval sweep', () => {
     expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
     expect(h.sent).toHaveLength(recorded)
     expect(h.jsonl('turns.jsonl')).toHaveLength(recorded)
+  })
+
+  it('says on a dry run that a worst case above the cap stops the run at the cap', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--cap-usd', '50'])).toBe(EXIT_OK)
+
+    expect(h.sent).toEqual([])
+    expect(existsSync(h.results)).toBe(false)
+    const worstCase = h.lines.find((line) => line.startsWith('Worst case: $'))
+    expect(worstCase).toBeDefined()
+    expect(Number(/^Worst case: \$([\d.]+)/.exec(worstCase!)![1])).toBeGreaterThan(50)
+    const warning = h.lines.find((line) => line.startsWith(WORST_CASE_ABOVE_CAP))
+    expect(warning).toContain('$50.0000')
+    expect(warning).toContain('the run stops at the cap, possibly before every request is sent')
+    expect(h.lines.indexOf(warning!)).toBe(h.lines.indexOf(worstCase!) + 1)
+    expect(h.output()).toContain('Dry run')
+  })
+
+  it('counts what the directory already spent when it compares the worst case with the cap', async () => {
+    const roomy = { ...CONFIG, capUsd: ROOMY_CAP_USD }
+    const fresh = harness()
+    expect(await fresh.run(['sweep'], { config: roomy })).toBe(EXIT_OK)
+    expect(fresh.output()).not.toContain(WORST_CASE_ABOVE_CAP)
+
+    // The same plan and cap, with all but one dollar of the cap already spent here.
+    const spent = harness()
+    const spentMicroUsd = (ROOMY_CAP_USD - 1) * MICRO
+    mkdirSync(spent.results, { recursive: true })
+    writeFileSync(
+      path.join(spent.results, 'ledger.json'),
+      JSON.stringify({
+        ...LEDGER_BODY,
+        capMicroUsd: ROOMY_CAP_USD * MICRO,
+        spentMicroUsd,
+        open: [],
+        entries: [{ ...LEDGER_BODY.entries[0], costMicroUsd: spentMicroUsd }],
+      }),
+    )
+    expect(await spent.run(['sweep'], { config: roomy })).toBe(EXIT_OK)
+    expect(spent.output()).toContain(WORST_CASE_ABOVE_CAP)
+  })
+
+  it('starts a confirmed run whose worst case is above the cap and stops it at the cap', async () => {
+    // No usage comes back, so every request is charged its full reservation.
+    const h = harness(silentReply)
+    const args = ['sweep', '--confirm-spend', '--cap-usd', '50', '--concurrency', '1']
+
+    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+
+    expect(h.output()).toContain(WORST_CASE_ABOVE_CAP)
+    expect(h.output()).not.toContain('Refused')
+    // Not refused outright: requests went out, each one reserved first, until one no longer fit.
+    expect(h.sent.length).toBeGreaterThan(0)
+    expect(h.sent.length).toBeLessThan(SWEEP_TURNS)
+    expect(h.jsonl('turns.jsonl')).toHaveLength(h.sent.length)
+    expect(h.ledger().spentUsd).toBeLessThanOrEqual(50)
+    expect(h.output()).toContain(`Spend cap reached: ${SWEEP_TURNS - h.sent.length} request(s)`)
   })
 
   it('records a failed turn, retries it on resume, and never writes the key', async () => {

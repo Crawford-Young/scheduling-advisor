@@ -407,9 +407,35 @@ describe('scrub rules', () => {
     )
   })
 
+  it('keeps a [CONFIRM] line as its template and scrubs the action', () => {
+    const scrubber = createScrubber(IDENTITY)
+    expect(
+      scrubber.scrub(
+        '[CONFIRM] Delete the call with pat@elsewhere.test on 2026-03-04',
+        FIXED_SHIFT_DAYS,
+      ),
+    ).toBe('[CONFIRM] Delete the call with [EMAIL] on 2026-02-11')
+    expect(scrubber.scrub('[CONFIRM] ', FIXED_SHIFT_DAYS)).toBe('[CONFIRM] ')
+    expect(scrubber.counts).toMatchObject({ confirmLine: 2, confirmedLine: 0, email: 1, date: 1 })
+  })
+
+  it('never reads the fixed word of a template line as the account name or username', () => {
+    const scrubber = createScrubber({ name: 'Deny Confirmed', username: 'confirm', email: EMAIL })
+    expect(scrubber.scrub('[CONFIRM] confirm with Deny', FIXED_SHIFT_DAYS)).toBe(
+      '[CONFIRM] [OWN_USERNAME] with [OWN_NAME]',
+    )
+    expect(scrubber.scrub('[DENY] reason: confirmed', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] reason: [OWN_NAME]',
+    )
+    expect(scrubber.scrub('[CONFIRMED] Confirm — 2026-03-04 09:00–10:00', FIXED_SHIFT_DAYS)).toBe(
+      '[CONFIRMED] [OWN_USERNAME] — 2026-02-11 09:00–10:00',
+    )
+  })
+
   it('scrubs a line that only starts like a template with the ordinary rules', () => {
     expect(scrub('[CONFIRMED] see @patfriend')).toBe('[CONFIRMED] see [HANDLE]')
     expect(scrub('[DENY] because of @patfriend')).toBe('[DENY] because of [HANDLE]')
+    expect(scrub('[CONFIRM]: see @patfriend')).toBe('[CONFIRM]: see [HANDLE]')
   })
 
   it('scrubs every line of a message', () => {
@@ -423,6 +449,7 @@ describe('scrub rules', () => {
     scrubber.scrub(FIRST_TEXT, FIXED_SHIFT_DAYS)
     scrubber.scrub('[CONFIRMED] Dentist — 2026-03-04 09:00–10:00', FIXED_SHIFT_DAYS)
     scrubber.scrub('[DENY] reason: no', FIXED_SHIFT_DAYS)
+    scrubber.scrub('[CONFIRM] Move the run', FIXED_SHIFT_DAYS)
     expect(scrubber.counts).toEqual({
       url: 1,
       ownEmail: 1,
@@ -436,6 +463,7 @@ describe('scrub rules', () => {
       ownName: 1,
       date: 2,
       confirmedLine: 1,
+      confirmLine: 1,
       denyLine: 1,
     })
     expect(Object.keys(scrubber.counts)).toEqual([...SCRUB_RULES])
