@@ -1171,6 +1171,49 @@ describe('a series row fixed between the two statements of a series write', () =
   })
 })
 
+describe('an occurrence fixed between the two statements of a series write', () => {
+  // A past occurrence, which the occurrences' statement never reaches: only
+  // the series row's no-fixed-occurrence condition sees it.
+  async function seriesWithPast(): Promise<{ id: string; named: EventRow; past: EventRow }> {
+    const id = await seedSeries()
+    const named = await seedEvent({
+      seriesId: id,
+      startAt: hoursFromNow(24),
+      endAt: hoursFromNow(25),
+    })
+    const past = await seedEvent({ seriesId: id, status: 'completed' })
+    return { id, named, past }
+  }
+
+  it('update_event: the series row’s UPDATE writes nothing once an occurrence is fixed', async () => {
+    const { id, named, past } = await seriesWithPast()
+    const before = await seriesRowOf(id)
+    const raced = justBefore(SERIES_ROW_UPDATE, () => changeEvent(past.id, { fixed: true }))
+
+    const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expect(await seriesRowOf(id)).toEqual(before)
+    expect(await eventRow(past.id)).toMatchObject({ title: 'Seeded', fixed: true })
+    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+  })
+
+  it('delete_event: the series row’s DELETE keeps the row once an occurrence is fixed', async () => {
+    const { id, named, past } = await seriesWithPast()
+    const before = await seriesRowOf(id)
+    const raced = justBefore(SERIES_ROW_DELETE, () => changeEvent(past.id, { fixed: true }))
+
+    const reply = await call('delete_event', { id: named.id, scope: 'series' })
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
+    expect(await seriesRowOf(id)).toEqual(before)
+    expect(await eventRow(past.id)).toMatchObject({ seriesId: id, fixed: true })
+    expect(await eventRow(named.id)).toBeUndefined()
+  })
+})
+
 interface RacedCheckIn {
   readonly what: string
   readonly seed: NewEvent
