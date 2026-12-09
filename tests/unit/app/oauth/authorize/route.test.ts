@@ -19,11 +19,13 @@ vi.mock('@/server/oauth/authorize', () => ({ handleAuthorize: mockHandle }))
 vi.mock('@/server/oauth/authorize-seams', () => ({
   resolveAuthorizeClient: vi.fn(),
   limitAuthorize: vi.fn(),
+  limitAuthorizePage: vi.fn(),
 }))
 
 const routeModule = await import('@/app/oauth/authorize/route')
 const { GET } = routeModule
-const { limitAuthorize, resolveAuthorizeClient } = await import('@/server/oauth/authorize-seams')
+const { limitAuthorize, limitAuthorizePage, resolveAuthorizeClient } =
+  await import('@/server/oauth/authorize-seams')
 const { consentKey } = await import('@/server/oauth/consent-cookie')
 type Deps = import('@/server/oauth/authorize').AuthorizeDeps
 
@@ -51,9 +53,8 @@ describe('GET /oauth/authorize', () => {
     expect(mockHandle).toHaveBeenCalledOnce()
   })
 
-  it('resolves clients through the CIMD-ready seam and limits through the fail-closed one', async () => {
+  it('resolves clients through the CIMD-ready seam', async () => {
     const { deps } = await callGet()
-    expect(deps.rateLimit).toBe(limitAuthorize)
     vi.mocked(resolveAuthorizeClient).mockResolvedValue(null)
     await expect(deps.resolveClient('dcr_abc')).resolves.toBeNull()
     expect(resolveAuthorizeClient).toHaveBeenCalledWith('dcr_abc', 'unknown')
@@ -67,6 +68,17 @@ describe('GET /oauth/authorize', () => {
       'https://client.example/meta.json',
       '203.0.113.9',
     )
+  })
+
+  // Never per user: a cross-site page could navigate a signed-in person here
+  // until their consent bucket ran dry. The consent POST spends that one.
+  it("limits the page on the caller's IP through the fail-closed seam, never per user", async () => {
+    await GET(new Request(URL_IN, { headers: { 'x-forwarded-for': '10.0.0.1, 203.0.113.9' } }))
+    const [, deps] = mockHandle.mock.lastCall as [URL, Deps]
+    vi.mocked(limitAuthorizePage).mockResolvedValue('limited')
+    await expect(deps.rateLimit()).resolves.toBe('limited')
+    expect(limitAuthorizePage).toHaveBeenCalledWith('203.0.113.9')
+    expect(limitAuthorize).not.toHaveBeenCalled()
   })
 
   it('signs the consent cookie with the key derived from AUTH_SECRET', async () => {

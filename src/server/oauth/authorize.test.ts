@@ -281,7 +281,14 @@ describe('signed in', () => {
       state: 'st-123',
       expiresAt: NOW + 600,
     })
-    expect(rateLimit).toHaveBeenCalledWith('user-1')
+    expect(rateLimit).toHaveBeenCalledOnce()
+  })
+
+  // A cross-site page can navigate a signed-in person here at will: the GET
+  // must never spend their per-user bucket, which the consent POST holds.
+  it('limits the page without naming the user: the per-user bucket is not spent here', async () => {
+    await handleAuthorize(withParams({}), deps)
+    expect(rateLimit.mock.calls).toEqual([[]])
   })
 
   it('asks for all three scopes when scope is absent, and the MCP resource when resource is', async () => {

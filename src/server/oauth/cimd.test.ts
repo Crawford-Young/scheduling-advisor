@@ -83,6 +83,8 @@ describe('isBlockedAddress (SSRF table, §11)', () => {
     ['::ffff:169.254.169.254', 'IPv4-mapped metadata'],
     ['::ffff:8.8.8.8', 'any IPv4-mapped address'],
     ['64:ff9b::a9fe:a9fe', 'NAT64 of metadata'],
+    ['::ffff:0:7f00:1', 'SIIT-translated loopback (::ffff:0:0:0/96)'],
+    ['::ffff:0:a9fe:a9fe', 'SIIT-translated metadata'],
     ['fe80::1', 'IPv6 link-local'],
     ['fc00::1', 'unique local'],
     ['fd00:ec2::254', 'AWS IPv6 metadata (unique local)'],

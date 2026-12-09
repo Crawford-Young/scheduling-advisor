@@ -423,8 +423,10 @@ describe('the verifier query', () => {
     expect(text).toMatch(INTERSECTED_SCOPES)
     expect(text).not.toMatch(/t\.scopes,/)
     expect(text).toMatch(
-      /join oauth_grants g on g.id = t.grant_id and g.user_id = t.user_id and g.revoked_at is null join users u on u.id = t.user_id where t.token_hash = \$1 and t.kind = 'access' and t.revoked_at is null and t.expires_at > now\(\) and t.resource = \$2$/,
+      /join oauth_grants g on g.id = t.grant_id and g.user_id = t.user_id and g.revoked_at is null join users u on u.id = t.user_id where t.token_hash = \$1 and t.kind = 'access' and t.revoked_at is null and t.expires_at > now\(\) and t.family_expires_at > now\(\) and t.resource = \$2$/,
     )
+    // Never past the family cap: the reported expiry is the earlier of the two.
+    expect(text).toContain('least(t.expires_at, t.family_expires_at) as expires_at')
     expect(params).toEqual(['h', RESOURCE])
   })
 })

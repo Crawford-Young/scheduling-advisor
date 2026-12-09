@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Upstash limiters, the cores and `after` are stubbed.
 
 const limiters = vi.hoisted(() => ({
-  mcpIpRatelimit: { limit: vi.fn() },
+  mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
@@ -160,11 +160,13 @@ async function runAfterTasks(): Promise<void> {
 }
 
 const outage = (): Promise<never> => Promise.reject(new Error('upstash down'))
+const IP_BUDGET_LEFT = { remaining: 120, reset: 0, limit: 120 }
 
 beforeEach(() => {
   vi.clearAllMocks()
   afterTasks.length = 0
   for (const limiter of Object.values(limiters)) limiter.limit.mockResolvedValue({ success: true })
+  limiters.mcpIpRatelimit.getRemaining.mockResolvedValue(IP_BUDGET_LEFT)
   store.findAccessToken.mockResolvedValue(RECORD)
   store.touchGrant.mockResolvedValue(true)
   store.reserveAuditRow.mockResolvedValue('audit-row-1')
@@ -375,14 +377,14 @@ describe('rate limits (design §9)', () => {
 })
 
 describe('limiter order: user, then token, then the shared client bucket', () => {
-  it('checks the caller IP, then the user, then the token, then the client', async () => {
+  it('peeks the caller IP, then checks the user, then the token, then the client', async () => {
     await handleMcp(mcpRequest(toolCall('get_habits', {})))
     const order = [
-      limiters.mcpIpRatelimit,
-      limiters.mcpReadRatelimit,
-      limiters.mcpTokenRatelimit,
-      limiters.mcpClientRatelimit,
-    ].map((limiter) => limiter.limit.mock.invocationCallOrder[0] ?? Number.NaN)
+      limiters.mcpIpRatelimit.getRemaining,
+      limiters.mcpReadRatelimit.limit,
+      limiters.mcpTokenRatelimit.limit,
+      limiters.mcpClientRatelimit.limit,
+    ].map((check) => check.mock.invocationCallOrder[0] ?? Number.NaN)
     expect(order.every(Number.isFinite)).toBe(true)
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
@@ -405,32 +407,67 @@ describe('limiter order: user, then token, then the shared client bucket', () =>
 
 describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups', () => {
   const IP = '203.0.113.7'
+  const fromIp = (headers: Readonly<Record<string, string>> = {}): Request =>
+    mcpRequest(toolCall('get_habits', {}), { headers: { 'x-forwarded-for': IP, ...headers } })
 
-  it('answers 429 with Retry-After 60 before any token lookup when the IP is over', async () => {
-    limiters.mcpIpRatelimit.limit.mockResolvedValueOnce({ success: false })
-    const response = await handleMcp(
-      mcpRequest(toolCall('get_habits', {}), { headers: { 'x-forwarded-for': IP } }),
-    )
+  it('answers 429 with Retry-After 60 before any token lookup once the IP is spent', async () => {
+    limiters.mcpIpRatelimit.getRemaining.mockResolvedValueOnce({ ...IP_BUDGET_LEFT, remaining: 0 })
+    const response = await handleMcp(fromIp())
     expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
     expect(response.headers.get('Retry-After')).toBe('60')
     expect((await replyOf(response)).error?.message).toBeTruthy()
-    expect(limiters.mcpIpRatelimit.limit).toHaveBeenCalledWith(`mcp:ip:${IP}`)
+    expect(limiters.mcpIpRatelimit.getRemaining).toHaveBeenCalledWith(`mcp:ip:${IP}`)
     expect(store.findAccessToken).not.toHaveBeenCalled()
     expect(afterTasks).toHaveLength(0)
   })
 
+  // Hosted clients share egress IPs: one busy user must not lock out the rest.
+  it('a valid token never spends the IP budget', async () => {
+    for (let i = 0; i < 3; i += 1) expect((await handleMcp(fromIp())).status).toBe(HTTP_OK)
+    expect(limiters.mcpIpRatelimit.getRemaining).toHaveBeenCalledTimes(3)
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('an unknown token spends one unit of the IP budget', async () => {
+    store.findAccessToken.mockResolvedValueOnce(null)
+    expect((await handleMcp(fromIp())).status).toBe(HTTP_UNAUTHORIZED)
+    expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+  })
+
+  it('a malformed bearer spends one unit of the IP budget without a lookup', async () => {
+    const response = await handleMcp(fromIp({ authorization: 'Bearer not-a-cybond-token' }))
+    expect(response.status).toBe(HTTP_UNAUTHORIZED)
+    expect(store.findAccessToken).not.toHaveBeenCalled()
+    expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+  })
+
+  it('a store fault is not a failed bearer: it spends no IP budget', async () => {
+    store.findAccessToken.mockRejectedValueOnce(new Error('connection reset'))
+    expect((await handleMcp(fromIp())).status).toBe(HTTP_SERVER_ERROR)
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+  })
+
   it('fails open: a limiter outage still serves the read', async () => {
-    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
-    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    limiters.mcpIpRatelimit.getRemaining.mockImplementation(outage)
+    const response = await handleMcp(fromIp())
     expect(response.status).toBe(HTTP_OK)
     expect(store.findAccessToken).toHaveBeenCalled()
     expect(getHabitsFor).toHaveBeenCalledWith(USER, expect.anything())
   })
 
+  it('fails open on the spend too: a bad token still gets its 401 challenge', async () => {
+    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
+    store.findAccessToken.mockResolvedValueOnce(null)
+    const response = await handleMcp(fromIp())
+    expect(response.status).toBe(HTTP_UNAUTHORIZED)
+    expect(response.headers.get('WWW-Authenticate')).toContain('invalid_token')
+  })
+
   it('spends no IP budget on the discovery challenge (no Authorization header)', async () => {
-    const request = mcpRequest(toolCall('get_habits', {}))
+    const request = fromIp()
     request.headers.delete('authorization')
     expect((await handleMcp(request)).status).toBe(HTTP_UNAUTHORIZED)
+    expect(limiters.mcpIpRatelimit.getRemaining).not.toHaveBeenCalled()
     expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
   })
 })

@@ -9,7 +9,7 @@ import {
   oauthRevokeRatelimit,
   oauthTokenRatelimit,
 } from '@/lib/redis'
-import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
+import { checkRateLimit, peekRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 
 // The authorization server's rate-limit seams (design §9,
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
@@ -49,11 +49,22 @@ export function revokeLimit(ip: string): Promise<RateLimitOutcome> {
 }
 
 /**
- * `/api/mcp`, each bearer request from one caller IP, before its token is
- * looked up: random bearers cannot buy unbounded database reads. Fails open.
+ * `/api/mcp`, one caller IP, read before its bearer is looked up and spent
+ * only by a bearer that fails (`mcpIpSpend`): random bearers cannot buy
+ * unbounded database reads, and one busy user of a shared egress IP cannot
+ * lock out the others, whose valid tokens never spend it. Fails open.
  */
-export function mcpIpLimit(ip: string): Promise<RateLimitOutcome> {
-  return checkRateLimit(`mcp:ip:${ip}`, { limiter: mcpIpRatelimit })
+export function mcpIpPeek(ip: string): Promise<RateLimitOutcome> {
+  return peekRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
+}
+
+/** Spends one unit of the `mcpIpPeek` bucket: a bearer that failed verification. Fails open. */
+export function mcpIpSpend(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
+}
+
+function mcpIpKey(ip: string): string {
+  return `mcp:ip:${ip}`
 }
 
 /** `/api/mcp`, every user of one client together. Fails open (ruling). */

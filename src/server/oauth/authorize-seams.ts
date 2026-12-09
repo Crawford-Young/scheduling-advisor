@@ -1,4 +1,4 @@
-import { oauthAuthorizeRatelimit } from '@/lib/redis'
+import { oauthAuthorizePageRatelimit, oauthAuthorizeRatelimit } from '@/lib/redis'
 import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 import { resolveClient } from './clients'
 import type { OAuthClient } from './store'
@@ -20,10 +20,22 @@ export async function resolveAuthorizeClient(
   return resolveClient(clientId, ip)
 }
 
-/** The `oauth-az:u:` limiter (§9): 20 per 10 minutes per user, fails CLOSED. */
+/**
+ * The `oauth-az:u:` limiter (§9): 20 per 10 minutes per user, fails CLOSED.
+ * Spent only by the consent decision (a same-origin POST), never by the GET,
+ * which a cross-site page can trigger for a signed-in person at will.
+ */
 export async function limitAuthorize(userId: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`oauth-az:u:${userId}`, {
     failClosed: true,
     limiter: oauthAuthorizeRatelimit,
+  })
+}
+
+/** GET /oauth/authorize, `oauth-az:ip:` per caller IP: 60 per 10 minutes, fails CLOSED. */
+export async function limitAuthorizePage(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`oauth-az:ip:${ip}`, {
+    failClosed: true,
+    limiter: oauthAuthorizePageRatelimit,
   })
 }

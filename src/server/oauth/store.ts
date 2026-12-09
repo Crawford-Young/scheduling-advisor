@@ -571,7 +571,9 @@ export async function revokeFamily(tokenHash: string, clientId: string): Promise
 
 /**
  * The `/api/mcp` verifier's one query: a live access token for this resource,
- * under a live grant of the SAME user, with that user's plan. Null otherwise.
+ * inside its family's 90-day cap, under a live grant of the SAME user, with
+ * that user's plan. Null otherwise. Its expiry is the earlier of its own and
+ * the cap's: a token rotated just before the cap never outlives it.
  */
 export async function findAccessToken(
   tokenHash: string,
@@ -580,12 +582,12 @@ export async function findAccessToken(
   const [row] = await rowsOf<AccessRow>(sql`
     SELECT t.id AS token_id, t.user_id, t.grant_id, t.client_id,
       g.client_name_snapshot AS client_name, ${GRANTED_TOKEN_SCOPES},
-      u.plan, u.timezone AS time_zone, t.expires_at
+      u.plan, u.timezone AS time_zone, least(t.expires_at, t.family_expires_at) AS expires_at
     FROM oauth_tokens t
     JOIN oauth_grants g ON g.id = t.grant_id AND g.user_id = t.user_id AND g.revoked_at IS NULL
     JOIN users u ON u.id = t.user_id
     WHERE t.token_hash = ${tokenHash} AND t.kind = 'access' AND t.revoked_at IS NULL
-      AND t.expires_at > now() AND t.resource = ${resource}`)
+      AND t.expires_at > now() AND t.family_expires_at > now() AND t.resource = ${resource}`)
   if (!row) return null
   return {
     tokenId: row.token_id,

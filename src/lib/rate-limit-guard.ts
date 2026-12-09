@@ -55,3 +55,45 @@ export async function checkRateLimit(
     return options.failClosed === true ? 'unavailable' : 'ok'
   }
 }
+
+/** The read-only method of `@upstash/ratelimit`'s `Ratelimit` that `peekRateLimit` calls. */
+export interface RemainingReader {
+  getRemaining(identifier: string): Promise<{ readonly remaining: number }>
+}
+
+interface PeekOptions {
+  /** As in `checkRateLimit`: refuse (`unavailable`) when the read fails. */
+  readonly failClosed?: boolean
+  readonly limiter: RemainingReader
+}
+
+/**
+ * How long a budget read may take before it counts as an outage. The library
+ * races `limit` against its own 5 s timeout, but not `getRemaining`.
+ */
+export const PEEK_TIMEOUT_MS = 5000
+
+/**
+ * Whether `identifier` still has budget, WITHOUT spending any: `limited` once
+ * none remains. For a site that spends only on some outcomes (the `/api/mcp`
+ * IP bucket spends on a failed bearer check alone). Same outage rules as
+ * `checkRateLimit`, and a read that hangs is an outage too. Never throws.
+ */
+export async function peekRateLimit(
+  identifier: string,
+  options: PeekOptions,
+): Promise<RateLimitOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Rate limiter timed out')), PEEK_TIMEOUT_MS)
+  })
+  try {
+    const { remaining } = await Promise.race([options.limiter.getRemaining(identifier), timeout])
+    return remaining > 0 ? 'ok' : 'limited'
+  } catch (error) {
+    reportError(error)
+    return options.failClosed === true ? 'unavailable' : 'ok'
+  } finally {
+    clearTimeout(timer)
+  }
+}

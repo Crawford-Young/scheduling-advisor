@@ -12,7 +12,7 @@ const limiters = vi.hoisted(() => ({
   oauthRegisterRatelimit: { limit: vi.fn() },
   cimdFetchRatelimit: { limit: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
-  mcpIpRatelimit: { limit: vi.fn() },
+  mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
@@ -26,7 +26,8 @@ vi.mock('@/lib/report-error', () => ({ reportError }))
 import {
   cimdFetchLimit,
   mcpClientLimit,
-  mcpIpLimit,
+  mcpIpPeek,
+  mcpIpSpend,
   mcpReadLimit,
   mcpTokenLimit,
   mcpWriteLimit,
@@ -142,18 +143,43 @@ describe('revokeLimit', () => {
   })
 })
 
-describe('mcpIpLimit', () => {
-  it('keys each /api/mcp bearer request by caller IP on its own limiter', async () => {
-    limiters.mcpIpRatelimit.limit.mockResolvedValueOnce(OVER)
-    expect(await mcpIpLimit('203.0.113.7')).toBe('limited')
-    expect(limiters.mcpIpRatelimit.limit).toHaveBeenCalledWith('mcp:ip:203.0.113.7')
+describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent on failed bearers only', () => {
+  const IP = '203.0.113.7'
+
+  it('peeks the caller IP bucket read-only: nothing is spent', async () => {
+    limiters.mcpIpRatelimit.getRemaining.mockResolvedValueOnce({
+      remaining: 5,
+      reset: 0,
+      limit: 120,
+    })
+    expect(await mcpIpPeek(IP)).toBe('ok')
+    expect(limiters.mcpIpRatelimit.getRemaining).toHaveBeenCalledWith(`mcp:ip:${IP}`)
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
     expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
   })
 
-  it('fails OPEN when the limiter is down (MCP reads fail open)', async () => {
+  it('peeks "limited" once the bucket is empty', async () => {
+    limiters.mcpIpRatelimit.getRemaining.mockResolvedValueOnce({
+      remaining: 0,
+      reset: 0,
+      limit: 120,
+    })
+    expect(await mcpIpPeek(IP)).toBe('limited')
+  })
+
+  it('spends one unit from the SAME key the peek reads', async () => {
+    limiters.mcpIpRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpIpSpend(IP)).toBe('limited')
+    expect(limiters.mcpIpRatelimit.limit).toHaveBeenCalledWith(`mcp:ip:${IP}`)
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('both fail OPEN when the limiter is down (MCP reads fail open)', async () => {
+    limiters.mcpIpRatelimit.getRemaining.mockImplementation(outage)
     limiters.mcpIpRatelimit.limit.mockImplementation(outage)
-    expect(await mcpIpLimit('203.0.113.7')).toBe('ok')
-    expect(reportError).toHaveBeenCalled()
+    expect(await mcpIpPeek(IP)).toBe('ok')
+    expect(await mcpIpSpend(IP)).toBe('ok')
+    expect(reportError).toHaveBeenCalledTimes(2)
   })
 })
 

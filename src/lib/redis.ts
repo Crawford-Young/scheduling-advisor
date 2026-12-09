@@ -59,11 +59,22 @@ export const cimdFetchRatelimit = new Ratelimit({
   analytics: true,
 })
 
-/** The authorize page and its approve action, per user (fails closed in its seam). */
+/** The consent decision (approve or deny), per user (fails closed in its seam). */
 export const oauthAuthorizeRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(20, '10 m'),
   prefix: 'ratelimit:oauth-authorize',
+  analytics: true,
+})
+
+/**
+ * GET /oauth/authorize, per caller IP (fails closed in its seam). Never per
+ * user: a cross-site page can navigate a signed-in person there at will.
+ */
+export const oauthAuthorizePageRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(60, '10 m'),
+  prefix: 'ratelimit:oauth-authorize-page',
   analytics: true,
 })
 

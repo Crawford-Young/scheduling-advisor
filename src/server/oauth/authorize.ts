@@ -23,7 +23,7 @@ import type { OAuthClient } from './store'
 // failure is an error PAGE with no Location header, never a redirect to a URI
 // nobody registered. (2) Every other check redirects to that URI with error,
 // state and iss. (3) Signed out → /login with a callbackUrl back here.
-// (4) The limiter (fail closed). (5) The signed consent cookie, then consent.
+// (4) The per-IP limiter (fail closed). (5) The signed consent cookie, then consent.
 // Every Location on this host is built from ISSUER, never the request's host.
 
 export const MAX_STATE_LENGTH = 512
@@ -42,8 +42,12 @@ export interface AuthorizeDeps {
   readonly resolveClient: (clientId: string) => Promise<OAuthClient | null>
   /** The auth() user, or null when signed out. */
   readonly sessionUserId: () => Promise<string | null>
-  /** `oauth-az:u:` limiter, fail closed (§9). */
-  readonly rateLimit: (userId: string) => Promise<RateLimitOutcome>
+  /**
+   * The page's limiter on the caller's IP, fail closed (§9). Never per user:
+   * a cross-site page can navigate a signed-in person here at will, so only
+   * the consent decision spends the per-user `oauth-az:u:` bucket.
+   */
+  readonly rateLimit: () => Promise<RateLimitOutcome>
   readonly consentKey: Buffer
   readonly nowSeconds: () => number
 }
@@ -180,7 +184,7 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
   const userId = await deps.sessionUserId()
   if (userId === null) return loginRedirect(url)
 
-  const limit = await deps.rateLimit(userId)
+  const limit = await deps.rateLimit()
   if (limit === 'limited') return errorPage(TOO_MANY)
   if (limit === 'unavailable') return errorPage(UNAVAILABLE)
 

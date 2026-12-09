@@ -18,7 +18,8 @@ import { MCP_RESOURCE } from '@/server/oauth/config'
 import { readCappedText } from '@/server/oauth/http'
 import {
   mcpClientLimit,
-  mcpIpLimit,
+  mcpIpPeek,
+  mcpIpSpend,
   mcpReadLimit,
   mcpTokenLimit,
   mcpWriteLimit,
@@ -37,8 +38,8 @@ import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 // POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
 // §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
 // module: the route file only delegates. The order is fixed: Origin, declared
-// size, query token, bearer present, caller IP limit, bearer, claims, limits,
-// body, serve. The claims come from
+// size, query token, bearer present, caller IP budget (read; a failed bearer
+// spends it), bearer, claims, limits, body, serve. The claims come from
 // the verified token row and from nothing the caller sends; `createMcpServer`
 // makes the actor from them (`checkedActor`), so no actor is made here.
 
@@ -118,6 +119,7 @@ function discoveryChallenge(): Response {
  */
 async function authenticate(
   authorization: string,
+  ip: string,
 ): Promise<{ readonly record: AccessTokenRecord; readonly authInfo: AuthInfo } | Response> {
   const verified: { record?: AccessTokenRecord } = {}
   const verifier: OAuthTokenVerifier = {
@@ -142,9 +144,12 @@ async function authenticate(
     })
     return { record: verified.record!, authInfo }
   } catch (error) {
-    // A store fault, not a bad token: report it (redacted: the query holds the
+    // A failed bearer spends the caller IP's budget; a valid one never does,
+    // so users sharing a client's egress IP cannot lock each other out. A
+    // store fault is not a bad token: report it (redacted: the query holds the
     // token hash) before the SDK's generic 500.
-    if (!(error instanceof OAuthError)) reportRedacted(error, 'MCP bearer check')
+    if (error instanceof OAuthError) await mcpIpSpend(ip)
+    else reportRedacted(error, 'MCP bearer check')
     return bearerAuthChallengeResponse(error, { resourceMetadataUrl: RESOURCE_METADATA_URL })
   }
 }
@@ -222,9 +227,11 @@ export async function handleMcp(req: Request): Promise<Response> {
 
   const authorization = req.headers.get('authorization')
   if (authorization === null) return discoveryChallenge()
-  // Before the token lookup: each bearer costs a database read. Fails open.
-  if ((await mcpIpLimit(clientIp(req))) !== 'ok') return rateLimited()
-  const authenticated = await authenticate(authorization)
+  // Before the token lookup, each bearer costs a database read: a spent IP
+  // budget refuses without one. Read only; fails open.
+  const ip = clientIp(req)
+  if ((await mcpIpPeek(ip)) !== 'ok') return rateLimited()
+  const authenticated = await authenticate(authorization, ip)
   if (authenticated instanceof Response) return authenticated
   const { record, authInfo } = authenticated
 

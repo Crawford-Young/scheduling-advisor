@@ -572,6 +572,28 @@ describe('the access token verifier', () => {
     expect(await verifyAccessToken(tokens.accessToken, OTHER_RESOURCE)).toBeNull()
   })
 
+  // Rotated just before the 90-day cap, an access token's own expiry lies past it.
+  it('an unexpired access token past its family cap is null', async () => {
+    const tokens = await pairFor()
+    await db
+      .update(oauthTokens)
+      .set({ familyExpiresAt: secondsAgo(1) })
+      .where(eq(oauthTokens.tokenHash, hashSecret(tokens.accessToken)))
+    expect((await tokenRow(tokens.accessToken)).expiresAt.getTime()).toBeGreaterThan(Date.now())
+    expect(await verifyAccessToken(tokens.accessToken, RESOURCE)).toBeNull()
+  })
+
+  it('an access token near its family cap expires at the cap, never after it', async () => {
+    const tokens = await pairFor()
+    const cap = secondsFromNow(MARGIN_SECONDS)
+    await db
+      .update(oauthTokens)
+      .set({ familyExpiresAt: cap })
+      .where(eq(oauthTokens.tokenHash, hashSecret(tokens.accessToken)))
+    const record = await verifyAccessToken(tokens.accessToken, RESOURCE)
+    expect(record?.expiresAt.getTime()).toBe(cap.getTime())
+  })
+
   // Not null by design (spec section 8): a lapsed plan still authenticates, and
   // the actor's planActive=false makes every tools/call answer the plan notice.
   it('a lapsed plan authenticates with plan null, for the route to refuse the calls', async () => {
