@@ -33,6 +33,7 @@ import {
   type RemindMinutesBefore,
 } from '@/lib/schemas/reminders'
 import { dropBlankChecklistItems, findDetailsProblem, sameDetails } from '@/lib/detail-blocks-draft'
+import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
@@ -171,6 +172,13 @@ export interface EventFormDialogProps {
    * submit through `createEvents` pass it.
    */
   readonly showRepeatOn?: boolean
+  /**
+   * A series edit only (#285): how many of the series' upcoming occurrences
+   * are fixed on their own, which a rule change keeps. One or more shows
+   * "N fixed occurrences are kept." beside Save; the caller passes zero while
+   * its count is loading or failed.
+   */
+  readonly keptFixedCount?: number
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -525,6 +533,7 @@ export function EventFormDialog({
   showRepeatOn = false,
   defaultVisibility,
   shareDetailsByDefault = false,
+  keptFixedCount = 0,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -683,6 +692,7 @@ export function EventFormDialog({
   }
   const colorLabelId = React.useId()
   const blockedReasonId = React.useId()
+  const keptFixedLineId = React.useId()
   const timeOrderErrorId = React.useId()
 
   // Times are zero-padded 24h `HH:MM` slots, so string order is time order. The
@@ -698,6 +708,13 @@ export function EventFormDialog({
     weekdaysMissing: freq === 'weekly' && weekdays.length === 0,
     weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
   })
+  // What a rule change keeps (#285): only an existing series has occurrences.
+  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
+  // The footer notes Save is described by: the kept line, then the blocking reason.
+  const footerNoteIds =
+    [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]
+      .filter((id) => id !== null)
+      .join(' ') || undefined
 
   function handleFreqChange(value: string): void {
     const nextFreq = value as SeriesFreq | 'none'
@@ -824,12 +841,35 @@ export function EventFormDialog({
       // buttons touched on phones): the reason first, then the buttons, 12px
       // apart; on phones Save stacks over Cancel 8px apart, and from sm up the
       // reason takes the left and centres on the buttons' 40px line.
+      // A series edit adds the kept-fixed line above the reason (#285). Its
+      // status region is always mounted, empty until the count arrives, so
+      // while the notes column is empty it takes back the 12px the stacked
+      // phone footer's gap would still give it.
       footer={({ formId: dialogFormId, isPending: pending, close }) => (
         <div className="flex w-full flex-col gap-3 sm:flex-row sm:items-center">
-          {blockedReason !== null && (
-            <p id={blockedReasonId} className="text-muted-foreground text-sm sm:mr-auto">
-              {blockedReason}
-            </p>
+          {(isSeriesEdit || blockedReason !== null) && (
+            <div
+              className={cn(
+                'flex flex-col gap-1 sm:mr-auto',
+                footerNoteIds === undefined && 'max-sm:-mb-3',
+              )}
+            >
+              {isSeriesEdit && (
+                <p
+                  id={keptFixedLineId}
+                  role="status"
+                  data-testid="kept-fixed-line"
+                  className="text-muted-foreground text-sm"
+                >
+                  {keptLine !== null && <span>{keptLine}</span>}
+                </p>
+              )}
+              {blockedReason !== null && (
+                <p id={blockedReasonId} className="text-muted-foreground text-sm">
+                  {blockedReason}
+                </p>
+              )}
+            </div>
           )}
           <div className="flex flex-col-reverse gap-2 sm:ml-auto sm:flex-row">
             <Button type="button" variant="outline" onClick={close}>
@@ -839,7 +879,7 @@ export function EventFormDialog({
               type="submit"
               form={dialogFormId}
               disabled={blockedReason !== null || pending}
-              aria-describedby={blockedReason !== null ? blockedReasonId : undefined}
+              aria-describedby={footerNoteIds}
             >
               {pending ? 'Saving…' : 'Save'}
             </Button>
