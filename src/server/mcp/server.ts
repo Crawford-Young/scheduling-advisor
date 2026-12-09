@@ -68,7 +68,28 @@ export interface McpServerOptions {
   readonly writeHooks?: WriteHooks
 }
 
+/** Why a server was not built: write hooks were given and are not the pair. */
+export const WRITE_HOOKS_ERROR =
+  'writeHooks must be { beforeWrite, afterWrite }, both functions. No server was built.'
+
 const UNKNOWN_ERROR_NAME = 'unknown'
+
+/**
+ * The write hooks a server may be built with: none (every write is then
+ * refused), or the whole pair. Half a pair, or a hook that is not a function,
+ * would otherwise be found only when a write arrived: a missing `afterWrite`
+ * after the write had already happened, with no audit row.
+ */
+function checkedWriteHooks(hooks: unknown): WriteHooks | undefined {
+  if (hooks === undefined) return undefined
+  if (hooks !== null && typeof hooks === 'object') {
+    const { beforeWrite, afterWrite } = hooks as Partial<Record<keyof WriteHooks, unknown>>
+    if (typeof beforeWrite === 'function' && typeof afterWrite === 'function') {
+      return hooks as WriteHooks
+    }
+  }
+  throw new TypeError(WRITE_HOOKS_ERROR)
+}
 
 function missingScopeMessage(scope: McpScope): string {
   return `This connection does not have the ${scope} permission. Reconnect Cybond and allow it, then try again.`
@@ -129,7 +150,7 @@ async function write(
   return result
 }
 
-/** The gates, then the tool: the plan, the scope, and for a write its hooks. */
+/** The gates, then the tool: the plan, the scope, and for anything but a read the write hooks. */
 async function answer(
   actor: McpActor,
   tool: McpTool,
@@ -140,7 +161,9 @@ async function answer(
   if (!actor.scopes.includes(tool.scope)) {
     return { outcome: 'missing_scope', message: missingScopeMessage(tool.scope) }
   }
-  return tool.kind === 'write' ? write(actor, tool, args, hooks) : run(actor, tool, args)
+  // Only a tool that is exactly a read skips the hooks. Any other kind, one
+  // this file has never heard of included, takes the write path (fail closed).
+  return tool.kind === 'read' ? run(actor, tool, args) : write(actor, tool, args, hooks)
 }
 
 /**
@@ -177,9 +200,11 @@ async function callTool(
  * request: the actor is closed over, and no tool takes an identity as input.
  * The tools are the same for every actor and every server; what an actor may
  * not do is refused when it calls. The write tools are always listed, and
- * every write is refused unless `options.writeHooks` is given.
+ * every write is refused unless `options.writeHooks` is given. Hooks that are
+ * given must be the whole pair, both functions: anything else throws here.
  */
 export function createMcpServer(actor: McpActor, options: McpServerOptions = {}): McpServer {
+  const writeHooks = checkedWriteHooks(options.writeHooks)
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
@@ -198,7 +223,7 @@ export function createMcpServer(actor: McpActor, options: McpServerOptions = {})
         outputSchema: tool.outputSchema,
         annotations: tool.annotations,
       },
-      (args) => callTool(actor, tool, args, options.writeHooks),
+      (args) => callTool(actor, tool, args, writeHooks),
     )
   }
   return server
