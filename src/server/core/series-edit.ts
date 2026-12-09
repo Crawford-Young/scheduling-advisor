@@ -1,10 +1,10 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gt, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { reportError } from '@/lib/report-error'
 import {
   SERIES_DAYS_ERROR,
   SERIES_FIXED_ERROR,
@@ -13,6 +13,7 @@ import {
 } from '@/lib/schemas/event-bulk'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
+import type { WriteOptions } from '@/server/core/events'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -24,10 +25,10 @@ import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 export type SeriesEditResult = { data: { count: number } } | { error: unknown }
 
-const NOT_FOUND = 'Not found'
-const FIXED_EVENT_ERROR = 'This event is fixed'
-const NOT_IN_SERIES = 'This event is not in a series'
-const NO_TIME = 'This event has no time'
+export const NOT_FOUND = 'Not found'
+export const FIXED_EVENT_ERROR = 'This event is fixed'
+export const NOT_IN_SERIES = 'This event is not in a series'
+export const NO_TIME = 'This event has no time'
 const MS_PER_SECOND = 1000
 
 // A timestamptz column moved by `shift` seconds on the wall clock in `zone`:
@@ -62,10 +63,19 @@ function revalidateCalendar(): void {
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this path.
+ * That guard is a read before the write and only covers a move. With
+ * `unlessFixed` each UPDATE is itself conditional on no row of the series
+ * being fixed, whatever the change: the series row, or any occurrence,
+ * whatever its status or time (a check-in can complete a fixed upcoming one).
+ * A refusal by the occurrences' UPDATE writes nothing. The series row's
+ * UPDATE carries the same condition; when a row was fixed between the two it
+ * writes nothing either, and the call answers `SERIES_UPDATE_ERROR`, because
+ * the occurrences did change.
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
   input: unknown,
+  options: WriteOptions = {},
 ): Promise<SeriesEditResult> {
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -167,21 +177,59 @@ export async function updateSeriesOccurrencesFor(
   }
   const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
 
+  const guarded = options.unlessFixed === true
+  let writable = targets
+  let seriesWritable = seriesWhere
+  if (guarded) {
+    const noFixedSeries = notExists(
+      db
+        .select({ id: eventSeries.id })
+        .from(eventSeries)
+        .where(and(seriesWhere, eq(eventSeries.fixed, true))),
+    )
+    // Any occurrence of the series, whatever its status or time.
+    const noFixedOccurrence = notExists(
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(
+          and(eq(events.userId, userId), eq(events.seriesId, seriesId), eq(events.fixed, true)),
+        ),
+    )
+    // Each row's own `fixed = false` is what a concurrent fix is re-checked
+    // against; the subqueries make each statement all or nothing.
+    writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
+  }
   const updated = await db
     .update(events)
     .set({ ...fields, ...time, ...rearm, updatedAt: now })
-    .where(targets)
+    .where(writable)
     .returning({ id: events.id })
+  // The edited row was read above and is always a target, so with the
+  // condition on, nothing written means the condition refused.
+  if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
 
   const seriesValues = { ...fields, ...rule }
   if (Object.keys(seriesValues).length > 0) {
     try {
-      await db
-        .update(eventSeries)
-        .set({ ...seriesValues, updatedAt: now })
-        .where(seriesWhere)
+      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: now })
+      if (guarded) {
+        const written = await write.where(seriesWritable).returning({ id: eventSeries.id })
+        // A row of the series was fixed after the occurrences changed.
+        if (written.length === 0) {
+          revalidateCalendar()
+          return { error: SERIES_UPDATE_ERROR }
+        }
+      } else {
+        await write.where(seriesWritable)
+      }
     } catch (err) {
-      reportError(err)
+      // The name only: a driver error holds the statement and its bound values, the title included.
+      logger.error(
+        { userId, seriesId, errorName: errorName(err) },
+        'Series row update failed after its occurrences changed',
+      )
       revalidateCalendar()
       return { error: SERIES_UPDATE_ERROR }
     }

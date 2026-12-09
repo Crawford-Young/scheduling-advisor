@@ -20,6 +20,8 @@ import {
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
+import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
+import { keptFixedLine } from '@/lib/kept-fixed-line'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -464,12 +466,17 @@ interface ConfirmDeleteSeriesDialogProps {
   readonly onKeep: () => void
   readonly onDeleteFuture: () => void
   readonly fixed: boolean
+  /** Upcoming occurrences fixed on their own, which neither choice deletes (#285). */
+  readonly keptFixedCount: number
 }
 
 /**
  * Series delete confirm — offers both `deleteSeries` modes side by side. This
  * dialog is also the say-so a FIXED series needs: it adds one line saying so,
  * inside the description so a screen reader hears it, and asks nothing more.
+ * When the series has upcoming occurrences fixed on their own it also says how
+ * many are kept (#285), true of either choice: the count lands after the
+ * dialog opens, so the line sits in a status region that is mounted empty.
  */
 function ConfirmDeleteSeriesDialog({
   open,
@@ -477,7 +484,9 @@ function ConfirmDeleteSeriesDialog({
   onKeep,
   onDeleteFuture,
   fixed,
+  keptFixedCount,
 }: ConfirmDeleteSeriesDialogProps): React.JSX.Element {
+  const keptLine = keptFixedLine(keptFixedCount)
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
@@ -492,6 +501,9 @@ function ConfirmDeleteSeriesDialog({
               </>
             )}
             {DELETE_SERIES_DESCRIPTION}
+            <span role="status" className="block">
+              {keptLine !== null && <span>{keptLine}</span>}
+            </span>
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
@@ -515,6 +527,8 @@ export function useSeriesActions({
   const [editOpen, setEditOpen] = useState(initialEditOpen ?? false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  // Asked each time either dialog opens; zero until the answer lands (#285).
+  const keptFixedCount = useKeptFixedCount(series.id, editOpen || deleteOpen)
 
   function handleEditSubmit(values: EventFormValues): void {
     const recurrence = values.recurrence
@@ -595,6 +609,7 @@ export function useSeriesActions({
           use24h={use24h}
           showTracking
           shareDetailsByDefault={shareDetailsByDefault}
+          keptFixedCount={keptFixedCount}
           initialValues={{
             tracked: series.tracked,
             weeklyTarget: series.weeklyTarget,
@@ -620,6 +635,7 @@ export function useSeriesActions({
         onKeep={() => handleConfirmDelete('keep')}
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
         fixed={series.fixed}
+        keptFixedCount={keptFixedCount}
       />
     </>
   )

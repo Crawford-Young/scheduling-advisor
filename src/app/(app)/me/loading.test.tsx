@@ -26,7 +26,7 @@ describe('MeLoading', () => {
     expect(screen.getByTestId('view-transition')).toHaveAttribute('data-exit', 'reveal-exit')
   })
 
-  it('matches the page: a form-width column with the avatar, two sharing rows and four rows', () => {
+  it('matches the page: a form-width column with the avatar, two sharing rows, the gear groups and six rows', () => {
     const { container } = render(<MeLoading />)
     const busy = container.querySelector('[aria-busy="true"]')
     expect(busy).toHaveClass('mx-auto', 'max-w-2xl', 'space-y-6')
@@ -34,7 +34,21 @@ describe('MeLoading', () => {
     expect(busy?.querySelectorAll('.size-12.rounded-full')).toHaveLength(1)
     // "What friends see": two rows, each a 44px Select with 8px above and below.
     expect(busy?.querySelectorAll('.h-15')).toHaveLength(2)
-    // Settings, Integrations, Tokens and Sign out: 48px rows.
-    expect(busy?.querySelectorAll('.h-12')).toHaveLength(4)
+    // Daily check-in, Goals, Settings, Integrations, Tokens and Sign out: 48px rows.
+    expect(busy?.querySelectorAll('.h-12')).toHaveLength(6)
+  })
+
+  it('holds the place of My gear between the sharing rows and the account rows', () => {
+    const { container } = render(<MeLoading />)
+    const gear = container.querySelector('[data-skeleton="gear"]')
+    expect(gear).not.toBeNull()
+    // Five groups, each a label over a row of 44px pill chips; then the add form's 44px bar.
+    expect(gear?.querySelectorAll('.h-5')).toHaveLength(5)
+    expect(gear?.querySelectorAll('.h-11.rounded-full')).toHaveLength(10)
+    expect(gear?.querySelectorAll('.h-11.rounded-md')).toHaveLength(1)
+    const sharing = container.querySelector('.h-15')
+    const account = container.querySelector('.h-12')
+    expect(sharing?.compareDocumentPosition(gear as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
+    expect(gear?.compareDocumentPosition(account as Element)).toBe(Node.DOCUMENT_POSITION_FOLLOWING)
   })
 })

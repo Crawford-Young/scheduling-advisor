@@ -2,18 +2,20 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gt } from 'drizzle-orm'
+import { and, count, eq, exists, gt, notExists, or } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { reportError } from '@/lib/report-error'
 import {
   createDaySeriesSchema,
   createSeriesSchema,
   updateSeriesSchema,
   deleteSeriesSchema,
+  keptFixedOccurrencesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
 import { ruleEditWindow } from '@/lib/series-generation'
+import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -31,12 +33,16 @@ type SeriesInsert = (typeof eventSeries)['$inferInsert']
 type EventInsert = (typeof events)['$inferInsert']
 export type SeriesResult = { data: SeriesRow } | { error: unknown }
 export type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
+export type KeptFixedCountResult = { data: { count: number } } | { error: unknown }
 
 // `anchorStartAt - 1 minute` seeds `generatedThrough` so the sliding-window
 // sweep's strict `startAt > generatedThrough` check makes the anchor
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
+
+export const NOT_FOUND = 'Not found'
+export const SERIES_FIXED = 'This series is fixed'
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -49,6 +55,24 @@ function futurePendingOccurrences(seriesId: string, userId: string, now: Date): 
     eq(events.status, 'pending'),
     gt(events.startAt, now),
   )
+}
+
+/** This series' fixed occurrences, whatever their status or time. */
+function fixedOccurrences(seriesId: string, userId: string): SQL | undefined {
+  return and(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.fixed, true))
+}
+
+/** This series' own row. */
+function ownSeriesRow(seriesId: string, userId: string): SQL | undefined {
+  return and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+}
+
+/** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
+function fixedSeriesRow(seriesId: string, userId: string) {
+  return db
+    .select({ id: eventSeries.id })
+    .from(eventSeries)
+    .where(and(ownSeriesRow(seriesId, userId), eq(eventSeries.fixed, true)))
 }
 
 function numOrNull(value: number | null | undefined): number | null {
@@ -294,7 +318,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   // series' rule cannot change unless the SAME call clears fixed (the dialog's
   // "turn Fixed off, then edit Repeat" save). Cy has no series tool.
   if (ruleChanged && current.fixed && fields.fixed !== false) {
-    return { error: 'This series is fixed' }
+    return { error: SERIES_FIXED }
   }
   const fixedChanged = merged.fixed !== current.fixed
   const reminderChanged =
@@ -356,8 +380,15 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // rows carry the series' new fill fields, `fixed` and the reminder included.
     // Never before the series' first day; one starting past the horizon is
     // rebuilt there instead of lost (#202).
-    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
-    await generateEventsForSeries(updated, now, editWindow)
+    //
+    // An occurrence the person fixed on its own is kept (#285): nothing bulk
+    // removes a fixed event, so the DELETE's own WHERE leaves it out and the
+    // rebuild skips the local day it sits on (`skipFixedDays`). A series that
+    // was fixed itself reaches here only when this call un-fixes it, which
+    // frees its upcoming occurrences (cybond-specs#9): all of them are rebuilt.
+    const upcoming = futurePendingOccurrences(id, userId, now)
+    await db.delete(events).where(current.fixed ? upcoming : and(upcoming, eq(events.fixed, false)))
+    await generateEventsForSeries(updated, now, editWindow, { skipFixedDays: true })
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
@@ -383,14 +414,21 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         .set(carried)
         .where(futurePendingOccurrences(id, userId, now))
     } catch (err) {
-      reportError(err)
+      // The name only, here and below: a driver error holds the statement and its bound values.
+      logger.error(
+        { userId, seriesId: id, errorName: errorName(err) },
+        'Series occurrences update failed',
+      )
       try {
         await db
           .update(eventSeries)
           .set(revert)
           .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
       } catch (revertErr) {
-        reportError(revertErr)
+        logger.error(
+          { userId, seriesId: id, errorName: errorName(revertErr) },
+          'Series revert failed',
+        )
       }
       revalidatePath('/calendar')
       revalidatePath('/events')
@@ -407,30 +445,100 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   return { data: updated }
 }
 
-/** Deletes one series `userId` owns, and optionally its future pending occurrences. */
-export async function deleteSeriesFor(userId: string, input: unknown): Promise<DeleteSeriesResult> {
+/**
+ * How many of a series' occurrences a rule change or a "delete future" would
+ * keep (#285): its upcoming pending occurrences that are fixed on their own,
+ * which is none when the series row is fixed itself. The series dialogs show
+ * the number; a series `userId` does not own counts zero, like a missing one.
+ */
+export async function countKeptFixedOccurrencesFor(
+  userId: string,
+  input: unknown,
+): Promise<KeptFixedCountResult> {
+  const parsed = keptFixedOccurrencesSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+
+  const { id } = parsed.data
+  const [row] = await db
+    .select({ count: count() })
+    .from(events)
+    .where(
+      and(
+        futurePendingOccurrences(id, userId, new Date()),
+        eq(events.fixed, true),
+        notExists(fixedSeriesRow(id, userId)),
+      ),
+    )
+  return { data: { count: row?.count ?? 0 } }
+}
+
+/**
+ * Deletes one series `userId` owns, and optionally its future pending
+ * occurrences. An occurrence fixed on its own is never one of them (#285): the
+ * occurrences' DELETE takes a row only when it is not fixed itself, or when
+ * the series row is fixed (the delete dialog says so, and its occurrences are
+ * fixed because the series is). A kept occurrence stays on the calendar as a
+ * one-off: the series row's delete nulls its `series_id` (the FK's SET NULL).
+ * With `unlessFixed` nothing goes when the series row is fixed or
+ * any occurrence of the series is, whatever its status or time (the rule
+ * `getWriteTargetFor` reads by). An occurrence that is past or completed
+ * counts too: it would be unlinked, and a check-in can complete a fixed
+ * upcoming one. Each DELETE carries that condition in its own WHERE, as NOT
+ * EXISTS subqueries, so no series with a row fixed in the app after a caller's
+ * check is deleted; a row fixed between the two DELETEs keeps the series row,
+ * and the call answers the refusal.
+ */
+export async function deleteSeriesFor(
+  userId: string,
+  input: unknown,
+  options: WriteOptions = {},
+): Promise<DeleteSeriesResult> {
   const parsed = deleteSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, mode } = parsed.data
   const now = new Date()
+  const guarded = options.unlessFixed === true
+  const seriesRow = ownSeriesRow(id, userId)
+  const upcoming = futurePendingOccurrences(id, userId, now)
+  let occurrences: SQL | undefined
+  let series = seriesRow
+  if (guarded) {
+    const noFixedOccurrence = notExists(
+      db.select({ id: events.id }).from(events).where(fixedOccurrences(id, userId)),
+    )
+    const noFixedSeries = notExists(fixedSeriesRow(id, userId))
+    // Each row's own `fixed = false` is what a concurrent fix is re-checked
+    // against; the subqueries make each statement all or nothing.
+    occurrences = and(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    series = and(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
+  } else if (mode === 'deleteFuture') {
+    occurrences = and(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
+  }
 
   // Sequential deletes (no db.transaction — the neon-http driver used here
   // does not support transactions). `deleteFuture` removes only
-  // future pending occurrences before the series row goes; `keep` leaves
+  // future pending occurrences before the series row goes, less any fixed on
+  // its own (above); `keep` leaves
   // every occurrence in place — the FK's SET NULL (events.seriesId) unlinks
   // them from the deleted series. Past/completed rows are untouched either
   // way.
   if (mode === 'deleteFuture') {
-    await db.delete(events).where(futurePendingOccurrences(id, userId, now))
+    await db.delete(events).where(occurrences)
   }
 
-  const deleted = await db
-    .delete(eventSeries)
-    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
-    .returning({ id: eventSeries.id })
+  const deleted = await db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
 
-  if (deleted.length === 0) return { error: 'Not found' }
+  if (deleted.length === 0) {
+    if (!guarded) return { error: NOT_FOUND }
+    // A series row that is still there was kept by the condition above.
+    const [kept] = await db
+      .select({ id: eventSeries.id })
+      .from(eventSeries)
+      .where(seriesRow)
+      .limit(1)
+    return { error: kept ? SERIES_FIXED : NOT_FOUND }
+  }
 
   revalidatePath('/calendar')
   revalidatePath('/events')

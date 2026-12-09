@@ -38,6 +38,8 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/series', () => ({
   updateSeries: (input: unknown) => updateSeriesMock(input),
   deleteSeries: (input: unknown) => deleteSeriesMock(input),
+  // Asked when a series dialog opens (#285); nothing is kept in these cases.
+  countKeptFixedOccurrences: () => Promise.resolve({ data: { count: 0 } }),
 }))
 
 interface MockRecurrence {

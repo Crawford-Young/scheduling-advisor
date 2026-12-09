@@ -281,6 +281,13 @@
       "when": 1796766435350,
       "tag": "0039_day_note",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796783343651,
+      "tag": "0040_user_gear",
+      "breakpoints": true
     }
   ]
 }

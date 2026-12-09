@@ -1,0 +1,110 @@
+import { existsSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import ts from 'typescript'
+
+// Shared by the source-scanning boundary tests (server-core-boundary.test.ts,
+// gear-privacy.test.ts): reading a module's syntax tree, the specifiers it
+// imports and the source files those resolve to. Not a test file itself.
+
+export const ROOT = path.resolve(__dirname, '../../..')
+export const SRC = path.join(ROOT, 'src')
+
+export const SOURCE_FILE = /\.tsx?$/
+export const TEST_FILE = /\.test\.tsx?$/
+export const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const
+/** A TypeScript source may name its sibling by the file it compiles to. */
+export const JS_EXTENSION = /\.(?:m?js|jsx)$/
+/** Stands for the part of a dynamic import's specifier that is not literal text. */
+export const WILDCARD = '*'
+
+export function parse(file: string, source: string): ts.SourceFile {
+  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
+}
+
+export function descendants(node: ts.Node): ts.Node[] {
+  const nodes: ts.Node[] = []
+  const visit = (child: ts.Node): void => {
+    nodes.push(child)
+    child.forEachChild(visit)
+  }
+  node.forEachChild(visit)
+  return nodes
+}
+
+/**
+ * The specifier of a dynamic `import(...)` or `require(...)`, else null. A
+ * part that is not literal text (a `${...}` or a whole variable) reads as `*`.
+ */
+export function dynamicSpecifier(node: ts.Node): string | null {
+  if (!ts.isCallExpression(node)) return null
+  const callee = node.expression
+  const isImport = callee.kind === ts.SyntaxKind.ImportKeyword
+  if (!isImport && !(ts.isIdentifier(callee) && callee.text === 'require')) return null
+  const argument = node.arguments[0]
+  if (argument === undefined) return null
+  if (ts.isStringLiteralLike(argument)) return argument.text
+  if (!ts.isTemplateExpression(argument)) return WILDCARD
+  return argument.head.text + argument.templateSpans.map((s) => WILDCARD + s.literal.text).join('')
+}
+
+/** The specifier of a static import or re-export that survives compilation, else null. */
+export function staticSpecifier(node: ts.Node): string | null {
+  if (ts.isImportDeclaration(node)) {
+    return node.importClause?.isTypeOnly === true ? null : moduleText(node.moduleSpecifier)
+  }
+  if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+    return node.isTypeOnly ? null : moduleText(node.moduleSpecifier)
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    return node.isTypeOnly ? null : moduleText(node.moduleReference.expression)
+  }
+  return null
+}
+
+export function moduleText(specifier: ts.Expression): string | null {
+  return ts.isStringLiteralLike(specifier) ? specifier.text : null
+}
+
+/** True for a dynamic import whose target the scan cannot narrow at all. */
+export const isOpaque = (specifier: string): boolean => specifier.startsWith(WILDCARD)
+
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * The source files a specifier can load. One file for a plain specifier; for
+ * an interpolated template (`*`), every file the bundler would include for it.
+ */
+export function resolveSpecifier(fromFile: string, specifier: string): string[] {
+  let base: string
+  if (specifier.startsWith('@/')) base = path.join(SRC, specifier.slice(2))
+  else if (specifier.startsWith('.')) base = path.resolve(path.dirname(fromFile), specifier)
+  else return []
+  if (base.includes(WILDCARD)) {
+    // A template may end in `.js` and still name a `.ts` file, as a plain specifier can.
+    const shape = base.replace(JS_EXTENSION, '').split(WILDCARD).map(escapeRegExp).join('.*')
+    const pattern = new RegExp(`^${shape}(?:\\.tsx?|/index\\.tsx?)?$`)
+    return allFiles.filter((file) => pattern.test(file))
+  }
+  const candidates = RESOLVE_SUFFIXES.map((suffix) => base + suffix)
+  if (JS_EXTENSION.test(base)) {
+    const stem = base.replace(JS_EXTENSION, '')
+    candidates.push(`${stem}.ts`, `${stem}.tsx`)
+  }
+  const found = candidates.find((file) => SOURCE_FILE.test(file) && existsSync(file))
+  return found === undefined ? [] : [found]
+}
+
+export function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
+  return ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === kind)
+}
+
+export type FunctionNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction
+
+export function sourceFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true, recursive: true })
+    .filter((entry) => entry.isFile() && SOURCE_FILE.test(entry.name))
+    .filter((entry) => !TEST_FILE.test(entry.name))
+    .map((entry) => path.join(entry.parentPath, entry.name))
+}
+
+export const allFiles = sourceFiles(SRC)

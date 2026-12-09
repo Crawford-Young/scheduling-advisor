@@ -20,6 +20,7 @@ vi.mock('@/db/schema', () => ({
   events: {
     userId: 'events.userId',
     tracked: 'events.tracked',
+    fixed: 'events.fixed',
     status: 'events.status',
     endAt: 'events.endAt',
     id: 'events.id',
@@ -152,6 +153,20 @@ describe('deleteExpiredEvents', () => {
     expect(predicates).toContainEqual({ op: 'eq', col: 'events.tracked', val: false })
     expect(vi.mocked(isNull)).not.toHaveBeenCalled()
     expect(vi.mocked(eq).mock.calls).not.toContainEqual(['events.tracked', true])
+  })
+
+  // A fixed event changes only on the person's own confirmation, so the sweep
+  // never deletes one, however old, pending and untracked it is.
+  it('never sweeps a fixed event: the WHERE requires fixed = false', async () => {
+    mockSelectWhere.mockResolvedValueOnce([{ ttlDays: 14 }])
+    mockDeleteReturning.mockResolvedValueOnce([])
+
+    await deleteExpiredEvents()
+
+    const where = mockDeleteWhere.mock.calls[0]![0] as { op: string; args: unknown[] }
+    expect(where.op).toBe('and')
+    expect(where.args).toContainEqual({ op: 'eq', col: 'events.fixed', val: false })
+    expect(vi.mocked(eq).mock.calls).not.toContainEqual(['events.fixed', true])
   })
 
   it('returns the deleted count from the query result', async () => {

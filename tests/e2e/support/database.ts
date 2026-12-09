@@ -659,6 +659,17 @@ export interface StoredUserEvent {
   readonly status: 'pending' | 'completed'
 }
 
+const STORED_EVENT_COLUMNS = {
+  id: schema.events.id,
+  title: schema.events.title,
+  startAt: schema.events.startAt,
+  endAt: schema.events.endAt,
+  color: schema.events.color,
+  fixed: schema.events.fixed,
+  seriesId: schema.events.seriesId,
+  status: schema.events.status,
+} as const
+
 /**
  * Deletes the seeded user's events, then series, whose title starts with
  * `prefix`, so a retried test that creates or seeds rows under its own prefix
@@ -690,16 +701,7 @@ export async function seedUserEvents(rows: readonly UserEventSeed[]): Promise<st
 /** The seeded user's events whose title starts with `prefix`, earliest first. */
 export async function eventsTitled(prefix: string): Promise<StoredUserEvent[]> {
   return db
-    .select({
-      id: schema.events.id,
-      title: schema.events.title,
-      startAt: schema.events.startAt,
-      endAt: schema.events.endAt,
-      color: schema.events.color,
-      fixed: schema.events.fixed,
-      seriesId: schema.events.seriesId,
-      status: schema.events.status,
-    })
+    .select(STORED_EVENT_COLUMNS)
     .from(schema.events)
     .where(and(eq(schema.events.userId, SEEDED_USER.id), like(schema.events.title, `${prefix}%`)))
     .orderBy(asc(schema.events.startAt))
@@ -735,6 +737,13 @@ export interface StoredSeries {
   readonly durationMin: number
 }
 
+const STORED_SERIES_COLUMNS = {
+  title: schema.eventSeries.title,
+  weekdays: schema.eventSeries.weekdays,
+  startMinutes: schema.eventSeries.startMinutes,
+  durationMin: schema.eventSeries.durationMin,
+} as const
+
 /**
  * Inserts a weekly series for the seeded user and its occurrences exactly as
  * given (title and rule copied onto each), and returns their ids, in order.
@@ -765,12 +774,7 @@ export async function seedSeries(
 /** The seeded user's series `seriesId`, or undefined when it is gone. */
 export async function seriesRow(seriesId: string): Promise<StoredSeries | undefined> {
   const [row] = await db
-    .select({
-      title: schema.eventSeries.title,
-      weekdays: schema.eventSeries.weekdays,
-      startMinutes: schema.eventSeries.startMinutes,
-      durationMin: schema.eventSeries.durationMin,
-    })
+    .select(STORED_SERIES_COLUMNS)
     .from(schema.eventSeries)
     .where(and(eq(schema.eventSeries.id, seriesId), eq(schema.eventSeries.userId, SEEDED_USER.id)))
   return row
@@ -959,6 +963,107 @@ export async function seedEventsTableUser(): Promise<EventsTableUser> {
   const [firstOneOff] = oneOffs
   if (!firstOneOff) throw new Error('seedEventsTableUser seeds at least one one-off')
   return { id, seriesIds, firstOneOffId: firstOneOff.id }
+}
+
+/** What `seedKeptFixedUser` made: the user, its one series and that series' occurrences. */
+export interface KeptFixedUser {
+  readonly id: string
+  readonly seriesId: string
+  /** 00:00 UTC of the seeding day; every occurrence is a whole number of days from it. */
+  readonly dayStartMs: number
+  /** The completed occurrence behind now. */
+  readonly pastId: string
+  /** The upcoming occurrence the person marked fixed on its own. */
+  readonly fixedId: string
+  readonly fixedStartAt: Date
+  /** The upcoming occurrences that are not fixed. */
+  readonly freeIds: readonly string[]
+}
+
+export const KEPT_FIXED_TITLE = 'Evening walk'
+export const KEPT_FIXED_START_MINUTES = 10 * 60
+export const KEPT_FIXED_DURATION_MIN = 60
+/** Days from the seeding day: one behind now, then three upcoming, a week apart. */
+export const KEPT_FIXED_PAST_DAY = -5
+export const KEPT_FIXED_FREE_DAYS = [2, 16] as const
+export const KEPT_FIXED_DAY = 9
+
+/**
+ * A fresh user (unique id, finished first run, answered sharing step) owning
+ * one weekly UTC series that is NOT fixed, with a completed occurrence behind
+ * now and three upcoming ones, the middle of which is fixed on its own (#285).
+ * The mark sits past the 8-week window, so a page's generation sweep adds
+ * nothing before the spec acts. Its own user, because a rule edit regenerates
+ * the coming eight weeks; delete it with `deleteUser`.
+ */
+export async function seedKeptFixedUser(): Promise<KeptFixedUser> {
+  const id = `e2e-kept-${randomUUID()}`
+  const now = new Date()
+  await db.insert(schema.users).values({
+    id,
+    email: `${id}@example.test`,
+    name: 'E2E Kept',
+    username: `kf_${id.slice(-8).replace(/-/g, '0')}`,
+    firstRunDoneAt: now,
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: now })
+
+  const noon = seededNoon(now)
+  const dayStartMs = noon.getTime() - NOON_UTC_HOUR * MS_PER_HOUR
+  const startOn = (day: number): Date =>
+    new Date(dayStartMs + day * DAY_MS + KEPT_FIXED_START_MINUTES * MS_PER_MINUTE)
+  const seriesId = randomUUID()
+  await db.insert(schema.eventSeries).values({
+    id: seriesId,
+    userId: id,
+    title: KEPT_FIXED_TITLE,
+    timeZone: 'UTC',
+    freq: 'weekly',
+    weekdays: [startOn(KEPT_FIXED_DAY).getUTCDay()],
+    startMinutes: KEPT_FIXED_START_MINUTES,
+    durationMin: KEPT_FIXED_DURATION_MIN,
+    generatedThrough: new Date(
+      noon.getTime() + WEEKS_PAST_GENERATION_WINDOW * DAYS_PER_WEEK * DAY_MS,
+    ),
+  })
+  const occurrence = (day: number): typeof schema.events.$inferInsert => ({
+    id: randomUUID(),
+    userId: id,
+    seriesId,
+    title: KEPT_FIXED_TITLE,
+    startAt: startOn(day),
+    endAt: new Date(startOn(day).getTime() + KEPT_FIXED_DURATION_MIN * MS_PER_MINUTE),
+  })
+  const past = { ...occurrence(KEPT_FIXED_PAST_DAY), status: 'completed' as const }
+  const fixed = { ...occurrence(KEPT_FIXED_DAY), fixed: true }
+  const free = KEPT_FIXED_FREE_DAYS.map(occurrence)
+  await db.insert(schema.events).values([past, fixed, ...free])
+  return {
+    id,
+    seriesId,
+    dayStartMs,
+    pastId: past.id as string,
+    fixedId: fixed.id as string,
+    fixedStartAt: startOn(KEPT_FIXED_DAY),
+    freeIds: free.map((row) => row.id as string),
+  }
+}
+
+/** Every event `userId` owns, earliest first. */
+export async function eventsOfUser(userId: string): Promise<StoredUserEvent[]> {
+  return db
+    .select(STORED_EVENT_COLUMNS)
+    .from(schema.events)
+    .where(eq(schema.events.userId, userId))
+    .orderBy(asc(schema.events.startAt))
+}
+
+/** Every series `userId` owns. */
+export async function seriesOfUser(userId: string): Promise<StoredSeries[]> {
+  return db
+    .select(STORED_SERIES_COLUMNS)
+    .from(schema.eventSeries)
+    .where(eq(schema.eventSeries.userId, userId))
 }
 
 /** The stored `tracked` flags of a series and of an event, read back for a spec. */
@@ -1492,6 +1597,59 @@ export async function checkInEntryValues(userId: string): Promise<number[]> {
     )
     .orderBy(asc(schema.measureEntries.createdAt))
   return rows.map((row) => row.value)
+}
+
+/** One `user_gear` row as a spec reads it back. */
+export interface StoredGear {
+  readonly id: string
+  readonly name: string
+  readonly nameKey: string
+  readonly group: string
+}
+
+export interface GearSeed {
+  readonly name: string
+  readonly group: (typeof schema.userGear.$inferInsert)['activityGroup']
+}
+
+/** A user's gear rows, oldest first (the order the Me page lists them in). */
+export async function gearOf(userId: string): Promise<StoredGear[]> {
+  return db
+    .select({
+      id: schema.userGear.id,
+      name: schema.userGear.name,
+      nameKey: schema.userGear.nameKey,
+      group: schema.userGear.activityGroup,
+    })
+    .from(schema.userGear)
+    .where(eq(schema.userGear.userId, userId))
+    .orderBy(asc(schema.userGear.createdAt), asc(schema.userGear.id))
+}
+
+/**
+ * Gear rows for a user, written straight to the table (each name already in
+ * its clean form), one millisecond apart so their order is the order given.
+ */
+export async function seedGear(userId: string, rows: readonly GearSeed[]): Promise<string[]> {
+  const first = Date.now() - rows.length
+  const inserted = await db
+    .insert(schema.userGear)
+    .values(
+      rows.map((row, index) => ({
+        userId,
+        name: row.name,
+        nameKey: row.name.toLowerCase(),
+        activityGroup: row.group,
+        createdAt: new Date(first + index),
+      })),
+    )
+    .returning({ id: schema.userGear.id })
+  return inserted.map((row) => row.id)
+}
+
+/** Hands a gear row to another user, as if its id had been someone else's all along. */
+export async function giveGearTo(gearId: string, userId: string): Promise<void> {
+  await db.update(schema.userGear).set({ userId }).where(eq(schema.userGear.id, gearId))
 }
 
 export interface TemplateGoalRows {

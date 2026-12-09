@@ -1,0 +1,413 @@
+import { readFileSync, readdirSync } from 'node:fs'
+import path from 'node:path'
+import ts from 'typescript'
+import { describe, expect, it } from 'vitest'
+import {
+  ROOT,
+  SOURCE_FILE,
+  SRC,
+  TEST_FILE,
+  descendants,
+  dynamicSpecifier,
+  hasModifier,
+  isOpaque,
+  moduleText,
+  parse,
+  resolveSpecifier,
+  type FunctionNode,
+} from './support/source-scan'
+
+// Gear is OWNER-ONLY (docs/agents/gear.md): it is never in a friend, profile or
+// search shape, Cy does not read it, and it is not offered over MCP. This file
+// holds that with an ALLOW-LIST OF IMPORTERS over every source file under src:
+// only the files named in GEAR_OWNER_MODULES may import a gear module or name
+// the table, each only as far as its entry says. Whatever is imported, under
+// whatever name, an importer that is not listed fails. A later slice that gives
+// gear another reader edits the list on purpose, in the change that adds it.
+
+/** The modules that hold gear: its rules, its read, its writes and its one view. */
+const GEAR_MODULES = [
+  'src/components/me/my-gear.tsx',
+  'src/lib/gear.ts',
+  'src/server/actions/gear.ts',
+  'src/server/queries/gear.ts',
+]
+
+interface GearReach {
+  /** The gear modules the file may import, sorted. */
+  readonly imports: readonly string[]
+  /** Whether the file may name the table (`userGear`, `user_gear`), a comment included. */
+  readonly namesTable: boolean
+}
+
+const GEAR_OWNER_MODULES: Readonly<Record<string, GearReach>> = {
+  // The skeleton reads GEAR_GROUPS only.
+  'src/app/(app)/me/loading.tsx': { imports: ['src/lib/gear.ts'], namesTable: false },
+  'src/app/(app)/me/page.tsx': {
+    imports: ['src/components/me/my-gear.tsx', 'src/server/queries/gear.ts'],
+    namesTable: false,
+  },
+  'src/components/me/my-gear.tsx': {
+    imports: ['src/lib/gear.ts', 'src/server/actions/gear.ts'],
+    namesTable: false,
+  },
+  // Defines the table; its CHECKs are built from the lib's constants.
+  'src/db/schema.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
+  // No data access: a comment names the table its length cap is a CHECK on.
+  'src/lib/gear.ts': { imports: [], namesTable: true },
+  'src/server/actions/gear.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
+  'src/server/queries/gear.ts': { imports: ['src/lib/gear.ts'], namesTable: true },
+}
+
+/** Cross-user, Cy and MCP files the scan must be seen to read, so it cannot quietly go empty. */
+const MUST_BE_SCANNED = [
+  'src/app/(app)/u/[username]/page.tsx',
+  'src/app/api/chat/route.ts',
+  'src/lib/chat/context-builder.ts',
+  'src/lib/chat/system-prompt.ts',
+  'src/lib/chat/tools.ts',
+  'src/lib/mcp/untrusted-content.ts',
+  'src/server/actions/chat-mutations.ts',
+  'src/server/actions/conversations.ts',
+  'src/server/actions/friends.ts',
+  'src/server/actions/profile.ts',
+  'src/server/actions/search.ts',
+  'src/server/core/events.ts',
+  'src/server/core/reads.ts',
+  'src/server/mcp/read-tools.ts',
+  'src/server/mcp/server.ts',
+  'src/server/queries/conversations.ts',
+  'src/server/queries/friends.ts',
+  'src/server/queries/profile.ts',
+]
+
+/** Every source file under each of these must be in the scanned set. */
+const MUST_BE_SCANNED_WHOLE = [
+  'src/app/(app)/chat',
+  'src/app/(app)/friends',
+  'src/app/(app)/u/[username]',
+  'src/app/api/chat',
+  'src/components/chat',
+  'src/components/friends',
+  'src/components/profile',
+  'src/components/search',
+  'src/lib/chat',
+  'src/lib/mcp',
+  'src/server/core',
+  'src/server/mcp',
+]
+
+const GEAR_TABLE_NAMES = /\b(?:userGear|user_gear)\b/
+const TEST_SUFFIX = /\.test(?=\.tsx?$)/
+
+interface GearUse {
+  /** The gear modules the file imports in any form, sorted. */
+  readonly imports: readonly string[]
+  /** `export … from` a gear module: the file would become a gear module nobody lists. */
+  readonly reExports: readonly string[]
+  /** Dynamic imports the scan cannot narrow, which could load anything. */
+  readonly opaque: readonly string[]
+  readonly namesTable: boolean
+}
+
+/**
+ * The specifier of any import or re-export, erased at compile time or not: a
+ * static, side-effect, type-only, `import x = require()` or `export … from`
+ * form, an `import('…')` type, or a dynamic `import()` / `require()`.
+ */
+function anySpecifier(node: ts.Node): string | null {
+  if (ts.isImportDeclaration(node)) return moduleText(node.moduleSpecifier)
+  if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+    return moduleText(node.moduleSpecifier)
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    return moduleText(node.moduleReference.expression)
+  }
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+    return moduleText(node.argument.literal as ts.Expression)
+  }
+  return dynamicSpecifier(node)
+}
+
+/** The gear modules a specifier written in `file` can load (relative `@/` or `./` forms alike). */
+function gearModulesOf(file: string, specifier: string): string[] {
+  return resolveSpecifier(path.join(ROOT, file), specifier)
+    .map((resolved) => path.relative(ROOT, resolved))
+    .filter((resolved) => GEAR_MODULES.includes(resolved))
+}
+
+/** How a source touches gear. `file` is relative to the repo root and need not exist. */
+function gearUse(file: string, source: string): GearUse {
+  const imports = new Set<string>()
+  const reExports: string[] = []
+  const opaque: string[] = []
+  for (const node of descendants(parse(file, source))) {
+    const specifier = anySpecifier(node)
+    if (specifier === null) continue
+    if (isOpaque(specifier)) opaque.push(node.getText())
+    const reached = gearModulesOf(file, specifier)
+    for (const gearModule of reached) imports.add(gearModule)
+    if (reached.length > 0 && ts.isExportDeclaration(node)) reExports.push(node.getText())
+  }
+  return {
+    imports: [...imports].sort(),
+    reExports,
+    opaque,
+    namesTable: GEAR_TABLE_NAMES.test(source),
+  }
+}
+
+const NOTHING: GearReach = { imports: [], namesTable: false }
+const ANYTHING: GearReach = { imports: GEAR_MODULES, namesTable: true }
+
+/** What a file may touch: its own entry; a test, whatever gear its listed subject is tested with. */
+function allowedReach(file: string): GearReach {
+  if (!TEST_FILE.test(file)) return GEAR_OWNER_MODULES[file] ?? NOTHING
+  return file.replace(TEST_SUFFIX, '') in GEAR_OWNER_MODULES ? ANYTHING : NOTHING
+}
+
+/** Why a source breaks the owner-only rule; empty when it does not. */
+function gearViolations(file: string, source: string): string[] {
+  const use = gearUse(file, source)
+  const allowed = allowedReach(file)
+  return [
+    ...use.imports
+      .filter((gearModule) => !allowed.imports.includes(gearModule))
+      .map((gearModule) => `${file} imports ${gearModule}`),
+    ...(use.namesTable && !allowed.namesTable ? [`${file} names the gear table`] : []),
+    ...use.reExports.map((text) => `${file} re-exports a gear module: ${text}`),
+    ...use.opaque.map((text) => `${file} has a dynamic import the scan cannot read: ${text}`),
+  ]
+}
+
+function isPlainInput(parameter: ts.ParameterDeclaration): boolean {
+  return (
+    ts.isIdentifier(parameter.name) &&
+    parameter.name.text === 'input' &&
+    parameter.type?.kind === ts.SyntaxKind.UnknownKeyword &&
+    parameter.dotDotDotToken === undefined &&
+    parameter.questionToken === undefined &&
+    parameter.initializer === undefined
+  )
+}
+
+/** A gear function takes nothing, or one `input: unknown` that a strict schema parses. */
+function parameterViolations(name: string, fn: FunctionNode): string[] {
+  const parameters = fn.parameters
+  if (parameters.length === 0) return []
+  if (parameters.length === 1 && parameters.every(isPlainInput)) return []
+  return [`${name} takes (${parameters.map((parameter) => parameter.getText()).join(', ')})`]
+}
+
+/** Why one top-level statement exports something other than such a function. */
+function exportViolations(statement: ts.Statement): string[] {
+  if (ts.isExportDeclaration(statement)) {
+    return statement.isTypeOnly ? [] : [`export list or re-export: ${statement.getText()}`]
+  }
+  if (ts.isExportAssignment(statement)) {
+    return [`default export of an expression: ${statement.getText()}`]
+  }
+  if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) return []
+  if (ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) return []
+  if (ts.isFunctionDeclaration(statement)) {
+    return parameterViolations(statement.name?.text ?? 'default', statement)
+  }
+  if (!ts.isVariableStatement(statement)) {
+    return [`an export that is not a function: ${statement.getText()}`]
+  }
+  return statement.declarationList.declarations.flatMap((declaration) => {
+    const name = declaration.name.getText()
+    const value = declaration.initializer
+    if (value !== undefined && (ts.isArrowFunction(value) || ts.isFunctionExpression(value))) {
+      return parameterViolations(name, value)
+    }
+    // An alias or a wrapper call would export a function whose parameters this scan never sees.
+    return [`${name} is not an inline function`]
+  })
+}
+
+/**
+ * Why a gear server module could be handed someone's id; empty when it cannot.
+ * No parameter name is trusted to mean "not a user id", so the only shapes
+ * allowed are `()` and `(input: unknown)`.
+ */
+function signatureViolations(file: string, source: string): string[] {
+  return parse(file, source).statements.flatMap(exportViolations)
+}
+
+const read = (file: string): string => readFileSync(path.join(ROOT, file), 'utf8')
+
+/** Every TypeScript source under src, tests included, relative to the repo root. */
+const scanned = readdirSync(SRC, { withFileTypes: true, recursive: true })
+  .filter((entry) => entry.isFile() && SOURCE_FILE.test(entry.name))
+  .map((entry) => path.relative(ROOT, path.join(entry.parentPath, entry.name)))
+  .sort()
+
+/** The whole-tree scan parses every source file; a loaded CI runner needs more than the default 5 s. */
+const WHOLE_TREE_SCAN_TIMEOUT_MS = 60_000
+
+const GEAR_SERVER_MODULES = ['src/server/actions/gear.ts', 'src/server/queries/gear.ts']
+const CHAT_FIXTURE = 'src/lib/chat/fixture.ts'
+const MCP_FIXTURE = 'src/server/mcp/fixture.ts'
+const ACTION_FIXTURE = 'src/server/actions/fixture.ts'
+
+describe('gear privacy: the scan', () => {
+  it.each(MUST_BE_SCANNED)('reads %s', (file) => {
+    expect(scanned).toContain(file)
+  })
+
+  it.each(MUST_BE_SCANNED_WHOLE)('reads every source file under %s', (directory) => {
+    const listed = readdirSync(path.join(ROOT, directory), { recursive: true })
+      .map((name) => path.join(directory, String(name)))
+      .filter((file) => SOURCE_FILE.test(file))
+    expect(listed.length).toBeGreaterThan(0)
+    expect(scanned).toEqual(expect.arrayContaining(listed))
+  })
+
+  it('reads every listed owner module and gear module', () => {
+    expect(scanned).toEqual(expect.arrayContaining(Object.keys(GEAR_OWNER_MODULES)))
+    expect(scanned).toEqual(expect.arrayContaining(GEAR_MODULES))
+  })
+
+  it(
+    'no file under src touches gear beyond the allow-list',
+    () => {
+      expect(scanned.flatMap((file) => gearViolations(file, read(file)))).toEqual([])
+    },
+    WHOLE_TREE_SCAN_TIMEOUT_MS,
+  )
+
+  it.each(Object.entries(GEAR_OWNER_MODULES))(
+    '%s touches exactly what its entry says, so no entry allows more than is used',
+    (file, reach) => {
+      const use = gearUse(file, read(file))
+      expect({ imports: use.imports, namesTable: use.namesTable }).toEqual(reach)
+    },
+  )
+})
+
+describe('gear privacy: an importer that is not listed is refused', () => {
+  it.each([
+    ['the read by name', CHAT_FIXTURE, "import { getMyGear } from '@/server/queries/gear'"],
+    ['a renamed import', CHAT_FIXTURE, "import { getMyGear as mine } from '@/server/queries/gear'"],
+    ['an export added later', MCP_FIXTURE, "import { gearOf } from '@/server/queries/gear'"],
+    ['a namespace import', MCP_FIXTURE, "import * as gear from '@/server/queries/gear'"],
+    ['a default import', MCP_FIXTURE, "import gear from '@/server/actions/gear'"],
+    ['a side-effect import', MCP_FIXTURE, "import '@/server/actions/gear'"],
+    ['a type-only import', CHAT_FIXTURE, "import type { GearItem } from '@/lib/gear'"],
+    ['an import type', CHAT_FIXTURE, "type Item = import('@/lib/gear').GearItem"],
+    ['the lib', MCP_FIXTURE, "import { groupGear } from '@/lib/gear'"],
+    ['the view', 'src/components/profile/fixture.tsx', "import { MyGear } from '../me/my-gear'"],
+    ['a relative import', CHAT_FIXTURE, "import { getMyGear } from '../../server/queries/gear'"],
+    ['a sibling import', ACTION_FIXTURE, "import { addGear } from './gear'"],
+    ['a .js specifier', ACTION_FIXTURE, "import { addGear } from './gear.js'"],
+    ['a .ts specifier', CHAT_FIXTURE, "import { getMyGear } from '@/server/queries/gear.ts'"],
+    ['a dynamic import', MCP_FIXTURE, "const gear = await import('@/server/queries/gear')"],
+    ['a require', MCP_FIXTURE, "const gear = require('@/server/queries/gear')"],
+    ['a template import', MCP_FIXTURE, 'const m = await import(`@/server/queries/${name}`)'],
+    ['an import the scan cannot read', MCP_FIXTURE, 'const m = await import(name)'],
+    ['a re-export', 'src/server/barrel.ts', "export { getMyGear } from '@/server/queries/gear'"],
+    ['an export-star', 'src/server/barrel.ts', "export * from './queries/gear'"],
+    ['a type re-export', 'src/lib/barrel.ts', "export type { GearItem } from './gear'"],
+    ['the table', 'src/server/queries/profile.ts', 'const rows = db.select().from(userGear)'],
+    ['the table through the schema', CHAT_FIXTURE, 'const table = schema.userGear'],
+    ['the table in raw SQL', MCP_FIXTURE, 'const q = sql`select name from user_gear`'],
+    ['a test of an unlisted file', 'src/lib/chat/tools.test.ts', "import '@/server/queries/gear'"],
+  ])('%s', (_name, file, source) => {
+    expect(gearViolations(file, source)).not.toEqual([])
+  })
+
+  it.each([
+    ['a listed file reaching past its entry', "import { getMyGear } from '@/server/queries/gear'"],
+    ['a listed file naming the table', "import { userGear } from '@/db/schema'"],
+    ['a listed file re-exporting what it may import', "export { GEAR_GROUPS } from '@/lib/gear'"],
+  ])('%s', (_name, source) => {
+    expect(gearViolations('src/app/(app)/me/loading.tsx', source)).not.toEqual([])
+  })
+
+  it('names the importer and the module it reached', () => {
+    expect(
+      gearViolations(CHAT_FIXTURE, "import { anything } from '@/server/queries/gear'"),
+    ).toEqual(['src/lib/chat/fixture.ts imports src/server/queries/gear.ts'])
+  })
+
+  it.each([
+    ['a module whose name only starts the same', CHAT_FIXTURE, "import { x } from '@/lib/gearbox'"],
+    [
+      'a specifier in a comment',
+      MCP_FIXTURE,
+      "// import { getMyGear } from '@/server/queries/gear'",
+    ],
+    ['a specifier in a string', MCP_FIXTURE, "const note = '@/server/queries/gear'"],
+    [
+      'another import',
+      CHAT_FIXTURE,
+      "import { z } from 'zod'\nconst m = await import('@/lib/logger')",
+    ],
+    ['what a listed file is listed for', 'src/app/(app)/me/loading.tsx', "import '@/lib/gear'"],
+    [
+      'a test of a listed file',
+      'src/app/(app)/me/loading.test.tsx',
+      "import { getMyGear } from '@/server/queries/gear'\nconst table = userGear",
+    ],
+  ])('allows %s', (_name, file, source) => {
+    expect(gearViolations(file, source)).toEqual([])
+  })
+})
+
+describe('gear privacy: no gear server module takes a user id', () => {
+  it('each exports exactly its known functions, every one of them `()` or `(input: unknown)`', () => {
+    const exported = GEAR_SERVER_MODULES.map((file) =>
+      parse(file, read(file))
+        .statements.filter((statement) => hasModifier(statement, ts.SyntaxKind.ExportKeyword))
+        .filter(ts.isFunctionDeclaration)
+        .map((statement) => statement.name?.text),
+    )
+    expect(exported).toEqual([['addGear', 'removeGear'], ['getMyGear']])
+    expect(GEAR_SERVER_MODULES.flatMap((file) => signatureViolations(file, read(file)))).toEqual([])
+  })
+
+  it.each([
+    ['a userId', 'export async function gearOf(userId: string) {}'],
+    ['an id under another name', 'export async function gearOf(ownerId: string) {}'],
+    ['a bare id', 'export async function gearOf(id: string) {}'],
+    ['a second parameter', 'export async function addGear(input: unknown, who: string) {}'],
+    ['a typed input', 'export async function addGear(input: { userId: string }) {}'],
+    ['an input of another type', 'export async function addGear(input: string) {}'],
+    ['an untyped input', 'export async function addGear(input) {}'],
+    ['an optional input', 'export async function addGear(input?: unknown) {}'],
+    ['a defaulted input', 'export async function addGear(input: unknown = SOMEONE) {}'],
+    ['an unknown under another name', 'export async function gearOf(userId: unknown) {}'],
+    ['a destructured parameter', 'export async function gearOf({ userId }: Who) {}'],
+    ['a rest parameter', 'export async function gearOf(...input: unknown[]) {}'],
+    ['an arrow export', 'export const gearOf = async (who: string) => {}'],
+    ['a function expression', 'export const gearOf = async function (who: string) {}'],
+    [
+      'a multi-line signature',
+      'export async function gearOf(\n  input: unknown,\n  who: string,\n) {}',
+    ],
+    ['a multi-line arrow', 'export const gearOf = async (\n  who: string,\n) => {}'],
+    ['a function that is not async', 'export function gearOf(who: string) {}'],
+    ['a default export', 'export default async function (who: string) {}'],
+    ['an overload', 'export function f(who: string): void\nexport function f(input: unknown) {}'],
+    ['an alias export', 'export const gearOf = readGearOf'],
+    ['a wrapped export', 'export const gearOf = wrap(async (who: string) => {})'],
+    ['an export list', 'async function gearOf(who: string) {}\nexport { gearOf }'],
+    ['a re-export', "export { gearOf } from './elsewhere'"],
+    ['a default export of an expression', 'export default readGearOf'],
+    ['an exported class', 'export class GearReader {}'],
+  ])('refuses %s', (_name, source) => {
+    expect(signatureViolations('src/server/queries/gear.ts', source)).not.toEqual([])
+  })
+
+  it.each([
+    ['no parameter', 'export async function getMyGear(): Promise<void> {}'],
+    ['one unknown input', 'export async function addGear(input: unknown): Promise<void> {}'],
+    ['an arrow with one unknown input', 'export const addGear = async (input: unknown) => {}'],
+    ['a multi-line unknown input', 'export async function addGear(\n  input: unknown,\n) {}'],
+    ['a function that is not exported', 'async function gearCount(userId: string) {}'],
+    ['exported types', 'export interface Row {}\nexport type Id = string\nexport type { Other }'],
+  ])('allows %s', (_name, source) => {
+    expect(signatureViolations('src/server/actions/gear.ts', source)).toEqual([])
+  })
+})

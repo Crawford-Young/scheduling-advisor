@@ -65,6 +65,29 @@ describe('YesterdayPrompt', () => {
     expect(within(region()).getByRole('textbox', { name })).toHaveValue('slept well')
   })
 
+  // The card saves a tap at once, so "Save note" is there with the field and
+  // carries the tapped rating; leaving with unsaved text saves it the same way.
+  it('saves yesterday’s note with the tapped rating, by "Save note" or by going away', async () => {
+    const user = userEvent.setup()
+    const { unmount } = render(<YesterdayPrompt date={YESTERDAY} rating={null} note={null} />)
+    await user.click(within(region()).getByRole('radio', { name: 'Rate yesterday 4 of 5' }))
+    const field = within(region()).getByRole('textbox', { name: 'Note for yesterday (optional)' })
+    await user.type(field, 'slept well')
+    await user.click(within(region()).getByRole('button', { name: 'Save note' }))
+    expect(setRatingMock).toHaveBeenLastCalledWith({
+      date: YESTERDAY,
+      rating: 4,
+      note: 'slept well',
+    })
+    await user.type(field, '!')
+    unmount()
+    expect(setRatingMock).toHaveBeenLastCalledWith({
+      date: YESTERDAY,
+      rating: 4,
+      note: 'slept well!',
+    })
+  })
+
   it('moves on with the day: a new unrated yesterday is asked about afresh', () => {
     const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={3} note={null} />)
     rerender(<YesterdayPrompt date="2026-12-07" rating={null} note={null} />)
