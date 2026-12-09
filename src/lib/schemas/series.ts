@@ -3,6 +3,7 @@ import { detailVisibilityShape, visibilitySchema } from '@/lib/schemas/visibilit
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
+import { resolveTimeZone } from '@/lib/viewer-time-zone'
 
 // Sunday-first weekday index, matching Postgres/JS `Date#getDay()` (0-6).
 const MIN_WEEKDAY = 0
@@ -30,15 +31,47 @@ const MAX_START_MINUTES = 1439
 // leaves headroom while rejecting obviously-garbage input.
 const MAX_TIME_ZONE_LENGTH = 64
 
-// A string is a valid IANA zone id iff Intl accepts it as a timeZone option
-// (throws RangeError otherwise). Node ships full ICU, so this is authoritative.
-function isValidTimeZone(value: string): boolean {
-  try {
-    new Intl.DateTimeFormat('en-US', { timeZone: value })
-    return true
-  } catch {
-    return false
-  }
+// A zone name starts with a letter. Intl also reads a raw offset ("-0500",
+// "+02:00"), which Postgres refuses or reads with the opposite sign (#299).
+const ZONE_NAME_START = /^[A-Za-z]/
+
+// Node's ICU resolves some zones to a pre-rename spelling that a Postgres built
+// on a tzdata without the backward links refuses (`time zone "Asia/Calcutta"
+// not recognized`). Each maps to the current IANA name, which every tzdata
+// knows. The integration suite checks every value `Intl.supportedValuesOf`
+// lists, mapped, against `pg_timezone_names`.
+const CURRENT_ZONE_NAME: Readonly<Record<string, string>> = {
+  'Africa/Asmera': 'Africa/Asmara',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Catamarca': 'America/Argentina/Catamarca',
+  'America/Cordoba': 'America/Argentina/Cordoba',
+  'America/Godthab': 'America/Nuuk',
+  'America/Indianapolis': 'America/Indiana/Indianapolis',
+  'America/Jujuy': 'America/Argentina/Jujuy',
+  'America/Louisville': 'America/Kentucky/Louisville',
+  'America/Mendoza': 'America/Argentina/Mendoza',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'Pacific/Enderbury': 'Pacific/Kanton',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Truk': 'Pacific/Chuuk',
+}
+
+/**
+ * The zone spelling a series stores: the name `resolveTimeZone` returns, in its
+ * current IANA spelling, or null for a raw offset or anything Intl refuses.
+ * Pure: it never asks a database. Intl's resolved names are IANA names, and
+ * `AT TIME ZONE` reads an IANA name the same way Intl does.
+ */
+export function canonicalSeriesTimeZone(value: string): string | null {
+  if (!ZONE_NAME_START.test(value)) return null
+  const resolved = resolveTimeZone(value)
+  if (resolved === null || !ZONE_NAME_START.test(resolved)) return null
+  return CURRENT_ZONE_NAME[resolved] ?? resolved
 }
 
 // IANA time zone the series' start time is local wall-clock in. Nullish on the
@@ -47,7 +80,14 @@ const timeZoneSchema = z
   .string()
   .min(1)
   .max(MAX_TIME_ZONE_LENGTH)
-  .refine(isValidTimeZone, 'Invalid IANA time zone')
+  .transform((value, ctx) => {
+    const zone = canonicalSeriesTimeZone(value)
+    if (zone === null) {
+      ctx.addIssue({ code: 'custom', message: 'Invalid IANA time zone' })
+      return z.NEVER
+    }
+    return zone
+  })
 
 export const seriesFreqSchema = z.enum(['daily', 'weekly', 'monthly', 'yearly'])
 export type SeriesFreq = z.infer<typeof seriesFreqSchema>

@@ -4,6 +4,8 @@ import {
   createSeriesSchema,
   updateSeriesSchema,
   deleteSeriesSchema,
+  createDaySeriesSchema,
+  canonicalSeriesTimeZone,
 } from '@/lib/schemas/series'
 
 const base = {
@@ -418,6 +420,64 @@ describe('createSeriesSchema — misc field validation', () => {
       createSeriesSchema.safeParse({ ...base, freq: 'daily', timeZone: 'Middle/Earth' }).success,
     ).toBe(false)
   })
+
+  it('stores a zone alias in the spelling Intl resolves', () => {
+    const parsed = createSeriesSchema.parse({ ...base, freq: 'daily', timeZone: 'US/Eastern' })
+    expect(parsed.timeZone).toBe('America/New_York')
+    expect(createSeriesSchema.parse({ ...base, freq: 'daily', timeZone: 'utc' }).timeZone).toBe(
+      'UTC',
+    )
+  })
+
+  it.each(['-0500', '+02:00', '-05:00', '+0200', '5', '0530', 'Z'])(
+    'refuses "%s": a raw offset or no zone name',
+    (timeZone) => {
+      expect(createSeriesSchema.safeParse({ ...base, freq: 'daily', timeZone }).success).toBe(false)
+    },
+  )
+
+  it('refuses an offset in the update schema too', () => {
+    const id = '11111111-1111-4111-8111-111111111111'
+    expect(updateSeriesSchema.safeParse({ id, timeZone: '-0500' }).success).toBe(false)
+    expect(updateSeriesSchema.parse({ id, timeZone: 'Asia/Kolkata' }).timeZone).toBe(
+      canonicalSeriesTimeZone('Asia/Kolkata'),
+    )
+  })
+
+  it('refuses an offset in a day series', () => {
+    const day = {
+      title: 'Drag',
+      startMinutes: 540,
+      durationMin: 30,
+      weekdays: [1],
+      anchorStartAt: '2027-01-04T09:00:00Z',
+      until: '2027-01-04T10:00:00Z',
+    }
+    expect(createDaySeriesSchema.safeParse({ ...day, timeZone: '-0500' }).success).toBe(false)
+    expect(createDaySeriesSchema.parse({ ...day, timeZone: 'US/Pacific' }).timeZone).toBe(
+      'America/Los_Angeles',
+    )
+  })
+
+  it.each([
+    ['Asia/Calcutta', 'Asia/Kolkata'],
+    ['Asia/Kolkata', 'Asia/Kolkata'],
+    ['Asia/Saigon', 'Asia/Ho_Chi_Minh'],
+    ['Europe/Kiev', 'Europe/Kyiv'],
+    ['America/Buenos_Aires', 'America/Argentina/Buenos_Aires'],
+    ['Europe/Paris', 'Europe/Paris'],
+    ['UTC', 'UTC'],
+    ['Etc/GMT+5', 'Etc/GMT+5'],
+  ])('canonicalSeriesTimeZone(%s) is %s', (input, expected) => {
+    expect(canonicalSeriesTimeZone(input)).toBe(expected)
+  })
+
+  it.each(['', '-0500', 'Middle/Earth', 'x'.repeat(65)])(
+    'canonicalSeriesTimeZone refuses %j',
+    (input) => {
+      expect(canonicalSeriesTimeZone(input)).toBeNull()
+    },
+  )
 
   it('accepts a null timeZone', () => {
     expect(createSeriesSchema.safeParse({ ...base, freq: 'daily', timeZone: null }).success).toBe(
