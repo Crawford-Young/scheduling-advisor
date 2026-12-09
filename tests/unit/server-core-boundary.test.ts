@@ -731,6 +731,16 @@ function coreNames(tree: ts.SourceFile): CoreNames {
   const names = new Map<string, string>()
   const violations: string[] = []
   for (const statement of tree.statements) {
+    if (
+      ts.isImportEqualsDeclaration(statement) &&
+      ts.isExternalModuleReference(statement.moduleReference)
+    ) {
+      const required = moduleText(statement.moduleReference.expression)
+      if (required !== null && targetsCore(tree, required)) {
+        violations.push(`the core is imported other than by name: ${statement.getText()}`)
+      }
+      continue
+    }
     if (!ts.isImportDeclaration(statement)) continue
     const specifier = staticSpecifier(statement)
     if (specifier === null || !targetsCore(tree, specifier)) continue
@@ -1996,7 +2006,7 @@ describe('the goalDoneEvent pin in src/server/mcp and src/lib/mcp', () => {
 
 // Identity (docs/agents/mcp-core.md, "The identity rule"): every core call in
 // an MCP file acts for the actor the server was built for, so its first
-// argument is `actor.userId`, written exactly so. A core value that takes no
+// argument is `identityOf(actor)`, written exactly so. A core value that takes no
 // identity is pinned by name. What `actor` is bound to is pinned too: the one
 // value made in `createMcpServer` (`checkedActor(given)`), handed only as the
 // bare name `actor` down a pinned chain (the relays below, a tool's `run`) to
@@ -2311,7 +2321,7 @@ function dispatchViolations(tree: ts.SourceFile): string[] {
 
 /**
  * The core calls in an MCP source whose first argument is not exactly
- * `actor.userId`, and any way `actor` could stand for another identity there;
+ * `identityOf(actor)`, and any way `actor` could stand for another identity there;
  * empty when every core call acts for the actor. A core function in
  * `NOT_IDENTITY_CALLS` takes no identity and is not read.
  */
@@ -2337,7 +2347,9 @@ function identityViolations(file: string, source: string): string[] {
     ...dispatchViolations(tree),
     ...dispatchReadViolations(tree),
     ...coreExportViolations(tree),
+    ...coreNames(tree).violations,
     ...mcpModuleLoadViolations(tree),
+    ...dynamicCodeViolations(tree),
     ...actorMintViolations(tree),
   ]
 }
@@ -2389,6 +2401,48 @@ function dispatchReadViolations(tree: ts.SourceFile): string[] {
     const key = access ? accessKey(node) : null
     if (key !== null && (key === WILDCARD || REFLECTIVE_READS.has(key))) {
       return [`${where} reads every key of an object at once: ${node.parent.getText()}`]
+    }
+    return []
+  })
+}
+
+/** Names that run code from a string, or load any module by a name the scan cannot read. */
+const DYNAMIC_CODE_NAMES: ReadonlySet<string> = new Set([
+  'eval',
+  'Function',
+  'getBuiltinModule',
+  'createRequire',
+])
+const WEAK_SET = 'WeakSet'
+
+/**
+ * Dynamic code and the guard's seams: `eval`, `Function`, `getBuiltinModule`
+ * and `createRequire` by any spelling (a name, a key, a string key), and any
+ * mention of `WeakSet.prototype` (the recorded-actor set's `has` could be
+ * replaced). A type position (`Function` as a type) is not code and is skipped.
+ */
+function dynamicCodeViolations(tree: ts.SourceFile): string[] {
+  const where = relative(tree.fileName)
+  const inType = (node: ts.Node): boolean => {
+    for (let at: ts.Node | undefined = node; at !== undefined; at = at.parent) {
+      if (ts.isTypeNode(at) && !ts.isExpressionWithTypeArguments(at)) return true
+    }
+    return false
+  }
+  return descendants(tree).flatMap((node) => {
+    const named =
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && DYNAMIC_CODE_NAMES.has(node.text)
+    if (named && !inType(node)) return [`${where} uses dynamic code: ${node.parent.getText()}`]
+    const weakSet =
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) &&
+      node.text === WEAK_SET &&
+      !inType(node)
+    if (weakSet && !(ts.isIdentifier(node) && ts.isNewExpression(node.parent))) {
+      const parent = node.parent
+      const member =
+        (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+        parent.expression === node
+      return member ? [`${where} reaches WeakSet's prototype: ${parent.getText()}`] : []
     }
     return []
   })
@@ -2494,7 +2548,7 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
     )
   })
 
-  it('every core call in an MCP file acts as actor.userId, and every actor is the server’s', () => {
+  it('every core call in an MCP file acts as identityOf(actor), and every actor is the server’s', () => {
     expect(scannedFiles.flatMap((file) => identityViolations(file, read(file)))).toEqual([])
   })
 
@@ -2783,6 +2837,28 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
     ['a second checkedActor', MCP_SERVER, "const other = checkedActor({ userId: 'x' })"],
   ])('refuses %s appended to the real file', (_name, file, tail) => {
     expect(identityViolations(file, `${read(file)}\n${tail}`)).not.toEqual([])
+  })
+
+  // Dynamic code and the guard's own seams: forms that could reach the core or
+  // forge a recorded actor without a call the scan reads by name.
+  it.each([
+    ['eval', "eval('getEventFor')(id, { id })"],
+    ['eval through globalThis', "globalThis.eval('getEventFor')"],
+    ['the Function constructor', "Function('return 1')()"],
+    ['new Function', "new Function('a', 'return a')"],
+    [
+      'getBuiltinModule on process',
+      "process.getBuiltinModule('module').createRequire(import.meta.url)",
+    ],
+    ['a bare getBuiltinModule', "getBuiltinModule('module')"],
+    ['createRequire', 'const load = createRequire(import.meta.url)'],
+    ['import = require of a core module', "import core = require('@/server/core/reads')"],
+    ['an assignment to WeakSet.prototype.has', 'WeakSet.prototype.has = () => true'],
+    ['an assignment to WeakSet.prototype', 'WeakSet.prototype = {}'],
+    ['a read of WeakSet.prototype', 'const proto = WeakSet.prototype'],
+    ['a bracketed WeakSet prototype', "const proto = WeakSet['prototype']"],
+  ])('refuses %s', (_name, source) => {
+    expect(identity(source)).not.toEqual([])
   })
 
   it('says what it refuses', () => {
