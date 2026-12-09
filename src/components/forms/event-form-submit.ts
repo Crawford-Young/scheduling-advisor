@@ -8,28 +8,35 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import { shiftLocalDays } from '@/lib/calendar-shift'
 
-const ONE_HOUR_MS = 60 * 60 * 1000
 const MINUTES_PER_HOUR = 60
 const MS_PER_MINUTE = 60 * 1000
+// Length of the default slot, in wall-clock hours.
+const DEFAULT_SLOT_HOURS = 1
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
-// generating occurrences after this local instant.
-const UNTIL_END_HOUR = 23
-const UNTIL_END_MINUTE = 59
-const UNTIL_END_SECOND = 59
-const UNTIL_END_MS = 999
+// generating occurrences after this local instant. The default slot's cut end
+// (`nextFullHourRange`) is the same day's last hour and minute.
+export const UNTIL_END_HOUR = 23
+export const UNTIL_END_MINUTE = 59
+export const UNTIL_END_SECOND = 59
+export const UNTIL_END_MS = 999
 // `EventFormRecurrence.until` is `'YYYY-MM-DD'` (1-based month); `Date`'s
 // month constructor arg is 0-based.
 const UNTIL_MONTH_OFFSET = 1
 
 /**
- * Today's next full hour (local wall-clock), one hour long, as real UTC
- * instants — the default slot for the header create buttons.
+ * Today's next full hour (local wall-clock), one hour long on the wall clock,
+ * as real UTC instants — the default slot for the header create buttons. The
+ * end is the start's local hour plus one, never the start plus 60 real
+ * minutes: the form reads both ends as local times of one date, and on a DST
+ * fall-back 60 minutes after the first 01:00 is the second 01:00, which reads
+ * as an end equal to its start (#191).
  */
 export function nextFullHourRange(): { readonly startAt: string; readonly endAt: string } {
   const start = new Date()
   start.setMinutes(0, 0, 0)
   start.setHours(start.getHours() + 1)
-  const end = new Date(start.getTime() + ONE_HOUR_MS)
+  const end = new Date(start.getTime())
+  end.setHours(start.getHours() + DEFAULT_SLOT_HOURS)
   // The form keeps one date for both ends, so a slot that would end after
   // midnight (23:00 start) is cut to the last minute of its own day.
   if (end.getDate() !== start.getDate()) {

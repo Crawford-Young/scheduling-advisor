@@ -1,5 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  UNTIL_END_HOUR,
+  UNTIL_END_MINUTE,
+  UNTIL_END_MS,
+  UNTIL_END_SECOND,
   editTimeFields,
   newHabitDefaults,
   nextFullHourRange,
@@ -10,18 +14,26 @@ import {
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 const ORIGINAL_TZ = process.env['TZ']
+const SUITE_TZ = 'America/New_York'
+const SANTIAGO = 'America/Santiago'
 
 const DETAILS: readonly DetailBlock[] = [
   { id: 'n1', kind: 'note', text: 'Bring water', shared: false },
 ]
 
 beforeAll(() => {
-  process.env['TZ'] = 'America/New_York'
+  process.env['TZ'] = SUITE_TZ
+})
+
+// Reset after every test, pass or fail: a failed assertion must not leave the
+// fake clock (or another zone) on for the tests that follow.
+afterEach(() => {
+  vi.useRealTimers()
+  process.env['TZ'] = SUITE_TZ
 })
 
 afterAll(() => {
   process.env['TZ'] = ORIGINAL_TZ
-  vi.useRealTimers()
 })
 
 describe('nextFullHourRange', () => {
@@ -33,19 +45,64 @@ describe('nextFullHourRange', () => {
       startAt: new Date(2026, 0, 7, 10, 0).toISOString(),
       endAt: new Date(2026, 0, 7, 11, 0).toISOString(),
     })
-    vi.useRealTimers()
   })
 })
 
 describe('nextFullHourRange late at night', () => {
-  it('never crosses midnight: 23:xx starts at 23:00 and ends at 23:59 the same day', () => {
+  it('never crosses midnight: from 22:00 it starts at 23:00 and ends at 23:59 the same day', () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date(2026, 0, 7, 22, 41))
 
     const range = nextFullHourRange()
     expect(range.startAt).toBe(new Date(2026, 0, 7, 23, 0).toISOString())
-    expect(range.endAt).toBe(new Date(2026, 0, 7, 23, 59).toISOString())
-    vi.useRealTimers()
+    expect(range.endAt).toBe(new Date(2026, 0, 7, UNTIL_END_HOUR, UNTIL_END_MINUTE).toISOString())
+  })
+})
+
+// #191: the slot is one hour on the WALL clock, because the dialog reads both
+// ends as local times of one date. Adding 60 real minutes to a start in a
+// repeated fall-back hour gave an end that reads the same as the start.
+describe('nextFullHourRange across a DST change (#191)', () => {
+  function localHourMinute(iso: string): readonly [number, number] {
+    const d = new Date(iso)
+    return [d.getHours(), d.getMinutes()]
+  }
+
+  it('on a fall-back, ends an hour later on the wall clock, not at the repeated start hour', () => {
+    // New York repeats 01:00-02:00 on 2026-11-01: 01:00 EDT is 05:00Z, 01:00 EST is 06:00Z.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-01T04:41:00.000Z')) // 00:41 EDT
+
+    const range = nextFullHourRange()
+    expect(range.startAt).toBe('2026-11-01T05:00:00.000Z') // 01:00 EDT
+    expect(range.endAt).toBe('2026-11-01T07:00:00.000Z') // 02:00 EST
+    expect(localHourMinute(range.startAt)).toEqual([1, 0])
+    expect(localHourMinute(range.endAt)).toEqual([2, 0])
+  })
+
+  it('on a spring-forward, the end skips the missing hour', () => {
+    // New York has no 02:00-03:00 on 2026-03-08: 01:00 EST is 06:00Z, 03:00 EDT is 07:00Z.
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-03-08T05:41:00.000Z')) // 00:41 EST
+
+    const range = nextFullHourRange()
+    expect(range.startAt).toBe('2026-03-08T06:00:00.000Z') // 01:00 EST
+    expect(range.endAt).toBe('2026-03-08T07:00:00.000Z') // 03:00 EDT
+    expect(localHourMinute(range.endAt)).toEqual([3, 0])
+  })
+
+  it('a fall-back that repeats 23:00 still ends at 23:59 that day, after the start', () => {
+    // Santiago falls back at Saturday 2026-04-04 24:00 (UTC-3) to 23:00 (UTC-4),
+    // so 23:00 happens at 02:00Z and again at 03:00Z.
+    process.env['TZ'] = SANTIAGO
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-04-05T01:41:00.000Z')) // 22:41, UTC-3
+
+    const range = nextFullHourRange()
+    expect(range.startAt).toBe('2026-04-05T02:00:00.000Z') // 23:00, UTC-3
+    expect(range.endAt).toBe('2026-04-05T02:59:00.000Z') // 23:59, UTC-3
+    expect(localHourMinute(range.startAt)).toEqual([23, 0])
+    expect(localHourMinute(range.endAt)).toEqual([UNTIL_END_HOUR, UNTIL_END_MINUTE])
   })
 })
 
@@ -62,7 +119,6 @@ describe('newHabitDefaults', () => {
       tracked: true,
       recurrence: { freq: 'weekly', weekdays: [3] },
     })
-    vi.useRealTimers()
   })
 })
 
@@ -170,7 +226,15 @@ describe('toSeriesSubmitInput', () => {
       durationMin: 45,
       timeZone: 'America/New_York',
       anchorStartAt: start.toISOString(),
-      until: new Date(2026, 2, 31, 23, 59, 59, 999),
+      until: new Date(
+        2026,
+        2,
+        31,
+        UNTIL_END_HOUR,
+        UNTIL_END_MINUTE,
+        UNTIL_END_SECOND,
+        UNTIL_END_MS,
+      ),
     })
     expect(input).not.toHaveProperty('activityId')
   })
