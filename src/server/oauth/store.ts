@@ -1,0 +1,558 @@
+import { sql, type SQL } from 'drizzle-orm'
+import { z } from 'zod'
+import { db } from '@/db'
+import type { UserPlan } from '@/lib/plan'
+import type { McpScope } from '@/server/mcp/actor'
+import { mintDcrClientId } from './crypto'
+
+// The OAuth authorization server's SQL (cybond-specs#37,
+// docs/agents/mcp-oauth.md). A PLAIN server-only module, never 'use server'
+// and never client-reachable. neon-http has no transactions, so EVERY function
+// here is ONE statement, atomic on its own: a multi-row change is a
+// conditional UPDATE … RETURNING, or one statement of data-modifying CTEs.
+// Secrets arrive already hashed (`hashSecret`); the plaintext never reaches
+// this module. Every expiry is computed in SQL from the database clock.
+// Statement shapes: store.test.ts; behaviour on Postgres:
+// tests/integration/oauth-store.pg.test.ts.
+
+const SECONDS_PER_MINUTE = 60
+const SECONDS_PER_DAY = 86_400
+
+/** An authorization code lives 60 s and is single use. */
+export const CODE_TTL_SECONDS = SECONDS_PER_MINUTE
+export const ACCESS_TOKEN_TTL_SECONDS = 30 * SECONDS_PER_MINUTE
+/** Idle life of a refresh token: each rotation starts a new one. */
+export const REFRESH_TOKEN_TTL_SECONDS = 30 * SECONDS_PER_DAY
+/** Absolute cap of a token family, set at first issue and carried on every rotation. */
+export const FAMILY_TTL_SECONDS = 90 * SECONDS_PER_DAY
+
+/** Codes are kept a day past expiry, so a late replay still finds its family to revoke. */
+export const CODE_RETENTION_SECONDS = SECONDS_PER_DAY
+/** Dead tokens are kept a week past expiry or revocation. Rotated ones: see `sweep`. */
+export const TOKEN_RETENTION_SECONDS = 7 * SECONDS_PER_DAY
+/** A revoked connection stays listed (and its audit rows linked) this long. */
+export const REVOKED_GRANT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
+/** A DCR registration nobody approved within a day is removed. */
+export const UNUSED_DCR_CLIENT_SECONDS = SECONDS_PER_DAY
+
+const grantIdSchema = z.uuid()
+
+export type OAuthClientKind = 'dcr' | 'cimd'
+
+export interface OAuthClient {
+  readonly id: string
+  readonly kind: OAuthClientKind
+  readonly clientName: string
+  readonly redirectUris: readonly string[]
+  readonly clientUri: string | null
+  /** CIMD only: until when the fetched metadata may be reused. */
+  readonly metadataExpiresAt: Date | null
+}
+
+export interface ClientMetadata {
+  readonly clientName: string
+  readonly redirectUris: readonly string[]
+  readonly clientUri: string | null
+}
+
+export interface CimdClientInput extends ClientMetadata {
+  /** The metadata document's https URL, compared exactly. */
+  readonly id: string
+  /** How long the fetched metadata may be reused. */
+  readonly cacheSeconds: number
+}
+
+export interface GrantInput {
+  readonly userId: string
+  readonly clientId: string
+  /** The client's name as the user approved it. */
+  readonly clientName: string
+  readonly redirectHost: string
+  readonly scopes: readonly McpScope[]
+}
+
+export interface CodeInsert {
+  readonly codeHash: string
+  readonly grantId: string
+  readonly clientId: string
+  readonly redirectUri: string
+  readonly codeChallenge: string
+  readonly resource: string
+  readonly scopes: readonly McpScope[]
+  /** Chosen in code; every token minted from this code inherits it. */
+  readonly familyId: string
+}
+
+export interface CodeRecord {
+  readonly grantId: string
+  readonly userId: string
+  readonly clientId: string
+  readonly redirectUri: string
+  readonly codeChallenge: string
+  readonly resource: string
+  readonly scopes: readonly McpScope[]
+  readonly used: boolean
+  readonly expired: boolean
+  readonly grantLive: boolean
+  readonly plan: UserPlan
+}
+
+/** A new access + refresh pair: ids and hashes chosen in code before the statement. */
+export interface NewTokenPair {
+  readonly accessId: string
+  readonly accessHash: string
+  readonly refreshId: string
+  readonly refreshHash: string
+}
+
+export interface RedeemOutcome {
+  /** This statement spent the code (false: already used, expired or unknown). */
+  readonly spent: boolean
+  /** The pair was inserted (false when spent but the grant was revoked meanwhile). */
+  readonly issued: boolean
+}
+
+export interface RefreshRecord {
+  readonly userId: string
+  readonly grantId: string
+  readonly clientId: string
+  readonly scopes: readonly McpScope[]
+  readonly resource: string
+  readonly revokedReason: string | null
+  /** Not revoked, not idle-expired, family not past its cap. */
+  readonly live: boolean
+  readonly grantLive: boolean
+  readonly plan: UserPlan
+}
+
+export interface RotateInput {
+  readonly tokenHash: string
+  readonly clientId: string
+  /** The new pair's scopes: the old token's or narrower, never wider (the caller checks). */
+  readonly scopes: readonly McpScope[]
+  readonly pair: NewTokenPair
+}
+
+export interface FamilyOwner {
+  readonly userId: string
+  readonly grantId: string
+}
+
+export interface AccessTokenRecord {
+  readonly userId: string
+  readonly grantId: string
+  readonly clientId: string
+  /** The name the user approved (the grant's snapshot). */
+  readonly clientName: string
+  readonly scopes: readonly McpScope[]
+  readonly plan: UserPlan
+  /** The stored `users.timezone`, as is. */
+  readonly timeZone: string
+  readonly expiresAt: Date
+}
+
+export interface SweepCounts {
+  readonly codes: number
+  readonly tokens: number
+  readonly grants: number
+  readonly clients: number
+}
+
+interface ClientRow {
+  readonly id: string
+  readonly kind: OAuthClientKind
+  readonly client_name: string
+  readonly redirect_uris: readonly string[]
+  readonly client_uri: string | null
+  readonly metadata_expires_at: string | null
+}
+
+interface CodeRow {
+  readonly grant_id: string
+  readonly user_id: string
+  readonly client_id: string
+  readonly redirect_uri: string
+  readonly code_challenge: string
+  readonly resource: string
+  readonly scopes: readonly McpScope[]
+  readonly used: boolean
+  readonly expired: boolean
+  readonly grant_live: boolean
+  readonly plan: UserPlan
+}
+
+interface RefreshRow {
+  readonly user_id: string
+  readonly grant_id: string
+  readonly client_id: string
+  readonly scopes: readonly McpScope[]
+  readonly resource: string
+  readonly revoked_reason: string | null
+  readonly live: boolean
+  readonly grant_live: boolean
+  readonly plan: UserPlan
+}
+
+interface AccessRow {
+  readonly user_id: string
+  readonly grant_id: string
+  readonly client_id: string
+  readonly client_name: string
+  readonly scopes: readonly McpScope[]
+  readonly plan: UserPlan
+  readonly time_zone: string
+  readonly expires_at: string
+}
+
+/** `now()` moved by a whole number of seconds, in SQL. */
+function fromNow(seconds: number): SQL {
+  return sql`now() + ${seconds}::int * interval '1 second'`
+}
+
+function agoNow(seconds: number): SQL {
+  return sql`now() - ${seconds}::int * interval '1 second'`
+}
+
+function jsonb(value: readonly string[]): SQL {
+  return sql`${JSON.stringify(value)}::jsonb`
+}
+
+/** The pair as a VALUES list, each row with its own expiry. */
+function pairValues(pair: NewTokenPair): SQL {
+  return sql`(VALUES
+    (${pair.accessId}::uuid, ${pair.accessHash}, 'access', ${fromNow(ACCESS_TOKEN_TTL_SECONDS)}),
+    (${pair.refreshId}::uuid, ${pair.refreshHash}, 'refresh', ${fromNow(REFRESH_TOKEN_TTL_SECONDS)})
+  ) AS pair(id, token_hash, kind, expires_at)`
+}
+
+async function rowsOf<Row>(statement: SQL): Promise<Row[]> {
+  const result = await db.execute(statement)
+  return result.rows as Row[]
+}
+
+const CLIENT_COLUMNS = sql.raw(
+  'id, kind, client_name, redirect_uris, client_uri, metadata_expires_at',
+)
+
+function toClient(row: ClientRow): OAuthClient {
+  return {
+    id: row.id,
+    kind: row.kind,
+    clientName: row.client_name,
+    redirectUris: row.redirect_uris,
+    clientUri: row.client_uri,
+    metadataExpiresAt: row.metadata_expires_at === null ? null : new Date(row.metadata_expires_at),
+  }
+}
+
+export async function findClient(id: string): Promise<OAuthClient | null> {
+  const [row] = await rowsOf<ClientRow>(
+    sql`SELECT ${CLIENT_COLUMNS} FROM oauth_clients WHERE id = ${id}`,
+  )
+  return row ? toClient(row) : null
+}
+
+/** Stores freshly fetched CIMD metadata under its URL, a first fetch or a refresh. */
+export async function upsertCimdClient(input: CimdClientInput): Promise<OAuthClient> {
+  const [row] = await rowsOf<ClientRow>(sql`
+    INSERT INTO oauth_clients
+      (id, kind, client_name, redirect_uris, client_uri, metadata_fetched_at, metadata_expires_at)
+    VALUES (${input.id}, 'cimd', ${input.clientName}, ${jsonb(input.redirectUris)},
+      ${input.clientUri}, now(), ${fromNow(input.cacheSeconds)})
+    ON CONFLICT (id) DO UPDATE SET
+      client_name = EXCLUDED.client_name,
+      redirect_uris = EXCLUDED.redirect_uris,
+      client_uri = EXCLUDED.client_uri,
+      metadata_fetched_at = EXCLUDED.metadata_fetched_at,
+      metadata_expires_at = EXCLUDED.metadata_expires_at
+    RETURNING ${CLIENT_COLUMNS}`)
+  return toClient(row!)
+}
+
+/** Registers a public DCR client under a fresh `dcr_` id. It grants nothing on its own. */
+export async function insertDcrClient(input: ClientMetadata): Promise<OAuthClient> {
+  const [row] = await rowsOf<ClientRow>(sql`
+    INSERT INTO oauth_clients (id, kind, client_name, redirect_uris, client_uri)
+    VALUES (${mintDcrClientId()}, 'dcr', ${input.clientName}, ${jsonb(input.redirectUris)},
+      ${input.clientUri})
+    RETURNING ${CLIENT_COLUMNS}`)
+  return toClient(row!)
+}
+
+/**
+ * The consent's grant: the user's ONE live connection to this client, made or
+ * updated. The partial unique index `oauth_grants_user_client_live` is the
+ * conflict target, so concurrent approvals end in one live row, and a
+ * reconnect after a revoke (the old row no longer live) makes a new one.
+ */
+export async function upsertGrant(input: GrantInput): Promise<string> {
+  const [row] = await rowsOf<{ readonly id: string }>(sql`
+    INSERT INTO oauth_grants (user_id, client_id, client_name_snapshot, redirect_host, scopes)
+    VALUES (${input.userId}, ${input.clientId}, ${input.clientName}, ${input.redirectHost},
+      ${jsonb(input.scopes)})
+    ON CONFLICT (user_id, client_id) WHERE revoked_at IS NULL DO UPDATE SET
+      scopes = EXCLUDED.scopes,
+      client_name_snapshot = EXCLUDED.client_name_snapshot,
+      redirect_host = EXCLUDED.redirect_host
+    RETURNING id`)
+  return row!.id
+}
+
+export async function insertCode(input: CodeInsert): Promise<void> {
+  await db.execute(sql`
+    INSERT INTO oauth_codes (code_hash, grant_id, client_id, redirect_uri, code_challenge,
+      resource, scopes, family_id, expires_at)
+    VALUES (${input.codeHash}, ${input.grantId}, ${input.clientId}, ${input.redirectUri},
+      ${input.codeChallenge}, ${input.resource}, ${jsonb(input.scopes)}, ${input.familyId}::uuid,
+      ${fromNow(CODE_TTL_SECONDS)})`)
+}
+
+/** A code with its grant's state and the user's plan, read once; it spends nothing. */
+export async function findCode(codeHash: string): Promise<CodeRecord | null> {
+  const [row] = await rowsOf<CodeRow>(sql`
+    SELECT c.grant_id, g.user_id, c.client_id, c.redirect_uri, c.code_challenge, c.resource,
+      c.scopes, c.used_at IS NOT NULL AS used, c.expires_at <= now() AS expired,
+      g.revoked_at IS NULL AS grant_live, u.plan
+    FROM oauth_codes c
+    JOIN oauth_grants g ON g.id = c.grant_id
+    JOIN users u ON u.id = g.user_id
+    WHERE c.code_hash = ${codeHash}`)
+  if (!row) return null
+  return {
+    grantId: row.grant_id,
+    userId: row.user_id,
+    clientId: row.client_id,
+    redirectUri: row.redirect_uri,
+    codeChallenge: row.code_challenge,
+    resource: row.resource,
+    scopes: row.scopes,
+    used: row.used,
+    expired: row.expired,
+    grantLive: row.grant_live,
+    plan: row.plan,
+  }
+}
+
+/** Spends a code without issuing anything (a failed exchange). True if this call spent it. */
+export async function spendCode(codeHash: string): Promise<boolean> {
+  const rows = await rowsOf<{ readonly family_id: string }>(sql`
+    UPDATE oauth_codes SET used_at = now()
+    WHERE code_hash = ${codeHash} AND used_at IS NULL AND expires_at > now()
+    RETURNING family_id`)
+  return rows.length > 0
+}
+
+/**
+ * Spends the code AND issues its pair in ONE statement, so the two can never
+ * come apart: a concurrent redeem or replay that sees the code used also sees
+ * the pair (both commit together), and the family revoke a replay runs then
+ * reaches it. A losing redeem cannot run its revoke before the winner's pair
+ * exists. The pair is inserted only while the grant is live; the code is
+ * spent either way.
+ */
+export async function redeemCode(codeHash: string, pair: NewTokenPair): Promise<RedeemOutcome> {
+  const [row] = await rowsOf<{ readonly spent: number; readonly issued: number }>(sql`
+    WITH spent AS (
+      UPDATE oauth_codes SET used_at = now()
+      WHERE code_hash = ${codeHash} AND used_at IS NULL AND expires_at > now()
+      RETURNING grant_id, client_id, family_id, scopes, resource
+    ), issued AS (
+      INSERT INTO oauth_tokens (id, token_hash, kind, grant_id, user_id, client_id, family_id,
+        scopes, resource, expires_at, family_expires_at)
+      SELECT pair.id, pair.token_hash, pair.kind, spent.grant_id, g.user_id, spent.client_id,
+        spent.family_id, spent.scopes, spent.resource, pair.expires_at,
+        ${fromNow(FAMILY_TTL_SECONDS)}
+      FROM spent
+      JOIN oauth_grants g ON g.id = spent.grant_id AND g.revoked_at IS NULL
+      CROSS JOIN ${pairValues(pair)}
+      RETURNING id
+    )
+    SELECT (SELECT count(*) FROM spent)::int AS spent, (SELECT count(*) FROM issued)::int AS issued`)
+  return { spent: row!.spent > 0, issued: row!.issued === 2 }
+}
+
+/**
+ * A used code came back: revokes every live token of the family minted from
+ * it (`code_replay`). Idempotent. Answers how many tokens it revoked.
+ */
+export async function revokeCodeFamily(codeHash: string): Promise<number> {
+  const rows = await rowsOf<{ readonly id: string }>(sql`
+    UPDATE oauth_tokens SET revoked_at = now(), revoked_reason = 'code_replay'
+    WHERE family_id = (
+      SELECT family_id FROM oauth_codes WHERE code_hash = ${codeHash} AND used_at IS NOT NULL
+    ) AND revoked_at IS NULL
+    RETURNING id`)
+  return rows.length
+}
+
+/** A refresh token with its state, its grant's state and the user's plan, read once; it spends nothing. */
+export async function findRefreshToken(tokenHash: string): Promise<RefreshRecord | null> {
+  const [row] = await rowsOf<RefreshRow>(sql`
+    SELECT t.user_id, t.grant_id, t.client_id, t.scopes, t.resource, t.revoked_reason,
+      (t.revoked_at IS NULL AND t.expires_at > now() AND t.family_expires_at > now()) AS live,
+      g.revoked_at IS NULL AS grant_live, u.plan
+    FROM oauth_tokens t
+    JOIN oauth_grants g ON g.id = t.grant_id AND g.user_id = t.user_id
+    JOIN users u ON u.id = t.user_id
+    WHERE t.token_hash = ${tokenHash} AND t.kind = 'refresh'`)
+  if (!row) return null
+  return {
+    userId: row.user_id,
+    grantId: row.grant_id,
+    clientId: row.client_id,
+    scopes: row.scopes,
+    resource: row.resource,
+    revokedReason: row.revoked_reason,
+    live: row.live,
+    grantLive: row.grant_live,
+    plan: row.plan,
+  }
+}
+
+/**
+ * Rotates a refresh token AND issues the new pair in ONE statement: the old
+ * row is marked `rotated` with `replaced_by` naming the new refresh id, and
+ * the pair inherits its family and `family_expires_at`. Only a live refresh
+ * token of this client under a live grant of the same user rotates. Both or
+ * neither: a failure leaves the old token as it was and no new one, and a
+ * concurrent reuse that sees the rotation also sees the new pair. True when
+ * the pair was issued.
+ */
+export async function rotateRefreshToken(input: RotateInput): Promise<boolean> {
+  const rows = await rowsOf<{ readonly id: string }>(sql`
+    WITH rotated AS (
+      UPDATE oauth_tokens t
+      SET revoked_at = now(), revoked_reason = 'rotated', replaced_by = ${input.pair.refreshId}::uuid
+      FROM oauth_grants g
+      WHERE t.token_hash = ${input.tokenHash} AND t.kind = 'refresh' AND t.client_id = ${input.clientId}
+        AND t.revoked_at IS NULL AND t.expires_at > now() AND t.family_expires_at > now()
+        AND g.id = t.grant_id AND g.user_id = t.user_id AND g.revoked_at IS NULL
+      RETURNING t.grant_id, t.user_id, t.client_id, t.family_id, t.resource, t.family_expires_at
+    )
+    INSERT INTO oauth_tokens (id, token_hash, kind, grant_id, user_id, client_id, family_id,
+      scopes, resource, expires_at, family_expires_at)
+    SELECT pair.id, pair.token_hash, pair.kind, r.grant_id, r.user_id, r.client_id, r.family_id,
+      ${jsonb(input.scopes)}, r.resource, pair.expires_at, r.family_expires_at
+    FROM rotated r CROSS JOIN ${pairValues(input.pair)}
+    RETURNING id`)
+  return rows.length === 2
+}
+
+/**
+ * A rotated refresh token came back: revokes the whole family (`reuse`) and
+ * names its owner for the log. Null when the token was never rotated.
+ */
+export async function revokeReusedFamily(tokenHash: string): Promise<FamilyOwner | null> {
+  const [row] = await rowsOf<{ readonly user_id: string; readonly grant_id: string }>(sql`
+    WITH reused AS (
+      SELECT family_id, user_id, grant_id FROM oauth_tokens
+      WHERE token_hash = ${tokenHash} AND kind = 'refresh' AND revoked_reason = 'rotated'
+    ), revoked AS (
+      UPDATE oauth_tokens SET revoked_at = now(), revoked_reason = 'reuse'
+      WHERE family_id IN (SELECT family_id FROM reused) AND revoked_at IS NULL
+      RETURNING id
+    )
+    SELECT user_id, grant_id, (SELECT count(*) FROM revoked)::int AS revoked FROM reused`)
+  return row ? { userId: row.user_id, grantId: row.grant_id } : null
+}
+
+/**
+ * RFC 7009: either token of a family, presented by its own client, revokes the
+ * whole family (`client_revoked`). An unknown token changes nothing. The grant
+ * stays; the user ends it in Settings.
+ */
+export async function revokeFamily(tokenHash: string, clientId: string): Promise<number> {
+  const rows = await rowsOf<{ readonly id: string }>(sql`
+    UPDATE oauth_tokens SET revoked_at = now(), revoked_reason = 'client_revoked'
+    WHERE family_id = (
+      SELECT family_id FROM oauth_tokens WHERE token_hash = ${tokenHash} AND client_id = ${clientId}
+    ) AND revoked_at IS NULL
+    RETURNING id`)
+  return rows.length
+}
+
+/**
+ * The `/api/mcp` verifier's one query: a live access token for this resource,
+ * under a live grant of the SAME user, with that user's plan. Null otherwise.
+ */
+export async function findAccessToken(
+  tokenHash: string,
+  resource: string,
+): Promise<AccessTokenRecord | null> {
+  const [row] = await rowsOf<AccessRow>(sql`
+    SELECT t.user_id, t.grant_id, t.client_id, g.client_name_snapshot AS client_name, t.scopes,
+      u.plan, u.timezone AS time_zone, t.expires_at
+    FROM oauth_tokens t
+    JOIN oauth_grants g ON g.id = t.grant_id AND g.user_id = t.user_id AND g.revoked_at IS NULL
+    JOIN users u ON u.id = t.user_id
+    WHERE t.token_hash = ${tokenHash} AND t.kind = 'access' AND t.revoked_at IS NULL
+      AND t.expires_at > now() AND t.resource = ${resource}`)
+  if (!row) return null
+  return {
+    userId: row.user_id,
+    grantId: row.grant_id,
+    clientId: row.client_id,
+    clientName: row.client_name,
+    scopes: row.scopes,
+    plan: row.plan,
+    timeZone: row.time_zone,
+    expiresAt: new Date(row.expires_at),
+  }
+}
+
+/**
+ * Settings → Disconnect: revokes the user's own live grant and every live
+ * token under it (`user_revoked`) in one statement. False ("Not found") for a
+ * grant that is another user's, already revoked, unknown or not a uuid; such
+ * a call changes nothing. `userId` must come from `auth()`.
+ */
+export async function revokeConnection(userId: string, grantId: string): Promise<boolean> {
+  if (!grantIdSchema.safeParse(grantId).success) return false
+  const [row] = await rowsOf<{ readonly grants: number }>(sql`
+    WITH revoked_grant AS (
+      UPDATE oauth_grants SET revoked_at = now()
+      WHERE id = ${grantId} AND user_id = ${userId} AND revoked_at IS NULL
+      RETURNING id
+    ), revoked_tokens AS (
+      UPDATE oauth_tokens SET revoked_at = now(), revoked_reason = 'user_revoked'
+      WHERE grant_id IN (SELECT id FROM revoked_grant) AND user_id = ${userId}
+        AND revoked_at IS NULL
+      RETURNING id
+    )
+    SELECT (SELECT count(*) FROM revoked_grant)::int AS grants`)
+  return row!.grants > 0
+}
+
+/**
+ * The daily clean-up, one statement. Codes go a day past expiry. A token
+ * goes once its family is a week past its cap, or a week after it expired or
+ * was revoked, EXCEPT a `rotated` refresh token: that row is what detects a
+ * reuse, so it stays until its family is past its cap. Revoked grants go
+ * after 90 days (their tokens and codes cascade). A DCR client goes a day
+ * after registering if no grant was ever made for it.
+ */
+export async function sweep(): Promise<SweepCounts> {
+  const [row] = await rowsOf<SweepCounts>(sql`
+    WITH codes AS (
+      DELETE FROM oauth_codes WHERE expires_at < ${agoNow(CODE_RETENTION_SECONDS)}
+      RETURNING 1
+    ), tokens AS (
+      DELETE FROM oauth_tokens
+      WHERE family_expires_at < ${agoNow(TOKEN_RETENTION_SECONDS)}
+        OR (revoked_reason IS DISTINCT FROM 'rotated' AND (
+          expires_at < ${agoNow(TOKEN_RETENTION_SECONDS)}
+          OR revoked_at < ${agoNow(TOKEN_RETENTION_SECONDS)}))
+      RETURNING 1
+    ), grants AS (
+      DELETE FROM oauth_grants WHERE revoked_at < ${agoNow(REVOKED_GRANT_RETENTION_SECONDS)}
+      RETURNING 1
+    ), clients AS (
+      DELETE FROM oauth_clients c
+      WHERE c.kind = 'dcr' AND c.created_at < ${agoNow(UNUSED_DCR_CLIENT_SECONDS)}
+        AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)
+      RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM codes)::int AS codes, (SELECT count(*) FROM tokens)::int AS tokens,
+      (SELECT count(*) FROM grants)::int AS grants, (SELECT count(*) FROM clients)::int AS clients`)
+  return row!
+}

@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import {
   ACCESS_TOKEN_PREFIX,
+  DCR_CLIENT_ID_PREFIX,
   REFRESH_TOKEN_PREFIX,
   hashSecret,
   isCodeChallenge,
   isCodeVerifier,
   mintAccessToken,
   mintCode,
+  mintDcrClientId,
   mintRefreshToken,
   pkceChallengeOf,
   pkceMatches,
@@ -19,8 +21,17 @@ const RFC_APPENDIX_B_VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk'
 const RFC_APPENDIX_B_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
 const BASE64URL_32_BYTES = /^[A-Za-z0-9_-]{43}$/
 const SHA256_HEX = /^[0-9a-f]{64}$/
+const BASE64URL_16_BYTES = /^[A-Za-z0-9_-]{22}$/
 
 describe('secrets', () => {
+  it('names a DCR client dcr_ + 16 random bytes, never an https URL (that is a CIMD id)', () => {
+    const a = mintDcrClientId()
+    expect(DCR_CLIENT_ID_PREFIX).toBe('dcr_')
+    expect(a.startsWith('dcr_')).toBe(true)
+    expect(a.slice(DCR_CLIENT_ID_PREFIX.length)).toMatch(BASE64URL_16_BYTES)
+    expect(mintDcrClientId()).not.toBe(a)
+  })
+
   it('mints 32 random bytes as base64url, different every time', () => {
     const a = randomToken()
     const b = randomToken()
