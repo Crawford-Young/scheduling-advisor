@@ -341,7 +341,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     until: fields.until !== undefined ? fields.until : (current.until ?? undefined),
   }
 
-  const revalidated = createSeriesSchema.safeParse(merged)
+  // A stored zone from before #299 (a raw offset) may no longer parse; it must
+  // not block an edit that leaves the zone alone, so only a sent zone is checked.
+  const revalidated = createSeriesSchema.safeParse(
+    fields.timeZone === undefined ? { ...merged, timeZone: undefined } : merged,
+  )
   if (!revalidated.success) return { error: z.flattenError(revalidated.error) }
 
   // A rule-shape edit (any field that changes what/when the sweep generates)

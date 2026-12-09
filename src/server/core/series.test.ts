@@ -286,6 +286,27 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
   })
+
+  it('still saves other fields of a series whose stored zone predates #299 and keeps that zone', async () => {
+    // The old schema stored raw offsets as sent; an edit that does not touch
+    // the zone must not be refused for it (the tracked toggle sends only `tracked`).
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ timeZone: '-0500' })])
+    const updated = seriesRow({ timeZone: '-0500', tracked: true })
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, tracked: true })
+
+    expect(result).toEqual({ data: updated })
+    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ timeZone: '-0500' }))
+  })
+
+  it('refuses a raw offset sent as the new zone', async () => {
+    // Refused by the input parse, before the stored row is read.
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, timeZone: '-0500' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
 })
 
 describe('updateSeriesFor when the occurrences’ write fails', () => {
