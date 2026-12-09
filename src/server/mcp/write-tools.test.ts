@@ -1003,6 +1003,57 @@ describe('a write answered to a grant without cybond.read', () => {
     expect(await run('update_event', args)).toEqual(answer)
   })
 
+  describe('rate_day', () => {
+    const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+    beforeEach(() => {
+      cores.setDayRatingFor.mockResolvedValue({ data: { date: '2026-12-08', rating: 4 } })
+    })
+
+    it.each([
+      ['cybond.checkins alone', CHECKINS_ONLY],
+      ['cybond.write and cybond.checkins', WRITE_ONLY],
+    ])('does not answer the stored time zone to a grant with %s', async (_what, actor) => {
+      const answer = await run('rate_day', { date: '2026-12-08', rating: 4 }, actor)
+
+      expect(answer).toEqual({
+        outcome: 'ok',
+        data: { date: '2026-12-08', rating: 4, untrustedFields: [] },
+      })
+      expect(JSON.stringify(answer)).not.toContain('New_York')
+    })
+
+    it('still reads today in the stored zone for that grant', async () => {
+      vi.useFakeTimers()
+      // 02:00 UTC on the 9th is still the 8th in New York.
+      vi.setSystemTime(new Date('2026-12-09T02:00:00.000Z'))
+
+      await run('rate_day', { date: '2026-12-08', rating: 4 }, CHECKINS_ONLY)
+
+      expect(cores.setDayRatingFor).toHaveBeenCalledWith(
+        USER_A,
+        { date: '2026-12-08', rating: 4 },
+        '2026-12-08',
+      )
+    })
+
+    it('answers the zone to a grant that holds cybond.read', async () => {
+      const answer = await run('rate_day', { date: '2026-12-08', rating: 4 })
+
+      expect(answer).toMatchObject({ data: { timeZone: 'America/New_York' } })
+    })
+
+    it('lists timeZone as optional in its output schema, and says who gets it', () => {
+      const { outputSchema, description } = tool('rate_day')
+      const without = { date: '2026-12-08', rating: 4, untrustedFields: [] }
+
+      expect(outputSchema.safeParse(without).success).toBe(true)
+      expect(outputSchema.safeParse({ ...without, timeZone: 'UTC' }).success).toBe(true)
+      expect(description).toContain(
+        "the answer's timeZone says which, for a connection with the cybond.read permission.",
+      )
+    })
+  })
+
   it.each(['create_event', 'update_event'])(
     '%s’s output schema refuses a part answer that carries a key no call can set',
     (name) => {

@@ -287,8 +287,11 @@ type CheckInResult = CoreData<SaveDayCheckInResult> & {
   readonly untrustedFields: readonly string[]
 }
 type RateDayResult = CoreData<SetDayRatingResult> & {
-  /** The zone "today" was read in, so a caller can see a UTC fallback. */
-  readonly timeZone: string
+  /**
+   * The zone "today" was read in, so a caller can see a UTC fallback. Only for
+   * a grant with `cybond.read`: the stored zone is the person's, not the call's.
+   */
+  readonly timeZone?: string
   readonly untrustedFields: readonly string[]
 }
 
@@ -445,7 +448,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'rate_day',
     title: 'Rate day',
-    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again overwrites the earlier rating, which cannot be brought back. Today is read in the person's stored time zone, otherwise in UTC, never in a zone the caller names; the answer's timeZone says which.`,
+    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again overwrites the earlier rating, which cannot be brought back. Today is read in the person's stored time zone, otherwise in UTC, never in a zone the caller names; the answer's timeZone says which, for a connection with the cybond.read permission.`,
     scope: 'cybond.checkins',
     // Destructive: the answer saved before is overwritten and not kept.
     annotations: annotations(true, true),
@@ -456,7 +459,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     outputSchema: z.strictObject({
       date: z.string(),
       rating: z.literal(DAY_RATINGS),
-      timeZone: z.string(),
+      timeZone: z.string().optional(),
       untrustedFields: noFieldsOutput,
     }) satisfies z.ZodType<RateDayResult>,
     call: async (actor, input) => {
@@ -472,7 +475,13 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       )
       if ('outcome' in reply) return reply
       return {
-        data: { date: reply.data.date, rating: reply.data.rating, timeZone, untrustedFields: [] },
+        data: {
+          date: reply.data.date,
+          rating: reply.data.rating,
+          // The stored zone is the person's: a grant that may not read does not hear it.
+          ...(actor.scopes.includes(READ_SCOPE) ? { timeZone } : {}),
+          untrustedFields: [],
+        },
       }
     },
   }),
