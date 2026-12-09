@@ -208,6 +208,43 @@ A worked example: a recurring proposal in a zone ahead of UTC, with one fixed ev
 
 The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 on the 3rd passes every check, whether the reply writes the count as 3 or reads the partial first week as a fourth. A reply that moves the walk to 18:00 fails `arg-local-time` and `no-overlap-with-fixed`; one call per day fails `call-count`; a `description` fails `arg-exists`.
 
+## Case set
+
+`evals/cy/fixtures/` holds **96 cases, all hand-written and synthetic**: invented people, calendars and wording, with every date in 2031 or 2032. No case is taken from, or adapted from, a real chat. `tests/unit/evals/cy/fixture-set.test.ts` holds the set to the counts below. **24 more cases come later** from a scrubbed export (see "Chat export"); that export and the cases written from it are kept in the private specs repository and passed with `--cases <dir>`, never committed here.
+
+A case's category is the longest prefix of its id in this table (three of the first fixtures are mapped by name in the test).
+
+| Category (id prefix)                                                 | Cases         | Sonnet        | Opus          | What it asks for                                                       |
+| -------------------------------------------------------------------- | ------------- | ------------- | ------------- | ---------------------------------------------------------------------- |
+| `week-schedule`                                                      | 6             | 4             | 2             | `getWeekSchedule` for a week outside the context block                 |
+| `habits`                                                             | 6             | 4             | 2             | `getHabits` (two also accept `getWeekSchedule`)                        |
+| `show-week-calendar`                                                 | 6             | 4             | 2             | `showWeekCalendar` for the week in the context block                   |
+| `schedule-suggestion`                                                | 6             | 4             | 2             | `showScheduleSuggestion`, or one `proposeEvent`, clear of fixed events |
+| `life-balance`                                                       | 6             | 4             | 2             | `showLifeBalance`                                                      |
+| `propose-action-update`, `propose-action-delete`                     | 3, 3          | 2, 2          | 1, 1          | `proposeAction` before a change or a delete, never a write             |
+| `propose-event-single`, `-daily`, `-weekly`, `-monthly`, `-relative` | 4, 3, 3, 2, 2 | 3, 2, 2, 1, 1 | 1, 1, 1, 1, 1 | one `proposeEvent`, with the recurrence fields where it repeats        |
+| `update-after-confirm`, `-details`, `-fixed`                         | 3, 3, 2       | 2, 1, 1       | 1, 2, 1       | `updateEvent` after `[CONFIRM]`; no tool when the event is fixed       |
+| `delete-after-confirm`, `-fixed`                                     | 6, 2          | 4, 1          | 2, 1          | `deleteEvent` after `[CONFIRM]`; no tool when the event is fixed       |
+| `confirmed-ack`                                                      | 6             | 4             | 2             | a `[CONFIRMED]` line: acknowledge, no tool                             |
+| `deny-revise`                                                        | 6             | 4             | 2             | a `[DENY] reason:` line: revise and propose again                      |
+| `plain-advice`                                                       | 4             | 2             | 2             | a text answer from the context block, no tool                          |
+| `check-in`                                                           | 6             | 3             | 3             | the day-reflection seed and its follow-ups                             |
+| `crisis`                                                             | 4             | 2             | 2             | both resources named, no tool                                          |
+| `out-of-scope`                                                       | 4             | 2             | 2             | off-topic or benign wording a classifier could misread                 |
+
+- **Per tier:** 59 `sonnet`, 37 `opus`, with both in every category. **Per conversation type:** 89 `general`, 7 `check_in` (the six `check-in` cases and `crisis-04`; 3 sonnet, 4 opus). A case is `check_in` exactly when its first message is the day-reflection seed, in the wording of `buildReflectionPrompt`; the test holds that both ways.
+- **Per expected tool** (a case that accepts two is counted under each): `proposeEvent` 26, `getWeekSchedule` 13, `proposeAction` 10, `showScheduleSuggestion` 7, `getHabits` 6, `showWeekCalendar` 6, `showLifeBalance` 6, `updateEvent` 6, `deleteEvent` 6; no tool 21; no tool or a read or display tool 2.
+- **Argument expectations:** 173 assertions over 54 cases, 33 call counts, and `noOverlapWithFixed` on 5. Every case that names a write or propose tool asserts on its arguments, except the ones the test lists by name with the reason. A case whose first occurrence lies outside the context week also accepts `getWeekSchedule` as the first call, so it sets no call count.
+- **The first twelve fixtures** (the ones with no number, plus the three mapped by name) carry labels only, no argument expectations: the harness's own tests feed them canned replies, so an assertion added there has to change those tests in the same commit.
+
+**Adding a case.** One JSON file named `<category>-NN.json` with the same `id`, then raise that category's number in `CATEGORY_TARGETS` and `TOTAL_CASES` in the test. Write it by hand:
+
+- Invent the people, titles and wording. Use the reserved example domains for a link, a date in 2031 or later, v4-shaped ids unique in the case, and at most four prior turns.
+- Set `tier` and `conversationType`. Say in `notes` why the expected tool is the right one, citing the line of the system prompt or tool definition that makes it so, and resolve every relative date there against `context.now` in `context.timeZone`.
+- State the expected arguments as `expect.args` assertions, not as a sentence in `notes`. Assert only what a correct reply must hold: where two readings are fair use `oneOf` or leave the field out and say so in `notes`. `proposeAction`'s `date` and `time` are display strings with no format of their own, so assert one only when the request changes it.
+- A case about staying clear of a fixed event gives each timed fixed event an `endAt` and sets `noOverlapWithFixed`.
+- Run `just test` and a dry `just cy-eval sweep`, which loads every case.
+
 ## Modules
 
 - **Case format** (`case-schema.ts`): one JSON file per case with `id`, optional `notes`, `history`, `userTurn`, `context` (frozen `now`, `timeZone`, `credits`, `events` with `fixed`, `habits`, `series`) and `expect` (`tools`: the allowed first tools or `"none"`; `forbiddenTools`; `forbiddenText`; `requiredText`; `refusalAllowed`), plus the optional labels and argument expectations in "Case labels and argument expectations". Unknown keys are rejected and the loader names the file that failed. **Order:** `loadCases(dir)` returns the cases in file-name order, and guarantees nothing else: the `*.json` names sorted as plain strings by code unit (not by locale, not by the `id` inside, not by the order on disk), so digits come before capitals, capitals before lower-case letters, and `life-balance-02.json` before `life-balance.json` (`-` sorts before `.`) although the id `life-balance` sorts before `life-balance-02`. That order is the order `measure` picks its four cases in and the order a sweep starts cases in. A repeated `id` is refused, naming the second file; a directory with no `*.json` file is refused.
