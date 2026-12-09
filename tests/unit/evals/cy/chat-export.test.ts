@@ -414,14 +414,66 @@ describe('scrub rules', () => {
     expect(scrub('robinqq and xrobinq stay')).toBe('robinqq and xrobinq stay')
   })
 
-  it('treats the characters of a name literally and skips a one-letter part', () => {
+  it('strips the punctuation from the parts of a name and skips a one-letter part', () => {
     const identity: AccountIdentity = { name: 'R (Bo) Élan+', username: null, email: EMAIL }
     expect(scrubWith(identity, 'call (bo) or ÉLAN+ or R (Bo) Élan+ now')).toBe(
-      'call [OWN_NAME] or [OWN_NAME] or [OWN_NAME] now',
+      'call ([OWN_NAME]) or [OWN_NAME]+ or R ([OWN_NAME]) [OWN_NAME]+ now',
     )
-    expect(scrubWith(identity, 'R is a letter; Bo and elan are other words')).toBe(
-      'R is a letter; Bo and elan are other words',
+    expect(scrubWith(identity, 'R is a letter; elan and Bob are other words')).toBe(
+      'R is a letter; elan and Bob are other words',
     )
+  })
+
+  it('finds the name whether its letters are stored composed or decomposed', () => {
+    const text = `hi ${'José'.normalize('NFD')} and ${'JOSÉ'.normalize('NFC')}`
+    for (const form of ['NFC', 'NFD'] as const) {
+      const named: AccountIdentity = {
+        name: 'José Quill'.normalize(form),
+        username: null,
+        email: 'José@example-mail.test'.normalize(form),
+      }
+      expect(scrubWith(named, text)).toBe('hi [OWN_NAME] and [OWN_NAME]')
+      expect(scrubWith(named, 'mail josé@example-mail.test'.normalize('NFD'))).toBe(
+        'mail [OWN_EMAIL]',
+      )
+      const handled: AccountIdentity = { ...named, name: null, username: 'josé'.normalize(form) }
+      expect(scrubWith(handled, text)).toBe('hi [OWN_USERNAME] and [OWN_USERNAME]')
+    }
+  })
+
+  it('scrubs a name stored surname first, in either order', () => {
+    const identity: AccountIdentity = { name: 'Smith, Robin', username: null, email: EMAIL }
+    expect(scrubWith(identity, 'Hi Smith and Robin, or Robin Smith, or Smith, Robin.')).toBe(
+      'Hi [OWN_NAME] and [OWN_NAME], or [OWN_NAME], or [OWN_NAME].',
+    )
+  })
+
+  it('scrubs each part of a hyphenated name', () => {
+    const identity: AccountIdentity = { name: 'Anne-Marie Quill', username: null, email: EMAIL }
+    expect(scrubWith(identity, 'Hi Anne and Marie and Anne-Marie, also ANNE MARIE QUILL')).toBe(
+      'Hi [OWN_NAME] and [OWN_NAME] and [OWN_NAME], also [OWN_NAME]',
+    )
+    expect(scrubWith(identity, 'Annemarie and Mariette stay')).toBe('Annemarie and Mariette stay')
+  })
+
+  it('scrubs a nickname only when the stored name holds it, and an apostrophe either way', () => {
+    const withNickname: AccountIdentity = {
+      name: 'Robin (Rob) Quill',
+      username: null,
+      email: EMAIL,
+    }
+    expect(scrubWith(withNickname, 'Hi Rob')).toBe('Hi [OWN_NAME]')
+    expect(scrub('Hi Rob')).toBe('Hi Rob')
+    const apostrophe: AccountIdentity = { name: "D'Angelo Quill", username: null, email: EMAIL }
+    expect(scrubWith(apostrophe, "hi d’angelo and D'ANGELO")).toBe('hi [OWN_NAME] and [OWN_NAME]')
+  })
+
+  it('replaces the name and the username glued to digits, an underscore or a full stop', () => {
+    expect(scrub('Robin2, robin_quill and robin.quill')).toBe(
+      '[OWN_NAME]2, [OWN_NAME] and [OWN_NAME]',
+    )
+    expect(scrub('robinq_2024 and robinq.dev')).toBe('[OWN_USERNAME]_2024 and [OWN_USERNAME].dev')
+    expect(scrub('Thanks Robin. Quill pens')).toBe('Thanks [OWN_NAME]. [OWN_NAME] pens')
   })
 
   it('works for an account with no name and no username', () => {
@@ -566,6 +618,7 @@ describe('scrub time', () => {
     ['profile paths', repeated('/u/-')],
     ['the account name glued to itself', repeated('robin')],
     ['name parts and spaces', repeated('robin  ')],
+    ['name parts and joiners', repeated('robin-quill,')],
     ['words of marks', repeated('é.-_')],
   ])('scrubs a long hostile line of %s in linear time', (_label, line) => {
     const scrubber = createScrubber(IDENTITY)

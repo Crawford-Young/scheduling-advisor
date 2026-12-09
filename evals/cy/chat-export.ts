@@ -182,9 +182,16 @@ class Refusal extends Error {}
  */
 /** Combining marks count as letters: a decomposed "ö" is a letter and a mark. */
 const LETTER_OR_DIGIT = String.raw`[\p{L}\p{M}\p{N}]`
-const WORD_CHAR = String.raw`[\p{L}\p{M}\p{N}_]`
-const NOT_IN_WORD = `(?<!${WORD_CHAR})`
-const NOT_BEFORE_WORD = `(?!${WORD_CHAR})`
+/** The username ends where letters and digits end: "name_2024" and "name.dev" still hold it. */
+const NOT_IN_USERNAME = `(?<!${LETTER_OR_DIGIT})`
+const NOT_BEFORE_USERNAME = `(?!${LETTER_OR_DIGIT})`
+/** A name ends where letters end, so one glued to a digit ("Robin2") is still found. */
+const NAME_LETTER = String.raw`[\p{L}\p{M}]`
+const NOT_IN_NAME = `(?<!${NAME_LETTER})`
+const NOT_BEFORE_NAME = `(?!${NAME_LETTER})`
+/** What may join two parts of the name into one placeholder: "Robin Quill", "Quill, Robin", "robin.quill". */
+const NAME_JOIN = String.raw`(?:[ \t]+|[ \t]*[,\-\u2010\u2011][ \t]*|[._])`
+const NAME_APOSTROPHES = String.raw`['\u2019]`
 const ISO_DATE_SHAPE = String.raw`\d{4}-\d{2}-\d{2}(?!\d)`
 const HANDLE_NAME = String.raw`[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?`
 const URL_END = String.raw`[^\s\0<>"'.,;:!?)\]]`
@@ -252,7 +259,9 @@ const CONFIRMED_LINE =
 const CONFIRM_LINE = /^\[CONFIRM\] (.*)$/
 const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
-const WHITESPACE = /\s+/
+/** One part of a stored name: letters and digits, with an apostrophe allowed inside ("D'Angelo"). */
+const NAME_PART = new RegExp(`${LETTER_OR_DIGIT}+(?:${NAME_APOSTROPHES}${LETTER_OR_DIGIT}+)*`, 'gu')
+const NAME_APOSTROPHE = new RegExp(NAME_APOSTROPHES, 'gu')
 const NOT_A_PHONE_DIGIT = new RegExp(`[^${PHONE_DIGIT}]`, 'gu')
 const PHONE_EXTENSION_AT_END = new RegExp(`${PHONE_EXTENSION}$`, 'u')
 
@@ -313,17 +322,20 @@ function placeholder(rule: ScrubRule, pattern: string, text: string): PatternRul
   return { rule, pattern, replace: () => text }
 }
 
-/** The whole name first, then each part of it, so "Robin Quill" becomes one placeholder. */
-function namePatterns(name: string | null): string[] {
-  const parts = comparable(name ?? '')
-    .split(WHITESPACE)
-    .filter((part) => part !== '')
-  const whole = parts.length > 1 ? [parts.map(anyCase).join(String.raw`[ \t]+`)] : []
-  const single = parts
+/**
+ * The stored name as a pattern, or null when it has no usable part. Its parts
+ * are what is left once punctuation is stripped ("Smith, Robin", "Anne-Marie",
+ * "Robin (Rob) Quill"), each of two letters or more; any run of them, in any
+ * order, becomes one placeholder.
+ */
+function namePattern(name: string | null): string | null {
+  const parts = (comparable(name ?? '').match(NAME_PART) ?? [])
     .filter((part) => Array.from(part).length >= MIN_NAME_PART_LENGTH)
     .sort((a, b) => b.length - a.length)
-    .map(anyCase)
-  return [...whole, ...single]
+    .map((part) => anyCase(part).replace(NAME_APOSTROPHE, NAME_APOSTROPHES))
+  if (parts.length === 0) return null
+  const part = `(?:${parts.join('|')})`
+  return `${NOT_IN_NAME}${part}(?:${NAME_JOIN}${part})*${NOT_BEFORE_NAME}`
 }
 
 /**
@@ -333,7 +345,7 @@ function namePatterns(name: string | null): string[] {
  */
 function patternRules(identity: AccountIdentity): PatternRule[] {
   const streetWords = [...STREET_WORDS.map(anyCase), ...STREET_WORDS_CAPITALISED].join('|')
-  const names = namePatterns(identity.name)
+  const name = namePattern(identity.name)
   const username = comparable(identity.username ?? '').trim()
   const email = comparable(identity.email)
   const rules: PatternRule[] = [
@@ -392,20 +404,12 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
     rules.push(
       placeholder(
         'ownUsername',
-        `${NOT_IN_WORD}${anyCase(username)}${NOT_BEFORE_WORD}`,
+        `${NOT_IN_USERNAME}${anyCase(username)}${NOT_BEFORE_USERNAME}`,
         '[OWN_USERNAME]',
       ),
     )
   }
-  if (names.length > 0) {
-    rules.push(
-      placeholder(
-        'ownName',
-        `${NOT_IN_WORD}(?:${names.join('|')})${NOT_BEFORE_WORD}`,
-        '[OWN_NAME]',
-      ),
-    )
-  }
+  if (name !== null) rules.push(placeholder('ownName', name, '[OWN_NAME]'))
   return rules
 }
 
