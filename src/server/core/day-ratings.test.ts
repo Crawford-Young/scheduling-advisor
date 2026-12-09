@@ -147,6 +147,34 @@ describe('setDayRatingFor', () => {
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 
+  it('logs only the class name of a failure: a driver error carries the note it was writing', async () => {
+    const failure = Object.assign(new Error('Failed query: insert ... params: long walk'), {
+      name: 'DrizzleQueryError',
+      params: [USER_B, TODAY, 4, 'long walk'],
+    })
+    mockOnConflict.mockRejectedValue(failure)
+
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 4, note: 'long walk' }, TODAY)
+
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'DrizzleQueryError' },
+      'setDayRating failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('long walk')
+  })
+
+  it('logs a thrown value that is no Error as unknown', async () => {
+    mockOnConflict.mockRejectedValue('long walk')
+
+    await setDayRatingFor(USER_B, { date: TODAY, rating: 4 }, TODAY)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'unknown' },
+      'setDayRating failed',
+    )
+  })
+
   it('names the note, not the rating, when a note save fails', async () => {
     mockOnConflict.mockRejectedValue(new Error('db down'))
     expect(

@@ -1,6 +1,6 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq } from 'drizzle-orm'
+import { and, eq, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -20,7 +20,24 @@ type EventInsert = (typeof events)['$inferInsert']
 export type EventResult = { data: EventRow } | { error: unknown }
 export type DeleteEventResult = { data: { success: boolean } } | { error: unknown }
 
-const FIXED_EVENT_ERROR = 'This event is fixed'
+export const NOT_FOUND = 'Not found'
+export const FIXED_EVENT_ERROR = 'This event is fixed'
+export const INSERT_FAILED = 'Insert failed'
+
+/** What a caller with no person at the screen (an MCP tool) asks of a core write. */
+export interface WriteOptions {
+  /**
+   * Write nothing when a row the write reaches is fixed, and say so. The
+   * condition is part of the statement's own WHERE: neon-http has no
+   * transactions, so a check read before the write would miss an event fixed
+   * in the app between the two. It also covers what the app's own guard lets
+   * through (a change that is not a move, a delete, `fixed: false` beside a
+   * move), because an agent never changes a fixed event at all. A third
+   * argument, never a key of `input`: no `'use server'` wrapper passes it, so
+   * the app's writes are exactly what they were.
+   */
+  readonly unlessFixed?: boolean
+}
 
 function instantMs(value: Date | string | null): number | null {
   return value === null ? null : new Date(value).getTime()
@@ -46,6 +63,31 @@ function changesTime(
 function revalidateEventPages(): void {
   revalidatePath('/calendar')
   revalidatePath('/events')
+}
+
+function ownedEvent(userId: string, id: string): SQL | undefined {
+  return and(eq(events.id, id), eq(events.userId, userId))
+}
+
+/** The row a single-event write may touch: the caller's, and with `unlessFixed` only while not fixed. */
+function writableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {
+  const owned = ownedEvent(userId, id)
+  return options.unlessFixed === true ? and(owned, eq(events.fixed, false)) : owned
+}
+
+/**
+ * Why a write touched no row. Without `unlessFixed` only a missing row can be
+ * the reason. With it, a row that is still there was fixed when the statement
+ * ran: one read tells the two apart, after the write and never as its guard.
+ */
+async function untouchedReason(userId: string, id: string, options: WriteOptions): Promise<string> {
+  if (options.unlessFixed !== true) return NOT_FOUND
+  const [row] = await db
+    .select({ id: events.id })
+    .from(events)
+    .where(ownedEvent(userId, id))
+    .limit(1)
+  return row ? FIXED_EVENT_ERROR : NOT_FOUND
 }
 
 /** Validates `input` and inserts one standalone event owned by `userId`. */
@@ -84,7 +126,7 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
     })
     .returning()
 
-  if (!event) return { error: 'Insert failed' }
+  if (!event) return { error: INSERT_FAILED }
 
   revalidateEventPages()
   logger.info({ userId, eventId: event.id }, 'Event created')
@@ -92,19 +134,19 @@ export async function createEventFor(userId: string, input: unknown): Promise<Ev
 }
 
 /** Validates `input` and updates one event, only when `userId` owns it. */
-export async function updateEventFor(userId: string, input: unknown): Promise<EventResult> {
+export async function updateEventFor(
+  userId: string,
+  input: unknown,
+  options: WriteOptions = {},
+): Promise<EventResult> {
   const parsed = updateEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const { id, ...fields } = parsed.data
 
-  const [current] = await db
-    .select()
-    .from(events)
-    .where(and(eq(events.id, id), eq(events.userId, userId)))
-    .limit(1)
+  const [current] = await db.select().from(events).where(ownedEvent(userId, id)).limit(1)
 
-  if (!current) return { error: 'Not found' }
+  if (!current) return { error: NOT_FOUND }
 
   // Fixed guard (cybond-specs#9): a fixed event's time can't change unless the
   // SAME call un-fixes it (the edit dialog's "turn Fixed off and move" save).
@@ -177,10 +219,10 @@ export async function updateEventFor(userId: string, input: unknown): Promise<Ev
   const [updated] = await db
     .update(events)
     .set(updateValues)
-    .where(and(eq(events.id, id), eq(events.userId, userId)))
+    .where(writableEvent(userId, id, options))
     .returning()
 
-  if (!updated) return { error: 'Not found' }
+  if (!updated) return { error: await untouchedReason(userId, id, options) }
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event updated')
@@ -188,7 +230,11 @@ export async function updateEventFor(userId: string, input: unknown): Promise<Ev
 }
 
 /** Validates `input` and deletes one event, only when `userId` owns it. */
-export async function deleteEventFor(userId: string, input: unknown): Promise<DeleteEventResult> {
+export async function deleteEventFor(
+  userId: string,
+  input: unknown,
+  options: WriteOptions = {},
+): Promise<DeleteEventResult> {
   const parsed = deleteEventSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
@@ -197,10 +243,10 @@ export async function deleteEventFor(userId: string, input: unknown): Promise<De
   // Single-row delete — events carry no grouped-delete machinery.
   const deleted = await db
     .delete(events)
-    .where(and(eq(events.id, id), eq(events.userId, userId)))
+    .where(writableEvent(userId, id, options))
     .returning({ id: events.id })
 
-  if (deleted.length === 0) return { error: 'Not found' }
+  if (deleted.length === 0) return { error: await untouchedReason(userId, id, options) }
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event deleted')

@@ -49,7 +49,7 @@ vi.mock('@/db', () => ({
 }))
 
 vi.mock('@/db/schema', () => ({
-  events: { id: 'events.id', userId: 'events.userId' },
+  events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
 }))
 
 vi.mock('drizzle-orm', () => ({
@@ -57,7 +57,12 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
 }))
 
-import { createEventFor, deleteEventFor, updateEventFor } from '@/server/core/events'
+import {
+  FIXED_EVENT_ERROR,
+  createEventFor,
+  deleteEventFor,
+  updateEventFor,
+} from '@/server/core/events'
 import { revalidatePath } from 'next/cache'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -71,6 +76,12 @@ const OWNED_BY_B = {
     { op: 'eq', col: 'events.id', val: EVENT_ID },
     { op: 'eq', col: 'events.userId', val: USER_B },
   ],
+}
+
+/** The same row, and only while it is not fixed: what `unlessFixed` binds. */
+const OWNED_BY_B_AND_NOT_FIXED = {
+  op: 'and',
+  args: [OWNED_BY_B, { op: 'eq', col: 'events.fixed', val: false }],
 }
 
 function storedRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -169,6 +180,132 @@ describe('updateEventFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateEventFor with unlessFixed', () => {
+  it('puts the fixed condition in the UPDATE’s own WHERE', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    const updated = storedRow({ title: 'Long run' })
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Long run' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ data: updated })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+  })
+
+  it('refuses a change that is not a move when the row was fixed after it was read', async () => {
+    // Read as not fixed, fixed in the app before the UPDATE ran: nothing is written.
+    mockSelectLimit.mockResolvedValueOnce([storedRow()]).mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Long run' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith(OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('answers Not found when the row went before the UPDATE ran', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()]).mockResolvedValueOnce([])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Long run' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: 'Not found' })
+  })
+
+  it('is not lifted by fixed: false beside a move, which the app’s own guard allows', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([storedRow({ fixed: true })])
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, fixed: false, startAt: '2026-01-05T17:00:00.000Z' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+  })
+
+  it('without it, a fixed row’s title still changes and no second read is made', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow({ fixed: true })])
+    const updated = storedRow({ fixed: true, title: 'Long run' })
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })
+
+    expect(result).toEqual({ data: updated })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B)
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+  })
+
+  it('without it, an UPDATE that matched nothing answers Not found with no second read', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('deleteEventFor with unlessFixed', () => {
+  it('puts the fixed condition in the DELETE’s own WHERE', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('reports the refusal when the row is still there: it was fixed, so nothing went', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockSelectWhere).toHaveBeenCalledWith(OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('answers Not found when there is no such row of the user’s', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
+
+    expect(result).toEqual({ error: 'Not found' })
+  })
+
+  it('without it, the DELETE is unconditional and nothing is read: the app deletes fixed events', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, {})
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B)
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })
 

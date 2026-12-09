@@ -4,10 +4,10 @@ import { trackingShape } from '@/lib/schemas/tracking'
 import { reminderShape } from '@/lib/schemas/reminders'
 import { detailBlocksSchema } from '@/lib/schemas/detail-blocks'
 
-const MAX_TITLE_LENGTH = 200
+export const MAX_TITLE_LENGTH = 200
 const MAX_COLOR_LENGTH = 32
-const MAX_LOCATION_LENGTH = 200
-const MAX_DESCRIPTION_LENGTH = 2000
+export const MAX_LOCATION_LENGTH = 200
+export const MAX_DESCRIPTION_LENGTH = 2000
 
 export const eventStatusSchema = z.enum(['pending', 'completed'])
 
