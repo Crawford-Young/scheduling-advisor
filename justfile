@@ -14,6 +14,10 @@ test:
 e2e:
     pnpm exec playwright test
 
+# Run the Postgres integration tests (needs E2E_PG_URL: a disposable local database, wiped)
+integration:
+    pnpm exec vitest run -c vitest.integration.config.ts
+
 # Lint
 lint:
     pnpm exec eslint . && pnpm exec prettier --check .

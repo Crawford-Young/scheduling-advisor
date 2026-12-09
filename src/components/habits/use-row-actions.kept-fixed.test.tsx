@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+import { deleteSeries } from '@/server/actions/series'
 import { useSeriesActions, type SeriesActionsRow } from './use-row-actions'
 
 // Issue #285: a series rule change or "delete future" keeps the occurrences a
@@ -13,7 +14,6 @@ import { useSeriesActions, type SeriesActionsRow } from './use-row-actions'
 const ONE = '1 fixed occurrence is kept.'
 const TWO = '2 fixed occurrences are kept.'
 const SERIES_ID = '7d0d3a5e-6f0b-4d3c-9d55-0c5f3b2a1e10'
-const COUNT_FAILED_MESSAGE = 'Could not count kept fixed occurrences'
 
 const countMock = vi.fn()
 const sendClientErrorMock = vi.fn()
@@ -207,18 +207,35 @@ describe('useSeriesActions: the delete dialog says what is kept (issue #285)', (
     expect(within(dialog).getByRole('button', { name: 'Delete future events too' })).toBeEnabled()
   })
 
-  it('shows no line and reports when the count call answers with an error', async () => {
+  // #291: an `{ error }` answer is the action refusing (signed out, rate
+  // limited, an id it does not accept), an outcome it already answered for.
+  // Only a call that throws is a fault worth a client error report.
+  it('shows no line and reports nothing when the count call answers with an error', async () => {
     countMock.mockResolvedValue({ error: 'Too many requests' })
     const user = userEvent.setup()
     render(<Harness series={makeSeries()} />)
     const dialog = await openDelete(user)
 
-    await waitFor(() => expect(sendClientErrorMock).toHaveBeenCalledTimes(1))
-    // A fixed message: the action's own error text never leaves in a report.
-    expect(sendClientErrorMock).toHaveBeenCalledWith(
-      expect.objectContaining({ message: COUNT_FAILED_MESSAGE }),
-    )
+    await waitFor(() => expect(countMock).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sendClientErrorMock).not.toHaveBeenCalled()
     expect(within(dialog).queryByText(/fixed occurrence/)).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Keep events' })).toBeEnabled()
+    expect(within(dialog).getByRole('button', { name: 'Delete future events too' })).toBeEnabled()
+  })
+
+  it('reports nothing when the delete itself is refused', async () => {
+    countMock.mockResolvedValue(kept(1))
+    vi.mocked(deleteSeries).mockResolvedValueOnce({ error: 'This series is fixed' })
+    const user = userEvent.setup()
+    render(<Harness series={makeSeries()} />)
+    const dialog = await openDelete(user)
+
+    await user.click(within(dialog).getByRole('button', { name: 'Delete future events too' }))
+
+    await waitFor(() => expect(deleteSeries).toHaveBeenCalledTimes(1))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sendClientErrorMock).not.toHaveBeenCalled()
   })
 
   it('counts again on a reopen and never shows the last answer while it loads', async () => {

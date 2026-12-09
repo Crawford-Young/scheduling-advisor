@@ -1,0 +1,186 @@
+// @vitest-environment node
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The series deletes, as the SQL that would reach Postgres (#291). A rule
+// change and a "delete future" each remove many rows in one statement, so each
+// DELETE must name the user, the series, the row's own `fixed = false` and the
+// time bound in its own WHERE. The core runs here over a real drizzle query
+// builder on the pg-proxy driver, in the style of
+// src/server/mcp/fixed-attack.test.ts; `respond` plays the database.
+
+interface Call {
+  readonly sql: string
+  readonly params: readonly unknown[]
+}
+
+const proxy = vi.hoisted(() => ({
+  calls: [] as Call[],
+  respond: (() => []) as (call: Call) => unknown[][],
+}))
+
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
+vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
+vi.mock('@/db', async () => {
+  const { drizzle } = await import('drizzle-orm/pg-proxy')
+  return {
+    db: drizzle(async (sql: string, params: unknown[]) => {
+      const call = { sql, params }
+      proxy.calls.push(call)
+      return { rows: proxy.respond(call) }
+    }),
+  }
+})
+
+import { getTableColumns } from 'drizzle-orm'
+import { eventSeries } from '@/db/schema'
+import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
+
+const USER = 'user-a'
+const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
+const NOW = new Date('2026-01-05T09:30:00.000Z')
+const STAMP = '2026-01-01 00:00:00+00'
+
+const UPCOMING_PENDING = [
+  '("events"."series_id" = ? and "events"."user_id" = ?',
+  ' and "events"."status" = ? and "events"."start_at" > ?)',
+].join('')
+/** What `UPCOMING_PENDING` binds, in order: series, user, status, the time bound. */
+const UPCOMING_PENDING_PARAMS = [SERIES, USER, 'pending', NOW.toISOString()]
+const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
+const FIXED_SERIES_ROW = `select "id" from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ?)`
+const NO_FIXED_OCCURRENCE = [
+  'not exists (select "id" from "events" where (',
+  '"events"."series_id" = ? and "events"."user_id" = ? and "events"."fixed" = ?))',
+].join('')
+
+/** A statement with its numbered placeholders made one mark, so a case can read its shape. */
+function shape(sql: string): string {
+  return sql.replaceAll(/\$\d+/g, '?')
+}
+
+function deletes(): Call[] {
+  return proxy.calls
+    .filter((call) => call.sql.startsWith('delete from'))
+    .map((call) => ({ sql: shape(call.sql), params: call.params }))
+}
+
+/** One `event_series` row as the driver answers it: a value per column, in column order. */
+function seriesAnswer(overrides: Record<string, unknown> = {}): unknown[][] {
+  const row: Record<string, unknown> = {
+    id: SERIES,
+    userId: USER,
+    title: 'Gym',
+    visibility: 'private',
+    locationVisible: false,
+    descriptionVisible: false,
+    tracked: false,
+    fixed: false,
+    details: [],
+    freq: 'daily',
+    startMinutes: 540,
+    durationMin: 30,
+    createdAt: STAMP,
+    updatedAt: STAMP,
+    ...overrides,
+  }
+  return [Object.keys(getTableColumns(eventSeries)).map((column) => row[column] ?? null)]
+}
+
+/** Plays a stored series through a rule change: the read, then the row's own UPDATE. */
+function ruleChangeOf(stored: Record<string, unknown>) {
+  return ({ sql }: Call): unknown[][] => {
+    if (sql.startsWith('select') && sql.includes('from "event_series"')) return seriesAnswer(stored)
+    if (sql.startsWith('update "event_series"')) {
+      return seriesAnswer({ ...stored, fixed: false, startMinutes: 600 })
+    }
+    return []
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW })
+  proxy.calls.length = 0
+  proxy.respond = () => []
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+describe('the rule change’s DELETE (#291)', () => {
+  it('names the user, the series, pending, the time bound and the row’s own fixed = false', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    const result = await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
+
+    expect(result).toHaveProperty('data')
+    expect(deletes()).toEqual([
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        params: [...UPCOMING_PENDING_PARAMS, false],
+      },
+    ])
+  })
+
+  it('un-fixing a fixed series drops only the fixed condition, never a binding', async () => {
+    proxy.respond = ruleChangeOf({ fixed: true })
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: false })
+
+    expect(deletes()).toEqual([
+      { sql: `delete from "events" where ${UPCOMING_PENDING}`, params: UPCOMING_PENDING_PARAMS },
+    ])
+  })
+})
+
+describe('deleteSeriesFor’s DELETEs (#291)', () => {
+  it('"delete future": a row goes when it is not fixed itself or the series row is', async () => {
+    proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
+
+    const result = await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(deletes()).toEqual([
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ("events"."fixed" = ? or exists (${FIXED_SERIES_ROW})))`,
+        params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true],
+      },
+      {
+        sql: `delete from "event_series" where ${OWN_SERIES_ROW} returning "id"`,
+        params: [SERIES, USER],
+      },
+    ])
+  })
+
+  it('with unlessFixed: fixed = false on each row, and nothing when anything is fixed', async () => {
+    proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
+
+    await deleteSeriesFor(USER, { id: SERIES, mode: 'deleteFuture' }, { unlessFixed: true })
+
+    expect(deletes()).toEqual([
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and not exists (${FIXED_SERIES_ROW}) and ${NO_FIXED_OCCURRENCE})`,
+        params: [...UPCOMING_PENDING_PARAMS, false, SERIES, USER, true, SERIES, USER, true],
+      },
+      {
+        sql: `delete from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE}) returning "id"`,
+        params: [SERIES, USER, false, SERIES, USER, true],
+      },
+    ])
+  })
+
+  it('"keep" sends the series row’s DELETE only', async () => {
+    proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])
+
+    await deleteSeriesFor(USER, { id: SERIES, mode: 'keep' })
+
+    expect(deletes()).toEqual([
+      {
+        sql: `delete from "event_series" where ${OWN_SERIES_ROW} returning "id"`,
+        params: [SERIES, USER],
+      },
+    ])
+  })
+})
