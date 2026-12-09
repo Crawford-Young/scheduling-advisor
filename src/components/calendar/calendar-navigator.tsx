@@ -229,8 +229,8 @@ export function CalendarNavigator({
     navigate(view, date, date)
   }
 
-  // The one deliberate pick (view menu, view keys, switcher), so the one place
-  // that remembers; a pick of the view already showing is stored for this width.
+  // A deliberate pick (view menu, view keys, switcher). It remembers the view,
+  // as does rememberRepick below; nothing else does.
   function switchView(nextView: CalendarView): void {
     rememberView(nextView)
     navigate(nextView, anchor)
