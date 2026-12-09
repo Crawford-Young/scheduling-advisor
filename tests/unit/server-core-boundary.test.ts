@@ -11,6 +11,7 @@ import {
   dynamicSpecifier,
   hasModifier,
   isOpaque,
+  moduleText,
   parse,
   resolveSpecifier,
   sourceFiles,
