@@ -782,6 +782,18 @@ describe('tools/call', () => {
     expect((await callTool('get_habits', undefined)).structuredContent).toEqual(HABITS)
   })
 
+  it('still searches for a whole surrogate pair, and says why it refuses half of one', async () => {
+    const GRIN = String.fromCodePoint(0x1f600)
+    await callTool('search_events', { query: `run ${GRIN}` })
+    expect(searchEventsFor).toHaveBeenCalledExactlyOnceWith(USER_A, {
+      query: `run ${GRIN}`,
+      limit: 10,
+    })
+
+    const refused = await callTool('search_events', { query: GRIN.slice(0, 1) })
+    expect(textOf(refused)).toContain('No U+0000 and no unpaired surrogate')
+  })
+
   it('never returns a day-rating note, even if the core handed one over', async () => {
     vi.mocked(getDayRatingsFor).mockResolvedValue({
       data: {
@@ -1089,6 +1101,11 @@ describe('malformed input', () => {
     ['get_schedule', undefined],
     ['search_events', { query: '   ' }],
     ['search_events', { query: 'x'.repeat(101) }],
+    // What the write tools refuse in text: U+0000 and a surrogate with no partner.
+    ['search_events', { query: `den${String.fromCharCode(0)}tist` }],
+    ['search_events', { query: `den${String.fromCharCode(0xd83d)}tist` }],
+    ['search_events', { query: `den${String.fromCharCode(0xde00)}tist` }],
+    ['search_events', { query: String.fromCharCode(0xde00, 0xd83d) }],
     ['search_events', { query: 'a', limit: 0 }],
     ['search_events', { query: 'a', limit: 26 }],
     ['search_events', { query: 'a', limit: 1.5 }],

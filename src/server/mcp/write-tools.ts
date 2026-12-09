@@ -56,12 +56,14 @@ import { getWriteTargetFor, type WriteTarget } from '@/server/core/write-guard'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
+  TEXT_RULE,
   UNTRUSTED_REMINDER,
   actorTimeZone,
   coreReply,
   dateInput,
   defineTool,
   idInput,
+  storable,
   untrustedFieldsOutput,
   type McpTool,
   type ToolAnnotations,
@@ -196,11 +198,8 @@ const FIXED_RULE =
 const scopeInput = z
   .enum(['this', 'series'])
   .describe('this: the one event. series: the event and its series.')
-/** Postgres text cannot hold U+0000. */
-const NUL = '\u0000'
 /** The longest `startAt` or `endAt` read at all. An instant with nanoseconds and an offset is 35. */
 export const MAX_INSTANT_LENGTH = 64
-const TEXT_RULE = 'No U+0000 and no unpaired surrogate'
 /** What a `null` answers wherever a field cannot be cleared. Only `update_event`'s location and description can. */
 const NULL_RULE = 'null is refused for this field. Leave the key out instead.'
 const KEEP_RULE = 'Leave it out to keep it as it is'
@@ -212,11 +211,6 @@ function nullRefused(issue: { readonly input?: unknown }): string | undefined {
   return issue.input === null ? NULL_RULE : undefined
 }
 const YEAR_RULE = `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`
-
-/** Text Postgres and JSON can both carry: no U+0000, and every surrogate in a pair. */
-function storable(text: string): boolean {
-  return !text.includes(NUL) && text.isWellFormed()
-}
 
 /** Whether a date or an instant, read in UTC as the core stores it, is in the years allowed. */
 function yearAllowed(value: string): boolean {
