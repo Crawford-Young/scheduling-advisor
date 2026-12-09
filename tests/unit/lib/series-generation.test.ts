@@ -458,6 +458,28 @@ describe('generateSeriesSeeds — kept fixed occurrences (keptStartAts, #285)', 
   })
 })
 
+// #291 case 2. A pin, not a target: `events` records no original slot for an
+// occurrence, so a kept one the person moved to another day holds the day it
+// sits on now and frees the day it came from. Changing this needs a data-model
+// decision (a stored original slot); until then this test documents the gap.
+describe('generateSeriesSeeds — CURRENT BEHAVIOUR, pending a data-model decision (#291)', () => {
+  it('a kept occurrence moved to another day leaves its own day open: two that week', () => {
+    // Weekly on Monday. The person fixed Monday the 12th and moved it to
+    // Wednesday the 14th; then the rule moved from 09:00 to 10:00.
+    const series = makeSeries({ freq: 'weekly', weekdays: [1], startMinutes: 600 })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-11T00:00:00.000Z'), // Sunday
+      to: new Date('2026-01-18T00:00:00.000Z'),
+    }
+    const keptStartAts = [new Date('2026-01-14T09:00:00.000Z')]
+
+    // Monday the 12th is generated again, beside the kept Wednesday occurrence.
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts }))).toEqual([
+      iso('2026-01-12T10:00:00.000Z'),
+    ])
+  })
+})
+
 describe('generateSeriesSeeds — DST (America/New_York)', () => {
   it('keeps wall-clock startMinutes across the spring-forward boundary', () => {
     // Spring forward: 2026-03-08 02:00 local. Daily 05:00 local.
