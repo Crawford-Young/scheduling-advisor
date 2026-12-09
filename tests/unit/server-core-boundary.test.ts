@@ -731,6 +731,7 @@ const MCP_FIXTURE = path.join(MCP_DIR, 'fixture.ts')
 const MCP_TOOL = path.join(MCP_DIR, 'tool.ts')
 const MCP_WRITE_TOOLS = path.join(MCP_DIR, 'write-tools.ts')
 const CORE_WRITE_IMPORTS = [
+  "import { saveDayCheckInFor } from '@/server/core/check-ins'",
   "import { createEventFor, deleteEventFor, updateEventFor } from '@/server/core/events'",
   "import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'",
 ].join('\n')
@@ -742,12 +743,18 @@ function fixedKeys(source: string): string[] {
 function unguarded(source: string): string[] {
   return unguardedWriteViolations(MCP_FIXTURE, `${CORE_WRITE_IMPORTS}\n${source}`)
 }
+function attended(source: string): string[] {
+  return attendedSaveViolations(MCP_FIXTURE, `${CORE_WRITE_IMPORTS}\n${source}`)
+}
 
 /** The keys that set, clear or override the fixed flag in a core input. */
 const FIXED_KEYS: ReadonlySet<string> = new Set(['fixed', 'allowFixed'])
 /** The option that puts the fixed check in a core write's own WHERE. */
 const GUARD_KEY = 'unlessFixed'
 const WRITE_OPTIONS_TYPE = 'WriteOptions'
+/** The option that holds a check-in save to the rules for a caller with no person at the screen. */
+const UNATTENDED_KEY = 'unattended'
+const CHECK_IN_OPTIONS_TYPE = 'CheckInOptions'
 const OPTIONS_PARAMETER = 'options'
 
 const treeCache = new Map<string, ts.SourceFile>()
@@ -880,7 +887,7 @@ function isFlagAssignment(node: ts.Node): boolean {
       ? target.argumentExpression.text
       : WILDCARD
   }
-  return key !== null && (FIXED_KEYS.has(key) || key === GUARD_KEY)
+  return key !== null && (FIXED_KEYS.has(key) || key === GUARD_KEY || key === UNATTENDED_KEY)
 }
 
 /**
@@ -921,25 +928,37 @@ function fixedKeyViolations(file: string, source: string): string[] {
   return found
 }
 
+/** The exported core functions with a parameter `takes` accepts, each with that parameter's place. */
+function coreFunctionsTaking(
+  takes: (parameter: ts.ParameterDeclaration) => boolean,
+): Map<string, number> {
+  const found = new Map<string, number>()
+  for (const file of coreFiles) {
+    for (const statement of treeOf(file).statements) {
+      if (!ts.isFunctionDeclaration(statement) || statement.name === undefined) continue
+      if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) continue
+      const index = statement.parameters.findIndex(takes)
+      if (index >= 0) found.set(statement.name.text, index)
+    }
+  }
+  return found
+}
+
 /**
  * The exported core functions that take write options, each with the place
  * of that parameter: the writes that can carry the fixed check themselves.
  */
 function guardedCoreWrites(): Map<string, number> {
-  const guarded = new Map<string, number>()
-  for (const file of coreFiles) {
-    for (const statement of treeOf(file).statements) {
-      if (!ts.isFunctionDeclaration(statement) || statement.name === undefined) continue
-      if (!hasModifier(statement, ts.SyntaxKind.ExportKeyword)) continue
-      const index = statement.parameters.findIndex(
-        (parameter) =>
-          parameter.name.getText() === OPTIONS_PARAMETER ||
-          parameter.type?.getText() === WRITE_OPTIONS_TYPE,
-      )
-      if (index >= 0) guarded.set(statement.name.text, index)
-    }
-  }
-  return guarded
+  return coreFunctionsTaking(
+    (parameter) =>
+      parameter.name.getText() === OPTIONS_PARAMETER ||
+      parameter.type?.getText() === WRITE_OPTIONS_TYPE,
+  )
+}
+
+/** The exported core functions that take check-in options, each with the place of that parameter. */
+function unattendedCoreSaves(): Map<string, number> {
+  return coreFunctionsTaking((parameter) => parameter.type?.getText() === CHECK_IN_OPTIONS_TYPE)
 }
 
 /** The object literal an options argument is: written in place, or the one `const` it names. */
@@ -960,11 +979,15 @@ function optionsLiteral(
   return initializer !== undefined && ts.isObjectLiteralExpression(initializer) ? initializer : null
 }
 
-/** True when the argument is, for certain, an object whose `unlessFixed` is the literal `true`. */
-function setsGuard(tree: ts.SourceFile, argument: ts.Expression | undefined): boolean {
+/** True when the argument is, for certain, an object whose `key` is the literal `true`. */
+function setsOption(
+  tree: ts.SourceFile,
+  argument: ts.Expression | undefined,
+  key: string,
+): boolean {
   const options = optionsLiteral(tree, argument)
   if (options === null || options.properties.some(ts.isSpreadAssignment)) return false
-  const guards = options.properties.filter((member) => memberKey(member) === GUARD_KEY)
+  const guards = options.properties.filter((member) => memberKey(member) === key)
   const [guard] = guards
   return (
     guards.length === 1 &&
@@ -975,20 +998,35 @@ function setsGuard(tree: ts.SourceFile, argument: ts.Expression | undefined): bo
 }
 
 /**
- * The calls in an MCP source to a core write that takes options, made
- * without `{ unlessFixed: true }`; empty when every one passes it. The option
- * must be readable as written: in place, or in one `const` object literal.
+ * The calls in an MCP source to one of `functions` (a core function and the
+ * place of its options parameter) made without `{ <key>: true }`; empty when
+ * every one passes it. The option must be readable as written: in place, or
+ * in one `const` object literal.
  */
-function unguardedWriteViolations(file: string, source: string): string[] {
+function missingOptionViolations(
+  file: string,
+  source: string,
+  functions: ReadonlyMap<string, number>,
+  key: string,
+): string[] {
   const tree = parse(file, source)
   const { names } = coreNames(tree)
-  const guarded = guardedCoreWrites()
   return descendants(tree).flatMap((node) => {
     if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return []
-    const index = guarded.get(names.get(node.expression.text) ?? '')
-    if (index === undefined || setsGuard(tree, node.arguments[index])) return []
-    return [`${node.expression.text} is called without { ${GUARD_KEY}: true }: ${node.getText()}`]
+    const index = functions.get(names.get(node.expression.text) ?? '')
+    if (index === undefined || setsOption(tree, node.arguments[index], key)) return []
+    return [`${node.expression.text} is called without { ${key}: true }: ${node.getText()}`]
   })
+}
+
+/** The calls in an MCP source to a core write that takes options, made without `{ unlessFixed: true }`. */
+function unguardedWriteViolations(file: string, source: string): string[] {
+  return missingOptionViolations(file, source, guardedCoreWrites(), GUARD_KEY)
+}
+
+/** The calls in an MCP source to the check-in save made without `{ unattended: true }`. */
+function attendedSaveViolations(file: string, source: string): string[] {
+  return missingOptionViolations(file, source, unattendedCoreSaves(), UNATTENDED_KEY)
 }
 
 describe('the fixed rule in src/server/mcp', () => {
@@ -1197,5 +1235,79 @@ describe('the fixed rule in src/server/mcp', () => {
     ['a local function of another name', 'deleteEvent(actor.userId, { id })'],
   ])('allows a guarded write with %s', (_name, source) => {
     expect(unguarded(source)).toEqual([])
+  })
+})
+
+// The check-in rules (docs/agents/mcp-core.md): an MCP tool has no person at
+// the screen, so its check-in save must pass `{ unattended: true }`, which
+// holds the save to the check-in window and keeps a `didnt` off a fixed event
+// the TTL sweep could then delete. Read from the syntax tree like the fixed
+// rule above, and as strictly: the option must be readable as written.
+describe('the check-in rules in src/server/mcp', () => {
+  it('the scan is not vacuous: it knows the core save that takes check-in options', () => {
+    expect([...unattendedCoreSaves()]).toEqual([['saveDayCheckInFor', 2]])
+  })
+
+  it('the one MCP call of the check-in save is in write-tools.ts', () => {
+    const callers = mcpFiles.filter((file) =>
+      coreCalls(file, read(file)).includes('saveDayCheckInFor'),
+    )
+    expect(callers).toEqual([MCP_WRITE_TOOLS])
+  })
+
+  it('every MCP check-in save is called with unattended: true', () => {
+    expect(mcpFiles.flatMap((file) => attendedSaveViolations(file, read(file)))).toEqual([])
+  })
+
+  it.each([
+    ['no options at all', 'saveDayCheckInFor(actor.userId, { entries: [entry] })'],
+    ['empty options', 'saveDayCheckInFor(actor.userId, { entries }, {})'],
+    ['unattended: false', 'saveDayCheckInFor(actor.userId, { entries }, { unattended: false })'],
+    ['unattended set from a value', 'saveDayCheckInFor(actor.userId, { entries }, { unattended })'],
+    [
+      'options chosen at run time',
+      'saveDayCheckInFor(actor.userId, { entries }, input.old ? {} : { unattended: true })',
+    ],
+    [
+      'options with a spread that could switch the rules off',
+      'saveDayCheckInFor(actor.userId, { entries }, { unattended: true, ...extra })',
+    ],
+    [
+      'unattended written twice',
+      'saveDayCheckInFor(actor.userId, { entries }, { unattended: true, unattended: false })',
+    ],
+    [
+      'a constant that switches the rules off',
+      'const RULES = { unattended: false }\nsaveDayCheckInFor(actor.userId, { entries }, RULES)',
+    ],
+    [
+      'a variable that can be reassigned',
+      'let rules = { unattended: true }\nsaveDayCheckInFor(actor.userId, { entries }, rules)',
+    ],
+    ['the fixed option in its place', `saveDayCheckInFor(actor.userId, { entries }, ${UNLESS})`],
+    ['arguments that are spread in', 'saveDayCheckInFor(...args)'],
+  ])('refuses a check-in save with %s', (_name, source) => {
+    expect(attended(source)).not.toEqual([])
+  })
+
+  it('refuses a constant whose unattended is assigned later', () => {
+    const source =
+      'const RULES = { unattended: true }\nRULES.unattended = false\nsaveDayCheckInFor(actor.userId, { entries }, RULES)'
+    expect(fixedKeys(source)).toEqual(['a fixed flag is assigned: RULES.unattended = false'])
+  })
+
+  it.each([
+    [
+      'the option written in place',
+      'saveDayCheckInFor(actor.userId, { entries }, { unattended: true })',
+    ],
+    [
+      'the option in one constant',
+      'const UNATTENDED: CheckInOptions = { unattended: true }\nsaveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
+    ],
+    ['a core call that takes no check-in options', 'createEventFor(actor.userId, { title })'],
+    ['a local function of another name', 'saveDayCheckIn(actor.userId, { entries })'],
+  ])('allows a check-in save with %s', (_name, source) => {
+    expect(attended(source)).toEqual([])
   })
 })
