@@ -11,6 +11,7 @@ import {
   dynamicSpecifier,
   hasModifier,
   isOpaque,
+  moduleText,
   parse,
   resolveSpecifier,
   sourceFiles,
@@ -31,6 +32,9 @@ import {
 const CORE_DIR = path.join(SRC, 'server', 'core')
 /** The MCP server and its tools: they hand the core a userId, so the same wall applies. */
 const MCP_DIR = path.join(SRC, 'server', 'mcp')
+/** The pure helpers written for the MCP tools. The fixed, check-in and database rules read them too. */
+const LIB_MCP_DIR = path.join(SRC, 'lib', 'mcp')
+const DB_DIR = path.join(SRC, 'db')
 
 const CORE_SPECIFIER = /^@\/server\/core(?:\/|$)/
 /** The core's client-facing names: the userId-parameter functions. */
@@ -231,7 +235,12 @@ const isMcp = (file: string): boolean => file.startsWith(MCP_DIR + path.sep)
 const SESSION_OR_GOOGLE = /^@\/(?:auth|server\/services(?:\/.*)?)$/
 
 const coreFiles = sourceFiles(CORE_DIR)
+const isLibMcp = (file: string): boolean => file.startsWith(LIB_MCP_DIR + path.sep)
+/** Where the MCP rules look: the tools, and the helpers written for them. */
+const isScanned = (file: string): boolean => isMcp(file) || isLibMcp(file)
 const mcpFiles = existsSync(MCP_DIR) ? sourceFiles(MCP_DIR) : []
+const libMcpFiles = existsSync(LIB_MCP_DIR) ? sourceFiles(LIB_MCP_DIR) : []
+const scannedFiles = [...mcpFiles, ...libMcpFiles]
 const clientFiles = allFiles.filter((file) => hasDirective(read(file), 'use client'))
 const serverActionFiles = allFiles.filter((file) => hasDirective(read(file), 'use server'))
 
@@ -304,10 +313,11 @@ describe('src/server/core boundary', () => {
 describe('src/server/mcp boundary', () => {
   it('the scan is not vacuous', () => {
     expect(mcpFiles.map(relative)).toContain('src/server/mcp/server.ts')
+    expect(libMcpFiles.map(relative)).toContain('src/lib/mcp/untrusted-content.ts')
   })
 
   it('no MCP file is a server-action or a client module', () => {
-    const offending = mcpFiles.filter(
+    const offending = scannedFiles.filter(
       (file) => hasDirective(read(file), 'use server') || hasDirective(read(file), 'use client'),
     )
     expect(offending.map(relative)).toEqual([])
@@ -321,10 +331,19 @@ describe('src/server/mcp boundary', () => {
     expect(isMcp(`${MCP_DIR}-other${path.sep}server.ts`)).toBe(false)
   })
 
+  it('isScanned adds the files under src/lib/mcp, and no others', () => {
+    expect(scannedFiles.every(isScanned)).toBe(true)
+    expect(isScanned(path.join(LIB_MCP_DIR, 'untrusted-content.ts'))).toBe(true)
+    expect(isMcp(path.join(LIB_MCP_DIR, 'untrusted-content.ts'))).toBe(false)
+    expect(isScanned(path.join(SRC, 'lib', 'habits.ts'))).toBe(false)
+    expect(isScanned(`${LIB_MCP_DIR}-other${path.sep}text.ts`)).toBe(false)
+    expect(isScanned(path.join(CORE_DIR, 'events.ts'))).toBe(false)
+  })
+
   it('no MCP file reaches a session read or the Google services, however far down: identity is the actor', () => {
     expect(AUTH_FILES.some((file) => existsSync(file))).toBe(true)
     expect(existsSync(SERVICES_DIR)).toBe(true)
-    const offending = mcpFiles.flatMap((file) =>
+    const offending = scannedFiles.flatMap((file) =>
       [...walkFrom(file).bundled]
         .filter((reached) => AUTH_FILES.includes(reached) || isService(reached))
         .map((reached) => `${relative(file)} -> ${relative(reached)}`),
@@ -333,7 +352,7 @@ describe('src/server/mcp boundary', () => {
   })
 
   it('no MCP file reaches a server action, which would read a session', () => {
-    const offending = mcpFiles.flatMap((file) =>
+    const offending = scannedFiles.flatMap((file) =>
       [...walkFrom(file).serverReferences].map(
         (action) => `${relative(file)} -> ${relative(action)}`,
       ),
@@ -342,7 +361,7 @@ describe('src/server/mcp boundary', () => {
   })
 
   it('no MCP file reaches the profile queries, the only cross-user reads', () => {
-    const offending = mcpFiles.filter((file) => walkFrom(file).bundled.has(PROFILE_QUERIES))
+    const offending = scannedFiles.filter((file) => walkFrom(file).bundled.has(PROFILE_QUERIES))
     expect(offending.map(relative)).toEqual([])
   })
 
@@ -669,6 +688,15 @@ const GUARD_KEY = 'unlessFixed'
 const WRITE_OPTIONS_TYPE = 'WriteOptions'
 /** The option that holds a check-in save to the rules for a caller with no person at the screen. */
 const UNATTENDED_KEY = 'unattended'
+/** The option that lets a `didnt` set a completed event back to pending. Pinned to one place, below. */
+const REOPEN_KEY = 'reopenCompleted'
+/** The keys no MCP file may write to an object once it is built. */
+const FLAG_KEYS: ReadonlySet<string> = new Set([
+  ...FIXED_KEYS,
+  GUARD_KEY,
+  UNATTENDED_KEY,
+  REOPEN_KEY,
+])
 const CHECK_IN_OPTIONS_TYPE = 'CheckInOptions'
 const OPTIONS_PARAMETER = 'options'
 
@@ -746,7 +774,7 @@ function bindsName(binding: ts.BindingName, name: string): boolean {
 /**
  * What a name can stand for in `tree`: every initializer of a variable of
  * that name, every function declared under it, and the same again in the MCP
- * file it is imported from. By name alone, without scopes, so it finds more
+ * file (src/server/mcp or src/lib/mcp) it is imported from. By name alone, without scopes, so it finds more
  * than the one declaration in reach: the scan errs toward reading too much.
  */
 function declarationsOf(tree: ts.SourceFile, name: string): ts.Node[] {
@@ -759,7 +787,7 @@ function declarationsOf(tree: ts.SourceFile, name: string): ts.Node[] {
       const specifier = staticSpecifier(node.parent.parent.parent)
       const imported = (node.propertyName ?? node.name).text
       return resolveSpecifier(tree.fileName, specifier ?? '')
-        .filter(isMcp)
+        .filter(isScanned)
         .flatMap((file) => declarationsOf(treeOf(file), imported))
     }
     return []
@@ -789,20 +817,75 @@ function reach(root: ts.Node, seen = new Set<ts.Node>()): ts.Node[] {
   return [...nodes, ...named]
 }
 
-/** True for `x.fixed = ...` and `x['allowFixed'] = ...`, and the same for the guard option. */
-function isFlagAssignment(node: ts.Node): boolean {
-  if (!ts.isBinaryExpression(node)) return false
-  const { kind } = node.operatorToken
-  if (kind < ts.SyntaxKind.FirstAssignment || kind > ts.SyntaxKind.LastAssignment) return false
-  const target = node.left
-  let key: string | null = null
-  if (ts.isPropertyAccessExpression(target)) key = target.name.text
-  else if (ts.isElementAccessExpression(target)) {
-    key = ts.isStringLiteralLike(target.argumentExpression)
-      ? target.argumentExpression.text
-      : WILDCARD
+function isAssignment(kind: ts.SyntaxKind): boolean {
+  return kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment
+}
+
+/**
+ * The key a member access names: `*` when it is not literal text, null for a
+ * number (a list slot) and for anything that is not a member access.
+ */
+function accessKey(node: ts.Node): string | null {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text
+  if (!ts.isElementAccessExpression(node)) return null
+  const key = node.argumentExpression
+  if (ts.isNumericLiteral(key)) return null
+  return ts.isStringLiteralLike(key) ? key.text : WILDCARD
+}
+
+/** True for the parts a destructuring target is written through: `[a.b]`, `{ k: a.b }`, `(a.b)`. */
+function isPatternPart(node: ts.Node): boolean {
+  return (
+    ts.isArrayLiteralExpression(node) ||
+    ts.isObjectLiteralExpression(node) ||
+    ts.isPropertyAssignment(node) ||
+    ts.isSpreadElement(node) ||
+    ts.isSpreadAssignment(node) ||
+    ts.isParenthesizedExpression(node) ||
+    ts.isNonNullExpression(node)
+  )
+}
+
+/**
+ * What writes to `node`, or null when it is only read: an assignment whose
+ * target it is (directly, or inside a destructuring pattern), a `for...of` or
+ * `for...in` that assigns to it, a `delete`, `++` or `--`.
+ */
+function writeOf(node: ts.Node): ts.Node | null {
+  let current = node
+  for (let parent = node.parent; parent !== undefined; current = parent, parent = parent.parent) {
+    if (ts.isBinaryExpression(parent) && isAssignment(parent.operatorToken.kind)) {
+      return parent.left === current ? parent : null
+    }
+    if (ts.isForOfStatement(parent) || ts.isForInStatement(parent)) {
+      return parent.initializer === current ? parent : null
+    }
+    if (ts.isDeleteExpression(parent)) return parent
+    if (ts.isPrefixUnaryExpression(parent) || ts.isPostfixUnaryExpression(parent)) {
+      const steps =
+        parent.operator === ts.SyntaxKind.PlusPlusToken ||
+        parent.operator === ts.SyntaxKind.MinusMinusToken
+      return steps ? parent : null
+    }
+    if (!isPatternPart(parent)) return null
   }
-  return key !== null && (FIXED_KEYS.has(key) || key === GUARD_KEY || key === UNATTENDED_KEY)
+  return null
+}
+
+/**
+ * Why a member access is refused, or null. A write to `x.fixed`,
+ * `x['allowFixed']`, the guard option, `unattended` or `reopenCompleted` is,
+ * and so is a write through a key that is not literal text (`x[name] = ...`),
+ * which could be any of them.
+ */
+function flagWrite(node: ts.Node): string | null {
+  const key = accessKey(node)
+  if (key === null || !(FLAG_KEYS.has(key) || key === WILDCARD)) return null
+  const write = writeOf(node)
+  if (write === null) return null
+  return key === WILDCARD
+    ? `a key the scan cannot read is assigned: ${write.getText()}`
+    : `a fixed flag is assigned: ${write.getText()}`
 }
 
 /**
@@ -821,7 +904,8 @@ function fixedKeyViolations(file: string, source: string): string[] {
     if (dynamic !== null && (isOpaque(dynamic) || targetsCore(tree, dynamic))) {
       found.push(`a dynamic import that may load the core: ${node.getText()}`)
     }
-    if (isFlagAssignment(node)) found.push(`a fixed flag is assigned: ${node.getText()}`)
+    const written = flagWrite(node)
+    if (written !== null) found.push(written)
     if (!ts.isIdentifier(node) || ts.isImportSpecifier(node.parent)) continue
     const coreName = core.names.get(node.text)
     if (coreName === undefined || isMemberName(node)) continue
@@ -876,6 +960,45 @@ function unattendedCoreSaves(): Map<string, number> {
   return coreFunctionsTaking((parameter) => parameter.type?.getText() === CHECK_IN_OPTIONS_TYPE)
 }
 
+/**
+ * Every place a source declares `name`: a variable, a name in a pattern, a
+ * parameter, a function, a class, an enum, a namespace or an import.
+ */
+function bindingSites(tree: ts.SourceFile, name: string): ts.Node[] {
+  return descendants(tree).flatMap((node): ts.Node[] => {
+    if (!ts.isIdentifier(node) || node.text !== name) return []
+    const parent = node.parent
+    const declares =
+      (ts.isVariableDeclaration(parent) ||
+        ts.isBindingElement(parent) ||
+        ts.isParameter(parent) ||
+        ts.isFunctionDeclaration(parent) ||
+        ts.isFunctionExpression(parent) ||
+        ts.isClassDeclaration(parent) ||
+        ts.isClassExpression(parent) ||
+        ts.isEnumDeclaration(parent) ||
+        ts.isModuleDeclaration(parent) ||
+        ts.isImportSpecifier(parent) ||
+        ts.isImportClause(parent) ||
+        ts.isNamespaceImport(parent) ||
+        ts.isImportEqualsDeclaration(parent)) &&
+      parent.name === node
+    return declares ? [parent] : []
+  })
+}
+
+/**
+ * What the one `const` of that name is set to. Null when the name is declared
+ * twice anywhere in the file (a local, a parameter or an import that shadows
+ * it), is not a `const`, or is taken out of a pattern.
+ */
+function constantOf(tree: ts.SourceFile, name: string): ts.Expression | null {
+  const [only, ...others] = bindingSites(tree, name)
+  if (only === undefined || others.length > 0 || !ts.isVariableDeclaration(only)) return null
+  if ((only.parent.flags & ts.NodeFlags.Const) === 0) return null
+  return only.initializer ?? null
+}
+
 /** The object literal an options argument is: written in place, or the one `const` it names. */
 function optionsLiteral(
   tree: ts.SourceFile,
@@ -884,14 +1007,13 @@ function optionsLiteral(
   if (argument === undefined) return null
   if (ts.isObjectLiteralExpression(argument)) return argument
   if (!ts.isIdentifier(argument)) return null
-  const declared = descendants(tree)
-    .filter(ts.isVariableDeclaration)
-    .filter((declaration) => bindsName(declaration.name, argument.text))
-  const [only] = declared
-  if (declared.length !== 1 || only === undefined) return null
-  if ((only.parent.flags & ts.NodeFlags.Const) === 0) return null
-  const { initializer } = only
-  return initializer !== undefined && ts.isObjectLiteralExpression(initializer) ? initializer : null
+  const initializer = constantOf(tree, argument.text)
+  return initializer !== null && ts.isObjectLiteralExpression(initializer) ? initializer : null
+}
+
+/** True for a member that could set any key: a spread, or a key that is not literal text. */
+function isUnreadableMember(member: ts.ObjectLiteralElementLike): boolean {
+  return ts.isSpreadAssignment(member) || memberKey(member) === WILDCARD
 }
 
 /** True when the argument is, for certain, an object whose `key` is the literal `true`. */
@@ -901,7 +1023,7 @@ function setsOption(
   key: string,
 ): boolean {
   const options = optionsLiteral(tree, argument)
-  if (options === null || options.properties.some(ts.isSpreadAssignment)) return false
+  if (options === null || options.properties.some(isUnreadableMember)) return false
   const guards = options.properties.filter((member) => memberKey(member) === key)
   const [guard] = guards
   return (
@@ -955,7 +1077,7 @@ describe('the fixed rule in src/server/mcp', () => {
   })
 
   it('the scan sees every core function the MCP files call, and no new one slips in unread', () => {
-    const called = new Set(mcpFiles.flatMap((file) => coreCalls(file, read(file))))
+    const called = new Set(scannedFiles.flatMap((file) => coreCalls(file, read(file))))
     // A new core write here needs its own look: `updateSeriesFor` and the
     // create-series functions honour `fixed` and take no `unlessFixed`.
     expect([...called].sort()).toEqual([
@@ -980,11 +1102,11 @@ describe('the fixed rule in src/server/mcp', () => {
   })
 
   it('no MCP file hands a core call a fixed or allowFixed key', () => {
-    expect(mcpFiles.flatMap((file) => fixedKeyViolations(file, read(file)))).toEqual([])
+    expect(scannedFiles.flatMap((file) => fixedKeyViolations(file, read(file)))).toEqual([])
   })
 
   it('every core write that takes options is called with unlessFixed: true', () => {
-    expect(mcpFiles.flatMap((file) => unguardedWriteViolations(file, read(file)))).toEqual([])
+    expect(scannedFiles.flatMap((file) => unguardedWriteViolations(file, read(file)))).toEqual([])
   })
 
   it('reads the fixed key in EVENT_OUTPUT as an output key, not a core argument', () => {
@@ -1058,8 +1180,66 @@ describe('the fixed rule in src/server/mcp', () => {
       'a dynamic import of the core',
       "const { updateSeriesFor } = await import('@/server/core/series')\nupdateSeriesFor(actor.userId, input)",
     ],
+    ['a guarded write run through .call', 'deleteEventFor.call(null, actor.userId, { id })'],
+    ['a guarded write run through .apply', 'deleteEventFor.apply(null, [actor.userId, { id }])'],
+    [
+      'a guarded write bound for later',
+      'const remove = deleteEventFor.bind(null, actor.userId)\nremove({ id })',
+    ],
+    [
+      'a core function under a second name',
+      'const remove = deleteEventFor\nremove(actor.userId, { id })',
+    ],
+    ['a core function called through parentheses', '(0, deleteEventFor)(actor.userId, { id })'],
+    [
+      'a namespace import that hands no key',
+      "import * as events from '@/server/core/events'\nevents.deleteEventFor(actor.userId, { id })",
+    ],
+    [
+      'a default import of the core',
+      "import events from '@/server/core/events'\nevents.deleteEventFor(actor.userId, { id })",
+    ],
+    ['a key joined from two strings', "createEventFor(actor.userId, { ['fix' + 'ed']: true })"],
+    ['a key in a template', 'createEventFor(actor.userId, { [`allowFixed`]: true })'],
+    [
+      'a key the scan cannot read beside the guard option',
+      'updateEventFor(actor.userId, { id }, { unlessFixed: true, [name]: false })',
+    ],
+    [
+      'a flag assigned through a key that is not literal text',
+      'const event = { title }\nevent[name] = true\ncreateEventFor(actor.userId, event)',
+    ],
+    [
+      'a flag assigned through a key joined from two strings',
+      "const event = { title }\nevent['fix' + 'ed'] = true\ncreateEventFor(actor.userId, event)",
+    ],
+    ['a flag deleted', 'const OPTIONS = { unlessFixed: true }\ndelete OPTIONS.unlessFixed'],
+    ['a flag deleted by a quoted name', "delete RULES['unattended']"],
+    ['a flag counted down', 'OPTIONS.unlessFixed--'],
+    ['a flag assigned by an object pattern', '({ flag: event.fixed } = other)'],
+    ['a flag assigned by an array pattern', '[OPTIONS.unlessFixed] = [false]'],
+    ['a flag assigned by a pattern with a default', '({ on: RULES.unattended = false } = {})'],
+    ['a flag assigned by a loop', 'for (RULES.unattended of [false]) {\n}'],
+    [
+      'reopenCompleted assigned',
+      'const RULES = { unattended: true }\nRULES.reopenCompleted = true',
+    ],
+    ['reopenCompleted assigned by a quoted name', "RULES['reopenCompleted'] = true"],
   ])('refuses %s', (_name, source) => {
     expect(fixedKeys(source)).not.toEqual([])
+  })
+
+  it('follows a name into a src/lib/mcp helper', () => {
+    const helper = path.join(LIB_MCP_DIR, 'untrusted-content.ts')
+    const source =
+      "import { EXTRA } from '@/lib/mcp/untrusted-content'\ncreateEventFor(actor.userId, { title, ...EXTRA })"
+    expect(fixedKeys(source)).toEqual([])
+    treeCache.set(helper, parse(helper, 'export const EXTRA = { fixed: false }'))
+    try {
+      expect(fixedKeys(source)).toEqual(['createEventFor is handed the key fixed: fixed: false'])
+    } finally {
+      treeCache.delete(helper)
+    }
   })
 
   it('names the call and the key it refuses', () => {
@@ -1088,6 +1268,12 @@ describe('the fixed rule in src/server/mcp', () => {
     ],
     ['a type with a fixed key', 'interface Row {\n  fixed: boolean\n}\ntype Flag = Row["fixed"]'],
     ['the unlessFixed option', `updateEventFor(actor.userId, { id, title }, ${UNLESS})`],
+    ['a list slot written by its number', 'const list = [title]\nlist[0] = input.title'],
+    ['the flag read into a pattern', 'const { fixed } = target.data\nreport(fixed)'],
+    [
+      'the flag read on the right of an assignment',
+      'const seen = { on: false }\nseen.on = target.data.fixed\n;[seen.on] = [target.data.fixed]',
+    ],
   ])('allows %s', (_name, source) => {
     expect(fixedKeys(source)).toEqual([])
   })
@@ -1128,6 +1314,31 @@ describe('the fixed rule in src/server/mcp', () => {
       "import { deleteSeriesFor as remove } from '@/server/core/series'\nremove(actor.userId, { id })",
     ],
     ['arguments that are spread in', 'updateSeriesOccurrencesFor(...args)'],
+    [
+      'a key the scan cannot read beside the option',
+      'deleteEventFor(actor.userId, { id }, { unlessFixed: true, [name]: false })',
+    ],
+    [
+      'a getter in place of the option',
+      'deleteEventFor(actor.userId, { id }, { get unlessFixed() {\n  return false\n} })',
+    ],
+    ['true under a cast', 'deleteEventFor(actor.userId, { id }, { unlessFixed: true as boolean })'],
+    [
+      "a parameter of the constant's name",
+      'const OPTIONS = { unlessFixed: true }\nfunction f(OPTIONS: WriteOptions) {\n  return deleteEventFor(actor.userId, { id }, OPTIONS)\n}',
+    ],
+    [
+      "a function of the constant's name",
+      'const OPTIONS = { unlessFixed: true }\nfunction f() {\n  function OPTIONS() {}\n  return deleteEventFor(actor.userId, { id }, OPTIONS)\n}',
+    ],
+    [
+      'the rest of a pattern that took the option out',
+      'const { unlessFixed: on, ...OPTIONS } = { unlessFixed: true }\ndeleteEventFor(actor.userId, { id }, OPTIONS)',
+    ],
+    [
+      "an import of the constant's name",
+      "import { OPTIONS } from '@/lib/options'\nfunction f() {\n  const OPTIONS = { unlessFixed: true }\n}\ndeleteEventFor(actor.userId, { id }, OPTIONS)",
+    ],
   ])('refuses a guarded write with %s', (_name, source) => {
     expect(unguarded(source)).not.toEqual([])
   })
@@ -1164,14 +1375,14 @@ describe('the check-in rules in src/server/mcp', () => {
   })
 
   it('the one MCP call of the check-in save is in write-tools.ts', () => {
-    const callers = mcpFiles.filter((file) =>
+    const callers = scannedFiles.filter((file) =>
       coreCalls(file, read(file)).includes('saveDayCheckInFor'),
     )
     expect(callers).toEqual([MCP_WRITE_TOOLS])
   })
 
   it('every MCP check-in save is called with unattended: true', () => {
-    expect(mcpFiles.flatMap((file) => attendedSaveViolations(file, read(file)))).toEqual([])
+    expect(scannedFiles.flatMap((file) => attendedSaveViolations(file, read(file)))).toEqual([])
   })
 
   it.each([
@@ -1201,6 +1412,22 @@ describe('the check-in rules in src/server/mcp', () => {
     ],
     ['the fixed option in its place', `saveDayCheckInFor(actor.userId, { entries }, ${UNLESS})`],
     ['arguments that are spread in', 'saveDayCheckInFor(...args)'],
+    [
+      'a renamed import and no options',
+      "import { saveDayCheckInFor as save } from '@/server/core/check-ins'\nsave(actor.userId, { entries })",
+    ],
+    [
+      'a local UNATTENDED that shadows the constant',
+      'const UNATTENDED = { unattended: true }\nfunction f() {\n  const UNATTENDED = {}\n  return saveDayCheckInFor(actor.userId, { entries }, UNATTENDED)\n}',
+    ],
+    [
+      'a parameter named UNATTENDED',
+      'const UNATTENDED = { unattended: true }\nfunction f(UNATTENDED: CheckInOptions) {\n  return saveDayCheckInFor(actor.userId, { entries }, UNATTENDED)\n}',
+    ],
+    [
+      'a key the scan cannot read beside the option',
+      'saveDayCheckInFor(actor.userId, { entries }, { unattended: true, [name]: false })',
+    ],
   ])('refuses a check-in save with %s', (_name, source) => {
     expect(attended(source)).not.toEqual([])
   })
@@ -1224,5 +1451,367 @@ describe('the check-in rules in src/server/mcp', () => {
     ['a local function of another name', 'saveDayCheckIn(actor.userId, { entries })'],
   ])('allows a check-in save with %s', (_name, source) => {
     expect(attended(source)).toEqual([])
+  })
+})
+
+// The database stays behind the core. A tool that queried it directly would
+// write its own `user_id` condition, or forget one; the core binds it once.
+const DB_SPECIFIER = /^(?:@\/db|drizzle-orm)(?:\/|$)/
+const isDb = (file: string): boolean => file.startsWith(DB_DIR + path.sep)
+
+/** The module a node loads, type-only forms included: an import, a re-export, `import()`, `require()`, `typeof import()`. */
+function loadedSpecifier(node: ts.Node): string | null {
+  if (ts.isImportDeclaration(node)) return moduleText(node.moduleSpecifier)
+  if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
+    return moduleText(node.moduleSpecifier)
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    return moduleText(node.moduleReference.expression)
+  }
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+    return moduleText(node.argument.literal as ts.Expression)
+  }
+  return dynamicSpecifier(node)
+}
+
+/**
+ * The places an MCP source loads the database (`@/db`, any file under src/db)
+ * or drizzle itself; empty when it does not. A type import counts: nothing
+ * here has a reason to name a table. So does a dynamic import the scan
+ * cannot read.
+ */
+function dbImportViolations(file: string, source: string): string[] {
+  return descendants(parse(file, source)).flatMap((node) => {
+    const specifier = loadedSpecifier(node)
+    if (specifier === null) return []
+    const loads =
+      isOpaque(specifier) ||
+      DB_SPECIFIER.test(specifier) ||
+      resolveSpecifier(file, specifier).some(isDb)
+    return loads ? [`${relative(file)} loads the database directly: ${node.getText()}`] : []
+  })
+}
+
+describe('the database rule in src/server/mcp and src/lib/mcp', () => {
+  it('no MCP file imports the database or drizzle directly', () => {
+    expect(existsSync(DB_DIR)).toBe(true)
+    expect(scannedFiles.flatMap((file) => dbImportViolations(file, read(file)))).toEqual([])
+  })
+
+  it.each([
+    ['the database client', "import { db } from '@/db'"],
+    ['the schema', "import { events } from '@/db/schema'"],
+    ['the schema by a relative path', "import { events } from '../../db/schema'"],
+    ['a type from the schema', "import type { Event } from '@/db/schema'"],
+    ['drizzle', "import { eq } from 'drizzle-orm'"],
+    ['a drizzle subpath', "import { drizzle } from 'drizzle-orm/neon-http'"],
+    ['a drizzle type', "import type { SQL } from 'drizzle-orm'"],
+    ['a namespace import', "import * as orm from 'drizzle-orm'"],
+    ['a side-effect import', "import '@/db'"],
+    ['a re-export', "export { db } from '@/db'"],
+    ['an export star', "export * from '@/db/schema'"],
+    ['a dynamic import', "const { db } = await import('@/db')"],
+    ['a require', "const { eq } = require('drizzle-orm')"],
+    ['a template that can name the database', 'const loaded = await import(`@/db/${name}`)'],
+    ['a dynamic import the scan cannot read', 'const loaded = await import(name)'],
+  ])('refuses %s', (_name, source) => {
+    expect(dbImportViolations(MCP_FIXTURE, source)).not.toEqual([])
+    expect(dbImportViolations(path.join(LIB_MCP_DIR, 'fixture.ts'), source)).not.toEqual([])
+  })
+
+  it.each([
+    ['the core, which holds the queries', "import { getEventFor } from '@/server/core/reads'"],
+    [
+      'a module whose name only starts alike',
+      "import { x } from '@/dbx'\nimport y from 'drizzle-orm-like'",
+    ],
+    [
+      'the words in a comment or a string',
+      "// import { db } from '@/db'\nconst text = \"from 'drizzle-orm'\"",
+    ],
+  ])('allows %s', (_name, source) => {
+    expect(dbImportViolations(MCP_FIXTURE, source)).toEqual([])
+  })
+})
+
+// The completed rule (docs/agents/mcp-core.md): `reopenCompleted` lets a
+// `didnt` take a completed event back to pending, so only a grant that may
+// change events may be given it. The option is therefore pinned to one place:
+// write-tools.ts, as `reopenCompleted: true` in one constant, used once, on
+// the branch that checked the actor's scopes for `cybond.write`.
+const REOPEN_ALLOWED = [
+  "const WRITE_SCOPE: McpScope = 'cybond.write'",
+  'const UNATTENDED: CheckInOptions = { unattended: true }',
+  'const MAY_REOPEN: CheckInOptions = { unattended: true, reopenCompleted: true }',
+  'const call = async (actor: McpActor, input: Input) =>',
+  '  write(',
+  '    actor.scopes.includes(WRITE_SCOPE)',
+  '      ? await saveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+  '      : await saveDayCheckInFor(actor.userId, { entries }, UNATTENDED),',
+  '  )',
+].join('\n')
+
+const WRITE_SCOPE_NAME = 'cybond.write'
+const ACTOR = 'actor'
+
+/** True for exactly `actor.scopes.includes(x)`, `x` being `'cybond.write'` or the one constant that holds it. */
+function isWriteScopeCheck(tree: ts.SourceFile, condition: ts.Expression): boolean {
+  if (!ts.isCallExpression(condition) || condition.arguments.length !== 1) return false
+  const callee = condition.expression
+  if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== 'includes') return false
+  const scopes = callee.expression
+  if (!ts.isPropertyAccessExpression(scopes) || scopes.name.text !== 'scopes') return false
+  if (!ts.isIdentifier(scopes.expression) || scopes.expression.text !== ACTOR) return false
+  const [scope] = condition.arguments
+  if (scope === undefined) return false
+  const value = ts.isIdentifier(scope) ? constantOf(tree, scope.text) : scope
+  return value !== null && ts.isStringLiteralLike(value) && value.text === WRITE_SCOPE_NAME
+}
+
+/**
+ * True when `node` runs only on the true side of a write-scope check, inside
+ * a function whose first parameter is `actor`, in a file where `actor` is
+ * never anything but a parameter.
+ */
+function onWriteScopeBranch(tree: ts.SourceFile, node: ts.Node): boolean {
+  let checked = false
+  let current = node
+  for (let parent = node.parent; parent !== undefined; current = parent, parent = parent.parent) {
+    if (ts.isConditionalExpression(parent) && parent.whenTrue === current) {
+      checked ||= isWriteScopeCheck(tree, parent.condition)
+    }
+    if (ts.isIfStatement(parent) && parent.thenStatement === current) {
+      checked ||= isWriteScopeCheck(tree, parent.expression)
+    }
+    if (!ts.isFunctionLike(parent)) continue
+    const [first] = parent.parameters
+    return (
+      checked &&
+      first !== undefined &&
+      ts.isIdentifier(first.name) &&
+      first.name.text === ACTOR &&
+      bindingSites(tree, ACTOR).every(ts.isParameter)
+    )
+  }
+  return false
+}
+
+/**
+ * The constant a mention of `reopenCompleted` belongs to when it is written
+ * the one allowed way: the plain key of `reopenCompleted: true` in the object
+ * literal a `const` that is not exported is set to, with no spread and no
+ * unreadable key beside it. Null for any other mention.
+ */
+function reopenConstant(tree: ts.SourceFile, mention: ts.Node): string | null {
+  const member = mention.parent
+  if (!ts.isIdentifier(mention) || !ts.isPropertyAssignment(member)) return null
+  if (member.name !== mention || member.initializer.kind !== ts.SyntaxKind.TrueKeyword) return null
+  const literal = member.parent
+  const declaration = literal.parent
+  if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) return null
+  if (hasModifier(declaration.parent.parent, ts.SyntaxKind.ExportKeyword)) return null
+  if (literal.properties.some(isUnreadableMember)) return null
+  return constantOf(tree, declaration.name.text) === literal ? declaration.name.text : null
+}
+
+/**
+ * Why an MCP source could let a grant without `cybond.write` reopen a
+ * completed event; empty when it cannot. Every mention of `reopenCompleted`
+ * (a name or a quoted key, in code or in a type) is refused except the one
+ * constant in write-tools.ts, and that constant must be used exactly once: as
+ * the options of the check-in save, on the branch that checked the scope.
+ */
+function reopenViolations(file: string, source: string): string[] {
+  const tree = parse(file, source)
+  const where = relative(file)
+  const nodes = descendants(tree)
+  const { names } = coreNames(tree)
+  const saves = unattendedCoreSaves()
+  const found: string[] = []
+  const constants: string[] = []
+  for (const mention of nodes) {
+    if (!(ts.isIdentifier(mention) || ts.isStringLiteralLike(mention))) continue
+    if (mention.text !== REOPEN_KEY) continue
+    const constant = file === MCP_WRITE_TOOLS ? reopenConstant(tree, mention) : null
+    if (constant === null) {
+      found.push(
+        `${where} names ${REOPEN_KEY} outside the one constant: ${mention.parent.getText()}`,
+      )
+    } else constants.push(constant)
+  }
+  if (constants.length > 1) found.push(`${where} sets ${REOPEN_KEY} in ${constants.length} places`)
+  for (const constant of constants) {
+    const uses = nodes.filter(
+      (node): node is ts.Identifier =>
+        ts.isIdentifier(node) &&
+        node.text === constant &&
+        !isMemberName(node) &&
+        !(ts.isVariableDeclaration(node.parent) && node.parent.name === node),
+    )
+    const scoped = uses.filter((use) => {
+      const call = use.parent
+      if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) return false
+      const index = saves.get(names.get(call.expression.text) ?? '')
+      return call.arguments[index ?? -1] === use && onWriteScopeBranch(tree, call)
+    })
+    if (uses.length !== 1 || scoped.length !== 1) {
+      found.push(
+        `${where} uses ${constant} other than once, as the check-in save's options on the ${WRITE_SCOPE_NAME} branch`,
+      )
+    }
+  }
+  return found
+}
+function reopens(source: string, file = MCP_WRITE_TOOLS): string[] {
+  return reopenViolations(file, `${CORE_WRITE_IMPORTS}\n${source}`)
+}
+/** `REOPEN_ALLOWED` with one piece of it rewritten. */
+function reopenWith(from: string, to: string): string {
+  expect(REOPEN_ALLOWED).toContain(from)
+  return REOPEN_ALLOWED.replace(from, to)
+}
+
+describe('the reopenCompleted pin in src/server/mcp and src/lib/mcp', () => {
+  it('the scan is not vacuous: write-tools.ts names the option once', () => {
+    const named = descendants(parse(MCP_WRITE_TOOLS, read(MCP_WRITE_TOOLS))).filter(
+      (node) => ts.isIdentifier(node) && node.text === 'reopenCompleted',
+    )
+    expect(named).toHaveLength(1)
+  })
+
+  it('no MCP file names reopenCompleted outside the one constant on the write-scope branch', () => {
+    expect(scannedFiles.flatMap((file) => reopenViolations(file, read(file)))).toEqual([])
+  })
+
+  it('allows the one constant, used on the branch that checked cybond.write', () => {
+    expect(reopens(REOPEN_ALLOWED)).toEqual([])
+    expect(reopens(reopenWith('includes(WRITE_SCOPE)', "includes('cybond.write')"))).toEqual([])
+    expect(
+      reopens(
+        [
+          "const WRITE_SCOPE = 'cybond.write'",
+          'const MAY_REOPEN = { unattended: true, reopenCompleted: true }',
+          'async function call(actor: McpActor) {',
+          '  if (actor.scopes.includes(WRITE_SCOPE)) {',
+          '    return saveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+          '  }',
+          '  return saveDayCheckInFor(actor.userId, { entries }, { unattended: true })',
+          '}',
+        ].join('\n'),
+      ),
+    ).toEqual([])
+  })
+
+  it('allows a file that never names the option', () => {
+    expect(reopens('saveDayCheckInFor(actor.userId, { entries }, { unattended: true })')).toEqual(
+      [],
+    )
+    expect(reopens('const text = "the reopenCompleted option" // reopenCompleted')).toEqual([])
+  })
+
+  it.each([
+    ['another MCP file', MCP_FIXTURE],
+    ['a src/lib/mcp file', path.join(LIB_MCP_DIR, 'fixture.ts')],
+  ])('refuses the allowed form in %s', (_name, file) => {
+    expect(reopens(REOPEN_ALLOWED, file)).not.toEqual([])
+  })
+
+  it.each([
+    ['the option switched off', reopenWith('reopenCompleted: true', 'reopenCompleted: false')],
+    ['the option set from a value', reopenWith('reopenCompleted: true', 'reopenCompleted: on')],
+    ['a shorthand option', reopenWith('reopenCompleted: true', 'reopenCompleted')],
+    ['a quoted key', reopenWith('reopenCompleted: true', "'reopenCompleted': true")],
+    ['a computed key', reopenWith('reopenCompleted: true', "['reopenCompleted']: true")],
+    [
+      'a spread in the constant',
+      reopenWith('reopenCompleted: true }', 'reopenCompleted: true, ...more }'),
+    ],
+    ['a constant that can be reassigned', reopenWith('const MAY_REOPEN', 'let MAY_REOPEN')],
+    [
+      'the constant on the other branch',
+      reopenWith('includes(WRITE_SCOPE)', 'includes(WRITE_SCOPE) === false'),
+    ],
+    [
+      'a check that is not the scope check alone',
+      reopenWith('includes(WRITE_SCOPE)', 'includes(WRITE_SCOPE) || input.force'),
+    ],
+    [
+      'the check turned round',
+      reopenWith('actor.scopes.includes(WRITE_SCOPE)', '!actor.scopes.includes(WRITE_SCOPE)'),
+    ],
+    [
+      'a check for another scope',
+      reopenWith('includes(WRITE_SCOPE)', "includes('cybond.checkins')"),
+    ],
+    [
+      'a scope constant that names another scope',
+      reopenWith("= 'cybond.write'", "= 'cybond.checkins'"),
+    ],
+    [
+      'a scope constant declared twice',
+      `${REOPEN_ALLOWED}\nfunction f(WRITE_SCOPE: string) {\n  return WRITE_SCOPE\n}`,
+    ],
+    [
+      "scopes that are not the actor's",
+      reopenWith('actor.scopes.includes', 'input.scopes.includes'),
+    ],
+    [
+      "an actor that is not the handler's parameter",
+      reopenWith('async (actor: McpActor, input: Input)', 'async (input: Input)'),
+    ],
+    ['a local actor', `const actor = { scopes: ['cybond.write'] }\n${REOPEN_ALLOWED}`],
+    [
+      'the constant on the else branch',
+      reopenWith(
+        'MAY_REOPEN)\n      : await saveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
+        'UNATTENDED)\n      : await saveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+      ),
+    ],
+    [
+      'the constant used with no check',
+      'const MAY_REOPEN = { unattended: true, reopenCompleted: true }\nsaveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+    ],
+    [
+      'the option written in place',
+      reopenWith(
+        '{ entries }, MAY_REOPEN)',
+        '{ entries }, { unattended: true, reopenCompleted: true })',
+      ),
+    ],
+    [
+      'the constant used twice',
+      `${REOPEN_ALLOWED}\nsaveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)`,
+    ],
+    ['the constant under a second name', `${REOPEN_ALLOWED}\nconst AGAIN = MAY_REOPEN`],
+    ['the constant exported', reopenWith('const MAY_REOPEN', 'export const MAY_REOPEN')],
+    [
+      'the constant handed to something that is not the check-in save',
+      reopenWith(
+        'await saveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+        'await save(actor.userId, { entries }, MAY_REOPEN)',
+      ),
+    ],
+    ['the constant in the wrong argument', reopenWith('{ entries }, MAY_REOPEN)', 'MAY_REOPEN)')],
+    [
+      'a second constant with the option',
+      `${REOPEN_ALLOWED}\nconst OTHER = { unattended: true, reopenCompleted: true }`,
+    ],
+    [
+      'a local object of the same shape',
+      `${REOPEN_ALLOWED}\nfunction f() {\n  const MAY_REOPEN = { unattended: true, reopenCompleted: true }\n}`,
+    ],
+    ['an assignment to the option', `${REOPEN_ALLOWED}\nUNATTENDED.reopenCompleted = true`],
+    ['an assignment by a quoted name', `${REOPEN_ALLOWED}\nUNATTENDED['reopenCompleted'] = true`],
+    ['a read of the option', `${REOPEN_ALLOWED}\nreport(MAY_REOPEN.reopenCompleted)`],
+    ['the option in a type', `${REOPEN_ALLOWED}\ntype Rule = CheckInOptions['reopenCompleted']`],
+    ['the option in a pattern', `${REOPEN_ALLOWED}\nconst { reopenCompleted } = rules`],
+  ])('refuses %s', (_name, source) => {
+    expect(reopens(source)).not.toEqual([])
+  })
+
+  it('says what it refuses', () => {
+    expect(reopens('UNATTENDED.reopenCompleted = true')).toEqual([
+      'src/server/mcp/write-tools.ts names reopenCompleted outside the one constant: UNATTENDED.reopenCompleted',
+    ])
   })
 })

@@ -50,19 +50,28 @@ vi.mock('@/db', () => ({
 
 vi.mock('@/db/schema', () => ({
   events: { id: 'events.id', userId: 'events.userId', fixed: 'events.fixed' },
+  goals: { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
 }))
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  // A tagged template, read back as its fixed text with a mark per value.
+  sql: vi.fn((strings: readonly string[], ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import {
   FIXED_EVENT_ERROR,
+  GOAL_DONE_EVENT_ERROR,
   createEventFor,
   deleteEventFor,
   updateEventFor,
 } from '@/server/core/events'
+import { sql } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
@@ -82,6 +91,25 @@ const OWNED_BY_B = {
 const OWNED_BY_B_AND_NOT_FIXED = {
   op: 'and',
   args: [OWNED_BY_B, { op: 'eq', col: 'events.fixed', val: false }],
+}
+
+/** "No goal of this user's names the row as its done event": the TTL sweep's rule, bound to the owner. */
+const NOT_A_GOALS_DONE_EVENT = {
+  op: 'sql',
+  text: 'NOT EXISTS (SELECT 1 FROM ? WHERE ? = ? AND ? = ?)',
+  values: [
+    { table: 'goals', doneEventId: 'goals.doneEventId', userId: 'goals.userId' },
+    'goals.doneEventId',
+    'events.id',
+    'goals.userId',
+    USER_B,
+  ],
+}
+
+/** What `unlessFixed` binds on a DELETE: not fixed, and not a goal's done event. */
+const DELETABLE_UNATTENDED_BY_B = {
+  op: 'and',
+  args: [OWNED_BY_B_AND_NOT_FIXED, NOT_A_GOALS_DONE_EVENT],
 }
 
 function storedRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
@@ -268,23 +296,39 @@ describe('updateEventFor with unlessFixed', () => {
 })
 
 describe('deleteEventFor with unlessFixed', () => {
-  it('puts the fixed condition in the DELETE’s own WHERE', async () => {
+  it('puts the fixed condition and the goal condition in the DELETE’s own WHERE', async () => {
     mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
 
     const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
 
     expect(result).toEqual({ data: { success: true } })
-    expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith(DELETABLE_UNATTENDED_BY_B)
     expect(mockSelect).not.toHaveBeenCalled()
   })
 
-  it('reports the refusal when the row is still there: it was fixed, so nothing went', async () => {
+  it('reports the fixed refusal when the row is still there and fixed: nothing went', async () => {
     mockDeleteReturning.mockResolvedValueOnce([])
-    mockSelectLimit.mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockSelectLimit.mockResolvedValueOnce([{ fixed: true }])
 
     const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
 
     expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockSelectWhere).toHaveBeenCalledWith(OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('reports the goal refusal when the row is still there and not fixed: a goal names it', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([{ fixed: false }])
+
+    const result = await deleteEventFor(USER_B, { id: EVENT_ID }, { unlessFixed: true })
+
+    expect(result).toEqual({ error: GOAL_DONE_EVENT_ERROR })
+    expect(GOAL_DONE_EVENT_ERROR).toBe('This event marks a goal as done')
+    // One read after the write, of the user's own row and its flag alone: no goal is read.
+    expect(mockSelect).toHaveBeenCalledTimes(1)
+    expect(mockSelect).toHaveBeenCalledWith({ fixed: 'events.fixed' })
     expect(mockSelectWhere).toHaveBeenCalledWith(OWNED_BY_B)
     expect(revalidatePath).not.toHaveBeenCalled()
   })
@@ -306,6 +350,41 @@ describe('deleteEventFor with unlessFixed', () => {
     expect(result).toEqual({ error: 'Not found' })
     expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B)
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['no options', undefined],
+    ['empty options', {}],
+    ['unlessFixed: false', { unlessFixed: false }],
+  ])(
+    'with %s the DELETE carries no goal condition: the app deletes a done event',
+    async (_, options) => {
+      mockDeleteReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+      const result = await deleteEventFor(USER_B, { id: EVENT_ID }, options)
+
+      expect(result).toEqual({ data: { success: true } })
+      expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
+      expect(mockDeleteWhere).toHaveBeenCalledWith(OWNED_BY_B)
+      expect(sql).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe('the goal condition is a delete’s alone', () => {
+  it('an UPDATE with unlessFixed carries the fixed condition alone: a done event can be edited', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow()])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow({ title: 'Race day' })])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, title: 'Race day' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ data: storedRow({ title: 'Race day' }) })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+    expect(sql).not.toHaveBeenCalled()
   })
 })
 
@@ -331,5 +410,59 @@ describe('deleteEventFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockDelete).not.toHaveBeenCalled()
+  })
+})
+
+// What the MCP `update_event` null rule rests on (docs/agents/mcp-core.md):
+// the core already reads an absent key as "unchanged" and a null as "clear".
+describe('updateEventFor clearing location and description', () => {
+  const STORED = { location: 'Main St', description: 'Bring the form' }
+
+  it('writes null for a key sent as null, and leaves the other alone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow(STORED)])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow({ ...STORED, location: null })])
+
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, location: null })
+
+    expect(result).toEqual({ data: storedRow({ ...STORED, location: null }) })
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written.location).toBeNull()
+    expect('description' in written).toBe(false)
+    expect('title' in written).toBe(false)
+  })
+
+  it('writes neither when neither was sent', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow(STORED)])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow({ ...STORED, title: 'Long run' })])
+
+    await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect('location' in written).toBe(false)
+    expect('description' in written).toBe(false)
+  })
+
+  it('refuses a null title before anything is read', async () => {
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, title: null })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('with unlessFixed, a clear still carries the fixed condition in its WHERE', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([storedRow({ ...STORED, fixed: true })])
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, description: null },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
   })
 })

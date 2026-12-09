@@ -27,6 +27,7 @@ import type { McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   EVENT_SUMMARY_OUTPUT,
+  TEXT_RULE,
   UNTRUSTED_REMINDER,
   ZONE_RULE,
   actorTimeZone,
@@ -34,6 +35,7 @@ import {
   dateInput,
   defineTool,
   idInput,
+  storable,
   timeZoneInput,
   untrustedFieldsOutput,
   type McpTool,
@@ -116,7 +118,13 @@ export const READ_TOOLS: readonly McpTool[] = [
     description: `Finds the person's events whose title, description or location contains query (any letter case, at most ${SEARCH_QUERY_MAX_LENGTH} characters), nearest upcoming first. Answers up to limit summaries (${MIN_SEARCH_LIMIT} to ${MAX_SEARCH_LIMIT}, ${DEFAULT_SEARCH_LIMIT} when not given); get_event reads the rest of one. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({
-      query: z.string().trim().min(1).max(SEARCH_QUERY_MAX_LENGTH).describe('Text to look for.'),
+      query: z
+        .string()
+        .trim()
+        .min(1)
+        .max(SEARCH_QUERY_MAX_LENGTH)
+        .refine(storable, TEXT_RULE)
+        .describe('Text to look for.'),
       limit: z
         .int()
         .min(MIN_SEARCH_LIMIT)

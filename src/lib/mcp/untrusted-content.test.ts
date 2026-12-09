@@ -8,6 +8,7 @@ import {
   UNTRUSTED_TITLE_MAX,
   sanitizeUntrusted,
   sanitizeUntrustedOrNull,
+  showsSomething,
 } from '@/lib/mcp/untrusted-content'
 
 const ELLIPSIS = '…'
@@ -120,6 +121,18 @@ describe('the untrusted-content envelope', () => {
   })
 
   it.each([
+    ['a blank braille pattern', 0x2800],
+    ['an emoji variation selector', 0xfe0f],
+    ['a text variation selector', 0xfe0e],
+    ['a combining grapheme joiner', 0x034f],
+    ['an object replacement character', 0xfffc],
+    ['a zero-width joiner', 0x200d],
+    ['a zero-width non-joiner', 0x200c],
+  ])('%s inside real text is kept by the reads', (_name, point) => {
+    expect(sanitizeUntrusted(`a${cp(point)}b`, CAP)).toBe(`a${cp(point)}b`)
+  })
+
+  it.each([
     ['zero', 0],
     ['a negative cap', -5],
     ['a cap that floors to zero', 0.9],
@@ -168,5 +181,60 @@ describe('the untrusted-content envelope', () => {
   it('keeps null as null and cleans a string', () => {
     expect(sanitizeUntrustedOrNull(null, CAP)).toBeNull()
     expect(sanitizeUntrustedOrNull(`a${cp(0x202e)}b`, CAP)).toBe('ab')
+  })
+})
+
+describe('showsSomething: the blank-text test the write tools share with the reads', () => {
+  it.each([
+    ['plain text', 'Leg day'],
+    ['one letter', 'x'],
+    ['an emoji with its variation selector', String.fromCodePoint(0x2764, 0xfe0f)],
+    ['a joined family emoji', String.fromCodePoint(0x1f468, 0x200d, 0x1f469)],
+    ['a letter between zero-width spaces', `${cp(0x200b)}x${cp(0x200b)}`],
+    ['a letter beside a Hangul filler', `${cp(0x3164)}x`],
+    ['a raised braille dot', cp(0x2801)],
+  ])('%s shows something', (_name, text) => {
+    expect(showsSomething(text)).toBe(true)
+  })
+
+  it.each([
+    ['the empty string', ''],
+    ['spaces', '   '],
+    ['line breaks and tabs', '\n\t\r\n'],
+    ['a NUL and a bell', '\u0000\u0007'],
+    ['a bidi override', cp(0x202e)],
+    ['a zero-width space', cp(0x200b)],
+    ['a zero-width joiner and non-joiner', `${cp(0x200d)}${cp(0x200c)}`],
+    ['tag characters', String.fromCodePoint(0xe0001, 0xe0041)],
+    ['a Hangul filler', cp(0x3164)],
+    ['a Hangul choseong filler', cp(0x115f)],
+    ['a Hangul jungseong filler', cp(0x1160)],
+    ['the first supplementary variation selector', cp(0xe0100)],
+    ['the last supplementary variation selector', cp(0xe01ef)],
+    ['a blank braille pattern', cp(0x2800)],
+    ['an emoji variation selector', cp(0xfe0f)],
+    ['the first variation selector', cp(0xfe00)],
+    ['a combining grapheme joiner', cp(0x034f)],
+    ['an object replacement character', cp(0xfffc)],
+    ['a mix of them around a space', `${cp(0x2800)} ${cp(0xfe0f)}${cp(0x3164)}${cp(0x200b)}`],
+  ])('%s shows nothing', (_name, text) => {
+    expect(showsSomething(text)).toBe(false)
+  })
+
+  // The two sides cannot drift: whatever the reads would hand back as empty
+  // is text the writes call blank. Every code point is tried, alone.
+  it('calls blank every single character the reads strip to nothing', () => {
+    const LAST_CODE_POINT = 0x10ffff
+    const FIRST_SURROGATE = 0xd800
+    const LAST_SURROGATE = 0xdfff
+    const drifted: string[] = []
+    for (let point = 0; point <= LAST_CODE_POINT; point += 1) {
+      if (point >= FIRST_SURROGATE && point <= LAST_SURROGATE) continue
+      const one = cp(point)
+      if (sanitizeUntrusted(one, CAP) === '' && showsSomething(one)) {
+        drifted.push(`U+${point.toString(16).toUpperCase()}`)
+      }
+    }
+    expect(drifted).toEqual([])
   })
 })

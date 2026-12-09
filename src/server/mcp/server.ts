@@ -7,7 +7,7 @@ import type { z } from 'zod'
 import { logger } from '@/lib/logger'
 import { UNTRUSTED_CONTENT_NOTICE } from '@/lib/mcp/untrusted-content'
 import { SITE_URL } from '@/lib/site-routes'
-import type { McpActor, McpScope } from '@/server/mcp/actor'
+import { checkedActor, type McpActor, type McpScope } from '@/server/mcp/actor'
 import { READ_TOOLS } from '@/server/mcp/read-tools'
 import type { McpTool, ToolAnswer, ToolOutcome } from '@/server/mcp/tool'
 import { WRITE_TOOLS } from '@/server/mcp/write-tools'
@@ -202,8 +202,12 @@ async function callTool(
  * not do is refused when it calls. The write tools are always listed, and
  * every write is refused unless `options.writeHooks` is given. Hooks that are
  * given must be the whole pair, both functions: anything else throws here.
+ * So does an actor that is not one (`checkedActor`): both are checked before
+ * a server exists or a tool is registered, and the server acts as the checked
+ * copy, never as the object it was handed.
  */
-export function createMcpServer(actor: McpActor, options: McpServerOptions = {}): McpServer {
+export function createMcpServer(given: McpActor, options: McpServerOptions = {}): McpServer {
+  const actor = checkedActor(given)
   const writeHooks = checkedWriteHooks(options.writeHooks)
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
