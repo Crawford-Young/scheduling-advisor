@@ -46,6 +46,8 @@ import {
   finishAuditRow,
   AUDIT_RETENTION_SECONDS,
   GRANT_TOUCH_INTERVAL_SECONDS,
+  CONNECTION_ACTIVITY_LIMIT,
+  listConnections,
   upsertCimdClient,
   upsertGrant,
 } from './store'
@@ -499,5 +501,73 @@ describe('the audit log', () => {
     )
     expect(first!.params).toEqual(['ok', EVENT, AUDIT_ID, USER])
     expect(second!.params).toEqual(['refused', null, AUDIT_ID, USER])
+  })
+})
+
+describe('the Connected apps read', () => {
+  const EVENT = '6f000000-0000-4000-8000-00000000006f'
+  const LATER = '2026-12-09T11:00:00.123456+00:00'
+
+  it("lists the user's live grants with their last audit rows, in one statement", async () => {
+    client.rows.push([
+      {
+        id: GRANT,
+        client_name: 'Store client',
+        redirect_host: 'client.example.test',
+        scopes: ['cybond.read', 'cybond.write'],
+        created_at: STAMP,
+        last_used_at: null,
+        activity: [
+          { tool: 'update_event', outcome: 'ok', target_id: EVENT, created_at: LATER },
+          { tool: 'create_event', outcome: 'refused', target_id: null, created_at: STAMP },
+        ],
+      },
+      {
+        id: FAMILY,
+        client_name: 'Other client',
+        redirect_host: '127.0.0.1',
+        scopes: ['cybond.read'],
+        created_at: STAMP,
+        last_used_at: LATER,
+        activity: [],
+      },
+    ])
+    expect(await listConnections(USER)).toEqual([
+      {
+        grantId: GRANT,
+        clientName: 'Store client',
+        redirectHost: 'client.example.test',
+        scopes: ['cybond.read', 'cybond.write'],
+        connectedAt: new Date(STAMP),
+        lastUsedAt: null,
+        activity: [
+          { tool: 'update_event', outcome: 'ok', targetId: EVENT, at: new Date(LATER) },
+          { tool: 'create_event', outcome: 'refused', targetId: null, at: new Date(STAMP) },
+        ],
+      },
+      {
+        grantId: FAMILY,
+        clientName: 'Other client',
+        redirectHost: '127.0.0.1',
+        scopes: ['cybond.read'],
+        connectedAt: new Date(STAMP),
+        lastUsedAt: new Date(LATER),
+        activity: [],
+      },
+    ])
+    const { text, params } = only()
+    // Audit rows are matched on the grant AND its user, newest first, capped.
+    expect(text).toMatch(
+      /from mcp_audit_log l where l.grant_id = g.id and l.user_id = g.user_id order by l.created_at desc, l.id desc limit \$1/,
+    )
+    expect(text).toMatch(
+      /from oauth_grants g join oauth_clients c on c.id = g.client_id where g.user_id = \$2 and g.revoked_at is null order by g.created_at desc, g.id$/,
+    )
+    expect(params).toEqual([CONNECTION_ACTIVITY_LIMIT, USER])
+    expect(CONNECTION_ACTIVITY_LIMIT).toBe(50)
+  })
+
+  it('answers an empty list when nothing is connected', async () => {
+    expect(await listConnections(USER)).toEqual([])
   })
 })

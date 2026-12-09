@@ -26,11 +26,13 @@ import { hashSecret, mintRefreshToken, pkceChallengeOf, randomToken } from '@/se
 import {
   AUDIT_RETENTION_SECONDS,
   CODE_RETENTION_SECONDS,
+  CONNECTION_ACTIVITY_LIMIT,
   GRANT_TOUCH_INTERVAL_SECONDS,
   REVOKED_GRANT_RETENTION_SECONDS,
   TOKEN_RETENTION_SECONDS,
   UNUSED_DCR_CLIENT_SECONDS,
   findAccessToken,
+  listConnections,
   revokeConnection,
   sweep,
   touchGrant,
@@ -933,5 +935,92 @@ describe('sweep', () => {
     expect(await sweep()).toEqual({ codes: 0, tokens: 0, grants: 0, clients: 1, audit: 0 })
     expect(await exists('clients', ORPHANED_CLIENT)).toBe(false)
     expect(await exists('clients', SWEEP_CLIENT)).toBe(true)
+  })
+})
+
+describe('listConnections', () => {
+  const VIEWER = '1d000000-0000-4000-8000-00000000001d'
+  const STRANGER = '1e000000-0000-4000-8000-00000000001e'
+  const LONER = '1f000000-0000-4000-8000-00000000001f'
+  const LIST_CLIENTS = ['live', 'revoked', 'stranger'].map((name) => `dcr_pg-list-${name}`)
+  const EVENT = '7a000000-0000-4000-8000-00000000007a'
+  const EXTRA_ROWS = 5
+
+  let liveGrant = ''
+  let strangerGrant = ''
+
+  beforeAll(async () => {
+    await db.insert(users).values([
+      { id: VIEWER, email: 'pg-store-viewer@example.test', plan: 'pro' },
+      { id: STRANGER, email: 'pg-store-stranger@example.test', plan: 'pro' },
+      { id: LONER, email: 'pg-store-loner@example.test', plan: 'pro' },
+    ])
+    await db.insert(oauthClients).values(
+      LIST_CLIENTS.map((id) => ({
+        id,
+        kind: 'dcr' as const,
+        clientName: 'PG list client',
+        redirectUris: [REDIRECT_URI],
+      })),
+    )
+    liveGrant = await grantFor(VIEWER, LIST_CLIENTS[0]!, READ_ONLY)
+    const revokedGrant = await grantFor(VIEWER, LIST_CLIENTS[1]!)
+    expect(await revokeConnection(VIEWER, revokedGrant)).toBe(true)
+    strangerGrant = await grantFor(STRANGER, LIST_CLIENTS[2]!)
+    // More rows than the cap, one second apart, the newest naming an event.
+    const total = CONNECTION_ACTIVITY_LIMIT + EXTRA_ROWS
+    await db.insert(mcpAuditLog).values(
+      Array.from({ length: total }, (_, index) => ({
+        userId: VIEWER,
+        grantId: liveGrant,
+        clientName: 'PG list client',
+        tool: `tool_${index}`,
+        action: 'event.update',
+        outcome: 'ok' as const,
+        targetId: index === total - 1 ? EVENT : null,
+        createdAt: secondsAgo(total - index),
+      })),
+    )
+    // A row under the viewer's grant id but another user's: never shown.
+    await db.insert(mcpAuditLog).values({
+      userId: STRANGER,
+      grantId: liveGrant,
+      clientName: 'PG list client',
+      tool: 'planted',
+      action: 'event.update',
+      outcome: 'ok',
+      createdAt: secondsFromNow(MARGIN_SECONDS),
+    })
+  })
+
+  it('answers only the live grant of the caller, with its newest audit rows, capped', async () => {
+    const connections = await listConnections(VIEWER)
+    expect(connections.map((connection) => connection.grantId)).toEqual([liveGrant])
+    const [connection] = connections
+    expect(connection).toMatchObject({
+      clientName: 'PG client',
+      redirectHost: REDIRECT_HOST,
+      scopes: READ_ONLY,
+      lastUsedAt: null,
+    })
+    expect(connection!.connectedAt).toBeInstanceOf(Date)
+    const { activity } = connection!
+    expect(activity).toHaveLength(CONNECTION_ACTIVITY_LIMIT)
+    expect(activity[0]).toMatchObject({
+      tool: `tool_${CONNECTION_ACTIVITY_LIMIT + EXTRA_ROWS - 1}`,
+      outcome: 'ok',
+      targetId: EVENT,
+    })
+    expect(activity.at(-1)!.tool).toBe(`tool_${EXTRA_ROWS}`)
+    expect(activity.every((row) => row.tool !== 'planted')).toBe(true)
+    const times = activity.map((row) => row.at.getTime())
+    expect(times).toEqual([...times].sort((a, b) => b - a))
+  })
+
+  it("never answers another user's grant, and a user with none gets an empty list", async () => {
+    const strangers = await listConnections(STRANGER)
+    expect(strangers.map((connection) => connection.grantId)).toEqual([strangerGrant])
+    expect(strangers[0]!.activity).toEqual([])
+    expect(await listConnections(LONER)).toEqual([])
   })
 })

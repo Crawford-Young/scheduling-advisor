@@ -425,6 +425,19 @@ describe('src/server/oauth boundary', () => {
     )
     expect(offending).toEqual([])
   })
+
+  // Settings → Connected apps types its rows from the store and calls the
+  // Disconnect action: the walk must stop at the action and skip the type
+  // import, so the store's userId-taking revokeConnection never ships.
+  it('the Connected apps section reaches the store only through its server action', () => {
+    const section = path.join(SRC, 'app', '(app)', 'settings', 'connected-apps-section.tsx')
+    expect(clientFiles).toContain(section)
+    const walk = walkFrom(section)
+    expect([...walk.serverReferences].map(relative)).toContain(
+      'src/server/actions/oauth-connections.ts',
+    )
+    expect([...walk.bundled].filter(isOAuth)).toEqual([])
+  })
 })
 
 const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')

@@ -6,6 +6,7 @@ import { useId, useState, useTransition } from 'react'
 import { Button, Checkbox, Label } from '@/lib/ui'
 import { decideAuthorization } from '@/server/actions/oauth-consent'
 import type { McpScope } from '@/server/mcp/actor'
+import { scopeCopyOf } from './scope-copy'
 
 // The consent screen (cybond-specs#37, design note §5). Every value arrives
 // validated and cleaned from the server (`consentView`); names render as
@@ -20,30 +21,6 @@ export interface ConsentScreenProps {
   readonly planActive: boolean
   readonly nonce: string
 }
-
-interface ScopeCopy {
-  readonly scope: McpScope
-  readonly title: string
-  readonly detail: string
-}
-
-const SCOPE_COPY: readonly ScopeCopy[] = [
-  {
-    scope: 'cybond.read',
-    title: 'See your calendar.',
-    detail: 'Your events (including private ones), habits and series.',
-  },
-  {
-    scope: 'cybond.write',
-    title: 'Change your calendar.',
-    detail: 'Add, move and delete events. It can never change or delete a fixed event.',
-  },
-  {
-    scope: 'cybond.checkins',
-    title: 'Log check-ins and day ratings.',
-    detail: 'Say whether you did an event, and rate your days. It can also see your day ratings.',
-  },
-]
 
 /** Ticked, disabled and always granted (Q3). */
 const LOCKED_SCOPE: McpScope = 'cybond.read'
@@ -63,7 +40,7 @@ export function ConsentScreen({
   const [error, setError] = useState<string | null>(null)
   const [pending, startTransition] = useTransition()
   const [leaving, setLeaving] = useState(false)
-  const offered = SCOPE_COPY.filter(({ scope }) => scopes.includes(scope))
+  const offered = scopeCopyOf(scopes)
 
   function toggle(scope: McpScope, on: boolean): void {
     setTicked((current) => {

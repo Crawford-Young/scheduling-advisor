@@ -39,6 +39,8 @@ export const UNUSED_DCR_CLIENT_SECONDS = SECONDS_PER_DAY
 export const AUDIT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
 /** A grant's `last_used_at` moves at most this often: the stamp is self-throttling. */
 export const GRANT_TOUCH_INTERVAL_SECONDS = 5 * SECONDS_PER_MINUTE
+/** Audit rows shown per connection in Settings. */
+export const CONNECTION_ACTIVITY_LIMIT = 50
 
 const grantIdSchema = z.uuid()
 
@@ -184,6 +186,44 @@ export interface AuditFinish {
   readonly outcome: ToolOutcome
   /** The event the write named or made, or null when there is none. */
   readonly targetId: string | null
+}
+
+/** One MCP write as Settings lists it: no event title, only the id. */
+export interface ConnectionActivity {
+  readonly tool: string
+  readonly outcome: ToolOutcome
+  readonly targetId: string | null
+  readonly at: Date
+}
+
+/** One live grant: one "Connected apps" row. */
+export interface Connection {
+  readonly grantId: string
+  /** The name the user approved (the grant's snapshot). */
+  readonly clientName: string
+  readonly redirectHost: string
+  readonly scopes: readonly McpScope[]
+  readonly connectedAt: Date
+  readonly lastUsedAt: Date | null
+  /** The last `CONNECTION_ACTIVITY_LIMIT` audit rows, newest first. */
+  readonly activity: readonly ConnectionActivity[]
+}
+
+interface ActivityRow {
+  readonly tool: string
+  readonly outcome: ToolOutcome
+  readonly target_id: string | null
+  readonly created_at: string
+}
+
+interface ConnectionRow {
+  readonly id: string
+  readonly client_name: string
+  readonly redirect_host: string
+  readonly scopes: readonly McpScope[]
+  readonly created_at: string
+  readonly last_used_at: string | null
+  readonly activity: readonly ActivityRow[]
 }
 
 interface ClientRow {
@@ -552,6 +592,50 @@ export async function revokeConnection(userId: string, grantId: string): Promise
     )
     SELECT (SELECT count(*) FROM revoked_grant)::int AS grants`)
   return row!.grants > 0
+}
+
+/**
+ * Settings → Connected apps: the user's live grants, newest first, each with
+ * its last `CONNECTION_ACTIVITY_LIMIT` audit rows (newest first). One
+ * statement. Audit rows are matched on the grant AND its user. There is no
+ * `(grant_id, created_at)` index yet: each grant's rows come off
+ * `mcp_audit_user_created_idx` (the user's rows, newest first) filtered by
+ * grant and cut by the LIMIT. `userId` must come from `auth()`.
+ */
+export async function listConnections(userId: string): Promise<Connection[]> {
+  const rows = await rowsOf<ConnectionRow>(sql`
+    SELECT g.id, g.client_name_snapshot AS client_name, g.redirect_host, g.scopes,
+      g.created_at, g.last_used_at,
+      COALESCE((
+        SELECT json_agg(json_build_object('tool', a.tool, 'outcome', a.outcome,
+          'target_id', a.target_id, 'created_at', a.created_at)
+          ORDER BY a.created_at DESC, a.id DESC)
+        FROM (
+          SELECT l.id, l.tool, l.outcome, l.target_id, l.created_at
+          FROM mcp_audit_log l
+          WHERE l.grant_id = g.id AND l.user_id = g.user_id
+          ORDER BY l.created_at DESC, l.id DESC
+          LIMIT ${CONNECTION_ACTIVITY_LIMIT}
+        ) a
+      ), '[]'::json) AS activity
+    FROM oauth_grants g
+    JOIN oauth_clients c ON c.id = g.client_id
+    WHERE g.user_id = ${userId} AND g.revoked_at IS NULL
+    ORDER BY g.created_at DESC, g.id`)
+  return rows.map((row) => ({
+    grantId: row.id,
+    clientName: row.client_name,
+    redirectHost: row.redirect_host,
+    scopes: row.scopes,
+    connectedAt: new Date(row.created_at),
+    lastUsedAt: row.last_used_at === null ? null : new Date(row.last_used_at),
+    activity: row.activity.map((entry) => ({
+      tool: entry.tool,
+      outcome: entry.outcome,
+      targetId: entry.target_id,
+      at: new Date(entry.created_at),
+    })),
+  }))
 }
 
 /**

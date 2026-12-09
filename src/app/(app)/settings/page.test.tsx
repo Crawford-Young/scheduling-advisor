@@ -51,6 +51,14 @@ vi.mock('@/server/actions/google-calendar', () => ({
   connectGoogleCalendar: vi.fn(),
   disconnectGoogleCalendar: vi.fn(),
 }))
+const listConnectionsMock = vi.hoisted(() =>
+  vi.fn<(userId: string) => Promise<unknown[]>>(async () => []),
+)
+vi.mock('@/server/oauth/store', () => ({
+  listConnections: (userId: string) => listConnectionsMock(userId),
+}))
+vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
+vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -147,7 +155,7 @@ describe('SettingsPage', () => {
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()
-    for (const name of ['Profile', 'Calendar', 'Integrations']) {
+    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
   })
@@ -162,6 +170,28 @@ describe('SettingsPage', () => {
     ).toBeInTheDocument()
     expect(within(profile).getAllByRole('heading')).toHaveLength(1)
     expect(screen.queryByRole('heading', { name: 'Appearance' })).toBeNull()
+  })
+
+  // Disconnect is its own action: the section sits with the others but holds
+  // nothing the sticky Save sends.
+  it("lists the session user's connected apps in the viewer's zone", async () => {
+    listConnectionsMock.mockResolvedValueOnce([
+      {
+        grantId: '1a000000-0000-4000-8000-00000000001a',
+        clientName: 'Claude',
+        redirectHost: 'claude.ai',
+        scopes: ['cybond.read'],
+        connectedAt: new Date('2026-12-01T03:00:00Z'),
+        lastUsedAt: null,
+        activity: [],
+      },
+    ])
+    await renderPage()
+    expect(listConnectionsMock).toHaveBeenCalledWith('user-1')
+    const section = document.getElementById('connected-apps') as HTMLElement
+    expect(section).toHaveTextContent('Claude')
+    expect(section).toHaveTextContent('Connected Nov 30, 2026')
+    expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
   })
 
   it('never skips a heading level', async () => {
