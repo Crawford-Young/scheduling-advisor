@@ -7,7 +7,7 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
-import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
@@ -1102,6 +1102,32 @@ export async function setBirthYearOf(userId: string, birthYear: number | null): 
  */
 export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }): Promise<void> {
   await writeNewGoal(db, plan)
+}
+
+/** Runs the app's own goal-edit batch (`replaceGoal`) against this database. */
+export async function replaceGoalBatch(plan: GoalWritePlan): Promise<void> {
+  await replaceGoal(db, plan)
+}
+
+export interface StoredGoalTarget {
+  readonly id: string
+  readonly label: string
+  readonly baseline: number | null
+  readonly createdAt: Date
+}
+
+/** A goal's targets as stored, in display order. */
+export async function goalTargetRows(goalId: string): Promise<StoredGoalTarget[]> {
+  return db
+    .select({
+      id: schema.goalTargets.id,
+      label: schema.goalTargets.label,
+      baseline: schema.goalTargets.baseline,
+      createdAt: schema.goalTargets.createdAt,
+    })
+    .from(schema.goalTargets)
+    .where(eq(schema.goalTargets.goalId, goalId))
+    .orderBy(asc(schema.goalTargets.position))
 }
 
 /** Runs the app's own one-statement bulk move (`moveEventRows`, #176). */

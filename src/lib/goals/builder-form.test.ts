@@ -1,14 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import { newTargetDraft } from '@/lib/goals/builder'
 import {
+  buildGoalInput,
+  newTargetDraft,
+  type ExistingMeasure,
+  type GoalTargetDraft,
+} from '@/lib/goals/builder'
+import {
+  buildGoalUpdate,
   dayAfter,
+  daysMoved,
+  editDateError,
+  goalToDrafts,
   isTemplateDraft,
+  keepsBaseline,
   mergeDrafts,
   overflowsTargets,
+  shiftCheckpoints,
   stillNeeded,
+  type StoredGoal,
+  type StoredTarget,
 } from '@/lib/goals/builder-form'
 import { composeGoal } from '@/lib/goals/compose'
-import type { UnitPrefs } from '@/lib/units'
+import { updateGoalSchema, type TargetInput } from '@/lib/schemas/goals'
+import { KG_PER_LB, type UnitPrefs } from '@/lib/units'
 
 const PREFS: UnitPrefs = { massUnit: 'kg', distanceUnit: 'km' }
 const TODAY = '2027-02-17'
@@ -74,5 +88,367 @@ describe('small helpers', () => {
 
   it('steps to the next day across a month end', () => {
     expect(dayAfter('2027-02-28')).toBe('2027-03-01')
+  })
+})
+
+// The edit form (cybond-specs#39 slice 3): a stored goal back to the builder's
+// drafts, and the drafts to `updateGoal` input.
+
+const IMPERIAL: UnitPrefs = { massUnit: 'lb', distanceUnit: 'mi' }
+const GOAL_ID = '11111111-1111-4111-8111-111111111111'
+const WEIGHT_ID = '22222222-2222-4222-8222-222222222222'
+const RUNS_ID = '33333333-3333-4333-8333-333333333333'
+const SLEEP_ID = '44444444-4444-4444-8444-444444444444'
+const MEASURES: readonly ExistingMeasure[] = [
+  { id: WEIGHT_ID, name: 'Body weight', dimension: 'mass', freeUnit: null },
+  { id: RUNS_ID, name: 'Runs', dimension: 'distance', freeUnit: null },
+  { id: SLEEP_ID, name: 'Sleep', dimension: 'duration', freeUnit: null },
+]
+const targetId = (n: number): string => `aaaaaaaa-aaaa-4aaa-8aaa-00000000000${n}`
+
+function stored(fields: Partial<StoredTarget> = {}): StoredTarget {
+  return {
+    id: targetId(1),
+    measureId: WEIGHT_ID,
+    label: 'Body weight',
+    kind: 'reach',
+    window: 'entry',
+    aggregation: 'latest',
+    comparator: 'lte',
+    value: 75,
+    valueHi: null,
+    baseline: null,
+    startsOn: null,
+    dueOn: null,
+    ...fields,
+  }
+}
+
+function goal(targets: readonly StoredTarget[], fields: Partial<StoredGoal> = {}): StoredGoal {
+  return {
+    id: GOAL_ID,
+    title: 'Marathon',
+    kind: 'milestone',
+    startedOn: '2027-01-10',
+    targetDate: '2027-10-10',
+    targets,
+    ...fields,
+  }
+}
+
+/** The rows a saved payload leaves: what the owner-bound query reads back. */
+function asStored(targets: readonly TargetInput[]): StoredTarget[] {
+  return targets.map((t, i) => ({
+    id: targetId(i + 1),
+    measureId: t.measureId,
+    label: t.label,
+    kind: t.kind,
+    window: t.window,
+    aggregation: t.aggregation,
+    comparator: t.comparator ?? null,
+    value: t.value,
+    valueHi: t.valueHi ?? null,
+    baseline: t.baseline ?? null,
+    startsOn: t.startsOn ?? null,
+    dueOn: t.dueOn ?? null,
+  }))
+}
+
+const noId = (): string => {
+  throw new Error('no new measure expected')
+}
+
+describe('goalToDrafts', () => {
+  it('writes canonical values back in the owner’s units', () => {
+    const drafts = goalToDrafts(
+      goal([
+        stored({ value: 170 * KG_PER_LB }),
+        stored({
+          id: targetId(2),
+          label: 'Lose 11 lb',
+          kind: 'change',
+          comparator: null,
+          value: -5,
+          baseline: 82,
+          dueOn: '2027-06-01',
+        }),
+        stored({
+          id: targetId(3),
+          measureId: SLEEP_ID,
+          label: 'Sleep',
+          kind: 'range',
+          window: 'day',
+          aggregation: 'sum',
+          comparator: null,
+          value: 420,
+          valueHi: 540,
+        }),
+      ]),
+      MEASURES,
+      IMPERIAL,
+    )
+    expect(drafts[0]).toEqual({
+      ...newTargetDraft(targetId(1), WEIGHT_ID),
+      comparator: 'lte',
+      value: '170',
+    })
+    expect(drafts[1]).toMatchObject({
+      key: targetId(2),
+      label: 'Lose 11 lb',
+      kind: 'change',
+      direction: 'down',
+      value: '11',
+      baseline: '180.8',
+      dueOn: '2027-06-01',
+    })
+    expect(drafts[2]).toMatchObject({
+      measure: SLEEP_ID,
+      kind: 'range',
+      window: 'day',
+      aggregation: 'sum',
+      value: '420',
+      valueHi: '540',
+    })
+  })
+
+  it('reads a gain as an increase, and leaves a count unconverted', () => {
+    const [gain, count] = goalToDrafts(
+      goal([
+        stored({ kind: 'change', comparator: null, value: 2, baseline: 60 }),
+        stored({
+          id: targetId(2),
+          kind: 'above',
+          comparator: null,
+          aggregation: 'count',
+          value: 3,
+        }),
+      ]),
+      MEASURES,
+      IMPERIAL,
+    )
+    expect(gain).toMatchObject({ direction: 'up', value: '4.4' })
+    expect(count).toMatchObject({ aggregation: 'count', value: '3' })
+  })
+
+  it('shows a measure it cannot find as its plain number', () => {
+    const [draft] = goalToDrafts(goal([stored({ measureId: GOAL_ID, value: 12.5 })]), [], IMPERIAL)
+    expect(draft).toMatchObject({ measure: GOAL_ID, label: 'Body weight', value: '12.5' })
+  })
+})
+
+describe('buildGoalUpdate', () => {
+  const MARATHON: readonly GoalTargetDraft[] = [
+    {
+      ...newTargetDraft('a', RUNS_ID),
+      kind: 'above',
+      window: 'week',
+      aggregation: 'sum',
+      value: '18.5',
+    },
+    {
+      ...newTargetDraft('b', RUNS_ID),
+      label: 'Checkpoint run',
+      kind: 'checkpoint',
+      aggregation: 'max',
+      value: '6.2',
+      dueOn: '2027-08-01',
+    },
+    {
+      ...newTargetDraft('c', WEIGHT_ID),
+      label: 'Race weight',
+      kind: 'change',
+      value: '11',
+      baseline: '180',
+    },
+    {
+      ...newTargetDraft('d', SLEEP_ID),
+      label: 'Nights',
+      kind: 'range',
+      window: 'day',
+      aggregation: 'sum',
+      value: '420',
+      valueHi: '540',
+    },
+  ]
+  const FIELDS = { kind: 'milestone', targetDate: '2027-10-10' } as const
+
+  function saved(drafts: readonly GoalTargetDraft[], prefs: UnitPrefs): StoredGoal {
+    const built = buildGoalInput('Marathon', drafts, MEASURES, prefs, noId, FIELDS)
+    if ('errors' in built) throw new Error(JSON.stringify(built.errors))
+    return goal(asStored(built.input.targets))
+  }
+
+  it('round trips: draft → payload → stored → draft is stable', () => {
+    const first = saved(MARATHON, IMPERIAL)
+    const drafts = goalToDrafts(first, MEASURES, IMPERIAL)
+    // The form's own keys become the stored ids; nothing else moves.
+    expect(drafts.map((d) => ({ ...d, key: '' }))).toEqual(MARATHON.map((d) => ({ ...d, key: '' })))
+    const update = buildGoalUpdate(first, 'Marathon', drafts, MEASURES, IMPERIAL, noId, FIELDS)
+    if ('errors' in update) throw new Error(JSON.stringify(update.errors))
+    expect(updateGoalSchema.safeParse(update.input).success).toBe(true)
+    expect(update.input).toMatchObject({ id: GOAL_ID, title: 'Marathon', ...FIELDS })
+    expect(update.input.targets.map((t) => t.id)).toEqual(first.targets.map((t) => t.id))
+    // Saved again unchanged, every stored number is the same float.
+    expect(asStored(update.input.targets)).toEqual(first.targets)
+  })
+
+  it('keeps a stored number the display rounds, as long as its field is untouched', () => {
+    // Typed in kg, edited by someone now reading lb: 80 kg shows as 176.4.
+    const metric = goal([
+      stored({ value: 80 }),
+      stored({ id: targetId(2), kind: 'change', comparator: null, value: -5, baseline: 82.55 }),
+      stored({ id: targetId(3), kind: 'range', comparator: null, value: 70.05, valueHi: 75.05 }),
+    ])
+    const drafts = goalToDrafts(metric, MEASURES, IMPERIAL)
+    expect(drafts.map((d) => d.value)).toEqual(['176.4', '11', '154.4'])
+    const renamed = buildGoalUpdate(metric, 'New name', drafts, MEASURES, IMPERIAL, noId, {})
+    if ('errors' in renamed) throw new Error(JSON.stringify(renamed.errors))
+    expect(renamed.input.title).toBe('New name')
+    expect(asStored(renamed.input.targets)).toEqual(metric.targets)
+
+    // A retyped number is converted from what was typed; the rest stay exact.
+    const typed = drafts.map((d, i) =>
+      i === 1 ? { ...d, value: '12', direction: 'up' as const } : d,
+    )
+    const edited = buildGoalUpdate(metric, 'New name', typed, MEASURES, IMPERIAL, noId, {})
+    if ('errors' in edited) throw new Error(JSON.stringify(edited.errors))
+    expect(edited.input.targets[1]).toMatchObject({ value: 12 * KG_PER_LB, baseline: 82.55 })
+    // A kept amount follows a flipped direction.
+    const flipped = drafts.map((d, i) => (i === 1 ? { ...d, direction: 'up' as const } : d))
+    const gain = buildGoalUpdate(metric, 'New name', flipped, MEASURES, IMPERIAL, noId, {})
+    if ('errors' in gain) throw new Error(JSON.stringify(gain.errors))
+    expect(gain.input.targets[1]).toMatchObject({ id: targetId(2), value: 5 })
+  })
+
+  it('converts an untouched number again once it stops (or starts) being a count', () => {
+    const counted = goal([stored({ kind: 'above', comparator: null, window: 'week', value: 80 })])
+    const [draft] = goalToDrafts(counted, MEASURES, IMPERIAL)
+    const asCount = buildGoalUpdate(
+      counted,
+      'T',
+      [{ ...draft!, aggregation: 'count' }],
+      MEASURES,
+      IMPERIAL,
+      noId,
+      {},
+    )
+    if ('errors' in asCount) throw new Error(JSON.stringify(asCount.errors))
+    expect(asCount.input.targets[0]).toMatchObject({ id: targetId(1), value: 176.4 })
+  })
+
+  it('sends a change of measure, and a target added by hand, as new targets', () => {
+    const before = goal([
+      stored({ startsOn: '2027-01-01', dueOn: '2027-06-01' }),
+      stored({ id: targetId(2), startsOn: '2027-01-02' }),
+    ])
+    const [moved, kept] = goalToDrafts(before, MEASURES, PREFS)
+    const added = { ...newTargetDraft('t1', RUNS_ID), value: '10' }
+    const update = buildGoalUpdate(
+      before,
+      'T',
+      [{ ...moved!, measure: RUNS_ID }, kept!, added],
+      MEASURES,
+      PREFS,
+      noId,
+      {},
+    )
+    if ('errors' in update) throw new Error(JSON.stringify(update.errors))
+    const [first, second, third] = update.input.targets
+    // A delete and an add: no id, and the old measure's start is not carried over.
+    expect(first).not.toHaveProperty('id')
+    expect(first).not.toHaveProperty('startsOn')
+    expect(first).toMatchObject({ measureId: RUNS_ID, value: 75 })
+    // An edited target keeps its id and the start its history counts from.
+    expect(second).toMatchObject({ id: targetId(2), startsOn: '2027-01-02' })
+    expect(third).not.toHaveProperty('id')
+  })
+
+  it('returns the form’s field errors instead of input', () => {
+    const before = goal([stored()])
+    const [draft] = goalToDrafts(before, MEASURES, PREFS)
+    expect(
+      buildGoalUpdate(before, ' ', [{ ...draft!, value: '' }], MEASURES, PREFS, noId, {}),
+    ).toEqual({ errors: { title: 'Enter a title', [`${targetId(1)}.value`]: 'Enter a number' } })
+  })
+
+  it('keeps the provenance: an edit never sends template keys', () => {
+    const before = goal([stored()])
+    const update = buildGoalUpdate(
+      before,
+      'T',
+      goalToDrafts(before, MEASURES, PREFS),
+      MEASURES,
+      PREFS,
+      noId,
+      FIELDS,
+    )
+    expect(update).not.toHaveProperty('input.templateKeys')
+  })
+})
+
+describe('shiftCheckpoints', () => {
+  const drafts: readonly GoalTargetDraft[] = [
+    { ...newTargetDraft('a', RUNS_ID), kind: 'checkpoint', dueOn: '2027-01-31' },
+    { ...newTargetDraft('b', RUNS_ID), kind: 'reach', dueOn: '2027-03-01' },
+    { ...newTargetDraft('c', RUNS_ID), kind: 'checkpoint', dueOn: '' },
+  ]
+
+  it('moves each dated checkpoint by the days the target date moved, either way', () => {
+    const later = shiftCheckpoints(drafts, daysMoved('2027-04-11', '2027-04-25'))
+    expect(later.map((d) => d.dueOn)).toEqual(['2027-02-14', '2027-03-01', ''])
+    const earlier = shiftCheckpoints(drafts, daysMoved('2027-04-11', '2027-03-11'))
+    expect(earlier.map((d) => d.dueOn)).toEqual(['2026-12-31', '2027-03-01', ''])
+  })
+
+  it('counts the days a date moved, and none while a side has no date', () => {
+    expect(daysMoved('2027-04-11', '2027-04-25')).toBe(14)
+    expect(daysMoved('2027-04-11', '2027-03-11')).toBe(-31)
+    // Across a clock change the count is still whole days.
+    expect(daysMoved('2027-03-01', '2027-11-30')).toBe(274)
+    expect(daysMoved('2027-04-11', '')).toBe(0)
+    expect(daysMoved(null, '2027-04-25')).toBe(0)
+  })
+})
+
+describe('keepsBaseline', () => {
+  const before = goal([
+    stored({ kind: 'change', comparator: null, value: -5, baseline: 82 }),
+    stored({ id: targetId(2) }),
+  ])
+  const [change, reach] = goalToDrafts(before, MEASURES, PREFS)
+
+  it('is true for a stored target that has a baseline and still reads its measure', () => {
+    expect(keepsBaseline(before, change!)).toBe(true)
+  })
+
+  it('is false once the measure changes, with no stored baseline, or for a new target', () => {
+    expect(keepsBaseline(before, { ...change!, measure: RUNS_ID })).toBe(false)
+    expect(keepsBaseline(before, { ...reach!, kind: 'change' })).toBe(false)
+    expect(keepsBaseline(before, newTargetDraft('t1', WEIGHT_ID))).toBe(false)
+  })
+})
+
+describe('editDateError', () => {
+  const ERROR = 'The target date must be after the goal starts'
+  const past = goal([stored()], { startedOn: '2026-01-10', targetDate: '2026-10-10' })
+
+  it('lets a milestone keep the date it has, even once that has passed', () => {
+    expect(editDateError(past, '2026-10-10', TODAY)).toBeNull()
+  })
+
+  it('needs a changed date to be after today', () => {
+    expect(editDateError(past, '2026-12-25', TODAY)).toBe(ERROR)
+    expect(editDateError(past, TODAY, TODAY)).toBe(ERROR)
+    expect(editDateError(past, '2027-02-18', TODAY)).toBeNull()
+  })
+
+  it('needs it after the goal’s own start when that is later than today', () => {
+    const ahead = goal([stored()], { startedOn: '2027-02-18', targetDate: null })
+    expect(editDateError(ahead, '2027-02-18', TODAY)).toBe(ERROR)
+    expect(editDateError(ahead, '2027-02-19', TODAY)).toBeNull()
+  })
+
+  it('has nothing to say about an ongoing goal or an empty date', () => {
+    expect(editDateError(past, '', TODAY)).toBeNull()
   })
 })

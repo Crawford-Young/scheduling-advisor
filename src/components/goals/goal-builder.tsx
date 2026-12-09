@@ -1,9 +1,10 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Plus, Trash2 } from 'lucide-react'
-import { createGoal } from '@/server/actions/goals'
+import { createGoal, updateGoal } from '@/server/actions/goals'
 import {
   NEW_MEASURE,
   actionErrorText,
@@ -19,11 +20,18 @@ import {
   type GoalTargetDraft,
 } from '@/lib/goals/builder'
 import {
+  buildGoalUpdate,
   dayAfter,
+  daysMoved,
+  editDateError,
+  goalToDrafts,
   isTemplateDraft,
+  keepsBaseline,
   mergeDrafts,
   overflowsTargets,
+  shiftCheckpoints,
   stillNeeded,
+  type StoredGoal,
 } from '@/lib/goals/builder-form'
 import { composeGoal, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY, type MeasureSpec } from '@/lib/goals/templates'
@@ -41,7 +49,7 @@ import {
 import type { MeasureDimension, UnitPrefs } from '@/lib/units'
 import { Button, Input, toast } from '@/lib/ui'
 import { FormField, SELECT_CLASS } from './form-field'
-import { AlsoAdd, BuilderNotes, TemplatePicker } from './goal-builder-extras'
+import { AlsoAdd, BuilderNotes, MoveCheckpoints, TemplatePicker } from './goal-builder-extras'
 import { missedText, runFollowUps } from './goal-follow-ups'
 
 const KIND_LABEL: Readonly<Record<GoalDraftKind, string>> = {
@@ -81,12 +89,20 @@ const DIMENSION_LABEL: Readonly<Record<MeasureDimension, string>> = {
   done: 'Done or not',
 }
 const FIRST_KEY = 't0'
+const SAVE_FAILED = 'Could not save the goal. Try again.'
+const BASELINE_KEPT_NOTE = 'Kept from when this target was made. Editing a goal never changes it.'
 
 interface GoalBuilderProps {
   readonly measures: readonly ExistingMeasure[]
   readonly prefs: UnitPrefs
   /** The viewer's local date: the earliest due date offered. */
   readonly today: string
+  /**
+   * The owner's stored goal to edit instead of making a new one: the form
+   * opens filled in from it and saves through `updateGoal`. Templates and the
+   * "Also add" follow-ups are for a new goal only.
+   */
+  readonly edit?: StoredGoal
 }
 
 /** The measures the picked templates read, once each, in template order. */
@@ -99,18 +115,19 @@ function templateMeasures(keys: readonly TemplateKey[]): MeasureSpec[] {
  * Builds a goal, ongoing or a milestone with a date: a title and up to
  * MAX_TARGETS_PER_GOAL targets, typed by hand or filled in from any mix of
  * templates. A template goal can also add its event and its suggested habits
- * once it is saved (`runFollowUps`).
+ * once it is saved (`runFollowUps`). With `edit` it changes a stored goal.
  */
-export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React.JSX.Element {
+export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps): React.JSX.Element {
   const router = useRouter()
   const nextKey = React.useRef(1)
   const [templateKeys, setTemplateKeys] = React.useState<readonly TemplateKey[]>([])
-  const [title, setTitle] = React.useState('')
-  const [kind, setKind] = React.useState<GoalKind>('ongoing')
-  const [targetDate, setTargetDate] = React.useState('')
-  const [drafts, setDrafts] = React.useState<readonly GoalTargetDraft[]>([
-    newTargetDraft(FIRST_KEY),
-  ])
+  const [title, setTitle] = React.useState(edit?.title ?? '')
+  const [kind, setKind] = React.useState<GoalKind>(edit?.kind ?? 'ongoing')
+  const [targetDate, setTargetDate] = React.useState(edit?.targetDate ?? '')
+  const [drafts, setDrafts] = React.useState<readonly GoalTargetDraft[]>(() =>
+    edit === undefined ? [newTargetDraft(FIRST_KEY)] : goalToDrafts(edit, measures, prefs),
+  )
+  const [moveCheckpoints, setMoveCheckpoints] = React.useState(false)
   const [removed, setRemoved] = React.useState<ReadonlySet<string>>(new Set())
   const [addEvent, setAddEvent] = React.useState(true)
   const [skippedHabits, setSkippedHabits] = React.useState<ReadonlySet<string>>(new Set())
@@ -122,10 +139,18 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
     composeGoal(keys, { today, prefs, ...(date === '' ? {} : { targetDate: date }) })
   const composed = compose(templateKeys, targetDate)
   const fromTemplate = composed.kind === 'milestone'
+  // "After today" is a creation rule: an edit only judges a date that changed.
+  const dateRule = (date: string): string | null =>
+    edit === undefined ? targetDateError(date, today) : editDateError(edit, date, today)
   const dateError =
-    kind === 'milestone' && targetDate !== ''
-      ? (targetDateError(targetDate, today) ?? undefined)
-      : undefined
+    kind === 'milestone' && targetDate !== '' ? (dateRule(targetDate) ?? undefined) : undefined
+  // The days an edited milestone's date moved, while it has checkpoints to move with it.
+  const movedDays =
+    edit !== undefined && kind === 'milestone' && drafts.some((d) => d.kind === 'checkpoint')
+      ? daysMoved(edit.targetDate, targetDate)
+      : 0
+
+  const newId = (): string => crypto.randomUUID()
 
   function freshKey(): string {
     const key = `t${nextKey.current}`
@@ -203,24 +228,48 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
     })
   }
 
+  /** Shows what stops a save, or clears the last save's errors; true when something does. */
+  function refused(found: DraftErrors | null): boolean {
+    if (found === null && dateError === undefined) {
+      setErrors({})
+      setFormError(null)
+      return false
+    }
+    setErrors({ ...found, ...(dateError === undefined ? {} : { targetDate: dateError }) })
+    setFormError('Check the highlighted fields.')
+    return true
+  }
+
+  function saveEdit(goal: StoredGoal): void {
+    const sent = moveCheckpoints ? shiftCheckpoints(drafts, movedDays) : drafts
+    const built = buildGoalUpdate(goal, title, sent, measures, prefs, newId, {
+      kind,
+      targetDate,
+    })
+    if (refused('errors' in built ? built.errors : null) || 'errors' in built) return
+    startTransition(async () => {
+      const result = await updateGoal(built.input)
+      if ('error' in result) {
+        setFormError(actionErrorText(result.error, SAVE_FAILED))
+        return
+      }
+      // A raw push drops under view transitions (TESTING-TRAPS).
+      React.startTransition(() => router.push(`/goals/${goal.id}`))
+    })
+  }
+
   function handleSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-    const built = buildGoalInput(title, drafts, measures, prefs, () => crypto.randomUUID(), {
+    if (edit !== undefined) {
+      saveEdit(edit)
+      return
+    }
+    const built = buildGoalInput(title, drafts, measures, prefs, newId, {
       kind,
       targetDate,
       templateKeys,
     })
-    const found: DraftErrors = {
-      ...('errors' in built ? built.errors : {}),
-      ...(dateError === undefined ? {} : { targetDate: dateError }),
-    }
-    if ('errors' in built || dateError !== undefined) {
-      setErrors(found)
-      setFormError('Check the highlighted fields.')
-      return
-    }
-    setErrors({})
-    setFormError(null)
+    if (refused('errors' in built ? built.errors : null) || 'errors' in built) return
     const sent = built.input.measures
     const doneEvent =
       composed.doneEventTitle !== null && addEvent
@@ -230,7 +279,7 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
     startTransition(async () => {
       const result = await createGoal(built.input)
       if ('error' in result) {
-        setFormError(actionErrorText(result.error, 'Could not save the goal. Try again.'))
+        setFormError(actionErrorText(result.error, SAVE_FAILED))
         return
       }
       // The goal exists from here on: whatever else fails, the person lands on
@@ -252,12 +301,14 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
   const shownDateError = dateError ?? errors.targetDate
   return (
     <form noValidate onSubmit={handleSubmit} className="space-y-6">
-      <TemplatePicker
-        selected={templateKeys}
-        isFull={(key) => overflowsTargets(key, drafts.length)}
-        onToggle={toggleTemplate}
-        onBlank={startBlank}
-      />
+      {edit === undefined && (
+        <TemplatePicker
+          selected={templateKeys}
+          isFull={(key) => overflowsTargets(key, drafts.length)}
+          onToggle={toggleTemplate}
+          onBlank={startBlank}
+        />
+      )}
       <FormField id="goal-title" label="Title" error={errors.title}>
         {(aria) => (
           <Input
@@ -299,6 +350,9 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
           </FormField>
         )}
       </div>
+      {movedDays !== 0 && (
+        <MoveCheckpoints days={movedDays} checked={moveCheckpoints} onChange={setMoveCheckpoints} />
+      )}
       <BuilderNotes needed={stillNeeded(composed, targetDate, drafts)} dropped={composed.dropped} />
       {drafts.map((draft, index) => (
         <TargetFields
@@ -311,6 +365,7 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
           prefs={prefs}
           today={today}
           errors={errors}
+          baselineKept={edit !== undefined && keepsBaseline(edit, draft)}
           onChange={(patch) => update(draft.key, patch)}
           onRemove={drafts.length > 1 ? () => removeTarget(draft.key) : undefined}
         />
@@ -331,8 +386,13 @@ export function GoalBuilder({ measures, prefs, today }: GoalBuilderProps): React
           </Button>
         )}
         <Button type="submit" disabled={pending}>
-          {pending ? 'Saving…' : 'Create goal'}
+          {pending ? 'Saving…' : edit === undefined ? 'Create goal' : 'Save changes'}
         </Button>
+        {edit !== undefined && (
+          <Button asChild variant="ghost">
+            <Link href={`/goals/${edit.id}`}>Cancel</Link>
+          </Button>
+        )}
       </div>
       {formError !== null && (
         <p role="alert" className="text-destructive-text text-sm">
@@ -354,6 +414,8 @@ interface TargetFieldsProps {
   readonly prefs: UnitPrefs
   readonly today: string
   readonly errors: DraftErrors
+  /** An edited target's stored starting value: shown, never re-captured. */
+  readonly baselineKept: boolean
   readonly onChange: (patch: Partial<GoalTargetDraft>) => void
   readonly onRemove: (() => void) | undefined
 }
@@ -367,6 +429,7 @@ function TargetFields({
   prefs,
   today,
   errors,
+  baselineKept,
   onChange,
   onRemove,
 }: TargetFieldsProps): React.JSX.Element {
@@ -547,6 +610,7 @@ function TargetFields({
             label={withUnit('Starting value')}
             value={draft.baseline}
             error={error('baseline')}
+            note={baselineKept ? BASELINE_KEPT_NOTE : undefined}
             onChange={(baseline) => onChange({ baseline })}
           />
         )}
@@ -593,22 +657,40 @@ interface NumberFieldProps {
   readonly label: string
   readonly value: string
   readonly error: string | undefined
+  /** Why the number cannot be changed: the field is then read-only, with this beside it. */
+  readonly note?: string | undefined
   readonly onChange: (value: string) => void
 }
 
-function NumberField({ id, label, value, error, onChange }: NumberFieldProps): React.JSX.Element {
+function NumberField({
+  id,
+  label,
+  value,
+  error,
+  note,
+  onChange,
+}: NumberFieldProps): React.JSX.Element {
+  const noteId = `${id}-note`
   return (
     <FormField id={id} label={label} error={error}>
       {(aria) => (
-        <Input
-          {...aria}
-          type="number"
-          inputMode="decimal"
-          min={0}
-          step="any"
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-        />
+        <>
+          <Input
+            {...aria}
+            {...(note === undefined ? {} : { readOnly: true, 'aria-describedby': noteId })}
+            type="number"
+            inputMode="decimal"
+            min={0}
+            step="any"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+          />
+          {note !== undefined && (
+            <p id={noteId} className="text-muted-foreground text-sm">
+              {note}
+            </p>
+          )}
+        </>
       )}
     </FormField>
   )

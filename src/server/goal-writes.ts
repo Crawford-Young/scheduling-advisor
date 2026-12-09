@@ -1,4 +1,4 @@
-import { and, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
@@ -28,6 +28,11 @@ export interface GoalMeasureRow {
 }
 
 export interface GoalTargetRow {
+  /**
+   * A replace only: the goal's stored target this row edits in place, keeping
+   * its id and `created_at`. The caller has read it back as the owner's.
+   */
+  readonly id?: string
   readonly measureId: string
   readonly label: string
   readonly kind: TargetInsert['kind']
@@ -76,18 +81,68 @@ function measureInserts(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
   ]
 }
 
-function targetInsert(db: GoalWriteDb, plan: GoalWritePlan): Query {
+interface PlacedTarget {
+  readonly target: GoalTargetRow
+  /** Its index in the goal's whole target list. */
+  readonly position: number
+}
+
+function placed(plan: GoalWritePlan, kept: boolean): PlacedTarget[] {
+  return plan.targets
+    .map((target, position) => ({ target, position }))
+    .filter(({ target }) => (target.id !== undefined) === kept)
+}
+
+/** The new targets (those naming no stored row), each at its place in the list. */
+function targetInserts(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
   const { userId, goalId, now } = plan
-  return db.insert(goalTargets).values(
-    plan.targets.map((t, position) => ({
-      ...t,
-      userId,
-      goalId,
-      position,
-      createdAt: now,
-      updatedAt: now,
-    })),
-  )
+  const fresh = placed(plan, false)
+  if (fresh.length === 0) return []
+  return [
+    db.insert(goalTargets).values(
+      fresh.map(({ target, position }) => ({
+        ...target,
+        userId,
+        goalId,
+        position,
+        createdAt: now,
+        updatedAt: now,
+      })),
+    ),
+  ]
+}
+
+/** Past every position a goal's targets can end at (smallint; the cap is 12). */
+const POSITION_PARK = 1000
+
+function ownTargets(plan: GoalWritePlan): ReturnType<typeof and> {
+  return and(eq(goalTargets.goalId, plan.goalId), eq(goalTargets.userId, plan.userId))
+}
+
+/**
+ * Drops every stored target the plan does not keep, then edits the kept ones
+ * in place. They are first parked past every final position, so no order of
+ * updates can trip the (goal_id, position) unique constraint. Each statement
+ * binds the goal AND the user; a kept id that is no longer there matches no row.
+ */
+function keptTargetWrites(db: GoalWriteDb, plan: GoalWritePlan): Query[] {
+  const kept = placed(plan, true)
+  const own = ownTargets(plan)
+  if (kept.length === 0) return [db.delete(goalTargets).where(own)]
+  const ids = kept.map(({ target }) => target.id as string)
+  return [
+    db.delete(goalTargets).where(and(own, notInArray(goalTargets.id, ids))),
+    db
+      .update(goalTargets)
+      .set({ position: sql`${goalTargets.position} + ${POSITION_PARK}` })
+      .where(own),
+    ...kept.map(({ target: { id, ...fields }, position }) =>
+      db
+        .update(goalTargets)
+        .set({ ...fields, position, updatedAt: plan.now })
+        .where(and(eq(goalTargets.id, id as string), own)),
+    ),
+  ]
 }
 
 export interface GoalRows {
@@ -169,16 +224,18 @@ export async function writeNewGoal(
       updatedAt: now,
     }),
     ...measureInserts(db, plan),
-    targetInsert(db, plan),
+    ...targetInserts(db, plan),
   ])
 }
 
 /**
  * Renames the goal, sets its kind and target date and replaces its whole
- * target list, atomically. An ongoing goal has no done event, so turning a
- * milestone into one clears it. A goal
- * that is not the user's matches no row, and its target insert then fails the
- * (goal_id, user_id) FK, so the whole batch rolls back.
+ * target list, atomically: a target carrying an `id` is edited in place (same
+ * row, same `created_at`), the rest of the stored ones are deleted and the
+ * ones without an id inserted. An ongoing goal has no done event, so turning
+ * a milestone into one clears it. A goal that is not the user's matches no
+ * row in any statement, and a target insert then fails the (goal_id, user_id)
+ * FK, so the whole batch rolls back.
  */
 export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise<void> {
   const { userId, goalId, title, now } = plan
@@ -195,10 +252,8 @@ export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise
         updatedAt: now,
       })
       .where(and(eq(goals.id, goalId), eq(goals.userId, userId))),
-    db
-      .delete(goalTargets)
-      .where(and(eq(goalTargets.goalId, goalId), eq(goalTargets.userId, userId))),
+    ...keptTargetWrites(db, plan),
     ...measureInserts(db, plan),
-    targetInsert(db, plan),
+    ...targetInserts(db, plan),
   ])
 }

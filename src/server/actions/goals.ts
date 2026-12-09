@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { and, eq, inArray, isNull } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, goals, measures } from '@/db/schema'
+import { events, goalTargets, goals, measures } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
@@ -13,15 +13,18 @@ import {
   MAX_ACTIVE_GOALS,
   MAX_MEASURES,
   archiveGoalSchema,
+  changeEndError,
   createGoalSchema,
+  editedTargetDateError,
   goalIdSchema,
+  isAchievementKind,
   setGoalDoneEventSchema,
   targetDateError,
   targetStartError,
   updateGoalSchema,
   type CreateGoalInput,
-  type TargetInput,
   type UpdateGoalInput,
+  type UpdateTargetInput,
 } from '@/lib/schemas/goals'
 import {
   replaceGoal,
@@ -38,6 +41,8 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // existing measure a target names is read back as the caller's own before the
 // write (the composite (measure_id, user_id) FK refuses it in SQL as well).
 // A done event is read back as the caller's own too: its FK is not user-scoped.
+// On an edit, a target id is honoured only when the owner-bound read of the
+// goal's own targets returns it; any other id is treated as a new target.
 // "Today" (a new goal's startedOn) is the server's clock in the `tz` zone.
 
 type Failure = { error: unknown }
@@ -104,8 +109,10 @@ async function measureError(userId: string, input: GoalRows): Promise<Failure | 
   return null
 }
 
-function toTargetRow(t: TargetInput): GoalTargetRow {
+/** A new goal's targets carry no `id`; an edit's may name the stored target they edit. */
+function toTargetRow(t: UpdateTargetInput): GoalTargetRow {
   return {
+    ...(t.id === undefined ? {} : { id: t.id }),
     measureId: t.measureId,
     label: t.label,
     kind: t.kind,
@@ -183,6 +190,54 @@ function isNameClash(error: unknown): boolean {
   return clash(error) || clash((error as { cause?: unknown } | null)?.cause)
 }
 
+interface StoredTarget {
+  readonly id: string
+  readonly measureId: string
+  readonly baseline: number | null
+}
+
+/**
+ * The targets as an edit writes them (design §2, "Further edge cases"). A sent
+ * target naming one of the goal's stored targets, on the same measure, keeps
+ * that row and its baseline: the baseline is never re-captured, only captured
+ * when the stored target had none, and dropped for a kind that has none. A
+ * change of measure, or an id the goal does not hold, is a new target.
+ */
+function keepStoredTargets(
+  sent: readonly GoalTargetRow[],
+  stored: readonly StoredTarget[],
+): GoalTargetRow[] {
+  return sent.map(({ id, ...fresh }) => {
+    const own = stored.find((s) => s.id === id)
+    if (own === undefined || own.measureId !== fresh.measureId) return fresh
+    const baseline = isAchievementKind(fresh.kind) ? (own.baseline ?? fresh.baseline) : null
+    return { ...fresh, id: own.id, baseline }
+  })
+}
+
+/** Zod judged each change target against the baseline it was sent; the stored one decides. */
+function changeError(targets: readonly GoalTargetRow[]): string | null {
+  const errors = targets.flatMap((t) =>
+    t.kind === 'change' && t.baseline !== null ? [changeEndError(t.value, t.baseline)] : [],
+  )
+  return errors.find((error) => error !== null) ?? null
+}
+
+/** The rows of an edit: keyed measures resolved, then the goal's own stored targets kept. */
+async function editedRows(userId: string, input: UpdateGoalInput): Promise<GoalRows> {
+  const rows = await resolvedRows(userId, input)
+  if (!rows.targets.some((t) => t.id !== undefined)) return rows
+  const stored = await db
+    .select({
+      id: goalTargets.id,
+      measureId: goalTargets.measureId,
+      baseline: goalTargets.baseline,
+    })
+    .from(goalTargets)
+    .where(and(eq(goalTargets.goalId, input.id), eq(goalTargets.userId, userId)))
+  return { measures: rows.measures, targets: keepStoredTargets(rows.targets, stored) }
+}
+
 async function viewerToday(): Promise<string> {
   return localDateKey(new Date(), await getViewerTimeZone())
 }
@@ -229,27 +284,36 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
   return { data: { id: goalId, measureIds } }
 }
 
-/** Renames a goal, sets its kind and target date and replaces its targets in one atomic batch. */
+/**
+ * Renames a goal, sets its kind and target date and replaces its targets in
+ * one atomic batch. A target naming a stored one is edited in place
+ * (`keepStoredTargets`). A target date the goal already has is saved as it is,
+ * even once it has passed; a changed one must be after today and after the
+ * goal's own start (the `goals_target_after_start` CHECK).
+ */
 export async function updateGoal(input: unknown): Promise<GoalResult> {
   const caller = await signedInUser()
   if ('error' in caller) return caller
   const parsed = updateGoalSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
-  const tooOld = targetStartError(parsed.data.targets, await viewerToday())
+  const today = await viewerToday()
+  const tooOld = targetStartError(parsed.data.targets, today)
   if (tooOld) return { error: tooOld }
   const { userId } = caller
-  const { id } = parsed.data
+  const { id, targetDate } = parsed.data
   const [owned] = await db
-    .select({ id: goals.id, startedOn: goals.startedOn })
+    .select({ id: goals.id, startedOn: goals.startedOn, targetDate: goals.targetDate })
     .from(goals)
     .where(ownGoal(userId, id))
     .limit(1)
   if (!owned) return NOT_FOUND
-  const badDate = targetDateError(parsed.data.targetDate, owned.startedOn)
+  const badDate = editedTargetDateError(targetDate, owned, today)
   if (badDate) return { error: badDate }
 
   try {
-    const rows = await resolvedRows(userId, parsed.data)
+    const rows = await editedRows(userId, parsed.data)
+    const badChange = changeError(rows.targets)
+    if (badChange) return { error: badChange }
     const refused = await measureError(userId, rows)
     if (refused) return refused
     await replaceGoal(db, {

@@ -24,10 +24,13 @@ import {
   MAX_TARGETS_PER_GOAL,
   START_BACKFILL_ERROR,
   canonicalEntryValue,
+  changeEndError,
   createGoalSchema,
   deleteMeasureEntrySchema,
+  editedTargetDateError,
   entryDateError,
   goalIdSchema,
+  isAchievementKind,
   archiveGoalSchema,
   linkSeriesSchema,
   logCheckInMeasuresSchema,
@@ -362,6 +365,84 @@ describe('updateGoalSchema', () => {
     expect(
       updateGoalSchema.parse({ ...goal(), id: GOAL_ID, templateKeys: ['marathon'] }).templateKeys,
     ).toEqual(['marathon'])
+  })
+})
+
+describe('updateGoalSchema target ids', () => {
+  const update = (targets: readonly unknown[]): boolean =>
+    updateGoalSchema.safeParse({ ...goal({ targets }), id: GOAL_ID }).success
+
+  it('takes the id of the stored target a sent one edits, and keeps it', () => {
+    const parsed = updateGoalSchema.parse({
+      ...goal({ targets: [{ ...WEEKLY, id: OTHER_ID }, WEEKLY] }),
+      id: GOAL_ID,
+    })
+    expect(parsed.targets.map((t) => t.id)).toEqual([OTHER_ID, undefined])
+    expect(update([{ ...WEEKLY, id: 'nope' }])).toBe(false)
+  })
+
+  it('names each stored target once', () => {
+    expect(
+      update([
+        { ...WEEKLY, id: OTHER_ID },
+        { ...WEEKLY, id: OTHER_ID },
+      ]),
+    ).toBe(false)
+    expect(
+      update([
+        { ...WEEKLY, id: OTHER_ID },
+        { ...WEEKLY, id: GOAL_ID },
+      ]),
+    ).toBe(true)
+  })
+
+  it('keeps every target refinement', () => {
+    expect(update([{ ...WEEKLY, id: OTHER_ID, comparator: 'gte' }])).toBe(false)
+    expect(update([{ ...WEEKLY, id: OTHER_ID, userId: 'u' }])).toBe(false)
+  })
+
+  it('is refused on a new goal, whose targets have no stored row', () => {
+    expect(
+      createGoalSchema.safeParse(goal({ targets: [{ ...WEEKLY, id: OTHER_ID }] })).success,
+    ).toBe(false)
+  })
+})
+
+describe('changeEndError', () => {
+  it('needs the value a change target ends at to be a storable one', () => {
+    expect(changeEndError(-5, 82)).toBeNull()
+    expect(changeEndError(-82, 82)).toBeNull()
+    expect(changeEndError(-83, 82)).toBe('The target value is out of range')
+    expect(changeEndError(MAX_MEASURE_VALUE - 82, 82)).toBe('The target value is out of range')
+  })
+})
+
+describe('editedTargetDateError', () => {
+  const ERROR = 'The target date must be after the goal starts'
+  const goal = { startedOn: '2026-11-01', targetDate: '2026-12-01' }
+
+  it('saves the date a goal already has, even once it has passed', () => {
+    expect(editedTargetDateError('2026-12-01', goal, '2026-12-07')).toBeNull()
+    // An ongoing goal staying ongoing has no date to judge.
+    expect(editedTargetDateError(undefined, { ...goal, targetDate: null }, '2026-12-07')).toBeNull()
+  })
+
+  it('needs a changed date to be after today', () => {
+    expect(editedTargetDateError('2026-12-05', goal, '2026-12-07')).toBe(ERROR)
+    expect(editedTargetDateError('2026-12-07', goal, '2026-12-07')).toBe(ERROR)
+    expect(editedTargetDateError('2026-12-08', goal, '2026-12-07')).toBeNull()
+  })
+
+  it('needs it after the goal’s own start when that is ahead of today', () => {
+    const ahead = { startedOn: '2026-12-09', targetDate: null }
+    expect(editedTargetDateError('2026-12-09', ahead, '2026-12-07')).toBe(ERROR)
+    expect(editedTargetDateError('2026-12-10', ahead, '2026-12-07')).toBeNull()
+  })
+})
+
+describe('isAchievementKind', () => {
+  it('is true for the kinds that can carry a baseline and a due date', () => {
+    expect(GOAL_TARGET_KINDS.filter(isAchievementKind)).toEqual(['reach', 'change', 'checkpoint'])
   })
 })
 

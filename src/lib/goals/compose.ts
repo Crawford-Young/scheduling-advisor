@@ -75,7 +75,11 @@ function weeksBefore(date: string, weeks: number): string {
 }
 
 /** A canonical number as the string the form would hold, in the person's units. */
-function typed(dimension: MeasureDimension, canonical: number, prefs: UnitPrefs): string {
+export function typedAmount(
+  dimension: MeasureDimension,
+  canonical: number,
+  prefs: UnitPrefs,
+): string {
   return String(roundForDisplay(dimension, fromCanonical(dimension, canonical, prefs)))
 }
 
@@ -127,11 +131,11 @@ function composeTarget(
     aggregation: spec.aggregation,
     comparator: spec.comparator ?? 'gte',
     direction: value < 0 ? 'down' : 'up',
-    value: typed(dimension, Math.abs(value), options.prefs),
+    value: typedAmount(dimension, Math.abs(value), options.prefs),
     valueHi:
       spec.valueHi === undefined
         ? ''
-        : typed(dimension, resolve(spec.valueHi, part), options.prefs),
+        : typedAmount(dimension, resolve(spec.valueHi, part), options.prefs),
     baseline,
     dueOn,
   }

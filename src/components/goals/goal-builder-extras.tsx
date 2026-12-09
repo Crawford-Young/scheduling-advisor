@@ -8,7 +8,8 @@ import { Button, Checkbox, Label } from '@/lib/ui'
 
 // The goal builder's template parts (cybond-specs#39 slice 3): the "Start
 // from" menu, the notes about what a composition still needs or left out, and
-// the opt-out list of what a saved template goal adds.
+// the opt-out list of what a saved template goal adds. The edit form adds the
+// "move checkpoints" choice.
 
 const LEGEND_CLASS = 'px-1 text-base font-semibold'
 
@@ -147,17 +148,59 @@ export function AlsoAdd({
   )
 }
 
-interface ChoiceProps {
-  readonly id: string
-  readonly label: string
+interface MoveCheckpointsProps {
+  /** How far the target date moved; negative when it is now earlier. Never 0. */
+  readonly days: number
   readonly checked: boolean
   readonly onChange: (checked: boolean) => void
 }
 
-function Choice({ id, label, checked, onChange }: ChoiceProps): React.JSX.Element {
+const MOVE_NOTE_ID = 'goal-move-checkpoints-note'
+
+/**
+ * The edit form's one question when a milestone's date moves: whether its
+ * checkpoints follow. Off by default, so a due date never moves unasked.
+ */
+export function MoveCheckpoints({
+  days,
+  checked,
+  onChange,
+}: MoveCheckpointsProps): React.JSX.Element {
+  const count = Math.abs(days)
+  const moved = `${count} ${count === 1 ? 'day' : 'days'} ${days > 0 ? 'later' : 'earlier'}`
+  return (
+    <div className="bg-muted rounded-lg px-4 py-2 text-sm">
+      <Choice
+        id="goal-move-checkpoints"
+        label="Move checkpoints by the same number of days"
+        describedBy={MOVE_NOTE_ID}
+        checked={checked}
+        onChange={onChange}
+      />
+      <p id={MOVE_NOTE_ID} className="pb-2">
+        {`The target date moves ${moved}. Unticked, each checkpoint keeps its due date.`}
+      </p>
+    </div>
+  )
+}
+
+interface ChoiceProps {
+  readonly id: string
+  readonly label: string
+  readonly describedBy?: string
+  readonly checked: boolean
+  readonly onChange: (checked: boolean) => void
+}
+
+function Choice({ id, label, describedBy, checked, onChange }: ChoiceProps): React.JSX.Element {
   return (
     <div className="flex min-h-10 items-center gap-3">
-      <Checkbox id={id} checked={checked} onCheckedChange={(next) => onChange(next === true)} />
+      <Checkbox
+        id={id}
+        aria-describedby={describedBy}
+        checked={checked}
+        onCheckedChange={(next) => onChange(next === true)}
+      />
       <Label htmlFor={id} className="flex min-h-10 flex-1 items-center leading-snug">
         {label}
       </Label>

@@ -6,6 +6,7 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   eq: (col: { name: string }, val: unknown) => ({ eq: [col.name, val] }),
   or: (...args: unknown[]) => ({ or: args }),
   inArray: (col: { name?: string }, vals: unknown) => ({ in: [col.name ?? 'lower(name)', vals] }),
+  notInArray: (col: { name: string }, vals: unknown) => ({ notIn: [col.name, vals] }),
 }))
 import { goalTargets, goals, measures } from '@/db/schema'
 import {
@@ -195,6 +196,58 @@ describe('replaceGoal on a milestone', () => {
       templateKeys: ['marathon'],
       updatedAt: NOW,
     })
+  })
+})
+
+describe('replaceGoal keeping targets', () => {
+  const OWN_TARGETS = { and: [{ eq: ['goal_id', 'g-1'] }, { eq: ['user_id', 'user-1'] }] }
+  const kept = { ...TARGET, id: 't-1', label: 'Kept', baseline: 82 }
+  const added = { ...TARGET, label: 'Added' }
+
+  it('edits a kept target in place and deletes only the others, in ONE batch', async () => {
+    const { db, batch } = fakeDb()
+    await replaceGoal(db, { ...PLAN, measures: [], targets: [added, kept] })
+    expect(batch).toHaveBeenCalledTimes(1)
+    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    expect(queries.map((q) => [q.op, q.table])).toEqual([
+      ['update', goals],
+      ['delete', goalTargets],
+      ['update', goalTargets],
+      ['update', goalTargets],
+      ['insert', goalTargets],
+    ])
+    // Every target but the kept one goes, bound to the goal AND the user.
+    expect(queries[1]?.where).toEqual({
+      and: [OWN_TARGETS, { notIn: ['id', ['t-1']] }],
+    })
+    // The kept rows are parked past every final position, so no order of
+    // updates can trip the (goal_id, position) unique constraint.
+    expect(queries[2]?.where).toEqual(OWN_TARGETS)
+    expect(Object.keys(queries[2]?.set as object)).toEqual(['position'])
+    // The row keeps its id and created_at: neither is in the SET.
+    expect(queries[3]?.set).toEqual({
+      ...TARGET,
+      label: 'Kept',
+      baseline: 82,
+      position: 1,
+      updatedAt: NOW,
+    })
+    expect(queries[3]?.where).toEqual({ and: [{ eq: ['id', 't-1'] }, OWN_TARGETS] })
+    expect(queries[4]?.values).toEqual([
+      { ...added, userId: 'user-1', goalId: 'g-1', position: 0, createdAt: NOW, updatedAt: NOW },
+    ])
+  })
+
+  it('inserts nothing when every target is kept', async () => {
+    const { db, batch } = fakeDb()
+    await replaceGoal(db, { ...PLAN, measures: [], targets: [kept] })
+    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    expect(queries.map((q) => [q.op, q.table])).toEqual([
+      ['update', goals],
+      ['delete', goalTargets],
+      ['update', goalTargets],
+      ['update', goalTargets],
+    ])
   })
 })
 

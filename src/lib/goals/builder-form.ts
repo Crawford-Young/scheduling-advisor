@@ -1,7 +1,24 @@
-import { newTargetDraft, type GoalTargetDraft } from '@/lib/goals/builder'
-import type { ComposedGoal } from '@/lib/goals/compose'
+import {
+  buildGoalInput,
+  isCounting,
+  newTargetDraft,
+  type DraftErrors,
+  type ExistingMeasure,
+  type GoalDraftFields,
+  type GoalDraftKind,
+  type GoalTargetDraft,
+} from '@/lib/goals/builder'
+import { typedAmount, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY } from '@/lib/goals/templates'
-import { MAX_TARGETS_PER_GOAL, type TemplateKey } from '@/lib/schemas/goals'
+import {
+  MAX_TARGETS_PER_GOAL,
+  editedTargetDateError,
+  type GoalKind,
+  type TargetInput,
+  type TemplateKey,
+  type UpdateGoalRequest,
+} from '@/lib/schemas/goals'
+import type { UnitPrefs } from '@/lib/units'
 
 // How the goal builder's form state follows its templates (cybond-specs#39
 // slice 3). Pure and client-safe. `composeGoal` proposes drafts; these helpers
@@ -72,8 +89,194 @@ export function overflowsTargets(key: TemplateKey, draftCount: number): boolean 
   return draftCount + TEMPLATES_BY_KEY[key].targets.length > MAX_TARGETS_PER_GOAL
 }
 
+function utcMs(date: string): number {
+  return Date.parse(`${date}T00:00:00Z`)
+}
+
+function addDays(date: string, days: number): string {
+  return new Date(utcMs(date) + days * MS_PER_DAY).toISOString().slice(0, ISO_DATE_LENGTH)
+}
+
 /** The day after a `YYYY-MM-DD` date: the earliest target date a goal can have. */
 export function dayAfter(date: string): string {
-  const ms = Date.parse(`${date}T00:00:00Z`) + MS_PER_DAY
-  return new Date(ms).toISOString().slice(0, ISO_DATE_LENGTH)
+  return addDays(date, 1)
+}
+
+// The edit form (`/goals/[goalId]/edit`): the stored goal back to the drafts
+// the builder holds, and those drafts to `updateGoal` input. A draft made from
+// a stored target carries that target's id as its key.
+
+/** A stored target as the owner-bound query reads it: canonical values. */
+export interface StoredTarget {
+  readonly id: string
+  readonly measureId: string
+  readonly label: string
+  readonly kind: GoalDraftKind
+  readonly window: TargetInput['window']
+  readonly aggregation: TargetInput['aggregation']
+  readonly comparator: 'gte' | 'lte' | null
+  readonly value: number
+  readonly valueHi: number | null
+  readonly baseline: number | null
+  readonly startsOn: string | null
+  readonly dueOn: string | null
+}
+
+export interface StoredGoal {
+  readonly id: string
+  readonly title: string
+  readonly kind: GoalKind
+  readonly startedOn: string
+  readonly targetDate: string | null
+  readonly targets: readonly StoredTarget[]
+}
+
+type AmountField = 'value' | 'valueHi' | 'baseline'
+
+function targetToDraft(
+  target: StoredTarget,
+  existing: readonly ExistingMeasure[],
+  prefs: UnitPrefs,
+): GoalTargetDraft {
+  const measure = existing.find((m) => m.id === target.measureId)
+  const shape = { ...newTargetDraft(target.id), aggregation: target.aggregation }
+  // A count is a whole number in no unit, as is a measure this form cannot name.
+  const convert = measure !== undefined && !isCounting(shape, measure.dimension)
+  const amount = (canonical: number | null): string => {
+    if (canonical === null) return ''
+    const size = Math.abs(canonical)
+    return convert ? typedAmount(measure.dimension, size, prefs) : String(size)
+  }
+  return {
+    ...newTargetDraft(target.id, target.measureId),
+    // The builder names an unnamed target after its measure, so that name is no name.
+    label: target.label === measure?.name ? '' : target.label,
+    kind: target.kind,
+    window: target.window,
+    aggregation: target.aggregation,
+    comparator: target.comparator ?? 'gte',
+    direction: target.kind === 'change' && target.value > 0 ? 'up' : 'down',
+    value: amount(target.value),
+    valueHi: amount(target.valueHi),
+    baseline: amount(target.baseline),
+    dueOn: target.dueOn ?? '',
+  }
+}
+
+/** A stored goal's targets as the builder's drafts, numbers typed in the owner's units. */
+export function goalToDrafts(
+  goal: Pick<StoredGoal, 'targets'>,
+  existing: readonly ExistingMeasure[],
+  prefs: UnitPrefs,
+): GoalTargetDraft[] {
+  return goal.targets.map((target) => targetToDraft(target, existing, prefs))
+}
+
+/** The stored target a draft still edits: same id, same measure (else a delete and an add). */
+function editedTarget(
+  goal: Pick<StoredGoal, 'targets'>,
+  draft: GoalTargetDraft,
+): StoredTarget | null {
+  return goal.targets.find((t) => t.id === draft.key && t.measureId === draft.measure) ?? null
+}
+
+/**
+ * Whether a draft's starting value is the stored one, which an edit never
+ * re-captures: the form shows it read-only.
+ */
+export function keepsBaseline(goal: Pick<StoredGoal, 'targets'>, draft: GoalTargetDraft): boolean {
+  const own = editedTarget(goal, draft)
+  return own !== null && own.baseline !== null
+}
+
+type UpdateTarget = UpdateGoalRequest['targets'][number]
+
+/**
+ * A sent target that edits a stored one: it names it by id and keeps the start
+ * its history counts from. A number whose field still holds what the form
+ * showed is sent as stored, at full precision, so saving a goal whose numbers
+ * the display rounds (80 kg read as 176.4 lb) never moves them.
+ */
+function keepStored(
+  target: TargetInput,
+  draft: GoalTargetDraft,
+  own: StoredTarget,
+  shown: GoalTargetDraft,
+): UpdateTarget {
+  const countsAlike = (draft.aggregation === 'count') === (shown.aggregation === 'count')
+  const kept = (field: AmountField): number | undefined => {
+    const sent = target[field]
+    const was = own[field]
+    if (sent === undefined || was === null) return sent
+    if (!countsAlike || draft[field].trim() !== shown[field]) return sent
+    return sent < 0 ? -Math.abs(was) : Math.abs(was)
+  }
+  const valueHi = kept('valueHi')
+  const baseline = kept('baseline')
+  return {
+    ...target,
+    id: own.id,
+    value: kept('value') as number,
+    ...(valueHi === undefined ? {} : { valueHi }),
+    ...(baseline === undefined ? {} : { baseline }),
+    ...(own.startsOn === null ? {} : { startsOn: own.startsOn }),
+  }
+}
+
+export type UpdateResult = { readonly input: UpdateGoalRequest } | { readonly errors: DraftErrors }
+
+/**
+ * The edit form's state as `updateGoal` input, or the field errors that stop
+ * it. Template keys are never sent, so the goal keeps its provenance.
+ */
+export function buildGoalUpdate(
+  goal: StoredGoal,
+  title: string,
+  drafts: readonly GoalTargetDraft[],
+  existing: readonly ExistingMeasure[],
+  prefs: UnitPrefs,
+  newId: () => string,
+  fields: Pick<GoalDraftFields, 'kind' | 'targetDate'>,
+): UpdateResult {
+  const built = buildGoalInput(title, drafts, existing, prefs, newId, fields)
+  if ('errors' in built) return built
+  const targets = built.input.targets.map((target, index): UpdateTarget => {
+    const draft = drafts[index] as GoalTargetDraft
+    const own = editedTarget(goal, draft)
+    if (own === null) return target
+    return keepStored(target, draft, own, targetToDraft(own, existing, prefs))
+  })
+  return { input: { ...built.input, id: goal.id, targets } }
+}
+
+/** How many days a milestone's date moved (negative when earlier); 0 with no date on a side. */
+export function daysMoved(from: string | null, to: string): number {
+  if (from === null || to === '') return 0
+  return Math.round((utcMs(to) - utcMs(from)) / MS_PER_DAY)
+}
+
+/**
+ * The drafts with each dated checkpoint moved by `days`: the days the target
+ * date moved. Applied only when the person asks for it.
+ */
+export function shiftCheckpoints(
+  drafts: readonly GoalTargetDraft[],
+  days: number,
+): readonly GoalTargetDraft[] {
+  return drafts.map((d) =>
+    d.kind === 'checkpoint' && d.dueOn !== '' ? { ...d, dueOn: addDays(d.dueOn, days) } : d,
+  )
+}
+
+/**
+ * What is wrong with an edited milestone's date as typed, or null. The date
+ * the goal already has stays valid once it has passed; a changed one must be
+ * after today (`editedTargetDateError`, which the server applies as well).
+ */
+export function editDateError(
+  goal: Pick<StoredGoal, 'startedOn' | 'targetDate'>,
+  targetDate: string,
+  today: string,
+): string | null {
+  return targetDate === '' ? null : editedTargetDateError(targetDate, goal, today)
 }
