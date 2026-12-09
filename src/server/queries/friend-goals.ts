@@ -63,10 +63,20 @@ function acceptedFriendOf(viewerId: string): SQL {
   )
 }
 
-/** The goal's done event completed (owner-bound); null when it has none. */
-const doneEventCompleted = sql<
-  boolean | null
->`(select ${events.status} = 'completed' from ${events} where ${events.id} = ${goals.doneEventId} and ${events.userId} = ${goals.userId})`
+/**
+ * The goal's done event completed, as one boolean; null when it has none. The
+ * event is bound to the goal's OWNER as well as to `done_event_id` (a plain FK,
+ * not user-scoped), so someone else's event never achieves the goal. Built as
+ * a query rather than a raw template: drizzle leaves a raw template's columns
+ * unqualified, which made both sides of the owner bind `events.user_id`.
+ */
+function doneEventCompleted(): SQL<boolean | null> {
+  const done = db
+    .select({ completed: sql`${events.status} = 'completed'` })
+    .from(events)
+    .where(and(eq(events.id, goals.doneEventId), eq(events.userId, goals.userId)))
+  return sql<boolean | null>`(${done})`
+}
 
 function targetsOf(ownerId: string, goalIds: string[]): Promise<FriendTarget[]> {
   return db
@@ -145,7 +155,7 @@ async function sharedGoals(ownerId: string, gate: SQL | undefined): Promise<Frie
       kind: goals.kind,
       startedOn: goals.startedOn,
       targetDate: goals.targetDate,
-      doneEventCompleted,
+      doneEventCompleted: doneEventCompleted(),
     })
     .from(goals)
     .where(

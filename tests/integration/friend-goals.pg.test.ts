@@ -27,6 +27,8 @@ const BLOCKED = '1f000000-0000-4000-8000-00000000001f'
 /** Accepted friends of FRIEND whose only goal is private, or archived. */
 const PRIVATE_ONLY = '2a000000-0000-4000-8000-00000000002a'
 const ARCHIVED_ONLY = '2b000000-0000-4000-8000-00000000002b'
+/** An accepted friend of FRIEND whose milestone's done_event_id names STRANGER's event. */
+const FOREIGN_DONE = '2c000000-0000-4000-8000-00000000002c'
 const DAY_MS = 86_400_000
 const ISO_DATE_LENGTH = 10
 const STARTED_DAYS_AGO = 28
@@ -37,6 +39,9 @@ const SHARED = 'Run every week'
 const RACE = 'Finish the half marathon'
 const PRIVATE = 'Private plan'
 const ARCHIVED = 'Old shared goal'
+const FOREIGN_RACE = 'Race on borrowed proof'
+const VISIBILITIES = ['public', 'friends', 'busy', 'private'] as const
+let raceEventId = ''
 
 function dateIn(days: number): string {
   return new Date(Date.now() + days * DAY_MS).toISOString().slice(0, ISO_DATE_LENGTH)
@@ -127,14 +132,22 @@ const FRIEND_VIEW = [
 beforeAll(async () => {
   await resetDatabase()
   await db.insert(users).values(
-    [OWNER, FRIEND, STRANGER, REQUESTER, REMOVED, BLOCKED, PRIVATE_ONLY, ARCHIVED_ONLY].map(
-      (id, index) => ({
-        id,
-        email: `pg-friend-goals-${index}@example.test`,
-        name: `User ${index}`,
-        username: `pg_fg_${index}`,
-      }),
-    ),
+    [
+      OWNER,
+      FRIEND,
+      STRANGER,
+      REQUESTER,
+      REMOVED,
+      BLOCKED,
+      PRIVATE_ONLY,
+      ARCHIVED_ONLY,
+      FOREIGN_DONE,
+    ].map((id, index) => ({
+      id,
+      email: `pg-friend-goals-${index}@example.test`,
+      name: `User ${index}`,
+      username: `pg_fg_${index}`,
+    })),
   )
   await seedGoal(OWNER, { title: SHARED, shareLevel: 'progress' })
   const raceId = await seedGoal(OWNER, { title: RACE, shareLevel: 'progress', milestone: true })
@@ -152,6 +165,28 @@ beforeAll(async () => {
     })
     .returning({ id: events.id })
   await db.update(goals).set({ doneEventId: race!.id }).where(eq(goals.id, raceId))
+  raceEventId = race!.id
+
+  // done_event_id is a plain FK to events, not user-scoped: point a milestone
+  // at someone else's completed event. The done-bit read binds the event to
+  // the goal's owner, so this one must read as having no done event.
+  const foreignRaceId = await seedGoal(FOREIGN_DONE, {
+    title: FOREIGN_RACE,
+    shareLevel: 'progress',
+    milestone: true,
+  })
+  const [borrowed] = await db
+    .insert(events)
+    .values({
+      userId: STRANGER,
+      title: 'Someone else’s race',
+      startAt: new Date(Date.now() - DAY_MS),
+      endAt: new Date(Date.now() - DAY_MS / 2),
+      status: 'completed',
+    })
+    .returning({ id: events.id })
+  await db.update(goals).set({ doneEventId: borrowed!.id }).where(eq(goals.id, foreignRaceId))
+  await befriend(FRIEND, FOREIGN_DONE, 'accepted')
 
   await seedGoal(PRIVATE_ONLY, { title: PRIVATE, shareLevel: 'private' })
   await seedGoal(ARCHIVED_ONLY, { title: ARCHIVED, shareLevel: 'progress', archived: true })
@@ -217,6 +252,35 @@ describe('getFriendGoalProgress on Postgres', () => {
     expect(await getFriendGoalProgress(OWNER)).toEqual([])
     signedInAs(OWNER)
     expect(await getFriendGoalProgress(OWNER)).toEqual([])
+  })
+})
+
+describe('the milestone done-bit (the one read of events)', () => {
+  it.each(VISIBILITIES)(
+    'a completed done event of %s visibility yields only the word Achieved',
+    async (visibility) => {
+      await db.update(events).set({ visibility }).where(eq(events.id, raceEventId))
+      try {
+        const shared = await getFriendGoalProgress(OWNER)
+        expect(shared).toEqual(FRIEND_VIEW)
+        expect(JSON.stringify(shared)).not.toMatch(/Half marathon|visibility|startAt|eventId/)
+        expect(JSON.stringify(shared)).not.toContain(raceEventId)
+      } finally {
+        await db.update(events).set({ visibility: 'private' }).where(eq(events.id, raceEventId))
+      }
+    },
+  )
+
+  it("never reads another user's event as the done event: no Achieved from borrowed proof", async () => {
+    expect(await getFriendGoalProgress(FOREIGN_DONE)).toEqual([
+      // As with no done event: its only target is a maintain one, so not achieved.
+      {
+        title: FOREIGN_RACE,
+        status: 'Maintained',
+        progressPercent: 100,
+        targetDate: dateIn(RACE_IN_DAYS),
+      },
+    ])
   })
 })
 

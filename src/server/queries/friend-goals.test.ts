@@ -271,7 +271,14 @@ describe('getFriendGoalProgress', () => {
 
   it('reads nothing more when no goal comes back (a stranger, or nothing shared)', async () => {
     expect(await getFriendGoalProgress(OWNER)).toEqual([])
-    expect(state.chains.map((c) => c.table)).toEqual(['friendships', 'goals'])
+    expect(state.chains.map((c) => c.table)).toEqual(['friendships', 'events', 'goals'])
+  })
+
+  it("binds the done-bit's event to the goal's owner as well as to done_event_id", async () => {
+    await getFriendGoalProgress(OWNER)
+    expect(chainOf('events').where).toEqual({
+      and: [{ eq: ['events.id', 'goals.doneEventId'] }, { eq: ['events.userId', 'goals.userId'] }],
+    })
   })
 
   it('skips the measure reads for goals with no targets', async () => {
@@ -284,7 +291,12 @@ describe('getFriendGoalProgress', () => {
         targetDate: '2027-03-01',
       },
     ])
-    expect(state.chains.map((c) => c.table)).toEqual(['friendships', 'goals', 'goalTargets'])
+    expect(state.chains.map((c) => c.table)).toEqual([
+      'friendships',
+      'events',
+      'goals',
+      'goalTargets',
+    ])
   })
 
   it('reads a target whose measure is gone as one with no entries, as the owner page does', async () => {

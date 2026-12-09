@@ -58,6 +58,7 @@ function goal(targets: OwnerTarget[], archivedAt: Date | null = null): OwnerGoal
     targetDate: null,
     archivedAt,
     kind: 'ongoing',
+    shareLevel: 'private',
     doneEvent: null,
     targets,
     links: [],
