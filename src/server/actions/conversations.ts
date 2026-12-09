@@ -1,8 +1,9 @@
 'use server'
+import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { conversations } from '@/db/schema'
-import { eq, and, isNull, gt, desc } from 'drizzle-orm'
+import { conversations, messages } from '@/db/schema'
+import { eq, and, isNull, gt, asc, desc, sql } from 'drizzle-orm'
 import { getConversationMessages, type ConversationMessage } from '@/server/queries/conversations'
 import { modelTierSchema, type ModelTier } from '@/lib/chat/model-tiers'
 
@@ -24,17 +25,15 @@ function thirtyDaysFromNow(): Date {
   return d
 }
 
-export async function createConversation(
+async function insertConversation(
+  userId: string,
   type: ConversationType,
   model?: ModelTier,
 ): Promise<{ id: string }> {
-  const session = await auth()
-  if (!session?.user?.id) throw new Error('Unauthorized')
-
   const rows = await db
     .insert(conversations)
     .values({
-      userId: session.user.id,
+      userId,
       type,
       title: type === 'check_in' ? checkInTitle() : null,
       expiresAt: thirtyDaysFromNow(),
@@ -45,6 +44,55 @@ export async function createConversation(
   const row = rows[0]
   if (!row) throw new Error('Insert failed')
   return { id: row.id }
+}
+
+export async function createConversation(
+  type: ConversationType,
+  model?: ModelTier,
+): Promise<{ id: string }> {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error('Unauthorized')
+
+  return insertConversation(session.user.id, type, model)
+}
+
+/**
+ * "New conversation" on Reflections: the caller's general conversation that has
+ * no message yet, or a new one when there is none. Repeated taps therefore add
+ * no rows, and the chat has its own `/chat/<id>` address from the start. Two
+ * taps racing each other can both insert (neon-http has no transactions); the
+ * next tap reuses one of the two.
+ */
+export async function openNewConversation(): Promise<{ id: string }> {
+  const session = await auth()
+  if (!session?.user?.id) throw new Error('Unauthorized')
+  const userId = session.user.id
+
+  const [unused] = await db
+    .select({ id: conversations.id })
+    .from(conversations)
+    .where(
+      and(
+        eq(conversations.userId, userId),
+        eq(conversations.type, 'general'),
+        isNull(conversations.title),
+        isNull(conversations.deletedAt),
+        gt(conversations.expiresAt, new Date()),
+        sql`not exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
+      ),
+    )
+    // Oldest first, so the pick stays put when a later empty row appears.
+    .orderBy(asc(conversations.createdAt))
+    .limit(1)
+
+  if (!unused) return insertConversation(userId, 'general')
+
+  // Reopened, so it lives a full term again rather than expiring under the user.
+  await db
+    .update(conversations)
+    .set({ expiresAt: thirtyDaysFromNow(), updatedAt: new Date() })
+    .where(eq(conversations.id, unused.id))
+  return { id: unused.id }
 }
 
 export async function deleteConversation(conversationId: string): Promise<void> {
@@ -76,6 +124,9 @@ export async function setConversationTitle(conversationId: string, title: string
     .update(conversations)
     .set({ title, updatedAt: new Date() })
     .where(eq(conversations.id, conversationId))
+  // The list on Reflections otherwise keeps a just-started chat as "Untitled"
+  // until a reload (#251).
+  revalidatePath('/reflections')
 }
 
 export async function setConversationModel(

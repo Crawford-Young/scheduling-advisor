@@ -1,19 +1,23 @@
 'use client'
 import * as React from 'react'
 import { useRouter } from 'next/navigation'
-import { useTransition } from 'react'
 import { MessageSquarePlus } from 'lucide-react'
 import { Button } from '@/lib/ui'
-import { createConversation } from '@/server/actions/conversations'
+import { openNewConversation } from '@/server/actions/conversations'
 
+/**
+ * Opens the caller's unused chat, or a new one, at its own `/chat/<id>`: the
+ * address is real from the first paint, so a reload or Back keeps the chat.
+ */
 export function NewConversationButton(): React.JSX.Element {
   const router = useRouter()
-  const [isPending, startTransition] = useTransition()
+  const [isPending, startTransition] = React.useTransition()
 
+  // The pending flag is set within the press itself, so the disabled button
+  // takes no second press while the action is out.
   function handleClick(): void {
-    if (isPending) return
     startTransition(async () => {
-      const { id } = await createConversation('general')
+      const { id } = await openNewConversation()
       router.push(`/chat/${id}`)
     })
   }

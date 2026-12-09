@@ -1,5 +1,6 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
+import { CHAT_FIXTURE_ID } from '../support/database'
 import { SEEDED_SESSION_EVENT_ID } from '../support/e2e-config'
 
 // Issue #91 / #87, reshaped by company-ops#31 track 1b: below md the sidebar is
@@ -103,7 +104,7 @@ test('the Cy tab opens Reflections and stays lit there and in a chat', async ({ 
   await expect(page).toHaveURL(/\/reflections$/)
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toHaveCount(0)
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
-  await page.goto('/chat')
+  await page.goto(`/chat/${CHAT_FIXTURE_ID}`)
   await expect(page.getByRole('textbox', { name: 'Message Cy' })).toBeVisible()
   await expect(cyTab).toHaveAttribute('aria-current', 'page')
   await page.getByRole('button', { name: 'Back to reflections' }).click()
