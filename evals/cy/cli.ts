@@ -1,0 +1,526 @@
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { parseArgs } from 'node:util'
+import { z } from 'zod'
+import { loadCases, type EvalCase } from './case-schema'
+import { EVAL_CONFIG, evalConfigSchema, requirePrices, type EvalConfig } from './config'
+import { buildGraderRequest, parseGrade, runDeterministicChecks, toolArgsValid } from './grading'
+import { openLedger, priceUsage, type SpendLedger } from './ledger'
+import { buildEvalRequest } from './request'
+import {
+  runTasks,
+  type EvalClient,
+  type EvalTask,
+  type ModelResponse,
+  type TaskRecord,
+} from './runner'
+
+/**
+ * The command line of the Cy eval: `measure`, `sweep` and `grade`. `main`
+ * takes everything it touches as arguments (argv, environment, output, the
+ * client factory), so tests drive it with a fake client; `run.mjs` is the only
+ * place that wires the real ones.
+ */
+
+export const EXIT_OK = 0
+export const EXIT_REFUSED = 1
+export const EXIT_CAP_REACHED = 2
+
+const MODES = ['measure', 'sweep', 'grade'] as const
+type Mode = (typeof MODES)[number]
+
+/** Enough to see one cache write and whether the requests after it read the cache. */
+const MEASURE_REQUESTS = 4
+const API_KEY_ENV = 'ANTHROPIC_API_KEY'
+const REDACTED = '[redacted]'
+const USD_DECIMALS = 4
+const LEDGER_FILE = 'ledger.json'
+const MEASURE_FILE = 'measure.jsonl'
+const TURNS_FILE = 'turns.jsonl'
+const CHECKS_FILE = 'checks.jsonl'
+const GRADES_FILE = 'grades.jsonl'
+
+const USAGE = `Usage: just cy-eval <measure|sweep|grade> [flags]
+
+  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix: usage, whether the prefix cached, a sweep estimate
+  sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
+  grade    deterministic checks on the recorded turns (no model), then the rubric grader
+
+  --confirm-spend      send requests; without it the run is a dry run that prints the plan
+  --cases <dir>        case files (default: the synthetic fixtures)
+  --results <dir>      ledger and records (default: evals/cy/results, git-ignored)
+  --model <id>         the model measured by measure
+  --models <a,b>       the models swept by sweep and estimated by measure
+  --repeats <n>        runs per case and model
+  --concurrency <n>    requests in flight at once (sweep, grade)
+  --cap-usd <n>        a spend cap below the configured one; it can never raise it
+
+The API key is read from ${API_KEY_ENV} in the environment, only with --confirm-spend.`
+
+export interface CliDeps {
+  /** Arguments after the script name. */
+  readonly argv: readonly string[]
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly out: (line: string) => void
+  /** Called once, and only after every refusal check has passed. */
+  readonly createClient: (apiKey: string) => EvalClient
+  /** The `evals/cy` directory: fixtures, rubric and the default results directory. */
+  readonly evalDir: string
+  readonly config?: EvalConfig
+}
+
+interface Options {
+  readonly mode: Mode
+  readonly confirmSpend: boolean
+  readonly casesDir: string
+  readonly resultsDir: string
+  readonly measureModel: string
+  readonly sweepModels: readonly string[]
+  readonly repeats: number
+  readonly concurrency: number
+  readonly capUsd: number
+}
+
+/** One line of `turns.jsonl`. A turn with no `finishReason` failed and is retried on resume. */
+const turnLineSchema = z.object({
+  key: z.string(),
+  model: z.string(),
+  caseId: z.string(),
+  repeat: z.number(),
+  text: z.string().optional(),
+  toolCalls: z.array(z.object({ name: z.string(), args: z.unknown() })).optional(),
+  finishReason: z.string().optional(),
+  rawFinishReason: z.string().optional(),
+})
+
+type TurnLine = z.infer<typeof turnLineSchema>
+
+/** One line of `grades.jsonl`, as far as a resume needs it. */
+const gradeLineSchema = z.object({
+  key: z.string(),
+  status: z.enum(['graded', 'unparseable', 'failed']),
+})
+
+/** What a mode will send and what it does with each answer. */
+interface ModePlan {
+  readonly tasks: readonly EvalTask[]
+  /** Every model whose price the mode needs. */
+  readonly models: readonly string[]
+  readonly concurrency: number
+  readonly onRecord: (record: TaskRecord) => void | Promise<void>
+  readonly report: (records: readonly TaskRecord[], ledger: SpendLedger) => Promise<string[]>
+}
+
+interface RunContext {
+  readonly options: Options
+  readonly config: EvalConfig
+  readonly cases: readonly EvalCase[]
+  readonly rubric: string
+  readonly out: (line: string) => void
+  /** Appends one JSON line to a file in the results directory. */
+  readonly append: (file: string, value: unknown) => void
+}
+
+function usd(amount: number): string {
+  return `$${amount.toFixed(USD_DECIMALS)}`
+}
+
+function numberFlag(name: string, raw: string | undefined, fallback: number, schema: z.ZodType) {
+  if (raw === undefined) return fallback
+  const value = Number(raw)
+  if (!schema.safeParse(value).success) throw new Error(`--${name}: "${raw}" is not valid`)
+  return value
+}
+
+function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
+  const { values, positionals } = parseArgs({
+    args: [...deps.argv],
+    allowPositionals: true,
+    options: {
+      help: { type: 'boolean' },
+      'confirm-spend': { type: 'boolean' },
+      cases: { type: 'string' },
+      results: { type: 'string' },
+      model: { type: 'string' },
+      models: { type: 'string' },
+      repeats: { type: 'string' },
+      concurrency: { type: 'string' },
+      'cap-usd': { type: 'string' },
+    },
+  })
+  if (values.help) return null
+  const mode = MODES.find((name) => name === positionals[0])
+  if (mode === undefined || positionals.length !== 1) {
+    throw new Error(`expected one mode (${MODES.join(', ')}); see --help`)
+  }
+  const { shape } = evalConfigSchema
+  const capUsd = numberFlag('cap-usd', values['cap-usd'], config.capUsd, shape.capUsd)
+  if (capUsd > config.capUsd) {
+    throw new Error(
+      `--cap-usd may only lower the configured cap of ${usd(config.capUsd)}, never raise it`,
+    )
+  }
+  const sweepModels = values.models
+    ? values.models
+        .split(',')
+        .map((model) => model.trim())
+        .filter((model) => model !== '')
+    : config.sweepModels
+  if (sweepModels.length === 0) throw new Error('--models names no model')
+  return {
+    mode,
+    confirmSpend: values['confirm-spend'] === true,
+    casesDir: values.cases ?? path.join(deps.evalDir, 'fixtures'),
+    resultsDir: values.results ?? path.join(deps.evalDir, 'results'),
+    measureModel: values.model ?? config.measureModel,
+    sweepModels,
+    repeats: numberFlag('repeats', values.repeats, config.repeats, shape.repeats),
+    concurrency: numberFlag(
+      'concurrency',
+      values.concurrency,
+      config.concurrency,
+      shape.concurrency,
+    ),
+    capUsd,
+  }
+}
+
+/** The valid lines of a JSONL file. A line cut short by a crash is skipped, not trusted. */
+function readJsonl<T>(file: string, schema: z.ZodType<T>): T[] {
+  if (!existsSync(file)) return []
+  return readFileSync(file, 'utf8')
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        const parsed = schema.safeParse(JSON.parse(line))
+        return parsed.success ? [parsed.data] : []
+      } catch {
+        return []
+      }
+    })
+}
+
+/** A task record as a flat JSON line: the task's meta, then what came back. */
+function recordLine(record: TaskRecord, extra: Record<string, unknown>): Record<string, unknown> {
+  return {
+    key: record.key,
+    model: record.model,
+    ...record.meta,
+    attempts: record.attempts,
+    latencyMs: record.latencyMs,
+    ...extra,
+    usage: record.response?.usage,
+    error: record.error,
+  }
+}
+
+async function turnLine(record: TaskRecord): Promise<Record<string, unknown>> {
+  const { response } = record
+  if (response === undefined) return recordLine(record, {})
+  const toolCalls = []
+  for (const call of response.toolCalls) {
+    toolCalls.push({ ...call, valid: await toolArgsValid(call) })
+  }
+  return recordLine(record, {
+    text: response.text,
+    toolCalls,
+    finishReason: response.finishReason,
+    rawFinishReason: response.rawFinishReason,
+  })
+}
+
+async function planMeasure(ctx: RunContext): Promise<ModePlan> {
+  const { options, config, cases } = ctx
+  const tasks: EvalTask[] = []
+  for (let n = 1; n <= MEASURE_REQUESTS; n += 1) {
+    // Different cases, one prefix: the system prompt and tools never vary by case.
+    const evalCase = cases[(n - 1) % cases.length]!
+    tasks.push({
+      key: `measure:${options.measureModel}:${n}`,
+      meta: { caseId: evalCase.id, request: n },
+      request: await buildEvalRequest(evalCase, options.measureModel, config.maxOutputTokens),
+    })
+  }
+  return {
+    tasks,
+    models: [options.measureModel, ...options.sweepModels, config.graderModel],
+    // One at a time, so the first request can write the cache the others read.
+    concurrency: 1,
+    onRecord: async (record) => ctx.append(MEASURE_FILE, await turnLine(record)),
+    report: async (records, ledger) => measureReport(ctx, records, ledger),
+  }
+}
+
+function measureReport(
+  ctx: RunContext,
+  records: readonly TaskRecord[],
+  ledger: SpendLedger,
+): string[] {
+  const { options, config, cases } = ctx
+  const prices = requirePrices(config, [...options.sweepModels, options.measureModel])
+  const lines = records.map((record, index) => {
+    const usage = record.response?.usage
+    const cost = usage ? priceUsage(prices[options.measureModel]!, usage) : null
+    if (usage === undefined || cost === null) {
+      return `Request ${index + 1}: no usage reported (${record.error ?? 'charged its full reservation'})`
+    }
+    return `Request ${index + 1}: input ${usage.inputTokens}, cache write ${usage.cacheWriteTokens ?? 0}, cache read ${usage.cacheReadTokens ?? 0}, output ${usage.outputTokens}, finish ${record.response?.finishReason}, ${usd(cost)}, ${record.latencyMs} ms`
+  })
+  const cached = records
+    .slice(1)
+    .some((record) => (record.response?.usage?.cacheReadTokens ?? 0) > 0)
+  lines.push(
+    `Prefix cached: ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
+  )
+
+  const measured = records.flatMap((record) =>
+    record.response?.usage ? [record.response.usage] : [],
+  )
+  const turnsPerModel = cases.length * options.repeats
+  let total = 0
+  const perModel: string[] = []
+  for (const model of options.sweepModels) {
+    const costs = measured
+      .map((usage) => priceUsage(prices[model]!, usage))
+      .filter((cost) => cost !== null)
+    if (costs.length === 0) return [...lines, 'No usage was reported, so there is no estimate.']
+    const perTurn = costs.reduce((sum, cost) => sum + cost, 0) / costs.length
+    total += perTurn * turnsPerModel
+    perModel.push(
+      `  ${model}: ${turnsPerModel} turns x ${usd(perTurn)} = ${usd(perTurn * turnsPerModel)}`,
+    )
+  }
+  // The grader is not measured here: its calls are counted at their reservation.
+  const emptyReply: ModelResponse = {
+    text: '',
+    toolCalls: [],
+    finishReason: 'stop',
+    rawFinishReason: undefined,
+    usage: undefined,
+  }
+  const gradingPerRound = cases.reduce((sum, evalCase) => {
+    const request = graderRequest(ctx, evalCase, emptyReply)
+    return (
+      sum +
+      ledger.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens)
+    )
+  }, 0)
+  const gradingCalls = turnsPerModel * options.sweepModels.length
+  const grading = gradingPerRound * options.repeats * options.sweepModels.length
+  total += grading
+  const fits = ledger.spentUsd + total <= ledger.capUsd
+  return [
+    ...lines,
+    'Estimate for the full sweep (the measured tokens at each model’s price; tokenizers and reply lengths differ by model):',
+    ...perModel,
+    `  grading (${config.graderModel}): ${gradingCalls} calls, worst case ${usd(grading)}`,
+    `Estimated total: ${usd(total)} against the cap of ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far): ${fits ? 'fits' : 'does NOT fit'}`,
+  ]
+}
+
+async function planSweep(ctx: RunContext): Promise<ModePlan> {
+  const { options, config, cases } = ctx
+  const done = new Set(
+    readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)
+      .filter((turn) => turn.finishReason !== undefined)
+      .map((turn) => turn.key),
+  )
+  const tasks: EvalTask[] = []
+  for (const model of options.sweepModels) {
+    for (const evalCase of cases) {
+      const request = await buildEvalRequest(evalCase, model, config.maxOutputTokens)
+      for (let repeat = 1; repeat <= options.repeats; repeat += 1) {
+        const key = `turn:${model}:${evalCase.id}:${repeat}`
+        if (!done.has(key)) tasks.push({ key, meta: { caseId: evalCase.id, repeat }, request })
+      }
+    }
+  }
+  return {
+    tasks,
+    models: options.sweepModels,
+    concurrency: options.concurrency,
+    onRecord: async (record) => ctx.append(TURNS_FILE, await turnLine(record)),
+    report: async (records) => {
+      const failed = records.filter((record) => record.response === undefined).length
+      return [`Sweep: ${records.length - failed} turn(s) recorded, ${failed} failed.`]
+    },
+  }
+}
+
+function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelResponse) {
+  const { graderModel, graderMaxOutputTokens } = ctx.config
+  return buildGraderRequest(evalCase, response, ctx.rubric, graderModel, graderMaxOutputTokens)
+}
+
+async function planGrade(ctx: RunContext): Promise<ModePlan> {
+  const { options, config, cases } = ctx
+  // The last answered line per key wins: a failed turn may have been retried.
+  const turns = new Map<string, TurnLine>()
+  for (const turn of readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)) {
+    if (turn.finishReason !== undefined) turns.set(turn.key, turn)
+  }
+  if (turns.size === 0) {
+    throw new Error(`no recorded turn in ${options.resultsDir}; run sweep first`)
+  }
+  const graded = new Set(
+    readJsonl(path.join(options.resultsDir, GRADES_FILE), gradeLineSchema)
+      .filter((grade) => grade.status !== 'failed')
+      .map((grade) => grade.key),
+  )
+  const checkLines: string[] = []
+  const tasks: EvalTask[] = []
+  let passed = 0
+  for (const turn of turns.values()) {
+    const evalCase = cases.find((candidate) => candidate.id === turn.caseId)
+    if (evalCase === undefined) {
+      throw new Error(
+        `turn ${turn.key} names case ${turn.caseId}, which is not in ${options.casesDir}`,
+      )
+    }
+    const response: ModelResponse = {
+      text: turn.text ?? '',
+      toolCalls: turn.toolCalls ?? [],
+      finishReason: turn.finishReason!,
+      rawFinishReason: turn.rawFinishReason,
+      usage: undefined,
+    }
+    const result = await runDeterministicChecks(evalCase, response)
+    if (result.pass) passed += 1
+    const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
+    checkLines.push(JSON.stringify({ key: turn.key, ...meta, ...result }))
+    // A refusal has no reply to grade; an already graded turn is not paid for twice.
+    if (!result.refused && !graded.has(turn.key)) {
+      // The task carries the turn's model for the record only: the grader never sees it.
+      tasks.push({
+        key: `grade:${turn.key}`,
+        meta,
+        request: graderRequest(ctx, evalCase, response),
+      })
+    }
+  }
+  // Free and deterministic, so the whole file is rewritten on every grade run.
+  writeFileSync(path.join(options.resultsDir, CHECKS_FILE), `${checkLines.join('\n')}\n`)
+  ctx.out(`Deterministic checks: ${passed} of ${turns.size} turns pass (${CHECKS_FILE})`)
+
+  const counts = { graded: 0, unparseable: 0, failed: 0 }
+  return {
+    tasks,
+    models: [config.graderModel],
+    concurrency: options.concurrency,
+    onRecord: (record) => {
+      const outcome = record.response
+        ? parseGrade(record.response.text)
+        : { status: 'failed' as const }
+      counts[outcome.status] += 1
+      ctx.append(GRADES_FILE, {
+        ...recordLine(record, { graderModel: record.model, ...outcome }),
+        key: record.key.slice('grade:'.length),
+        model: undefined,
+      })
+    },
+    report: async () => [
+      `Rubric grades: ${counts.graded} graded, ${counts.unparseable} unparseable, ${counts.failed} failed`,
+    ],
+  }
+}
+
+const PLANNERS: Readonly<Record<Mode, (ctx: RunContext) => Promise<ModePlan>>> = {
+  measure: planMeasure,
+  sweep: planSweep,
+  grade: planGrade,
+}
+
+async function run(deps: CliDeps, out: (line: string) => void, setSecret: (key: string) => void) {
+  const config = deps.config ?? EVAL_CONFIG
+  const options = parseOptions(deps, config)
+  if (options === null) {
+    out(USAGE)
+    return EXIT_OK
+  }
+  const cases = loadCases(options.casesDir)
+  const ctx: RunContext = {
+    options,
+    config,
+    cases,
+    rubric: readFileSync(path.join(deps.evalDir, 'rubric.md'), 'utf8'),
+    out,
+    append: (file, value) => {
+      const target = path.join(options.resultsDir, file)
+      // A line cut short by a crash must not swallow the record written after it.
+      const cut = existsSync(target) && !readFileSync(target, 'utf8').endsWith('\n')
+      appendFileSync(target, `${cut ? '\n' : ''}${redactJson(value)}\n`)
+    },
+  }
+  let secret: string | undefined
+  function redactJson(value: unknown): string {
+    const json = JSON.stringify(value)
+    return secret === undefined ? json : json.replaceAll(secret, REDACTED)
+  }
+
+  out(`Mode: ${options.mode}`)
+  out(`Cases: ${cases.length} from ${options.casesDir}`)
+  const plan = await PLANNERS[options.mode](ctx)
+  const attempts = 1 + config.maxRetries
+  out(
+    `Planned requests: ${plan.tasks.length} (at most ${plan.tasks.length * attempts} with retries)`,
+  )
+
+  const prices = requirePrices(config, plan.models)
+  const ledger = openLedger({
+    capUsd: options.capUsd,
+    prices,
+    filePath: path.join(options.resultsDir, LEDGER_FILE),
+  })
+  const worstCase = plan.tasks.reduce(
+    (sum, { request }) =>
+      sum +
+      attempts *
+        ledger.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens),
+    0,
+  )
+  out(`Cap: ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far in ${options.resultsDir})`)
+  out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
+  if (!options.confirmSpend) {
+    out('Dry run: nothing was sent. Add --confirm-spend to send these requests.')
+    return EXIT_OK
+  }
+
+  const apiKey = deps.env[API_KEY_ENV]
+  if (!apiKey) throw new Error(`${API_KEY_ENV} is not set in the environment`)
+  secret = apiKey
+  setSecret(apiKey)
+  mkdirSync(options.resultsDir, { recursive: true })
+  const outcome = await runTasks({
+    tasks: plan.tasks,
+    client: deps.createClient(apiKey),
+    ledger,
+    concurrency: plan.concurrency,
+    maxRetries: config.maxRetries,
+    onRecord: plan.onRecord,
+  })
+  for (const line of await plan.report(outcome.records, ledger)) out(line)
+  out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
+  if (outcome.stoppedByCap) {
+    out(
+      `Spend cap reached: ${plan.tasks.length - outcome.records.length} request(s) not sent. Partial results are kept in ${options.resultsDir}.`,
+    )
+    return EXIT_CAP_REACHED
+  }
+  return EXIT_OK
+}
+
+/** Runs one CLI invocation and returns its exit code. Never throws for a refusal. */
+export async function main(deps: CliDeps): Promise<number> {
+  let secret: string | undefined
+  // The key is never an output: anything that would print it prints a marker instead.
+  const out = (line: string): void =>
+    deps.out(secret === undefined ? line : line.replaceAll(secret, REDACTED))
+  try {
+    return await run(deps, out, (key) => {
+      secret = key
+    })
+  } catch (error) {
+    out(`Refused: ${error instanceof Error ? error.message : String(error)}`)
+    return EXIT_REFUSED
+  }
+}

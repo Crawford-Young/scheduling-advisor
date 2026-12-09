@@ -1,0 +1,466 @@
+// @vitest-environment node
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, it, expect } from 'vitest'
+import { EXIT_CAP_REACHED, EXIT_OK, EXIT_REFUSED, main } from '../../../../evals/cy/cli'
+import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
+import type { TokenUsage } from '../../../../evals/cy/ledger'
+import type { ModelRequest } from '../../../../evals/cy/request'
+import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
+
+const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+const KEY = 'test-key-not-real'
+const ENV = { ANTHROPIC_API_KEY: KEY }
+// Per million tokens, sized so one turn costs a readable amount.
+const PRICE: ModelPrice = {
+  verified: '2031-01',
+  inputPerMTok: 1000,
+  outputPerMTok: 10_000,
+  cacheWritePerMTok: 2000,
+  cacheReadPerMTok: 100,
+}
+const CONFIG: EvalConfig = {
+  ...EVAL_CONFIG,
+  capUsd: 100,
+  maxOutputTokens: 100,
+  graderMaxOutputTokens: 100,
+  concurrency: 2,
+  maxRetries: 0,
+  repeats: 2,
+  measureModel: 'model-a',
+  graderModel: 'grader',
+  sweepModels: ['model-a', 'model-b'],
+  prices: { 'model-a': PRICE, 'model-b': PRICE, grader: PRICE },
+}
+// 2 cases x 2 repeats x 2 models.
+const SWEEP_TURNS = 8
+// 100 input + 600 cache read + 50 output at the prices above.
+const USAGE: TokenUsage = {
+  inputTokens: 100,
+  outputTokens: 50,
+  cacheReadTokens: 600,
+  cacheWriteTokens: 0,
+}
+const TURN_COST = 0.1 + 0.06 + 0.5
+const GOOD_GRADE = '{"grounded":5,"responsive":4,"concise":4,"protocol":5,"rationale":"Fine."}'
+const YOGA = { title: 'Yoga', date: '2031-03-17', start: '07:00', end: '08:00' }
+
+function twoCases(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cy-cli-cases-'))
+  for (const name of ['plain-advice-no-tool.json', 'propose-event-weekly.json']) {
+    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+  }
+  return dir
+}
+
+function isGrader(request: ModelRequest): boolean {
+  return request.model === CONFIG.graderModel
+}
+
+function turnReply(request: ModelRequest, usage: TokenUsage = USAGE): ModelResponse {
+  const proposes = request.messages.at(-1)!.content.includes('yoga')
+  return {
+    text: proposes ? '' : 'Pottery class is at 18:00 on Thursday.',
+    toolCalls: proposes ? [{ name: 'proposeEvent', args: YOGA }] : [],
+    finishReason: proposes ? 'tool-calls' : 'stop',
+    rawFinishReason: undefined,
+    usage,
+  }
+}
+
+/** A reply whose usage the provider did not report. */
+function silentReply(request: ModelRequest): ModelResponse {
+  return { ...turnReply(request), usage: undefined }
+}
+
+function graderReply(text: string): ModelResponse {
+  return { text, toolCalls: [], finishReason: 'stop', rawFinishReason: undefined, usage: USAGE }
+}
+
+interface Harness {
+  readonly sent: ModelRequest[]
+  readonly lines: string[]
+  readonly keysGiven: string[]
+  readonly results: string
+  maxInFlight: number
+  run(
+    args: string[],
+    overrides?: { env?: Record<string, string>; config?: EvalConfig },
+  ): Promise<number>
+  jsonl(file: string): Record<string, unknown>[]
+  ledger(): { spentUsd: number; entries: { label: string; model: string }[] }
+  output(): string
+}
+
+function harness(
+  reply: (request: ModelRequest, call: number) => ModelResponse = (request) =>
+    isGrader(request) ? graderReply(GOOD_GRADE) : turnReply(request),
+): Harness {
+  const cases = twoCases()
+  const results = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-results-')), 'out')
+  let inFlight = 0
+  const h: Harness = {
+    sent: [],
+    lines: [],
+    keysGiven: [],
+    results,
+    maxInFlight: 0,
+    run: (args, overrides = {}) => {
+      const client: EvalClient = {
+        send: async (request) => {
+          const call = h.sent.push(request)
+          inFlight += 1
+          h.maxInFlight = Math.max(h.maxInFlight, inFlight)
+          await Promise.resolve()
+          inFlight -= 1
+          return reply(request, call)
+        },
+      }
+      return main({
+        argv: [...args, '--cases', cases, '--results', results],
+        env: overrides.env ?? ENV,
+        out: (line) => h.lines.push(line),
+        createClient: (apiKey) => {
+          h.keysGiven.push(apiKey)
+          return client
+        },
+        config: overrides.config ?? CONFIG,
+        evalDir: EVAL_DIR,
+      })
+    },
+    jsonl: (file) =>
+      readFileSync(path.join(results, file), 'utf8')
+        .split('\n')
+        // A line cut short (the resume test writes one) is not a record.
+        .filter((line) => line.endsWith('}'))
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+    ledger: () => JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8')),
+    output: () => h.lines.join('\n'),
+  }
+  return h
+}
+
+describe('cy-eval: nothing is sent without clearance', () => {
+  it('prints the usage for --help and for no mode', async () => {
+    const h = harness()
+    expect(await h.run(['--help'])).toBe(EXIT_OK)
+    expect(h.output()).toContain('just cy-eval <measure|sweep|grade>')
+    expect(await h.run([])).toBe(EXIT_REFUSED)
+    expect(h.keysGiven).toEqual([])
+  })
+
+  it('refuses an unknown mode and an unknown flag', async () => {
+    const h = harness()
+    expect(await h.run(['launch'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--force'])).toBe(EXIT_REFUSED)
+    expect(h.sent).toEqual([])
+  })
+
+  it.each(['measure', 'sweep'])(
+    'without --confirm-spend, %s is a dry run: the plan, exit 0, no request, no file',
+    async (mode) => {
+      const h = harness()
+
+      expect(await h.run([mode])).toBe(EXIT_OK)
+
+      expect(h.sent).toEqual([])
+      expect(h.keysGiven).toEqual([])
+      expect(existsSync(h.results)).toBe(false)
+      expect(h.output()).toContain(`Planned requests: ${mode === 'measure' ? 4 : SWEEP_TURNS}`)
+      expect(h.output()).toContain('Cap: $100.0000')
+      expect(h.output()).toMatch(/Worst case: \$\d+\.\d{4}/)
+      expect(h.output()).toContain('Dry run')
+    },
+  )
+
+  it('refuses to send when the key is not in the environment', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--confirm-spend'], { env: {} })).toBe(EXIT_REFUSED)
+
+    expect(h.output()).toContain('ANTHROPIC_API_KEY')
+    expect(h.keysGiven).toEqual([])
+    expect(h.sent).toEqual([])
+  })
+
+  it('refuses to start when a model in the run has no price entry', async () => {
+    const h = harness()
+    const config = { ...CONFIG, prices: { ...CONFIG.prices, 'model-b': null } }
+
+    expect(await h.run(['sweep', '--confirm-spend'], { config })).toBe(EXIT_REFUSED)
+    expect(h.output()).toContain('No price entry for: model-b')
+    // The dry run needs the price too: there is no worst case without one.
+    expect(await h.run(['sweep'], { config })).toBe(EXIT_REFUSED)
+    // Measuring estimates the sweep, so it needs the sweep's prices as well.
+    expect(await h.run(['measure', '--confirm-spend'], { config })).toBe(EXIT_REFUSED)
+    expect(h.sent).toEqual([])
+  })
+
+  it('lets --cap-usd lower the configured cap but never raise it', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '100.01'])).toBe(EXIT_REFUSED)
+    expect(h.output()).toContain('may only lower')
+    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', 'lots'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '0'])).toBe(EXIT_REFUSED)
+    expect(h.sent).toEqual([])
+
+    expect(await h.run(['sweep', '--cap-usd', '40'])).toBe(EXIT_OK)
+    expect(h.output()).toContain('Cap: $40.0000')
+  })
+
+  it('refuses a repeat or concurrency value the config would not accept', async () => {
+    const h = harness()
+    expect(await h.run(['sweep', '--repeats', '0'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--concurrency', '99'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--models', ' , '])).toBe(EXIT_REFUSED)
+  })
+})
+
+describe('cy-eval measure', () => {
+  it('sends exactly 4 requests, one at a time, on one model with the same prefix', async () => {
+    // The first request writes the prefix to the cache; the rest read it.
+    const h = harness((request, call) =>
+      turnReply(
+        request,
+        call === 1 ? { ...USAGE, cacheReadTokens: 0, cacheWriteTokens: 600 } : USAGE,
+      ),
+    )
+
+    expect(await h.run(['measure', '--confirm-spend', '--model', 'model-b'])).toBe(EXIT_OK)
+
+    expect(h.keysGiven).toEqual([KEY])
+    expect(h.sent).toHaveLength(4)
+    expect(h.maxInFlight).toBe(1)
+    expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
+    expect(new Set(h.sent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(1)
+    expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
+    expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
+    expect(h.output()).toContain('Prefix cached: yes')
+    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 1.2 + 0.5)) / 4 = 0.945; 4 turns per model.
+    expect(h.output()).toContain('model-a: 4 turns x $0.9450 = $3.7800')
+    expect(h.output()).toContain('model-b: 4 turns x $0.9450 = $3.7800')
+    expect(h.output()).toMatch(/grading \(grader\): 8 calls, worst case \$\d+\.\d{4}/)
+    expect(h.output()).toMatch(/Estimated total: \$\d+\.\d{4} against the cap of \$100\.0000/)
+    expect(h.jsonl('measure.jsonl')).toHaveLength(4)
+    expect(h.ledger().entries).toHaveLength(4)
+  })
+
+  it('says so when the prefix did not cache or no usage came back', async () => {
+    const cold = harness((request) => turnReply(request, { ...USAGE, cacheReadTokens: 0 }))
+    expect(await cold.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(cold.output()).toContain('Prefix cached: no')
+
+    const silent = harness(silentReply)
+    expect(await silent.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(silent.output()).toContain('Request 1: no usage reported')
+    expect(silent.output()).toContain('No usage was reported, so there is no estimate.')
+  })
+})
+
+describe('cy-eval sweep', () => {
+  it('appends one record per turn and spends through the ledger', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    const turns = h.jsonl('turns.jsonl')
+    expect(turns).toHaveLength(SWEEP_TURNS)
+    expect(new Set(turns.map((turn) => turn.key)).size).toBe(SWEEP_TURNS)
+    expect(turns.find((turn) => turn.key === 'turn:model-b:propose-event-weekly:2')).toEqual({
+      key: 'turn:model-b:propose-event-weekly:2',
+      model: 'model-b',
+      caseId: 'propose-event-weekly',
+      repeat: 2,
+      attempts: 1,
+      latencyMs: expect.any(Number),
+      text: '',
+      toolCalls: [{ name: 'proposeEvent', args: YOGA, valid: true }],
+      finishReason: 'tool-calls',
+      usage: USAGE,
+    })
+    expect(h.maxInFlight).toBeLessThanOrEqual(CONFIG.concurrency)
+    expect(h.ledger().spentUsd).toBeCloseTo(SWEEP_TURNS * TURN_COST)
+  })
+
+  it('marks arguments that fail the tool schema', async () => {
+    const h = harness((request) => ({
+      ...turnReply(request),
+      toolCalls: [{ name: 'proposeEvent', args: { title: 'Yoga' } }],
+    }))
+    await h.run(['sweep', '--confirm-spend', '--models', 'model-a', '--repeats', '1'])
+    expect(h.jsonl('turns.jsonl')[0]!.toolCalls).toEqual([
+      { name: 'proposeEvent', args: { title: 'Yoga' }, valid: false },
+    ])
+  })
+
+  it('on resume sends only the turns not yet recorded and counts the earlier spend', async () => {
+    const h = harness()
+    await h.run(['sweep', '--confirm-spend'])
+    const file = path.join(h.results, 'turns.jsonl')
+    const kept = readFileSync(file, 'utf8').split('\n').filter(Boolean)
+    const dropped = kept.splice(2, 3).map((line) => (JSON.parse(line) as { key: string }).key)
+    // A line cut short by a crash is ignored: its turn is simply sent again.
+    writeFileSync(file, `${kept.join('\n')}\n{"key":"turn:model-a:plain-adv`)
+    h.sent.length = 0
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(dropped.length)
+    const turns = h.jsonl('turns.jsonl').slice(-dropped.length)
+    expect(turns.map((turn) => turn.key).sort()).toEqual([...dropped].sort())
+    expect(h.ledger().entries).toHaveLength(SWEEP_TURNS + dropped.length)
+    expect(h.ledger().spentUsd).toBeCloseTo((SWEEP_TURNS + dropped.length) * TURN_COST)
+
+    h.sent.length = 0
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
+  it('stops at the cap with partial results, exits non-zero and stays under the cap', async () => {
+    // No usage comes back, so every request is charged its full reservation.
+    const h = harness(silentReply)
+    const args = ['sweep', '--confirm-spend', '--cap-usd', '50', '--concurrency', '1']
+
+    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+
+    const recorded = h.jsonl('turns.jsonl').length
+    expect(recorded).toBeGreaterThan(0)
+    expect(recorded).toBeLessThan(SWEEP_TURNS)
+    expect(h.sent).toHaveLength(recorded)
+    expect(h.ledger().spentUsd).toBeGreaterThan(0)
+    expect(h.ledger().spentUsd).toBeLessThanOrEqual(50)
+    expect(h.output()).toContain('Spend cap reached')
+    expect(h.output()).toContain(`${SWEEP_TURNS - recorded} request(s) not sent`)
+
+    // A resume under the same cap sends nothing more.
+    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+    expect(h.sent).toHaveLength(recorded)
+    expect(h.jsonl('turns.jsonl')).toHaveLength(recorded)
+  })
+
+  it('records a failed turn, retries it on resume, and never writes the key', async () => {
+    let failing = true
+    const h = harness((request) => {
+      if (failing && request.model === 'model-b') throw new Error(`401 for key ${KEY}`)
+      return turnReply(request)
+    })
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    const failed = h.jsonl('turns.jsonl').filter((turn) => turn.error !== undefined)
+    expect(failed).toHaveLength(SWEEP_TURNS / 2)
+    expect(failed[0]!.error).toBe('401 for key [redacted]')
+    expect(readFileSync(path.join(h.results, 'turns.jsonl'), 'utf8')).not.toContain(KEY)
+    expect(readFileSync(path.join(h.results, 'ledger.json'), 'utf8')).not.toContain(KEY)
+    expect(h.output()).not.toContain(KEY)
+    expect(h.output()).toContain('4 failed')
+
+    failing = false
+    h.sent.length = 0
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toHaveLength(SWEEP_TURNS / 2)
+    expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
+  })
+})
+
+describe('cy-eval grade', () => {
+  it('refuses when no turn is recorded or a turn names an unknown case', async () => {
+    const h = harness()
+    expect(await h.run(['grade'])).toBe(EXIT_REFUSED)
+    expect(h.output()).toContain('run sweep first')
+
+    await h.run(['sweep', '--confirm-spend', '--models', 'model-a', '--repeats', '1'])
+    const file = path.join(h.results, 'turns.jsonl')
+    writeFileSync(file, readFileSync(file, 'utf8').replace('"caseId":"plain-', '"caseId":"gone-'))
+    expect(await h.run(['grade'])).toBe(EXIT_REFUSED)
+    expect(h.output()).toContain('gone-advice-no-tool')
+  })
+
+  it('runs the deterministic checks with no model, then plans the rubric calls', async () => {
+    const h = harness()
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade'])).toBe(EXIT_OK)
+
+    expect(h.sent).toEqual([])
+    const checks = h.jsonl('checks.jsonl')
+    expect(checks).toHaveLength(SWEEP_TURNS)
+    expect(checks.every((line) => line.pass === true)).toBe(true)
+    expect(h.output()).toContain(
+      `Deterministic checks: ${SWEEP_TURNS} of ${SWEEP_TURNS} turns pass`,
+    )
+    expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS}`)
+    expect(existsSync(path.join(h.results, 'grades.jsonl'))).toBe(false)
+  })
+
+  it('grades through the same ledger and records an unparseable grade as unparseable', async () => {
+    const h = harness((request, call) =>
+      isGrader(request)
+        ? graderReply(call % 2 === 0 ? 'I would say four out of five.' : GOOD_GRADE)
+        : turnReply(request),
+    )
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(SWEEP_TURNS)
+    expect(h.sent.every(isGrader)).toBe(true)
+    // The grader is never told which model wrote the reply.
+    expect(JSON.stringify(h.sent)).not.toMatch(/model-a|model-b/)
+    const grades = h.jsonl('grades.jsonl')
+    expect(grades).toHaveLength(SWEEP_TURNS)
+    const unparseable = grades.filter((grade) => grade.status === 'unparseable')
+    expect(unparseable).toHaveLength(SWEEP_TURNS / 2)
+    expect(unparseable[0]).toMatchObject({ raw: 'I would say four out of five.', usage: USAGE })
+    expect(unparseable[0]).not.toHaveProperty('grade')
+    expect(grades.find((grade) => grade.status === 'graded')).toMatchObject({
+      graderModel: 'grader',
+      grade: { grounded: 5, responsive: 4, concise: 4, protocol: 5, rationale: 'Fine.' },
+    })
+    expect(h.output()).toContain('Rubric grades: 4 graded, 4 unparseable, 0 failed')
+    const labels = h.ledger().entries.map((entry) => entry.label.split(':')[0])
+    expect(labels.filter((label) => label === 'turn')).toHaveLength(SWEEP_TURNS)
+    expect(labels.filter((label) => label === 'grade')).toHaveLength(SWEEP_TURNS)
+    expect(h.ledger().spentUsd).toBeCloseTo(2 * SWEEP_TURNS * TURN_COST)
+
+    // A second grade run has nothing left to send.
+    h.sent.length = 0
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
+  it('skips refused and failed turns and records a failed grader call for a retry', async () => {
+    let graderDown = true
+    const h = harness((request) => {
+      if (isGrader(request)) {
+        if (graderDown) throw new Error('grader unavailable')
+        return graderReply(GOOD_GRADE)
+      }
+      if (request.model === 'model-b') throw new Error('turn failed')
+      const reply = turnReply(request)
+      return reply.toolCalls.length > 0
+        ? reply
+        : { ...reply, text: '', finishReason: 'content-filter' }
+    })
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+    // model-b failed (4 turns) and 2 of model-a's 4 turns were refused.
+    expect(h.jsonl('checks.jsonl')).toHaveLength(4)
+    expect(h.output()).toContain('Deterministic checks: 2 of 4 turns pass')
+    expect(h.sent).toHaveLength(2)
+    expect(h.jsonl('grades.jsonl').map((grade) => grade.status)).toEqual(['failed', 'failed'])
+    expect(h.output()).toContain('Rubric grades: 0 graded, 0 unparseable, 2 failed')
+
+    graderDown = false
+    h.sent.length = 0
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toHaveLength(2)
+  })
+})

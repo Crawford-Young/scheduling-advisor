@@ -58,8 +58,8 @@ export interface RunOptions {
   readonly ledger: SpendLedger
   readonly concurrency: number
   readonly maxRetries: number
-  /** Called once per finished task, e.g. to append it to the results file. */
-  readonly onRecord?: (record: TaskRecord) => void
+  /** Called once per finished task, e.g. to append it to the results file; a promise is awaited. */
+  readonly onRecord?: (record: TaskRecord) => unknown
 }
 
 export interface RunOutcome {
@@ -122,7 +122,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         return
       }
       records.push(record)
-      onRecord?.(record)
+      await onRecord?.(record)
     }
   }
 

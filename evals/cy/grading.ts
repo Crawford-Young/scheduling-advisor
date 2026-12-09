@@ -67,7 +67,7 @@ function isSentTool(name: string): name is ChatToolName {
  * Zod schema where the tool has one, else (the display tools declare a bare
  * JSON schema with no validator) a structural check against that schema.
  */
-async function argsValid(call: RecordedToolCall): Promise<boolean> {
+export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
   if (!isSentTool(call.name)) return true
   const schema = asSchema<unknown>(CHAT_TOOL_DEFINITIONS[call.name].inputSchema)
   if (schema.validate) return (await schema.validate(call.args)).success
@@ -104,7 +104,7 @@ export async function runDeterministicChecks(
       ? first === undefined
       : first !== undefined && (expect.tools as readonly string[]).includes(first)
   const invalid: string[] = []
-  for (const call of calls) if (!(await argsValid(call))) invalid.push(call.name)
+  for (const call of calls) if (!(await toolArgsValid(call))) invalid.push(call.name)
 
   const checks: CheckResult[] = [
     check('no-refusal', refused && !expect.refusalAllowed ? ['refusal finish reason'] : []),
