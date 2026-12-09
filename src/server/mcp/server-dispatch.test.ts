@@ -24,7 +24,7 @@ vi.mock('@/server/mcp/write-tools', () => ({
 
 import { logger } from '@/lib/logger'
 import { McpServer } from '@modelcontextprotocol/server'
-import { ACTOR_ERROR, type McpActor } from '@/server/mcp/actor'
+import { ACTOR_ERROR, checkedActor, type McpActor } from '@/server/mcp/actor'
 import {
   WRITES_OFF_MESSAGE,
   WRITE_BLOCKED_MESSAGE,
@@ -284,5 +284,19 @@ describe('the actor a server is built for', () => {
       { userId: USER_A, tool: 'look', outcome: 'missing_scope' },
       'MCP tool call',
     )
+  })
+})
+
+describe('checkedActor', () => {
+  it('answers a frozen copy: no code a tool runs can widen its scopes or change who it is', () => {
+    const actor = checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] })
+
+    expect(Object.isFrozen(actor)).toBe(true)
+    expect(Object.isFrozen(actor.scopes)).toBe(true)
+    expect(() => (actor.scopes as string[]).push('cybond.write')).toThrow(TypeError)
+    expect(() => {
+      ;(actor as { userId: string }).userId = USER_A
+    }).toThrow(TypeError)
+    expect(actor.scopes).toEqual(['cybond.checkins'])
   })
 })

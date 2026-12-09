@@ -176,6 +176,7 @@ import { logger } from '@/lib/logger'
 import { reportMessage } from '@/lib/report-error'
 import { wholeEventResults } from '@/lib/day-check-in'
 import {
+  MAX_HABITS,
   MAX_SCHEDULE_EVENTS,
   NOT_FOUND,
   READ_FAILED,
@@ -704,6 +705,8 @@ describe('searchEventsFor', () => {
       { query: 'dentist', limit: '5' },
       { query: '   ' },
       { query: 'q'.repeat(101) },
+      // The cap is read before the trim: padding does not hide a long query.
+      { query: `${' '.repeat(100)}dentist${' '.repeat(100)}` },
       { query: `den${NUL}tist` },
       { query: NUL },
       { query: 'dentist', userId: USER_B },
@@ -828,7 +831,13 @@ describe('getHabitsFor', () => {
 
   it('reports the caller’s habits in the existing summary shape', async () => {
     const result = data(await getHabitsFor(USER_A))
-    expect(Object.keys(result).sort()).toEqual(['habits', 'timeZone', 'untrustedFields'])
+    expect(Object.keys(result).sort()).toEqual([
+      'habits',
+      'timeZone',
+      'truncated',
+      'untrustedFields',
+    ])
+    expect(result.truncated).toBe(false)
     expect(result.untrustedFields).toEqual(['title'])
     expect(result.timeZone).toBe(A_ZONE)
     expect(result.habits).toHaveLength(1)
@@ -926,6 +935,31 @@ describe('getHabitsFor', () => {
       seriesRow({ id: MISSING, title: 'Not a habit', tracked: false }),
     ]
     expect(data(await getHabitsFor(USER_A)).habits.map((h) => h.title)).toEqual(['Run now'])
+  })
+
+  /** `count` tracked series of the caller's, seeded in reverse title order. */
+  function manyHabits(count: number): Row[] {
+    return Array.from({ length: count }, (_, i) => {
+      const n = String(count - 1 - i).padStart(3, '0')
+      return seriesRow({ id: `series-${n}`, title: `Habit ${n}` })
+    })
+  }
+
+  it('cuts the list at the habit cap, in title order, and says so', async () => {
+    fake.tables.eventSeries = manyHabits(MAX_HABITS + 2)
+    const result = data(await getHabitsFor(USER_A))
+    expect(MAX_HABITS).toBe(100)
+    expect(result.truncated).toBe(true)
+    expect(result.habits).toHaveLength(MAX_HABITS)
+    expect(result.habits[0]!.title).toBe('Habit 000')
+    expect(result.habits.at(-1)!.title).toBe(`Habit ${String(MAX_HABITS - 1).padStart(3, '0')}`)
+  })
+
+  it('does not call exactly the habit cap truncated', async () => {
+    fake.tables.eventSeries = manyHabits(MAX_HABITS)
+    const result = data(await getHabitsFor(USER_A))
+    expect(result.truncated).toBe(false)
+    expect(result.habits).toHaveLength(MAX_HABITS)
   })
 
   it('refuses any input key, userId included', async () => {

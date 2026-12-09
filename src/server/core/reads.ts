@@ -49,6 +49,8 @@ export const READ_FAILED = 'Could not read that. Try again.'
 export const MAX_SCHEDULE_DAYS = 31
 /** The most events one `getScheduleFor` answer holds; a longer range is cut and says so. */
 export const MAX_SCHEDULE_EVENTS = 500
+/** The most habits one `getHabitsFor` answer holds, in title order; a longer list is cut and says so. */
+export const MAX_HABITS = 100
 /** The longest span `getDayRatingsFor` reads, both end dates included. */
 export const MAX_DAY_RATING_DAYS = 92
 export const MIN_SEARCH_LIMIT = 1
@@ -135,6 +137,8 @@ export interface McpHabits {
   /** The zone "this week" was counted in, so a caller can see a UTC fallback. */
   readonly timeZone: string
   readonly habits: readonly HabitToolSummary[]
+  /** True when the person had more than `MAX_HABITS` and the last by title were left out. */
+  readonly truncated: boolean
   readonly untrustedFields: readonly string[]
 }
 
@@ -190,11 +194,12 @@ const scheduleSchema = z
   )
 
 const searchSchema = z.strictObject({
+  // The length is checked before the trim, which would otherwise run first.
   query: z
     .string()
+    .max(SEARCH_QUERY_MAX_LENGTH, { abort: true })
     .trim()
     .min(1)
-    .max(SEARCH_QUERY_MAX_LENGTH)
     .refine((query) => !query.includes(NUL), 'The query holds a character that cannot be searched'),
   limit: z.int().min(MIN_SEARCH_LIMIT).max(MAX_SEARCH_LIMIT).default(DEFAULT_SEARCH_LIMIT),
 })
@@ -459,7 +464,8 @@ export async function getEventFor(
  * in `timeZone` when given, else in the user's stored zone, else in UTC; the
  * answer names the zone it used. Any other key is refused. Occurrences are
  * loaded from the start of that week on: the count and the next session need
- * nothing earlier.
+ * nothing earlier. At most `MAX_HABITS` come back, the first by title;
+ * `truncated` says when later ones were left out.
  */
 export async function getHabitsFor(
   userId: string,
@@ -489,7 +495,8 @@ export async function getHabitsFor(
           ),
         ),
     ])
-    const habits = listHabits(series, occurrences, now, timeZone).map((habit) => {
+    const listed = listHabits(series, occurrences, now, timeZone)
+    const habits = listed.slice(0, MAX_HABITS).map((habit) => {
       const summary = toHabitToolSummary(habit)
       return {
         id: summary.id,
@@ -500,7 +507,14 @@ export async function getHabitsFor(
         nextEventAt: summary.nextEventAt,
       }
     })
-    return { data: { timeZone, habits, untrustedFields: HABIT_UNTRUSTED_FIELDS } }
+    return {
+      data: {
+        timeZone,
+        habits,
+        truncated: listed.length > MAX_HABITS,
+        untrustedFields: HABIT_UNTRUSTED_FIELDS,
+      },
+    }
   })
 }
 

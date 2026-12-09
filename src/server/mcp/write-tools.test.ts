@@ -1592,3 +1592,70 @@ describe('log_check_in on a completed event', () => {
     )
   })
 })
+
+// The guards a write hands the core are shared constants. Frozen, so no code
+// that runs after the tool module loads can switch one off for every call.
+describe('the options and refusals a write tool shares', () => {
+  /** True when `value` is frozen and a key written on it throws, so nothing could change it. */
+  function sealedShut(value: unknown): boolean {
+    const target = value as Record<string, unknown>
+    let threw = false
+    try {
+      target.unlessFixed = false
+    } catch (error) {
+      threw = error instanceof TypeError
+    }
+    return Object.isFrozen(value) && threw
+  }
+  const lastOptions = (core: { mock: { lastCall?: unknown[] } }): unknown => core.mock.lastCall?.[2]
+
+  it('hands every guarded write frozen options', async () => {
+    target(A_SERIES)
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ data: { count: 1 } })
+    cores.deleteEventFor.mockResolvedValue({ data: { success: true } })
+    cores.deleteSeriesFor.mockResolvedValue({ data: { success: true } })
+
+    await run('update_event', { id: A_EVENT, scope: 'this', title: 'Check-up' })
+    await run('update_event', { id: A_EVENT, scope: 'series', title: 'Check-up' })
+    await run('delete_event', { id: A_EVENT, scope: 'this' })
+    await run('delete_event', { id: A_EVENT, scope: 'series' })
+
+    for (const core of [
+      cores.updateEventFor,
+      cores.updateSeriesOccurrencesFor,
+      cores.deleteEventFor,
+      cores.deleteSeriesFor,
+    ]) {
+      expect(lastOptions(core)).toEqual(UNLESS_FIXED)
+      expect(sealedShut(lastOptions(core))).toBe(true)
+    }
+  })
+
+  it.each([
+    ['cybond.write', ACTOR],
+    ['cybond.checkins alone', { ...ACTOR, scopes: ['cybond.checkins'] } as McpActor],
+  ])('hands the check-in save frozen options with %s', async (_what, actor) => {
+    cores.saveDayCheckInFor.mockResolvedValue({ data: { savedAt: '2026-12-09T02:00:00.000Z' } })
+
+    await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' }, actor)
+
+    expect(sealedShut(lastOptions(cores.saveDayCheckInFor))).toBe(true)
+  })
+
+  it('answers frozen refusals', async () => {
+    target(null, true)
+    const fixed = await run('update_event', { id: A_EVENT, scope: 'this', title: 'Check-up' })
+    cores.saveDayCheckInFor.mockResolvedValue({ error: COMPLETED_DIDNT_ERROR })
+    const reopen = await run(
+      'log_check_in',
+      { eventId: A_EVENT, answer: 'didnt' },
+      { ...ACTOR, scopes: ['cybond.checkins'] },
+    )
+
+    expect(fixed).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expect(reopen.outcome).toBe('refused')
+    expect(Object.isFrozen(fixed)).toBe(true)
+    expect(Object.isFrozen(reopen)).toBe(true)
+  })
+})

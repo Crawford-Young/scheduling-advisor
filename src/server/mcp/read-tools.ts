@@ -3,6 +3,7 @@ import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import {
   DEFAULT_SEARCH_LIMIT,
   MAX_DAY_RATING_DAYS,
+  MAX_HABITS,
   MAX_SCHEDULE_DAYS,
   MAX_SCHEDULE_EVENTS,
   MAX_SEARCH_LIMIT,
@@ -118,11 +119,12 @@ export const READ_TOOLS: readonly McpTool[] = [
     description: `Finds the person's events whose title, description or location contains query (any letter case, at most ${SEARCH_QUERY_MAX_LENGTH} characters), nearest upcoming first. Answers up to limit summaries (${MIN_SEARCH_LIMIT} to ${MAX_SEARCH_LIMIT}, ${DEFAULT_SEARCH_LIMIT} when not given); get_event reads the rest of one. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({
+      // The length is checked before the trim, which would otherwise run first.
       query: z
         .string()
+        .max(SEARCH_QUERY_MAX_LENGTH, { abort: true })
         .trim()
         .min(1)
-        .max(SEARCH_QUERY_MAX_LENGTH)
         .refine(storable, TEXT_RULE)
         .describe('Text to look for.'),
       limit: z
@@ -174,7 +176,7 @@ export const READ_TOOLS: readonly McpTool[] = [
     ...READ_TOOL,
     name: 'get_habits',
     title: 'Get habits',
-    description: `Lists the person's habits (tracked weekly series) with this week's completed count, the weekly target and the next session. The week is counted in ${ZONE_RULE}. ${UNTRUSTED_REMINDER}`,
+    description: `Lists the person's habits (tracked weekly series) with this week's completed count, the weekly target and the next session, in title order. The week is counted in ${ZONE_RULE}. truncated is true when the person had more than ${MAX_HABITS} habits and the last by title were left out. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({ timeZone: timeZoneInput }),
     outputSchema: z.strictObject({
@@ -189,6 +191,7 @@ export const READ_TOOLS: readonly McpTool[] = [
           nextEventAt: z.string().nullable(),
         }),
       ),
+      truncated: z.boolean(),
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<McpHabits>,
     call: async (actor, input) =>

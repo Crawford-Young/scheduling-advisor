@@ -1003,6 +1003,26 @@ function constantOf(tree: ts.SourceFile, name: string): ts.Expression | null {
   return only.initializer ?? null
 }
 
+/**
+ * The object literal a constant is set to: the literal itself, or the one
+ * literal inside `Object.freeze({...})`. Null for anything else, and for a
+ * freeze when the file declares its own `Object` (a local, a parameter, an
+ * import), which could be any function.
+ */
+function frozenLiteral(
+  tree: ts.SourceFile,
+  value: ts.Expression,
+): ts.ObjectLiteralExpression | null {
+  if (ts.isObjectLiteralExpression(value)) return value
+  if (!ts.isCallExpression(value) || value.arguments.length !== 1) return null
+  const callee = value.expression
+  if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken !== undefined) return null
+  if (!ts.isIdentifier(callee.expression) || callee.expression.text !== 'Object') return null
+  if (callee.name.text !== 'freeze' || bindingSites(tree, 'Object').length > 0) return null
+  const [literal] = value.arguments
+  return literal !== undefined && ts.isObjectLiteralExpression(literal) ? literal : null
+}
+
 /** The object literal an options argument is: written in place, or the one `const` it names. */
 function optionsLiteral(
   tree: ts.SourceFile,
@@ -1012,7 +1032,7 @@ function optionsLiteral(
   if (ts.isObjectLiteralExpression(argument)) return argument
   if (!ts.isIdentifier(argument)) return null
   const initializer = constantOf(tree, argument.text)
-  return initializer !== null && ts.isObjectLiteralExpression(initializer) ? initializer : null
+  return initializer !== null ? frozenLiteral(tree, initializer) : null
 }
 
 /** True for a member that could set any key: a spread, or a key that is not literal text. */
@@ -1131,6 +1151,10 @@ describe('the fixed rule in src/server/mcp', () => {
     ['a computed key', "createEventFor(actor.userId, { ['allowFixed']: true })"],
     ['a key the scan cannot read', 'createEventFor(actor.userId, { [name]: true })'],
     ['a shorthand key', 'const fixed = false\ncreateEventFor(actor.userId, { title, fixed })'],
+    [
+      'a fixed key in a frozen constant',
+      'const EXTRA = Object.freeze({ fixed: true })\ncreateEventFor(actor.userId, { title, ...EXTRA })',
+    ],
     [
       'a nested key',
       `updateSeriesOccurrencesFor(actor.userId, { eventId, fields: { fixed: false } }, ${UNLESS})`,
@@ -1343,6 +1367,30 @@ describe('the fixed rule in src/server/mcp', () => {
       "an import of the constant's name",
       "import { OPTIONS } from '@/lib/options'\nfunction f() {\n  const OPTIONS = { unlessFixed: true }\n}\ndeleteEventFor(actor.userId, { id }, OPTIONS)",
     ],
+    [
+      'a frozen constant beside a local Object',
+      'const Object = { freeze: () => ({}) }\nconst OPTIONS = Object.freeze({ unlessFixed: true })\ndeleteEventFor(actor.userId, { id }, OPTIONS)',
+    ],
+    [
+      'a frozen constant under a parameter named Object',
+      'function f(Object: ObjectConstructor) {\n  const OPTIONS = Object.freeze({ unlessFixed: true })\n  return deleteEventFor(actor.userId, { id }, OPTIONS)\n}',
+    ],
+    [
+      'a frozen constant with a second argument',
+      'const OPTIONS = Object.freeze({ unlessFixed: true }, extra)\ndeleteEventFor(actor.userId, { id }, OPTIONS)',
+    ],
+    [
+      'a constant sealed, not frozen',
+      'const OPTIONS = Object.seal({ unlessFixed: true })\ndeleteEventFor(actor.userId, { id }, OPTIONS)',
+    ],
+    [
+      'a frozen name, not a literal',
+      'const OFF = { unlessFixed: false }\nconst OPTIONS = Object.freeze(OFF)\ndeleteEventFor(actor.userId, { id }, OPTIONS)',
+    ],
+    [
+      'a freeze reached through a computed name',
+      "const OPTIONS = Object['freeze']({ unlessFixed: true })\ndeleteEventFor(actor.userId, { id }, OPTIONS)",
+    ],
   ])('refuses a guarded write with %s', (_name, source) => {
     expect(unguarded(source)).not.toEqual([])
   })
@@ -1359,6 +1407,10 @@ describe('the fixed rule in src/server/mcp', () => {
     [
       'the option in one constant',
       'const UNLESS_FIXED: WriteOptions = { unlessFixed: true }\nupdateEventFor(actor.userId, { id }, UNLESS_FIXED)\nupdateSeriesOccurrencesFor(actor.userId, { eventId }, UNLESS_FIXED)',
+    ],
+    [
+      'the option in one frozen constant',
+      'const UNLESS_FIXED: Readonly<WriteOptions> = Object.freeze({ unlessFixed: true })\ndeleteEventFor(actor.userId, { id }, UNLESS_FIXED)',
     ],
     ['a quoted option key', "deleteEventFor(actor.userId, { id }, { 'unlessFixed': true })"],
     ['a core call that takes no options', 'createEventFor(actor.userId, { title })'],
@@ -1432,6 +1484,10 @@ describe('the check-in rules in src/server/mcp', () => {
       'a key the scan cannot read beside the option',
       'saveDayCheckInFor(actor.userId, { entries }, { unattended: true, [name]: false })',
     ],
+    [
+      'a frozen constant beside a local Object',
+      'const Object = { freeze: () => ({}) }\nconst UNATTENDED = Object.freeze({ unattended: true })\nsaveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
+    ],
   ])('refuses a check-in save with %s', (_name, source) => {
     expect(attended(source)).not.toEqual([])
   })
@@ -1450,6 +1506,10 @@ describe('the check-in rules in src/server/mcp', () => {
     [
       'the option in one constant',
       'const UNATTENDED: CheckInOptions = { unattended: true }\nsaveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
+    ],
+    [
+      'the option in one frozen constant',
+      'const UNATTENDED: Readonly<CheckInOptions> = Object.freeze({ unattended: true })\nsaveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
     ],
     ['a core call that takes no check-in options', 'createEventFor(actor.userId, { title })'],
     ['a local function of another name', 'saveDayCheckIn(actor.userId, { entries })'],
@@ -1603,19 +1663,23 @@ function onWriteScopeBranch(tree: ts.SourceFile, node: ts.Node): boolean {
 /**
  * The constant a mention of `reopenCompleted` belongs to when it is written
  * the one allowed way: the plain key of `reopenCompleted: true` in the object
- * literal a `const` that is not exported is set to, with no spread and no
- * unreadable key beside it. Null for any other mention.
+ * literal a `const` that is not exported is set to (bare, or frozen as
+ * `frozenLiteral` reads it), with no spread and no unreadable key beside it.
+ * Null for any other mention.
  */
 function reopenConstant(tree: ts.SourceFile, mention: ts.Node): string | null {
   const member = mention.parent
   if (!ts.isIdentifier(mention) || !ts.isPropertyAssignment(member)) return null
   if (member.name !== mention || member.initializer.kind !== ts.SyntaxKind.TrueKeyword) return null
   const literal = member.parent
-  const declaration = literal.parent
+  const value = ts.isCallExpression(literal.parent) ? literal.parent : literal
+  const declaration = value.parent
   if (!ts.isVariableDeclaration(declaration) || !ts.isIdentifier(declaration.name)) return null
   if (hasModifier(declaration.parent.parent, ts.SyntaxKind.ExportKeyword)) return null
   if (literal.properties.some(isUnreadableMember)) return null
-  return constantOf(tree, declaration.name.text) === literal ? declaration.name.text : null
+  const initializer = constantOf(tree, declaration.name.text)
+  if (initializer === null) return null
+  return frozenLiteral(tree, initializer) === literal ? declaration.name.text : null
 }
 
 /**
@@ -1706,6 +1770,14 @@ describe('the reopenCompleted pin in src/server/mcp and src/lib/mcp', () => {
         ].join('\n'),
       ),
     ).toEqual([])
+  })
+
+  it('allows the one constant frozen', () => {
+    const frozen = reopenWith(
+      '{ unattended: true, reopenCompleted: true }',
+      'Object.freeze({ unattended: true, reopenCompleted: true })',
+    )
+    expect(reopens(frozen)).toEqual([])
   })
 
   it('allows a file that never names the option', () => {
@@ -1811,6 +1883,17 @@ describe('the reopenCompleted pin in src/server/mcp and src/lib/mcp', () => {
     ['a read of the option', `${REOPEN_ALLOWED}\nreport(MAY_REOPEN.reopenCompleted)`],
     ['the option in a type', `${REOPEN_ALLOWED}\ntype Rule = CheckInOptions['reopenCompleted']`],
     ['the option in a pattern', `${REOPEN_ALLOWED}\nconst { reopenCompleted } = rules`],
+    [
+      'the constant frozen beside a local Object',
+      `const Object = { freeze: (rules: object) => rules }\n${reopenWith(
+        '{ unattended: true, reopenCompleted: true }',
+        'Object.freeze({ unattended: true, reopenCompleted: true })',
+      )}`,
+    ],
+    [
+      'the option in a frozen literal that is no constant',
+      `${REOPEN_ALLOWED}\nsave(Object.freeze({ unattended: true, reopenCompleted: true }))`,
+    ],
   ])('refuses %s', (_name, source) => {
     expect(reopens(source)).not.toEqual([])
   })
