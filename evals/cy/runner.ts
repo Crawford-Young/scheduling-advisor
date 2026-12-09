@@ -116,9 +116,12 @@ export interface RunOutcome {
   readonly records: readonly TaskRecord[]
   /** Requests actually sent, retries included. */
   readonly sent: number
-  /** True when tasks were left unsent because the spend cap was reached. */
+  /** True when tasks were left unsent, or a retry was not sent, because the spend cap was reached. */
   readonly stoppedByCap: boolean
-  /** Of the tasks left unsent at the cap, the ones whose first attempt had failed: a retry that did not fit. */
+  /**
+   * Of the tasks left unsent at the cap, the ones whose first attempt had failed:
+   * a retry that did not fit. Each such task is left for a later run, never re-sent in this one.
+   */
   readonly retriesNotSent: number
   /** True when the circuit breaker ended the run: tasks may be unsent, and no retry was owed. */
   readonly stoppedByFailures: boolean
@@ -145,7 +148,9 @@ function errorMessage(error: unknown): string {
 /**
  * Runs the tasks through the client, at most `concurrency` at once. Every
  * request, retries included, is reserved in the ledger first; a worker whose
- * reservation is refused sends nothing, puts its task back and stops. The run
+ * reservation is refused sends nothing and stops. A task refused at its first
+ * attempt goes back on the queue; one refused at a retry is final for the run,
+ * so it is never started again at attempt 1 from another task's share. The run
  * ends when the queue is empty, every worker has been refused, or the circuit
  * breaker trips: after `maxConsecutiveFailures` failed requests in a row no
  * task is started and no retry is sent; requests already in flight are still
@@ -190,7 +195,10 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         attempt > 1 && task.draw?.firstAttemptOnly ? undefined : task.draw,
       )
       if (reservation === null) {
+        // A refused first attempt goes back for a worker that finds room; a refused
+        // retry is final for this run, so no worker restarts the task at attempt 1.
         if (attempt > 1) retriesNotSent += 1
+        else queue.unshift(task)
         return null
       }
       sent += 1
@@ -236,10 +244,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         const request = task.resolveRequest ? task.resolveRequest(records) : task.request
         if (request === null) continue
         const record = await runTask(task, request)
-        if (record === null) {
-          queue.unshift(task)
-          return
-        }
+        if (record === null) return
         if (draw?.releaseUnused) {
           const unused = maxRetries + 1 - record.attempts
           ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
@@ -256,7 +261,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   return {
     records,
     sent,
-    stoppedByCap: queue.length > 0 && !tripped && !overrun && !failure,
+    stoppedByCap: queue.length + retriesNotSent > 0 && !tripped && !overrun && !failure,
     retriesNotSent,
     stoppedByFailures: tripped,
     failureLimit,

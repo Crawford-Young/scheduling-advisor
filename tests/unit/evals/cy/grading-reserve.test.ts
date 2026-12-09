@@ -203,24 +203,52 @@ describe('one grader attempt held per turn', () => {
       },
     }
 
-    const stopped = await run(['grade', ...base, '--cap-usd', cap, '--confirm-spend'], failsFirst)
+    const turns = FIXTURES.length * TURNS_PER_CASE
+    // Two in flight: the other worker is free when the retry is refused.
+    const concurrent = [...base, '--cap-usd', cap, '--concurrency', '2', '--confirm-spend']
+
+    const stopped = await run(['grade', ...concurrent], failsFirst)
 
     expect(stopped.code).toBe(EXIT_CAP_REACHED)
-    expect(stopped.sent).toHaveLength(1)
+    // Every turn's grader call was sent once, each paid from its own share; the retry was not sent.
+    expect(stopped.sent).toHaveLength(turns)
+    const graderEntries = ledgerOf(results)
+      .entries.map((entry) => entry.label)
+      .filter((label) => label.startsWith('grade:'))
+    expect(new Set(graderEntries).size).toBe(turns)
+    expect(graderEntries).toHaveLength(turns)
     expect(stopped.lines.join('\n')).toMatch(
-      /Spend cap reached: \d+ request\(s\) not sent \(1 of them a retry: a retry is paid from free budget only/,
+      /Spend cap reached: 1 request\(s\) not sent \(1 of them a retry: a retry is paid from free budget only/,
+    )
+    expect(lineOf(stopped.lines, 'Rubric grades:')).toBe(
+      `Rubric grades: ${turns - 1} graded, 0 unparseable, 0 failed`,
     )
     const after = gradingHolds(results)
-    const drawn = [...before].filter(([label, micro]) => after.get(label) !== micro)
-    // The one failed attempt used its own turn's share and nothing else.
-    expect(drawn).toHaveLength(1)
-    expect(before.get(drawn[0]![0])! - after.get(drawn[0]![0])!).toBeLessThanOrEqual(perTurn)
+    // Only the failed turn's case keeps a hold, and its turns each drew one share at most.
+    expect([...after.keys()]).toHaveLength(1)
+    const [failedCase] = [...after.keys()]
+    expect(before.get(failedCase!)! - after.get(failedCase!)!).toBeLessThanOrEqual(
+      TURNS_PER_CASE * perTurn,
+    )
     expect(ledgerOf(results).spentMicroUsd + heldTotal(results)).toBeLessThanOrEqual(
       Number(cap) * MICRO,
     )
 
-    // The next run does not pay that turn from its siblings' holds either.
-    const again = await run(['grade', ...base, '--cap-usd', cap, '--confirm-spend'])
+    // The next run does not pay that turn from its siblings' holds either. The cases
+    // graded whole gave their unused holds back as free budget, so the cap is lowered
+    // to leave none again.
+    const capAfter = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(
+      7,
+    )
+    const again = await run([
+      'grade',
+      ...base,
+      '--cap-usd',
+      capAfter,
+      '--concurrency',
+      '2',
+      '--confirm-spend',
+    ])
 
     expect(again.code).toBe(EXIT_CAP_REACHED)
     expect(again.sent).toHaveLength(0)

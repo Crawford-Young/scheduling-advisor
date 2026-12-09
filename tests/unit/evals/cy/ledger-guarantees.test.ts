@@ -495,6 +495,59 @@ describe('ledger file integrity', () => {
   })
 })
 
+describe('a retry refused for budget is final for the run', () => {
+  const IN_FLIGHT_MS = 20
+
+  it('is not started again by another worker from a sibling share of the hold', async () => {
+    const ledger = ledgerAt(path.join(dir(), 'ledger.json'), 3 * WORST)
+    // One attempt held per task, and no free budget beside the hold.
+    expect(ledger.holdBlock('c1', 0, 3 * WORST * MICRO, 0)).toBe(true)
+    const draw = {
+      kind: 'grading' as const,
+      label: 'c1',
+      plannedMicroUsd: WORST * MICRO,
+      releaseUnused: false,
+      firstAttemptOnly: true,
+    }
+    let calls = 0
+    // The first request fails at once; the second is still in flight when the
+    // first one's retry is refused, so the other worker is free to take more.
+    const client: EvalClient = {
+      send: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('overloaded')
+        if (calls === 2) await new Promise((resolve) => setTimeout(resolve, IN_FLIGHT_MS))
+        return {
+          text: 'ok',
+          toolCalls: [],
+          finishReason: 'stop',
+          rawFinishReason: undefined,
+          usage: usage(1),
+        }
+      },
+    }
+
+    const outcome = await runTasks({
+      tasks: ['t1', 't2', 't3'].map((key) => ({ key, meta: {}, request: REQUEST, draw })),
+      client,
+      ledger,
+      concurrency: 2,
+      maxRetries: 1,
+    })
+
+    // t1 was sent once and its retry not at all; t2 and t3 were each paid from their own share.
+    expect(ledger.entries.map((entry) => entry.label).sort()).toEqual(['t1', 't2', 't3'])
+    expect(outcome.sent).toBe(3)
+    expect(outcome.retriesNotSent).toBe(1)
+    expect(outcome.stoppedByCap).toBe(true)
+    expect(outcome.records.map(({ key, attempts }) => [key, attempts])).toEqual([
+      ['t2', 1],
+      ['t3', 1],
+    ])
+    expect(ledger.spentUsd).toBeLessThanOrEqual(ledger.capUsd)
+  })
+})
+
 describe('the circuit breaker reports its own limit', () => {
   function failing(): EvalClient {
     return {
