@@ -494,11 +494,13 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       }
       // A check-in is not an edit: only a grant that may change events may
       // take a completed event's status back down. Two calls, each with its
-      // own constant, so the boundary scan can read both.
+      // own constant, so the boundary scan can read both. One await, outside
+      // the choice: an await in each arm makes v8 count the lines after it by
+      // the second arm alone, and the refusal check below then reads as unrun.
       const reply = write(
-        actor.scopes.includes(WRITE_SCOPE)
-          ? await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_MAY_REOPEN)
-          : await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED),
+        await (actor.scopes.includes(WRITE_SCOPE)
+          ? saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_MAY_REOPEN)
+          : saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED)),
       )
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
