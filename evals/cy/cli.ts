@@ -91,6 +91,9 @@ const MEASURED_MARGIN = 1.5
 /** Files only a spending run writes: with one present, a missing ledger is refused. */
 const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
+/** A fit verdict carries what it assumes: the margin covers bills at their plan, not every failure. */
+const FITS_VERDICT =
+  'fits (assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap)'
 /** Bytes one reply token is taken to cover when the grading of a reply not yet written is reserved. */
 const REPLY_BYTES_PER_TOKEN = 4
 /** A turn before its reply exists: what the grading reserve is sized from. */
@@ -980,7 +983,7 @@ async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[
     ...forecastLines(ctx, forecast, view).map((line) => `  ${line}`),
     forecast.measured === undefined
       ? 'Sweep fit: not measured yet, so there is no verdict: the worst case total above is not what a sweep is refused on.'
-      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? 'fits' : 'does NOT fit'}`,
+      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? FITS_VERDICT : 'does NOT fit'}`,
   ]
 }
 

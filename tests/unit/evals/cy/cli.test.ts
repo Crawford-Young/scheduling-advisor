@@ -645,7 +645,7 @@ describe('cy-eval measure', () => {
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
     expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
     expect(h.output()).toMatch(
-      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$100\.0000: fits$/m,
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$100\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
     )
   })
 

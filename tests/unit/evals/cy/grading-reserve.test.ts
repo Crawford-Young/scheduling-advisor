@@ -131,6 +131,11 @@ function lineOf(lines: readonly string[], label: string): string | undefined {
   return lines.find((candidate) => candidate.trimStart().startsWith(label))?.trim()
 }
 
+// A fit is stated with what it assumes, on the line itself.
+const FITS =
+  /: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/
+const DOES_NOT_FIT = /: does NOT fit$/
+
 interface StoredLedger {
   readonly spentMicroUsd: number
   readonly holds?: { kind: string; label: string; microUsd: number }[]
@@ -469,8 +474,8 @@ describe('one fit figure', () => {
     const above = (Math.ceil((total + margin) * 10_000) / 10_000).toFixed(4)
 
     for (const [cap, verdict, code] of [
-      [below, 'does NOT fit', EXIT_CAP_REACHED],
-      [above, 'fits', EXIT_OK],
+      [below, DOES_NOT_FIT, EXIT_CAP_REACHED],
+      [above, FITS, EXIT_OK],
     ] as const) {
       const sweep = await run(['sweep', ...shape, resultsDir(), '--cap-usd', cap])
       const measure = await run(['measure', ...shape, resultsDir(), '--cap-usd', cap])
@@ -480,11 +485,13 @@ describe('one fit figure', () => {
       expect(dollars(measure.lines, 'Worst case total:')).toBe(
         dollars(sweep.lines, 'Worst case total:'),
       )
-      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(
+      const fit = lineOf(measure.lines, 'Sweep fit:')
+      expect(fit).toMatch(
         new RegExp(
-          `^Sweep fit: measured total \\$${total.toFixed(4)} \\+ \\$${margin.toFixed(4)} in-flight margin .*: ${verdict}$`,
+          `^Sweep fit: measured total \\$${total.toFixed(4)} \\+ \\$${margin.toFixed(4)} in-flight margin `,
         ),
       )
+      expect(fit).toMatch(verdict)
     }
   })
 
@@ -515,7 +522,7 @@ describe('one fit figure', () => {
       small(),
     )
 
-    expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: does NOT fit$/)
+    expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(DOES_NOT_FIT)
     expect(refused.code).toBe(EXIT_CAP_REACHED)
     expect(refused.sent).toHaveLength(0)
     expect(refused.lines.join('\n')).toContain('Measured forecast exceeds the cap')
@@ -579,7 +586,7 @@ describe('one fit figure', () => {
         SHAPE,
       )
 
-      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: fits$/)
+      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(FITS)
       expect(swept.code).toBe(EXIT_OK)
       expect(swept.sent).toHaveLength(CASE_COUNT)
     })
@@ -599,7 +606,7 @@ describe('one fit figure', () => {
         SHAPE,
       )
 
-      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: does NOT fit$/)
+      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(DOES_NOT_FIT)
       expect(refused.code).toBe(EXIT_CAP_REACHED)
       expect(refused.sent).toHaveLength(0)
       expect(refused.lines.join('\n')).toContain('Measured forecast exceeds the cap')
@@ -619,7 +626,7 @@ describe('one fit figure', () => {
     expect(measured.lines.filter((line) => line.startsWith('Sweep forecast for'))).toHaveLength(1)
     const fit = fits[0]
     expect(fit).toContain(`measured total $${dollars(sweep.lines, 'Measured total:').toFixed(4)}`)
-    expect(fit).toMatch(/: fits$/)
+    expect(fit).toMatch(FITS)
   })
 
   it('before any measurement, measure says the sweep figure is the worst case and not a verdict', async () => {
