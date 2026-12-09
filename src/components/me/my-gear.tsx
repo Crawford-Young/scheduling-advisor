@@ -17,7 +17,6 @@ import { addGear, removeGear } from '@/server/actions/gear'
 import {
   GEAR_GROUPS,
   GEAR_GROUP_LABELS,
-  MAX_GEAR_NAME_LENGTH,
   addGearSchema,
   duplicateGearError,
   gearKey,
@@ -293,7 +292,6 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
             id={INPUT_ID}
             value={name}
             onChange={(event) => setName(event.target.value)}
-            maxLength={MAX_GEAR_NAME_LENGTH}
             autoComplete="off"
             className="h-11"
             aria-invalid={fieldError || undefined}

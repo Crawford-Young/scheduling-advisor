@@ -149,11 +149,48 @@ describe('MyGear', () => {
       expect(screen.queryByText('Add the equipment you have.')).toBeNull()
     })
 
-    it('has an add form: a 40-character name field, a group select and Add', () => {
+    it('has an add form: a name field, a group select and Add', () => {
       render(<MyGear items={[]} />)
-      expect(nameInput()).toHaveAttribute('maxLength', '40')
+      expect(nameInput()).toHaveValue('')
       expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('Workout')
       expect(screen.getByRole('button', { name: 'Add' })).toHaveAttribute('type', 'submit')
+    })
+
+    // The field cuts nothing off: length is the validation's call, in characters
+    // (code points), where a maxLength attribute would count UTF-16 units.
+    it('takes a 40-character name whose letters are two UTF-16 units each', async () => {
+      const user = userEvent.setup()
+      const astral = '\u{10330}'.repeat(40)
+      expect(astral).toHaveLength(80)
+      render(<MyGear items={[]} />)
+      await user.click(nameInput())
+      await user.paste(astral)
+      expect(nameInput()).toHaveValue(astral)
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      expect(addGear).toHaveBeenCalledWith({ name: astral, group: 'workout' })
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+
+    it('takes a 40-character name pasted with spaces around it', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await user.click(nameInput())
+      await user.paste(`  ${'a'.repeat(40)}  `)
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      expect(addGear).toHaveBeenCalledWith({ name: 'a'.repeat(40), group: 'workout' })
+    })
+
+    it('refuses a 41-character name with the length message, keeping all of it in the field', async () => {
+      const user = userEvent.setup()
+      const tooLong = 'a'.repeat(41)
+      render(<MyGear items={[]} />)
+      await user.click(nameInput())
+      await user.paste(tooLong)
+      await user.click(screen.getByRole('button', { name: 'Add' }))
+      expect(screen.getByRole('alert')).toHaveTextContent('Keep it to 40 characters or fewer')
+      expect(nameInput()).toHaveValue(tooLong)
+      expect(nameInput()).toHaveAttribute('aria-invalid', 'true')
+      expect(addGear).not.toHaveBeenCalled()
     })
 
     it('starts the group select on the group last added to', () => {
