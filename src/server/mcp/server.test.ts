@@ -118,6 +118,8 @@ describe('the server', () => {
   })
 })
 
+/** JSON-RPC "invalid params": what the SDK answers for a tool name it does not know. */
+const INVALID_PARAMS = -32602
 const USER_B = 'user-b'
 const A_EVENT = '11111111-1111-4111-8111-111111111111'
 const B_EVENT = '22222222-2222-4222-8222-222222222222'
@@ -816,8 +818,30 @@ describe('tools/call', () => {
   it('answers a JSON-RPC error for a tool that does not exist', async () => {
     const reply = await (await connect()).request('tools/call', { name: 'delete_everything' })
     expect(reply.result).toBeUndefined()
+    expect(reply.error?.code).toBe(INVALID_PARAMS)
     expect(reply.error?.message).toContain('not found')
   })
+
+  // Names every object answers to. The SDK (2.4.0) keeps its tools in a plain
+  // object, so it finds the inherited property, reads it as a tool that is
+  // switched off and answers "disabled" where an unknown name gets "not
+  // found". Same error code, and nothing of ours runs for either.
+  it.each(['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf'])(
+    'answers the SDK’s own error for the reserved name %s, and runs nothing',
+    async (name) => {
+      const connection = await connect()
+      for (const params of [{ name }, { name, arguments: RANGE }]) {
+        const reply = await connection.request('tools/call', params)
+        expect(reply.result).toBeUndefined()
+        expect(reply.error?.code).toBe(INVALID_PARAMS)
+        expect(reply.error?.message).toContain(`Tool ${name} disabled`)
+      }
+      expectNoCoreCall()
+      expect(logger.info).not.toHaveBeenCalled()
+      // The connection is still good: the next call is answered.
+      expect((await connection.request('tools/list')).result?.tools).toHaveLength(10)
+    },
+  )
 })
 
 describe('identity', () => {
