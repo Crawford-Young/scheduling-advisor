@@ -26,6 +26,10 @@ vi.mock('@/server/queries/goals', () => ({
   getUnitPrefs: () => getUnitPrefsMock(),
 }))
 vi.mock('@/server/actions/goals', () => ({ createGoal: vi.fn() }))
+// The builder's follow-up writes after a template goal is saved.
+vi.mock('@/server/actions/events', () => ({ createEvent: vi.fn() }))
+vi.mock('@/server/actions/series', () => ({ createSeries: vi.fn() }))
+vi.mock('@/server/actions/goal-links', () => ({ linkSeries: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/New_York' }))
 
 beforeEach(() => {

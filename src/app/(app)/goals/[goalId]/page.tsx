@@ -3,9 +3,12 @@ import { ViewTransition } from 'react'
 import Link from 'next/link'
 import { notFound } from 'next/navigation'
 import { ArrowLeft } from 'lucide-react'
-import { getGoal, getLinkableSeries } from '@/server/queries/goals'
+import { getDoneEventOptions, getGoal, getLinkableSeries } from '@/server/queries/goals'
+import { getViewerTimeZone } from '@/server/viewer-zone'
+import { localDateKey } from '@/lib/check-in-prompt'
+import { DoneEvent } from '@/components/goals/done-event'
 import { LinkedHabits } from '@/components/goals/linked-habits'
-import { buildGoalView, buildMeasureViews } from '@/lib/goals/view'
+import { buildGoalView, buildMeasureViews, formatLocalDate } from '@/lib/goals/view'
 import { StaggerReveal } from '@/lib/ui'
 import { EntryList } from '@/components/goals/entry-list'
 import { GoalActions } from '@/components/goals/goal-actions'
@@ -28,6 +31,15 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
   if (data === null) notFound()
   const goal = buildGoalView(data.goal, data.measures, data.today, data.prefs)
   const measures = buildMeasureViews(data.goal, data.measures, data.prefs)
+  // Only a milestone has a done event; its days are the viewer's own local days.
+  const milestoneDate = goal.kind === 'milestone' ? goal.targetDate : null
+  const [options, zone] =
+    milestoneDate === null
+      ? [[], '']
+      : await Promise.all([getDoneEventOptions(), getViewerTimeZone()])
+  const dayOf = (at: Date): string => localDateKey(at, zone)
+  const { doneEvent } = goal
+  const doneDay = doneEvent === null || doneEvent.startAt === null ? null : dayOf(doneEvent.startAt)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -40,16 +52,49 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             <ArrowLeft aria-hidden="true" className="size-4" />
             Goals
           </Link>
-          <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-            <div className="min-w-0 flex-1 space-y-1">
+          {/* The basis lets the actions wrap under the title on a phone, not crush it. */}
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+            <div className="min-w-0 flex-1 basis-64 space-y-1">
               <h1 className="text-lg font-semibold break-words">{goal.title}</h1>
               {goal.archived && <p className="text-muted-foreground text-sm">Archived</p>}
-              <GoalStatusLine status={goal.status} percent={goal.progressPercent} />
+              <GoalStatusLine
+                status={goal.status}
+                label={goal.statusLabel}
+                percent={goal.progressPercent}
+              />
+              {goal.targetDateLine !== null && (
+                <p className="text-muted-foreground text-sm">{goal.targetDateLine}</p>
+              )}
             </div>
             <GoalActions goalId={goal.id} title={goal.title} archived={goal.archived} />
           </div>
           <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
         </section>
+        {milestoneDate !== null && (
+          <DoneEvent
+            goalId={goal.id}
+            archived={goal.archived}
+            eventTitle={goal.title}
+            targetDate={milestoneDate}
+            targetDateLabel={formatLocalDate(milestoneDate)}
+            event={
+              doneEvent === null
+                ? null
+                : {
+                    id: doneEvent.id,
+                    title: doneEvent.title,
+                    dateLabel: doneDay === null ? null : formatLocalDate(doneDay),
+                    href: doneDay === null ? '/calendar' : `/calendar?view=day&date=${doneDay}`,
+                    completed: doneEvent.completed,
+                  }
+            }
+            options={options.map((o) => ({
+              id: o.id,
+              title: o.title,
+              dateLabel: formatLocalDate(dayOf(o.startAt)),
+            }))}
+          />
+        )}
         <div className="grid gap-4 md:grid-cols-2">
           {goal.targets.map((target) => (
             <TargetCard key={target.id} target={target} />

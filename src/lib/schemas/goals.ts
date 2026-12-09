@@ -12,8 +12,10 @@ import {
 // extra key such as `userId` rejects the whole input. Target values are
 // CANONICAL (kg, km, minutes...; the form converts with `toCanonical`); an
 // entry names its display unit and the server converts it, because Cy's
-// proposal (slice 4) carries the unit the person spoke in. Slice 1 accepts
-// only ongoing goals: milestones and checkpoint targets arrive in slice 3.
+// proposal (slice 4) carries the unit the person spoke in. A milestone goal
+// carries a `targetDate` and may hold checkpoint targets (slice 3); bounds that
+// need the server's "today" live in the action (`targetStartError`,
+// `targetDateError`), not in Zod.
 
 export const MAX_ACTIVE_GOALS = 30
 export const MAX_TARGETS_PER_GOAL = 12
@@ -28,6 +30,8 @@ export const MAX_GOAL_TITLE = 80
 export const MAX_MEASURE_NAME = 60
 export const MAX_FREE_UNIT = 16
 export const MAX_TARGET_LABEL = 60
+/** Provenance only; every template adds at least one target. */
+export const MAX_TEMPLATE_KEYS = MAX_TARGETS_PER_GOAL
 
 // Mirrors of the schema's enum tuples, kept here so a client form can import
 // this module without pulling in drizzle (a unit test pins them equal).
@@ -39,8 +43,30 @@ export const GOAL_MEASURE_DIMENSIONS = [
   'free',
   'done',
 ] as const
-/** Slice 1: every target kind except `checkpoint`. */
+/** The kinds any goal takes: every target kind except `checkpoint`. */
 export const SLICE_1_TARGET_KINDS = ['reach', 'change', 'above', 'below', 'range'] as const
+/** Every target kind; `checkpoint` is for milestone goals only. */
+export const GOAL_TARGET_KINDS = [...SLICE_1_TARGET_KINDS, 'checkpoint'] as const
+export const GOAL_KINDS = ['ongoing', 'milestone'] as const
+export type GoalKind = (typeof GOAL_KINDS)[number]
+/** A template measure's stable ref (design §4.1): one row per user and key. */
+export const MEASURE_KEYS = ['body_weight', 'run_distance', 'sleep', 'pages_read'] as const
+export type MeasureKey = (typeof MEASURE_KEYS)[number]
+/**
+ * The goal templates' keys (design §4.3), in menu order. The bare tuple lives
+ * here so this module never imports `@/lib/goals/templates`, which imports it.
+ */
+export const TEMPLATE_KEYS = [
+  'lose_weight',
+  'weight_range',
+  'weekly_running',
+  'marathon',
+  'half_marathon',
+  'ten_k',
+  'sleep_floor',
+  'weekly_reading',
+] as const
+export type TemplateKey = (typeof TEMPLATE_KEYS)[number]
 export const GOAL_TARGET_WINDOWS = ['entry', 'day', 'week', 'month'] as const
 export const GOAL_AGGREGATIONS = ['latest', 'sum', 'avg', 'min', 'max', 'count'] as const
 export const ENTRY_UNITS = ['kg', 'lb', 'km', 'mi'] as const
@@ -49,8 +75,13 @@ export type EntryUnit = (typeof ENTRY_UNITS)[number]
 export const FUTURE_ENTRY_ERROR = 'You can only log today or an earlier day'
 export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} days`
 export const START_BACKFILL_ERROR = `A target can start at most ${MAX_BACKFILL_DAYS} days before today`
+export const TARGET_DATE_ERROR = 'The target date must be after the goal starts'
+export const DUE_AFTER_START_ERROR = 'The due date must be after the start date'
+export const CHECKPOINT_EARLY_ERROR = 'A checkpoint cannot be before the goal starts'
+export const CHECKPOINT_LATE_ERROR = 'A checkpoint cannot be after the target date'
 
-const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change'])
+const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
+const COMPARATOR_KINDS: ReadonlySet<string> = new Set(['reach', 'checkpoint'])
 const MAINTAIN_KINDS: ReadonlySet<string> = new Set(['above', 'below', 'range'])
 
 const localDate = z.iso.date()
@@ -63,6 +94,8 @@ const newMeasureSchema = z
     name: text(MAX_MEASURE_NAME),
     dimension: z.enum(GOAL_MEASURE_DIMENSIONS),
     freeUnit: text(MAX_FREE_UNIT).optional(),
+    // From a template: the server reuses the caller's measure with this key.
+    key: z.enum(MEASURE_KEYS).optional(),
   })
   .refine((m) => (m.dimension === 'free') === (m.freeUnit !== undefined), {
     message: 'A free measure needs a unit label, and only a free measure has one',
@@ -72,49 +105,76 @@ export type NewMeasureInput = z.infer<typeof newMeasureSchema>
 
 type Issues = z.core.$RefinementCtx
 
-const targetSchema = z
-  .strictObject({
-    measureId: z.guid(),
-    label: text(MAX_TARGET_LABEL),
-    kind: z.enum(SLICE_1_TARGET_KINDS),
-    window: z.enum(GOAL_TARGET_WINDOWS),
-    aggregation: z.enum(GOAL_AGGREGATIONS),
-    comparator: z.enum(['gte', 'lte']).optional(),
-    // A signed delta for `change`; checked per kind below.
-    value: z.number().gt(-MAX_MEASURE_VALUE).lt(MAX_MEASURE_VALUE),
-    valueHi: measureValue.optional(),
-    baseline: measureValue.optional(),
-    // At most MAX_BACKFILL_DAYS back: `targetStartError`, checked against the server's today.
-    startsOn: localDate.optional(),
-    dueOn: localDate.optional(),
-  })
-  .superRefine((t, ctx) => {
-    const issue = (path: string, message: string): void => {
-      ctx.addIssue({ code: 'custom', path: [path], message })
-    }
-    if ((t.kind === 'reach') !== (t.comparator !== undefined)) {
-      issue('comparator', 'A reach target needs a comparator, and only a reach target has one')
-    }
-    if ((t.kind === 'range') !== (t.valueHi !== undefined)) {
-      issue('valueHi', 'A range target needs a high value, and only a range target has one')
-    } else if (t.valueHi !== undefined && t.value >= t.valueHi) {
-      issue('valueHi', 'The high value must be above the low value')
-    }
-    refineValue(t, ctx)
-    if (t.baseline !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
-      issue('baseline', 'Only a reach or change target has a baseline')
-    }
-    if (t.dueOn !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
-      issue('dueOn', 'Only a reach or change target has a due date')
-    }
-    if (t.startsOn !== undefined && t.dueOn !== undefined && t.startsOn >= t.dueOn) {
-      issue('dueOn', 'The due date must be after the start date')
-    }
-    if (t.window === 'entry' && MAINTAIN_KINDS.has(t.kind) && t.aggregation !== 'latest') {
-      issue('aggregation', 'A per-entry target judges each entry, so it reads the latest')
-    }
-  })
+const targetFields = {
+  measureId: z.guid(),
+  label: text(MAX_TARGET_LABEL),
+  kind: z.enum(GOAL_TARGET_KINDS),
+  window: z.enum(GOAL_TARGET_WINDOWS),
+  aggregation: z.enum(GOAL_AGGREGATIONS),
+  comparator: z.enum(['gte', 'lte']).optional(),
+  // A signed delta for `change`; checked per kind below.
+  value: z.number().gt(-MAX_MEASURE_VALUE).lt(MAX_MEASURE_VALUE),
+  valueHi: measureValue.optional(),
+  baseline: measureValue.optional(),
+  // At most MAX_BACKFILL_DAYS back: `targetStartError`, checked against the server's today.
+  startsOn: localDate.optional(),
+  dueOn: localDate.optional(),
+}
+
+const targetSchema = z.strictObject(targetFields).superRefine(refineTarget)
 export type TargetInput = z.infer<typeof targetSchema>
+
+/**
+ * A target on an edit: `id` names the stored target it edits, which keeps its
+ * row (and its baseline) while its measure is unchanged; one without an id is new.
+ */
+const updateTargetSchema = z
+  .strictObject({ id: z.guid().optional(), ...targetFields })
+  .superRefine(refineTarget)
+export type UpdateTargetInput = z.infer<typeof updateTargetSchema>
+
+function refineTarget(t: TargetInput, ctx: Issues): void {
+  const issue = (path: string, message: string): void => {
+    ctx.addIssue({ code: 'custom', path: [path], message })
+  }
+  if (COMPARATOR_KINDS.has(t.kind) !== (t.comparator !== undefined)) {
+    issue('comparator', 'A reach or checkpoint target needs a comparator, and only they have one')
+  }
+  if ((t.kind === 'range') !== (t.valueHi !== undefined)) {
+    issue('valueHi', 'A range target needs a high value, and only a range target has one')
+  } else if (t.valueHi !== undefined && t.value >= t.valueHi) {
+    issue('valueHi', 'The high value must be above the low value')
+  }
+  refineValue(t, ctx)
+  if (t.baseline !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
+    issue('baseline', 'Only a reach, change or checkpoint target has a baseline')
+  }
+  if (t.dueOn !== undefined && !ACHIEVEMENT_KINDS.has(t.kind)) {
+    issue('dueOn', 'Only a reach, change or checkpoint target has a due date')
+  }
+  if (t.kind === 'checkpoint' && t.dueOn === undefined) {
+    issue('dueOn', 'A checkpoint needs a due date')
+  }
+  if (t.startsOn !== undefined && t.dueOn !== undefined && t.startsOn >= t.dueOn) {
+    issue('dueOn', DUE_AFTER_START_ERROR)
+  }
+  if (t.window === 'entry' && MAINTAIN_KINDS.has(t.kind) && t.aggregation !== 'latest') {
+    issue('aggregation', 'A per-entry target judges each entry, so it reads the latest')
+  }
+}
+
+/** The kinds that can carry a baseline and a due date: `reach`, `change`, `checkpoint`. */
+export function isAchievementKind(kind: TargetInput['kind']): boolean {
+  return ACHIEVEMENT_KINDS.has(kind)
+}
+
+const CHANGE_END_ERROR = 'The target value is out of range'
+
+/** A change target ends at `baseline + value`, which must itself be a storable value. */
+export function changeEndError(value: number, baseline: number): string | null {
+  const end = baseline + value
+  return end < 0 || end >= MAX_MEASURE_VALUE ? CHANGE_END_ERROR : null
+}
 
 function refineValue(t: Pick<TargetInput, 'kind' | 'value' | 'baseline'>, ctx: Issues): void {
   const issue = (path: string, message: string): void => {
@@ -129,26 +189,48 @@ function refineValue(t: Pick<TargetInput, 'kind' | 'value' | 'baseline'>, ctx: I
     return
   }
   if (t.value === 0) issue('value', 'A change target needs a non-zero change')
-  const end = t.baseline + t.value
-  if (end < 0 || end >= MAX_MEASURE_VALUE) issue('value', 'The target value is out of range')
+  const badEnd = changeEndError(t.value, t.baseline)
+  if (badEnd !== null) issue('value', badEnd)
 }
+
+const templateKeys = z
+  .array(z.enum(TEMPLATE_KEYS))
+  .max(MAX_TEMPLATE_KEYS)
+  .refine((keys) => new Set(keys).size === keys.length, { message: 'Each template is named once' })
 
 const goalFields = {
   title: text(MAX_GOAL_TITLE),
-  kind: z.literal('ongoing').default('ongoing'),
+  kind: z.enum(GOAL_KINDS).default('ongoing'),
+  /** A milestone's date; after today on create, after `startedOn` on edit (the action). */
+  targetDate: localDate.optional(),
   measures: z.array(newMeasureSchema).max(MAX_TARGETS_PER_GOAL).default([]),
   targets: z.array(targetSchema).min(1).max(MAX_TARGETS_PER_GOAL),
 }
 
 interface GoalShape {
+  readonly kind: GoalKind
+  readonly targetDate?: string
   readonly measures: readonly NewMeasureInput[]
   readonly targets: readonly TargetInput[]
 }
 
-function refineMeasures(goal: GoalShape, ctx: Issues): void {
+const distinct = (values: readonly unknown[]): boolean => new Set(values).size === values.length
+
+function refineGoal(goal: GoalShape, ctx: Issues): void {
+  if ((goal.kind === 'milestone') !== (goal.targetDate !== undefined)) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['targetDate'],
+      message: 'A milestone needs a target date, and only a milestone has one',
+    })
+  }
+  if (goal.kind !== 'milestone' && goal.targets.some((t) => t.kind === 'checkpoint')) {
+    ctx.addIssue({ code: 'custom', path: ['targets'], message: 'Only a milestone has checkpoints' })
+  }
   const ids = goal.measures.map((m) => m.id)
   const names = goal.measures.map((m) => m.name.toLowerCase())
-  if (new Set(ids).size !== ids.length || new Set(names).size !== names.length) {
+  const keys = goal.measures.flatMap((m) => (m.key === undefined ? [] : [m.key]))
+  if (!distinct(ids) || !distinct(names) || !distinct(keys)) {
     ctx.addIssue({ code: 'custom', path: ['measures'], message: 'Each new measure must differ' })
   }
   const used = new Set(goal.targets.map((t) => t.measureId))
@@ -157,14 +239,39 @@ function refineMeasures(goal: GoalShape, ctx: Issues): void {
   }
 }
 
-export const createGoalSchema = z.strictObject(goalFields).superRefine(refineMeasures)
+export const createGoalSchema = z
+  .strictObject({ ...goalFields, templateKeys: templateKeys.default([]) })
+  .superRefine(refineGoal)
 export type CreateGoalInput = z.infer<typeof createGoalSchema>
+/** What a client sends: the defaulted keys (`kind`, `measures`, `templateKeys`) are optional. */
+export type CreateGoalRequest = z.input<typeof createGoalSchema>
 
-/** Replaces the title and the whole target list; a change of measure is a delete and an add. */
+/**
+ * Replaces the title, kind, target date and the whole target list. A target
+ * naming a stored one by `id` edits it in place; a change of measure is a
+ * delete and an add. `templateKeys` is replaced only when sent.
+ */
 export const updateGoalSchema = z
-  .strictObject({ id: z.guid(), ...goalFields })
-  .superRefine(refineMeasures)
+  .strictObject({
+    id: z.guid(),
+    ...goalFields,
+    targets: z.array(updateTargetSchema).min(1).max(MAX_TARGETS_PER_GOAL),
+    templateKeys: templateKeys.optional(),
+  })
+  .superRefine(refineGoal)
+  .refine((goal) => distinct(goal.targets.flatMap((t) => (t.id === undefined ? [] : [t.id]))), {
+    message: 'Each target is named once',
+    path: ['targets'],
+  })
 export type UpdateGoalInput = z.infer<typeof updateGoalSchema>
+/** What a client sends on an edit: the defaulted keys are optional. */
+export type UpdateGoalRequest = z.input<typeof updateGoalSchema>
+
+/** Sets (or, with null, clears) a milestone's done event: the race itself. */
+export const setGoalDoneEventSchema = z.strictObject({
+  goalId: z.guid(),
+  eventId: z.guid().nullable(),
+})
 
 export const goalIdSchema = z.strictObject({ id: z.guid() })
 export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
@@ -258,6 +365,58 @@ export function targetStartError(
     (t) => t.startsOn !== undefined && daysBetween(t.startsOn, today) > MAX_BACKFILL_DAYS,
   )
   return tooOld ? START_BACKFILL_ERROR : null
+}
+
+/** The goal a checkpoint is dated within; `targetDate` is absent while none is set. */
+export interface CheckpointSpan {
+  readonly startedOn: string
+  readonly targetDate?: string | null | undefined
+}
+
+/**
+ * What is wrong with a checkpoint's date, or null: it falls within its goal,
+ * from the day the goal started to its target date, both included. Today plays
+ * no part, since an old goal has checkpoints behind it. Shared by the builder
+ * (a field error) and both goal actions, which know the goal's start.
+ */
+export function checkpointDateError(dueOn: string, goal: CheckpointSpan): string | null {
+  if (dueOn < goal.startedOn) return CHECKPOINT_EARLY_ERROR
+  if (goal.targetDate != null && dueOn > goal.targetDate) return CHECKPOINT_LATE_ERROR
+  return null
+}
+
+/** The first checkpoint target dated outside its goal, as `checkpointDateError` words it. */
+export function checkpointsError(
+  targets: readonly { readonly kind: string; readonly dueOn?: string | undefined }[],
+  goal: CheckpointSpan,
+): string | null {
+  const errors = targets.flatMap((t) =>
+    t.kind === 'checkpoint' && t.dueOn !== undefined ? [checkpointDateError(t.dueOn, goal)] : [],
+  )
+  return errors.find((error) => error !== null) ?? null
+}
+
+/**
+ * Null when a milestone's `targetDate` is after `from`: today when the goal is
+ * created (and, with `editedTargetDateError`, when its date is changed).
+ */
+export function targetDateError(targetDate: string | undefined, from: string): string | null {
+  return targetDate !== undefined && targetDate <= from ? TARGET_DATE_ERROR : null
+}
+
+/**
+ * The date rule on an edit. "After today" is a creation rule, so the date a
+ * goal already has is saved as it is, even once it has passed. A changed one
+ * must be after today, and after the goal's own start when that is later (the
+ * `goals_target_after_start` CHECK; the viewer may have moved zones since).
+ */
+export function editedTargetDateError(
+  targetDate: string | undefined,
+  stored: { readonly startedOn: string; readonly targetDate: string | null },
+  today: string,
+): string | null {
+  if (targetDate === (stored.targetDate ?? undefined)) return null
+  return targetDateError(targetDate, today > stored.startedOn ? today : stored.startedOn)
 }
 
 export type CanonicalValue = { readonly value: number } | { readonly error: string }

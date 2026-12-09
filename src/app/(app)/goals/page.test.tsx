@@ -50,6 +50,8 @@ const WITH_GOAL: OwnerGoals = {
       title: 'Run more',
       startedOn: '2027-02-14',
       targetDate: null,
+      kind: 'ongoing',
+      doneEvent: null,
       archivedAt: null,
       links: [],
       targets: [

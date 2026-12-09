@@ -1,7 +1,8 @@
 'use client'
 
 import * as React from 'react'
-import type { ChartModel, ChartPoint } from '@/lib/goals/view'
+import { daysBetween } from '@/lib/goals/status'
+import type { ChartModel, ChartPoint, ChartTimeline } from '@/lib/goals/view'
 import { Button } from '@/lib/ui'
 import { cn } from '@/lib/utils'
 
@@ -9,6 +10,9 @@ import { cn } from '@/lib/utils'
 // stretches to the card (preserveAspectRatio none) and every stroke is
 // non-scaling, so entry dots are zero-length round-capped lines: they stay
 // round at any width. The "Show as table" view carries the same numbers.
+// A milestone's entry chart has a timeline: x is the date, a checkpoint is a
+// square at its due date and value, and the target date is a vertical line.
+// Every geometry attribute is a plain number (SVG ignores CSS calc()).
 
 const VIEW_WIDTH = 300
 const VIEW_HEIGHT = 120
@@ -18,6 +22,8 @@ const HEADROOM = 0.1
 const BAR_FILL = 0.7
 const DOT_WIDTH = 8
 const LINE_WIDTH = 2
+const CHECKPOINT_WIDTH = 10
+const TARGET_DATE_DASH = '2 4'
 
 type Result = 'met' | 'missed' | 'in-progress' | 'not-judged'
 
@@ -45,6 +51,10 @@ function withUnit(text: string, unit: string): string {
   return unit === '' ? text : `${text} ${unit}`
 }
 
+function checkpointText(marker: ChartTimeline['checkpoints'][number]): string {
+  return `${marker.label}, ${marker.amount} by ${marker.dateLabel}`
+}
+
 function describeChart(label: string, chart: ChartModel): string {
   const count = chart.points.length
   const noun =
@@ -57,18 +67,31 @@ function describeChart(label: string, chart: ChartModel): string {
         : 'entries'
   const { lo, hi } = chart.line
   const target = withUnit(hi === null ? `${lo}` : `${lo} to ${hi}`, chart.unit)
-  return `${label} chart: ${count} ${noun}, target ${target}`
+  const dates =
+    chart.timeline === undefined
+      ? []
+      : [
+          ...chart.timeline.checkpoints.map((c) => `checkpoint ${checkpointText(c)}`),
+          `target date ${chart.timeline.targetDateLabel}`,
+        ]
+  return [`${label} chart: ${count} ${noun}, target ${target}`, ...dates].join(', ')
 }
 
 interface Scale {
   readonly y: (value: number) => number
-  readonly x: (index: number) => number
+  /** A point's x: by its date on a timeline, else by its index. */
+  readonly x: (index: number, date: string) => number
   readonly slot: number
 }
 
 function scaleOf(chart: ChartModel): Scale {
+  const { timeline } = chart
   const values = chart.points.map((p) => p.value)
-  const marks = [chart.line.lo, ...(chart.line.hi === null ? [] : [chart.line.hi])]
+  const marks = [
+    chart.line.lo,
+    ...(chart.line.hi === null ? [] : [chart.line.hi]),
+    ...(timeline?.checkpoints.map((c) => c.value) ?? []),
+  ]
   const top = Math.max(...values, ...marks)
   // Bars grow from zero; points zoom to the span they and the target cover.
   const bottom = chart.shape === 'bars' ? 0 : Math.min(...values, ...marks)
@@ -79,14 +102,20 @@ function scaleOf(chart: ChartModel): Scale {
   const n = chart.points.length
   const width = VIEW_WIDTH - 2 * INSET
   const slot = width / n
+  const days = timeline === undefined ? 0 : daysBetween(timeline.start, timeline.end)
+  const byDate = (date: string): number =>
+    days === 0
+      ? VIEW_WIDTH / 2
+      : INSET + (daysBetween((timeline as ChartTimeline).start, date) * width) / days
+  const byIndex = (index: number): number =>
+    chart.shape === 'bars'
+      ? INSET + index * slot
+      : n === 1
+        ? VIEW_WIDTH / 2
+        : INSET + (index * width) / (n - 1)
   return {
     y: (value) => INSET + ((hi - value) / (hi - lo)) * usable,
-    x: (index) =>
-      chart.shape === 'bars'
-        ? INSET + index * slot
-        : n === 1
-          ? VIEW_WIDTH / 2
-          : INSET + (index * width) / (n - 1),
+    x: (index, date) => (timeline === undefined ? byIndex(index) : byDate(date)),
     slot,
   }
 }
@@ -119,7 +148,7 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
               key={p.start}
               data-bar="true"
               data-result={resultOf(p)}
-              x={scale.x(i) + (scale.slot * (1 - BAR_FILL)) / 2}
+              x={scale.x(i, p.start) + (scale.slot * (1 - BAR_FILL)) / 2}
               width={scale.slot * BAR_FILL}
               y={scale.y(p.value)}
               height={scale.y(0) - scale.y(p.value)}
@@ -129,7 +158,9 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
         : chart.points.length > 1 && (
             <polyline
               {...stroke}
-              points={chart.points.map((p, i) => `${scale.x(i)},${scale.y(p.value)}`).join(' ')}
+              points={chart.points
+                .map((p, i) => `${scale.x(i, p.start)},${scale.y(p.value)}`)
+                .join(' ')}
               fill="none"
               strokeWidth={LINE_WIDTH}
               className="stroke-primary"
@@ -141,8 +172,8 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
             {...stroke}
             key={`${p.start}-${i}`}
             data-point="true"
-            x1={scale.x(i)}
-            x2={scale.x(i)}
+            x1={scale.x(i, p.start)}
+            x2={scale.x(i, p.start)}
             y1={scale.y(p.value)}
             y2={scale.y(p.value)}
             strokeWidth={DOT_WIDTH}
@@ -163,8 +194,63 @@ function ChartSvg({ label, chart }: TargetChartProps): React.JSX.Element {
           className="stroke-foreground"
         />
       )}
+      {chart.timeline !== undefined && (
+        <>
+          <line
+            {...stroke}
+            data-target-date="true"
+            x1={scale.x(0, chart.timeline.targetDate)}
+            x2={scale.x(0, chart.timeline.targetDate)}
+            y1={0}
+            y2={VIEW_HEIGHT}
+            strokeWidth={LINE_WIDTH}
+            strokeDasharray={TARGET_DATE_DASH}
+            className="stroke-foreground"
+          />
+          {chart.timeline.checkpoints.map((c) => (
+            <line
+              {...stroke}
+              key={`${c.date}-${c.label}`}
+              data-checkpoint="true"
+              x1={scale.x(0, c.date)}
+              x2={scale.x(0, c.date)}
+              y1={scale.y(c.value)}
+              y2={scale.y(c.value)}
+              strokeWidth={CHECKPOINT_WIDTH}
+              strokeLinecap="square"
+              className="stroke-foreground"
+            />
+          ))}
+        </>
+      )}
     </svg>
   )
+}
+
+/** The chart's dated marks as text: the legend, and the same facts for the table view. */
+function KeyDates({ label, timeline }: KeyDatesProps): React.JSX.Element {
+  return (
+    <ul aria-label={`${label} key dates`} className="text-muted-foreground space-y-1 text-sm">
+      {timeline.checkpoints.map((c) => (
+        <li key={`${c.date}-${c.label}`} className="flex items-start gap-2">
+          <span aria-hidden="true" className="bg-foreground mt-1.5 size-2 shrink-0" />
+          <span>{`Checkpoint: ${checkpointText(c)}`}</span>
+        </li>
+      ))}
+      <li className="flex items-start gap-2">
+        <span
+          aria-hidden="true"
+          className="border-foreground mx-[3px] mt-0.5 h-4 w-0 shrink-0 border-l-2 border-dotted"
+        />
+        <span>{`Target date: ${timeline.targetDateLabel}`}</span>
+      </li>
+    </ul>
+  )
+}
+
+interface KeyDatesProps {
+  readonly label: string
+  readonly timeline: ChartTimeline
 }
 
 function ChartTable({ label, chart }: TargetChartProps): React.JSX.Element {
@@ -221,6 +307,7 @@ export function TargetChart({ label, chart }: TargetChartProps): React.JSX.Eleme
       ) : (
         <ChartSvg label={label} chart={chart} />
       )}
+      {chart.timeline !== undefined && <KeyDates label={label} timeline={chart.timeline} />}
       <Button type="button" variant="ghost" size="sm" onClick={() => setAsTable((v) => !v)}>
         {asTable ? 'Show as chart' : 'Show as table'}
       </Button>

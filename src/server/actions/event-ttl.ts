@@ -2,8 +2,8 @@
 import { reportError } from '@/lib/report-error'
 import { auth } from '@/auth'
 import { db } from '@/db'
-import { events, calendarPrefs } from '@/db/schema'
-import { and, eq, ne, lt, isNotNull } from 'drizzle-orm'
+import { events, calendarPrefs, goals } from '@/db/schema'
+import { and, eq, ne, lt, isNotNull, sql } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
@@ -14,8 +14,8 @@ type DeleteExpiredEventsResult = { data: { deleted: number } } | { error: unknow
  * Deletes the current user's still-pending, UNTRACKED events (`tracked =
  * false`) whose endAt is more than calendarPrefs.ttlDays days in the past.
  * Completed events and every habit occurrence (`tracked = true`) are never
- * touched. An untracked series' occurrences are eligible like any other
- * untracked event.
+ * touched, and neither is an event a goal names as its done event. An
+ * untracked series' occurrences are eligible like any other untracked event.
  */
 export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> {
   const session = await auth()
@@ -39,6 +39,9 @@ export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> 
         ne(events.status, 'completed'),
         isNotNull(events.endAt),
         lt(events.endAt, cutoff),
+        // A milestone goal's done event (cybond-specs#39) is never swept: the
+        // delete would null `goals.done_event_id` and unlink an undone race.
+        sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id})`,
       ),
     )
     .returning({ id: events.id })
