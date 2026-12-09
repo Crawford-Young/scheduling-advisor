@@ -63,8 +63,9 @@ const SUBPIXEL_PX = 0.5
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 // One try at a pre-hydration pick before retrying it.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
-const TODAY = new Date().toISOString().slice(0, 10)
-const MONTH_ROUTE = `/calendar?view=month&date=${TODAY}`
+// Titles must not carry the date: a run that crosses midnight UTC would give
+// each worker a different title, and Playwright then finds no such test.
+const MONTH_ROUTE = '/calendar?view=month'
 const LONG_ROUTES = ['/events', '/settings', MONTH_ROUTE] as const
 const TAB_BAR = 'nav[aria-label="Main"]'
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
@@ -123,6 +124,12 @@ async function capture(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png`, caret: 'initial' })
 }
 
+/** The URL to open for a route; Month is pinned to today, read at run time. */
+function urlFor(route: string): string {
+  if (route !== MONTH_ROUTE) return route
+  return `${MONTH_ROUTE}&date=${new Date().toISOString().slice(0, 10)}`
+}
+
 function slug(route: string): string {
   return route.split('?')[0]!.replace(/\W+/g, '-').replace(/^-|-$/g, '')
 }
@@ -135,7 +142,7 @@ test.describe('phone 375x667', () => {
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await page.goto(route)
+      await page.goto(urlFor(route))
       const tabBar = page.locator(TAB_BAR)
       await expect(tabBar).toBeVisible()
       await settle(page)
@@ -179,7 +186,7 @@ for (const viewport of [DESKTOP, SHORT_DESKTOP]) {
     ] as const) {
       test(`${label}: scrolled to the end, the Cy fab covers nothing`, async ({ page }) => {
         test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-        await page.goto(route)
+        await page.goto(urlFor(route))
         const fab = page.getByRole('button', { name: 'Open Cy' })
         await expect(fab).toBeVisible()
         await settle(page)

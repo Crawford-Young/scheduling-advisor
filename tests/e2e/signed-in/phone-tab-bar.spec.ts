@@ -33,11 +33,19 @@ const BAR_HEIGHT_REM = 4
 const MIN_EDITABLE_FONT_PX = 16
 // Layout rounds edges to fractions of a pixel; a whole pixel is a real overlap.
 const SUBPIXEL_PX = 0.5
-const TODAY = new Date().toISOString().slice(0, 10)
-const ROUTES = [`/calendar?view=week&date=${TODAY}`, '/events', '/settings', '/me']
+// Titles must not carry the date: a run that crosses midnight UTC would give
+// each worker a different title, and Playwright then finds no such test.
+const WEEK_ROUTE = '/calendar?view=week'
+const ROUTES = [WEEK_ROUTE, '/events', '/settings', '/me']
 const EDITABLE_ROUTES = ['/events', '/settings']
 
 const TAB_BAR = 'nav[aria-label="Main"]'
+
+/** The URL to open for a route; the week view is pinned to today, read at run time. */
+function urlFor(route: string): string {
+  if (route !== WEEK_ROUTE) return route
+  return `${WEEK_ROUTE}&date=${new Date().toISOString().slice(0, 10)}`
+}
 
 interface Layout {
   readonly innerHeight: number
@@ -76,7 +84,7 @@ for (const phone of CASES) {
 
     for (const route of ROUTES) {
       test(`${route}: main's scroll region ends at the tab bar's top`, async ({ page }) => {
-        await page.goto(route)
+        await page.goto(urlFor(route))
         await expect(page.locator(TAB_BAR)).toBeVisible()
         if (phone.rootFontPx !== undefined) {
           await page.addStyleTag({ content: `html { font-size: ${phone.rootFontPx}px; }` })
