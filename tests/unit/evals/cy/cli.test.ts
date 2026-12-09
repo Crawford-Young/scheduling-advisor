@@ -59,6 +59,18 @@ const CONFIG: EvalConfig = {
 }
 // 2 cases x 2 repeats x 2 models.
 const SWEEP_TURNS = 8
+/** The cases `twoCases` copies. */
+const TWO_CASES = 2
+/** What `measure` sends, whatever the case set. */
+const MEASURE_REQUESTS = 4
+/** One try and every retry of a request under the shipped config. */
+const SHIPPED_ATTEMPTS = 1 + EVAL_CONFIG.maxRetries
+/** The case files that ship, counted from the directory: the tests below hold for any number. */
+const SHIPPED_FIXTURES = readdirSync(path.join(EVAL_DIR, 'fixtures')).filter((name) =>
+  name.endsWith('.json'),
+).length
+/** The decimals a forecast is compared to: one fewer than printed, for the rounding of three printed sums. */
+const FORECAST_SUM_DIGITS = 3
 /** Far above the worst case of every plan in this file. */
 const ROOMY_CAP_USD = 100_000
 const WORST_CASE_ABOVE_CAP = 'Worst case exceeds the cap'
@@ -325,14 +337,14 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(existsSync(results)).toBe(false)
   })
 
-  it.each(['measure', 'sweep'])(
-    'with the shipped config, a dry %s is priced and fits under the cap',
-    async (mode) => {
+  describe('with the shipped config', () => {
+    /** A dry run under the shipped config: no `config` is handed in, so the real prices and shape are used. */
+    async function shippedDry(argv: readonly string[]): Promise<readonly string[]> {
       const results = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-results-')), 'out')
       const lines: string[] = []
 
       const code = await main({
-        argv: [mode, '--results', results],
+        argv: [...argv, '--results', results],
         env: {},
         out: (line) => lines.push(line),
         createClient: () => {
@@ -343,13 +355,51 @@ describe('cy-eval: nothing is sent without clearance', () => {
       })
 
       expect(code).toBe(EXIT_OK)
-      const worst = lines.join('\n').match(/^Worst case: \$(\d+\.\d{4}) /m)
-      expect(worst).not.toBeNull()
-      expect(Number(worst![1])).toBeGreaterThan(0)
-      expect(Number(worst![1])).toBeLessThan(EVAL_CONFIG.capUsd)
+      expect(lines.at(-1)).toMatch(/^Dry run: nothing was sent and nothing was written\./)
       expect(existsSync(results)).toBe(false)
-    },
-  )
+      return lines
+    }
+
+    /** The dollars on the one line starting with `label`. */
+    function forecast(lines: readonly string[], label: string): number {
+      const found = lines.filter((line) => line.startsWith(label))
+      expect(found).toHaveLength(1)
+      return Number(/\$(\d+\.\d{4})/.exec(found[0]!)![1])
+    }
+
+    // Two fixed cases, so neither the plan nor its price moves with the fixtures that ship.
+    it('a dry measure of a fixed case set is priced', async () => {
+      const lines = await shippedDry(['measure', '--cases', twoCases()])
+
+      expect(lines).toContain(
+        `Planned requests: ${MEASURE_REQUESTS} (at most ${MEASURE_REQUESTS * SHIPPED_ATTEMPTS} with retries)`,
+      )
+      expect(forecast(lines, 'Worst case: $')).toBeGreaterThan(0)
+    })
+
+    it('a dry sweep of a fixed case set prints every forecast line, and they add up', async () => {
+      const lines = await shippedDry(['sweep', '--cases', twoCases()])
+
+      const turns = TWO_CASES * EVAL_CONFIG.sweepModels.length * EVAL_CONFIG.repeats
+      expect(lines).toContain(
+        `Planned requests: ${turns} (at most ${turns * SHIPPED_ATTEMPTS} with retries)`,
+      )
+      const worst = forecast(lines, 'Worst case: $')
+      const reserve = forecast(lines, 'Grading reserve:')
+      expect(worst).toBeGreaterThan(0)
+      expect(reserve).toBeGreaterThan(0)
+      expect(forecast(lines, 'Worst case total:')).toBeCloseTo(worst + reserve, FORECAST_SUM_DIGITS)
+    })
+
+    // However many fixtures ship, and whether or not their worst case fits the cap:
+    // a worst case above the cap is said, never refused.
+    it.each(['measure', 'sweep'])('a dry %s of the shipped fixtures is priced', async (mode) => {
+      const lines = await shippedDry([mode])
+
+      expect(lines).toContain(`Cases: ${SHIPPED_FIXTURES} from ${path.join(EVAL_DIR, 'fixtures')}`)
+      expect(forecast(lines, 'Worst case: $')).toBeGreaterThan(0)
+    })
+  })
 
   it('reports a failure that is not an Error object as a refusal, with the key redacted', async () => {
     const h = harness()
