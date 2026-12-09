@@ -10,13 +10,20 @@ import {
   type OAuthTokenVerifier,
 } from '@modelcontextprotocol/server'
 import { after } from 'next/server'
+import { clientIp } from '@/lib/client-ip'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { isActivePlan } from '@/lib/plan'
-import { reportError } from '@/lib/report-error'
 import { MCP_RESOURCE } from '@/server/oauth/config'
 import { readCappedText } from '@/server/oauth/http'
-import { mcpClientLimit, mcpReadLimit, mcpTokenLimit, mcpWriteLimit } from '@/server/oauth/limits'
+import {
+  mcpClientLimit,
+  mcpIpLimit,
+  mcpReadLimit,
+  mcpTokenLimit,
+  mcpWriteLimit,
+} from '@/server/oauth/limits'
+import { reportRedacted } from '@/server/oauth/report'
 import {
   finishAuditRow,
   reserveAuditRow,
@@ -30,7 +37,8 @@ import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 // POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
 // §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
 // module: the route file only delegates. The order is fixed: Origin, declared
-// size, query token, bearer, claims, limits, body, serve. The claims come from
+// size, query token, bearer present, caller IP limit, bearer, claims, limits,
+// body, serve. The claims come from
 // the verified token row and from nothing the caller sends; `createMcpServer`
 // makes the actor from them (`checkedActor`), so no actor is made here.
 
@@ -134,17 +142,30 @@ async function authenticate(
     })
     return { record: verified.record!, authInfo }
   } catch (error) {
+    // A store fault, not a bad token: report it (redacted: the query holds the
+    // token hash) before the SDK's generic 500.
+    if (!(error instanceof OAuthError)) reportRedacted(error, 'MCP bearer check')
     return bearerAuthChallengeResponse(error, { resourceMetadataUrl: RESOURCE_METADATA_URL })
   }
 }
 
-/** Client, then token, then user (design §9). All three fail open on an outage. */
+/**
+ * User, then token, then client (design §9). The client bucket is shared by
+ * every user of the client, so a request an earlier limit refuses never spends
+ * it. All three fail open on an outage.
+ */
 async function limited(record: AccessTokenRecord): Promise<boolean> {
   return (
-    (await mcpClientLimit(record.clientId)) !== 'ok' ||
+    (await mcpReadLimit(record.userId)) !== 'ok' ||
     (await mcpTokenLimit(record.tokenId)) !== 'ok' ||
-    (await mcpReadLimit(record.userId)) !== 'ok'
+    (await mcpClientLimit(record.clientId)) !== 'ok'
   )
+}
+
+function rateLimited(): Response {
+  return rpcError(HTTP_TOO_MANY_REQUESTS, RPC_RATE_LIMITED, 'Rate limit exceeded', {
+    'Retry-After': String(RETRY_AFTER_SECONDS),
+  })
 }
 
 /**
@@ -201,18 +222,18 @@ export async function handleMcp(req: Request): Promise<Response> {
 
   const authorization = req.headers.get('authorization')
   if (authorization === null) return discoveryChallenge()
+  // Before the token lookup: each bearer costs a database read. Fails open.
+  if ((await mcpIpLimit(clientIp(req))) !== 'ok') return rateLimited()
   const authenticated = await authenticate(authorization)
   if (authenticated instanceof Response) return authenticated
   const { record, authInfo } = authenticated
 
   // `last_used_at`, once the answer is out; it never fails the request.
-  after(() => touchGrant(record.grantId).catch(reportError))
+  after(() =>
+    touchGrant(record.grantId).catch((error: unknown) => reportRedacted(error, 'MCP grant stamp')),
+  )
 
-  if (await limited(record)) {
-    return rpcError(HTTP_TOO_MANY_REQUESTS, RPC_RATE_LIMITED, 'Rate limit exceeded', {
-      'Retry-After': String(RETRY_AFTER_SECONDS),
-    })
-  }
+  if (await limited(record)) return rateLimited()
 
   const parsed = await parsedBody(req)
   if (parsed instanceof Response) return parsed
@@ -236,7 +257,8 @@ export async function handleMcp(req: Request): Promise<Response> {
   const handler = createMcpHandler(() => server, {
     legacy: 'stateless',
     maxRequestBodySize: MCP_BODY_MAX_BYTES,
-    onerror: reportError,
+    // Redacted: a handler error can quote caller headers or a store query.
+    onerror: (error) => reportRedacted(error, 'MCP request'),
   })
   return handler.fetch(req, { authInfo, parsedBody: parsed.body })
 }

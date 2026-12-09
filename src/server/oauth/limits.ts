@@ -1,6 +1,7 @@
 import {
   cimdFetchRatelimit,
   mcpClientRatelimit,
+  mcpIpRatelimit,
   mcpReadRatelimit,
   mcpTokenRatelimit,
   mcpWriteRatelimit,
@@ -14,7 +15,7 @@ import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
 // key and its posture on a limiter outage in ONE place: minting, registering
 // and outbound fetches fail CLOSED, and so do MCP writes; revoking, MCP reads
-// and the per-client and per-token MCP limits fail OPEN (rulings).
+// and the per-IP, per-client and per-token MCP limits fail OPEN (rulings).
 
 /**
  * Token endpoint, per caller IP. Fails closed. Never keyed on the body's
@@ -45,6 +46,14 @@ export async function cimdFetchLimit(ip: string, clientId: string): Promise<Rate
 /** RFC 7009 revocation, per IP. Fails open: revoking must still work. */
 export function revokeLimit(ip: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`oauth-rv:ip:${ip}`, { limiter: oauthRevokeRatelimit })
+}
+
+/**
+ * `/api/mcp`, each bearer request from one caller IP, before its token is
+ * looked up: random bearers cannot buy unbounded database reads. Fails open.
+ */
+export function mcpIpLimit(ip: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`mcp:ip:${ip}`, { limiter: mcpIpRatelimit })
 }
 
 /** `/api/mcp`, every user of one client together. Fails open (ruling). */

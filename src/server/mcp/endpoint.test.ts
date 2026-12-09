@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // Upstash limiters, the cores and `after` are stubbed.
 
 const limiters = vi.hoisted(() => ({
+  mcpIpRatelimit: { limit: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
@@ -373,6 +374,109 @@ describe('rate limits (design §9)', () => {
   )
 })
 
+describe('limiter order: user, then token, then the shared client bucket', () => {
+  it('checks the caller IP, then the user, then the token, then the client', async () => {
+    await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    const order = [
+      limiters.mcpIpRatelimit,
+      limiters.mcpReadRatelimit,
+      limiters.mcpTokenRatelimit,
+      limiters.mcpClientRatelimit,
+    ].map((limiter) => limiter.limit.mock.invocationCallOrder[0] ?? Number.NaN)
+    expect(order.every(Number.isFinite)).toBe(true)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('never spends the shared client bucket on a request the user limit refuses', async () => {
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
+    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(limiters.mcpTokenRatelimit.limit).not.toHaveBeenCalled()
+    expect(limiters.mcpClientRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('never spends the shared client bucket on a request the token limit refuses', async () => {
+    limiters.mcpTokenRatelimit.limit.mockResolvedValueOnce({ success: false })
+    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(limiters.mcpClientRatelimit.limit).not.toHaveBeenCalled()
+  })
+})
+
+describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups', () => {
+  const IP = '203.0.113.7'
+
+  it('answers 429 with Retry-After 60 before any token lookup when the IP is over', async () => {
+    limiters.mcpIpRatelimit.limit.mockResolvedValueOnce({ success: false })
+    const response = await handleMcp(
+      mcpRequest(toolCall('get_habits', {}), { headers: { 'x-forwarded-for': IP } }),
+    )
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(response.headers.get('Retry-After')).toBe('60')
+    expect((await replyOf(response)).error?.message).toBeTruthy()
+    expect(limiters.mcpIpRatelimit.limit).toHaveBeenCalledWith(`mcp:ip:${IP}`)
+    expect(store.findAccessToken).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(0)
+  })
+
+  it('fails open: a limiter outage still serves the read', async () => {
+    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
+    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(response.status).toBe(HTTP_OK)
+    expect(store.findAccessToken).toHaveBeenCalled()
+    expect(getHabitsFor).toHaveBeenCalledWith(USER, expect.anything())
+  })
+
+  it('spends no IP budget on the discovery challenge (no Authorization header)', async () => {
+    const request = mcpRequest(toolCall('get_habits', {}))
+    request.headers.delete('authorization')
+    expect((await handleMcp(request)).status).toBe(HTTP_UNAUTHORIZED)
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+  })
+})
+
+describe('verifier failure', () => {
+  it('reports a store error redacted (no hash, query or params), then answers 500', async () => {
+    const hash = hashSecret(TOKEN)
+    const failure = Object.assign(
+      new Error(`Failed query: select * from oauth_access_tokens params: ${hash},${MCP_RESOURCE}`),
+      { code: '08006' },
+    )
+    store.findAccessToken.mockRejectedValueOnce(failure)
+    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(response.status).toBe(HTTP_SERVER_ERROR)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    const reported = reportError.mock.calls[0]?.[0] as Error
+    expect(reported).not.toBe(failure)
+    expect(reported.message).toContain('SQLSTATE 08006')
+    for (const secret of [hash, 'params', 'select', MCP_RESOURCE]) {
+      expect(reported.message).not.toContain(secret)
+    }
+    expect(getHabitsFor).not.toHaveBeenCalled()
+  })
+
+  it('reports nothing for an OAuthError (an unknown token is a 401, not a fault)', async () => {
+    store.findAccessToken.mockResolvedValueOnce(null)
+    const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
+    expect(response.status).toBe(HTTP_UNAUTHORIZED)
+    expect(reportError).not.toHaveBeenCalled()
+  })
+})
+
+describe('handler errors', () => {
+  it('reports what the SDK handler rejects redacted, never with caller text', async () => {
+    const callerText = 'caller-chosen-version-text'
+    const response = await handleMcp(
+      mcpRequest(toolCall('get_habits', {}), { headers: { 'mcp-protocol-version': callerText } }),
+    )
+    expect(response.status).toBe(HTTP_BAD_REQUEST)
+    expect(reportError).toHaveBeenCalled()
+    for (const [reported] of reportError.mock.calls as [Error][]) {
+      expect(reported.message).not.toContain(callerText)
+    }
+  })
+})
+
 describe('limiter outage', () => {
   beforeEach(() => {
     for (const limiter of Object.values(limiters)) limiter.limit.mockImplementation(outage)
@@ -486,13 +590,18 @@ describe('last used (grant stamp)', () => {
     expect(store.touchGrant).toHaveBeenCalledWith('grant-1')
   })
 
-  it('never fails the request when the stamp fails: the failure is reported', async () => {
-    const failure = new Error('db down')
+  it('never fails the request when the stamp fails: the failure is reported redacted', async () => {
+    const failure = new Error('Failed query: update oauth_grants params: grant-1')
     store.touchGrant.mockRejectedValueOnce(failure)
     const response = await handleMcp(mcpRequest(toolCall('get_habits', {})))
     expect(response.status).toBe(HTTP_OK)
     await expect(runAfterTasks()).resolves.toBeUndefined()
-    expect(reportError).toHaveBeenCalledWith(failure)
+    expect(reportError).toHaveBeenCalledTimes(1)
+    const reported = reportError.mock.calls[0]?.[0] as Error
+    expect(reported).not.toBe(failure)
+    for (const secret of ['grant-1', 'params', 'update']) {
+      expect(reported.message).not.toContain(secret)
+    }
   })
 
   it('stamps nothing for a request that never authenticated', async () => {

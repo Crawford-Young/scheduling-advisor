@@ -12,6 +12,7 @@ const limiters = vi.hoisted(() => ({
   oauthRegisterRatelimit: { limit: vi.fn() },
   cimdFetchRatelimit: { limit: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
+  mcpIpRatelimit: { limit: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
@@ -25,6 +26,7 @@ vi.mock('@/lib/report-error', () => ({ reportError }))
 import {
   cimdFetchLimit,
   mcpClientLimit,
+  mcpIpLimit,
   mcpReadLimit,
   mcpTokenLimit,
   mcpWriteLimit,
@@ -136,6 +138,21 @@ describe('revokeLimit', () => {
   it('fails OPEN when the limiter is down: revoking must still work', async () => {
     limiters.oauthRevokeRatelimit.limit.mockImplementation(outage)
     expect(await revokeLimit('203.0.113.9')).toBe('ok')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('mcpIpLimit', () => {
+  it('keys each /api/mcp bearer request by caller IP on its own limiter', async () => {
+    limiters.mcpIpRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpIpLimit('203.0.113.7')).toBe('limited')
+    expect(limiters.mcpIpRatelimit.limit).toHaveBeenCalledWith('mcp:ip:203.0.113.7')
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is down (MCP reads fail open)', async () => {
+    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
+    expect(await mcpIpLimit('203.0.113.7')).toBe('ok')
     expect(reportError).toHaveBeenCalled()
   })
 })

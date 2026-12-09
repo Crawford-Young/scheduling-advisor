@@ -10,6 +10,7 @@ vi.mock('@/server/mcp/endpoint', () => ({ handleMcp }))
 
 const HTTP_OK = 200
 const HTTP_METHOD_NOT_ALLOWED = 405
+const MAX_DURATION_SECONDS = 30
 
 const route = await import('@/app/api/mcp/route')
 
@@ -29,7 +30,11 @@ describe('/api/mcp route', () => {
     expect(response.headers.get('Access-Control-Allow-Origin')).toBeNull()
   })
 
-  it('exports POST and OPTIONS only', () => {
-    expect(Object.keys(route).sort()).toEqual(['OPTIONS', 'POST'])
+  it('caps a request at 30 seconds (maxDuration), so a stuck call cannot hold a function', () => {
+    expect(route.maxDuration).toBe(MAX_DURATION_SECONDS)
+  })
+
+  it('exports POST, OPTIONS and the duration cap only', () => {
+    expect(Object.keys(route).sort()).toEqual(['OPTIONS', 'POST', 'maxDuration'])
   })
 })

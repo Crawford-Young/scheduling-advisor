@@ -6,7 +6,7 @@ Cybond is its own OAuth 2.1 authorization server for the hosted MCP route (cybon
 
 - **Secrets are stored only as SHA-256 hashes.** `hashSecret` (`crypto.ts`) is the only stored or looked-up form of an access token, refresh token or authorization code. Only `tokens.ts` mints, hashes or compares a secret; `store.ts` receives hashes and never sees plaintext. PKCE is S256 only and compared with `timingSafeEqual`.
 - **One statement per step, no transactions** (neon-http). Redeeming a code and rotating a refresh token are each ONE conditional `UPDATE … RETURNING` (or one statement of data-modifying CTEs), so two concurrent redeems give exactly one winner. Ids are chosen in code before the statement. A failure after the spend leaves a spent code or refresh token: the client re-authorizes, which is the safe failure. Code replay and refresh reuse revoke the whole token family: a spent code is checked before its expiry, so a late replay still revokes, and a rotated refresh token revokes whoever presents it, before the client is compared. A re-consent that narrows a grant's scopes revokes its live tokens (`user_revoked`) in the same `upsertGrant` statement, and the access and refresh reads cut a token's scopes to its grant's. Don't split a store function into a read then a write.
-- **Limiter posture is fixed per seam, in `limits.ts` only.** Minting (token endpoint, `oauth-tok:ip:`, per IP only: the body `client_id` is unauthenticated, so a bucket on it would let anyone lock a shared client's users out), DCR (`dcr:ip:`) and CIMD fetches (`cimd:ip:` per caller IP, then `cimd:id:` per full client id, never per host) fail CLOSED on a limiter outage. Revocation and the MCP client, token and read limits fail OPEN; the MCP write limit fails CLOSED. Don't add a limiter call that sets its own posture somewhere else.
+- **Limiter posture is fixed per seam, in `limits.ts` only.** Minting (token endpoint, `oauth-tok:ip:`, per IP only: the body `client_id` is unauthenticated, so a bucket on it would let anyone lock a shared client's users out), DCR (`dcr:ip:`) and CIMD fetches (`cimd:ip:` per caller IP, then `cimd:id:` per full client id, never per host) fail CLOSED on a limiter outage. Revocation and the MCP IP, client, token and read limits fail OPEN; the MCP write limit fails CLOSED. Don't add a limiter call that sets its own posture somewhere else.
 - **CIMD SSRF guard** (`cimd.ts`, `cimd-transport.ts`): the client id is an https URL on port 443 in canonical form, with a path and a host name (no IP literal, no userinfo, no fragment). Every resolved address is checked against the split IPv4/IPv6 block lists, and the request goes to the pinned, checked address. No redirects, 3 s, 16 KiB, `application/json`, and the document's `client_id` must equal the URL exactly. Metadata is cached 5 min to 24 h; errors are not cached. Client ids, DCR or CIMD, are at most 255 characters (`MAX_CLIENT_ID_LENGTH`, `config.ts`, the `oauth_clients_id_length` check). `resolveClient` (`clients.ts`) takes the caller's IP from `/oauth/authorize` (`clientIp`); when the limiter refuses a refetch it answers the stored stale row if there is one, and a refetch that fails for any other reason leaves the client unknown. Tests inject the resolver and transport, so no test makes a network call.
 - **No secret in a URL.** The token and revoke endpoints take form bodies only and refuse any query string (`readForm`); register takes JSON and carries no secret. All three cap the body at 8 KiB and answer `Cache-Control: no-store`. Bearer tokens travel in the `Authorization` header only.
 - **Plain server-only modules.** Nothing in `src/server/oauth` is `'use server'` (each export would become a client-callable endpoint, and `revokeConnection` takes a `userId`), and no client module reaches it through value imports. `tests/unit/server-core-boundary.test.ts` (`src/server/oauth boundary`) enforces both for every file in the folder. The route files under `src/app` are thin and only delegate.
@@ -22,14 +22,26 @@ Cybond is its own OAuth 2.1 authorization server for the hosted MCP route (cybon
 1. **Origin** present → 403 (the allowlist is empty: MCP clients are not browsers).
 2. **Declared size**: `Content-Length` over 64 KiB → 413.
 3. **Query token**: `?access_token=` → 400 (bearer goes in the header only).
-4. **Bearer**: no `Authorization` → 401 with only `resource_metadata`; a bad, revoked or wrong-resource token → the SDK's 401 `invalid_token` challenge.
-5. **Limits**: per client, then per token, then per user (read); each fails OPEN; 429 `Retry-After: 60`.
-6. **Body**: actual size over 64 KiB → 413; not JSON → 400; a JSON-RPC batch → 400 (a batch would pass the per-request limit and the one-call write hooks as one call).
-7. **Serve**: claims come from the verified token row only (a time zone that is not a named zone becomes `UTC`); one stateless SDK server per request, `createMcpServer` makes the actor.
+4. **Bearer present**: no `Authorization` → 401 with only `resource_metadata` (spends no limit).
+5. **Caller IP** (pre-auth, `mcp:ip:` from `clientIp`): over the limit → 429 `Retry-After: 60` before any token lookup, so random `cyb_at_` bearers cannot buy unbounded database reads; fails OPEN.
+6. **Bearer**: a malformed header, or a bad, revoked or wrong-resource token → the SDK's 401 `invalid_token` challenge. A store fault while verifying (any non-`OAuthError`) is reported through `reportRedacted` (`src/server/oauth/report.ts`: no query, params or token hash) before the SDK's generic 500.
+7. **Limits**: per user (read), then per token, then per client; each fails OPEN; 429 `Retry-After: 60`. The client bucket is shared by every user of the client, so a request the user or token limit refuses never spends it.
+8. **Body**: actual size over 64 KiB → 413; not JSON → 400; a JSON-RPC batch → 400 (a batch would pass the per-request limit and the one-call write hooks as one call).
+9. **Serve**: claims come from the verified token row only (a time zone that is not a named zone becomes `UTC`); one stateless SDK server per request, `createMcpServer` makes the actor.
+
+| Limiter (`src/lib/redis.ts`) | Key                | Window    | Outage |
+| ---------------------------- | ------------------ | --------- | ------ |
+| `mcpIpRatelimit`             | `mcp:ip:<ip>`      | 120 / 1 m | open   |
+| `mcpReadRatelimit`           | `mcp:u:<userId>`   | 60 / 1 m  | open   |
+| `mcpTokenRatelimit`          | `mcp:t:<tokenId>`  | 60 / 1 m  | open   |
+| `mcpClientRatelimit`         | `mcp:c:<clientId>` | 600 / 1 m | open   |
+| `mcpWriteRatelimit`          | `mcp-w:u:<userId>` | 20 / 10 m | closed |
+
+The route (`src/app/api/mcp/route.ts`) sets `maxDuration = 30` seconds, so a stuck request cannot hold a function open. No API route here declares `runtime`; the default (Node.js) holds.
 
 **Writes** (the `writeHooks` pair): `beforeWrite` runs the per-user write limit (fails CLOSED), then `reserveAuditRow` opens the audit row with outcome `error`; a refusal or a throw from either means the write does not run. `afterWrite` calls `finishAuditRow` with the outcome and target.
 
-**`last_used_at`** is stamped by `touchGrant` in `after()` once a token verifies, so it never delays or fails the request (errors go to `reportError`); the UPDATE moves it at most every 5 minutes and never on a revoked grant.
+**`last_used_at`** is stamped by `touchGrant` in `after()` once a token verifies, so it never delays or fails the request (errors go to `reportRedacted`; the SDK handler's `onerror` does too, since its errors can quote caller headers); the UPDATE moves it at most every 5 minutes and never on a revoked grant.
 
 **Sweep**: the Trigger.dev task `oauth-sweep` (`src/trigger/oauth-sweep.ts`, daily 03:30 UTC) runs `sweep()` and logs the counts, including audit rows past 90 days. A client made over a day ago with no grant row at all (live or revoked) is deleted: a DCR one at once, a CIMD one once its metadata is a day stale. A grant committing while the sweep runs is the residual race: it can be lost with its client, and the person approves again.
 
