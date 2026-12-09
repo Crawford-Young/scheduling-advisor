@@ -109,6 +109,19 @@ export interface GenerateSeriesSeedsArgs {
    * puts a second occurrence on a day that still holds a kept one.
    */
   readonly keptStartAts?: readonly Date[]
+  /**
+   * The kept occurrences that are all-day (#291), each as its stored span. An
+   * all-day event holds the local 00:00–23:59 of the browser that saved it, so
+   * in another zone its start is not a day boundary in the series' zone and the
+   * start's local day there can be the wrong one. A slot inside a span
+   * (inclusive) is skipped instead, wherever the series' own day boundary falls.
+   */
+  readonly keptAllDaySpans?: readonly KeptSpan[]
+}
+
+export interface KeptSpan {
+  readonly startAt: Date
+  readonly endAt: Date
 }
 
 /** window.from = now, window.to = now + HORIZON_WEEKS weeks. */
@@ -308,6 +321,10 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
   const keptDays = new Set(
     (args.keptStartAts ?? []).map((startAt) => localDayKey(zonedWallClock(timeZone, startAt))),
   )
+  const keptSpans = (args.keptAllDaySpans ?? []).map((span) => ({
+    from: span.startAt.getTime(),
+    to: span.endAt.getTime(),
+  }))
   const highWaterMark = series.generatedThrough ?? EPOCH
   const hour = Math.floor(series.startMinutes / MINUTES_PER_HOUR)
   const minute = series.startMinutes % MINUTES_PER_HOUR
@@ -336,7 +353,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
         t < window.to.getTime() &&
         (series.until === null || t <= series.until.getTime()) &&
         !existingStartAtMs?.has(t) &&
-        !keptDays.has(localDayKey(cursor))
+        !keptDays.has(localDayKey(cursor)) &&
+        !keptSpans.some((span) => t >= span.from && t <= span.to)
       ) {
         seeds.push({
           title: series.title,

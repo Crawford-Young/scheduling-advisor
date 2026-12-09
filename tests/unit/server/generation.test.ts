@@ -23,6 +23,8 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    allDay: 'events.allDay',
     fixed: 'events.fixed',
   },
 }))
@@ -310,7 +312,57 @@ describe('generateEventsForSeries', () => {
     expect(starts).toContain('2026-01-05T10:00:00.000Z')
     expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
     expect(starts).toContain('2026-01-19T10:00:00.000Z')
-    expect(mockSelect).toHaveBeenCalledWith({ startAt: events.startAt, fixed: events.fixed })
+    expect(mockSelect).toHaveBeenCalledWith({
+      startAt: events.startAt,
+      endAt: events.endAt,
+      allDay: events.allDay,
+      fixed: events.fixed,
+    })
+  })
+
+  it('with skipFixedDays, an all-day fixed occurrence set in another zone holds its own span (#291)', async () => {
+    const now = new Date('2026-01-05T05:00:00.000Z')
+    // A New York series, daily at 08:00 (13:00 UTC). From Tokyo the person made
+    // Jan 7 all-day and fixed: 15:00 UTC on the 6th to 14:59 UTC on the 7th. Its
+    // start falls on New York's Jan 6, the day before the one it is seen on.
+    const series = makeSeriesRow({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 8 * 60,
+      timeZone: 'America/New_York',
+    })
+    mockSelectWhere.mockResolvedValueOnce([
+      {
+        startAt: new Date('2026-01-06T15:00:00.000Z'),
+        endAt: new Date('2026-01-07T14:59:00.000Z'),
+        allDay: true,
+        fixed: true,
+      },
+    ])
+
+    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    // 22:00 on Tokyo's Jan 6: the day before the kept one keeps its occurrence.
+    expect(starts).toContain('2026-01-06T13:00:00.000Z')
+    // 22:00 on Tokyo's Jan 7: inside the kept all-day occurrence, so no second one.
+    expect(starts).not.toContain('2026-01-07T13:00:00.000Z')
+  })
+
+  it('with skipFixedDays, an all-day fixed occurrence with no end holds its local day', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z')
+    const series = makeSeriesRow({ freq: 'daily', weekdays: null })
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-06T00:00:00.000Z'), endAt: null, allDay: true, fixed: true },
+    ])
+
+    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).toContain('2026-01-05T10:00:00.000Z')
+    expect(starts).not.toContain('2026-01-06T10:00:00.000Z')
   })
 
   it('without skipFixedDays, a fixed occurrence holds only its own instant: the sweep', async () => {

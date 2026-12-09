@@ -458,6 +458,147 @@ describe('generateSeriesSeeds — kept fixed occurrences (keptStartAts, #285)', 
   })
 })
 
+// #291 case 3. An all-day event stores the BROWSER's local 00:00–23:59 as
+// instants, so its start is not a day boundary in the series' zone when the
+// two zones differ: the start's local day there can be the day before the one
+// the person sees it on. An all-day kept occurrence holds its own span instead.
+describe('generateSeriesSeeds — kept all-day occurrences (keptAllDaySpans, #291)', () => {
+  it('a viewer in another zone: the slot inside the all-day span is the one skipped', () => {
+    // A New York series, daily at 08:00 (13:00 UTC), seen from Tokyo (UTC+9) at
+    // 22:00 each day. The person made Tokyo's Jan 7 occurrence all-day and fixed:
+    // Tokyo 00:00–23:59 on the 7th is 15:00 UTC on the 6th to 14:59 UTC on the 7th.
+    const series = makeSeries({ freq: 'daily', startMinutes: 8 * 60, timeZone: NY })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-05T05:00:00.000Z'),
+      to: new Date('2026-01-09T05:00:00.000Z'),
+    }
+    const keptAllDaySpans = [
+      {
+        startAt: new Date('2026-01-06T15:00:00.000Z'),
+        endAt: new Date('2026-01-07T14:59:00.000Z'),
+      },
+    ]
+    // 13:00 UTC on the 7th is 22:00 on Tokyo's Jan 7, the kept day: skipped.
+    // 13:00 UTC on the 6th is Tokyo's Jan 6, though the span starts on New York's Jan 6.
+    expect(starts(generateSeriesSeeds({ series, window, keptAllDaySpans }))).toEqual([
+      iso('2026-01-05T13:00:00.000Z'),
+      iso('2026-01-06T13:00:00.000Z'),
+      iso('2026-01-08T13:00:00.000Z'),
+    ])
+  })
+
+  it('the span is inclusive at both ends', () => {
+    const series = makeSeries({ freq: 'daily', startMinutes: 0 })
+    const window: GenerationWindow = {
+      from: new Date('2026-01-05T00:00:00.000Z'),
+      to: new Date('2026-01-08T00:00:00.000Z'),
+    }
+    const keptAllDaySpans = [
+      {
+        startAt: new Date('2026-01-06T00:00:00.000Z'),
+        endAt: new Date('2026-01-07T00:00:00.000Z'),
+      },
+    ]
+    expect(starts(generateSeriesSeeds({ series, window, keptAllDaySpans }))).toEqual([
+      iso('2026-01-05T00:00:00.000Z'),
+    ])
+  })
+
+  it('the 25-hour fall-back day is held to its last minute', () => {
+    // New York, Nov 1 2026: 00:00 EDT is 04:00 UTC, 23:59 EST is 04:59 UTC on the 2nd.
+    const series = makeSeries({ freq: 'daily', startMinutes: 23 * 60 + 30, timeZone: NY })
+    const window: GenerationWindow = {
+      from: new Date('2026-10-31T04:00:00.000Z'),
+      to: new Date('2026-11-03T05:00:00.000Z'),
+    }
+    const keptAllDaySpans = [
+      {
+        startAt: new Date('2026-11-01T04:00:00.000Z'),
+        endAt: new Date('2026-11-02T04:59:00.000Z'),
+      },
+    ]
+    expect(starts(generateSeriesSeeds({ series, window, keptAllDaySpans }))).toEqual([
+      iso('2026-11-01T03:30:00.000Z'), // Oct 31, 23:30 EDT
+      iso('2026-11-03T04:30:00.000Z'), // Nov 2, 23:30 EST
+    ])
+  })
+
+  it('the 23-hour spring-forward day holds only itself', () => {
+    // New York, Mar 8 2026: 00:00 EST is 05:00 UTC, 23:59 EDT is 03:59 UTC on the 9th.
+    const series = makeSeries({ freq: 'daily', startMinutes: 23 * 60 + 30, timeZone: NY })
+    const window: GenerationWindow = {
+      from: new Date('2026-03-07T05:00:00.000Z'),
+      to: new Date('2026-03-10T04:00:00.000Z'),
+    }
+    const keptAllDaySpans = [
+      {
+        startAt: new Date('2026-03-08T05:00:00.000Z'),
+        endAt: new Date('2026-03-09T03:59:00.000Z'),
+      },
+    ]
+    expect(starts(generateSeriesSeeds({ series, window, keptAllDaySpans }))).toEqual([
+      iso('2026-03-08T04:30:00.000Z'), // Mar 7, 23:30 EST
+      iso('2026-03-10T03:30:00.000Z'), // Mar 9, 23:30 EDT
+    ])
+  })
+})
+
+// #291: the local-day rule for a TIMED kept occurrence on the two DST nights.
+describe('generateSeriesSeeds — kept occurrences on a DST night (keptStartAts)', () => {
+  const series = makeSeries({ freq: 'daily', startMinutes: 600, timeZone: NY })
+
+  it('spring forward: a start either side of the missing hour holds Mar 8', () => {
+    const window: GenerationWindow = {
+      from: new Date('2026-03-07T05:00:00.000Z'),
+      to: new Date('2026-03-10T04:00:00.000Z'),
+    }
+    const expected = [
+      iso('2026-03-07T15:00:00.000Z'), // EST
+      iso('2026-03-09T14:00:00.000Z'), // EDT
+    ]
+    // 01:30 EST, before the clocks move.
+    const before = [new Date('2026-03-08T06:30:00.000Z')]
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts: before }))).toEqual(expected)
+    // 03:30 EDT, after.
+    const after = [new Date('2026-03-08T07:30:00.000Z')]
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts: after }))).toEqual(expected)
+  })
+
+  it('spring forward: 23:30 the evening before holds Mar 7, not Mar 8', () => {
+    const window: GenerationWindow = {
+      from: new Date('2026-03-07T05:00:00.000Z'),
+      to: new Date('2026-03-10T04:00:00.000Z'),
+    }
+    const keptStartAts = [new Date('2026-03-08T04:30:00.000Z')]
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts }))).toEqual([
+      iso('2026-03-08T14:00:00.000Z'),
+      iso('2026-03-09T14:00:00.000Z'),
+    ])
+  })
+
+  it('fall back: both 01:30s, and 23:30 in the 25th hour, hold Nov 1', () => {
+    const window: GenerationWindow = {
+      from: new Date('2026-10-31T04:00:00.000Z'),
+      to: new Date('2026-11-03T05:00:00.000Z'),
+    }
+    const expected = [
+      iso('2026-10-31T14:00:00.000Z'), // EDT
+      iso('2026-11-02T15:00:00.000Z'), // EST
+    ]
+    const kept = [
+      new Date('2026-11-01T05:30:00.000Z'), // the first 01:30 (EDT)
+      new Date('2026-11-01T06:30:00.000Z'), // the second 01:30 (EST)
+      // 23:30 EST: more than 24 hours after the day's midnight, still Nov 1.
+      new Date('2026-11-02T04:30:00.000Z'),
+    ]
+    for (const startAt of kept) {
+      expect(starts(generateSeriesSeeds({ series, window, keptStartAts: [startAt] }))).toEqual(
+        expected,
+      )
+    }
+  })
+})
+
 // #291 case 2. A pin, not a target: `events` records no original slot for an
 // occurrence, so a kept one the person moved to another day holds the day it
 // sits on now and frees the day it came from. Changing this needs a data-model
