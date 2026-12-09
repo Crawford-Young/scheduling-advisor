@@ -2,11 +2,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The fixed rule against a check-in (cybond-specs#37). `log_check_in` may set
-// a fixed upcoming occurrence to `completed`. If the rule counted only
-// upcoming pending occurrences, that one call would switch it off, and a
-// series delete or edit would then go through. The tools run here over a real
-// drizzle query builder on the pg-proxy driver, so each case reads the SQL
-// that would reach Postgres; `respond` plays the database.
+// a fixed occurrence that has started to `completed`. If the rule counted only
+// upcoming pending occurrences, a completed one would not count, and a series
+// delete or edit would then go through. And a `didnt` sets an event back to
+// `pending`, which is what the app's TTL sweep deletes once it is old enough:
+// the check-in window keeps an agent from doing that to an old event. The
+// tools run here over a real drizzle query builder on the pg-proxy driver, so
+// each case reads the SQL that would reach Postgres; `respond` plays the
+// database.
 
 interface Call {
   readonly sql: string
@@ -35,6 +38,7 @@ vi.mock('@/db', async () => {
 })
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { CHECK_IN_WINDOW_ERROR } from '@/server/core/check-ins'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
 import { FIXED_EVENT_MESSAGE, WRITE_TOOLS } from '@/server/mcp/write-tools'
@@ -42,7 +46,7 @@ import { FIXED_EVENT_MESSAGE, WRITE_TOOLS } from '@/server/mcp/write-tools'
 const USER = 'user-a'
 /** The event the agent names: an occurrence of the series that is not fixed. */
 const NAMED = '11111111-1111-4111-8111-111111111111'
-/** Another occurrence of the same series: fixed, upcoming, and then checked in. */
+/** Another occurrence of the same series: fixed, and then checked in. */
 const FIXED_OCCURRENCE = '22222222-2222-4222-8222-222222222222'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const ACTOR: McpActor = {
@@ -104,13 +108,32 @@ function readsOfAFreeSeries({ sql }: Call): unknown[][] | undefined {
   return undefined
 }
 
+const MS_PER_HOUR = 3_600_000
+const MS_PER_DAY = 24 * MS_PER_HOUR
+/** An instant as Postgres would answer it, `ms` from now. */
+function fromNow(ms: number): string {
+  return new Date(Date.now() + ms).toISOString()
+}
+
+/** The check-in core's read of the event, answered with the given times. */
+function checkInReads(startAt: string, endAt: string | null, ttlDays: number | null = null) {
+  return ({ sql }: Call): unknown[][] => {
+    if (sql.startsWith('select "id", "series_id", "start_at", "end_at" from "events"')) {
+      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt]]
+    }
+    if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
+    if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
+    return sql.startsWith('update "events"') ? [[FIXED_OCCURRENCE]] : []
+  }
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   proxy.calls.length = 0
   proxy.respond = () => []
 })
 
-describe('a check-in on a fixed upcoming occurrence does not switch the fixed rule off', () => {
+describe('a check-in on a fixed occurrence does not switch the fixed rule off', () => {
   /**
    * The database after the check-in: the series' one fixed occurrence is now
    * `completed`. A statement that looks only at upcoming pending rows does
@@ -127,12 +150,8 @@ describe('a check-in on a fixed upcoming occurrence does not switch the fixed ru
   }
 
   it('log did, then a series delete and a series edit: both refused, nothing written', async () => {
-    proxy.respond = ({ sql }) => {
-      if (sql.startsWith('select "id", "series_id", "start_at"')) {
-        return [[FIXED_OCCURRENCE, SERIES, '2099-01-05 10:00:00+00']]
-      }
-      return sql.startsWith('insert into "check_ins"') ? [['check-in-1']] : []
-    }
+    // It started an hour ago: inside the check-in window, where the status write is allowed.
+    proxy.respond = checkInReads(fromNow(-MS_PER_HOUR), fromNow(MS_PER_HOUR))
     const logged = await tool('log_check_in').run(ACTOR, {
       eventId: FIXED_OCCURRENCE,
       answer: 'did',
@@ -217,5 +236,63 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(statements('update "event_series"')).toEqual([
       `update "event_series" set "title" = ?, "updated_at" = ? where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
     ])
+  })
+})
+
+describe('a didnt on an old event does not hand it to the TTL sweep', () => {
+  const WINDOW = [
+    '("events"."start_at" <= ? and ("events"."end_at" >= ?',
+    ' or ("events"."end_at" is null and "events"."start_at" >= ?)))',
+  ].join('')
+
+  async function logDidnt(): Promise<unknown> {
+    return tool('log_check_in').run(ACTOR, { eventId: FIXED_OCCURRENCE, answer: 'didnt' })
+  }
+
+  function expectNothingWritten(): void {
+    expect(statements('insert')).toEqual([])
+    expect(statements('update')).toEqual([])
+    expect(statements('delete')).toEqual([])
+  }
+
+  it('an old completed fixed event, past the person’s TTL: refused, nothing written', async () => {
+    const TTL_DAYS = 7
+    proxy.respond = checkInReads(fromNow(-8 * MS_PER_DAY), fromNow(-8 * MS_PER_DAY), TTL_DAYS)
+
+    expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    expectNothingWritten()
+    // The TTL was read for the actor, and for no one else.
+    const prefs = proxy.calls.find((call) => call.sql.startsWith('select "ttl_days"'))
+    expect(prefs?.params).toEqual([USER])
+  })
+
+  it('an event that ended more than 30 days ago, with TTL off: refused, nothing written', async () => {
+    proxy.respond = checkInReads(fromNow(-31 * MS_PER_DAY), fromNow(-31 * MS_PER_DAY))
+
+    expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    expectNothingWritten()
+  })
+
+  it('an event that has not started: refused, nothing written', async () => {
+    proxy.respond = checkInReads(fromNow(MS_PER_DAY), null)
+
+    expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    expectNothingWritten()
+  })
+
+  it('inside the window the status UPDATE carries the window itself', async () => {
+    proxy.respond = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+
+    expect(await logDidnt()).toMatchObject({ outcome: 'ok' })
+    expect(statements('update')).toEqual([
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW}) returning "id"`,
+    ])
+  })
+
+  it('an event that left the window after the read: the UPDATE writes no row, and it is refused', async () => {
+    const reads = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+    proxy.respond = (call) => (call.sql.startsWith('update "events"') ? [] : reads(call))
+
+    expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
   })
 })

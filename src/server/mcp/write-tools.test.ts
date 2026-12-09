@@ -45,7 +45,12 @@ import {
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
 } from '@/lib/schemas/event-bulk'
-import { EVENT_HAS_NO_TIME, EVENT_NOT_FOUND, saveDayCheckInFor } from '@/server/core/check-ins'
+import {
+  CHECK_IN_WINDOW_ERROR,
+  EVENT_HAS_NO_TIME,
+  EVENT_NOT_FOUND,
+  saveDayCheckInFor,
+} from '@/server/core/check-ins'
 import { setDayRatingFor } from '@/server/core/day-ratings'
 import {
   FIXED_EVENT_ERROR,
@@ -573,9 +578,12 @@ describe('log_check_in', () => {
 
     const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' })
 
-    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(USER_A, {
-      entries: [{ eventId: A_EVENT, answer: 'didnt' }],
-    })
+    // The window keeps a didnt on an old event from handing it to the TTL sweep.
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+      USER_A,
+      { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
+      { withinCheckInWindow: true },
+    )
     expect(answer).toEqual({
       outcome: 'ok',
       data: { savedAt: '2026-12-09T02:00:00.000Z', untrustedFields: [] },
@@ -587,13 +595,15 @@ describe('log_check_in', () => {
 
     const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'did', note: 'Felt off' })
 
-    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(USER_A, {
-      entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }],
-    })
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+      USER_A,
+      { entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }] },
+      { withinCheckInWindow: true },
+    )
     expect(JSON.stringify(answer)).not.toContain('Felt off')
   })
 
-  it.each([EVENT_NOT_FOUND, EVENT_HAS_NO_TIME, SESSION_CHECK_IN_ERROR])(
+  it.each([EVENT_NOT_FOUND, EVENT_HAS_NO_TIME, SESSION_CHECK_IN_ERROR, CHECK_IN_WINDOW_ERROR])(
     'passes on the core refusal it knows: %s',
     async (sentence) => {
       cores.saveDayCheckInFor.mockResolvedValue({ error: sentence })
