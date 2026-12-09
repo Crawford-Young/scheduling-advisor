@@ -221,7 +221,7 @@ test.describe('at 1280px', () => {
     await pickInSidebar(page, otherDayThisWeek(today))
     await expect.poll(async () => (await marks(headers)).filter(Boolean).length).toBe(1)
 
-    await page.getByRole('button', { name: 'Today' }).click()
+    await page.getByRole('button', { name: 'Today', exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`[?&]date=${today}(&|$)`))
     await expect.poll(async () => (await marks(headers)).some(Boolean)).toBe(false)
 

@@ -14,6 +14,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { fabOverlaps } from '../support/fab-overlap'
 
 // Owner phone QA: "can scroll under the bottom navigation". The (app) shell's
 // content padding must follow a long page's content, so its last element ends
@@ -48,6 +49,8 @@ const test = base.extend<{ readonly userId: string }>({
 
 const PHONE = { width: 375, height: 667 } as const
 const DESKTOP = { width: 1280, height: 800 } as const
+// A short desktop window: more of every page sits below the fold (#215).
+const SHORT_DESKTOP = { width: 1280, height: 600 } as const
 // Inside the band (md to 1088px) where the fab overlaps a page's last row.
 const TABLET = { width: 900, height: 800 } as const
 // The gap every long page keeps under its last element: the phone gutter.
@@ -60,8 +63,9 @@ const SUBPIXEL_PX = 0.5
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 // One try at a pre-hydration pick before retrying it.
 const HYDRATION_ATTEMPT_TIMEOUT_MS = 1_000
-const TODAY = new Date().toISOString().slice(0, 10)
-const MONTH_ROUTE = `/calendar?view=month&date=${TODAY}`
+// Titles must not carry the date: a run that crosses midnight UTC would give
+// each worker a different title, and Playwright then finds no such test.
+const MONTH_ROUTE = '/calendar?view=month'
 const LONG_ROUTES = ['/events', '/settings', MONTH_ROUTE] as const
 const TAB_BAR = 'nav[aria-label="Main"]'
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
@@ -120,6 +124,12 @@ async function capture(page: Page, name: string): Promise<void> {
   await page.screenshot({ path: `${SCREENSHOT_DIR}/${name}.png`, caret: 'initial' })
 }
 
+/** The URL to open for a route; Month is pinned to today, read at run time. */
+function urlFor(route: string): string {
+  if (route !== MONTH_ROUTE) return route
+  return `${MONTH_ROUTE}&date=${new Date().toISOString().slice(0, 10)}`
+}
+
 function slug(route: string): string {
   return route.split('?')[0]!.replace(/\W+/g, '-').replace(/^-|-$/g, '')
 }
@@ -132,7 +142,7 @@ test.describe('phone 375x667', () => {
       page,
     }) => {
       test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await page.goto(route)
+      await page.goto(urlFor(route))
       const tabBar = page.locator(TAB_BAR)
       await expect(tabBar).toBeVisible()
       await settle(page)
@@ -166,29 +176,39 @@ test.describe('phone 375x667', () => {
   })
 })
 
+for (const viewport of [DESKTOP, SHORT_DESKTOP]) {
+  test.describe(`desktop ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport })
+
+    for (const [label, route] of [
+      ['/events', '/events'],
+      ['Month', MONTH_ROUTE],
+    ] as const) {
+      test(`${label}: scrolled to the end, the Cy fab covers nothing`, async ({ page }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+        await page.goto(urlFor(route))
+        const fab = page.getByRole('button', { name: 'Open Cy' })
+        await expect(fab).toBeVisible()
+        await settle(page)
+        const fabTop = (await fab.boundingBox())!.y
+
+        await expect
+          .poll(async () => {
+            const { contentBottom } = await measureClearance(page)
+            return fabTop - contentBottom
+          })
+          .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
+        // Only a page longer than the screen can show the bug.
+        expect((await measureClearance(page)).scrollRange).toBeGreaterThan(0)
+        expect(await fabOverlaps(page)).toEqual([])
+        await capture(page, `content-clearance-${viewport.width}x${viewport.height}-${slug(route)}`)
+      })
+    }
+  })
+}
+
 test.describe('desktop 1280x800', () => {
   test.use({ viewport: DESKTOP })
-
-  for (const route of ['/events', MONTH_ROUTE]) {
-    test(`${route}: scrolled to the end, the Cy fab covers nothing`, async ({ page }) => {
-      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
-      await page.goto(route)
-      const fab = page.getByRole('button', { name: 'Open Cy' })
-      await expect(fab).toBeVisible()
-      await settle(page)
-      const fabTop = (await fab.boundingBox())!.y
-
-      await expect
-        .poll(async () => {
-          const { contentBottom } = await measureClearance(page)
-          return fabTop - contentBottom
-        })
-        .toBeGreaterThanOrEqual(MIN_CLEARANCE_PX - SUBPIXEL_PX)
-      // Only a page longer than the screen can show the bug.
-      expect((await measureClearance(page)).scrollRange).toBeGreaterThan(0)
-      await capture(page, `content-clearance-1280-${slug(route)}`)
-    })
-  }
 
   test('chat with a long history fills the shell, with no fab clearance under it', async ({
     page,
@@ -207,8 +227,8 @@ test.describe('desktop 1280x800', () => {
 
 // From md to the 1088px the sidebar and centred content leave, the fab sits
 // over a page's last row; a sticky action bar lifts the fab by its own height,
-// so Settings keeps the fab clearance above its bar. The session page does
-// not (its sticky details column would clip at short heights, #215).
+// so Settings keeps the fab clearance above its bar, and so does the session
+// page (#215, pinned in session.spec.ts with the seeded plan).
 test.describe('tablet 900x800, with a sticky action bar', () => {
   test.use({ viewport: TABLET })
 
