@@ -16,6 +16,12 @@ import type { HabitSuggestion } from '@/lib/goals/templates'
 const ALL_DAY_START = 'T00:00'
 const ALL_DAY_END = 'T23:59'
 const NOT_LINKED = ' (created, but not linked to this goal)'
+/**
+ * Goals are owner-only and this event carries the goal's title, so it is never
+ * left to the person's default visibility, which may put it on their profile.
+ * They can share it from the event itself.
+ */
+const DONE_EVENT_VISIBILITY = 'private'
 
 export interface DoneEventPlan {
   readonly title: string
@@ -67,6 +73,7 @@ async function addDoneEvent(goalId: string, plan: DoneEventPlan): Promise<string
       startAt: new Date(`${plan.date}${ALL_DAY_START}`).toISOString(),
       endAt: new Date(`${plan.date}${ALL_DAY_END}`).toISOString(),
       allDay: true,
+      visibility: DONE_EVENT_VISIBILITY,
     }),
   )
   if (eventId === null) return name

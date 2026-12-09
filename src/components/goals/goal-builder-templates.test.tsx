@@ -202,6 +202,7 @@ describe('GoalBuilder: starting from templates', () => {
       startAt: new Date(2027, 9, 10, 0, 0).toISOString(),
       endAt: new Date(2027, 9, 10, 23, 59).toISOString(),
       allDay: true,
+      visibility: 'private',
     })
     expect(setDoneEventMock).toHaveBeenCalledExactlyOnceWith({
       goalId: GOAL_ID,

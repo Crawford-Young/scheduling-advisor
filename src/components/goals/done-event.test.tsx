@@ -116,6 +116,9 @@ describe('DoneEvent', () => {
       startAt: new Date(2027, 3, 11, 0, 0).toISOString(),
       endAt: new Date(2027, 3, 11, 23, 59).toISOString(),
       allDay: true,
+      // Goals are owner-only: the event carries the goal's title, so it is never
+      // left to the person's default visibility, which may be public.
+      visibility: 'private',
     })
     expect(setDoneEventMock).toHaveBeenCalledExactlyOnceWith({ goalId: GOAL_ID, eventId: NEW_ID })
   })
