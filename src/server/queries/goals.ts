@@ -12,6 +12,7 @@ import {
   measureEntries,
   measures,
   users,
+  type SHARE_LEVELS,
 } from '@/db/schema'
 import { localDateKey } from '@/lib/check-in-prompt'
 import type { StatusEntry, StatusGoal, StatusTarget } from '@/lib/goals/status'
@@ -55,6 +56,8 @@ export interface OwnerGoal extends StatusGoal {
   readonly title: string
   readonly archivedAt: Date | null
   readonly kind: GoalKind
+  /** What the owner's accepted friends see of it (slice 5); only `progress` is shared in v1. */
+  readonly shareLevel: (typeof SHARE_LEVELS)[number]
   /** Null when the goal has none (or it was deleted: the FK nulls the id). */
   readonly doneEvent: OwnerDoneEvent | null
   /** In display order. */
@@ -111,6 +114,7 @@ const goalColumns = {
   archivedAt: goals.archivedAt,
   kind: goals.kind,
   doneEventId: goals.doneEventId,
+  shareLevel: goals.shareLevel,
 }
 
 const measureColumns = {

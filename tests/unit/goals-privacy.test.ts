@@ -7,7 +7,9 @@ import { describe, expect, it } from 'vitest'
 // slice 5, through one field-by-field query), so none of those modules may
 // import the owner-only goal modules or name the goal tables from the schema.
 // Cy's read tool (slice 4) arrives only through `src/server/queries/cy-goals.ts`,
-// a session-bound module whose shapes are built field by field. The check is import-based rather than a bare
+// a session-bound module whose shapes are built field by field. Friends see a
+// shared goal's progress (slice 5) only through `src/server/queries/friend-goals.ts`,
+// which only the profile page may import. The check is import-based rather than a bare
 // word match, so prose such as "your goals" in a prompt never trips it.
 
 const ROOT = path.resolve(__dirname, '../..')
@@ -38,15 +40,29 @@ const CROSS_USER_AND_CY_PATHS = [
 const CONFIRM_CARD = 'src/components/chat/measure-proposal-card.tsx'
 const CONFIRM_IMPORT = "import { logMeasureEntry } from '@/server/actions/measures'"
 
-/** A file's source as the scan reads it: the card's one allowed import removed. */
+// The one cross-user goal read (slice 5): the profile page imports the two
+// friend-goals loaders, and only that line in only that file is taken out.
+const PROFILE_PAGE = 'src/app/(app)/u/[username]/page.tsx'
+const FRIEND_GOALS = 'src/server/queries/friend-goals.ts'
+const FRIEND_GOALS_IMPORT =
+  "import { getFriendGoalPreview, getFriendGoalProgress } from '@/server/queries/friend-goals'"
+
+/** Each file's one allowed goal import. */
+const ALLOWED_IMPORT: ReadonlyMap<string, string> = new Map([
+  [CONFIRM_CARD, CONFIRM_IMPORT],
+  [PROFILE_PAGE, FRIEND_GOALS_IMPORT],
+])
+
+/** A file's source as the scan reads it: its one allowed import, if any, removed. */
 function scannedSource(file: string): string {
   const source = readFileSync(file, 'utf8')
-  return path.relative(ROOT, file) === CONFIRM_CARD ? source.replace(CONFIRM_IMPORT, '') : source
+  const allowed = ALLOWED_IMPORT.get(path.relative(ROOT, file))
+  return allowed === undefined ? source : source.replace(allowed, '')
 }
 
-/** The owner-only goal modules (queries, actions, habit links, check-in values, batch writes). */
+/** The goal modules (owner queries, the friend read, actions, habit links, check-in values, batch writes). */
 const GOAL_MODULE =
-  /(?:from|import\()\s*['"]@\/server\/(?:queries\/goals|actions\/(?:goals|goal-links|measures|check-in-measures)|goal-writes)['"]/
+  /(?:from|import\()\s*['"]@\/server\/(?:queries\/(?:friend-)?goals|actions\/(?:goals|goal-links|measures|check-in-measures)|goal-writes)['"]/
 const GOAL_TABLES: ReadonlySet<string> = new Set([
   'goals',
   'measures',
@@ -145,8 +161,37 @@ describe('goals privacy', () => {
     expect(readers).toEqual(['src/lib/chat/tools.ts'])
   })
 
+  it('the profile page holds the one friend-goals import, and no other source file has it', () => {
+    const page = readFileSync(path.join(ROOT, PROFILE_PAGE), 'utf8')
+    expect(page.split(FRIEND_GOALS_IMPORT)).toHaveLength(2)
+    expect(goalReach(page.replace(FRIEND_GOALS_IMPORT, ''))).toBeNull()
+    const importers = sourceFiles('src')
+      .filter((file) => /['"]@\/server\/queries\/friend-goals['"]/.test(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(ROOT, file))
+    expect(importers).toEqual([PROFILE_PAGE])
+  })
+
+  it('the page exception is one import wide: a widened or second goal import is still caught', () => {
+    const second = `${FRIEND_GOALS_IMPORT}\nimport { getGoals } from '@/server/queries/goals'`
+    expect(goalReach(second.replace(FRIEND_GOALS_IMPORT, ''))).not.toBeNull()
+    const widened =
+      "import { getFriendGoalPreview, getFriendGoalProgress, sharedGoals } from '@/server/queries/friend-goals'"
+    expect(goalReach(widened.replace(FRIEND_GOALS_IMPORT, ''))).not.toBeNull()
+    const dynamic = `${FRIEND_GOALS_IMPORT}\nconst m = await import('@/server/queries/friend-goals')`
+    expect(goalReach(dynamic.replace(FRIEND_GOALS_IMPORT, ''))).not.toBeNull()
+  })
+
+  it('the friend goal read is a plain module, never a server action', () => {
+    const source = readFileSync(path.join(ROOT, FRIEND_GOALS), 'utf8')
+    expect(source).not.toMatch(/['"]use server['"]/)
+    expect(source).not.toMatch(/['"]use client['"]/)
+    expect(source).toMatch(/export async function getFriendGoalProgress\(profileUserId: string\)/)
+    expect(source).toMatch(/export async function getFriendGoalPreview\(\)/)
+  })
+
   it.each([
     "import { getGoals } from '@/server/queries/goals'",
+    "import { getFriendGoalProgress } from '@/server/queries/friend-goals'",
     "import { createGoal } from '@/server/actions/goals'",
     "import { logMeasureEntry } from '@/server/actions/measures'",
     "import { linkSeries } from '@/server/actions/goal-links'",

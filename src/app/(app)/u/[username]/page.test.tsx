@@ -7,6 +7,8 @@ const getProfileByUsernameMock = vi.fn()
 const getProfileWeekEventsMock = vi.fn()
 const getFriendPreviewWeekEventsMock = vi.fn()
 const getFriendshipBetweenMock = vi.fn()
+const getFriendGoalProgressMock = vi.fn()
+const getFriendGoalPreviewMock = vi.fn()
 const resolveWeekStartMock = vi.fn()
 const notFoundMock = vi.fn(() => {
   throw new Error('NOT_FOUND')
@@ -66,6 +68,11 @@ vi.mock('@/server/queries/profile', () => ({
   getProfileByUsername: (...args: unknown[]) => getProfileByUsernameMock(...args),
   getProfileWeekEvents: (...args: unknown[]) => getProfileWeekEventsMock(...args),
   getFriendPreviewWeekEvents: (...args: unknown[]) => getFriendPreviewWeekEventsMock(...args),
+}))
+
+vi.mock('@/server/queries/friend-goals', () => ({
+  getFriendGoalProgress: (...args: unknown[]) => getFriendGoalProgressMock(...args),
+  getFriendGoalPreview: (...args: unknown[]) => getFriendGoalPreviewMock(...args),
 }))
 
 vi.mock('@/components/profile/friend-preview-banner', () => ({
@@ -174,6 +181,8 @@ describe('ProfilePage', () => {
     getProfileWeekEventsMock.mockResolvedValue([])
     getFriendPreviewWeekEventsMock.mockReset().mockResolvedValue([])
     getFriendshipBetweenMock.mockResolvedValue(null)
+    getFriendGoalProgressMock.mockReset().mockResolvedValue([])
+    getFriendGoalPreviewMock.mockReset().mockResolvedValue([])
   })
 
   it('redirects to /login when unauthenticated', async () => {
@@ -385,6 +394,74 @@ describe('ProfilePage', () => {
       expect(getFriendPreviewWeekEventsMock).not.toHaveBeenCalled()
       expect(getProfileWeekEventsMock).toHaveBeenCalled()
       expect(screen.queryByTestId('friend-preview-banner')).not.toBeInTheDocument()
+    })
+  })
+  // cybond-specs#39 slice 5: a shared goal's progress, to accepted friends only.
+  describe('Goals section', () => {
+    const SHARED = [
+      { title: 'Run every week', status: 'On track', progressPercent: 60, targetDate: null },
+    ]
+
+    it("reads the owner's shared goals for a non-owner by the profile id alone", async () => {
+      authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: false }))
+      getFriendGoalProgressMock.mockResolvedValue(SHARED)
+
+      render(await ProfilePage(pageArgs('ada')))
+
+      expect(getFriendGoalProgressMock).toHaveBeenCalledWith('owner-1')
+      expect(getFriendGoalPreviewMock).not.toHaveBeenCalled()
+      const section = screen.getByRole('region', { name: 'Goals' })
+      expect(within(section).getByText('Run every week')).toBeInTheDocument()
+      expect(within(section).getByText('60% there')).toBeInTheDocument()
+    })
+
+    it('shows the owner the same section in the ?as=friend preview', async () => {
+      authMock.mockResolvedValue({ user: { id: 'owner-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: true }))
+      getFriendGoalPreviewMock.mockResolvedValue(SHARED)
+
+      render(await ProfilePage(pageArgs('ada', undefined, 'friend')))
+
+      expect(getFriendGoalPreviewMock).toHaveBeenCalledWith()
+      expect(getFriendGoalProgressMock).not.toHaveBeenCalled()
+      expect(screen.getByRole('region', { name: 'Goals' })).toHaveTextContent('Run every week')
+    })
+
+    it('never previews for a non-owner who sends ?as=friend', async () => {
+      authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: false }))
+
+      await ProfilePage(pageArgs('ada', undefined, 'friend'))
+
+      expect(getFriendGoalPreviewMock).not.toHaveBeenCalled()
+      expect(getFriendGoalProgressMock).toHaveBeenCalledWith('owner-1')
+    })
+
+    it('renders no Goals section, heading or placeholder when nothing is shared', async () => {
+      authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: false }))
+
+      render(await ProfilePage(pageArgs('ada')))
+
+      expect(screen.queryByRole('region', { name: 'Goals' })).not.toBeInTheDocument()
+      expect(screen.queryByText(/goals/i)).not.toBeInTheDocument()
+    })
+
+    it('places the section between the header and the week view', async () => {
+      authMock.mockResolvedValue({ user: { id: 'viewer-1' } })
+      getProfileByUsernameMock.mockResolvedValue(makeIdentity({ id: 'owner-1', isOwner: false }))
+      getFriendGoalProgressMock.mockResolvedValue(SHARED)
+
+      render(await ProfilePage(pageArgs('ada')))
+
+      const section = screen.getByRole('region', { name: 'Goals' })
+      const header = screen.getByTestId('profile-header')
+      const week = screen.getByTestId('profile-week-view')
+      expect(
+        header.compareDocumentPosition(section) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy()
+      expect(section.compareDocumentPosition(week) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
   })
 })

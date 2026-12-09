@@ -51,6 +51,7 @@ const WITH_GOAL: OwnerGoals = {
       startedOn: '2027-02-14',
       targetDate: null,
       kind: 'ongoing',
+      shareLevel: 'private',
       doneEvent: null,
       archivedAt: null,
       links: [],

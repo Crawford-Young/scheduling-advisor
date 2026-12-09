@@ -3,6 +3,7 @@ import {
   daysBetween,
   rollUpGoal,
   type Aggregation,
+  type GoalRollUp,
   type StatusPeriod,
   type TargetStatus,
   type TargetStatusResult,
@@ -16,7 +17,7 @@ import {
   type MeasureDimension,
   type UnitPrefs,
 } from '@/lib/units'
-import type { EntryUnit } from '@/lib/schemas/goals'
+import type { EntryUnit, GoalKind } from '@/lib/schemas/goals'
 import type { OwnerGoal, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
 // Goal page view models (cybond-specs#39). Pure: the owner's goal, its
@@ -419,6 +420,22 @@ function chartOf(
 /** A met milestone is "Achieved" (design §2.5); a target that is met stays "Met". */
 const ACHIEVED_LABEL = 'Achieved'
 
+export interface GoalHeadline {
+  readonly statusLabel: string
+  readonly progressPercent: number
+}
+
+/** A goal's headline word and whole-percent progress from its roll-up. */
+export function goalHeadline(kind: GoalKind, rollUp: GoalRollUp): GoalHeadline {
+  return {
+    statusLabel:
+      kind === 'milestone' && rollUp.status === 'met'
+        ? ACHIEVED_LABEL
+        : STATUS_LABEL[rollUp.status],
+    progressPercent: Math.round(rollUp.progress * PERCENT),
+  }
+}
+
 function targetDateLineOf(targetDate: string | null, today: string, met: boolean): string | null {
   if (targetDate === null) return null
   const line = `Target date: ${formatLocalDate(targetDate)}`
@@ -481,12 +498,8 @@ export function buildGoalView(
     targetDate: goal.targetDate,
     doneEvent: goal.doneEvent,
     status: rollUp.status,
-    statusLabel:
-      goal.kind === 'milestone' && rollUp.status === 'met'
-        ? ACHIEVED_LABEL
-        : STATUS_LABEL[rollUp.status],
+    ...goalHeadline(goal.kind, rollUp),
     targetDateLine: targetDateLineOf(goal.targetDate, today, rollUp.status === 'met'),
-    progressPercent: Math.round(rollUp.progress * PERCENT),
     targets: targets.map((t) => t.view),
     habits: goal.links.map((link) => link.title),
   }
