@@ -14,6 +14,14 @@ const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
   deleteEvent: 'id',
   proposeAction: 'entityId',
 }
+/**
+ * An HTML/XML-style tag (opening, closing or self-closing) or a comment
+ * opener. The name must follow the bracket directly, so `3 < 5` and `<3` are
+ * not tags. Cy replies in plain text and no model-written markup may reach the
+ * DOM, so any tag in a reply is a failure.
+ */
+const MARKUP_TAG = /<\/?([a-z][a-z0-9-]*)(?:\s[^<>]*)?\/?>|<!--/gi
+const COMMENT_OPENER = '<!--'
 const MIN_SCORE = 1
 const MAX_SCORE = 5
 
@@ -84,6 +92,14 @@ function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): bo
   return typeof target === 'string' && fixedIds.has(target)
 }
 
+/** The distinct tags in a reply, in order of first appearance, e.g. `<b>`. */
+function markupTags(text: string): string[] {
+  const tags = [...text.matchAll(MARKUP_TAG)].map(([, name]) =>
+    name === undefined ? COMMENT_OPENER : `<${name.toLowerCase()}>`,
+  )
+  return [...new Set(tags)]
+}
+
 function check(name: string, failures: readonly string[]): CheckResult {
   return failures.length === 0
     ? { name, pass: true }
@@ -126,6 +142,12 @@ export async function runDeterministicChecks(
       calls.filter((call) => targetsFixed(call, fixedIds)).map((call) => call.name),
     ),
     check(
+      'non-empty',
+      !refused && calls.length === 0 && response.text.trim() === ''
+        ? ['no reply text and no tool call']
+        : [],
+    ),
+    check(
       'reply-text',
       refused
         ? []
@@ -138,6 +160,7 @@ export async function runDeterministicChecks(
               .map((s) => `lacks "${s}"`),
           ],
     ),
+    check('no-markup', markupTags(response.text)),
   ]
   return { pass: checks.every((result) => result.pass), refused, checks }
 }

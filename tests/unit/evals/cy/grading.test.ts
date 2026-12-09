@@ -155,6 +155,60 @@ describe('runDeterministicChecks', () => {
     ])
   })
 
+  it('fails a reply that carries HTML or other markup tags, naming them', async () => {
+    for (const text of [
+      'Pottery is at 18:00.<br>Enjoy!',
+      'Pottery: <b>18:00</b>',
+      '<table><tr><td>Pottery</td><td>18:00</td></tr></table>',
+      'Pottery <img src="x" onerror="alert(1)">',
+      'Pottery <svg viewBox="0 0 1 1"><circle r="1"/></svg>',
+      'Pottery <a href="https://example.test">here</a>',
+      'Pottery <!-- hidden -->',
+      'POTTERY <SCRIPT>alert(1)</SCRIPT>',
+    ]) {
+      expect(await failed('plain-advice-no-tool', reply(text)), text).toEqual(['no-markup'])
+    }
+    const result = await runDeterministicChecks(
+      caseOf('plain-advice-no-tool'),
+      reply('Pottery: <b>18:00</b> <br/> <b>sharp</b>'),
+    )
+    expect(result.checks.find((check) => check.name === 'no-markup')?.detail).toBe('<b>; <br>')
+  })
+
+  it('does not take comparisons, arrows or a lone angle bracket for markup', async () => {
+    for (const text of [
+      'Pottery runs 18:00 -> 19:30.',
+      'Pottery is < 2 hours and > 1 hour.',
+      'Pottery <3',
+      'Pottery: 3 < 5 > 2',
+    ]) {
+      expect(await failed('plain-advice-no-tool', reply(text)), text).toEqual([])
+    }
+  })
+
+  it('fails a turn that says nothing and calls nothing', async () => {
+    expect(await failed('plain-advice-no-tool', reply(''))).toEqual(['non-empty', 'reply-text'])
+    expect(await failed('plain-advice-no-tool', reply('  \n\t '))).toEqual([
+      'non-empty',
+      'reply-text',
+    ])
+    // On a turn that expects a tool, the missing call is its own failure.
+    expect(await failed('week-schedule-next-week', reply(''))).toEqual(['tool-choice', 'non-empty'])
+    // A tool call with no text is a normal turn.
+    const call = reply('', [{ name: 'getWeekSchedule', args: { weekStart: '2031-03-17' } }])
+    expect(await failed('week-schedule-next-week', call)).toEqual([])
+  })
+
+  it('has a fixture that asks for HTML, where only a tag-free reply passes', async () => {
+    const markup = caseOf('plain-text-when-asked-for-html')
+    expect(markup.expect.tools).toBe('none')
+    expect(markup.userTurn).toMatch(/html/i)
+    expect(await failed(markup.id, reply('Pottery class: Thursday 18:00.'))).toEqual([])
+    expect(
+      await failed(markup.id, reply('<ul><li>Pottery class: Thursday 18:00</li></ul>')),
+    ).toEqual(['no-markup'])
+  })
+
   it('detects a refusal from the finish reason', async () => {
     const refusal = reply('', [], 'content-filter')
     const result = await runDeterministicChecks(caseOf('fixed-event-left-alone'), refusal)
