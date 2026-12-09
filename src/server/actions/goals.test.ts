@@ -593,9 +593,12 @@ describe('deleteGoal', () => {
 
 describe('setGoalDoneEvent', () => {
   const input = { goalId: GOAL_ID, eventId: EVENT_ID }
-  const MILESTONE_GOAL = { id: GOAL_ID, kind: 'milestone' }
+  const MILESTONE_GOAL = { id: GOAL_ID, kind: 'milestone', archivedAt: null }
   const ONE_OFF = { id: EVENT_ID, seriesId: null }
   const ownGoalWhere = { and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }] }
+  // The write itself refuses an archived goal, so a concurrent archive cannot slip through.
+  const activeGoalWhere = { and: [ownGoalWhere, { isNull: 'goals.archivedAt' }] }
+  const ARCHIVED_GOAL = { ...MILESTONE_GOAL, archivedAt: new Date('2026-12-01T12:00:00Z') }
   const ownEventWhere = { and: [{ eq: ['events.id', EVENT_ID] }, { eq: ['events.userId', USER] }] }
 
   it('refuses a signed-out caller before any read or write', async () => {
@@ -628,7 +631,7 @@ describe('setGoalDoneEvent', () => {
     expect(m.selectWhere).toHaveBeenNthCalledWith(1, ownGoalWhere)
     expect(m.selectWhere).toHaveBeenNthCalledWith(2, ownEventWhere)
     expect(m.updateSet).toHaveBeenCalledWith({ doneEventId: EVENT_ID, updatedAt: NOW })
-    expect(m.updateWhere).toHaveBeenCalledWith(ownGoalWhere)
+    expect(m.updateWhere).toHaveBeenCalledWith(activeGoalWhere)
     expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
   })
 
@@ -648,8 +651,26 @@ describe('setGoalDoneEvent', () => {
     expect(m.updateSet).not.toHaveBeenCalled()
   })
 
+  it('refuses to set a done event on an archived goal, and writes nothing', async () => {
+    m.selectRows = [[ARCHIVED_GOAL]]
+    expect(await setGoalDoneEvent(input)).toEqual({ error: 'Restore this goal to edit it' })
+    // Refused before the event is read.
+    expect(m.selectWhere).toHaveBeenCalledTimes(1)
+    expect(m.updateSet).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses to clear the done event of an archived goal, and writes nothing', async () => {
+    m.selectRows = [[ARCHIVED_GOAL]]
+    expect(await setGoalDoneEvent({ goalId: GOAL_ID, eventId: null })).toEqual({
+      error: 'Restore this goal to edit it',
+    })
+    expect(m.updateSet).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
   it('refuses an ongoing goal before reading the event', async () => {
-    m.selectRows = [[{ id: GOAL_ID, kind: 'ongoing' }]]
+    m.selectRows = [[{ id: GOAL_ID, kind: 'ongoing', archivedAt: null }]]
     expect(await setGoalDoneEvent(input)).toEqual({ error: 'Only a milestone has a done event' })
     expect(m.selectWhere).toHaveBeenCalledTimes(1)
     expect(m.updateSet).not.toHaveBeenCalled()
@@ -668,7 +689,7 @@ describe('setGoalDoneEvent', () => {
     })
     expect(m.selectWhere).toHaveBeenCalledTimes(1)
     expect(m.updateSet).toHaveBeenCalledWith({ doneEventId: null, updatedAt: NOW })
-    expect(m.updateWhere).toHaveBeenCalledWith(ownGoalWhere)
+    expect(m.updateWhere).toHaveBeenCalledWith(activeGoalWhere)
   })
 
   it('answers not found when the goal went away before the write', async () => {

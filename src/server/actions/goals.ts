@@ -85,6 +85,11 @@ function ownGoal(userId: string, id: string): ReturnType<typeof and> {
   return and(eq(goals.id, id), eq(goals.userId, userId))
 }
 
+/** The caller's goal while it is not archived: what a write to an editable goal matches. */
+function ownActiveGoal(userId: string, id: string): ReturnType<typeof and> {
+  return and(ownGoal(userId, id), isNull(goals.archivedAt))
+}
+
 async function activeGoalsFull(userId: string): Promise<boolean> {
   const active = await db.$count(goals, and(eq(goals.userId, userId), isNull(goals.archivedAt)))
   return active >= MAX_ACTIVE_GOALS
@@ -392,7 +397,9 @@ export async function deleteGoal(input: unknown): Promise<GoalResult> {
  * goal), or clears it with `eventId: null`. The goal is read back as the
  * caller's own milestone and the event as the caller's own one-off, because
  * the `done_event_id` FK alone is not user-scoped; someone else's goal or
- * event reads as not found and nothing is written.
+ * event reads as not found and nothing is written. An archived goal is refused,
+ * set or clear, as `updateGoal` refuses it, and the write itself matches only a
+ * goal that is not archived, so one archived after the read is left alone.
  */
 export async function setGoalDoneEvent(input: unknown): Promise<DoneEventResult> {
   const caller = await signedInUser()
@@ -404,11 +411,12 @@ export async function setGoalDoneEvent(input: unknown): Promise<DoneEventResult>
 
   try {
     const [goal] = await db
-      .select({ id: goals.id, kind: goals.kind })
+      .select({ id: goals.id, kind: goals.kind, archivedAt: goals.archivedAt })
       .from(goals)
       .where(ownGoal(userId, goalId))
       .limit(1)
     if (!goal) return NOT_FOUND
+    if (goal.archivedAt !== null) return GOAL_ARCHIVED
     if (goal.kind !== 'milestone') return NOT_MILESTONE
     if (eventId !== null) {
       const [event] = await db
@@ -422,7 +430,7 @@ export async function setGoalDoneEvent(input: unknown): Promise<DoneEventResult>
     const rows = await db
       .update(goals)
       .set({ doneEventId: eventId, updatedAt: new Date() })
-      .where(ownGoal(userId, goalId))
+      .where(ownActiveGoal(userId, goalId))
       .returning({ id: goals.id })
     if (rows.length === 0) return NOT_FOUND
   } catch (error) {
