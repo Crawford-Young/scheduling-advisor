@@ -61,7 +61,7 @@ import {
 import { deleteSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { getWriteTargetFor } from '@/server/core/write-guard'
-import { MCP_SCOPES, type McpActor, type McpScope } from '@/server/mcp/actor'
+import { MCP_SCOPES, type McpActorClaims, type McpScope } from '@/server/mcp/actor'
 import {
   PLAN_INACTIVE_MESSAGE,
   WRITES_OFF_MESSAGE,
@@ -73,7 +73,7 @@ import { FIXED_EVENT_MESSAGE, WRITE_FAILED } from '@/server/mcp/write-tools'
 import { connectTo, type ToolCallReply } from '../../../tests/mocks/mcp-connection'
 
 const USER_A = '0a000000-0000-4000-8000-00000000000a'
-const ACTOR: McpActor = {
+const ACTOR: McpActorClaims = {
   userId: USER_A,
   grantId: 'grant-a',
   clientName: 'Example Client',
@@ -264,7 +264,7 @@ async function callTool(
   name: string,
   args: Record<string, unknown>,
   writeHooks?: WriteHooks,
-  actor: McpActor = ACTOR,
+  actor: McpActorClaims = ACTOR,
 ): Promise<ToolCallReply> {
   const server =
     writeHooks === undefined ? createMcpServer(actor) : createMcpServer(actor, { writeHooks })
@@ -384,6 +384,29 @@ describe('a write with a hook that allows it', () => {
     const [asked] = hooks.beforeWrite.mock.invocationCallOrder
     const [read] = guard.mock.invocationCallOrder
     expect(asked).toBeLessThan(read ?? 0)
+  })
+})
+
+describe('the hooks a server was built with', () => {
+  it('are a frozen copy: swapping a hook on the object handed in changes nothing', async () => {
+    const write = WRITES[0]!
+    target(write.seriesId)
+    const hooks = allowAll()
+    const given: { beforeWrite: WriteHooks['beforeWrite']; afterWrite: WriteHooks['afterWrite'] } =
+      { ...hooks }
+    const server = createMcpServer(ACTOR, { writeHooks: given })
+    const refuse = vi.fn<WriteHooks['beforeWrite']>().mockResolvedValue('refuse')
+    given.beforeWrite = refuse
+    const reply = await (
+      await connectTo(server)
+    ).request('tools/call', {
+      name: write.name,
+      arguments: write.args,
+    })
+
+    expect((reply.result as ToolCallReply).isError).not.toBe(true)
+    expect(hooks.beforeWrite).toHaveBeenCalledOnce()
+    expect(refuse).not.toHaveBeenCalled()
   })
 })
 
