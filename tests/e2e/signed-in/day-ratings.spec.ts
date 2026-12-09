@@ -612,6 +612,7 @@ test.describe('the day note at 375px', () => {
     rater,
   }) => {
     const NOTE = 'Good morning run, slow afternoon.'
+    const EDITED = 'Good morning run, slow afternoon, early night.'
     await openReflections(page)
     // Nothing rated: no field and no hint.
     await expect(checkIn(page).getByRole('textbox', { name: TODAY_NOTE_LABEL })).toHaveCount(0)
@@ -630,8 +631,15 @@ test.describe('the day note at 375px', () => {
     expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
     await expectFitsWidth(page, checkIn(page), PHONE.width)
 
+    // The card's own save takes typed note text too, with the rating unchanged.
+    await todayNote(checkIn(page)).fill(EDITED)
+    await expect(checkIn(page).getByText('Not saved yet.', { exact: true })).toBeVisible()
+    await saveCheckIn(page)
+    await expect.poll(() => dayNoteOf(rater.id, today())).toBe(EDITED)
+    expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
+
     await page.reload()
-    await expect(todayNote(checkIn(page))).toHaveValue(NOTE)
+    await expect(todayNote(checkIn(page))).toHaveValue(EDITED)
     await expect(rate(checkIn(page), 4)).toHaveAttribute('aria-checked', 'true')
   })
 

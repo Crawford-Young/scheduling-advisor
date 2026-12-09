@@ -22,7 +22,11 @@ import {
 } from '@/lib/day-check-in'
 import type { DayRating } from '@/lib/day-rating'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
-import { DayNoteField, NOTE_SAVED } from '@/components/day-ratings/day-note-field'
+import {
+  DayNoteField,
+  NOTE_SAVED,
+  type DayNoteFieldHandle,
+} from '@/components/day-ratings/day-note-field'
 import { RatingChoice } from '@/components/day-ratings/rating-choice'
 import { CheckInMeasureFields } from '@/components/goals/check-in-measure-fields'
 import {
@@ -47,7 +51,10 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // Once today's rating is saved, its optional private note sits beside it
 // (DayNoteField, its own "Save note"): the note is the owner's alone and is
 // never part of the hand-off to Cy, which starts a chat with no arguments. A
-// note save and the card's own save wait for each other.
+// note save and the card's own save wait for each other. The field owns the
+// typed text; text not yet saved counts as a change here, and "Save check-in"
+// sends it through the field in the rating's one write. A cleared rating,
+// saved or not, hides the field, so no note write can bring the day back.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -297,6 +304,9 @@ export function DayCheckIn({
   const [noteStatus, setNoteStatus] = React.useState<string | null>(null)
   // Counts the cleared ratings saved here, each of which took the note with it.
   const [noteCleared, setNoteCleared] = React.useState(0)
+  // The field's typed text differs from the saved note; the card's save sends it.
+  const [noteDirty, setNoteDirty] = React.useState(false)
+  const noteField = React.useRef<DayNoteFieldHandle>(null)
 
   const { date } = reflection
   function ratingOf(edit: RatingEdit | null): DayRating | null {
@@ -305,6 +315,9 @@ export function DayCheckIn({
   const rating = ratingOf(ratingDraft)
   const storedRating = ratingOf(ratingSaved)
   const ratingDirty = rating !== storedRating
+  // The note's write carries a rating, so the field is told the rating is gone
+  // as soon as it is cleared here, before that clear is saved.
+  const noteRating = rating === null ? null : storedRating
 
   function fieldsOf(event: DayReflectionEvent): readonly CheckInMeasureField[] {
     return measureFields[event.id] ?? NO_FIELDS
@@ -316,6 +329,7 @@ export function DayCheckIn({
 
   const dirty =
     ratingDirty ||
+    noteDirty ||
     editable.some((e) => !sameDraft(draftFor(drafts, e), draftFor(saved, e)) || measuresDirty(e))
   const anySaved =
     savedHere || storedRating !== null || editable.some((e) => draftFor(saved, e).answer !== null)
@@ -386,7 +400,18 @@ export function DayCheckIn({
     return editable.length > 0 ? NOTHING_ANSWERED : NOTHING_RATED
   }
 
-  /** Saves the answered drafts and a changed rating; true on success, else the error is shown. */
+  /**
+   * The write for the rating's row, if it changed: typed note text goes with the
+   * rating shown in the field's one write, else a changed rating goes alone.
+   */
+  function rowWrite(): Promise<string | null> | null {
+    if (noteDirty && rating !== null && noteField.current !== null) {
+      return noteField.current.flush(rating)
+    }
+    return ratingDirty ? writeRating(date, rating) : null
+  }
+
+  /** Saves the answered drafts, a changed rating and typed note text; true on success, else the error is shown. */
   async function persist(): Promise<boolean> {
     const current = editable.map((e) => ({ event: e, draft: draftFor(drafts, e) }))
     const orphan = current.find(({ draft }) => draft.answer === null && draft.note.trim() !== '')
@@ -400,7 +425,8 @@ export function DayCheckIn({
     const entries = changed.flatMap(({ event, draft: { answer, note } }) =>
       answer === null ? [] : [{ eventId: event.id, answer, note }],
     )
-    if (entries.length === 0 && values.length === 0 && !ratingDirty) {
+    const row = rowWrite()
+    if (entries.length === 0 && values.length === 0 && row === null) {
       showError(nothingToSave(current.some(({ draft }) => draft.answer !== null)))
       return false
     }
@@ -426,9 +452,9 @@ export function DayCheckIn({
               })
       writes.push(answers.then((failure) => failure ?? writeMeasures(values)))
     }
-    if (ratingDirty) {
+    if (row !== null) {
       writes.push(
-        writeRating(date, rating).then((failure) => {
+        row.then((failure) => {
           if (failure !== null) return failure
           setRatingSaved({ date, value: rating })
           // The note went with its rating's row.
@@ -555,18 +581,20 @@ export function DayCheckIn({
           onClear={() => setRatingDraft({ date, value: null })}
         />
         {/* The note hangs off the saved rating's row, so the field follows the
-            saved rating; keyed by day, and mounted around a cleared rating so
-            going away never brings the day back. */}
+            saved rating; keyed by day, and mounted around a cleared rating
+            (saved or not) so going away never brings the day back. */}
         <DayNoteField
           key={date}
+          ref={noteField}
           date={date}
-          rating={storedRating}
+          rating={noteRating}
           note={note}
           subject="today"
           busy={pending}
           cleared={noteCleared}
           onSaving={noteSaveStarted}
           onSaved={noteSaveLanded}
+          onDirtyChange={setNoteDirty}
         />
         {storedRating === null && rating !== null && (
           <p className="text-muted-foreground text-sm">{NOTE_NEEDS_SAVE}</p>

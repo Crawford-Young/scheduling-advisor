@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react'
+import * as React from 'react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -9,7 +10,12 @@ vi.mock('@/server/actions/day-ratings', () => ({
   setDayRating: (input: unknown) => setRatingMock(input),
 }))
 
-import { DayNoteField, NOTE_SAVED, type DayNoteFieldProps } from './day-note-field'
+import {
+  DayNoteField,
+  NOTE_SAVED,
+  type DayNoteFieldHandle,
+  type DayNoteFieldProps,
+} from './day-note-field'
 
 const DATE = '2026-12-07'
 const NOTE_LABEL = 'Note for today (optional)'
@@ -148,6 +154,106 @@ describe('DayNoteField', () => {
       rerender(field({ note: 'Was here', cleared: 1 }))
       unmount()
       expect(setRatingMock).not.toHaveBeenCalled()
+    })
+  })
+
+  // A host with its own save (the Today card's "Save check-in") is told when
+  // text is unsaved and sends it through the field, so there is one write path.
+  describe('for a host that saves the day itself', () => {
+    const onDirtyChange = vi.fn()
+
+    function hosted(
+      overrides: Partial<DayNoteFieldProps> = {},
+    ): [React.JSX.Element, React.RefObject<DayNoteFieldHandle | null>] {
+      const handle = React.createRef<DayNoteFieldHandle>()
+      return [field({ ref: handle, onDirtyChange, ...overrides }), handle]
+    }
+
+    beforeEach(() => {
+      onDirtyChange.mockReset()
+    })
+
+    it('says when the typed text differs from the saved note, and when it no longer does', async () => {
+      const user = userEvent.setup()
+      const [element] = hosted({ note: 'Saved' })
+      render(element)
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+      await user.type(textbox(), '!')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+      await user.type(textbox(), '{Backspace}  ')
+      // Surrounding spaces are trimmed away by the save, so they are not a change.
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('counts text the schema refuses as unsaved, so the server’s reason can be shown', () => {
+      const [element] = hosted()
+      render(element)
+      fireEvent.change(textbox(), { target: { value: 'bad\u0000text' } })
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+    })
+
+    it('has nothing unsaved while the day has no rating', async () => {
+      const user = userEvent.setup()
+      const [element] = hosted()
+      const { rerender } = render(element)
+      await user.type(textbox(), 'Typed')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
+      rerender(hosted({ rating: null })[0])
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+    })
+
+    it('flushes the text with the rating the host is saving, once, and is clean after', async () => {
+      const user = userEvent.setup()
+      const [element, handle] = hosted()
+      const { unmount } = render(element)
+      await user.type(textbox(), 'Carried by the host')
+      let failure: string | null = 'unset'
+      await act(async () => {
+        failure = await handle.current!.flush(5)
+      })
+      expect(failure).toBeNull()
+      expect(setRatingMock).toHaveBeenCalledWith({
+        date: DATE,
+        rating: 5,
+        note: 'Carried by the host',
+      })
+      // The host announces its own save: the field's callbacks stay quiet.
+      expect(onSaving).not.toHaveBeenCalled()
+      expect(onSaved).not.toHaveBeenCalled()
+      expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+      unmount()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not send the text again when it goes away mid-flush', async () => {
+      const user = userEvent.setup()
+      const land = heldSave()
+      const [element, handle] = hosted()
+      const { unmount } = render(element)
+      await user.type(textbox(), 'In flight')
+      let flushed: Promise<string | null> = Promise.resolve('unset')
+      act(() => {
+        flushed = handle.current!.flush(4)
+      })
+      unmount()
+      land({ data: { date: DATE, rating: 4 } })
+      expect(await flushed).toBeNull()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('hands a failed flush its reason and keeps the text unsaved', async () => {
+      const user = userEvent.setup()
+      const [element, handle] = hosted()
+      render(element)
+      await user.type(textbox(), 'Kept')
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      let failure: string | null = null
+      await act(async () => {
+        failure = await handle.current!.flush(4)
+      })
+      expect(failure).toBe('Too many requests')
+      expect(textbox()).toHaveValue('Kept')
+      expect(onDirtyChange).toHaveBeenLastCalledWith(true)
     })
   })
 
