@@ -14,6 +14,7 @@ import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
+import { getDayNote } from '@/server/queries/day-ratings'
 import { FirstRun } from '@/components/first-run/first-run'
 import { answerableEvents, isDayCheckedIn } from '@/lib/day-check-in'
 import {
@@ -104,6 +105,10 @@ export default async function CalendarPage({
   ])
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
+  // The evening card mounts only with an event to answer; the day's private
+  // note is read for the owner only when it can.
+  const promptDay = reflection !== null && answerable.length > 0 ? reflection : null
+  const dayNote = promptDay === null ? null : await getDayNote(promptDay.date)
 
   // Only timed events render on the grid; a null startAt/endAt is unschedulable.
   // Each event's details are validated once here (an invalid list is reported
@@ -148,15 +153,16 @@ export default async function CalendarPage({
         <h1 className="sr-only">Calendar</h1>
         {/* Mounts only with an event to answer; the day's rating rides along on
             the card but never mounts it on its own (cybond-specs#34). */}
-        {reflection !== null && answerable.length > 0 && (
+        {promptDay !== null && (
           <CheckInPrompt
             timeZone={timeZone}
             events={events
               .filter((e) => dayEventIds.has(e.id))
               .map((e) => ({ start: e.start, end: e.end }))}
             checkedIn={isDayCheckedIn(answerable)}
-            date={reflection.date}
-            rating={reflection.rating}
+            date={promptDay.date}
+            rating={promptDay.rating}
+            note={dayNote}
           />
         )}
         <CalendarClient

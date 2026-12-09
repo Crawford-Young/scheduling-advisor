@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test'
 import { test, expect } from '../support/signed-in'
 import { axeViolations } from '../support/axe'
+import { fabOverlaps } from '../support/fab-overlap'
 import { SEEDED_SESSION_EVENT_ID, SEEDED_SESSION_EVENT_TITLE } from '../support/e2e-config'
 
 // The session page (layout track, company-ops#31): one exercise list whose
@@ -80,8 +81,9 @@ test('at 375px the fab is hidden and the bar sits above the tab bar', async ({ p
   await openSession(page)
   await expect(page.getByRole('group', { name: 'Session actions' })).toBeVisible()
   await expect(page.locator('[data-testid="chat-fab-wrapper"]')).toBeHidden()
-  expect(await buttonAtCentreOf(page, 'Start session')).toBe('Start session')
-  expect(await buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
+  // Polled: the bar rides the page's reveal, and starts below the fold on a cold load.
+  await expect.poll(() => buttonAtCentreOf(page, 'Start session')).toBe('Start session')
+  await expect.poll(() => buttonAtCentreOf(page, 'Save check-in')).toBe('Save check-in')
   const tabBar = await boxOf(page, 'nav[aria-label="Main"]')
   // The bar's 1px top border makes it 65px tall, so allow a pixel either way.
   expect(Math.abs(tabBar.top - (PHONE.height - TAB_BAR_HEIGHT_PX))).toBeLessThanOrEqual(1)
@@ -167,6 +169,134 @@ test('from lg a lower row opens its details in view, beside the list', async ({ 
   const barBox = await boxOf(page, '[role="group"][aria-label="Session actions"]')
   expect(box.top).toBeGreaterThanOrEqual(0)
   expect(box.top).toBeLessThan(barBox.top)
+})
+
+// Short desktop windows (#215): the details column is taller than what main
+// shows between the top bar and the action bar, so it must cap itself and
+// scroll inside, and the page keeps the fab's strip clear above the bar.
+const SHORT_DESKTOPS = [SHORT_DESKTOP, { width: 1280, height: 600 }] as const
+// Between md and lg: one column, so the plan's last line runs under the fab.
+const TABLET = { width: 900, height: 800 }
+// The gap kept between the fab and the content it would otherwise cover.
+const FAB_GAP_PX = 16
+// Layout rounds edges to fractions of a pixel.
+const SUBPIXEL_PX = 0.5
+const BAR = '[role="group"][aria-label="Session actions"]'
+const FAB = '[data-testid="chat-fab-wrapper"] button'
+const PUSH_UP_DETAILS = '[role="group"][aria-label="Details, Push-up"]'
+
+async function openPushUpDetails(page: Page): Promise<void> {
+  const button = page.getByRole('button', { name: 'Details, Push-up' })
+  await button.scrollIntoViewIfNeeded()
+  await button.click()
+  await expect(page.getByRole('group', { name: 'Details, Push-up' })).toBeVisible()
+}
+
+function scrollMainToEnd(page: Page): Promise<void> {
+  // Instant: the app scrolls smoothly, which would leave scrollTop at 0 here.
+  return page.evaluate(() => {
+    const main = document.querySelector('main')!
+    main.scrollTo({ top: main.scrollHeight, behavior: 'instant' })
+  })
+}
+
+for (const viewport of SHORT_DESKTOPS) {
+  const size = `${viewport.width}x${viewport.height}`
+
+  test(`at ${size} the opened details column is fully reachable`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await openSession(page)
+    await openPushUpDetails(page)
+    // The bordered box around the details: the column that sticks beside the list.
+    const column = page.getByRole('group', { name: 'Details, Push-up' }).locator('xpath=..')
+
+    // Polled: the page's reveal moves boxes until it settles.
+    await expect
+      .poll(async () => {
+        await scrollMainToEnd(page)
+        const box = await boxOf(page, `${PUSH_UP_DETAILS} >> xpath=..`)
+        const main = await boxOf(page, 'main')
+        const bar = await boxOf(page, BAR)
+        return { underTopBar: box.top < main.top, underActionBar: box.bottom > bar.top }
+      })
+      .toEqual({ underTopBar: false, underActionBar: false })
+    expect(await fabOverlaps(page)).toEqual([])
+
+    // Its own scroll reaches both ends: the name at the top, the note at the bottom.
+    const within = async (selector: string): Promise<boolean> => {
+      const outer = await boxOf(page, `${PUSH_UP_DETAILS} >> xpath=..`)
+      const inner = await boxOf(page, `${PUSH_UP_DETAILS} >> ${selector}`)
+      return inner.top >= outer.top - SUBPIXEL_PX && inner.bottom <= outer.bottom + SUBPIXEL_PX
+    }
+    await column.evaluate((el) => el.scrollTo({ top: el.scrollHeight, behavior: 'instant' }))
+    expect(await within('input >> nth=-1')).toBe(true)
+    expect(await fabOverlaps(page)).toEqual([])
+    await column.evaluate((el) => el.scrollTo({ top: 0, behavior: 'instant' }))
+    expect(await within('p >> nth=0')).toBe(true)
+    // Main did not move: the column scrolled, not the page.
+    const main = await boxOf(page, 'main')
+    expect((await boxOf(page, `${PUSH_UP_DETAILS} >> xpath=..`)).top).toBeGreaterThanOrEqual(
+      main.top,
+    )
+  })
+
+  test(`at ${size} the details column keeps a gutter under the lifted Cy fab`, async ({ page }) => {
+    await page.setViewportSize(viewport)
+    await openSession(page)
+    await openPushUpDetails(page)
+    await expect
+      .poll(async () => {
+        await scrollMainToEnd(page)
+        const column = await boxOf(page, `${PUSH_UP_DETAILS} >> xpath=..`)
+        return (await boxOf(page, FAB)).top - column.bottom
+      })
+      .toBeGreaterThanOrEqual(FAB_GAP_PX - SUBPIXEL_PX)
+    // The fab still rests above the bar, never across it.
+    expect((await boxOf(page, FAB)).bottom).toBeLessThanOrEqual((await boxOf(page, BAR)).top)
+  })
+}
+
+test('at 1280x480 the details column scrolls from the keyboard, with a visible focus ring', async ({
+  page,
+}) => {
+  await page.setViewportSize(SHORT_DESKTOP)
+  await openSession(page)
+  await openPushUpDetails(page)
+  const column = page.getByRole('region', { name: 'Exercise details' })
+  await expect(column).toBeVisible()
+  // Shift+Tab from the first field: a real keyboard move, so :focus-visible applies.
+  await column.locator('input').first().focus()
+  await page.keyboard.press('Shift+Tab')
+  await expect(column).toBeFocused()
+  const ring = await column.evaluate((el) => {
+    const style = getComputedStyle(el)
+    return {
+      outline: style.outlineStyle !== 'none' && parseFloat(style.outlineWidth) > 0,
+      shadow: style.boxShadow !== 'none',
+    }
+  })
+  expect(ring.outline || ring.shadow).toBe(true)
+  await page.keyboard.press('End')
+  await expect
+    .poll(() => column.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop))
+    .toBeLessThanOrEqual(1)
+  expect(await column.evaluate((el) => el.scrollTop)).toBeGreaterThan(0)
+})
+
+test('at 900px the plan ends a gutter above the lifted Cy fab', async ({ page }) => {
+  await page.setViewportSize(TABLET)
+  await openSession(page)
+  await expect
+    .poll(async () => {
+      await scrollMainToEnd(page)
+      const lastLine = await page
+        .getByText('This plan is not medical advice.')
+        .evaluate((el) => el.getBoundingClientRect().bottom)
+      return (await boxOf(page, FAB)).top - lastLine
+    })
+    .toBeGreaterThanOrEqual(FAB_GAP_PX - SUBPIXEL_PX)
+  expect(await fabOverlaps(page)).toEqual([])
+  expect((await boxOf(page, FAB)).bottom).toBeLessThanOrEqual((await boxOf(page, BAR)).top)
 })
 
 test('a timer opened on a lower row scrolls clear of the sticky bar', async ({ page }) => {

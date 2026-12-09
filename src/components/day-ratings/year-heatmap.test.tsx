@@ -8,6 +8,16 @@ import { YearHeatmapView } from './year-heatmap'
 // Monday 7 December 2026: the last column holds only today.
 const TODAY = '2026-12-07'
 
+/** A year with one day rated 60 days back, past the edit window. */
+function renderOldRated(onEditDay?: (date: string) => void): ReturnType<typeof render> {
+  return render(
+    <YearHeatmapView
+      heatmap={buildYearHeatmap(TODAY, [{ date: '2026-10-08', rating: 5 }])}
+      onEditDay={onEditDay}
+    />,
+  )
+}
+
 function renderMap(onEditDay?: (date: string) => void): ReturnType<typeof render> {
   return render(
     <YearHeatmapView
@@ -94,7 +104,9 @@ describe('YearHeatmapView', () => {
     const onEditDay = vi.fn()
     renderMap(onEditDay)
     expect(
-      screen.getByText('Tap yesterday or any day up to 30 days back to rate it.'),
+      screen.getByText(
+        'Tap yesterday or any day up to 30 days back to rate it, or an older rated day to read it.',
+      ),
     ).toBeInTheDocument()
     // Day 30 back opens a dialog; day 31 back does not.
     const lastEditable = day(/November 7, 2026/)
@@ -106,6 +118,30 @@ describe('YearHeatmapView', () => {
     expect(onEditDay).toHaveBeenLastCalledWith('2026-11-07', lastEditable)
     await user.click(viewOnly)
     expect(onEditDay).toHaveBeenCalledTimes(1)
+  })
+
+  it('opens a rated day past the edit window, by tap, Enter or Space, for reading', async () => {
+    const user = userEvent.setup()
+    const onEditDay = vi.fn()
+    renderOldRated(onEditDay)
+    const oldRated = day(/^Thursday, October 8, 2026: 5 of 5, Great/)
+    expect(oldRated).toHaveAttribute('aria-haspopup', 'dialog')
+    await user.click(oldRated)
+    expect(onEditDay).toHaveBeenLastCalledWith('2026-10-08', oldRated)
+    act(() => oldRated.focus())
+    await user.keyboard('{Enter}')
+    await user.keyboard(' ')
+    expect(onEditDay).toHaveBeenCalledTimes(3)
+    // Its unrated neighbour has nothing to read.
+    const oldMissed = day(/^Friday, October 9, 2026: missed/)
+    expect(oldMissed).not.toHaveAttribute('aria-haspopup')
+    await user.click(oldMissed)
+    expect(onEditDay).toHaveBeenCalledTimes(3)
+  })
+
+  it('without onEditDay, an older rated day does not open either', () => {
+    renderOldRated()
+    expect(day(/^Thursday, October 8, 2026/)).not.toHaveAttribute('aria-haspopup')
   })
 
   it('leaves today out: its own card asks, so it never opens the sheet', async () => {
