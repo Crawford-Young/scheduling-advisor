@@ -1279,6 +1279,24 @@ describe('cy-eval: the served model is recorded, and a turn another model served
     expect(h.sent).toEqual([])
     expect(h.output()).toContain('Grading reserve still held: $0.0000 (for turns not graded yet).')
   })
+
+  it('keeps a case reserve through a grade of only some of the models that answered it', async () => {
+    const h = swapped()
+    await h.run(['sweep', '--confirm-spend'])
+    const heldLine = (): string | undefined =>
+      h
+        .output()
+        .split('\n')
+        .findLast((line) => line.startsWith('Grading reserve still held'))
+
+    expect(await h.run(['grade', '--confirm-spend', '--models', 'model-b'])).toBe(EXIT_OK)
+    expect(heldLine()).not.toContain('$0.0000')
+    expect(await h.run(['grade', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+    expect(heldLine()).not.toContain('$0.0000')
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(heldLine()).toContain('$0.0000')
+  })
 })
 
 describe('cy-eval grade: per-arm intervals and the verdict of each candidate against its baseline', () => {

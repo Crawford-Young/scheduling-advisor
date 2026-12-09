@@ -1370,10 +1370,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   // The last answered line per key wins: a failed turn may have been retried. Only the
   // `--models` arms are checked and graded.
   const turns = new Map<string, TurnLine>()
+  // Every model that answered a case, graded now or not: a case's reserve is given back only
+  // by a grade that covered all of them.
+  const answeredBy = new Map<string, Set<string>>()
   for (const turn of readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)) {
-    if (turn.finishReason !== undefined && options.sweepModels.includes(turn.model)) {
-      turns.set(turn.key, turn)
-    }
+    if (turn.finishReason === undefined) continue
+    if (!answeredBy.has(turn.caseId)) answeredBy.set(turn.caseId, new Set())
+    answeredBy.get(turn.caseId)!.add(turn.model)
+    if (options.sweepModels.includes(turn.model)) turns.set(turn.key, turn)
   }
   if (turns.size === 0) {
     throw new Error(`no recorded turn in ${options.resultsDir}; run sweep first`)
@@ -1512,7 +1516,10 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     report: async (_records, ledger) => {
       // A case with nothing left to grade needs no reserve: what it did not use is free again.
       for (const [caseId, keys] of gradable) {
-        if (!ledger.blocked && keys.every((key) => graded.has(key))) {
+        const coveredAll = [...answeredBy.get(caseId)!].every((m) =>
+          options.sweepModels.includes(m),
+        )
+        if (!ledger.blocked && coveredAll && keys.every((key) => graded.has(key))) {
           ledger.releaseHold('grading', caseId)
         }
       }
