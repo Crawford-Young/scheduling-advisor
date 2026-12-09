@@ -540,9 +540,10 @@ describe('a retry refused for budget is final for the run', () => {
     expect(outcome.sent).toBe(3)
     expect(outcome.retriesNotSent).toBe(1)
     expect(outcome.stoppedByCap).toBe(true)
+    // The worker refused t1's retry goes on to t3 while t2 is still in flight.
     expect(outcome.records.map(({ key, attempts }) => [key, attempts])).toEqual([
-      ['t2', 1],
       ['t3', 1],
+      ['t2', 1],
     ])
     expect(ledger.spentUsd).toBeLessThanOrEqual(ledger.capUsd)
   })

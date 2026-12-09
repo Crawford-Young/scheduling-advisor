@@ -591,10 +591,11 @@ describe('retries', () => {
 
     const graded = await run(['grade', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
 
-    // One grader attempt per turn is held and nothing is free: the first retry is not sent.
+    // One grader attempt per turn is held and nothing is free: no retry is sent, and after
+    // each refused retry the worker goes on to the next turn, paid from its own share.
     expect(graded.code).toBe(EXIT_CAP_REACHED)
-    expect(graded.sent).toHaveLength(1)
-    expect(graded.lines.join('\n')).toContain('1 of them a retry')
+    expect(graded.sent).toHaveLength(TURNS)
+    expect(graded.lines.join('\n')).toContain(`${TURNS / 2} of them a retry`)
     const afterGrade = ledgerFile(results)
     expect(afterGrade.spentMicroUsd + heldMicro(afterGrade)).toBeLessThanOrEqual(capMicro)
   })

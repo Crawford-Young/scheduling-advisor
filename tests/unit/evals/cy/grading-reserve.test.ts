@@ -184,76 +184,88 @@ describe('one grader attempt held per turn', () => {
     )
   })
 
-  it('a grader retry that free budget does not cover is not sent, and no other turn loses its hold', async () => {
-    const cases = casesDir()
-    const results = resultsDir()
-    const base = ['--cases', cases, '--results', results]
-    expect((await run(['sweep', ...base, '--confirm-spend'])).code).toBe(EXIT_OK)
-    const before = gradingHolds(results)
-    const perTurn = [...before.values()][0]! / TURNS_PER_CASE
-    // No free budget at all: the cap is what is spent and held (half a micro-dollar
-    // above it, so that the cap's rounding down lands on exactly that).
-    const cap = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(7)
-    let graderCalls = 0
-    const failsFirst: EvalClient = {
-      send: async (request) => {
-        graderCalls += 1
-        if (graderCalls === 1) throw new Error('overloaded')
-        return maximal(request)
-      },
-    }
+  // At one in flight the worker that was refused the retry goes on to the next turn; at two
+  // the other worker is free as well when the retry is refused.
+  it.each(['1', '2'])(
+    'a grader retry that free budget does not cover is not sent, and no other turn loses its hold (concurrency %s)',
+    async (concurrency) => {
+      const cases = casesDir()
+      const results = resultsDir()
+      const base = ['--cases', cases, '--results', results]
+      expect((await run(['sweep', ...base, '--confirm-spend'])).code).toBe(EXIT_OK)
+      const before = gradingHolds(results)
+      const perTurn = [...before.values()][0]! / TURNS_PER_CASE
+      // No free budget at all: the cap is what is spent and held (half a micro-dollar
+      // above it, so that the cap's rounding down lands on exactly that).
+      const cap = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(7)
+      let graderCalls = 0
+      const failsFirst: EvalClient = {
+        send: async (request) => {
+          graderCalls += 1
+          if (graderCalls === 1) throw new Error('overloaded')
+          return maximal(request)
+        },
+      }
 
-    const turns = FIXTURES.length * TURNS_PER_CASE
-    // Two in flight: the other worker is free when the retry is refused.
-    const concurrent = [...base, '--cap-usd', cap, '--concurrency', '2', '--confirm-spend']
+      const turns = FIXTURES.length * TURNS_PER_CASE
+      const concurrent = [
+        ...base,
+        '--cap-usd',
+        cap,
+        '--concurrency',
+        concurrency,
+        '--confirm-spend',
+      ]
 
-    const stopped = await run(['grade', ...concurrent], failsFirst)
+      const stopped = await run(['grade', ...concurrent], failsFirst)
 
-    expect(stopped.code).toBe(EXIT_CAP_REACHED)
-    // Every turn's grader call was sent once, each paid from its own share; the retry was not sent.
-    expect(stopped.sent).toHaveLength(turns)
-    const graderEntries = ledgerOf(results)
-      .entries.map((entry) => entry.label)
-      .filter((label) => label.startsWith('grade:'))
-    expect(new Set(graderEntries).size).toBe(turns)
-    expect(graderEntries).toHaveLength(turns)
-    expect(stopped.lines.join('\n')).toMatch(
-      /Spend cap reached: 1 request\(s\) not sent \(1 of them a retry: a retry is paid from free budget only/,
-    )
-    expect(lineOf(stopped.lines, 'Rubric grades:')).toBe(
-      `Rubric grades: ${turns - 1} graded, 0 unparseable, 0 failed`,
-    )
-    const after = gradingHolds(results)
-    // Only the failed turn's case keeps a hold, and its turns each drew one share at most.
-    expect([...after.keys()]).toHaveLength(1)
-    const [failedCase] = [...after.keys()]
-    expect(before.get(failedCase!)! - after.get(failedCase!)!).toBeLessThanOrEqual(
-      TURNS_PER_CASE * perTurn,
-    )
-    expect(ledgerOf(results).spentMicroUsd + heldTotal(results)).toBeLessThanOrEqual(
-      Number(cap) * MICRO,
-    )
+      expect(stopped.code).toBe(EXIT_CAP_REACHED)
+      // Every turn's grader call was sent once, each paid from its own share; the retry was not sent.
+      expect(stopped.sent).toHaveLength(turns)
+      const graderEntries = ledgerOf(results)
+        .entries.map((entry) => entry.label)
+        .filter((label) => label.startsWith('grade:'))
+      expect(new Set(graderEntries).size).toBe(turns)
+      expect(graderEntries).toHaveLength(turns)
+      expect(stopped.lines.join('\n')).toMatch(
+        /Spend cap reached: 1 request\(s\) not sent \(1 of them a retry: a retry is paid from free budget only/,
+      )
+      expect(lineOf(stopped.lines, 'Rubric grades:')).toBe(
+        `Rubric grades: ${turns - 1} graded, 0 unparseable, 0 failed`,
+      )
+      const after = gradingHolds(results)
+      // Only the failed turn's case keeps a hold, and its turns each drew one share at most.
+      expect([...after.keys()]).toHaveLength(1)
+      const [failedCase] = [...after.keys()]
+      expect(before.get(failedCase!)! - after.get(failedCase!)!).toBeLessThanOrEqual(
+        TURNS_PER_CASE * perTurn,
+      )
+      expect(ledgerOf(results).spentMicroUsd + heldTotal(results)).toBeLessThanOrEqual(
+        Number(cap) * MICRO,
+      )
 
-    // The next run does not pay that turn from its siblings' holds either. The cases
-    // graded whole gave their unused holds back as free budget, so the cap is lowered
-    // to leave none again.
-    const capAfter = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(
-      7,
-    )
-    const again = await run([
-      'grade',
-      ...base,
-      '--cap-usd',
-      capAfter,
-      '--concurrency',
-      '2',
-      '--confirm-spend',
-    ])
+      // The next run does not pay that turn from its siblings' holds either. The cases
+      // graded whole gave their unused holds back as free budget, so the cap is lowered
+      // to leave none again.
+      const capAfter = (
+        (ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) /
+        MICRO
+      ).toFixed(7)
+      const again = await run([
+        'grade',
+        ...base,
+        '--cap-usd',
+        capAfter,
+        '--concurrency',
+        concurrency,
+        '--confirm-spend',
+      ])
 
-    expect(again.code).toBe(EXIT_CAP_REACHED)
-    expect(again.sent).toHaveLength(0)
-    expect(gradingHolds(results)).toEqual(after)
-  })
+      expect(again.code).toBe(EXIT_CAP_REACHED)
+      expect(again.sent).toHaveLength(0)
+      expect(gradingHolds(results)).toEqual(after)
+    },
+  )
 
   it('a grader retry is sent when free budget covers it', async () => {
     const cases = casesDir()
