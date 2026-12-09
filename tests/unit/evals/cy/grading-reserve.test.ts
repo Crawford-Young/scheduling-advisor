@@ -47,8 +47,8 @@ const CONFIG: EvalConfig = {
 }
 const TURNS_PER_CASE = 4
 const TURN_REQUESTS = 4
-/** The four turns, one probe for model-b and the grader request. */
-const PLANNED_REQUESTS = TURN_REQUESTS + 2
+/** The four turns on each of the two sweep models, and the grader request. */
+const PLANNED_REQUESTS = 2 * TURN_REQUESTS + 1
 const FIXTURES = [
   'plain-advice-no-tool.json',
   'propose-event-weekly.json',
@@ -345,7 +345,7 @@ describe('measured grader call', () => {
     expect(measured.code).toBe(EXIT_OK)
     expect(measured.sent.map((request) => request.model)).toEqual([
       ...Array.from({ length: TURN_REQUESTS }, () => 'model-a'),
-      'model-b',
+      ...Array.from({ length: TURN_REQUESTS }, () => 'model-b'),
       'grader',
     ])
     // The grader request grades a measured reply with the real rubric.
@@ -388,7 +388,7 @@ describe('measured grader call', () => {
     expect(graderDown.lines.join('\n')).toContain(
       'Grader not measured (its request reported no usage): the grading reserve stays at its worst case.',
     )
-    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS + 1)
+    expect(refusedTurns.sent).toHaveLength(2 * TURN_REQUESTS)
     expect(refusedTurns.lines.join('\n')).toContain(
       'Grader not measured (no measured turn was answered): the grading reserve stays at its worst case.',
     )
@@ -463,7 +463,10 @@ describe('one fit figure', () => {
       file,
       JSON.stringify({
         version: 1,
-        models: { 'model-a': { prefixCachedOnSecondRequest: false, requests: [request] } },
+        models: {
+          'model-a': { prefixCachedOnSecondRequest: false, requests: [request] },
+          'model-b': { prefixCachedOnSecondRequest: false, requests: [request] },
+        },
         graders: { grader: { ...request, inputTokens: 40, outputTokens: 10 } },
         probe: { failures: [], verified: [...CONFIG.sweepModels, CONFIG.graderModel] },
       }),

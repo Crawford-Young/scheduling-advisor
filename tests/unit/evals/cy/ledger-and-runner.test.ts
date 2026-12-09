@@ -532,6 +532,7 @@ describe('config', () => {
       'claude-opus-4-8': 1024,
       'claude-sonnet-5-5': 512,
       'claude-opus-5-5': 512,
+      'claude-opus-5': 512,
     })
   })
 

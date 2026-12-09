@@ -242,7 +242,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   /** Gives back the share of the attempts a finished task did not send; never a sibling's share. */
   function releaseUnused({ draw }: EvalTask, attemptsSent: number): void {
     if (!draw?.releaseUnused) return
-    const unused = maxRetries + 1 - attemptsSent
+    // A hold of one attempt has nothing to give back for a retry, which is paid from free budget.
+    const held = draw.firstAttemptOnly ? 1 : maxRetries + 1
+    const unused = Math.max(0, held - attemptsSent)
     ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
   }
 

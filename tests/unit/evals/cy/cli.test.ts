@@ -66,11 +66,12 @@ const SWEEP_TURNS = 8
 /** The cases `twoCases` copies. */
 const TWO_CASES = 2
 /** What `measure` sends, whatever the case set. */
-/** Four turn requests, one probe for the other sweep model, and the one grader request. */
-const MEASURE_REQUESTS = 6
-/** The shipped sweep models: the four turns and the grader, and a probe for each model but one. */
-const SHIPPED_MEASURE_REQUESTS =
-  4 + EVAL_CONFIG.sweepModels.filter((model) => model !== EVAL_CONFIG.measureModel).length + 1
+/** The measured turns each sweep model is sent. */
+const TURNS_PER_MODEL = 4
+/** Four turn requests on each of the two sweep models, and the one grader request. */
+const MEASURE_REQUESTS = TURNS_PER_MODEL * CONFIG.sweepModels.length + 1
+/** The shipped sweep models: the four turns on each, and the grader. */
+const SHIPPED_MEASURE_REQUESTS = TURNS_PER_MODEL * EVAL_CONFIG.sweepModels.length + 1
 /** The exit code of a measure STOP, a smoke STOP, or a smoke or sweep refused for one. */
 const EXIT_STOP = 3
 /** One try and every retry of a request under the shipped config. */
@@ -650,40 +651,91 @@ describe('cy-eval: nothing is sent without clearance', () => {
 })
 
 describe('cy-eval measure', () => {
-  it('sends exactly 4 requests, one at a time, on one model with the same prefix', async () => {
-    // The first request writes the prefix to the cache; the rest read it.
+  it('sends the same 4 turns on every sweep model, one at a time, then one grader request', async () => {
+    // The first request on each model writes the prefix to the cache; the rest read it.
     const h = harness((request, call) =>
       turnReply(
         request,
-        call === 1 ? { ...USAGE, cacheReadTokens: 0, cacheWriteTokens: 600 } : USAGE,
+        (call - 1) % TURNS_PER_MODEL === 0 && !isGrader(request)
+          ? { ...USAGE, cacheReadTokens: 0, cacheWriteTokens: 600 }
+          : USAGE,
       ),
     )
 
-    expect(await h.run(['measure', '--confirm-spend', '--model', 'model-b'])).toBe(EXIT_OK)
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
     expect(h.keysGiven).toEqual([KEY])
-    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(5)
+    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(8)
     expect(h.sent.filter(isGrader)).toHaveLength(1)
     expect(h.maxInFlight).toBe(1)
-    const turnsSent = h.sent.slice(0, 4)
-    expect(new Set(turnsSent.map((request) => request.model))).toEqual(new Set(['model-b']))
-    expect(new Set(turnsSent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(
-      1,
+    expect(h.sent.map((request) => request.model)).toEqual([
+      'model-a',
+      'model-a',
+      'model-a',
+      'model-a',
+      'model-b',
+      'model-b',
+      'model-b',
+      'model-b',
+      'grader',
+    ])
+    // Each model is sent the same four cases, in order.
+    const lines = h.jsonl('measure.jsonl')
+    expect(lines.slice(0, 4).map((line) => line.caseId)).toEqual(
+      lines.slice(4, 8).map((line) => line.caseId),
     )
-    // The probe of the other sweep model follows the turns; the grader request comes last.
-    expect(h.sent[4]!.model).toBe('model-a')
-    expect(h.sent.findIndex(isGrader)).toBe(5)
+    expect(lines.slice(4, 8).map((line) => line.key)).toEqual([
+      'measure:model-b:1',
+      'measure:model-b:2',
+      'measure:model-b:3',
+      'measure:model-b:4',
+    ])
+    expect(
+      new Set(h.sent.slice(0, 4).map((request) => JSON.stringify(request.instructions[0]))).size,
+    ).toBe(1)
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
-    expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
+    expect(h.output()).toContain('Request 8: input 100, cache write 0, cache read 600, output 50')
+    expect(h.output()).toContain(
+      'Prefix cached on model-a (minimum cacheable prefix: not recorded): yes (a request after the first read from the cache)',
+    )
     expect(h.output()).toContain(
       'Prefix cached on model-b (minimum cacheable prefix: not recorded): yes (a request after the first read from the cache)',
     )
-    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
+    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675, from each model's own turns.
     expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
     expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
-    // One line per request sent: the four turns, the probe and the grader request.
-    expect(h.jsonl('measure.jsonl')).toHaveLength(MEASURE_REQUESTS)
+    expect(lines).toHaveLength(MEASURE_REQUESTS)
     expect(h.ledger().entries).toHaveLength(MEASURE_REQUESTS)
+    // Every model's own requests are in the measurement file.
+    const written = JSON.parse(readFileSync(path.join(h.results, 'measurement.json'), 'utf8')) as {
+      models: Record<string, { requests: unknown[] }>
+    }
+    expect(Object.keys(written.models)).toEqual(['model-a', 'model-b'])
+    expect(written.models['model-b']!.requests).toHaveLength(TURNS_PER_MODEL)
+  })
+
+  it("prices each model from its own turns, not from another model's", async () => {
+    const h = harness((request) =>
+      turnReply(request, request.model === 'model-b' ? { ...USAGE, outputTokens: 10 } : USAGE),
+    )
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    // 100 input + 600 cache read + 50 output = 0.66; with 10 output: 0.26.
+    expect(h.output()).toContain('model-a: 4 turns x $0.6600 = $2.6400')
+    expect(h.output()).toContain('model-b: 4 turns x $0.2600 = $1.0400')
+  })
+
+  it('allows a second measure in the same results directory, keeping what was spent', async () => {
+    const h = harness()
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+    const spent = h.ledger().spentUsd
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.ledger().spentUsd).toBeCloseTo(2 * spent, 6)
+    expect(h.ledger().entries).toHaveLength(2 * MEASURE_REQUESTS)
+    expect(h.jsonl('measure.jsonl')).toHaveLength(2 * MEASURE_REQUESTS)
   })
 
   it('labels which part of the estimate is measured and which is a worst-case ceiling', async () => {
@@ -979,7 +1031,7 @@ describe('cy-eval: consecutive failures stop the run', () => {
     })
     expect(await down.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
     expect(down.sent).toHaveLength(3)
-    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 3 request')
+    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 6 request')
 
     const h = harness((request) => {
       if (isGrader(request)) throw new Error('grader gone')
@@ -1554,7 +1606,7 @@ describe('cy-eval: a truncated or refused turn is its own outcome', () => {
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
 
     expect(h.jsonl('measure.jsonl').map((line) => line.outcome)).toEqual(
-      Array.from({ length: 5 }, () => 'truncated'),
+      Array.from({ length: MEASURE_REQUESTS - 1 }, () => 'truncated'),
     )
   })
 })
@@ -1951,30 +2003,37 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
     }
   }
 
-  it('sends one probe per other sweep model after the turns and before the grader', async () => {
+  it('verifies each sweep model from its own turns, with no probe request', async () => {
     const h = harness(answeredBy({}))
 
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
-    expect(h.sent.map((request) => request.model)).toEqual([
-      'model-a',
-      'model-a',
-      'model-a',
-      'model-a',
-      'model-b',
-      'grader',
-    ])
     const lines = h.jsonl('measure.jsonl')
-    expect(lines[4]).toMatchObject({ key: 'measure:model-b:probe', role: 'probe', request: 5 })
-    expect(lines[4]!.caseId).toBe(lines[0]!.caseId)
-    expect(lines[5]).toMatchObject({ role: 'grader', request: 6 })
-    // The cache estimate and the numbering are over the four turns only.
-    expect(h.output()).toContain('Request 4:')
-    expect(h.output()).not.toContain('Request 5:')
-    expect(h.output()).toContain('model-a: 4 turns x $0.6600 = $2.6400')
+    expect(lines.map((line) => line.key)).not.toContainEqual(expect.stringContaining('probe'))
+    expect(lines.filter((line) => line.role === 'probe')).toHaveLength(0)
+    expect(lines.at(-1)).toMatchObject({ role: 'grader', request: MEASURE_REQUESTS })
     expect(measurementOf(h).probe).toEqual({
       failures: [],
       verified: ['model-a', 'model-b', 'grader'],
+    })
+  })
+
+  it("records one served-model mismatch among a model's four turns as that model's failure", async () => {
+    let turnsOfB = 0
+    const h = harness((request) => {
+      if (request.model === 'model-b') turnsOfB += 1
+      return served(
+        isGrader(request) ? graderReply(GOOD_GRADE) : turnReply(request),
+        request.model === 'model-b' && turnsOfB === 3 ? NOT_ASKED : request.model,
+      )
+    })
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+
+    expect(h.output()).toContain(`requested model-b, served ${NOT_ASKED} (MISMATCH)`)
+    expect(measurementOf(h).probe).toEqual({
+      failures: [{ model: 'model-b', reason: expect.stringContaining('mismatch') }],
+      verified: ['model-a', 'grader'],
     })
   })
 
@@ -2015,10 +2074,9 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
     const measured = harness(answeredBy({ 'model-a': NOT_ASKED }))
     expect(await measured.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
     expect(measured.output()).toContain(`requested model-a, served ${NOT_ASKED} (MISMATCH)`)
-    // No turn was answered by the model asked for, so no grader request was sent either.
+    // model-b's own turns answered, so the grader still ran, on one of them.
     expect(measurementOf(measured).probe!.failures.map((failure) => failure.model)).toEqual([
       'model-a',
-      'grader',
     ])
   })
 
