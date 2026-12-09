@@ -56,10 +56,13 @@ describe('day ratings privacy', () => {
   })
 
   // The day note (migration 0039) is stricter than the rating: only the owner's
-  // own query module and the owner's own `readDayNote` action may read it, and no read of day_ratings may select whole rows, so a
-  // new column can never ride along into a shape built elsewhere.
+  // own query module and the owner's own `readDayNote` action may read it, and
+  // no read of day_ratings may select whole rows, so a new column can never
+  // ride along into a shape built elsewhere.
   describe('the day note', () => {
-    // Both bind the session user from auth() and take no user id.
+    // Both bind the session user from auth() and take no user id. What the
+    // client does supply is the date (`readDayNote`) and, on the write, the
+    // date, the rating and the note text (`setDayRating`).
     const NOTE_READERS = ['src/server/actions/day-ratings.ts', 'src/server/queries/day-ratings.ts']
     // The Cy surfaces beyond the paths above: the chat pages and components,
     // plus the one day-ratings read a chat page makes (the check-in prefill).

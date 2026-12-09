@@ -18,13 +18,16 @@ import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-rati
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
-// comes ONLY from auth() inside each function; the client supplies a date and a
-// rating (or a birth year), every write binds the session user, and the upsert
-// key includes user_id, so a caller can never read, write or clear anyone
-// else's rating. No export takes a userId; setDayRating's write lives in the
-// userId-parameter core (src/server/core/day-ratings.ts, docs/agents/mcp-core.md),
-// which is handed the session user and the viewer's today. "Today" is the server's clock in the viewer's zone (the `tz`
-// cookie), so a client cannot rate a future day or one past the window.
+// comes ONLY from auth() inside each function; the client supplies a date, a
+// rating and an optional note (setDayRating), a date alone (clearDayRating,
+// readDayNote) or a birth year, each parsed by its schema; every read and write
+// binds the session user, and the upsert key includes user_id, so a caller can
+// never read, write or clear anyone else's rating or note. No export takes a
+// userId; setDayRating's write lives in the userId-parameter core
+// (src/server/core/day-ratings.ts, docs/agents/mcp-core.md), which is handed
+// the session user and the viewer's today. "Today" is the server's clock in the
+// viewer's zone (the `tz` cookie), so a client cannot rate a future day or one
+// past the window.
 // readDayNote is the one read here: it returns the caller's own note for one
 // date and nothing else, and no log line carries the date or the note.
 
