@@ -39,6 +39,8 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     startAt: 'events.startAt',
     endAt: 'events.endAt',
+    fixed: 'events.fixed',
+    tracked: 'events.tracked',
   },
   calendarPrefs: { userId: 'calendarPrefs.userId', ttlDays: 'calendarPrefs.ttlDays' },
   checkIns: {
@@ -67,6 +69,7 @@ import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
+  FIXED_DIDNT_ERROR,
   saveDayCheckInFor,
 } from '@/server/core/check-ins'
 
@@ -191,10 +194,10 @@ describe('saveDayCheckInFor', () => {
   })
 })
 
-describe('saveDayCheckInFor with withinCheckInWindow (the MCP path)', () => {
+describe('saveDayCheckInFor with unattended (the MCP path)', () => {
   const NOW = new Date('2026-12-09T12:00:00.000Z')
   const MS_PER_DAY = 86_400_000
-  const WINDOW = { withinCheckInWindow: true }
+  const WINDOW = { unattended: true }
   const DIDNT = { entries: [{ eventId: EVENT_ID, answer: 'didnt' }] }
   const daysAgo = (days: number, offsetMs = 0): Date =>
     new Date(NOW.getTime() - days * MS_PER_DAY + offsetMs)
@@ -220,8 +223,23 @@ describe('saveDayCheckInFor with withinCheckInWindow (the MCP path)', () => {
     ],
   })
 
-  function event(startAt: Date, endAt: Date | null): void {
-    mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt, endAt }])
+  /** A `didnt` may not reopen a fixed event the TTL sweep could then delete. */
+  const KEEPS_FIXED = {
+    op: 'or',
+    args: [
+      { op: 'eq', col: 'events.fixed', val: false },
+      { op: 'eq', col: 'events.tracked', val: true },
+    ],
+  }
+
+  interface Flags {
+    readonly fixed: boolean
+    readonly tracked: boolean
+  }
+  const PLAIN: Flags = { fixed: false, tracked: false }
+
+  function event(startAt: Date, endAt: Date | null, flags: Flags = PLAIN): void {
+    mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt, endAt, ...flags }])
   }
 
   function expectRefusedBeforeAnyWrite(result: unknown): void {
@@ -286,6 +304,7 @@ describe('saveDayCheckInFor with withinCheckInWindow (the MCP path)', () => {
         { op: 'eq', col: 'events.userId', val: USER_B },
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(7)),
+        KEEPS_FIXED,
       ],
     })
   })
@@ -349,6 +368,7 @@ describe('saveDayCheckInFor with withinCheckInWindow (the MCP path)', () => {
         { op: 'eq', col: 'events.userId', val: USER_B },
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+        KEEPS_FIXED,
       ],
     })
     expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
@@ -358,9 +378,94 @@ describe('saveDayCheckInFor with withinCheckInWindow (the MCP path)', () => {
     mockUpdateReturning.mockResolvedValue([])
     expect(await saveDayCheckInFor(USER_B, INPUT, WINDOW)).toEqual({ error: CHECK_IN_WINDOW_ERROR })
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+    // A did never hands an event to the sweep, so it carries the window and nothing else.
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+      ],
+    })
   })
 
-  it.each([undefined, {}, { withinCheckInWindow: false }])(
+  describe('a didnt on a fixed event the TTL sweep could delete', () => {
+    const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
+
+    it('is refused before anything is written', async () => {
+      event(START, END, FIXED_UNTRACKED)
+      const result = await saveDayCheckInFor(USER_B, DIDNT, WINDOW)
+      expect(result).toEqual({ error: FIXED_DIDNT_ERROR })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+
+    it('has its own sentence, which sends the person to the app and names no time', () => {
+      expect(FIXED_DIDNT_ERROR).not.toBe(CHECK_IN_WINDOW_ERROR)
+      expect(FIXED_DIDNT_ERROR).toMatch(/fixed/)
+      expect(FIXED_DIDNT_ERROR).toMatch(/in the Cybond app/)
+      expect(FIXED_DIDNT_ERROR).not.toMatch(/\d/)
+    })
+
+    it('refuses the whole save when one of several answers is such a didnt', async () => {
+      const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+      mockEventWhere.mockResolvedValue([
+        { id: EVENT_ID, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+        { id: OTHER, seriesId: null, startAt: START, endAt: END, ...FIXED_UNTRACKED },
+      ])
+      const result = await saveDayCheckInFor(
+        USER_B,
+        {
+          entries: [
+            { eventId: EVENT_ID, answer: 'did' },
+            { eventId: OTHER, answer: 'didnt' },
+          ],
+        },
+        WINDOW,
+      )
+      expect(result).toEqual({ error: FIXED_DIDNT_ERROR })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('an event outside the window answers the window refusal first', async () => {
+      event(daysAgo(31), daysAgo(30, -1), FIXED_UNTRACKED)
+      expectRefusedBeforeAnyWrite(await saveDayCheckInFor(USER_B, DIDNT, WINDOW))
+    })
+
+    it('a did on the same event is saved: it does not change the plan', async () => {
+      event(START, END, FIXED_UNTRACKED)
+      expect(await saveDayCheckInFor(USER_B, INPUT, WINDOW)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+    })
+
+    it.each<[string, Flags]>([
+      ['a fixed habit occurrence, which the sweep never deletes', { fixed: true, tracked: true }],
+      ['an event that is not fixed, as the person can in the app', PLAIN],
+    ])('a didnt is saved for %s', async (_what, flags) => {
+      event(START, END, flags)
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+    })
+
+    it('the app’s save is what it was: the didnt is saved, with no fixed condition', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      event(START, END, FIXED_UNTRACKED)
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
+      expect(mockUpdateReturning).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([undefined, {}, { unattended: false }])(
     'without it the app’s save is what it was: any age, no prefs read, no window (%o)',
     async (options) => {
       mockUpdateWhere.mockResolvedValue(undefined)

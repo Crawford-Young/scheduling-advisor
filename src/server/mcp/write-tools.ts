@@ -21,6 +21,7 @@ import {
   CHECK_IN_WINDOW_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
+  FIXED_DIDNT_ERROR,
   saveDayCheckInFor,
   type CheckInOptions,
   type SaveDayCheckInResult,
@@ -83,8 +84,8 @@ export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond you
 export const WRITE_FAILED = 'Could not save that. Read it back before you try again.'
 
 const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
-/** A `didnt` on an old event would hand it to the app's TTL delete: see `CheckInOptions`. */
-const WITHIN_CHECK_IN_WINDOW: CheckInOptions = { withinCheckInWindow: true }
+/** A `didnt` on an old or a fixed event would hand it to the app's TTL delete: see `CheckInOptions`. */
+const UNATTENDED: CheckInOptions = { unattended: true }
 const FIXED_REFUSAL: ToolRefusal = { outcome: 'refused', message: FIXED_EVENT_MESSAGE }
 
 /** The core sentences that mean "a fixed row is in the way". All answer `FIXED_EVENT_MESSAGE`. */
@@ -99,6 +100,7 @@ const WRITE_REFUSALS: readonly string[] = [
   EVENT_HAS_NO_TIME,
   SESSION_CHECK_IN_ERROR,
   CHECK_IN_WINDOW_ERROR,
+  FIXED_DIDNT_ERROR,
   FUTURE_DATE_ERROR,
   STALE_DATE_ERROR,
 ]
@@ -442,7 +444,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'log_check_in',
     title: 'Log check-in',
-    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
+    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. A fixed event that is not tracked can be answered did, never didnt. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
     scope: 'cybond.checkins',
     // Destructive: the answer saved before is overwritten and not kept.
     annotations: annotations(true, true),
@@ -461,9 +463,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         answer: input.answer,
         ...(input.note === undefined ? {} : { note: input.note }),
       }
-      const reply = write(
-        await saveDayCheckInFor(actor.userId, { entries: [entry] }, WITHIN_CHECK_IN_WINDOW),
-      )
+      const reply = write(await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED))
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
     },

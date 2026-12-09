@@ -38,7 +38,7 @@ vi.mock('@/db', async () => {
 })
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
-import { CHECK_IN_WINDOW_ERROR } from '@/server/core/check-ins'
+import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
 import { FIXED_EVENT_MESSAGE, WRITE_TOOLS } from '@/server/mcp/write-tools'
@@ -115,11 +115,29 @@ function fromNow(ms: number): string {
   return new Date(Date.now() + ms).toISOString()
 }
 
-/** The check-in core's read of the event, answered with the given times. */
-function checkInReads(startAt: string, endAt: string | null, ttlDays: number | null = null) {
+interface Flags {
+  readonly fixed: boolean
+  readonly tracked: boolean
+}
+/** A fixed event the TTL sweep can delete once it is pending and old: `tracked = false`. */
+const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
+/** An event the person can reopen in the app too; their own TTL then cleans it up. */
+const NOT_FIXED: Flags = { fixed: false, tracked: false }
+
+/** The check-in core's read of the event, answered with the given times and flags. */
+function checkInReads(
+  startAt: string,
+  endAt: string | null,
+  ttlDays: number | null = null,
+  { fixed, tracked }: Flags = FIXED_UNTRACKED,
+) {
   return ({ sql }: Call): unknown[][] => {
-    if (sql.startsWith('select "id", "series_id", "start_at", "end_at" from "events"')) {
-      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt]]
+    if (
+      sql.startsWith(
+        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked" from "events"',
+      )
+    ) {
+      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked]]
     }
     if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
     if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
@@ -245,6 +263,9 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     ' or ("events"."end_at" is null and "events"."start_at" >= ?)))',
   ].join('')
 
+  /** What a `didnt` adds to its UPDATE: never a fixed event that is not tracked. */
+  const NOT_FIXED_UNTRACKED = '("events"."fixed" = ? or "events"."tracked" = ?)'
+
   async function logDidnt(): Promise<unknown> {
     return tool('log_check_in').run(ACTOR, { eventId: FIXED_OCCURRENCE, answer: 'didnt' })
   }
@@ -280,17 +301,48 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     expectNothingWritten()
   })
 
-  it('inside the window the status UPDATE carries the window itself', async () => {
-    proxy.respond = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+  it('inside the window a didnt’s UPDATE carries the window and the fixed rule itself', async () => {
+    proxy.respond = checkInReads(
+      fromNow(-MS_PER_DAY),
+      fromNow(-MS_PER_DAY + MS_PER_HOUR),
+      null,
+      NOT_FIXED,
+    )
 
     expect(await logDidnt()).toMatchObject({ outcome: 'ok' })
+    expect(statements('update')).toEqual([
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NOT_FIXED_UNTRACKED}) returning "id"`,
+    ])
+  })
+
+  it('a completed fixed untracked event inside the window: refused, nothing written', async () => {
+    proxy.respond = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+
+    expect(await logDidnt()).toEqual({ outcome: 'refused', message: FIXED_DIDNT_ERROR })
+    expectNothingWritten()
+  })
+
+  it('a did on that same event is saved, and its UPDATE carries the window alone', async () => {
+    proxy.respond = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+
+    const answer = await tool('log_check_in').run(ACTOR, {
+      eventId: FIXED_OCCURRENCE,
+      answer: 'did',
+    })
+
+    expect(answer).toMatchObject({ outcome: 'ok' })
     expect(statements('update')).toEqual([
       `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW}) returning "id"`,
     ])
   })
 
   it('an event that left the window after the read: the UPDATE writes no row, and it is refused', async () => {
-    const reads = checkInReads(fromNow(-MS_PER_DAY), fromNow(-MS_PER_DAY + MS_PER_HOUR))
+    const reads = checkInReads(
+      fromNow(-MS_PER_DAY),
+      fromNow(-MS_PER_DAY + MS_PER_HOUR),
+      null,
+      NOT_FIXED,
+    )
     proxy.respond = (call) => (call.sql.startsWith('update "events"') ? [] : reads(call))
 
     expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })

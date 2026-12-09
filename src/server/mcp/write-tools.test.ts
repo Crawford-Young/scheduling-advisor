@@ -47,6 +47,7 @@ import {
 } from '@/lib/schemas/event-bulk'
 import {
   CHECK_IN_WINDOW_ERROR,
+  FIXED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
   saveDayCheckInFor,
@@ -582,7 +583,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
-      { withinCheckInWindow: true },
+      { unattended: true },
     )
     expect(answer).toEqual({
       outcome: 'ok',
@@ -598,21 +599,24 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }] },
-      { withinCheckInWindow: true },
+      { unattended: true },
     )
     expect(JSON.stringify(answer)).not.toContain('Felt off')
   })
 
-  it.each([EVENT_NOT_FOUND, EVENT_HAS_NO_TIME, SESSION_CHECK_IN_ERROR, CHECK_IN_WINDOW_ERROR])(
-    'passes on the core refusal it knows: %s',
-    async (sentence) => {
-      cores.saveDayCheckInFor.mockResolvedValue({ error: sentence })
+  it.each([
+    EVENT_NOT_FOUND,
+    EVENT_HAS_NO_TIME,
+    SESSION_CHECK_IN_ERROR,
+    CHECK_IN_WINDOW_ERROR,
+    FIXED_DIDNT_ERROR,
+  ])('passes on the core refusal it knows: %s', async (sentence) => {
+    cores.saveDayCheckInFor.mockResolvedValue({ error: sentence })
 
-      const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'did' })
+    const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'did' })
 
-      expect(answer).toEqual({ outcome: 'refused', message: sentence })
-    },
-  )
+    expect(answer).toEqual({ outcome: 'refused', message: sentence })
+  })
 
   it('answers the fixed write failure for a core sentence it does not know', async () => {
     cores.saveDayCheckInFor.mockResolvedValue({ error: 'relation "check_ins" does not exist' })
