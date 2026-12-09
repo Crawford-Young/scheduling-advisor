@@ -12,6 +12,7 @@ import {
   earliestDue,
   editDateError,
   goalToDrafts,
+  hasCheckpointToMove,
   isTemplateDraft,
   keepsBaseline,
   mergeDrafts,
@@ -521,6 +522,31 @@ describe('shiftCheckpoints', () => {
     const [first, ...rest] = drafts
     const remade = [{ ...first!, measure: WEIGHT_ID }, ...rest]
     expect(dues(shiftCheckpoints(before, remade, LATER))[0]).toBe('2027-01-31')
+  })
+
+  it('has a checkpoint to move only while a stored one is still on its stored date', () => {
+    expect(hasCheckpointToMove(before, drafts)).toBe(true)
+    const [first, reach, third] = drafts as [GoalTargetDraft, GoalTargetDraft, GoalTargetDraft]
+    // One re-dated, the other still as stored.
+    expect(hasCheckpointToMove(before, [{ ...first, dueOn: '2027-02-20' }, reach, third])).toBe(
+      true,
+    )
+    // Both re-dated or remade, and only a checkpoint added here beside them.
+    const added: GoalTargetDraft = {
+      ...newTargetDraft('t1', RUNS_ID),
+      kind: 'checkpoint',
+      dueOn: '2027-05-05',
+    }
+    const touched = [
+      { ...first, dueOn: '2027-02-20' },
+      reach,
+      { ...third, measure: WEIGHT_ID },
+      added,
+    ]
+    expect(hasCheckpointToMove(before, touched)).toBe(false)
+    // A dated reach is not a checkpoint, and a goal with no targets has none.
+    expect(hasCheckpointToMove(before, [reach])).toBe(false)
+    expect(hasCheckpointToMove(before, [])).toBe(false)
   })
 
   it('refuses a shifted checkpoint that lands before the goal starts, or after its date', () => {

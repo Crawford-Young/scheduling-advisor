@@ -26,6 +26,7 @@ import {
   earliestDue,
   editDateError,
   goalToDrafts,
+  hasCheckpointToMove,
   isTemplateDraft,
   keepsBaseline,
   mergeDrafts,
@@ -147,9 +148,10 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
     edit === undefined ? targetDateError(date, today) : editDateError(edit, date, today)
   const dateError =
     kind === 'milestone' && targetDate !== '' ? (dateRule(targetDate) ?? undefined) : undefined
-  // The days an edited milestone's date moved, while it has checkpoints to move with it.
+  // The days an edited milestone's date moved, while a saved checkpoint this edit
+  // left on its saved date could move with it.
   const movedDays =
-    edit !== undefined && kind === 'milestone' && drafts.some((d) => d.kind === 'checkpoint')
+    edit !== undefined && kind === 'milestone' && hasCheckpointToMove(edit, drafts)
       ? daysMoved(edit.targetDate, targetDate)
       : 0
 

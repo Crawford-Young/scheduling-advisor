@@ -158,8 +158,9 @@ interface MoveCheckpointsProps {
 const MOVE_NOTE_ID = 'goal-move-checkpoints-note'
 
 /**
- * The edit form's one question when a milestone's date moves: whether its
- * checkpoints follow. Off by default, so a due date never moves unasked.
+ * The edit form's one question when a milestone's date moves: whether the
+ * checkpoints still on their saved dates follow. Off by default, so a due date
+ * never moves unasked; shown only while there is such a checkpoint.
  */
 export function MoveCheckpoints({
   days,
@@ -179,7 +180,7 @@ export function MoveCheckpoints({
       />
       {/* Indented to the label's text (checkbox + gap), with air under a label that wraps. */}
       <p id={MOVE_NOTE_ID} className="pt-1 pb-2 pl-7">
-        {`The target date moves ${moved}. Unticked, each checkpoint keeps its due date.`}
+        {`The target date moves ${moved}. Ticked, each checkpoint still on its saved date moves with it; one you added or re-dated here stays as typed. Unticked, every checkpoint keeps its due date.`}
       </p>
     </div>
   )

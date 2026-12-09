@@ -91,6 +91,17 @@ beforeEach(() => {
   updateGoalMock.mockResolvedValue({ data: { id: GOAL_ID } })
 })
 
+const MOVE_NAME = 'Move checkpoints by the same number of days'
+
+/** What the move choice says it does: only checkpoints still on their saved dates follow. */
+function moveNote(moved: string): string {
+  return (
+    `The target date moves ${moved}. Ticked, each checkpoint still on its saved date moves ` +
+    'with it; one you added or re-dated here stays as typed. Unticked, every checkpoint keeps ' +
+    'its due date.'
+  )
+}
+
 function target(n: number): ReturnType<typeof within> {
   return within(screen.getByRole('group', { name: `Target ${n}` }))
 }
@@ -173,14 +184,12 @@ describe('GoalBuilder editing a goal', () => {
   it('keeps checkpoint due dates when the target date moves, unless asked to move them', async () => {
     const user = userEvent.setup()
     renderEdit()
-    const name = 'Move checkpoints by the same number of days'
+    const name = MOVE_NAME
     expect(screen.queryByRole('checkbox', { name })).not.toBeInTheDocument()
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
     const move = screen.getByRole('checkbox', { name })
     expect(move).not.toBeChecked()
-    expect(move).toHaveAccessibleDescription(
-      'The target date moves 14 days later. Unticked, each checkpoint keeps its due date.',
-    )
+    expect(move).toHaveAccessibleDescription(moveNote('14 days later'))
     const kept = await save()
     expect(kept).toMatchObject({ targetDate: '2027-10-24' })
     expect(kept.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-01' })
@@ -203,9 +212,7 @@ describe('GoalBuilder editing a goal', () => {
     // The person re-dates one checkpoint, then moves the target date and asks for the shift.
     fireEvent.change(target(3).getByLabelText('Due'), { target: { value: '2027-09-20' } })
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
-    await user.click(
-      screen.getByRole('checkbox', { name: 'Move checkpoints by the same number of days' }),
-    )
+    await user.click(screen.getByRole('checkbox', { name: MOVE_NAME }))
     const sent = await save()
     expect(sent.targets[1]).toMatchObject({ id: CHECKPOINT_ID, dueOn: '2027-08-15' })
     expect(sent.targets[2]).toMatchObject({ id: LOSS_ID, dueOn: '2027-09-20' })
@@ -216,9 +223,7 @@ describe('GoalBuilder editing a goal', () => {
     const early = stored({ ...MARATHON.targets[1], dueOn: '2027-01-20' })
     renderEdit({ ...MARATHON, targets: [MARATHON.targets[0]!, early] })
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-09-10' } })
-    await user.click(
-      screen.getByRole('checkbox', { name: 'Move checkpoints by the same number of days' }),
-    )
+    await user.click(screen.getByRole('checkbox', { name: MOVE_NAME }))
     await user.click(screen.getByRole('button', { name: 'Save changes' }))
     expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
     expect(target(2).getByLabelText('Due')).toHaveAccessibleDescription(
@@ -231,11 +236,32 @@ describe('GoalBuilder editing a goal', () => {
     renderEdit()
     const date = screen.getByLabelText('Target date')
     fireEvent.change(date, { target: { value: '2027-10-09' } })
-    expect(screen.getByRole('checkbox')).toHaveAccessibleDescription(
-      'The target date moves 1 day earlier. Unticked, each checkpoint keeps its due date.',
-    )
+    expect(screen.getByRole('checkbox')).toHaveAccessibleDescription(moveNote('1 day earlier'))
     fireEvent.change(date, { target: { value: '2027-10-10' } })
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+  })
+
+  it('offers the move only while a saved checkpoint is still on its saved date', () => {
+    renderEdit()
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    expect(screen.getByRole('checkbox', { name: MOVE_NAME })).toBeInTheDocument()
+    // Re-dated here, the goal's one checkpoint stays as typed: there is nothing left to move.
+    const due = target(2).getByLabelText('Due')
+    fireEvent.change(due, { target: { value: '2027-08-20' } })
+    expect(screen.queryByRole('checkbox', { name: MOVE_NAME })).not.toBeInTheDocument()
+    // Back on its saved date it would move again.
+    fireEvent.change(due, { target: { value: '2027-08-01' } })
+    expect(screen.getByRole('checkbox', { name: MOVE_NAME })).toBeInTheDocument()
+  })
+
+  it('does not offer the move for a checkpoint added in this edit', async () => {
+    const user = userEvent.setup()
+    renderEdit({ ...MARATHON, targets: [MARATHON.targets[0] as StoredTarget] })
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.selectOptions(target(2).getByLabelText('Goal type'), 'checkpoint')
+    fireEvent.change(target(2).getByLabelText('Due'), { target: { value: '2027-08-01' } })
+    fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })
+    expect(screen.queryByRole('checkbox', { name: MOVE_NAME })).not.toBeInTheDocument()
   })
 
   it('refuses a target added here that is due today, on its Due field: it starts today', async () => {

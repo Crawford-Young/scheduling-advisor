@@ -315,6 +315,28 @@ export function daysMoved(from: string | null, to: string): number {
 }
 
 /**
+ * The stored due date of a checkpoint this edit left where it was stored, or
+ * null: one just added, re-dated or moved to another measure is not such a
+ * checkpoint, and neither is any other kind of target.
+ */
+function untouchedCheckpointDue(
+  goal: Pick<StoredGoal, 'targets'>,
+  draft: GoalTargetDraft,
+): string | null {
+  if (draft.kind !== 'checkpoint') return null
+  const storedDue = editedTarget(goal, draft)?.dueOn ?? null
+  return storedDue === draft.dueOn ? storedDue : null
+}
+
+/** Whether moving the target date has any checkpoint to take with it (`shiftCheckpoints`). */
+export function hasCheckpointToMove(
+  goal: Pick<StoredGoal, 'targets'>,
+  drafts: readonly GoalTargetDraft[],
+): boolean {
+  return drafts.some((draft) => untouchedCheckpointDue(goal, draft) !== null)
+}
+
+/**
  * The drafts with each stored checkpoint moved by `days`: the days the target
  * date moved. Applied only when the person asks for it, and only to a
  * checkpoint this edit left where it was stored: one just added, re-dated or
@@ -327,9 +349,8 @@ export function shiftCheckpoints(
   days: number,
 ): readonly GoalTargetDraft[] {
   return drafts.map((d) => {
-    const storedDue = editedTarget(goal, d)?.dueOn ?? null
-    const untouched = d.kind === 'checkpoint' && storedDue !== null && storedDue === d.dueOn
-    return untouched ? { ...d, dueOn: addDays(storedDue, days) } : d
+    const storedDue = untouchedCheckpointDue(goal, d)
+    return storedDue === null ? d : { ...d, dueOn: addDays(storedDue, days) }
   })
 }
 
