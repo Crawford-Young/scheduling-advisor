@@ -6,6 +6,7 @@ import {
   resolveGenerationWindow,
   ruleEditWindow,
   wallClockToUtc,
+  zonedWallClock,
   type GenerationSeries,
   type GenerationWindow,
 } from '@/lib/series-generation'
@@ -17,6 +18,12 @@ const NY = 'America/New_York'
 const SANTIAGO = 'America/Santiago'
 const BERLIN = 'Europe/Berlin'
 const APIA = 'Pacific/Apia'
+// Both spring forward at Saturday 23:00 (UTC-2) straight to Sunday 00:00
+// (UTC-1), so the gap ends the local day (2026-03-29 01:00Z).
+const NUUK = 'America/Nuuk'
+const SCORESBYSUND = 'America/Scoresbysund'
+const LORD_HOWE = 'Australia/Lord_Howe'
+const TROLL = 'Antarctica/Troll'
 
 function iso(s: string): string {
   return new Date(s).toISOString()
@@ -495,7 +502,8 @@ describe('generateSeriesSeeds — DST (America/New_York)', () => {
 })
 
 // #150: a wall time a spring-forward skips names no instant. It resolves to
-// the first instant after the gap, never to an hour either side of it.
+// the first instant after the gap while that is still on the requested local
+// date; when the gap ends the day, it moves back by the gap's length instead.
 describe('wallClockToUtc — spring-forward gap (#150)', () => {
   it('resolves a skipped local midnight to the first instant of that day', () => {
     // Santiago: Sunday 2026-09-06 00:00 (UTC-4) jumps straight to 01:00 (UTC-3).
@@ -519,6 +527,42 @@ describe('wallClockToUtc — spring-forward gap (#150)', () => {
       new Date('2026-03-29T01:00:00.000Z'),
     )
   })
+
+  it('does the same for a 30-minute gap', () => {
+    // Lord Howe: 2026-10-04 02:00 (UTC+10:30) jumps to 02:30 (UTC+11) at 15:30Z.
+    expect(wallClockToUtc(LORD_HOWE, 2026, 9, 4, 2, 15, 0, 0)).toEqual(
+      new Date('2026-10-03T15:30:00.000Z'),
+    )
+  })
+
+  it('does the same for a 2-hour gap', () => {
+    // Troll: 2026-03-29 01:00 (UTC+0) jumps to 03:00 (UTC+2) at 01:00Z.
+    const gapEnd = new Date('2026-03-29T01:00:00.000Z')
+
+    expect(wallClockToUtc(TROLL, 2026, 2, 29, 1, 0, 0, 0)).toEqual(gapEnd)
+    expect(wallClockToUtc(TROLL, 2026, 2, 29, 2, 30, 0, 0)).toEqual(gapEnd)
+  })
+
+  it.each([NUUK, SCORESBYSUND])(
+    'keeps a wall time on its own day when the gap ends that day (%s)',
+    (zone) => {
+      // Saturday 2026-03-28 23:00-24:00 is skipped; the gap ends at Sunday
+      // 00:00 (01:00Z). Moved back an hour, each stays on Saturday at UTC-2.
+      expect(wallClockToUtc(zone, 2026, 2, 28, 23, 0, 0, 0)).toEqual(
+        new Date('2026-03-29T00:00:00.000Z'),
+      )
+      expect(wallClockToUtc(zone, 2026, 2, 28, 23, 15, 0, 0)).toEqual(
+        new Date('2026-03-29T00:15:00.000Z'),
+      )
+      expect(wallClockToUtc(zone, 2026, 2, 28, 23, 59, 59, 999)).toEqual(
+        new Date('2026-03-29T00:59:59.999Z'),
+      )
+      // Sunday's own midnight exists and is where the gap ends.
+      expect(wallClockToUtc(zone, 2026, 2, 29, 0, 0, 0, 0)).toEqual(
+        new Date('2026-03-29T01:00:00.000Z'),
+      )
+    },
+  )
 
   it('does the same for a gap a whole day long', () => {
     // Apia skipped Friday 2011-12-30 entirely: Thursday 24:00 (UTC-10) became
@@ -556,6 +600,50 @@ describe('generateSeriesSeeds — a slot inside a spring-forward gap (#150)', ()
       iso('2026-09-06T04:00:00.000Z'), // Sunday 01:00 local, not Saturday 23:00
       iso('2026-09-07T03:00:00.000Z'), // UTC-3: Monday 00:00 local
     ])
+  })
+
+  it.each([NUUK, SCORESBYSUND])(
+    'gives a daily 23:00 one occurrence per local day when the gap ends the day (%s)',
+    (zone) => {
+      const series = makeSeries({ freq: 'daily', timeZone: zone, startMinutes: 23 * 60 })
+      const window: GenerationWindow = {
+        from: new Date('2026-03-27T00:00:00.000Z'),
+        to: new Date('2026-03-31T12:00:00.000Z'),
+      }
+      const seeds = generateSeriesSeeds({ series, window })
+
+      expect(starts(seeds)).toEqual([
+        iso('2026-03-27T01:00:00.000Z'), // Thursday 23:00 (UTC-2)
+        iso('2026-03-28T01:00:00.000Z'), // Friday 23:00 (UTC-2)
+        iso('2026-03-29T00:00:00.000Z'), // Saturday 22:00 (UTC-2), not Sunday 00:00
+        iso('2026-03-30T00:00:00.000Z'), // Sunday 23:00 (UTC-1)
+        iso('2026-03-31T00:00:00.000Z'), // Monday 23:00 (UTC-1)
+      ])
+      expect(seeds.map((s) => zonedWallClock(zone, s.startAt).day)).toEqual([26, 27, 28, 29, 30])
+    },
+  )
+
+  it('keeps a weekly Saturday 23:15 on Saturday, inside its own week (America/Nuuk)', () => {
+    const series = makeSeries({
+      freq: 'weekly',
+      weekdays: [6],
+      timeZone: NUUK,
+      startMinutes: 23 * 60 + 15,
+    })
+    const window: GenerationWindow = {
+      from: new Date('2026-03-20T00:00:00.000Z'),
+      to: new Date('2026-04-06T00:00:00.000Z'),
+    }
+    const seeds = generateSeriesSeeds({ series, window })
+    const nextWeekStart = wallClockToUtc(NUUK, 2026, 2, 29, 0, 0, 0, 0)
+
+    expect(starts(seeds)).toEqual([
+      iso('2026-03-22T01:15:00.000Z'), // Saturday 03-21 23:15 (UTC-2)
+      iso('2026-03-29T00:15:00.000Z'), // Saturday 03-28 22:15 (UTC-2)
+      iso('2026-04-05T00:15:00.000Z'), // Saturday 04-04 23:15 (UTC-1)
+    ])
+    expect(zonedWallClock(NUUK, seeds[1]!.startAt)).toMatchObject({ month: 2, day: 28, hour: 22 })
+    expect(seeds[1]!.startAt.getTime()).toBeLessThan(nextWeekStart.getTime())
   })
 })
 
