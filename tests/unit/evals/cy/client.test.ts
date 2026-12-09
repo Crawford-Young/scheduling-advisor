@@ -354,4 +354,21 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
       usage: { inputTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300, outputTokens: 50 },
     })
   })
+
+  it('uses the global fetch when none is handed in', async () => {
+    const globalFetch = vi.fn<typeof fetch>(async () => {
+      throw new Error('offline in tests')
+    })
+    vi.stubGlobal('fetch', globalFetch)
+    try {
+      const thrown = await createAnthropicEvalClient(KEY)
+        .send(await caseRequest())
+        .catch((error: unknown) => error)
+
+      expect(globalFetch).toHaveBeenCalledTimes(1)
+      expect(thrown).toBeInstanceOf(EvalRequestError)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

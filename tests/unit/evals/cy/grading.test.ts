@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
 import {
   buildGraderRequest,
+  matchesJsonSchema,
   parseGrade,
   runDeterministicChecks,
 } from '../../../../evals/cy/grading'
@@ -114,6 +115,19 @@ describe('runDeterministicChecks', () => {
     expect(await failed('life-balance', chart('90'))).toEqual(['args-valid'])
   })
 
+  it('treats a schema node with no items, required or properties as unconstrained there', () => {
+    expect(matchesJsonSchema({ type: 'array' }, [1, 'two', null])).toBe(true)
+    expect(matchesJsonSchema({ type: 'array' }, 'one')).toBe(false)
+    expect(matchesJsonSchema({ type: 'object' }, { anything: 1 })).toBe(true)
+    expect(matchesJsonSchema({ type: 'object' }, [])).toBe(false)
+    expect(matchesJsonSchema({ type: 'object', required: ['id'] }, { id: 7 })).toBe(true)
+    expect(matchesJsonSchema({ type: 'object', required: ['id'] }, {})).toBe(false)
+    expect(
+      matchesJsonSchema({ type: 'object', properties: { id: { type: 'string' } } }, { id: 7 }),
+    ).toBe(false)
+    expect(matchesJsonSchema({}, 'anything')).toBe(true)
+  })
+
   it('fails a forbidden tool and a write to a fixed event', async () => {
     const write = reply('', [
       { name: 'proposeAction', args: { action: 'move', entityType: 'event', entityId: POTTERY } },
@@ -176,6 +190,20 @@ describe('reply-quality grading', () => {
     expect(body).toContain('--- Current Context ---')
     expect(body).not.toMatch(/claude|sonnet|opus/i)
     expect(request.estimatedInputTokens).toBeGreaterThan((RUBRIC.length + body.length) / 4)
+  })
+
+  it('gives the grader the earlier turns in order, each under its role', () => {
+    const withHistory = caseOf('update-after-confirm')
+    const body = buildGraderRequest(withHistory, response, RUBRIC, 'grader-model', 500).messages[0]!
+      .content
+    const [first, second] = withHistory.history
+    expect(withHistory.history).toHaveLength(2)
+    const asked = body.indexOf(`user: ${first!.content}`)
+    const answered = body.indexOf(`assistant: ${second!.content}`)
+    const turn = body.indexOf(`user: ${withHistory.userTurn}`)
+    expect(asked).toBeGreaterThan(body.indexOf('CONVERSATION:'))
+    expect(answered).toBeGreaterThan(asked)
+    expect(turn).toBeGreaterThan(answered)
   })
 
   it('parses a grade, even inside surrounding prose', () => {

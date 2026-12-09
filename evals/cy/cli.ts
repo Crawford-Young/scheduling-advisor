@@ -430,7 +430,13 @@ const PLANNERS: Readonly<Record<Mode, (ctx: RunContext) => Promise<ModePlan>>> =
   grade: planGrade,
 }
 
-async function run(deps: CliDeps, out: (line: string) => void, setSecret: (key: string) => void) {
+/** `redact` replaces the key, once `setSecret` has named it, in anything printed or written. */
+async function run(
+  deps: CliDeps,
+  redact: (text: string) => string,
+  setSecret: (key: string) => void,
+): Promise<number> {
+  const out = (line: string): void => deps.out(redact(line))
   const config = deps.config ?? EVAL_CONFIG
   const options = parseOptions(deps, config)
   if (options === null) {
@@ -448,13 +454,8 @@ async function run(deps: CliDeps, out: (line: string) => void, setSecret: (key: 
       const target = path.join(options.resultsDir, file)
       // A line cut short by a crash must not swallow the record written after it.
       const cut = existsSync(target) && !readFileSync(target, 'utf8').endsWith('\n')
-      appendFileSync(target, `${cut ? '\n' : ''}${redactJson(value)}\n`)
+      appendFileSync(target, `${cut ? '\n' : ''}${redact(JSON.stringify(value))}\n`)
     },
-  }
-  let secret: string | undefined
-  function redactJson(value: unknown): string {
-    const json = JSON.stringify(value)
-    return secret === undefined ? json : json.replaceAll(secret, REDACTED)
   }
 
   out(`Mode: ${options.mode}`)
@@ -487,7 +488,6 @@ async function run(deps: CliDeps, out: (line: string) => void, setSecret: (key: 
 
   const apiKey = deps.env[API_KEY_ENV]
   if (!apiKey) throw new Error(`${API_KEY_ENV} is not set in the environment`)
-  secret = apiKey
   setSecret(apiKey)
   mkdirSync(options.resultsDir, { recursive: true })
   const outcome = await runTasks({
@@ -512,15 +512,15 @@ async function run(deps: CliDeps, out: (line: string) => void, setSecret: (key: 
 /** Runs one CLI invocation and returns its exit code. Never throws for a refusal. */
 export async function main(deps: CliDeps): Promise<number> {
   let secret: string | undefined
-  // The key is never an output: anything that would print it prints a marker instead.
-  const out = (line: string): void =>
-    deps.out(secret === undefined ? line : line.replaceAll(secret, REDACTED))
+  // The key is never an output: anything that would print or record it gets a marker instead.
+  const redact = (text: string): string =>
+    secret === undefined ? text : text.replaceAll(secret, REDACTED)
   try {
-    return await run(deps, out, (key) => {
+    return await run(deps, redact, (key) => {
       secret = key
     })
   } catch (error) {
-    out(`Refused: ${error instanceof Error ? error.message : String(error)}`)
+    deps.out(redact(`Refused: ${error instanceof Error ? error.message : String(error)}`))
     return EXIT_REFUSED
   }
 }

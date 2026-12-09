@@ -1,5 +1,12 @@
 // @vitest-environment node
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
@@ -210,6 +217,74 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(h.output()).toContain('Cap: $40.0000')
   })
 
+  it('defaults to the fixtures and the results directory beside the eval code', async () => {
+    const evalDir = mkdtempSync(path.join(tmpdir(), 'cy-cli-eval-'))
+    mkdirSync(path.join(evalDir, 'fixtures'))
+    copyFileSync(
+      path.join(twoCases(), 'plain-advice-no-tool.json'),
+      path.join(evalDir, 'fixtures', 'one.json'),
+    )
+    copyFileSync(path.join(EVAL_DIR, 'rubric.md'), path.join(evalDir, 'rubric.md'))
+    const lines: string[] = []
+
+    const code = await main({
+      argv: ['sweep'],
+      env: {},
+      out: (line) => lines.push(line),
+      createClient: () => {
+        throw new Error('a dry run builds no client')
+      },
+      config: CONFIG,
+      evalDir,
+    })
+
+    expect(code).toBe(EXIT_OK)
+    expect(lines).toContain(`Cases: 1 from ${path.join(evalDir, 'fixtures')}`)
+    expect(lines.join('\n')).toContain(`spent so far in ${path.join(evalDir, 'results')}`)
+    expect(existsSync(path.join(evalDir, 'results'))).toBe(false)
+  })
+
+  it('with the shipped config refuses for the unfilled prices and creates nothing', async () => {
+    const results = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-results-')), 'out')
+    const lines: string[] = []
+    let clients = 0
+
+    const code = await main({
+      argv: ['sweep', '--confirm-spend', '--results', results],
+      env: ENV,
+      out: (line) => lines.push(line),
+      createClient: () => {
+        clients += 1
+        throw new Error('no client may be built')
+      },
+      evalDir: EVAL_DIR,
+    })
+
+    expect(code).toBe(EXIT_REFUSED)
+    expect(lines.at(-1)).toMatch(/^Refused: No price entry for: /)
+    expect(clients).toBe(0)
+    expect(existsSync(results)).toBe(false)
+  })
+
+  it('reports a failure that is not an Error object as a refusal, with the key redacted', async () => {
+    const h = harness()
+    const lines: string[] = []
+
+    const code = await main({
+      argv: ['sweep', '--confirm-spend', '--cases', twoCases(), '--results', h.results],
+      env: ENV,
+      out: (line) => lines.push(line),
+      createClient: () => {
+        throw `no client for ${KEY}`
+      },
+      config: CONFIG,
+      evalDir: EVAL_DIR,
+    })
+
+    expect(code).toBe(EXIT_REFUSED)
+    expect(lines.at(-1)).toBe('Refused: no client for [redacted]')
+  })
+
   it('refuses a repeat or concurrency value the config would not accept', async () => {
     const h = harness()
     expect(await h.run(['sweep', '--repeats', '0'])).toBe(EXIT_REFUSED)
@@ -257,6 +332,32 @@ describe('cy-eval measure', () => {
     expect(silent.output()).toContain('Request 1: no usage reported')
     expect(silent.output()).toContain('No usage was reported, so there is no estimate.')
   })
+
+  it('prints a cache class the provider left out as zero', async () => {
+    const h = harness((request) =>
+      turnReply(request, {
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadTokens: undefined,
+        cacheWriteTokens: undefined,
+      }),
+    )
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Request 1: input 100, cache write 0, cache read 0, output 50')
+    expect(h.output()).toContain('Prefix cached: no')
+  })
+
+  it('says when the estimated sweep does not fit under the cap', async () => {
+    const h = harness()
+
+    expect(await h.run(['measure', '--confirm-spend', '--repeats', '500'])).toBe(EXIT_OK)
+
+    // 1000 turns per model at $0.66 is far past the cap on its own.
+    expect(h.output()).toContain('model-a: 1000 turns x $0.6600 = $660.0000')
+    expect(h.output()).toMatch(/against the cap of \$100\.0000 .*: does NOT fit$/m)
+  })
 })
 
 describe('cy-eval sweep', () => {
@@ -302,7 +403,11 @@ describe('cy-eval sweep', () => {
     const kept = readFileSync(file, 'utf8').split('\n').filter(Boolean)
     const dropped = kept.splice(2, 3).map((line) => (JSON.parse(line) as { key: string }).key)
     // A line cut short by a crash is ignored: its turn is simply sent again.
-    writeFileSync(file, `${kept.join('\n')}\n{"key":"turn:model-a:plain-adv`)
+    // So is a whole line that is not a turn record, even one that claims a finish.
+    writeFileSync(
+      file,
+      `${kept.join('\n')}\n{"key":"${dropped[0]}","finishReason":"stop"}\n{"key":"turn:model-a:plain-adv`,
+    )
     h.sent.length = 0
 
     expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
@@ -376,6 +481,23 @@ describe('cy-eval grade', () => {
     writeFileSync(file, readFileSync(file, 'utf8').replace('"caseId":"plain-', '"caseId":"gone-'))
     expect(await h.run(['grade'])).toBe(EXIT_REFUSED)
     expect(h.output()).toContain('gone-advice-no-tool')
+  })
+
+  it('checks a recorded turn that has neither text nor tool calls as an empty reply', async () => {
+    const h = harness()
+    mkdirSync(h.results, { recursive: true })
+    const key = 'turn:model-a:plain-advice-no-tool:1'
+    writeFileSync(
+      path.join(h.results, 'turns.jsonl'),
+      `${JSON.stringify({ key, model: 'model-a', caseId: 'plain-advice-no-tool', repeat: 1, finishReason: 'stop' })}\n`,
+    )
+
+    expect(await h.run(['grade'])).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Deterministic checks: 0 of 1 turns pass')
+    const [line] = h.jsonl('checks.jsonl')
+    expect(line).toMatchObject({ key, turnModel: 'model-a', pass: false, refused: false })
+    expect(h.output()).toContain('Planned requests: 1')
   })
 
   it('runs the deterministic checks with no model, then plans the rubric calls', async () => {

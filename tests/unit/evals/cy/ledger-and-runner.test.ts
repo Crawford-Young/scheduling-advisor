@@ -266,6 +266,24 @@ describe('spend cap: the run stops', () => {
     expect(outcome.stoppedByCap).toBe(false)
   })
 
+  it('records the message of a failure that is not an Error object', async () => {
+    const ledger = ledgerAt(ledgerFile())
+    const client = fakeClient(async () => {
+      throw 'connection reset'
+    })
+    const outcome = await runTasks({
+      tasks: tasks(1),
+      client,
+      ledger,
+      concurrency: 1,
+      maxRetries: 0,
+    })
+    expect(outcome.records).toHaveLength(1)
+    expect(outcome.records[0]).toMatchObject({ attempts: 1, error: 'connection reset' })
+    expect(outcome.records[0]!.response).toBeUndefined()
+    expect(ledger.spentUsd).toBe(WORST)
+  })
+
   it('stops a task whose retry no longer fits, leaving it unrecorded for a resume', async () => {
     const ledger = ledgerAt(ledgerFile(), 7)
     const client = fakeClient(async () => {

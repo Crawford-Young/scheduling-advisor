@@ -11,8 +11,11 @@ export default defineConfig({
     exclude: ['**/node_modules/**', '**/tests/e2e/**'],
     coverage: {
       provider: 'v8',
-      include: ['src/**'],
+      include: ['src/**', 'evals/**'],
       exclude: [
+        // Process wiring only (the cy-eval entry shim) and data, not code.
+        'evals/cy/run.mjs',
+        'evals/cy/fixtures/**',
         'src/app/**',
         'src/components/providers/**',
         'src/auth.ts',

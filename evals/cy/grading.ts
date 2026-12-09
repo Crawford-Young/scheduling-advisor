@@ -29,7 +29,7 @@ export interface DeterministicResult {
   readonly checks: readonly CheckResult[]
 }
 
-interface JsonSchemaNode {
+export interface JsonSchemaNode {
   readonly type?: unknown
   readonly enum?: readonly unknown[]
   readonly required?: readonly string[]
@@ -37,8 +37,11 @@ interface JsonSchemaNode {
   readonly items?: JsonSchemaNode
 }
 
-/** Structural check for the JSON-schema subset the display tools use. */
-function matchesJsonSchema(schema: JsonSchemaNode, value: unknown): boolean {
+/**
+ * Structural check for the JSON-schema subset the display tools use. A node
+ * with no `items`, `required` or `properties` puts no constraint there.
+ */
+export function matchesJsonSchema(schema: JsonSchemaNode, value: unknown): boolean {
   if (schema.enum && !schema.enum.includes(value)) return false
   if (schema.type === 'array') {
     return (
