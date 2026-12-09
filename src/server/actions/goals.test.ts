@@ -72,6 +72,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'goalTargets.userId',
     measureId: 'goalTargets.measureId',
     baseline: 'goalTargets.baseline',
+    startsOn: 'goalTargets.startsOn',
   },
   measures: { id: 'measures.id', userId: 'measures.userId' },
   events: { id: 'events.id', userId: 'events.userId', seriesId: 'events.seriesId' },
@@ -431,7 +432,8 @@ describe('updateGoal', () => {
       kind: 'ongoing',
       targetDate: null,
       measures: [],
-      targets: [{ ...TARGET_ROW, measureId: EXISTING_ID }],
+      // A target with no stored row behind it is new to the goal: it counts from today.
+      targets: [{ ...TARGET_ROW, measureId: EXISTING_ID, startsOn: TODAY }],
       now: NOW,
     })
     expect(m.count).not.toHaveBeenCalled()
@@ -446,15 +448,44 @@ describe('updateGoal', () => {
     })
   })
 
-  it('refuses a target starting further back than the backfill window', async () => {
+  it('refuses a new target sent with a start further back than the backfill window', async () => {
     const old = {
       ...update,
       targets: [{ ...WEEKLY, measureId: EXISTING_ID, startsOn: '2025-12-06' }],
     }
+    m.selectRows = [[OWNED]]
     expect(await updateGoal(old)).toEqual({
       error: `A target can start at most ${MAX_BACKFILL_DAYS} days before today`,
     })
     expect(replaceGoal).not.toHaveBeenCalled()
+  })
+
+  it('starts a new target today, whatever start the client sent', async () => {
+    const sent = {
+      ...update,
+      targets: [
+        { ...WEEKLY, measureId: EXISTING_ID, startsOn: '2026-06-01' },
+        { ...WEEKLY, measureId: EXISTING_ID, label: 'Second', startsOn: '2027-03-01' },
+      ],
+    }
+    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
+    expect(await updateGoal(sent)).toEqual({ data: { id: GOAL_ID } })
+    const [, plan] = vi.mocked(replaceGoal).mock.calls[0]!
+    expect(plan.targets.map((t) => t.startsOn)).toEqual([TODAY, TODAY])
+  })
+
+  it('refuses a new target due today or earlier: it starts today', async () => {
+    const due = (dueOn: string): unknown => ({
+      ...update,
+      targets: [{ ...CHECKPOINT, measureId: EXISTING_ID, kind: 'reach', dueOn }],
+    })
+    m.selectRows = [[OWNED]]
+    expect(await updateGoal(due(TODAY))).toEqual({
+      error: 'The due date must be after the start date',
+    })
+    expect(replaceGoal).not.toHaveBeenCalled()
+    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
+    expect(await updateGoal(due('2026-12-08'))).toEqual({ data: { id: GOAL_ID } })
   })
 
   it('refuses when unauthorized and reports a failed write', async () => {
@@ -484,6 +515,7 @@ describe('updateGoal keeping targets', () => {
     id: TARGET_ID,
     measureId: EXISTING_ID,
     baseline: 82,
+    startsOn: null,
     ...fields,
   })
   const written = (): Record<string, unknown> =>
@@ -502,8 +534,39 @@ describe('updateGoal keeping targets', () => {
   it('treats a change of measure as a delete and an add, capturing the sent baseline', async () => {
     m.selectRows = [[OWNED], [stored({ measureId: MEASURE_ID })], [{ id: EXISTING_ID }]]
     expect(await updateGoal(update)).toHaveProperty('data')
-    expect(written()).toMatchObject({ measureId: EXISTING_ID, baseline: 90 })
+    // The added target counts from today, not from the goal's start.
+    expect(written()).toMatchObject({ measureId: EXISTING_ID, baseline: 90, startsOn: TODAY })
     expect(written()).not.toHaveProperty('id')
+  })
+
+  it('keeps a stored target’s own start, however old, and ignores the one sent', async () => {
+    // 400 days before today: past the backfill bound a new target is held to.
+    const longAgo = '2025-11-02'
+    m.selectRows = [[OWNED], [stored({ startsOn: longAgo })], [{ id: EXISTING_ID }]]
+    expect(await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: longAgo }] })).toEqual({
+      data: { id: GOAL_ID },
+    })
+    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: longAgo })
+    // A start the client made up is not stored, set or unset.
+    m.selectRows = [[OWNED], [stored({ startsOn: longAgo })], [{ id: EXISTING_ID }]]
+    expect(
+      await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: '2026-12-01' }] }),
+    ).toHaveProperty('data')
+    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: longAgo })
+    m.selectRows = [[OWNED], [stored()], [{ id: EXISTING_ID }]]
+    expect(
+      await updateGoal({ ...update, targets: [{ ...CHANGE, startsOn: '2026-12-01' }] }),
+    ).toHaveProperty('data')
+    expect(written()).toMatchObject({ id: TARGET_ID, startsOn: null })
+  })
+
+  it('refuses a kept target due on or before its stored start, writing nothing', async () => {
+    // Zod saw no start, so only the stored one can refuse this due date.
+    m.selectRows = [[OWNED], [stored({ startsOn: '2026-12-01' })]]
+    expect(await updateGoal({ ...update, targets: [{ ...CHANGE, dueOn: '2026-12-01' }] })).toEqual({
+      error: 'The due date must be after the start date',
+    })
+    expect(replaceGoal).not.toHaveBeenCalled()
   })
 
   it('never edits a target id the caller’s goal does not hold', async () => {

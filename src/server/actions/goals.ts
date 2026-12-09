@@ -10,6 +10,7 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { localDateKey } from '@/lib/check-in-prompt'
 import {
+  DUE_AFTER_START_ERROR,
   MAX_ACTIVE_GOALS,
   MAX_MEASURES,
   archiveGoalSchema,
@@ -42,7 +43,9 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 // write (the composite (measure_id, user_id) FK refuses it in SQL as well).
 // A done event is read back as the caller's own too: its FK is not user-scoped.
 // On an edit, a target id is honoured only when the owner-bound read of the
-// goal's own targets returns it; any other id is treated as a new target.
+// goal's own targets returns it; any other id is treated as a new target. A
+// target's start is server-decided on an edit: a kept one keeps the stored
+// `starts_on`, a new one starts today, and the start the client sent is not stored.
 // "Today" (a new goal's startedOn) is the server's clock in the `tz` zone.
 
 type Failure = { error: unknown }
@@ -200,24 +203,30 @@ interface StoredTarget {
   readonly id: string
   readonly measureId: string
   readonly baseline: number | null
+  readonly startsOn: string | null
 }
 
 /**
  * The targets as an edit writes them (design §2, "Further edge cases"). A sent
  * target naming one of the goal's stored targets, on the same measure, keeps
- * that row and its baseline: the baseline is never re-captured, only captured
- * when the stored target had none, and dropped for a kind that has none. A
- * change of measure, or an id the goal does not hold, is a new target.
+ * that row, its baseline and its start: the baseline is never re-captured,
+ * only captured when the stored target had none, and dropped for a kind that
+ * has none; the start is the stored one, whatever was sent. A change of
+ * measure, or an id the goal does not hold, is a new target: it starts
+ * `today`, so its status and history never reach back to the goal's own start.
  */
 function keepStoredTargets(
   sent: readonly GoalTargetRow[],
   stored: readonly StoredTarget[],
+  today: string,
 ): GoalTargetRow[] {
   return sent.map(({ id, ...fresh }) => {
     const own = stored.find((s) => s.id === id)
-    if (own === undefined || own.measureId !== fresh.measureId) return fresh
+    if (own === undefined || own.measureId !== fresh.measureId) {
+      return { ...fresh, startsOn: today }
+    }
     const baseline = isAchievementKind(fresh.kind) ? (own.baseline ?? fresh.baseline) : null
-    return { ...fresh, id: own.id, baseline }
+    return { ...fresh, id: own.id, baseline, startsOn: own.startsOn }
   })
 }
 
@@ -229,19 +238,46 @@ function changeError(targets: readonly GoalTargetRow[]): string | null {
   return errors.find((error) => error !== null) ?? null
 }
 
-/** The rows of an edit: keyed measures resolved, then the goal's own stored targets kept. */
-async function editedRows(userId: string, input: UpdateGoalInput): Promise<GoalRows> {
+/** Zod judged each due date against the start it was sent; the start written decides. */
+function dueError(targets: readonly GoalTargetRow[]): string | null {
+  const early = targets.some(
+    (t) => t.startsOn !== null && t.dueOn !== null && t.startsOn >= t.dueOn,
+  )
+  return early ? DUE_AFTER_START_ERROR : null
+}
+
+/**
+ * The rows of an edit: keyed measures resolved, then the goal's own stored
+ * targets kept and the new ones started today. Only a kept target carries an `id`.
+ */
+async function editedRows(
+  userId: string,
+  input: UpdateGoalInput,
+  today: string,
+): Promise<GoalRows> {
   const rows = await resolvedRows(userId, input)
-  if (!rows.targets.some((t) => t.id !== undefined)) return rows
-  const stored = await db
-    .select({
-      id: goalTargets.id,
-      measureId: goalTargets.measureId,
-      baseline: goalTargets.baseline,
-    })
-    .from(goalTargets)
-    .where(and(eq(goalTargets.goalId, input.id), eq(goalTargets.userId, userId)))
-  return { measures: rows.measures, targets: keepStoredTargets(rows.targets, stored) }
+  const stored = rows.targets.some((t) => t.id !== undefined)
+    ? await db
+        .select({
+          id: goalTargets.id,
+          measureId: goalTargets.measureId,
+          baseline: goalTargets.baseline,
+          startsOn: goalTargets.startsOn,
+        })
+        .from(goalTargets)
+        .where(and(eq(goalTargets.goalId, input.id), eq(goalTargets.userId, userId)))
+    : []
+  return { measures: rows.measures, targets: keepStoredTargets(rows.targets, stored, today) }
+}
+
+/**
+ * What stops an edit's targets, or null. The backfill bound is for a start the
+ * client chose, so it judges the new targets only: a kept target's stored
+ * start may be older than the bound by now, and the goal stays editable.
+ */
+function editedTargetError(input: UpdateGoalInput, rows: GoalRows, today: string): string | null {
+  const added = input.targets.filter((_, index) => rows.targets[index]?.id === undefined)
+  return targetStartError(added, today) ?? changeError(rows.targets) ?? dueError(rows.targets)
 }
 
 async function viewerToday(): Promise<string> {
@@ -292,8 +328,9 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
 
 /**
  * Renames a goal, sets its kind and target date and replaces its targets in
- * one atomic batch. A target naming a stored one is edited in place
- * (`keepStoredTargets`). A target date the goal already has is saved as it is,
+ * one atomic batch. A target naming a stored one is edited in place and keeps
+ * its stored start; any other is new and starts today (`keepStoredTargets`).
+ * A target date the goal already has is saved as it is,
  * even once it has passed; a changed one must be after today and after the
  * goal's own start (the `goals_target_after_start` CHECK). An archived goal is
  * refused: it is restored before it is edited. The read below answers the
@@ -306,8 +343,6 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   const parsed = updateGoalSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
   const today = await viewerToday()
-  const tooOld = targetStartError(parsed.data.targets, today)
-  if (tooOld) return { error: tooOld }
   const { userId } = caller
   const { id, targetDate } = parsed.data
   const [owned] = await db
@@ -327,9 +362,9 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   if (badDate) return { error: badDate }
 
   try {
-    const rows = await editedRows(userId, parsed.data)
-    const badChange = changeError(rows.targets)
-    if (badChange) return { error: badChange }
+    const rows = await editedRows(userId, parsed.data, today)
+    const badTarget = editedTargetError(parsed.data, rows, today)
+    if (badTarget) return { error: badTarget }
     const refused = await measureError(userId, rows)
     if (refused) return refused
     const replaced = await replaceGoal(db, {

@@ -1535,3 +1535,57 @@ describe('example D: marathon milestone (above week sum, reach entry max, checkp
     })
   })
 })
+
+// A target added in an edit is stamped with the day it was added (`updateGoal`),
+// so it is judged from then, not from the day the goal itself started.
+describe('a target added to an older goal counts from its own start', () => {
+  const OLD_GOAL = { startedOn: '2026-06-01', targetDate: null } as const
+  const ADDED_ON = '2026-12-09' // a Wednesday
+  const added = (
+    target: Partial<StatusTarget>,
+    entries: readonly StatusEntry[],
+    today: string,
+  ): TargetStatusResult => status(target, entries, today, { goal: OLD_GOAL })
+
+  const weekly = {
+    kind: 'above',
+    window: 'week',
+    aggregation: 'sum',
+    comparator: null,
+    value: 30,
+  } as const
+
+  it('a weekly "at least 30" has no failed weeks behind it on the day it is added', () => {
+    const result = added({ ...weekly, startsOn: ADDED_ON }, [], ADDED_ON)
+    // Its first week is partial: shown, never judged.
+    expect(result.status).toBe('upcoming')
+    expect(result.history).toEqual({ passed: 0, judged: 0 })
+    expect(result.periods.filter((p) => p.passed === false)).toEqual([])
+    // Judged from the goal's start instead, every week since June would have failed.
+    const fromGoalStart = added({ ...weekly, startsOn: null }, [], ADDED_ON)
+    expect(fromGoalStart.history?.passed).toBe(0)
+    expect(fromGoalStart.history?.judged).toBeGreaterThan(0)
+  })
+
+  it('its first whole week is the first one judged', () => {
+    const result = added({ ...weekly, startsOn: ADDED_ON }, [entry('2026-12-15', 31)], '2026-12-21')
+    expect(result.history).toEqual({ passed: 1, judged: 1 })
+  })
+
+  it('a "lose 5 by 2027-01-09" is on track on day one, its pace line starting that day', () => {
+    const lose = {
+      kind: 'change',
+      comparator: null,
+      value: -5,
+      baseline: 90,
+      dueOn: '2027-01-09',
+    } as const
+    const result = added({ ...lose, startsOn: ADDED_ON }, [entry(ADDED_ON, 90)], ADDED_ON)
+    expect(result.status).toBe('on_track')
+    expect(result.expected).toBe(90)
+    // Paced from June, the same reading is already six months late.
+    expect(added({ ...lose, startsOn: null }, [entry(ADDED_ON, 90)], ADDED_ON).status).toBe(
+      'behind',
+    )
+  })
+})

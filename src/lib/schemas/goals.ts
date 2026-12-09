@@ -76,6 +76,7 @@ export const FUTURE_ENTRY_ERROR = 'You can only log today or an earlier day'
 export const BACKFILL_ERROR = `You can only log the last ${MAX_BACKFILL_DAYS} days`
 export const START_BACKFILL_ERROR = `A target can start at most ${MAX_BACKFILL_DAYS} days before today`
 export const TARGET_DATE_ERROR = 'The target date must be after the goal starts'
+export const DUE_AFTER_START_ERROR = 'The due date must be after the start date'
 
 const ACHIEVEMENT_KINDS: ReadonlySet<string> = new Set(['reach', 'change', 'checkpoint'])
 const COMPARATOR_KINDS: ReadonlySet<string> = new Set(['reach', 'checkpoint'])
@@ -153,7 +154,7 @@ function refineTarget(t: TargetInput, ctx: Issues): void {
     issue('dueOn', 'A checkpoint needs a due date')
   }
   if (t.startsOn !== undefined && t.dueOn !== undefined && t.startsOn >= t.dueOn) {
-    issue('dueOn', 'The due date must be after the start date')
+    issue('dueOn', DUE_AFTER_START_ERROR)
   }
   if (t.window === 'entry' && MAINTAIN_KINDS.has(t.kind) && t.aggregation !== 'latest') {
     issue('aggregation', 'A per-entry target judges each entry, so it reads the latest')
