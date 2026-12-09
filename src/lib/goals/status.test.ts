@@ -706,6 +706,62 @@ describe('reach targets', () => {
   })
 })
 
+describe('a checkpoint is judged exactly as a reach with the same due date (design §2.3)', () => {
+  // §2.3: "a reach that must have dueOn". So the due-cut final period of an
+  // "at most" checkpoint follows the reach rules: it can fail, and it can meet
+  // only when the span held no whole period (#229). Due Wed Jan 20 2027.
+  const atMost = {
+    window: 'week' as const,
+    aggregation: 'sum' as const,
+    comparator: 'lte' as const,
+    value: 600,
+    dueOn: '2027-01-20',
+  }
+  const both = (
+    extra: Partial<StatusTarget>,
+    entries: readonly StatusEntry[],
+    today: string,
+  ): { checkpoint: TargetStatusResult; reach: TargetStatusResult } => ({
+    checkpoint: status({ ...atMost, ...extra, kind: 'checkpoint' }, entries, today),
+    reach: status({ ...atMost, ...extra, kind: 'reach' }, entries, today),
+  })
+
+  it('a pass in the due-cut week does not meet it when a whole week failed', () => {
+    const entries = [entry('2027-01-05', 700), entry('2027-01-12', 650), entry('2027-01-19', 200)]
+    const { checkpoint, reach } = both({}, entries, '2027-01-25')
+    expect(checkpoint).toMatchObject({ status: 'missed', metOn: null })
+    expect(checkpoint.periods.at(-1)).toMatchObject({
+      start: '2027-01-17',
+      end: '2027-01-20',
+      passed: null,
+      partial: true,
+    })
+    expect(checkpoint).toEqual(reach)
+  })
+
+  it('a whole week under the limit meets it, as on a reach', () => {
+    const entries = [entry('2027-01-05', 100), entry('2027-01-19', 200)]
+    const { checkpoint, reach } = both({}, entries, '2027-01-25')
+    expect(checkpoint).toMatchObject({ status: 'met', progress: 1 })
+    expect(checkpoint).toEqual(reach)
+  })
+
+  it('the due-cut week can meet it only when the span held no whole week (#229)', () => {
+    // Starts Mon Jan 18: the span is Jan 18-20, inside one week.
+    const cut = { startsOn: '2027-01-18' }
+    const under = both(cut, [entry('2027-01-19', 200)], '2027-01-25')
+    expect(under.checkpoint).toMatchObject({ status: 'met', progress: 1 })
+    expect(under.checkpoint).toEqual(under.reach)
+    // Before the due date is over, nothing is met yet.
+    const early = both(cut, [entry('2027-01-19', 200)], '2027-01-20')
+    expect(early.checkpoint.status).not.toBe('met')
+    expect(early.checkpoint).toEqual(early.reach)
+    const over = both(cut, [entry('2027-01-19', 700)], '2027-01-25')
+    expect(over.checkpoint).toMatchObject({ status: 'missed', metOn: null })
+    expect(over.checkpoint).toEqual(over.reach)
+  })
+})
+
 describe('bucketed achievement periods cut by the due date or the start (PR #226 review)', () => {
   const weeklySum = {
     kind: 'reach' as const,
@@ -1382,5 +1438,154 @@ describe('rollUpGoal', () => {
 
   it('a goal with no targets has no data', () => {
     expect(rollUpGoal({ ...base, targets: [] })).toEqual({ status: 'no_data', progress: 0 })
+  })
+})
+
+// Design §2.6 D, end to end: one run log feeds all three targets of a
+// milestone started Sun Jan 3 with the race on Apr 11; today is Mon Mar 1.
+describe('example D: marathon milestone (above week sum, reach entry max, checkpoint)', () => {
+  const MARATHON = { startedOn: '2027-01-03', targetDate: '2027-04-11' } as const
+  const TODAY = '2027-03-01'
+  const RUNS: readonly StatusEntry[] = [
+    // Weeks from Jan 3: 14, 16, 18 (misses), then 30.5, 31, 32 (passes).
+    entry('2027-01-03', 6),
+    entry('2027-01-05', 8),
+    entry('2027-01-10', 8),
+    entry('2027-01-13', 8),
+    entry('2027-01-17', 9),
+    entry('2027-01-20', 9),
+    entry('2027-01-24', 10.5),
+    entry('2027-01-26', 10),
+    entry('2027-01-28', 10),
+    entry('2027-01-31', 12),
+    entry('2027-02-02', 10),
+    entry('2027-02-04', 9),
+    entry('2027-02-07', 14),
+    entry('2027-02-09', 10),
+    entry('2027-02-11', 8),
+    // Feb 14-20: 18, a miss. Feb 21-27: 32, with the longest run so far.
+    entry('2027-02-14', 10),
+    entry('2027-02-17', 8),
+    entry('2027-02-21', 24),
+    entry('2027-02-24', 8),
+    // The current week (from Sun Feb 28).
+    entry('2027-02-28', 12),
+  ]
+  type Spec = Partial<StatusTarget> & Pick<StatusTarget, 'kind'>
+  const WEEKLY: Spec = {
+    kind: 'above',
+    window: 'week',
+    aggregation: 'sum',
+    comparator: null,
+    value: 30,
+  }
+  const LONGEST: Spec = { kind: 'reach', aggregation: 'max', value: 32, dueOn: '2027-03-21' }
+  const CHECKPOINT: Spec = {
+    kind: 'checkpoint',
+    aggregation: 'max',
+    value: 10,
+    dueOn: '2027-01-31',
+  }
+  const LONGEST_PROGRESS = (24 - 6) / (32 - 6)
+  const TARGETS = [
+    ['weekly km >= 30', WEEKLY, 'on_track', 12 / 30],
+    ['longest run >= 32 km by Mar 21', LONGEST, 'on_track', LONGEST_PROGRESS],
+    ['checkpoint: a 10 km run by Jan 31', CHECKPOINT, 'met', 1],
+  ] as const
+  const compute = (target: Partial<StatusTarget>): TargetStatusResult =>
+    status(target, RUNS, TODAY, { goal: MARATHON })
+
+  it.each(TARGETS)('%s', (_name, target, expected, progress) => {
+    const result = compute(target)
+    expect(result.status).toBe(expected)
+    expect(result.progress).toBeCloseTo(progress, 10)
+  })
+
+  it('weekly: f = 1/7 on Monday, and 3 of the last 4 complete weeks passed', () => {
+    const result = compute(WEEKLY)
+    expect(result.current).toBe(12)
+    expect(result.expected).toBeCloseTo(30 / 7, 10)
+    const complete = result.periods.filter((p) => !p.partial)
+    expect(complete.slice(-4).map((p) => p.passed)).toEqual([true, true, false, true])
+    expect(result.history).toEqual({ passed: 4, judged: 8 })
+  })
+
+  it('longest run: paced from the first run (6) to 32 over 77 days, 57 in', () => {
+    const result = compute(LONGEST)
+    expect(result.current).toBe(24)
+    expect(result.expected).toBeCloseTo(6 + (26 * 57) / 77, 10)
+    // On track down to E - tol = 25.25 - 2.6 = 22.65.
+    expect(24).toBeGreaterThanOrEqual((result.expected as number) - PACE_TOLERANCE * 26)
+  })
+
+  it('checkpoint: met by the 10.5 km run on Jan 24', () => {
+    expect(compute(CHECKPOINT).metOn).toBe('2027-01-24')
+  })
+
+  it('goal: on track at 70% while the race is pending, met once it is completed', () => {
+    const targets = TARGETS.map(([, target]) => ({ kind: target.kind, result: compute(target) }))
+    const goal = { kind: 'milestone', targetDate: MARATHON.targetDate, today: TODAY } as const
+    const pending = rollUpGoal({ ...goal, doneEventCompleted: false, targets })
+    expect(pending.status).toBe('on_track')
+    expect(pending.progress).toBeCloseTo((0.4 + LONGEST_PROGRESS + 1) / 3, 10)
+    expect(Math.round(pending.progress * 100)).toBe(70)
+    expect(rollUpGoal({ ...goal, doneEventCompleted: true, targets })).toEqual({
+      status: 'met',
+      progress: 1,
+    })
+  })
+})
+
+// A target added in an edit is stamped with the day it was added (`updateGoal`),
+// so it is judged from then, not from the day the goal itself started.
+describe('a target added to an older goal counts from its own start', () => {
+  const OLD_GOAL = { startedOn: '2026-06-01', targetDate: null } as const
+  const ADDED_ON = '2026-12-09' // a Wednesday
+  const added = (
+    target: Partial<StatusTarget>,
+    entries: readonly StatusEntry[],
+    today: string,
+  ): TargetStatusResult => status(target, entries, today, { goal: OLD_GOAL })
+
+  const weekly = {
+    kind: 'above',
+    window: 'week',
+    aggregation: 'sum',
+    comparator: null,
+    value: 30,
+  } as const
+
+  it('a weekly "at least 30" has no failed weeks behind it on the day it is added', () => {
+    const result = added({ ...weekly, startsOn: ADDED_ON }, [], ADDED_ON)
+    // Its first week is partial: shown, never judged.
+    expect(result.status).toBe('upcoming')
+    expect(result.history).toEqual({ passed: 0, judged: 0 })
+    expect(result.periods.filter((p) => p.passed === false)).toEqual([])
+    // Judged from the goal's start instead, every week since June would have failed.
+    const fromGoalStart = added({ ...weekly, startsOn: null }, [], ADDED_ON)
+    expect(fromGoalStart.history?.passed).toBe(0)
+    expect(fromGoalStart.history?.judged).toBeGreaterThan(0)
+  })
+
+  it('its first whole week is the first one judged', () => {
+    const result = added({ ...weekly, startsOn: ADDED_ON }, [entry('2026-12-15', 31)], '2026-12-21')
+    expect(result.history).toEqual({ passed: 1, judged: 1 })
+  })
+
+  it('a "lose 5 by 2027-01-09" is on track on day one, its pace line starting that day', () => {
+    const lose = {
+      kind: 'change',
+      comparator: null,
+      value: -5,
+      baseline: 90,
+      dueOn: '2027-01-09',
+    } as const
+    const result = added({ ...lose, startsOn: ADDED_ON }, [entry(ADDED_ON, 90)], ADDED_ON)
+    expect(result.status).toBe('on_track')
+    expect(result.expected).toBe(90)
+    // Paced from June, the same reading is already six months late.
+    expect(added({ ...lose, startsOn: null }, [entry(ADDED_ON, 90)], ADDED_ON).status).toBe(
+      'behind',
+    )
   })
 })

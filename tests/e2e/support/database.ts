@@ -7,7 +7,7 @@ import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
-import { writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
+import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
 import { moveEventRows, type EventMovePlan } from '@/server/event-moves'
 import { assertDisposableDatabaseUrl } from './disposable-database.mjs'
 import {
@@ -1143,6 +1143,43 @@ export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }
   await writeNewGoal(db, plan)
 }
 
+/**
+ * Runs the app's own goal-edit batch (`replaceGoal`) against this database;
+ * false when the goal was not there to edit and nothing was written.
+ */
+export async function replaceGoalBatch(plan: GoalWritePlan): Promise<boolean> {
+  return replaceGoal(db, plan)
+}
+
+/** Archives a goal, or restores it, as `archiveGoal` stores it. */
+export async function archiveGoalRow(goalId: string, archived: boolean): Promise<void> {
+  await db
+    .update(schema.goals)
+    .set({ archivedAt: archived ? new Date() : null })
+    .where(eq(schema.goals.id, goalId))
+}
+
+export interface StoredGoalTarget {
+  readonly id: string
+  readonly label: string
+  readonly baseline: number | null
+  readonly createdAt: Date
+}
+
+/** A goal's targets as stored, in display order. */
+export async function goalTargetRows(goalId: string): Promise<StoredGoalTarget[]> {
+  return db
+    .select({
+      id: schema.goalTargets.id,
+      label: schema.goalTargets.label,
+      baseline: schema.goalTargets.baseline,
+      createdAt: schema.goalTargets.createdAt,
+    })
+    .from(schema.goalTargets)
+    .where(eq(schema.goalTargets.goalId, goalId))
+    .orderBy(asc(schema.goalTargets.position))
+}
+
 /** Runs the app's own one-statement bulk move (`moveEventRows`, #176). */
 export async function moveEventsAsApp(plan: EventMovePlan): Promise<readonly string[]> {
   const rows = await moveEventRows(db, plan)
@@ -1508,4 +1545,184 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
 /** Hands a gear row to another user, as if its id had been someone else's all along. */
 export async function giveGearTo(gearId: string, userId: string): Promise<void> {
   await db.update(schema.userGear).set({ userId }).where(eq(schema.userGear.id, gearId))
+}
+
+export interface TemplateGoalRows {
+  readonly goals: readonly {
+    readonly id: string
+    readonly kind: string
+    readonly targetDate: string | null
+    readonly templateKeys: readonly string[]
+    readonly doneEventId: string | null
+  }[]
+  readonly measures: readonly { readonly id: string; readonly key: string | null }[]
+  readonly targets: readonly { readonly kind: string; readonly dueOn: string | null }[]
+  /** One-off events only: a habit's occurrences belong to its series. */
+  readonly events: readonly {
+    readonly id: string
+    readonly title: string
+    readonly startAt: Date | null
+    readonly allDay: boolean
+  }[]
+  readonly series: readonly {
+    readonly id: string
+    readonly title: string
+    readonly tracked: boolean
+    readonly weeklyTarget: number | null
+  }[]
+  readonly links: readonly {
+    readonly goalId: string
+    readonly seriesId: string
+    readonly promptMeasureId: string | null
+  }[]
+}
+
+/** Everything a template goal writes for one user: the goal, its event, its habits and links. */
+export async function templateGoalRows(userId: string): Promise<TemplateGoalRows> {
+  const [goals, measures, targets, events, series, links] = await Promise.all([
+    db
+      .select({
+        id: schema.goals.id,
+        kind: schema.goals.kind,
+        targetDate: schema.goals.targetDate,
+        templateKeys: schema.goals.templateKeys,
+        doneEventId: schema.goals.doneEventId,
+      })
+      .from(schema.goals)
+      .where(eq(schema.goals.userId, userId)),
+    db
+      .select({ id: schema.measures.id, key: schema.measures.key })
+      .from(schema.measures)
+      .where(eq(schema.measures.userId, userId)),
+    db
+      .select({ kind: schema.goalTargets.kind, dueOn: schema.goalTargets.dueOn })
+      .from(schema.goalTargets)
+      .where(eq(schema.goalTargets.userId, userId))
+      .orderBy(asc(schema.goalTargets.position)),
+    db
+      .select({
+        id: schema.events.id,
+        title: schema.events.title,
+        startAt: schema.events.startAt,
+        allDay: schema.events.allDay,
+      })
+      .from(schema.events)
+      .where(and(eq(schema.events.userId, userId), sql`${schema.events.seriesId} IS NULL`)),
+    db
+      .select({
+        id: schema.eventSeries.id,
+        title: schema.eventSeries.title,
+        tracked: schema.eventSeries.tracked,
+        weeklyTarget: schema.eventSeries.weeklyTarget,
+      })
+      .from(schema.eventSeries)
+      .where(eq(schema.eventSeries.userId, userId)),
+    db
+      .select({
+        goalId: schema.goalSeriesLinks.goalId,
+        seriesId: schema.goalSeriesLinks.seriesId,
+        promptMeasureId: schema.goalSeriesLinks.promptMeasureId,
+      })
+      .from(schema.goalSeriesLinks)
+      .where(eq(schema.goalSeriesLinks.userId, userId)),
+  ])
+  return { goals, measures, targets, events, series, links }
+}
+
+export interface MilestoneGoalSeed {
+  readonly title: string
+  readonly measureName: string
+  /** `YYYY-MM-DD`, after today. */
+  readonly targetDate: string
+  /** The checkpoint's due date, before the target date. */
+  readonly checkpointDueOn: string
+}
+
+/** The seeded milestone's two targets, in km: the race itself and a checkpoint run before it. */
+export const MILESTONE_GOAL = {
+  raceLabel: 'Race distance',
+  raceKm: 21,
+  checkpointLabel: 'Long run checkpoint',
+  checkpointKm: 16,
+} as const
+const MILESTONE_GOAL_START_DAYS_AGO = 14
+
+/**
+ * A milestone goal through the app's own create batch, for the edit page: a
+ * reach target and a dated checkpoint on one distance measure.
+ */
+export async function seedMilestoneGoal(
+  userId: string,
+  seed: MilestoneGoalSeed,
+): Promise<SeededRunningGoal> {
+  const goalId = randomUUID()
+  const measureId = randomUUID()
+  const target = {
+    measureId,
+    window: 'entry',
+    aggregation: 'max',
+    comparator: 'gte',
+    valueHi: null,
+    baseline: null,
+    startsOn: null,
+  } as const
+  await writeNewGoal(db, {
+    userId,
+    goalId,
+    title: seed.title,
+    kind: 'milestone',
+    targetDate: seed.targetDate,
+    startedOn: daysAgo(MILESTONE_GOAL_START_DAYS_AGO),
+    measures: [{ id: measureId, name: seed.measureName, dimension: 'distance', freeUnit: null }],
+    targets: [
+      {
+        ...target,
+        label: MILESTONE_GOAL.raceLabel,
+        kind: 'reach',
+        value: MILESTONE_GOAL.raceKm,
+        dueOn: null,
+      },
+      {
+        ...target,
+        label: MILESTONE_GOAL.checkpointLabel,
+        kind: 'checkpoint',
+        value: MILESTONE_GOAL.checkpointKm,
+        dueOn: seed.checkpointDueOn,
+      },
+    ],
+    now: new Date(),
+  })
+  return { goalId, measureId }
+}
+
+export interface StoredGoalEdit {
+  readonly title: string
+  readonly targetDate: string | null
+  readonly targets: readonly {
+    readonly id: string
+    readonly label: string
+    readonly value: number
+    readonly dueOn: string | null
+  }[]
+}
+
+/** What an edit can change on a goal, as stored: its title, date and targets in display order. */
+export async function storedGoalEdit(goalId: string): Promise<StoredGoalEdit | undefined> {
+  const [[goal], targets] = await Promise.all([
+    db
+      .select({ title: schema.goals.title, targetDate: schema.goals.targetDate })
+      .from(schema.goals)
+      .where(eq(schema.goals.id, goalId)),
+    db
+      .select({
+        id: schema.goalTargets.id,
+        label: schema.goalTargets.label,
+        value: schema.goalTargets.value,
+        dueOn: schema.goalTargets.dueOn,
+      })
+      .from(schema.goalTargets)
+      .where(eq(schema.goalTargets.goalId, goalId))
+      .orderBy(asc(schema.goalTargets.position)),
+  ])
+  return goal === undefined ? undefined : { ...goal, targets }
 }
