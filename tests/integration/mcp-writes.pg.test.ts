@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // The MCP write tools against a real Postgres (docs/agents/testing-and-qa.md,
 // "Postgres integration tests"): every guard, conditional delete and
@@ -14,6 +14,16 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
+import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { CHECK_IN_WINDOW_DAYS, CHECK_IN_WINDOW_ERROR } from '@/server/core/check-ins'
+import {
+  FIXED_EVENT_ERROR,
+  deleteEventFor,
+  updateEventFor,
+  type WriteOptions,
+} from '@/server/core/events'
+import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 import {
@@ -21,6 +31,7 @@ import {
   GOAL_CHECK_IN_SCOPE_MESSAGE,
   GOAL_DONE_EVENT_MESSAGE,
   REOPEN_SCOPE_MESSAGE,
+  WRITE_FAILED,
 } from '@/server/mcp/write-tools'
 import { connectTo, type ToolCallReply } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
@@ -30,12 +41,22 @@ const OTHER = '0b000000-0000-4000-8000-00000000000b'
 const EVERY_SCOPE: readonly McpScope[] = ['cybond.read', 'cybond.write', 'cybond.checkins']
 const CHECKINS_ONLY: readonly McpScope[] = ['cybond.checkins']
 const MS_PER_HOUR = 3_600_000
+const HOURS_PER_DAY = 24
 const SKIPPED = 'skipped'
 const NOT_FOUND = 'Not found'
 const EVENT_NOT_FOUND = 'Event not found'
+/** The option every MCP update and delete passes the core (`UNLESS_FIXED` in write-tools.ts). */
+const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
+// How the statements a race is played in front of begin, as drizzle writes them.
+const STATUS_UPDATE = 'update "events"'
+const ANSWER_UPSERT = 'insert into "check_ins"'
+const SERIES_ROW_UPDATE = 'update "event_series"'
+const SERIES_ROW_DELETE = 'delete from "event_series"'
 
 type EventRow = typeof events.$inferSelect
 type NewEvent = Partial<typeof events.$inferInsert>
+type SeriesRow = typeof eventSeries.$inferSelect
+type NewSeries = Partial<typeof eventSeries.$inferInsert>
 
 const ALLOW_WRITES: WriteHooks = {
   beforeWrite: async () => 'allow',
@@ -79,6 +100,45 @@ function hoursFromNow(hours: number): Date {
   return new Date(Date.now() + hours * MS_PER_HOUR)
 }
 
+function daysAgo(days: number): Date {
+  return hoursFromNow(-days * HOURS_PER_DAY)
+}
+
+/** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
+const send = globalThis.fetch
+
+/** The SQL of a request the Neon driver is about to send; empty for any other request. */
+function sqlOf(init: RequestInit | undefined): string {
+  if (typeof init?.body !== 'string') return ''
+  const body = JSON.parse(init.body) as { query?: unknown }
+  return typeof body.query === 'string' ? body.query : ''
+}
+
+/**
+ * Plays the race a write's own WHERE is there for (neon-http has no
+ * transactions): `change` runs once, after every read in front of the write
+ * has answered and just before the first statement that begins with
+ * `statement` is sent. That statement then reaches Postgres exactly as the
+ * core built it; nothing of it is mocked. Answers whether the change ran.
+ */
+function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
+  let ran = false
+  globalThis.fetch = async (input, init) => {
+    if (sqlOf(init).startsWith(statement)) {
+      // Back to the plain fetch first: the change's own statements pass through.
+      globalThis.fetch = send
+      await change()
+      ran = true
+    }
+    return send(input, init)
+  }
+  return () => ran
+}
+
+afterEach(() => {
+  globalThis.fetch = send
+})
+
 /** An event that ended an hour ago: inside the check-in window. */
 async function seedEvent(values: NewEvent = {}, userId: string = OWNER): Promise<EventRow> {
   const [row] = await db
@@ -97,6 +157,10 @@ async function seedEvent(values: NewEvent = {}, userId: string = OWNER): Promise
 async function eventRow(id: string): Promise<EventRow | undefined> {
   const [row] = await db.select().from(events).where(eq(events.id, id))
   return row
+}
+
+async function changeEvent(id: string, values: NewEvent): Promise<void> {
+  await db.update(events).set(values).where(eq(events.id, id))
 }
 
 async function seedGoal(doneEventId: string, userId: string = OWNER): Promise<string> {
@@ -143,12 +207,28 @@ async function answersOf(eventId: string): Promise<SavedAnswer[]> {
   })
 }
 
-async function seedSeries(userId: string = OWNER): Promise<string> {
+async function seedSeries(values: NewSeries = {}, userId: string = OWNER): Promise<string> {
   const [row] = await db
     .insert(eventSeries)
-    .values({ userId, title: 'Seeded series', freq: 'weekly', startMinutes: 600, durationMin: 60 })
+    .values({
+      userId,
+      title: 'Seeded series',
+      freq: 'weekly',
+      startMinutes: 600,
+      durationMin: 60,
+      ...values,
+    })
     .returning({ id: eventSeries.id })
   return row!.id
+}
+
+async function seriesRowOf(id: string): Promise<SeriesRow | undefined> {
+  const [row] = await db.select().from(eventSeries).where(eq(eventSeries.id, id))
+  return row
+}
+
+async function fixSeries(id: string): Promise<void> {
+  await db.update(eventSeries).set({ fixed: true }).where(eq(eventSeries.id, id))
 }
 
 async function seriesExists(id: string): Promise<boolean> {
@@ -481,7 +561,7 @@ describe('log_check_in on a goal’s done event', () => {
 
 describe('another user’s event', () => {
   it('every write refuses it as not found, and their rows are unchanged', async () => {
-    const seriesId = await seedSeries(OTHER)
+    const seriesId = await seedSeries({}, OTHER)
     const theirs = await seedEvent({ seriesId, location: 'Theirs' }, OTHER)
     await seedCheckIn(theirs, 'done')
     const id = theirs.id
@@ -502,5 +582,282 @@ describe('another user’s event', () => {
     expect(await eventRow(id)).toEqual(theirs)
     expect(await seriesExists(seriesId)).toBe(true)
     expect(await answersOf(id)).toEqual([['done', 'kept note']])
+  })
+})
+
+// Everything above goes through the tools, where a read answers most refusals
+// before the write is tried. Below, the write statement itself is the one
+// that refuses: the core is called with the tools' own option where it reads
+// nothing first, and elsewhere the row is changed between the reads and the
+// write (`justBefore`), as the app could change it.
+
+interface FixedSeriesShape {
+  readonly what: string
+  readonly series: NewSeries
+  readonly upcoming: NewEvent
+  readonly past: NewEvent
+}
+
+const FIXED_SERIES: readonly FixedSeriesShape[] = [
+  {
+    what: 'a past, completed occurrence is fixed',
+    series: {},
+    upcoming: {},
+    past: { fixed: true, status: 'completed' },
+  },
+  {
+    what: 'the series row is fixed',
+    series: { fixed: true },
+    upcoming: {},
+    past: { status: 'completed' },
+  },
+  {
+    what: 'the upcoming occurrence is fixed',
+    series: {},
+    upcoming: { fixed: true },
+    past: { status: 'completed' },
+  },
+]
+
+describe('the fixed rule in the write’s own WHERE (the core, called with the tools’ option)', () => {
+  // No read stands in front of these statements: the core's own guard refuses
+  // only a time change on a fixed row, and its deletes read nothing first.
+  it('updateEventFor refuses a fixed event’s new title and its cleared location', async () => {
+    const event = await seedEvent({ fixed: true, location: 'Home' })
+    const refused = { error: FIXED_EVENT_ERROR }
+
+    expect(await updateEventFor(OWNER, { id: event.id, title: 'Changed' }, UNLESS_FIXED)).toEqual(
+      refused,
+    )
+    expect(await updateEventFor(OWNER, { id: event.id, location: null }, UNLESS_FIXED)).toEqual(
+      refused,
+    )
+
+    expect(await eventRow(event.id)).toEqual(event)
+  })
+
+  it('deleteEventFor refuses a fixed event', async () => {
+    const event = await seedEvent({ fixed: true })
+
+    expect(await deleteEventFor(OWNER, { id: event.id }, UNLESS_FIXED)).toEqual({
+      error: FIXED_EVENT_ERROR,
+    })
+
+    expect(await eventRow(event.id)).toEqual(event)
+  })
+
+  it.each(FIXED_SERIES)(
+    'deleteSeriesFor (deleteFuture) deletes nothing when $what',
+    async ({ series, upcoming, past }) => {
+      const id = await seedSeries(series)
+      const next = { seriesId: id, startAt: hoursFromNow(24), endAt: hoursFromNow(25) }
+      const named = await seedEvent({ ...next, ...upcoming })
+      const second = await seedEvent({
+        ...next,
+        startAt: hoursFromNow(48),
+        endAt: hoursFromNow(49),
+      })
+      const earlier = await seedEvent({ seriesId: id, ...past })
+      const before = await seriesRowOf(id)
+
+      expect(await deleteSeriesFor(OWNER, { id, mode: 'deleteFuture' }, UNLESS_FIXED)).toEqual({
+        error: SERIES_FIXED,
+      })
+
+      expect(await seriesRowOf(id)).toEqual(before)
+      expect(await eventRow(named.id)).toEqual(named)
+      expect(await eventRow(second.id)).toEqual(second)
+      expect(await eventRow(earlier.id)).toEqual(earlier)
+    },
+  )
+
+  it.each(FIXED_SERIES)(
+    'updateSeriesOccurrencesFor changes nothing when $what',
+    async ({ series, upcoming, past }) => {
+      const id = await seedSeries(series)
+      const next = { seriesId: id, startAt: hoursFromNow(24), endAt: hoursFromNow(25) }
+      const named = await seedEvent({ ...next, ...upcoming })
+      const second = await seedEvent({
+        ...next,
+        startAt: hoursFromNow(48),
+        endAt: hoursFromNow(49),
+      })
+      const earlier = await seedEvent({ seriesId: id, ...past })
+      const before = await seriesRowOf(id)
+
+      expect(
+        await updateSeriesOccurrencesFor(
+          OWNER,
+          { eventId: named.id, fields: { title: 'Changed', location: null } },
+          UNLESS_FIXED,
+        ),
+      ).toEqual({ error: FIXED_EVENT_ERROR })
+
+      expect(await seriesRowOf(id)).toEqual(before)
+      expect(await eventRow(named.id)).toEqual(named)
+      expect(await eventRow(second.id)).toEqual(second)
+      expect(await eventRow(earlier.id)).toEqual(earlier)
+    },
+  )
+})
+
+describe('a series row fixed between the two statements of a series write', () => {
+  // The occurrences' statement has run by then (the gap docs/agents/mcp-core.md
+  // lists as open); the series row's own WHERE is what keeps the fixed row.
+  it('update_event: the series row’s UPDATE writes nothing to the row fixed since', async () => {
+    const id = await seedSeries()
+    const named = await seedEvent({
+      seriesId: id,
+      startAt: hoursFromNow(24),
+      endAt: hoursFromNow(25),
+    })
+    let fixed: SeriesRow | undefined
+    const raced = justBefore(SERIES_ROW_UPDATE, async () => {
+      await fixSeries(id)
+      fixed = await seriesRowOf(id)
+    })
+
+    const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expect(fixed).toMatchObject({ title: 'Seeded series', fixed: true })
+    expect(await seriesRowOf(id)).toEqual(fixed)
+    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+  })
+
+  it('delete_event: the series row’s DELETE keeps the row fixed since', async () => {
+    const id = await seedSeries()
+    const named = await seedEvent({
+      seriesId: id,
+      startAt: hoursFromNow(24),
+      endAt: hoursFromNow(25),
+    })
+    let fixed: SeriesRow | undefined
+    const raced = justBefore(SERIES_ROW_DELETE, async () => {
+      await fixSeries(id)
+      fixed = await seriesRowOf(id)
+    })
+
+    const reply = await call('delete_event', { id: named.id, scope: 'series' })
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
+    expect(fixed).toMatchObject({ fixed: true })
+    expect(await seriesRowOf(id)).toEqual(fixed)
+    expect(await eventRow(named.id)).toBeUndefined()
+  })
+})
+
+interface RacedCheckIn {
+  readonly what: string
+  readonly seed: NewEvent
+  readonly scopes: readonly McpScope[]
+  readonly answer: 'did' | 'didnt'
+  /** What the app does to the event after the core's reads and before its status UPDATE. */
+  readonly change: (event: EventRow) => Promise<void>
+  /** The answers saved for the event afterwards: only what `change` itself saved. */
+  readonly answers: readonly SavedAnswer[]
+}
+
+const RACED_CHECK_INS: readonly RacedCheckIn[] = [
+  {
+    what: 'completed, a didnt without cybond.write (status <> completed)',
+    seed: {},
+    scopes: CHECKINS_ONLY,
+    answer: 'didnt',
+    change: (event) => changeEvent(event.id, { status: 'completed' }),
+    answers: [],
+  },
+  {
+    what: 'fixed, a didnt (fixed = false OR tracked = true)',
+    seed: { status: 'completed' },
+    scopes: EVERY_SCOPE,
+    answer: 'didnt',
+    change: (event) => changeEvent(event.id, { fixed: true }),
+    answers: [],
+  },
+  {
+    what: 'moved to a time that has not started (the window)',
+    seed: {},
+    scopes: CHECKINS_ONLY,
+    answer: 'did',
+    change: (event) =>
+      changeEvent(event.id, { startAt: hoursFromNow(24), endAt: hoursFromNow(25) }),
+    answers: [],
+  },
+  {
+    what: 'moved to before the window (the window)',
+    seed: {},
+    scopes: EVERY_SCOPE,
+    answer: 'did',
+    change: (event) =>
+      changeEvent(event.id, {
+        startAt: daysAgo(CHECK_IN_WINDOW_DAYS + 2),
+        endAt: daysAgo(CHECK_IN_WINDOW_DAYS + 1),
+      }),
+    answers: [],
+  },
+  {
+    what: 'checked in on its session page (no session check-in)',
+    seed: {},
+    scopes: CHECKINS_ONLY,
+    answer: 'did',
+    change: (event) => seedCheckIn(event, 'done', 'main'),
+    answers: [['done', 'kept note']],
+  },
+]
+
+describe('log_check_in: an event changed after the core’s reads', () => {
+  it.each(RACED_CHECK_INS)(
+    '$what: the status UPDATE refuses it and nothing is written',
+    async ({ seed, scopes, answer, change, answers }) => {
+      const event = await seedEvent(seed)
+      let changed: EventRow | undefined
+      const raced = justBefore(STATUS_UPDATE, async () => {
+        await change(event)
+        changed = await eventRow(event.id)
+      })
+
+      const reply = await call(
+        'log_check_in',
+        { eventId: event.id, answer, note: 'Raced' },
+        actor(scopes),
+      )
+
+      expect(raced()).toBe(true)
+      expectRefused(reply, CHECK_IN_WINDOW_ERROR)
+      expect(changed).toBeDefined()
+      expect(await eventRow(event.id)).toEqual(changed)
+      expect(await answersOf(event.id)).toEqual(answers)
+    },
+  )
+
+  it('a did saved since is not replaced by a didnt without cybond.write (the upsert’s WHERE)', async () => {
+    const event = await seedEvent()
+    const raced = justBefore(ANSWER_UPSERT, () => seedCheckIn(event, 'done'))
+
+    const reply = await call(
+      'log_check_in',
+      { eventId: event.id, answer: 'didnt', note: 'Raced' },
+      actor(CHECKINS_ONLY),
+    )
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, WRITE_FAILED)
+    expect(await answersOf(event.id)).toEqual([['done', 'kept note']])
+    // The status UPDATE had run: it set a pending event to pending.
+    expect(await eventRow(event.id)).toMatchObject({ status: 'pending', title: 'Seeded' })
+  })
+
+  it('with cybond.write the same didnt replaces the did saved since', async () => {
+    const event = await seedEvent()
+    const raced = justBefore(ANSWER_UPSERT, () => seedCheckIn(event, 'done'))
+
+    expectSaved(await call('log_check_in', { eventId: event.id, answer: 'didnt', note: 'Raced' }))
+
+    expect(raced()).toBe(true)
+    expect(await answersOf(event.id)).toEqual([[SKIPPED, 'Raced']])
+    expect(await eventRow(event.id)).toMatchObject({ status: 'pending' })
   })
 })
