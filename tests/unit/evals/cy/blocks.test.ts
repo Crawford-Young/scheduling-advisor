@@ -446,4 +446,171 @@ describe('measured reservation', () => {
     ])
     expect(missing.code).toBe(EXIT_REFUSED)
   })
+
+  it('stops mid-case when the bills run far above the measurement, and grade drops that case whole', async () => {
+    // One case, one request at a time: 4 turns, each billed its full reservation, far above the measured one.
+    const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
+    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-measured-'))
+    const base = ['--cases', cases, '--results', results, '--concurrency', '1']
+    expect((await run(['measure', ...base, '--confirm-spend'], modest())).code).toBe(EXIT_OK)
+    const ledgerFile = (): { spentMicroUsd: number; blocked?: unknown } =>
+      JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8'))
+    const measureSpent = ledgerFile().spentMicroUsd / MICRO
+    const dry = (await run(['sweep', ...base])).lines
+    const perTurnFull = dollars(dry, 'Worst case: $') / TURNS_PER_CASE
+    const perTurnMeasured = dollars(dry, 'Measured turns:') / TURNS_PER_CASE
+    expect(perTurnFull).toBeGreaterThan(4 * perTurnMeasured)
+    // The case may start once its measured hold and one full bill fit (1 x the gap). A second
+    // full bill needs 2 x the gap, so at 1.5 x the hard gate refuses the second turn.
+    const gap = perTurnFull - perTurnMeasured
+    const capUsd = measureSpent + dollars(dry, 'Measured total:') + 1.5 * gap
+    const cap = ['--cap-usd', capUsd.toFixed(6)]
+
+    const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'])
+
+    expect(swept.code).toBe(EXIT_CAP_REACHED)
+    expect(swept.sent).toHaveLength(1)
+    expect(recorded(results)).toHaveLength(1)
+    expect(swept.lines.join('\n')).toMatch(/Cases: 0 whole \([^)]*\), 1 incomplete \(dropped/)
+    expect(swept.lines.join('\n')).toContain('Spend cap reached: 3 request(s) not sent.')
+    const afterSweep = ledgerFile()
+    expect(afterSweep.blocked).toBeUndefined()
+    expect(afterSweep.spentMicroUsd).toBeLessThanOrEqual(Math.floor(Number(cap[1]) * MICRO))
+    // The one bill was the full reservation, not the measured one.
+    expect((afterSweep.spentMicroUsd / MICRO - measureSpent) / perTurnFull).toBeCloseTo(1, 1)
+
+    const graded = await run(['grade', ...base, ...cap, '--confirm-spend'])
+
+    expect(graded.sent).toEqual([])
+    expect(graded.lines.join('\n')).toMatch(
+      /Dropped: 1 incomplete case\(s\) \(not every model and repeat recorded\), 1 turn\(s\) left out of the checks and the grading\./,
+    )
+    expect(graded.lines.join('\n')).toContain('Deterministic checks: 0 of 0 turns pass')
+    expect(existsSync(path.join(results, 'grades.jsonl'))).toBe(false)
+    expect(ledgerFile().spentMicroUsd).toBe(afterSweep.spentMicroUsd)
+  })
+})
+
+describe('retries', () => {
+  const RETRY: EvalConfig = { ...CONFIG, maxRetries: 1 }
+  const TURNS = FIXTURES.length * TURNS_PER_CASE
+  const FORECASTS = ['Worst case: $', 'Grading reserve:', 'Worst case total:']
+
+  interface LedgerFile {
+    readonly spentMicroUsd: number
+    readonly holds?: { kind: string; label: string; microUsd: number }[]
+  }
+
+  function ledgerFile(results: string): LedgerFile {
+    return JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8'))
+  }
+
+  function heldMicro(ledger: LedgerFile): number {
+    return (ledger.holds ?? []).reduce((sum, hold) => sum + hold.microUsd, 0)
+  }
+
+  /** Every request fails on its first attempt and is answered, at its maximum, on the second. */
+  function failsOnce(): EvalClient {
+    let calls = 0
+    return {
+      send: async (request) => {
+        calls += 1
+        if (calls % 2 === 1) throw new Error('overloaded')
+        return maximal(request)
+      },
+    }
+  }
+
+  it('forecasts every request at each attempt it may take', async () => {
+    const base = ['sweep', '--cases', casesDir(), '--results', path.join(tmpdir(), 'cy-none')]
+
+    const once = (await run(base)).lines
+    const twice = (await run(base, undefined, RETRY)).lines
+
+    expect(once).toContain(`Planned requests: ${TURNS} (at most ${TURNS} with retries)`)
+    expect(twice).toContain(`Planned requests: ${TURNS} (at most ${2 * TURNS} with retries)`)
+    for (const label of FORECASTS) {
+      expect(dollars(once, label)).toBeGreaterThan(0)
+      expect(dollars(twice, label)).toBeCloseTo(2 * dollars(once, label), 3)
+    }
+  })
+
+  it('holds a case for every attempt and gives back the retry slots its turns did not need', async () => {
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
+    const base = ['--cases', casesDir(), '--results', results]
+    const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
+
+    const swept = await run(['sweep', ...base, '--confirm-spend'], undefined, RETRY)
+
+    expect(swept.code).toBe(EXIT_OK)
+    // No request failed, so none was sent twice.
+    expect(swept.sent).toHaveLength(TURNS)
+    const ledger = ledgerFile(results)
+    // Each turn was billed one full attempt: half of what was held for its two.
+    expect(ledger.spentMicroUsd / MICRO).toBeCloseTo(dollars(dry, 'Worst case: $') / 2, 3)
+    // The unused retry slots are back in the budget: nothing is still held for a turn.
+    expect(ledger.holds!.map((hold) => hold.kind)).toEqual(['grading', 'grading', 'grading'])
+    // The grading reserve covers a retry of every grader call.
+    expect(heldMicro(ledger) / MICRO).toBeCloseTo(dollars(dry, 'Grading reserve:'), 3)
+
+    const graded = await run(['grade', ...base, '--confirm-spend'], undefined, RETRY)
+
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.sent).toHaveLength(TURNS)
+    expect(ledgerFile(results).holds).toBeUndefined()
+  })
+
+  it('ends inside a cap sized for every attempt when every request fails once', async () => {
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
+    const base = ['--cases', casesDir(), '--results', results, '--concurrency', '1']
+    const total = dollars(
+      (await run(['sweep', ...base], undefined, RETRY)).lines,
+      'Worst case total:',
+    )
+    // The printed total is rounded to four places: one unit in the last covers the rounding.
+    const cap = ['--cap-usd', (total + 0.0001).toFixed(4)]
+    const capMicro = Math.round(Number(cap[1]) * MICRO)
+
+    const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
+
+    expect(swept.code).toBe(EXIT_OK)
+    expect(swept.sent).toHaveLength(2 * TURNS)
+    expect(recorded(results)).toHaveLength(TURNS)
+    const afterSweep = ledgerFile(results)
+    // Both attempts of every turn were charged in full, and the grading reserve is still whole.
+    expect(afterSweep.spentMicroUsd + heldMicro(afterSweep)).toBeLessThanOrEqual(capMicro)
+    expect(capMicro - afterSweep.spentMicroUsd - heldMicro(afterSweep)).toBeLessThan(0.0002 * MICRO)
+
+    const graded = await run(['grade', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
+
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.sent).toHaveLength(2 * TURNS)
+    const afterGrade = ledgerFile(results)
+    expect(afterGrade.holds).toBeUndefined()
+    expect(afterGrade.spentMicroUsd).toBeLessThanOrEqual(capMicro)
+  })
+
+  it('does not start a case whose every attempt does not fit, where one attempt each would', async () => {
+    const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
+    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
+    const base = ['--cases', cases, '--results', results, '--concurrency', '1']
+    const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
+    // Room for the grading reserve and three of the four attempt pairs: a hold of one attempt
+    // per turn would fit and leave the case half sent; the hold of both does not.
+    const capUsd = dollars(dry, 'Worst case total:') - dollars(dry, 'Worst case: $') / 4
+    const cap = ['--cap-usd', capUsd.toFixed(4)]
+
+    const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
+
+    expect(swept.code).toBe(EXIT_CAP_REACHED)
+    expect(swept.sent).toEqual([])
+    expect(existsSync(path.join(results, 'turns.jsonl'))).toBe(false)
+    expect(swept.lines.join('\n')).toMatch(/0 incomplete \([^)]*\), 1 not started\./)
+    expect(swept.lines.join('\n')).toContain(
+      `Spend cap reached: ${TURNS_PER_CASE} request(s) not sent.`,
+    )
+    expect(ledgerFile(results).spentMicroUsd).toBe(0)
+  })
 })
