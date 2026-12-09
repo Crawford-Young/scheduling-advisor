@@ -1,0 +1,242 @@
+import {
+  OAuthError,
+  OAuthErrorCode,
+  bearerAuthChallengeResponse,
+  createMcpHandler,
+  getOAuthProtectedResourceMetadataUrl,
+  originValidationResponse,
+  verifyBearerToken,
+  type AuthInfo,
+  type OAuthTokenVerifier,
+} from '@modelcontextprotocol/server'
+import { after } from 'next/server'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { isActivePlan } from '@/lib/plan'
+import { reportError } from '@/lib/report-error'
+import { MCP_RESOURCE } from '@/server/oauth/config'
+import { readCappedText } from '@/server/oauth/http'
+import { mcpClientLimit, mcpReadLimit, mcpTokenLimit, mcpWriteLimit } from '@/server/oauth/limits'
+import {
+  finishAuditRow,
+  reserveAuditRow,
+  touchGrant,
+  type AccessTokenRecord,
+} from '@/server/oauth/store'
+import { verifyAccessToken } from '@/server/oauth/tokens'
+import type { McpActorClaims } from '@/server/mcp/actor'
+import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
+
+// POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
+// §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
+// module: the route file only delegates. The order is fixed: Origin, declared
+// size, query token, bearer, claims, limits, body, serve. The claims come from
+// the verified token row and from nothing the caller sends; `createMcpServer`
+// makes the actor from them (`checkedActor`), so no actor is made here.
+
+/** The body cap, declared and actual (design §2.6 step 2). */
+export const MCP_BODY_MAX_BYTES = 64 * 1024
+
+const RESOURCE_URL = new URL(MCP_RESOURCE)
+const RESOURCE_METADATA_URL = getOAuthProtectedResourceMetadataUrl(RESOURCE_URL)
+/** No browser origin is allowed: MCP clients are not browsers (design §10). */
+const NO_BROWSER_ORIGINS: string[] = []
+const REDACTED_TOKEN = '<redacted>'
+const MS_PER_SECOND = 1000
+const RETRY_AFTER_SECONDS = 60
+const FALLBACK_TIME_ZONE = 'UTC'
+/** A named IANA zone starts with a letter; a raw offset (`+02:00`) never does. */
+const ZONE_NAME_START = /^[A-Za-z]/
+
+const HTTP_BAD_REQUEST = 400
+const HTTP_UNAUTHORIZED = 401
+const HTTP_PAYLOAD_TOO_LARGE = 413
+const HTTP_TOO_MANY_REQUESTS = 429
+const HTTP_SERVER_ERROR = 500
+
+// JSON-RPC 2.0 error codes; -32000 to -32099 are the server's own.
+const RPC_PARSE_ERROR = -32700
+const RPC_INVALID_REQUEST = -32600
+const RPC_INTERNAL_ERROR = -32603
+const RPC_RATE_LIMITED = -32000
+
+/** The fixed audit vocabulary: never caller text. */
+const AUDIT_ACTIONS: ReadonlyMap<string, string> = new Map([
+  ['create_event', 'create'],
+  ['update_event', 'update'],
+  ['delete_event', 'delete'],
+  ['log_check_in', 'check_in'],
+  ['rate_day', 'rate'],
+])
+const UNKNOWN_AUDIT_ACTION = 'other'
+
+/** The audit row's `action` for a write tool, from a fixed list. */
+export function auditAction(toolName: string): string {
+  return AUDIT_ACTIONS.get(toolName) ?? UNKNOWN_AUDIT_ACTION
+}
+
+function rpcError(
+  status: number,
+  code: number,
+  message: string,
+  headers: Readonly<Record<string, string>> = {},
+): Response {
+  return Response.json(
+    { jsonrpc: '2.0', error: { code, message }, id: null },
+    { status, headers: { 'Cache-Control': 'no-store', ...headers } },
+  )
+}
+
+function tooLarge(): Response {
+  return rpcError(HTTP_PAYLOAD_TOO_LARGE, RPC_INVALID_REQUEST, 'Request body too large')
+}
+
+/** RFC 6750 §3 with RFC 9728 §5.1: no credentials, so no error code, only discovery. */
+function discoveryChallenge(): Response {
+  return new Response(null, {
+    status: HTTP_UNAUTHORIZED,
+    headers: {
+      'Cache-Control': 'no-store',
+      'WWW-Authenticate': `Bearer resource_metadata="${RESOURCE_METADATA_URL}"`,
+    },
+  })
+}
+
+/**
+ * The SDK's bearer check over our verifier: a live `cyb_at_` token for this
+ * resource. The SDK compares `resource` with the expected one and refuses a
+ * token with no `expiresAt`, so both are filled. The token itself never
+ * leaves here: `AuthInfo.token` is a placeholder.
+ */
+async function authenticate(
+  authorization: string,
+): Promise<{ readonly record: AccessTokenRecord; readonly authInfo: AuthInfo } | Response> {
+  const verified: { record?: AccessTokenRecord } = {}
+  const verifier: OAuthTokenVerifier = {
+    async verifyAccessToken(token) {
+      const record = await verifyAccessToken(token, MCP_RESOURCE)
+      if (record === null) throw new OAuthError(OAuthErrorCode.InvalidToken, 'Invalid access token')
+      verified.record = record
+      return {
+        token: REDACTED_TOKEN,
+        clientId: record.clientId,
+        scopes: [...record.scopes],
+        expiresAt: Math.floor(record.expiresAt.getTime() / MS_PER_SECOND),
+        resource: RESOURCE_URL,
+      }
+    },
+  }
+  try {
+    const authInfo = await verifyBearerToken(authorization, {
+      verifier,
+      expectedResource: RESOURCE_URL,
+      resourceMetadataUrl: RESOURCE_METADATA_URL,
+    })
+    return { record: verified.record!, authInfo }
+  } catch (error) {
+    return bearerAuthChallengeResponse(error, { resourceMetadataUrl: RESOURCE_METADATA_URL })
+  }
+}
+
+/** Client, then token, then user (design §9). All three fail open on an outage. */
+async function limited(record: AccessTokenRecord): Promise<boolean> {
+  return (
+    (await mcpClientLimit(record.clientId)) !== 'ok' ||
+    (await mcpTokenLimit(record.tokenId)) !== 'ok' ||
+    (await mcpReadLimit(record.userId)) !== 'ok'
+  )
+}
+
+/**
+ * The write pair for ONE request (a batch is refused, so one tool call): the
+ * per-user write limit (fails closed), then the audit row opened before the
+ * write; a throw from either refuses the write in `server.ts`. Both act for
+ * the token's claims, the same ones the server was built from.
+ */
+function writeHooks(claims: McpActorClaims): WriteHooks {
+  let auditId = ''
+  return {
+    async beforeWrite(_caller, tool) {
+      if ((await mcpWriteLimit(claims.userId)) !== 'ok') return 'refuse'
+      auditId = await reserveAuditRow({
+        userId: claims.userId,
+        grantId: claims.grantId,
+        clientName: claims.clientName,
+        tool: tool.name,
+        action: auditAction(tool.name),
+      })
+      return 'allow'
+    },
+    async afterWrite(_caller, _tool, outcome, targetId) {
+      await finishAuditRow({ id: auditId, userId: claims.userId, outcome, targetId })
+    },
+  }
+}
+
+/** The body as parsed JSON, or the refusal: too large, not JSON, or a batch. */
+async function parsedBody(req: Request): Promise<{ readonly body: unknown } | Response> {
+  const text = await readCappedText(req, MCP_BODY_MAX_BYTES)
+  if (text === null) return tooLarge()
+  let body: unknown
+  try {
+    body = JSON.parse(text)
+  } catch {
+    return rpcError(HTTP_BAD_REQUEST, RPC_PARSE_ERROR, 'Parse error')
+  }
+  // A batch would pass the per-request limit and the one-call hooks as one call.
+  if (Array.isArray(body)) {
+    return rpcError(HTTP_BAD_REQUEST, RPC_INVALID_REQUEST, 'Batch requests are not supported')
+  }
+  return { body }
+}
+
+/** Serves one POST to /api/mcp. Never redirects; every refusal is an HTTP answer. */
+export async function handleMcp(req: Request): Promise<Response> {
+  const refusedOrigin = originValidationResponse(req, NO_BROWSER_ORIGINS)
+  if (refusedOrigin) return refusedOrigin
+  if (Number(req.headers.get('content-length')) > MCP_BODY_MAX_BYTES) return tooLarge()
+  if (new URL(req.url).searchParams.has('access_token')) {
+    return rpcError(HTTP_BAD_REQUEST, RPC_INVALID_REQUEST, 'Send the access token in a header')
+  }
+
+  const authorization = req.headers.get('authorization')
+  if (authorization === null) return discoveryChallenge()
+  const authenticated = await authenticate(authorization)
+  if (authenticated instanceof Response) return authenticated
+  const { record, authInfo } = authenticated
+
+  // `last_used_at`, once the answer is out; it never fails the request.
+  after(() => touchGrant(record.grantId).catch(reportError))
+
+  if (await limited(record)) {
+    return rpcError(HTTP_TOO_MANY_REQUESTS, RPC_RATE_LIMITED, 'Rate limit exceeded', {
+      'Retry-After': String(RETRY_AFTER_SECONDS),
+    })
+  }
+
+  const parsed = await parsedBody(req)
+  if (parsed instanceof Response) return parsed
+
+  const claims: McpActorClaims = {
+    userId: record.userId,
+    grantId: record.grantId,
+    clientName: record.clientName,
+    scopes: record.scopes,
+    timeZone: ZONE_NAME_START.test(record.timeZone) ? record.timeZone : FALLBACK_TIME_ZONE,
+    planActive: isActivePlan(record.plan),
+  }
+  let server: ReturnType<typeof createMcpServer>
+  try {
+    // One server per request; `checkedActor` inside refuses claims that are not an actor.
+    server = createMcpServer(claims, { writeHooks: writeHooks(claims) })
+  } catch (error) {
+    logger.error({ errorName: errorName(error) }, 'MCP server not built')
+    return rpcError(HTTP_SERVER_ERROR, RPC_INTERNAL_ERROR, 'Internal error')
+  }
+  const handler = createMcpHandler(() => server, {
+    legacy: 'stateless',
+    maxRequestBodySize: MCP_BODY_MAX_BYTES,
+    onerror: reportError,
+  })
+  return handler.fetch(req, { authInfo, parsedBody: parsed.body })
+}

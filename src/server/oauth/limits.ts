@@ -2,6 +2,7 @@ import {
   cimdFetchRatelimit,
   mcpClientRatelimit,
   mcpReadRatelimit,
+  mcpTokenRatelimit,
   mcpWriteRatelimit,
   oauthRegisterRatelimit,
   oauthRevokeRatelimit,
@@ -13,7 +14,7 @@ import { checkRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
 // key and its posture on a limiter outage in ONE place: minting, registering
 // and outbound fetches fail CLOSED, and so do MCP writes; revoking, MCP reads
-// and the per-client MCP limit fail OPEN (rulings).
+// and the per-client and per-token MCP limits fail OPEN (rulings).
 
 /** Token endpoint: the caller's IP, then the client it names. Fails closed. */
 export async function tokenMintLimit(
@@ -49,6 +50,11 @@ export function mcpClientLimit(clientId: string): Promise<RateLimitOutcome> {
 /** `/api/mcp`, every request of one user. Fails open (ruling: MCP reads fail open). */
 export function mcpReadLimit(userId: string): Promise<RateLimitOutcome> {
   return checkRateLimit(`mcp:u:${userId}`, { limiter: mcpReadRatelimit })
+}
+
+/** `/api/mcp`, every request made with one access token (by its row id). Fails open. */
+export function mcpTokenLimit(tokenId: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(`mcp:t:${tokenId}`, { limiter: mcpTokenRatelimit })
 }
 
 /** `/api/mcp`, each write tool call of one user. Fails CLOSED (ruling): the cost bound. */

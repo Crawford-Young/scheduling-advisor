@@ -359,6 +359,7 @@ describe('the verifier query', () => {
   it('reads a live access token for this resource with a live grant of the same user, and the plan', async () => {
     client.rows.push([
       {
+        token_id: 'token-row',
         user_id: USER,
         grant_id: GRANT,
         client_id: CLIENT,
@@ -370,6 +371,7 @@ describe('the verifier query', () => {
       },
     ])
     expect(await findAccessToken('h', RESOURCE)).toEqual({
+      tokenId: 'token-row',
       userId: USER,
       grantId: GRANT,
       clientId: CLIENT,

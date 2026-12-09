@@ -144,6 +144,8 @@ export interface FamilyOwner {
 }
 
 export interface AccessTokenRecord {
+  /** The token's row id: the per-token rate-limit key, never the secret or its hash. */
+  readonly tokenId: string
   readonly userId: string
   readonly grantId: string
   readonly clientId: string
@@ -220,6 +222,7 @@ interface RefreshRow {
 }
 
 interface AccessRow {
+  readonly token_id: string
   readonly user_id: string
   readonly grant_id: string
   readonly client_id: string
@@ -506,7 +509,8 @@ export async function findAccessToken(
   resource: string,
 ): Promise<AccessTokenRecord | null> {
   const [row] = await rowsOf<AccessRow>(sql`
-    SELECT t.user_id, t.grant_id, t.client_id, g.client_name_snapshot AS client_name, t.scopes,
+    SELECT t.id AS token_id, t.user_id, t.grant_id, t.client_id,
+      g.client_name_snapshot AS client_name, t.scopes,
       u.plan, u.timezone AS time_zone, t.expires_at
     FROM oauth_tokens t
     JOIN oauth_grants g ON g.id = t.grant_id AND g.user_id = t.user_id AND g.revoked_at IS NULL
@@ -515,6 +519,7 @@ export async function findAccessToken(
       AND t.expires_at > now() AND t.resource = ${resource}`)
   if (!row) return null
   return {
+    tokenId: row.token_id,
     userId: row.user_id,
     grantId: row.grant_id,
     clientId: row.client_id,
