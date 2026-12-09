@@ -177,7 +177,8 @@ export function MoveCheckpoints({
         checked={checked}
         onChange={onChange}
       />
-      <p id={MOVE_NOTE_ID} className="pb-2">
+      {/* Indented to the label's text (checkbox + gap), with air under a label that wraps. */}
+      <p id={MOVE_NOTE_ID} className="pt-1 pb-2 pl-7">
         {`The target date moves ${moved}. Unticked, each checkpoint keeps its due date.`}
       </p>
     </div>

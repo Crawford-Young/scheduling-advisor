@@ -1525,3 +1525,101 @@ export async function templateGoalRows(userId: string): Promise<TemplateGoalRows
   ])
   return { goals, measures, targets, events, series, links }
 }
+
+export interface MilestoneGoalSeed {
+  readonly title: string
+  readonly measureName: string
+  /** `YYYY-MM-DD`, after today. */
+  readonly targetDate: string
+  /** The checkpoint's due date, before the target date. */
+  readonly checkpointDueOn: string
+}
+
+/** The seeded milestone's two targets, in km: the race itself and a checkpoint run before it. */
+export const MILESTONE_GOAL = {
+  raceLabel: 'Race distance',
+  raceKm: 21,
+  checkpointLabel: 'Long run checkpoint',
+  checkpointKm: 16,
+} as const
+const MILESTONE_GOAL_START_DAYS_AGO = 14
+
+/**
+ * A milestone goal through the app's own create batch, for the edit page: a
+ * reach target and a dated checkpoint on one distance measure.
+ */
+export async function seedMilestoneGoal(
+  userId: string,
+  seed: MilestoneGoalSeed,
+): Promise<SeededRunningGoal> {
+  const goalId = randomUUID()
+  const measureId = randomUUID()
+  const target = {
+    measureId,
+    window: 'entry',
+    aggregation: 'max',
+    comparator: 'gte',
+    valueHi: null,
+    baseline: null,
+    startsOn: null,
+  } as const
+  await writeNewGoal(db, {
+    userId,
+    goalId,
+    title: seed.title,
+    kind: 'milestone',
+    targetDate: seed.targetDate,
+    startedOn: daysAgo(MILESTONE_GOAL_START_DAYS_AGO),
+    measures: [{ id: measureId, name: seed.measureName, dimension: 'distance', freeUnit: null }],
+    targets: [
+      {
+        ...target,
+        label: MILESTONE_GOAL.raceLabel,
+        kind: 'reach',
+        value: MILESTONE_GOAL.raceKm,
+        dueOn: null,
+      },
+      {
+        ...target,
+        label: MILESTONE_GOAL.checkpointLabel,
+        kind: 'checkpoint',
+        value: MILESTONE_GOAL.checkpointKm,
+        dueOn: seed.checkpointDueOn,
+      },
+    ],
+    now: new Date(),
+  })
+  return { goalId, measureId }
+}
+
+export interface StoredGoalEdit {
+  readonly title: string
+  readonly targetDate: string | null
+  readonly targets: readonly {
+    readonly id: string
+    readonly label: string
+    readonly value: number
+    readonly dueOn: string | null
+  }[]
+}
+
+/** What an edit can change on a goal, as stored: its title, date and targets in display order. */
+export async function storedGoalEdit(goalId: string): Promise<StoredGoalEdit | undefined> {
+  const [[goal], targets] = await Promise.all([
+    db
+      .select({ title: schema.goals.title, targetDate: schema.goals.targetDate })
+      .from(schema.goals)
+      .where(eq(schema.goals.id, goalId)),
+    db
+      .select({
+        id: schema.goalTargets.id,
+        label: schema.goalTargets.label,
+        value: schema.goalTargets.value,
+        dueOn: schema.goalTargets.dueOn,
+      })
+      .from(schema.goalTargets)
+      .where(eq(schema.goalTargets.goalId, goalId))
+      .orderBy(asc(schema.goalTargets.position)),
+  ])
+  return goal === undefined ? undefined : { ...goal, targets }
+}

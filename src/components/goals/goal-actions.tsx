@@ -21,6 +21,9 @@ import {
   toast,
 } from '@/lib/ui'
 
+// 44 px: the smallest comfortable touch target (WCAG 2.5.5).
+const TAP_CLASS = 'min-h-11'
+
 interface ConfirmProps {
   readonly trigger: React.ReactNode
   readonly title: string
@@ -41,7 +44,7 @@ function ConfirmButton({
   return (
     <AlertDialog>
       <AlertDialogTrigger asChild>
-        <Button type="button" variant="outline" disabled={disabled}>
+        <Button type="button" variant="outline" className={TAP_CLASS} disabled={disabled}>
           {trigger}
         </Button>
       </AlertDialogTrigger>
@@ -99,7 +102,7 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
   return (
     <div className="flex flex-wrap gap-2">
       {!archived && (
-        <Button asChild variant="outline">
+        <Button asChild variant="outline" className={TAP_CLASS}>
           <Link href={`/goals/${goalId}/edit`}>
             <Pencil aria-hidden="true" />
             Edit

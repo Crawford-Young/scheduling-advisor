@@ -64,6 +64,8 @@ const GOAL_KIND_LABEL: Readonly<Record<GoalKind, string>> = {
   ongoing: 'Ongoing',
   milestone: 'Milestone with a date',
 }
+// 44 px: the form's last row is tapped on a phone (WCAG 2.5.5).
+const TAP_CLASS = 'min-h-11'
 const GOAL_KIND_ORDER: readonly GoalKind[] = ['ongoing', 'milestone']
 const MILESTONE_TARGET_KINDS: readonly GoalDraftKind[] = [...SLICE_1_TARGET_KINDS, 'checkpoint']
 const WINDOW_LABEL: Readonly<Record<GoalTargetDraft['window'], string>> = {
@@ -380,16 +382,16 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
       />
       <div className="flex flex-wrap items-center gap-3">
         {drafts.length < MAX_TARGETS_PER_GOAL && (
-          <Button type="button" variant="outline" onClick={addTarget}>
+          <Button type="button" variant="outline" className={TAP_CLASS} onClick={addTarget}>
             <Plus aria-hidden="true" />
             Add target
           </Button>
         )}
-        <Button type="submit" disabled={pending}>
+        <Button type="submit" className={TAP_CLASS} disabled={pending}>
           {pending ? 'Saving…' : edit === undefined ? 'Create goal' : 'Save changes'}
         </Button>
         {edit !== undefined && (
-          <Button asChild variant="ghost">
+          <Button asChild variant="ghost" className={TAP_CLASS}>
             <Link href={`/goals/${edit.id}`}>Cancel</Link>
           </Button>
         )}
