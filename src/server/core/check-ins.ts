@@ -1,6 +1,19 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
 import { errorName } from '@/lib/log-error'
@@ -36,6 +49,16 @@ export const CHECK_IN_WINDOW_ERROR =
 export const FIXED_DIDNT_ERROR =
   'This event is fixed, so it cannot be marked as not done from here. Ask the person to do that in the Cybond app.'
 /**
+ * What an unattended caller hears for a `didnt` on an event that is completed,
+ * unless it was told it may reopen one. It names no scope: the caller that
+ * knows why it may not (the MCP tool) says so in its own words.
+ */
+export const COMPLETED_DIDNT_ERROR =
+  'This event is marked as done, so it cannot be marked as not done from here.'
+const COMPLETED = 'completed'
+/** The status of a whole-event result that stands for a `didnt` (`wholeEventResults`). */
+const SKIPPED = 'skipped'
+/**
  * How long after an event ended a caller held to the window may still check
  * it in: the same reach back as a day rating.
  */
@@ -47,25 +70,51 @@ export interface CheckInOptions {
   /**
    * Hold the save to two rules, each checked before anything is written and
    * again in the status UPDATE's own WHERE (neon-http has no transactions, so
-   * the read alone could be raced). Both are there because a `didnt` sets an
+   * the read alone could be raced; the session check-in guard is in that
+   * WHERE too, for the same reason). Both are there because a `didnt` sets an
    * event back to `pending`, and the app's TTL sweep
    * (src/server/actions/event-ttl.ts) hard-deletes a pending event with
-   * `tracked = false` once it ended before the person's cutoff, a fixed one
-   * included.
+   * `tracked = false` once it ended before the person's cutoff. The sweep
+   * skips a fixed event and a goal's done event; nothing else.
    *
    * - The window (`CHECK_IN_WINDOW_ERROR`), for either answer: refuse an event
    *   that has not started, or that ended more than `CHECK_IN_WINDOW_DAYS`
    *   ago, or before the person's own TTL cutoff (`calendar_prefs.ttl_days`).
    * - The fixed rule (`FIXED_DIDNT_ERROR`), for a `didnt` only: refuse an
-   *   event that is fixed and not tracked, whatever its status. Inside the
-   *   window it is not old enough to be swept today, but once reopened it
-   *   would be on a later day. A `did` is saved: it can only keep an event
-   *   from the sweep.
+   *   event that is fixed and not tracked, whatever its status. The sweep
+   *   leaves a fixed event alone, so this is the second of two guards and
+   *   does not lean on the first: no caller without a person at the screen
+   *   sets a fixed event back to the one status the sweep acts on. A `did`
+   *   is saved: it can only keep an event from the sweep.
+   *
+   * A third rule comes with them, unless `reopenCompleted` lifts it:
+   *
+   * - The completed rule (`COMPLETED_DIDNT_ERROR`), for a `didnt` only: refuse
+   *   an event whose status is `completed`, or whose saved whole-event answer
+   *   is a `did` (the app writes the answer, then the status, so a `did` can
+   *   sit under a status that is still `pending`). A `did`, and a `didnt` on
+   *   a pending event with no saved `did`, are saved: nothing goes down. The
+   *   status half is in the status UPDATE's WHERE, the answer half in the
+   *   upsert's own.
    *
    * A third argument, never a key of `input`: no `'use server'` wrapper
    * passes it, so the app's save is exactly what it was.
    */
   readonly unattended?: boolean
+  /**
+   * Read only beside `unattended`: let a `didnt` set a completed event back
+   * to `pending`, or replace a saved `did`. Only exactly `true` lifts the
+   * completed rule, so an unattended caller that says nothing is held to it. The window and the
+   * fixed rule are not lifted. The MCP tool passes it only for a grant that
+   * may change events (`cybond.write`).
+   */
+  readonly reopenCompleted?: boolean
+}
+
+/** What an unattended save is held to: the window, and whether a completed event may be reopened. */
+interface UnattendedRules {
+  readonly window: CheckInWindow
+  readonly keepCompleted: boolean
 }
 
 /** The window at one instant: an event must have started by `now` and ended no earlier than `earliestEnd`. */
@@ -82,6 +131,14 @@ interface EventTimes {
 interface EventFlags {
   readonly fixed: boolean
   readonly tracked: boolean
+}
+
+interface EventStatus {
+  readonly status: string
+}
+
+interface SavedResult {
+  readonly status: string
 }
 
 /** The window for `userId` at `now`: the shorter of their TTL and `CHECK_IN_WINDOW_DAYS`. */
@@ -113,9 +170,31 @@ function insideWindow(window: CheckInWindow): SQL | undefined {
 }
 
 /**
- * Whether the TTL sweep could delete this fixed event once it is pending. The
- * sweep's own test is the event's `tracked = false`; its end time is left out
- * here because the person can add one later.
+ * "This event holds no session check-in", as a condition inside the status
+ * UPDATE: the session check-in guard, read again by the write itself. A
+ * session page's save that lands after the guard's read (its answer, then its
+ * status) is then not written over.
+ */
+function noSessionCheckIn(userId: string): SQL {
+  return notExists(
+    db
+      .select({ id: checkIns.id })
+      .from(checkIns)
+      .where(
+        and(
+          eq(checkIns.eventId, events.id),
+          eq(checkIns.userId, userId),
+          isNotNull(checkIns.routeId),
+        ),
+      ),
+  )
+}
+
+/**
+ * Whether this fixed event is of the kind the TTL sweep deletes once pending:
+ * not tracked. The sweep skips a fixed event itself, so this is what would be
+ * left to it were the event unfixed, or the sweep's own skip lost. The end
+ * time is left out here because the person can add one later.
  */
 function fixedAndSweepable(event: EventFlags): boolean {
   return event.fixed && !event.tracked
@@ -126,29 +205,80 @@ function notFixedAndSweepable(): SQL | undefined {
   return or(eq(events.fixed, false), eq(events.tracked, true))
 }
 
+/** Whether a `didnt` would take this event's status down: it is completed. */
+function isCompleted(event: EventStatus): boolean {
+  return event.status === COMPLETED
+}
+
+/** The same rule as `isCompleted`, negated, as a condition inside a `didnt`'s UPDATE. */
+function notCompleted(): SQL {
+  return ne(events.status, COMPLETED)
+}
+
 /**
- * Sets the status of `ids`. With a window the UPDATE is conditional on it,
- * and on the fixed rule when it sets `pending`, and answers whether every row
- * was written; without one it always answers true.
+ * Whether a saved whole-event answer is a `did`: its one result is anything
+ * but `skipped`. Results with nothing in them cannot be read as a `didnt`.
+ */
+function isSavedDid(results: readonly SavedResult[]): boolean {
+  return results[0]?.status !== SKIPPED
+}
+
+/**
+ * The same rule as `isSavedDid`, negated, as a condition inside the upsert: a
+ * row is replaced when it holds a `didnt`, or when the new answer is a `did`.
+ * Fixed text, no value of the caller's.
+ */
+function keepsSavedDid(): SQL {
+  return sql.raw(
+    `("check_ins"."results" -> 0 ->> 'status' = '${SKIPPED}' or excluded.results -> 0 ->> 'status' <> '${SKIPPED}')`,
+  )
+}
+
+/** Whether a `didnt` would replace a saved whole-event `did` of one of `ids`. */
+async function anySavedDid(userId: string, ids: readonly string[]): Promise<boolean> {
+  if (ids.length === 0) return false
+  const saved = await db
+    .select({ results: checkIns.results })
+    .from(checkIns)
+    .where(
+      and(
+        eq(checkIns.userId, userId),
+        inArray(checkIns.eventId, [...ids]),
+        isNull(checkIns.routeId),
+      ),
+    )
+  return saved.some((row) => isSavedDid(row.results))
+}
+
+/** The conditions a `didnt`'s UPDATE carries on top of the window. */
+function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
+  return [notFixedAndSweepable(), ...(rules.keepCompleted ? [notCompleted()] : [])]
+}
+
+/**
+ * Sets the status of `ids`. With rules the UPDATE is conditional on the
+ * window and on the event holding no session check-in, and on the fixed and
+ * completed rules when it sets `pending`, and answers whether every row was
+ * written; without them it always answers true.
  */
 async function updateStatus(
   userId: string,
   ids: readonly string[],
-  status: 'completed' | 'pending',
+  status: typeof COMPLETED | 'pending',
   now: Date,
-  window: CheckInWindow | null,
+  rules: UnattendedRules | null,
 ): Promise<boolean> {
   if (ids.length === 0) return true
   const write = db.update(events).set({ status, updatedAt: now })
   const owner = eq(events.userId, userId)
   const named = inArray(events.id, [...ids])
-  if (window === null) {
+  if (rules === null) {
     await write.where(and(owner, named))
     return true
   }
-  const reopens = status === 'pending' ? [notFixedAndSweepable()] : []
+  const reopens = status === 'pending' ? reopenConditions(rules) : []
   const written = await write
-    .where(and(owner, named, insideWindow(window), ...reopens))
+    .where(and(owner, named, insideWindow(rules.window), noSessionCheckIn(userId), ...reopens))
     .returning({ id: events.id })
   return written.length === ids.length
 }
@@ -161,12 +291,14 @@ interface CheckedInEvent {
 /**
  * Upserts one route-less `check_ins` row per entry and answers whether every
  * one was written. Each entry's event must be in `byId`, with a start time.
+ * With `keepDid` a `didnt` does not replace a saved `did`: that row is skipped.
  */
 async function saveAnswers(
   userId: string,
   entries: SaveDayCheckInInput['entries'],
   byId: ReadonlyMap<string, CheckedInEvent>,
   now: Date,
+  keepDid: boolean,
 ): Promise<boolean> {
   const written = await db
     .insert(checkIns)
@@ -195,7 +327,11 @@ async function saveAnswers(
       },
       // Only the caller's own day rows: a session check-in (with a route)
       // that landed after the caller's read is skipped, and the count catches it.
-      setWhere: and(eq(checkIns.userId, userId), isNull(checkIns.routeId)),
+      setWhere: and(
+        eq(checkIns.userId, userId),
+        isNull(checkIns.routeId),
+        ...(keepDid ? [keepsSavedDid()] : []),
+      ),
     })
     .returning({ id: checkIns.id })
   return written.length === entries.length
@@ -214,7 +350,8 @@ function revalidateCheckIns(): void {
  * session check-in refuses the whole save. Every failure is `{ error }`, never
  * a throw. With `unattended` (`CheckInOptions`) an event outside the
  * check-in window refuses the whole save too, and so does a `didnt` on a
- * fixed event that is not tracked.
+ * fixed event that is not tracked, or on an event that is completed or holds
+ * a saved `did` unless `reopenCompleted` allows it.
  */
 export async function saveDayCheckInFor(
   userId: string,
@@ -236,6 +373,7 @@ export async function saveDayCheckInFor(
         endAt: events.endAt,
         fixed: events.fixed,
         tracked: events.tracked,
+        status: events.status,
       })
       .from(events)
       .where(and(eq(events.userId, userId), inArray(events.id, ids)))
@@ -247,10 +385,20 @@ export async function saveDayCheckInFor(
     const did = entries.filter((e) => e.answer === 'did').map((e) => e.eventId)
     const didnt = entries.filter((e) => e.answer === 'didnt').map((e) => e.eventId)
 
-    const window = rules.unattended === true ? await checkInWindowFor(userId, now) : null
-    if (window !== null) {
-      if (rows.some((r) => outsideWindow(r, window))) return { error: CHECK_IN_WINDOW_ERROR }
+    const held: UnattendedRules | null =
+      rules.unattended === true
+        ? {
+            window: await checkInWindowFor(userId, now),
+            keepCompleted: rules.reopenCompleted !== true,
+          }
+        : null
+    if (held !== null) {
+      if (rows.some((r) => outsideWindow(r, held.window))) return { error: CHECK_IN_WINDOW_ERROR }
       if (didnt.some((id) => fixedAndSweepable(byId.get(id)!))) return { error: FIXED_DIDNT_ERROR }
+      if (held.keepCompleted) {
+        if (didnt.some((id) => isCompleted(byId.get(id)!))) return { error: COMPLETED_DIDNT_ERROR }
+        if (await anySavedDid(userId, didnt)) return { error: COMPLETED_DIDNT_ERROR }
+      }
     }
 
     const sessionRows = await db
@@ -265,28 +413,30 @@ export async function saveDayCheckInFor(
       )
     if (sessionRows.length > 0) return { error: SESSION_CHECK_IN_ERROR }
 
-    if (window === null) {
+    if (held === null) {
       // The app's order: the answer, then the status. Same rule as saveCheckIn:
       // did → completed, didn't → pending. neon-http has no transactions; a
       // re-save repairs a status update that failed here.
-      if (!(await saveAnswers(userId, entries, byId, now))) return { error: SAVE_FAILED }
-      await updateStatus(userId, did, 'completed', now, null)
+      if (!(await saveAnswers(userId, entries, byId, now, false))) return { error: SAVE_FAILED }
+      await updateStatus(userId, did, COMPLETED, now, null)
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
       // Unattended, the status goes first: its UPDATE carries the rules, so an
-      // event that left the window or was fixed after the read stops the save
-      // before any answer is written. With one entry nothing at all is written
+      // event that left the window, was fixed, was completed or was checked in
+      // on its session page after the read stops the save before any answer
+      // is written. With one entry nothing at all is written
       // then; with several, an earlier row's status may already be.
       const allowed =
-        (await updateStatus(userId, did, 'completed', now, window)) &&
-        (await updateStatus(userId, didnt, 'pending', now, window))
+        (await updateStatus(userId, did, COMPLETED, now, held)) &&
+        (await updateStatus(userId, didnt, 'pending', now, held))
       if (!allowed) {
         revalidateCheckIns()
         return { error: CHECK_IN_WINDOW_ERROR }
       }
-      // The status is written by now. An answer that is not (a session check-in
-      // landed since the read) is a failure, and a re-save repairs it.
-      if (!(await saveAnswers(userId, entries, byId, now))) {
+      // The status is written by now. An answer that is not (a session
+      // check-in landed since the read, or a `did` this save may not replace)
+      // is a failure.
+      if (!(await saveAnswers(userId, entries, byId, now, held.keepCompleted))) {
         revalidateCheckIns()
         return { error: SAVE_FAILED }
       }

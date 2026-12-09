@@ -21,6 +21,15 @@ import {
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 
+export interface GenerationOptions {
+  /**
+   * A rule edit's rebuild (#285): a local day that still holds a FIXED pending
+   * occurrence of the series gets no new one, whatever the new time. Off for
+   * the sweep, where a fixed occurrence holds only its own instant.
+   */
+  readonly skipFixedDays?: boolean
+}
+
 /**
  * Generates and persists a single series' due events for the sliding 8-week
  * window anchored at `now`, then advances its high-water mark
@@ -39,14 +48,17 @@ type SeriesRow = (typeof eventSeries)['$inferSelect']
  * `window` overrides the sliding window: `createDaySeries` passes the dragged
  * span itself (cybond-specs#26), so dragged days already behind `now`, or
  * past the 8-week horizon, still generate. The mark never moves backwards.
+ *
+ * `options.skipFixedDays` is the rule edit's (see `GenerationOptions`).
  */
 export async function generateEventsForSeries(
   series: SeriesRow,
   now: Date,
   window: GenerationWindow = resolveGenerationWindow(now),
+  options: GenerationOptions = {},
 ): Promise<number> {
   const existingRows = await db
-    .select({ startAt: events.startAt })
+    .select({ startAt: events.startAt, fixed: events.fixed })
     .from(events)
     .where(
       and(
@@ -58,14 +70,22 @@ export async function generateEventsForSeries(
       ),
     )
   const existingStartAtMs = new Set<number>()
+  const keptStartAts: Date[] = []
   for (const row of existingRows) {
-    if (row.startAt !== null) existingStartAtMs.add(row.startAt.getTime())
+    if (row.startAt === null) continue
+    existingStartAtMs.add(row.startAt.getTime())
+    if (options.skipFixedDays === true && row.fixed) keptStartAts.push(row.startAt)
   }
 
   // The stored list is parsed once per series, not per seed: an invalid or
   // pre-migration value stamps [] and is reported once.
   const details = parseStoredDetails(series.details, 'series')
-  const seeds = generateSeriesSeeds({ series: { ...series, details }, window, existingStartAtMs })
+  const seeds = generateSeriesSeeds({
+    series: { ...series, details },
+    window,
+    existingStartAtMs,
+    keptStartAts,
+  })
 
   if (seeds.length > 0) {
     await db.insert(events).values(

@@ -47,6 +47,7 @@ import {
 } from '@/lib/schemas/event-bulk'
 import {
   CHECK_IN_WINDOW_ERROR,
+  COMPLETED_DIDNT_ERROR,
   FIXED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
@@ -55,6 +56,7 @@ import {
 import { setDayRatingFor } from '@/server/core/day-ratings'
 import {
   FIXED_EVENT_ERROR,
+  GOAL_DONE_EVENT_ERROR,
   createEventFor,
   deleteEventFor,
   updateEventFor,
@@ -65,7 +67,12 @@ import { NOT_IN_SERIES, NO_TIME, updateSeriesOccurrencesFor } from '@/server/cor
 import { getWriteTargetFor } from '@/server/core/write-guard'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool, ToolAnswer } from '@/server/mcp/tool'
-import { FIXED_EVENT_MESSAGE, WRITE_FAILED, WRITE_TOOLS } from '@/server/mcp/write-tools'
+import {
+  FIXED_EVENT_MESSAGE,
+  GOAL_DONE_EVENT_MESSAGE,
+  WRITE_FAILED,
+  WRITE_TOOLS,
+} from '@/server/mcp/write-tools'
 
 const USER_A = 'user-a'
 const ACTOR: McpActor = {
@@ -422,9 +429,9 @@ describe('update_event', () => {
   })
 
   it.each([
-    ['an empty location: clearing is not offered', { location: '' }],
+    ['an empty location: only null clears', { location: '' }],
     ['a blank description', { description: '   ' }],
-    ['a null location', { location: null }],
+    ['a null title', { title: null }],
     ['an empty title', { title: '' }],
     ['nothing to change', {}],
     ['a scope it does not know', { scope: 'all', title: 'x' }],
@@ -554,6 +561,30 @@ describe('delete_event', () => {
     },
   )
 
+  it('refuses a goal’s done event with its own text, which names no goal', async () => {
+    target(null)
+    cores.deleteEventFor.mockResolvedValue({ error: GOAL_DONE_EVENT_ERROR })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(GOAL_DONE_EVENT_MESSAGE).toBe(
+      'That event marks a goal as done. Delete it in Cybond yourself.',
+    )
+    // The rule is the delete's own: the tool passes the one option and reads no goal.
+    expect(cores.deleteEventFor).toHaveBeenCalledWith(USER_A, { id: A_EVENT }, UNLESS_FIXED)
+    expect(cores.deleteSeriesFor).not.toHaveBeenCalled()
+  })
+
+  it('answers the fixed text, not the goal text, for a fixed event', async () => {
+    target(null, true)
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expectNoWrite()
+  })
+
   it('answers Not found for an id that is not the actor’s, and deletes nothing', async () => {
     guard.mockResolvedValue({ error: NOT_FOUND })
 
@@ -583,7 +614,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
-      { unattended: true },
+      { unattended: true, reopenCompleted: true },
     )
     expect(answer).toEqual({
       outcome: 'ok',
@@ -599,7 +630,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }] },
-      { unattended: true },
+      { unattended: true, reopenCompleted: true },
     )
     expect(JSON.stringify(answer)).not.toContain('Felt off')
   })
@@ -811,6 +842,60 @@ describe('hostile text and times', () => {
     expect(guard).not.toHaveBeenCalled()
     expectNoWrite()
   })
+
+  // What the reads strip beyond category Cf, and what they keep that still
+  // draws nothing on its own. Written as code points: none sits in this file.
+  const BLANK_ALONE: readonly (readonly [string, number])[] = [
+    ['a Hangul filler (U+3164)', 0x3164],
+    ['a Hangul choseong filler (U+115F)', 0x115f],
+    ['a Hangul jungseong filler (U+1160)', 0x1160],
+    ['the first supplementary variation selector (U+E0100)', 0xe0100],
+    ['the last supplementary variation selector (U+E01EF)', 0xe01ef],
+    ['a blank braille pattern (U+2800)', 0x2800],
+    ['an emoji variation selector (U+FE0F)', 0xfe0f],
+    ['a text variation selector (U+FE0E)', 0xfe0e],
+    ['a combining grapheme joiner (U+034F)', 0x034f],
+    ['an object replacement character (U+FFFC)', 0xfffc],
+    ['a bell, which is a control character (U+0007)', 0x0007],
+  ]
+
+  it.each(
+    REQUIRED_TEXT.flatMap(([name, key, rest]) =>
+      BLANK_ALONE.flatMap(([what, point]) => {
+        const one = String.fromCodePoint(point)
+        return [
+          [name, key, what, { ...rest, [key]: one }],
+          [
+            name,
+            key,
+            `${what}, three times around a space`,
+            { ...rest, [key]: `${one} ${one}${one}` },
+          ],
+        ] as const
+      }),
+    ),
+  )('%s refuses a %s made only of %s, as empty', async (name, _key, _what, args) => {
+    const answer = await run(name, args)
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect((answer as { message: string }).message).toContain('Text that shows nothing is empty')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(BLANK_ALONE)(
+    'takes %s inside real text, and stores the text exactly as sent',
+    async (_what, point) => {
+      cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+      const one = String.fromCodePoint(point)
+      const title = `Run${one}club`
+      const location = `${one}Park`
+      const description = `Bring water${one}`
+
+      expect((await run('create_event', { title, location, description })).outcome).toBe('ok')
+      expect(cores.createEventFor).toHaveBeenCalledWith(USER_A, { title, location, description })
+    },
+  )
 
   it('stores text that shows something exactly as sent, its format characters included', async () => {
     cores.createEventFor.mockResolvedValue({ data: ROW } as never)
@@ -1190,5 +1275,298 @@ describe('the tools that overwrite an earlier answer', () => {
         ({ name }) => name,
       ),
     ).toEqual(['create_event'])
+  })
+})
+
+// The owner's rule: an omitted key is unchanged, an explicit null clears, and
+// only for the optional text (location, description). Anything a person must
+// always have (a title, a time once given) refuses null.
+describe('update_event clearing a field', () => {
+  const NULL_REFUSED = 'null is refused for this field. Leave the key out instead.'
+  const CLEARABLE = ['location', 'description'] as const
+  const NOT_CLEARABLE = ['title', 'startAt', 'endAt'] as const
+
+  function property(name: string, key: string): { description?: string } {
+    const schema = z.toJSONSchema(tool(name).inputSchema) as {
+      properties: Record<string, { description?: string }>
+    }
+    return schema.properties[key]!
+  }
+
+  it('leaves a key that was not sent out of the core call, so the stored value stays', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('update_event', { id: A_EVENT, scope: 'this', title: 'Check-up' })
+
+    const sent = cores.updateEventFor.mock.calls[0]![1] as Record<string, unknown>
+    expect(Object.keys(sent).sort()).toEqual(['id', 'title'])
+  })
+
+  it.each(CLEARABLE)(
+    'hands the core an explicit null for %s, and answers it cleared',
+    async (key) => {
+      target()
+      cores.updateEventFor.mockResolvedValue({ data: { ...ROW, [key]: null } } as never)
+
+      const answer = await run('update_event', { id: A_EVENT, scope: 'this', [key]: null })
+
+      expect(cores.updateEventFor).toHaveBeenCalledWith(
+        USER_A,
+        { id: A_EVENT, [key]: null },
+        UNLESS_FIXED,
+      )
+      expect(answer).toEqual({
+        outcome: 'ok',
+        data: { updated: 1, event: { ...EVENT, [key]: null }, untrustedFields: EVENT_FIELDS },
+      })
+    },
+  )
+
+  it('clears both at once, beside a change', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      title: 'Check-up',
+      location: null,
+      description: null,
+    })
+
+    expect(cores.updateEventFor).toHaveBeenCalledWith(
+      USER_A,
+      { id: A_EVENT, title: 'Check-up', location: null, description: null },
+      UNLESS_FIXED,
+    )
+  })
+
+  it('clears a field across a series, in the fields the core is handed', async () => {
+    target(A_SERIES)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ data: { count: 2 } })
+
+    const answer = await run('update_event', { id: A_EVENT, scope: 'series', description: null })
+
+    expect(cores.updateSeriesOccurrencesFor).toHaveBeenCalledWith(
+      USER_A,
+      { eventId: A_EVENT, fields: { description: null } },
+      UNLESS_FIXED,
+    )
+    expect(answer).toEqual({ outcome: 'ok', data: { updated: 2, untrustedFields: [] } })
+  })
+
+  it('answers a grant without cybond.read the cleared key as null, and nothing else', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: { ...ROW, location: null } } as never)
+
+    const answer = await run(
+      'update_event',
+      { id: A_EVENT, scope: 'this', location: null },
+      { ...ACTOR, scopes: ['cybond.write'] },
+    )
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: { updated: 1, event: { id: A_EVENT, location: null }, untrustedFields: ['location'] },
+    })
+  })
+
+  it.each(NOT_CLEARABLE)('refuses null for %s, and says null is the reason', async (key) => {
+    const answer = await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      location: 'Main St',
+      [key]: null,
+    })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect((answer as { message: string }).message).toContain(NULL_REFUSED)
+    expect((answer as { message: string }).message).toContain(key)
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(['id', 'scope'])('refuses null for %s before any read', async (key) => {
+    const answer = await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      title: 'Check-up',
+      [key]: null,
+    })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(CLEARABLE)('still refuses an empty or blank %s: only null clears', async (key) => {
+    for (const text of ['', '   ', String.fromCodePoint(0x200b)]) {
+      const answer = await run('update_event', { id: A_EVENT, scope: 'this', [key]: text })
+
+      expect(answer.outcome).toBe('invalid_input')
+    }
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(['title', 'location', 'description', 'startAt', 'endAt'])(
+    'create_event refuses null for %s: there is nothing to clear',
+    async (key) => {
+      const answer = await run('create_event', { title: 'Dentist', [key]: null })
+
+      expect(answer.outcome).toBe('invalid_input')
+      expect((answer as { message: string }).message).toContain(NULL_REFUSED)
+      expectNoWrite()
+    },
+  )
+
+  it('log_check_in refuses a null note', async () => {
+    const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'did', note: null })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expectNoWrite()
+  })
+
+  it.each(['this', 'series'])('a fixed target refuses a clear too (scope %s)', async (scope) => {
+    target(A_SERIES, true)
+
+    const answer = await run('update_event', { id: A_EVENT, scope, location: null })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expectNoWrite()
+  })
+
+  it('a clear the write itself refused (fixed after the read) answers the fixed text', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ error: FIXED_EVENT_ERROR })
+
+    const answer = await run('update_event', { id: A_EVENT, scope: 'this', description: null })
+
+    expect(cores.updateEventFor).toHaveBeenCalledWith(
+      USER_A,
+      { id: A_EVENT, description: null },
+      UNLESS_FIXED,
+    )
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+  })
+
+  it.each(CLEARABLE)('says in the description of %s that null clears it', (key) => {
+    expect(property('update_event', key).description).toContain(
+      'Leave it out to keep it as it is; null clears it.',
+    )
+  })
+
+  it.each(NOT_CLEARABLE)('says in the description of %s that null is refused', (key) => {
+    expect(property('update_event', key).description).toContain(
+      'Leave it out to keep it as it is; null is refused.',
+    )
+  })
+
+  it('says so in the tool description, and no longer says text cannot be cleared', () => {
+    const { description } = tool('update_event')
+    expect(description).toContain(
+      'A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null.',
+    )
+    expect(description).not.toContain('cannot be emptied')
+  })
+
+  it('lists null as a type only for the two keys that can be cleared', () => {
+    const takesNull = [
+      'title',
+      'startAt',
+      'endAt',
+      'location',
+      'description',
+      'id',
+      'scope',
+    ].filter((key) => JSON.stringify(property('update_event', key)).includes('"null"'))
+    expect(takesNull).toEqual(['location', 'description'])
+    for (const key of ['title', 'location', 'description']) {
+      expect(JSON.stringify(property('create_event', key))).not.toContain('"null"')
+    }
+  })
+})
+
+// The owner's rule: with only cybond.checkins, log_check_in may not downgrade
+// a completed event (completed to pending, a `didnt`, needs cybond.write). The
+// core holds the rule; the tool lifts it only for a grant that may write.
+describe('log_check_in on a completed event', () => {
+  const STRICT = { unattended: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const SAVED = { data: { savedAt: '2026-12-09T02:00:00.000Z' } }
+  const REOPEN_MESSAGE =
+    'This connection does not have the cybond.write permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.'
+  const grant = (...scopes: McpActor['scopes'][number][]): McpActor => ({ ...ACTOR, scopes })
+  const WITHOUT_WRITE: readonly (readonly [string, McpActor])[] = [
+    ['cybond.checkins alone', grant('cybond.checkins')],
+    ['cybond.checkins and cybond.read', grant('cybond.checkins', 'cybond.read')],
+  ]
+
+  it.each(
+    WITHOUT_WRITE.flatMap(([what, actor]) =>
+      (['did', 'didnt'] as const).map((answer) => [what, answer, actor] as const),
+    ),
+  )('with %s, a %s is saved under the rule: no reopenCompleted', async (_what, answer, actor) => {
+    cores.saveDayCheckInFor.mockResolvedValue(SAVED)
+
+    const reply = await run('log_check_in', { eventId: A_EVENT, answer }, actor)
+
+    expect(reply.outcome).toBe('ok')
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledTimes(1)
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+      USER_A,
+      { entries: [{ eventId: A_EVENT, answer }] },
+      STRICT,
+    )
+  })
+
+  it.each(WITHOUT_WRITE)(
+    'with %s, the core’s refusal goes out naming the scope that is missing',
+    async (_what, actor) => {
+      cores.saveDayCheckInFor.mockResolvedValue({ error: COMPLETED_DIDNT_ERROR })
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' }, actor)
+
+      expect(reply).toEqual({ outcome: 'refused', message: REOPEN_MESSAGE })
+      expect(REOPEN_MESSAGE).toContain('cybond.write')
+    },
+  )
+
+  it.each([
+    ['cybond.checkins and cybond.write', grant('cybond.checkins', 'cybond.write')],
+    ['every scope', ACTOR],
+  ])(
+    'with %s, a didnt may reopen: the window and the fixed rule still apply',
+    async (_w, actor) => {
+      cores.saveDayCheckInFor.mockResolvedValue(SAVED)
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' }, actor)
+
+      expect(reply.outcome).toBe('ok')
+      expect(cores.saveDayCheckInFor).toHaveBeenCalledTimes(1)
+      expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+        USER_A,
+        { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
+        MAY_REOPEN,
+      )
+    },
+  )
+
+  it.each([CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR, SESSION_CHECK_IN_ERROR])(
+    'a grant that may write still hears the other refusals as they are (%s)',
+    async (sentence) => {
+      cores.saveDayCheckInFor.mockResolvedValue({ error: sentence })
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' })
+
+      expect(reply).toEqual({ outcome: 'refused', message: sentence })
+    },
+  )
+
+  it('says so in the tool description', () => {
+    expect(tool('log_check_in').description).toContain(
+      'An event already marked as done can be answered didnt only by a connection that also has the cybond.write permission.',
+    )
   })
 })

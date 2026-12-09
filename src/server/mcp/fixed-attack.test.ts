@@ -39,9 +39,16 @@ vi.mock('@/db', async () => {
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
+import { deleteEventFor } from '@/server/core/events'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
-import { FIXED_EVENT_MESSAGE, WRITE_TOOLS } from '@/server/mcp/write-tools'
+import {
+  FIXED_EVENT_MESSAGE,
+  GOAL_DONE_EVENT_MESSAGE,
+  REOPEN_SCOPE_MESSAGE,
+  WRITE_FAILED,
+  WRITE_TOOLS,
+} from '@/server/mcp/write-tools'
 
 const USER = 'user-a'
 /** The event the agent names: an occurrence of the series that is not fixed. */
@@ -119,7 +126,7 @@ interface Flags {
   readonly fixed: boolean
   readonly tracked: boolean
 }
-/** A fixed event the TTL sweep can delete once it is pending and old: `tracked = false`. */
+/** A fixed event of the kind the TTL sweep acts on once pending and old (`tracked = false`); the sweep itself skips it. */
 const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
 /** An event the person can reopen in the app too; their own TTL then cleans it up. */
 const NOT_FIXED: Flags = { fixed: false, tracked: false }
@@ -134,10 +141,10 @@ function checkInReads(
   return ({ sql }: Call): unknown[][] => {
     if (
       sql.startsWith(
-        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked" from "events"',
+        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
       )
     ) {
-      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked]]
+      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked, 'completed']]
     }
     if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
     if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
@@ -257,10 +264,119 @@ describe('each series write carries the rule itself (a row fixed after the read)
   })
 })
 
+// A milestone goal's done event (`goals.done_event_id`). Deleting it would
+// empty that column (ON DELETE SET NULL) with nobody looking at the goal, so
+// `delete_event` leaves it, as the TTL sweep does. A done event is a one-off:
+// `setGoalDoneEvent` refuses an event that has a series, and nothing gives an
+// existing event one, so scope `series` deletes none and only scope `this` is
+// played here.
+describe('delete_event does not delete a goal’s done event', () => {
+  const TOOL_READ = 'select "series_id", "fixed" from "events"'
+  const READ_AFTER_A_REFUSAL =
+    'select "fixed" from "events" where ("events"."id" = ? and "events"."user_id" = ?) limit ?'
+  /** The one DELETE: the actor's row, not fixed, and no goal of the actor's naming it. */
+  const DELETE_UNLESS_FIXED_OR_A_DONE_EVENT = [
+    'delete from "events" where ((("events"."id" = ? and "events"."user_id" = ?)',
+    ' and "events"."fixed" = ?)',
+    ' and NOT EXISTS (SELECT 1 FROM "goals" WHERE "goals"."done_event_id" = "events"."id"',
+    ' AND "goals"."user_id" = ?)) returning "id"',
+  ].join('')
+
+  /** What the tool reads first: a one-off of the actor's that is not fixed. It reads no goal. */
+  function toolRead({ sql }: Call): unknown[][] | undefined {
+    return sql.startsWith(TOOL_READ) ? [[null, false]] : undefined
+  }
+  /** The row as the core finds it after a DELETE that removed nothing. */
+  function keptRow(fixed: boolean) {
+    return (call: Call): unknown[][] =>
+      toolRead(call) ?? (call.sql.startsWith('select "fixed" from "events"') ? [[fixed]] : [])
+  }
+  function deletes(): Call[] {
+    return proxy.calls.filter((call) => call.sql.startsWith('delete'))
+  }
+
+  it('the DELETE carries the rule itself, bound to the actor, and no goal is read', async () => {
+    proxy.respond = (call) => toolRead(call) ?? (call.sql.startsWith('delete') ? [[NAMED]] : [])
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'ok', data: { success: true, untrustedFields: [] } })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+    // The event, its owner, not fixed, then the goal's owner: the actor both times.
+    expect(deletes()[0]?.params).toEqual([NAMED, USER, false, USER])
+    expect(statements('select')).toEqual([expect.stringContaining(TOOL_READ)])
+  })
+
+  it('a goal names the event: nothing is deleted and the answer names no goal', async () => {
+    proxy.respond = keptRow(false)
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(answer).toEqual({
+      outcome: 'refused',
+      message: 'That event marks a goal as done. Delete it in Cybond yourself.',
+    })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+    expect(statements('update')).toEqual([])
+    // The read that names the reason asks for the row's own flag, and no goal.
+    expect(statements('select "fixed"')).toEqual([READ_AFTER_A_REFUSAL])
+  })
+
+  it('a goal linked after the tool’s read: the DELETE alone refuses it', async () => {
+    // The person picks the event as a goal's done event right after the tool looked.
+    let linked = false
+    proxy.respond = (call) => {
+      const read = toolRead(call)
+      if (read !== undefined) {
+        linked = true
+        return read
+      }
+      if (call.sql.startsWith('delete')) return linked ? [] : [[NAMED]]
+      return call.sql.startsWith('select "fixed" from "events"') ? [[false]] : []
+    }
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      expect.stringContaining(TOOL_READ),
+      DELETE_UNLESS_FIXED_OR_A_DONE_EVENT,
+      READ_AFTER_A_REFUSAL,
+    ])
+  })
+
+  it('an event fixed after the tool’s read answers the fixed text, goal or no goal', async () => {
+    proxy.respond = keptRow(true)
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+  })
+
+  it('the app’s own delete is what it was: the owner and the id, and no goal condition', async () => {
+    proxy.respond = (call) => (call.sql.startsWith('delete') ? [[NAMED]] : [])
+
+    const result = await deleteEventFor(USER, { id: NAMED })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?) returning "id"',
+    ])
+  })
+})
+
 describe('a didnt on an old event does not hand it to the TTL sweep', () => {
   const WINDOW = [
     '("events"."start_at" <= ? and ("events"."end_at" >= ?',
     ' or ("events"."end_at" is null and "events"."start_at" >= ?)))',
+  ].join('')
+
+  /** What every status UPDATE here carries: never an event that holds a session check-in. */
+  const NO_SESSION_CHECK_IN = [
+    'not exists (select "id" from "check_ins" where ("check_ins"."event_id" = "events"."id"',
+    ' and "check_ins"."user_id" = ? and "check_ins"."route_id" is not null))',
   ].join('')
 
   /** What a `didnt` adds to its UPDATE: never a fixed event that is not tracked. */
@@ -311,7 +427,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
 
     expect(await logDidnt()).toMatchObject({ outcome: 'ok' })
     expect(statements('update')).toEqual([
-      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NOT_FIXED_UNTRACKED}) returning "id"`,
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NO_SESSION_CHECK_IN} and ${NOT_FIXED_UNTRACKED}) returning "id"`,
     ])
   })
 
@@ -332,7 +448,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
 
     expect(answer).toMatchObject({ outcome: 'ok' })
     expect(statements('update')).toEqual([
-      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW}) returning "id"`,
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NO_SESSION_CHECK_IN}) returning "id"`,
     ])
   })
 
@@ -349,5 +465,108 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     // The UPDATE ran first and matched no row, so the answer was never saved.
     expect(statements('insert')).toEqual([])
     expect(statements('update')).toHaveLength(1)
+  })
+
+  it('a session check-in saved after the read: the UPDATE looks for it itself, for the actor', async () => {
+    // The guard's read finds no session check-in. The session page's save then
+    // lands, answer and status, and the UPDATE here must not write over it.
+    const reads = checkInReads(fromNow(-MS_PER_HOUR), null, null, NOT_FIXED)
+    proxy.respond = (call) => (call.sql.startsWith('update "events"') ? [] : reads(call))
+
+    const answer = await tool('log_check_in').run(ACTOR, {
+      eventId: FIXED_OCCURRENCE,
+      answer: 'did',
+    })
+
+    expect(answer).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    expect(statements('insert')).toEqual([])
+    const update = proxy.calls.find((call) => call.sql.startsWith('update "events"'))
+    expect(shape(update!.sql)).toContain(` and ${NO_SESSION_CHECK_IN}) returning "id"`)
+    // status, updated_at, the owner, the id, three window bounds, then the subquery's owner.
+    expect(update!.params).toHaveLength(8)
+    expect(update!.params[2]).toBe(USER)
+    expect(update!.params[3]).toBe(FIXED_OCCURRENCE)
+    expect(update!.params.at(-1)).toBe(USER)
+  })
+})
+
+// The app's save writes the answer, then the status, with no transaction, so a
+// saved `did` can sit under a status that is still `pending`. A grant that may
+// not change events must not use that moment to take the `did` down.
+describe('a didnt from a grant without cybond.write does not replace a saved did', () => {
+  const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+  const PENDING_EVENT = '33333333-3333-4333-8333-333333333333'
+  const SAVED_DID = [{ itemId: '__event__', status: 'done' }]
+  const SAVED_ANSWERS = [
+    'select "results" from "check_ins" where ("check_ins"."user_id" = ?',
+    ' and "check_ins"."event_id" in (?) and "check_ins"."route_id" is null)',
+  ].join('')
+  const OWN_DAY_ROW = '"check_ins"."user_id" = ? and "check_ins"."route_id" is null'
+  /** What that grant's upsert carries: a `didnt` never replaces a saved `did`. */
+  const KEEPS_SAVED_DID = [
+    `("check_ins"."results" -> 0 ->> 'status' = 'skipped'`,
+    ` or excluded.results -> 0 ->> 'status' <> 'skipped')`,
+  ].join('')
+
+  /** A pending event that ended yesterday, with the saved whole-event answer the read finds. */
+  function pendingEvent(saved: unknown[] | null) {
+    return ({ sql }: Call): unknown[][] => {
+      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+        const start = fromNow(-MS_PER_DAY)
+        const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
+        return [[PENDING_EVENT, null, start, end, false, false, 'pending']]
+      }
+      if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
+      if (sql.startsWith('select "results" from "check_ins"'))
+        return saved === null ? [] : [[saved]]
+      if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
+      return sql.startsWith('update "events"') ? [[PENDING_EVENT]] : []
+    }
+  }
+
+  async function logDidnt(actor: McpActor): Promise<unknown> {
+    return tool('log_check_in').run(actor, { eventId: PENDING_EVENT, answer: 'didnt' })
+  }
+
+  it('the did is saved and the status is not yet: refused by scope, nothing written', async () => {
+    proxy.respond = pendingEvent(SAVED_DID)
+
+    expect(await logDidnt(CHECKINS_ONLY)).toEqual({
+      outcome: 'refused',
+      message: REOPEN_SCOPE_MESSAGE,
+    })
+    expect(statements('insert')).toEqual([])
+    expect(statements('update')).toEqual([])
+    expect(statements('delete')).toEqual([])
+    // The saved answer was read for the actor's own event, and for no one else's.
+    const read = proxy.calls.find((call) => call.sql.startsWith('select "results"'))
+    expect(shape(read!.sql)).toBe(SAVED_ANSWERS)
+    expect(read!.params).toEqual([USER, PENDING_EVENT])
+  })
+
+  it('with no did saved the didnt goes through, and its upsert carries the rule itself', async () => {
+    proxy.respond = pendingEvent(null)
+
+    expect(await logDidnt(CHECKINS_ONLY)).toMatchObject({ outcome: 'ok' })
+    const [upsert] = statements('insert')
+    expect(upsert).toContain(
+      ` on conflict ("event_id") do update set "series_id" = excluded.series_id, "occurred_at" = excluded.occurred_at, "results" = excluded.results, "updated_at" = ? where (${OWN_DAY_ROW} and ${KEEPS_SAVED_DID}) returning "id"`,
+    )
+  })
+
+  it('a did the app saved after the read is not replaced: the upsert writes no row', async () => {
+    const reads = pendingEvent(null)
+    proxy.respond = (call) => (call.sql.startsWith('insert into "check_ins"') ? [] : reads(call))
+
+    expect(await logDidnt(CHECKINS_ONLY)).toEqual({ outcome: 'error', message: WRITE_FAILED })
+  })
+
+  it('a grant with cybond.write may: no read of the answer, no rule in its upsert', async () => {
+    proxy.respond = pendingEvent(SAVED_DID)
+
+    expect(await logDidnt(ACTOR)).toMatchObject({ outcome: 'ok' })
+    expect(statements('select "results"')).toEqual([])
+    const [upsert] = statements('insert')
+    expect(upsert).toContain(` where (${OWN_DAY_ROW}) returning "id"`)
   })
 })

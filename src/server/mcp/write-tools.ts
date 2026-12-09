@@ -9,6 +9,7 @@ import {
   RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
 } from '@/lib/day-rating'
+import { showsSomething } from '@/lib/mcp/untrusted-content'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   SERIES_DAYS_ERROR,
@@ -19,6 +20,7 @@ import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
+  COMPLETED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
   FIXED_DIDNT_ERROR,
@@ -29,6 +31,7 @@ import {
 import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import {
   FIXED_EVENT_ERROR,
+  GOAL_DONE_EVENT_ERROR,
   createEventFor,
   deleteEventFor,
   updateEventFor,
@@ -54,12 +57,14 @@ import { getWriteTargetFor, type WriteTarget } from '@/server/core/write-guard'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
+  TEXT_RULE,
   UNTRUSTED_REMINDER,
   actorTimeZone,
   coreReply,
   dateInput,
   defineTool,
   idInput,
+  storable,
   untrustedFieldsOutput,
   type McpTool,
   type ToolAnnotations,
@@ -79,16 +84,38 @@ import {
 // update or a delete first reads whether it would touch a fixed row and
 // refuses, and then passes `unlessFixed` so the write itself carries the same
 // condition: an event fixed in the app after the read is still not touched.
+// The same option keeps a delete from removing a goal's done event.
 
 /** What an agent is told when its write would touch a fixed event. */
 export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond yourself.'
+/**
+ * What an agent is told when its delete would remove a goal's done event. It
+ * names no goal: the person sees which one in the app, and deletes there.
+ */
+export const GOAL_DONE_EVENT_MESSAGE =
+  'That event marks a goal as done. Delete it in Cybond yourself.'
 /** What a write answers when it fails for a reason that is not the caller's. */
 export const WRITE_FAILED = 'Could not save that. Read it back before you try again.'
 
 const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
-/** A `didnt` on an old or a fixed event would hand it to the app's TTL delete: see `CheckInOptions`. */
+/**
+ * No person is at the screen: the save is held to the check-in window (a
+ * `didnt` on an old event would hand it to the app's TTL delete) and may not
+ * set a fixed event that is not tracked back to pending. See `CheckInOptions`.
+ */
 const UNATTENDED: CheckInOptions = { unattended: true }
+/**
+ * The same, for a grant that may also change events (`cybond.write`): its
+ * `didnt` may set a completed event back to pending. Any other grant's may not.
+ */
+const UNATTENDED_MAY_REOPEN: CheckInOptions = { unattended: true, reopenCompleted: true }
 const FIXED_REFUSAL: ToolRefusal = { outcome: 'refused', message: FIXED_EVENT_MESSAGE }
+const GOAL_DONE_REFUSAL: ToolRefusal = { outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE }
+/** The scope that lets a grant change events. A check-in must not stand in for it. */
+const WRITE_SCOPE: McpScope = 'cybond.write'
+/** What a grant without `WRITE_SCOPE` hears when its `didnt` would reopen a completed event. */
+export const REOPEN_SCOPE_MESSAGE = `This connection does not have the ${WRITE_SCOPE} permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.`
+const REOPEN_REFUSAL: ToolRefusal = { outcome: 'refused', message: REOPEN_SCOPE_MESSAGE }
 
 /** The core sentences that mean "a fixed row is in the way". All answer `FIXED_EVENT_MESSAGE`. */
 const FIXED_SENTENCES: readonly string[] = [FIXED_EVENT_ERROR, SERIES_FIXED_ERROR, SERIES_FIXED]
@@ -114,6 +141,9 @@ type CoreData<Result> = Extract<Result, { data: unknown }>['data']
 function write<Data>(result: CoreResult<Data>): ToolReply<Data> {
   if ('error' in result && typeof result.error === 'string') {
     if (FIXED_SENTENCES.includes(result.error)) return FIXED_REFUSAL
+    if (result.error === GOAL_DONE_EVENT_ERROR) return GOAL_DONE_REFUSAL
+    // Only a grant without the write scope is held to the rule, so the answer names that scope.
+    if (result.error === COMPLETED_DIDNT_ERROR) return REOPEN_REFUSAL
     // The occurrences did change, so the caller must hear it; it is still our failure.
     if (result.error === SERIES_UPDATE_ERROR) return { outcome: 'error', message: result.error }
   }
@@ -136,15 +166,19 @@ async function writeTarget(
 
 interface TextInput {
   readonly title?: string | undefined
-  readonly location?: string | undefined
-  readonly description?: string | undefined
+  /** `null` clears it (`update_event` only): the core reads null as "empty this column". */
+  readonly location?: string | null | undefined
+  readonly description?: string | null | undefined
 }
 interface TimeInput {
   readonly startAt?: string | undefined
   readonly endAt?: string | undefined
 }
 
-/** Only the text keys the caller gave: the core counts keys to tell an edit from none. */
+/**
+ * Only the text keys the caller gave: the core counts keys to tell an edit
+ * from none. A key left out stays as stored; a `null` goes through and clears.
+ */
 function textFields(input: TextInput): TextInput {
   return {
     ...(input.title === undefined ? {} : { title: input.title }),
@@ -178,17 +212,19 @@ const FIXED_RULE =
 const scopeInput = z
   .enum(['this', 'series'])
   .describe('this: the one event. series: the event and its series.')
-/** Postgres text cannot hold U+0000. */
-const NUL = '\u0000'
 /** The longest `startAt` or `endAt` read at all. An instant with nanoseconds and an offset is 35. */
 export const MAX_INSTANT_LENGTH = 64
-const TEXT_RULE = 'No U+0000 and no unpaired surrogate'
-const YEAR_RULE = `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`
+/** What a `null` answers wherever a field cannot be cleared. Only `update_event`'s location and description can. */
+const NULL_RULE = 'null is refused for this field. Leave the key out instead.'
+const KEEP_RULE = 'Leave it out to keep it as it is'
+const CLEARS = `${KEEP_RULE}; null clears it.`
+const NO_CLEAR = `${KEEP_RULE}; null is refused.`
 
-/** Text Postgres and JSON can both carry: no U+0000, and every surrogate in a pair. */
-function storable(text: string): boolean {
-  return !text.includes(NUL) && text.isWellFormed()
+/** A `null` gets its own sentence, so a client's model knows why; any other wrong type keeps zod's. */
+function nullRefused(issue: { readonly input?: unknown }): string | undefined {
+  return issue.input === null ? NULL_RULE : undefined
 }
+const YEAR_RULE = `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`
 
 /** Whether a date or an instant, read in UTC as the core stores it, is in the years allowed. */
 function yearAllowed(value: string): boolean {
@@ -202,30 +238,28 @@ function yearAllowed(value: string): boolean {
  * and trimmed to nothing. A bad character is refused, never removed.
  */
 function textInput(max: number): z.ZodString {
-  return z.string().max(max, { abort: true }).refine(storable, TEXT_RULE).trim()
+  return z
+    .string({ error: nullRefused })
+    .max(max, { abort: true })
+    .refine(storable, TEXT_RULE)
+    .trim()
 }
 
 /** A time. Its length is checked first, so nothing long is ever read as one. */
 function instantInput(): z.ZodString {
   return z
-    .string()
+    .string({ error: nullRefused })
     .max(MAX_INSTANT_LENGTH, { abort: true })
     .check(z.iso.datetime({ offset: true, abort: true }))
     .refine(yearAllowed, YEAR_RULE)
 }
 
-/** Unicode format characters (category Cf): zero-width, bidi and tag characters. They show nothing. */
-const FORMAT_CHARACTERS = /\p{Cf}/gu
 const BLANK_RULE = 'Text that shows nothing is empty'
 
-/** Whether text shows anything once its format characters and outer spaces are set aside. */
-function showsSomething(text: string): boolean {
-  return text.replaceAll(FORMAT_CHARACTERS, '').trim().length > 0
-}
-
 /**
- * Text that must say something. Format characters are set aside for this one
- * test only: what is stored is the text as sent.
+ * Text that must say something. `showsSomething` sets aside what the reads
+ * strip, and what is blank on its own, for this one test only: what is stored
+ * is the text as sent.
  */
 function requiredText(max: number): z.ZodString {
   return textInput(max).min(1).refine(showsSomething, BLANK_RULE)
@@ -237,6 +271,17 @@ const descriptionInput = requiredText(MAX_DESCRIPTION_LENGTH).describe('A descri
 const noteInput = textInput(MAX_NOTE_LENGTH).describe('A short private note.')
 const startInput = instantInput().describe(`The start: ${INSTANT_RULE}.`)
 const endInput = instantInput().describe(`The end: ${INSTANT_RULE}.`)
+// `update_event`'s own fields. Each says what leaving it out and what null
+// does: only the two optional texts take null, and null empties the column.
+const changedTitleInput = titleInput.describe(`The title. ${NO_CLEAR}`)
+const changedStartInput = startInput.describe(`The start: ${INSTANT_RULE}. ${NO_CLEAR}`)
+const changedEndInput = endInput.describe(`The end: ${INSTANT_RULE}. ${NO_CLEAR}`)
+const changedLocationInput = requiredText(MAX_LOCATION_LENGTH)
+  .nullable()
+  .describe(`The place. ${CLEARS}`)
+const changedDescriptionInput = requiredText(MAX_DESCRIPTION_LENGTH)
+  .nullable()
+  .describe(`A description. ${CLEARS}`)
 /** A local date. Its length is checked first, and the year only once it reads as a date. */
 const ratedDateInput = dateInput()
   .refine(yearAllowed, { abort: true, message: YEAR_RULE })
@@ -352,18 +397,18 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'update_event',
     title: 'Update event',
-    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. Text can be replaced but not cleared: a location or a description cannot be emptied here. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
+    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.write',
     annotations: annotations(true, true),
     inputSchema: z
       .strictObject({
         id: idInput,
         scope: scopeInput,
-        title: titleInput.optional(),
-        startAt: startInput.optional(),
-        endAt: endInput.optional(),
-        location: locationInput.optional(),
-        description: descriptionInput.optional(),
+        title: changedTitleInput.optional(),
+        startAt: changedStartInput.optional(),
+        endAt: changedEndInput.optional(),
+        location: changedLocationInput.optional(),
+        description: changedDescriptionInput.optional(),
       })
       .refine(
         (input) => Object.keys({ ...textFields(input), ...instants(input) }).length > 0,
@@ -421,14 +466,16 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         return { outcome: 'refused', message: NOT_IN_SERIES }
       }
       // The series id is the one the check read for the actor's own event.
+      // One await, outside the choice, as in `log_check_in` below: an await in
+      // each arm makes v8 count the lines after it by the second arm alone.
       const reply = write(
-        target.data.seriesId !== null && input.scope === 'series'
-          ? await deleteSeriesFor(
+        await (target.data.seriesId !== null && input.scope === 'series'
+          ? deleteSeriesFor(
               actor.userId,
               { id: target.data.seriesId, mode: 'deleteFuture' },
               UNLESS_FIXED,
             )
-          : await deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED),
+          : deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED)),
       )
       if ('outcome' in reply) return reply
       return { data: { success: reply.data.success, untrustedFields: [] } }
@@ -438,7 +485,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'log_check_in',
     title: 'Log check-in',
-    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. A fixed event that is not tracked can be answered did, never didnt. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
+    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. A fixed event that is not tracked can be answered did, never didnt. An event already marked as done can be answered didnt only by a connection that also has the ${WRITE_SCOPE} permission. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
     scope: 'cybond.checkins',
     // Destructive: the answer saved before is overwritten and not kept.
     annotations: annotations(true, true),
@@ -457,7 +504,16 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         answer: input.answer,
         ...(input.note === undefined ? {} : { note: input.note }),
       }
-      const reply = write(await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED))
+      // A check-in is not an edit: only a grant that may change events may
+      // take a completed event's status back down. Two calls, each with its
+      // own constant, so the boundary scan can read both. One await, outside
+      // the choice: an await in each arm makes v8 count the lines after it by
+      // the second arm alone, and the refusal check below then reads as unrun.
+      const reply = write(
+        await (actor.scopes.includes(WRITE_SCOPE)
+          ? saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_MAY_REOPEN)
+          : saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED)),
+      )
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
     },

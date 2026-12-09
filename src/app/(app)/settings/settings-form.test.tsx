@@ -630,6 +630,18 @@ describe('Calendar fields', () => {
   })
 
   describe('auto-delete', () => {
+    it('describes the sweep by its real rule, never as one-off events only (#285)', () => {
+      renderForm()
+      const calendar = screen.getByRole('region', { name: 'Calendar' })
+      expect(
+        within(calendar).getByText(
+          "A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or a goal's done event.",
+        ),
+      ).toBeVisible()
+      // An untracked series' occurrences are swept too.
+      expect(within(calendar).queryByText(/one-off/i)).toBeNull()
+    })
+
     it('is off with no days field when initialTtlDays is null', () => {
       renderForm()
       expect(screen.getByLabelText('Auto-delete events')).not.toBeChecked()

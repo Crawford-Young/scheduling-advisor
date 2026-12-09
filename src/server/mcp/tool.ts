@@ -158,6 +158,19 @@ export function actorTimeZone(actor: McpActor): string {
   return resolveViewerTimeZone(actor.timeZone)
 }
 
+/** Postgres text cannot hold U+0000. */
+const NUL = '\u0000'
+/** What text that is not `storable` is told. */
+export const TEXT_RULE = 'No U+0000 and no unpaired surrogate'
+
+/**
+ * Text Postgres and JSON can both carry: no U+0000, and every surrogate in a
+ * pair. Every string a tool stores or searches for is held to it.
+ */
+export function storable(text: string): boolean {
+  return !text.includes(NUL) && text.isWellFormed()
+}
+
 /** The length of a UUID as text. */
 const ID_LENGTH = 36
 /** An event id. Its length is checked first: a longer string is refused before it is read as an id. */

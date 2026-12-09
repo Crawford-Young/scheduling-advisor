@@ -1,8 +1,8 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, type SQL } from 'drizzle-orm'
+import { and, eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
-import { events } from '@/db/schema'
+import { events, goals } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { createEventSchema, updateEventSchema, deleteEventSchema } from '@/lib/schemas/event'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -22,6 +22,8 @@ export type DeleteEventResult = { data: { success: boolean } } | { error: unknow
 
 export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'
+/** A delete with `unlessFixed` left the event alone: a goal of the caller's names it as its done event. */
+export const GOAL_DONE_EVENT_ERROR = 'This event marks a goal as done'
 export const INSERT_FAILED = 'Insert failed'
 
 /** What a caller with no person at the screen (an MCP tool) asks of a core write. */
@@ -35,6 +37,11 @@ export interface WriteOptions {
    * move), because an agent never changes a fixed event at all. A third
    * argument, never a key of `input`: no `'use server'` wrapper passes it, so
    * the app's writes are exactly what they were.
+   *
+   * On `deleteEventFor` it holds the delete to a second rule, in the same
+   * WHERE: an event a goal of the caller's names as its done event stays too
+   * (`GOAL_DONE_EVENT_ERROR`). The person deletes it in the app, where they
+   * see the goal. One option for both, so no caller can ask for half of it.
    */
   readonly unlessFixed?: boolean
 }
@@ -76,6 +83,26 @@ function writableEvent(userId: string, id: string, options: WriteOptions): SQL |
 }
 
 /**
+ * "No goal of the caller's names this row as its done event", inside a DELETE
+ * on `events`: the TTL sweep's condition (src/server/actions/event-ttl.ts),
+ * bound to the owner as every statement here is. Deleting such an event would
+ * empty `goals.done_event_id` (ON DELETE SET NULL).
+ */
+function notGoalDoneEvent(userId: string): SQL {
+  return sql`NOT EXISTS (SELECT 1 FROM ${goals} WHERE ${goals.doneEventId} = ${events.id} AND ${goals.userId} = ${userId})`
+}
+
+/**
+ * The row a single-event delete may remove: the caller's, and with
+ * `unlessFixed` only while it is not fixed and no goal of theirs names it as
+ * its done event.
+ */
+function deletableEvent(userId: string, id: string, options: WriteOptions): SQL | undefined {
+  const writable = writableEvent(userId, id, options)
+  return options.unlessFixed === true ? and(writable, notGoalDoneEvent(userId)) : writable
+}
+
+/**
  * Why a write touched no row. Without `unlessFixed` only a missing row can be
  * the reason. With it, a row that is still there was fixed when the statement
  * ran: one read tells the two apart, after the write and never as its guard.
@@ -88,6 +115,22 @@ async function untouchedReason(userId: string, id: string, options: WriteOptions
     .where(ownedEvent(userId, id))
     .limit(1)
   return row ? FIXED_EVENT_ERROR : NOT_FOUND
+}
+
+/**
+ * Why a delete removed no row. As `untouchedReason`, with one more reason: a
+ * row that is still there and is not fixed was kept by the goal condition.
+ * The row's own flag tells the two apart, so no goal is read.
+ */
+async function undeletedReason(userId: string, id: string, options: WriteOptions): Promise<string> {
+  if (options.unlessFixed !== true) return NOT_FOUND
+  const [row] = await db
+    .select({ fixed: events.fixed })
+    .from(events)
+    .where(ownedEvent(userId, id))
+    .limit(1)
+  if (!row) return NOT_FOUND
+  return row.fixed ? FIXED_EVENT_ERROR : GOAL_DONE_EVENT_ERROR
 }
 
 /** Validates `input` and inserts one standalone event owned by `userId`. */
@@ -229,7 +272,11 @@ export async function updateEventFor(
   return { data: updated }
 }
 
-/** Validates `input` and deletes one event, only when `userId` owns it. */
+/**
+ * Validates `input` and deletes one event, only when `userId` owns it. With
+ * `unlessFixed` a fixed event and a goal's done event are left alone, and the
+ * answer says which.
+ */
 export async function deleteEventFor(
   userId: string,
   input: unknown,
@@ -243,10 +290,10 @@ export async function deleteEventFor(
   // Single-row delete — events carry no grouped-delete machinery.
   const deleted = await db
     .delete(events)
-    .where(writableEvent(userId, id, options))
+    .where(deletableEvent(userId, id, options))
     .returning({ id: events.id })
 
-  if (deleted.length === 0) return { error: await untouchedReason(userId, id, options) }
+  if (deleted.length === 0) return { error: await undeletedReason(userId, id, options) }
 
   revalidateEventPages()
   logger.info({ userId, eventId: id }, 'Event deleted')
