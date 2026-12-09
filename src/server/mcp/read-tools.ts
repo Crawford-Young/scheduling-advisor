@@ -1,13 +1,15 @@
 import { z } from 'zod'
+import { ANSWER_BYTE_BUDGET } from '@/lib/mcp/answer-budget'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import {
-  DEFAULT_SEARCH_LIMIT,
+  DEFAULT_PAGE_LIMIT,
+  MAX_CURSOR_LENGTH,
+  MAX_PAGE_LIMIT,
+  MIN_PAGE_LIMIT,
+} from '@/server/core/paging'
+import {
   MAX_DAY_RATING_DAYS,
-  MAX_HABITS,
   MAX_SCHEDULE_DAYS,
-  MAX_SCHEDULE_EVENTS,
-  MAX_SEARCH_LIMIT,
-  MIN_SEARCH_LIMIT,
   NOT_FOUND,
   READ_FAILED,
   getDayRatingsFor,
@@ -81,6 +83,23 @@ interface EventToolResult extends Omit<McpEventResult, 'event'> {
   readonly event: EventToolEvent
 }
 
+/** A list tool's page size. */
+const limitInput = z
+  .int()
+  .min(MIN_PAGE_LIMIT)
+  .max(MAX_PAGE_LIMIT)
+  .default(DEFAULT_PAGE_LIMIT)
+  .describe('The most items to answer.')
+/** A list tool's cursor: capped here, read (and refused when forged) by the core. */
+const cursorInput = z
+  .string()
+  .max(MAX_CURSOR_LENGTH, { abort: true })
+  .optional()
+  .describe('The nextCursor of an earlier answer of this tool, unchanged, for the page after it.')
+const nextCursorOutput = z.string().nullable()
+/** What every list tool's description says about its pages. Static. */
+const PAGE_RULE = `Answers up to limit items (${MIN_PAGE_LIMIT} to ${MAX_PAGE_LIMIT}, ${DEFAULT_PAGE_LIMIT} when not given), fewer when the answer would pass ${ANSWER_BYTE_BUDGET} bytes. nextCursor is null on the last page; otherwise call again with the same arguments and cursor set to it for the rest.`
+
 const firstDateInput = dateInput().describe('The first local date, YYYY-MM-DD.')
 const lastDateInput = dateInput().describe('The last local date, YYYY-MM-DD, included.')
 
@@ -90,17 +109,19 @@ export const READ_TOOLS: readonly McpTool[] = [
     ...READ_TOOL,
     name: 'get_schedule',
     title: 'Get schedule',
-    description: `Lists the person's timed events that start on the local dates from to to (both included, at most ${MAX_SCHEDULE_DAYS} days), in start order. The dates are read in ${ZONE_RULE}. truncated is true when the range held more than ${MAX_SCHEDULE_EVENTS} events and the latest were left out. ${UNTRUSTED_REMINDER}`,
+    description: `Lists the person's timed events that start on the local dates from to to (both included, at most ${MAX_SCHEDULE_DAYS} days), in start order. The dates are read in ${ZONE_RULE}. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({
       from: firstDateInput,
       to: lastDateInput,
       timeZone: timeZoneInput,
+      limit: limitInput,
+      cursor: cursorInput,
     }),
     outputSchema: z.strictObject({
       timeZone: z.string(),
       events: z.array(z.strictObject(EVENT_OUTPUT)),
-      truncated: z.boolean(),
+      nextCursor: nextCursorOutput,
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<McpSchedule>,
     call: async (actor, input) =>
@@ -109,6 +130,8 @@ export const READ_TOOLS: readonly McpTool[] = [
           from: input.from,
           to: input.to,
           timeZone: input.timeZone ?? actorTimeZone(actor),
+          limit: input.limit,
+          cursor: input.cursor,
         }),
       ),
   }),
@@ -116,7 +139,7 @@ export const READ_TOOLS: readonly McpTool[] = [
     ...READ_TOOL,
     name: 'search_events',
     title: 'Search events',
-    description: `Finds the person's events whose title, description or location contains query (any letter case, at most ${SEARCH_QUERY_MAX_LENGTH} characters), nearest upcoming first. Answers up to limit summaries (${MIN_SEARCH_LIMIT} to ${MAX_SEARCH_LIMIT}, ${DEFAULT_SEARCH_LIMIT} when not given); get_event reads the rest of one. ${UNTRUSTED_REMINDER}`,
+    description: `Finds the person's events whose title, description or location contains query (any letter case, at most ${SEARCH_QUERY_MAX_LENGTH} characters), nearest upcoming first, as summaries; get_event reads the rest of one. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({
       // The length is checked before the trim, which would otherwise run first.
@@ -127,19 +150,22 @@ export const READ_TOOLS: readonly McpTool[] = [
         .min(1)
         .refine(storable, TEXT_RULE)
         .describe('Text to look for.'),
-      limit: z
-        .int()
-        .min(MIN_SEARCH_LIMIT)
-        .max(MAX_SEARCH_LIMIT)
-        .default(DEFAULT_SEARCH_LIMIT)
-        .describe('The most events to answer.'),
+      limit: limitInput,
+      cursor: cursorInput,
     }),
     outputSchema: z.strictObject({
       events: z.array(z.strictObject(EVENT_SUMMARY_OUTPUT)),
+      nextCursor: nextCursorOutput,
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<McpSearchResults>,
     call: async (actor, input) =>
-      read(await searchEventsFor(actor.userId, { query: input.query, limit: input.limit })),
+      read(
+        await searchEventsFor(actor.userId, {
+          query: input.query,
+          limit: input.limit,
+          cursor: input.cursor,
+        }),
+      ),
   }),
   defineTool({
     ...READ_TOOL,
@@ -176,9 +202,13 @@ export const READ_TOOLS: readonly McpTool[] = [
     ...READ_TOOL,
     name: 'get_habits',
     title: 'Get habits',
-    description: `Lists the person's habits (tracked weekly series) with this week's completed count, the weekly target and the next session, in title order. The week is counted in ${ZONE_RULE}. truncated is true when the person had more than ${MAX_HABITS} habits and the last by title were left out. ${UNTRUSTED_REMINDER}`,
+    description: `Lists the person's habits (tracked weekly series) with this week's completed count, the weekly target and the next session, in title order. The week is counted in ${ZONE_RULE}. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
-    inputSchema: z.strictObject({ timeZone: timeZoneInput }),
+    inputSchema: z.strictObject({
+      timeZone: timeZoneInput,
+      limit: limitInput,
+      cursor: cursorInput,
+    }),
     outputSchema: z.strictObject({
       timeZone: z.string(),
       habits: z.array(
@@ -191,30 +221,50 @@ export const READ_TOOLS: readonly McpTool[] = [
           nextEventAt: z.string().nullable(),
         }),
       ),
-      truncated: z.boolean(),
+      nextCursor: nextCursorOutput,
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<McpHabits>,
     call: async (actor, input) =>
-      read(await getHabitsFor(actor.userId, { timeZone: input.timeZone ?? actorTimeZone(actor) })),
+      read(
+        await getHabitsFor(actor.userId, {
+          timeZone: input.timeZone ?? actorTimeZone(actor),
+          limit: input.limit,
+          cursor: input.cursor,
+        }),
+      ),
   }),
   defineTool({
     ...READ_TOOL,
     name: 'get_day_ratings',
     title: 'Get day ratings',
-    description: `Lists the person's own day ratings, one date and one number each, for the local dates from to to (both included, at most ${MAX_DAY_RATING_DAYS} days), oldest first. Days with no rating are left out. The answer holds dates and numbers only.`,
+    description: `Lists the person's own day ratings, one date and one number each, for the local dates from to to (both included, at most ${MAX_DAY_RATING_DAYS} days), oldest first. Days with no rating are left out. ${PAGE_RULE} Each rating is a date and a number, nothing else.`,
     scope: 'cybond.checkins',
-    inputSchema: z.strictObject({ from: firstDateInput, to: lastDateInput }),
+    inputSchema: z.strictObject({
+      from: firstDateInput,
+      to: lastDateInput,
+      limit: limitInput,
+      cursor: cursorInput,
+    }),
     outputSchema: z.strictObject({
       ratings: z.array(z.strictObject({ date: z.string(), rating: z.number() })),
+      nextCursor: nextCursorOutput,
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<McpDayRatings>,
     // Rebuilt key by key: a rating's note must never leave, whatever the core hands over.
     call: async (actor, input) => {
-      const reply = read(await getDayRatingsFor(actor.userId, { from: input.from, to: input.to }))
+      const reply = read(
+        await getDayRatingsFor(actor.userId, {
+          from: input.from,
+          to: input.to,
+          limit: input.limit,
+          cursor: input.cursor,
+        }),
+      )
       if ('outcome' in reply) return reply
       return {
         data: {
           ratings: reply.data.ratings.map(({ date, rating }) => ({ date, rating })),
+          nextCursor: reply.data.nextCursor,
           untrustedFields: reply.data.untrustedFields,
         },
       }

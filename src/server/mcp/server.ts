@@ -5,7 +5,7 @@ import {
 } from '@modelcontextprotocol/server'
 import type { z } from 'zod'
 import { logger } from '@/lib/logger'
-import { UNTRUSTED_CONTENT_NOTICE } from '@/lib/mcp/untrusted-content'
+import { answerText } from '@/lib/mcp/answer-budget'
 import { SITE_URL } from '@/lib/site-routes'
 import { checkedActor, type McpActor, type McpScope } from '@/server/mcp/actor'
 import { READ_TOOLS } from '@/server/mcp/read-tools'
@@ -187,10 +187,10 @@ async function callTool(
   if (result.outcome !== 'ok') {
     return { content: [{ type: 'text', text: result.message }], isError: true }
   }
+  // Both, as the spec asks (2025-11-25, Tools, "Structured Content"): the
+  // list reads cut each answer so its text block, the larger, fits the budget.
   return {
-    content: [
-      { type: 'text', text: `${UNTRUSTED_CONTENT_NOTICE}\n\n${JSON.stringify(result.data)}` },
-    ],
+    content: [{ type: 'text', text: answerText(result.data) }],
     structuredContent: result.data,
   }
 }

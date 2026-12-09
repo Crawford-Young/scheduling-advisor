@@ -2160,10 +2160,13 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
 // been read: the walks above follow imports down, this names what is allowed
 // at the top.
 const MCP_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+  'src/lib/mcp/answer-budget.ts': ['@/lib/mcp/untrusted-content'],
   'src/lib/mcp/untrusted-content.ts': [],
   'src/server/mcp/actor.ts': ['zod'],
   'src/server/mcp/read-tools.ts': [
+    '@/lib/mcp/answer-budget',
     '@/lib/schemas/search',
+    '@/server/core/paging',
     '@/server/core/reads',
     '@/server/mcp/actor',
     '@/server/mcp/tool',
@@ -2171,7 +2174,7 @@ const MCP_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   ],
   'src/server/mcp/server.ts': [
     '@/lib/logger',
-    '@/lib/mcp/untrusted-content',
+    '@/lib/mcp/answer-budget',
     '@/lib/site-routes',
     '@modelcontextprotocol/server',
     '@/server/mcp/actor',

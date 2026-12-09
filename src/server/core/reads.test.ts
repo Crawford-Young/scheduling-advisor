@@ -71,7 +71,12 @@ const fake = vi.hoisted(() => {
       case 'or':
         return condition.args!.some((arg) => matches(row, arg))
       case 'eq':
-        return value === operand
+        // An instant is compared by its time, as Postgres compares a timestamp.
+        return value instanceof Date && (operand as unknown) instanceof Date
+          ? value.getTime() === (operand as Date).getTime()
+          : value === operand
+      case 'gt':
+        return value !== null && (value as never) > operand
       case 'gte':
         return value !== null && (value as never) >= operand
       case 'lte':
@@ -80,6 +85,8 @@ const fake = vi.hoisted(() => {
         return value !== null && (value as never) < operand
       case 'isNotNull':
         return value !== null
+      case 'isNull':
+        return value === null
       case 'ilike':
         return typeof value === 'string' && likeToRegExp(operand).test(value)
       default:
@@ -90,7 +97,7 @@ const fake = vi.hoisted(() => {
   const select = (shape?: Record<string, Column>) => ({
     from: (source: { readonly tableName: string }) => {
       let where: Condition | undefined
-      let order: Column | undefined
+      let order: readonly Column[] = []
       let orderBy: readonly OrderTerm[] = []
       let limit: number | undefined
       const run = (): Row[] => {
@@ -98,9 +105,16 @@ const fake = vi.hoisted(() => {
         queries.push({ table: source.tableName, columns, where, orderBy, limit })
         if ('error' in failure) throw failure.error
         let rows = (tables[source.tableName] ?? []).filter((row) => matches(row, where))
-        if (order !== undefined) {
-          const key = order.name
-          rows = [...rows].sort((a, b) => ((a[key] as never) < (b[key] as never) ? -1 : 1))
+        // Each column term in turn (a raw sql term is recorded, not applied).
+        if (order.length > 0) {
+          const compare = (a: Row, b: Row): number => {
+            for (const { name } of order) {
+              if ((a[name] as never) < (b[name] as never)) return -1
+              if ((a[name] as never) > (b[name] as never)) return 1
+            }
+            return 0
+          }
+          rows = [...rows].sort(compare)
         }
         if (limit !== undefined) rows = rows.slice(0, limit)
         if (shape === undefined) return rows.map((row) => ({ ...row }))
@@ -115,8 +129,9 @@ const fake = vi.hoisted(() => {
         },
         orderBy: (...terms: (Column | Condition)[]) => {
           orderBy = terms as readonly OrderTerm[]
-          const first = terms.find((term) => 'name' in term || term.op === 'asc')
-          if (first !== undefined) order = 'name' in first ? first : first.col
+          order = terms.flatMap((term) =>
+            'name' in term ? [term] : term.op === 'asc' ? [term.col!] : [],
+          )
           return query
         },
         limit: (count: number) => {
@@ -162,11 +177,13 @@ vi.mock('drizzle-orm', () => {
     or: group('or'),
     eq: compare('eq'),
     ne: compare('ne'),
+    gt: compare('gt'),
     gte: compare('gte'),
     lte: compare('lte'),
     lt: compare('lt'),
     ilike: compare('ilike'),
     isNotNull: (col: Column) => ({ op: 'isNotNull', col }),
+    isNull: (col: Column) => ({ op: 'isNull', col }),
     asc: (col: Column) => ({ op: 'asc', col }),
     sql,
   }
@@ -175,9 +192,15 @@ vi.mock('drizzle-orm', () => {
 import { logger } from '@/lib/logger'
 import { reportMessage } from '@/lib/report-error'
 import { wholeEventResults } from '@/lib/day-check-in'
+import { ANSWER_BYTE_BUDGET, answerFits, answerText } from '@/lib/mcp/answer-budget'
 import {
-  MAX_HABITS,
-  MAX_SCHEDULE_EVENTS,
+  DEFAULT_PAGE_LIMIT,
+  INVALID_CURSOR,
+  MAX_CURSOR_LENGTH,
+  MAX_PAGE_LIMIT,
+  encodeCursor,
+} from '@/server/core/paging'
+import {
   NOT_FOUND,
   READ_FAILED,
   getDayRatingsFor,
@@ -393,6 +416,42 @@ function boundValue(table: string, op: string, column: string): unknown {
   return where?.args?.find((arg) => arg?.op === op && arg.col?.name === column)?.val
 }
 
+/** The caller's id for the nth seeded row: the ids sort as their numbers do. */
+function idOf(n: number): string {
+  return `11111111-1111-4111-8111-${String(n).padStart(12, '0')}`
+}
+
+interface Page<Item> {
+  readonly items: readonly Item[]
+  readonly nextCursor: string | null
+}
+
+/** Every page of a list, read with `limit`, following each `nextCursor` to the end. */
+async function allPages<Item>(
+  read: (cursor: string | undefined) => Promise<Page<Item>>,
+): Promise<Page<Item>[]> {
+  const pages: Page<Item>[] = []
+  let cursor: string | undefined
+  do {
+    const page = await read(cursor)
+    pages.push(page)
+    cursor = page.nextCursor ?? undefined
+  } while (cursor !== undefined && pages.length <= MAX_PAGE_LIMIT)
+  return pages
+}
+
+/** Cursors no list made: garbage, another list's, overlong, and not a string. */
+const BAD_CURSORS: readonly unknown[] = [
+  'garbage!',
+  Buffer.from('{"k":"schedule"}').toString('base64url'),
+  'A'.repeat(MAX_CURSOR_LENGTH + 1),
+  42,
+  null,
+]
+
+/** Limits outside 1..500 or not an integer. */
+const BAD_LIMITS: readonly unknown[] = [0, MAX_PAGE_LIMIT + 1, 1.5, '5', -1]
+
 // What a driver error carries: the statement and its bound values.
 const DB_SECRET = 'select "title" from "events" where "user_id" = $1 -- params: secret-param'
 
@@ -453,11 +512,11 @@ describe('getScheduleFor', () => {
     expect(result.timeZone).toBe(A_ZONE)
     expect(result.events.map((e) => e.id)).toEqual([A_SERIES_EVENT, A_EVENT, A_LATE_EVENT])
     expect(result.untrustedFields).toEqual(EVENT_UNTRUSTED)
-    expect(result.truncated).toBe(false)
+    expect(result.nextCursor).toBeNull()
     expect(Object.keys(result).sort()).toEqual([
       'events',
+      'nextCursor',
       'timeZone',
-      'truncated',
       'untrustedFields',
     ])
     expectEveryQueryBound(USER_A)
@@ -526,38 +585,115 @@ describe('getScheduleFor', () => {
     expect(boundValue('events', 'lt', 'startAt')).toEqual(new Date('2026-12-07T18:30:00Z'))
   })
 
-  it('cuts a range at the row cap, earliest first, and says so', async () => {
+  const MINUTE_MS = 60_000
+
+  /** `count` events of the caller's on the 7th (UTC), `perStart` to each start, seeded last first. */
+  function manyEvents(count: number, perStart = 1, userId = USER_A, idBase = 0): Row[] {
     const start = Date.parse('2026-12-07T00:00:00Z')
-    const MINUTE_MS = 60_000
-    const count = MAX_SCHEDULE_EVENTS + 2
-    // Seeded latest first, so the order comes from the query and not the table.
-    fake.tables.events = Array.from({ length: count }, (_, i) =>
-      eventRow({
-        id: `event-${count - 1 - i}`,
-        startAt: new Date(start + (count - 1 - i) * MINUTE_MS),
-      }),
-    )
+    return Array.from({ length: count }, (_, i) => {
+      const n = count - 1 - i
+      return eventRow({
+        id: idOf(idBase + n),
+        userId,
+        startAt: new Date(start + Math.floor(n / perStart) * MINUTE_MS),
+      })
+    })
+  }
+
+  async function schedulePage(
+    userId: string,
+    limit: number,
+    cursor: string | undefined,
+  ): Promise<Page<{ readonly id: string }>> {
+    const input = { ...DAY, timeZone: 'UTC', limit, ...(cursor === undefined ? {} : { cursor }) }
+    const result = data(await getScheduleFor(userId, input))
+    return { items: result.events, nextCursor: result.nextCursor }
+  }
+
+  it('answers 100 events by default, by start then id, with a cursor to the rest', async () => {
+    fake.tables.events = manyEvents(DEFAULT_PAGE_LIMIT + 2)
     const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
-    expect(MAX_SCHEDULE_EVENTS).toBe(500)
-    expect(result.truncated).toBe(true)
-    expect(result.events).toHaveLength(MAX_SCHEDULE_EVENTS)
-    expect(result.events[0]!.id).toBe('event-0')
-    expect(result.events.at(-1)!.id).toBe(`event-${MAX_SCHEDULE_EVENTS - 1}`)
-    expect(fake.queries[0]!.limit).toBe(MAX_SCHEDULE_EVENTS + 1)
+    expect(DEFAULT_PAGE_LIMIT).toBe(100)
+    expect(result.events.map((e) => e.id)).toEqual(
+      Array.from({ length: DEFAULT_PAGE_LIMIT }, (_, n) => idOf(n)),
+    )
+    expect(result.nextCursor).toEqual(expect.any(String))
+    // One row past the page is asked for, so a cut is known without a count query.
+    expect(fake.queries[0]!.limit).toBe(DEFAULT_PAGE_LIMIT + 1)
     expect(fake.queries[0]!.orderBy).toEqual([
       { op: 'asc', col: { table: 'events', name: 'startAt' } },
       { op: 'asc', col: { table: 'events', name: 'id' } },
     ])
   })
 
-  it('does not call a range of exactly the row cap truncated', async () => {
-    const start = Date.parse('2026-12-07T00:00:00Z')
-    fake.tables.events = Array.from({ length: MAX_SCHEDULE_EVENTS }, (_, i) =>
-      eventRow({ id: `event-${i}`, startAt: new Date(start + i) }),
+  it('takes a limit of 1 to 500 and answers no cursor when the range holds exactly the limit', async () => {
+    fake.tables.events = manyEvents(MAX_PAGE_LIMIT)
+    const most = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC', limit: 500 }))
+    expect(most.events).toHaveLength(MAX_PAGE_LIMIT)
+    expect(most.nextCursor).toBeNull()
+    const one = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC', limit: 1 }))
+    expect(one.events.map((e) => e.id)).toEqual([idOf(0)])
+    expect(fake.queries.map((q) => q.limit)).toEqual([MAX_PAGE_LIMIT + 1, 2])
+  })
+
+  it('pages through events that share a start, each once and in order', async () => {
+    fake.tables.events = manyEvents(7, 3)
+    const pages = await allPages((cursor) => schedulePage(USER_A, 2, cursor))
+    expect(pages.map((page) => page.items.length)).toEqual([2, 2, 2, 1])
+    expect(pages.flatMap((page) => page.items.map((e) => e.id))).toEqual(
+      Array.from({ length: 7 }, (_, n) => idOf(n)),
     )
-    const result = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC' }))
-    expect(result.truncated).toBe(false)
-    expect(result.events).toHaveLength(MAX_SCHEDULE_EVENTS)
+    expect(pages.at(-1)!.nextCursor).toBeNull()
+    expectEveryQueryBound(USER_A)
+  })
+
+  it('reads a cursor as a position only: user B passing A’s cursor gets B’s rows after it', async () => {
+    fake.tables.events = [...manyEvents(4), ...manyEvents(4, 1, USER_B, 100)]
+    const first = await schedulePage(USER_A, 2, undefined)
+    expect(first.items.map((e) => e.id)).toEqual([idOf(0), idOf(1)])
+    fake.queries.length = 0
+    const asB = await schedulePage(USER_B, 10, first.nextCursor!)
+    // A's cursor names the second minute and A's id; B's rows after that position, and only B's.
+    expect(asB.items.map((e) => e.id)).toEqual([idOf(101), idOf(102), idOf(103)])
+    expectEveryQueryBound(USER_B)
+  })
+
+  it('refuses a bad limit or a cursor it did not make, before any query, never echoing it', async () => {
+    const searchCursor = encodeCursor('search', {
+      anchor: '2026-12-07T00:00:00.000Z',
+      startAt: null,
+      id: idOf(0),
+    })
+    for (const limit of BAD_LIMITS) {
+      expect(await getScheduleFor(USER_A, { ...DAY, limit }), String(limit)).toHaveProperty('error')
+    }
+    for (const cursor of [...BAD_CURSORS, searchCursor]) {
+      const result = await getScheduleFor(USER_A, { ...DAY, cursor })
+      expect(result, String(cursor)).toHaveProperty('error')
+      if (typeof cursor === 'string') expect(JSON.stringify(result)).not.toContain(cursor)
+    }
+    const forged = await getScheduleFor(USER_A, { ...DAY, cursor: searchCursor })
+    expect(JSON.stringify(forged)).toContain(INVALID_CURSOR)
+    expect(fake.queries).toEqual([])
+  })
+
+  it('cuts an answer at the byte budget and resumes after the last event kept', async () => {
+    // Three bytes a character: about 3 KB an event, so far fewer than 500 fit in 256 KiB.
+    const fat = '\u20ac'.repeat(1000)
+    fake.tables.events = manyEvents(MAX_PAGE_LIMIT).map((row) => ({ ...row, description: fat }))
+    const first = data(await getScheduleFor(USER_A, { ...DAY, timeZone: 'UTC', limit: 500 }))
+    const kept = first.events.length
+    expect(kept).toBeGreaterThan(1)
+    expect(kept).toBeLessThan(MAX_PAGE_LIMIT)
+    expect(first.nextCursor).toEqual(expect.any(String))
+    expect(Buffer.byteLength(answerText(first), 'utf8')).toBeLessThanOrEqual(ANSWER_BYTE_BUDGET)
+    expect(answerFits(first)).toBe(true)
+
+    const pages = await allPages((cursor) => schedulePage(USER_A, MAX_PAGE_LIMIT, cursor))
+    expect(pages.length).toBeGreaterThan(1)
+    expect(pages.flatMap((page) => page.items.map((e) => e.id))).toEqual(
+      Array.from({ length: MAX_PAGE_LIMIT }, (_, n) => idOf(n)),
+    )
   })
 
   it('accepts the years 2000 to 2100 and answers an error, never a throw, outside them', async () => {
@@ -632,7 +768,8 @@ describe('searchEventsFor', () => {
     expect(result.events.map((e) => e.id).sort()).toEqual([A_EVENT, A_UNTIMED].sort())
     for (const event of result.events) expect(Object.keys(event).sort()).toEqual(SUMMARY_KEYS)
     expect(result.untrustedFields).toEqual(['title', 'location'])
-    expect(Object.keys(result).sort()).toEqual(['events', 'untrustedFields'])
+    expect(Object.keys(result).sort()).toEqual(['events', 'nextCursor', 'untrustedFields'])
+    expect(result.nextCursor).toBeNull()
     expect(data(await searchEventsFor(USER_A, { query: 'the form' })).events).toHaveLength(4)
     expect(data(await searchEventsFor(USER_A, { query: 'MAIN st' })).events).toHaveLength(4)
     expectEveryQueryBound(USER_A)
@@ -680,29 +817,72 @@ describe('searchEventsFor', () => {
       { op: 'sql', text: '? IS NULL', values: [startAt] },
       { op: 'sql', text: '? < ?', values: [startAt, now] },
       { op: 'sql', text: 'ABS(EXTRACT(EPOCH FROM (? - ?)))', values: [startAt, now] },
+      { op: 'asc', col: { table: 'events', name: 'id' } },
     ])
   })
 
-  it('returns 10 by default and at most the limit asked for', async () => {
-    fake.tables.events = Array.from({ length: 30 }, (_, i) =>
-      eventRow({ id: `11111111-1111-4111-8111-0000000000${String(i).padStart(2, '0')}` }),
+  it('returns 100 by default and at most the limit asked for, with a cursor to the rest', async () => {
+    fake.tables.events = Array.from({ length: DEFAULT_PAGE_LIMIT + 1 }, (_, n) =>
+      eventRow({ id: idOf(n) }),
     )
-    expect(data(await searchEventsFor(USER_A, { query: 'dentist' })).events).toHaveLength(10)
-    expect(
-      data(await searchEventsFor(USER_A, { query: 'dentist', limit: 25 })).events,
-    ).toHaveLength(25)
-    expect(data(await searchEventsFor(USER_A, { query: 'dentist', limit: 1 })).events).toHaveLength(
-      1,
-    )
-    expect(fake.queries.map((q) => q.limit)).toEqual([10, 25, 1])
+    const all = data(await searchEventsFor(USER_A, { query: 'dentist' }))
+    expect(all.events).toHaveLength(DEFAULT_PAGE_LIMIT)
+    expect(all.nextCursor).toEqual(expect.any(String))
+    const some = data(await searchEventsFor(USER_A, { query: 'dentist', limit: 25 }))
+    expect(some.events).toHaveLength(25)
+    const one = data(await searchEventsFor(USER_A, { query: 'dentist', limit: 1 }))
+    expect(one.events).toHaveLength(1)
+    const most = data(await searchEventsFor(USER_A, { query: 'dentist', limit: MAX_PAGE_LIMIT }))
+    expect(most.events).toHaveLength(DEFAULT_PAGE_LIMIT + 1)
+    expect(most.nextCursor).toBeNull()
+    expect(fake.queries.map((q) => q.limit)).toEqual([101, 26, 2, 501])
   })
 
-  it('refuses a limit outside 1..25, an empty or oversized query and an extra userId key', async () => {
+  it('pages upcoming, then past, then undated hits from one fixed moment, each once', async () => {
+    vi.useFakeTimers()
+    const now = Date.parse('2026-12-08T14:00:00Z')
+    vi.setSystemTime(now)
+    const HOUR_MS = 3_600_000
+    const at = (hours: number): Date => new Date(now + hours * HOUR_MS)
+    // The ids sort in the order the app's search answers them, so the fake's id order matches it.
+    const starts: readonly (Date | null)[] = [
+      at(0),
+      at(1),
+      at(1),
+      at(2),
+      at(-1),
+      at(-1),
+      at(-3),
+      null,
+      null,
+    ]
+    fake.tables.events = starts
+      .map((startAt, n) => eventRow({ id: idOf(n), startAt, endAt: null }))
+      .reverse()
+    const pages = await allPages(async (cursor) => {
+      // A day passes between pages: the order stays the one the first page was read at.
+      if (cursor !== undefined) vi.setSystemTime(Date.now() + 24 * HOUR_MS)
+      const input = { query: 'dentist', limit: 2, ...(cursor === undefined ? {} : { cursor }) }
+      const result = data(await searchEventsFor(USER_A, input))
+      return { items: result.events, nextCursor: result.nextCursor }
+    })
+    expect(pages.flatMap((page) => page.items.map((e) => e.id))).toEqual(
+      starts.map((_, n) => idOf(n)),
+    )
+    expect(pages.at(-1)!.nextCursor).toBeNull()
+    const anchors = fake.queries.map((q) => q.orderBy[1]!.values![1])
+    expect(anchors).toEqual(pages.map(() => new Date(now)))
+    expectEveryQueryBound(USER_A)
+  })
+
+  it('refuses a bad limit or cursor, an empty or oversized query and an extra userId key', async () => {
+    const scheduleCursor = encodeCursor('schedule', {
+      startAt: '2026-12-07T00:00:00.000Z',
+      id: idOf(0),
+    })
     for (const input of [
-      { query: 'dentist', limit: 26 },
-      { query: 'dentist', limit: 0 },
-      { query: 'dentist', limit: 1.5 },
-      { query: 'dentist', limit: '5' },
+      ...BAD_LIMITS.map((limit) => ({ query: 'dentist', limit })),
+      ...[...BAD_CURSORS, scheduleCursor].map((cursor) => ({ query: 'dentist', cursor })),
       { query: '   ' },
       { query: 'q'.repeat(101) },
       // The cap is read before the trim: padding does not hide a long query.
@@ -833,11 +1013,11 @@ describe('getHabitsFor', () => {
     const result = data(await getHabitsFor(USER_A))
     expect(Object.keys(result).sort()).toEqual([
       'habits',
+      'nextCursor',
       'timeZone',
-      'truncated',
       'untrustedFields',
     ])
-    expect(result.truncated).toBe(false)
+    expect(result.nextCursor).toBeNull()
     expect(result.untrustedFields).toEqual(['title'])
     expect(result.timeZone).toBe(A_ZONE)
     expect(result.habits).toHaveLength(1)
@@ -945,21 +1125,47 @@ describe('getHabitsFor', () => {
     })
   }
 
-  it('cuts the list at the habit cap, in title order, and says so', async () => {
-    fake.tables.eventSeries = manyHabits(MAX_HABITS + 2)
-    const result = data(await getHabitsFor(USER_A))
-    expect(MAX_HABITS).toBe(100)
-    expect(result.truncated).toBe(true)
-    expect(result.habits).toHaveLength(MAX_HABITS)
-    expect(result.habits[0]!.title).toBe('Habit 000')
-    expect(result.habits.at(-1)!.title).toBe(`Habit ${String(MAX_HABITS - 1).padStart(3, '0')}`)
+  it('answers 100 habits by default, in title order, with a cursor to the rest', async () => {
+    fake.tables.eventSeries = manyHabits(DEFAULT_PAGE_LIMIT + 2)
+    const first = data(await getHabitsFor(USER_A))
+    expect(first.habits).toHaveLength(DEFAULT_PAGE_LIMIT)
+    expect(first.habits[0]!.title).toBe('Habit 000')
+    expect(first.habits.at(-1)!.title).toBe('Habit 099')
+    const rest = data(await getHabitsFor(USER_A, { cursor: first.nextCursor }))
+    expect(rest.habits.map((h) => h.title)).toEqual(['Habit 100', 'Habit 101'])
+    expect(rest.nextCursor).toBeNull()
   })
 
-  it('does not call exactly the habit cap truncated', async () => {
-    fake.tables.eventSeries = manyHabits(MAX_HABITS)
-    const result = data(await getHabitsFor(USER_A))
-    expect(result.truncated).toBe(false)
-    expect(result.habits).toHaveLength(MAX_HABITS)
+  it('answers no cursor when the list holds exactly the limit, and takes up to 500', async () => {
+    fake.tables.eventSeries = manyHabits(3)
+    expect(data(await getHabitsFor(USER_A, { limit: 3 })).nextCursor).toBeNull()
+    expect(data(await getHabitsFor(USER_A, { limit: MAX_PAGE_LIMIT })).habits).toHaveLength(3)
+  })
+
+  it('pages habits that share a title by id, each once', async () => {
+    // Seeded in reverse id order: a tie must not follow the table's order.
+    fake.tables.eventSeries = [4, 3, 2, 1, 0].map((n) =>
+      seriesRow({ id: idOf(n), title: n % 2 === 0 ? 'Run' : 'run' }),
+    )
+    const pages = await allPages(async (cursor) => {
+      const input = { limit: 2, ...(cursor === undefined ? {} : { cursor }) }
+      const result = data(await getHabitsFor(USER_A, input))
+      return { items: result.habits, nextCursor: result.nextCursor }
+    })
+    expect(pages.flatMap((page) => page.items.map((h) => h.id))).toEqual([0, 1, 2, 3, 4].map(idOf))
+  })
+
+  it('refuses a bad limit or a cursor it did not make, before any query', async () => {
+    const ratingCursor = encodeCursor('ratings', { date: '2026-12-01' })
+    for (const input of [
+      ...BAD_LIMITS.map((limit) => ({ limit })),
+      ...[...BAD_CURSORS, ratingCursor].map((cursor) => ({ cursor })),
+      { cursor: encodeCursor('habits', { offset: 0 }) },
+      { cursor: encodeCursor('habits', { offset: 1.5 }) },
+    ]) {
+      expect(await getHabitsFor(USER_A, input)).toHaveProperty('error')
+    }
+    expect(fake.queries).toEqual([])
   })
 
   it('refuses any input key, userId included', async () => {
@@ -979,6 +1185,7 @@ describe('getDayRatingsFor', () => {
         { date: '2026-12-05', rating: 2 },
         { date: '2026-12-06', rating: 4 },
       ],
+      nextCursor: null,
       untrustedFields: [],
     })
     for (const rating of result.ratings) expect(Object.keys(rating).sort()).toEqual(RATING_KEYS)
@@ -1013,6 +1220,30 @@ describe('getDayRatingsFor', () => {
       { date: '2026-12-06', rating: 5 },
     ])
     expectNoForbiddenKeys(asB)
+  })
+
+  it('pages by date with a cursor, and refuses a bad limit or cursor before any query', async () => {
+    const pages = await allPages(async (cursor) => {
+      const input = { ...RANGE, limit: 1, ...(cursor === undefined ? {} : { cursor }) }
+      const result = data(await getDayRatingsFor(USER_A, input))
+      return { items: result.ratings, nextCursor: result.nextCursor }
+    })
+    expect(pages.map((page) => page.items)).toEqual([
+      [{ date: '2026-12-05', rating: 2 }],
+      [{ date: '2026-12-06', rating: 4 }],
+    ])
+    expect(fake.queries.map((q) => q.limit)).toEqual([2, 2])
+    fake.queries.length = 0
+    for (const input of [
+      ...BAD_LIMITS.map((limit) => ({ ...RANGE, limit })),
+      ...[...BAD_CURSORS, encodeCursor('habits', { offset: 1 })].map((cursor) => ({
+        ...RANGE,
+        cursor,
+      })),
+    ]) {
+      expect(await getDayRatingsFor(USER_A, input)).toHaveProperty('error')
+    }
+    expect(fake.queries).toEqual([])
   })
 
   it('includes both ends of the range', async () => {

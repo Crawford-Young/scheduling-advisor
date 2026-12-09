@@ -15,11 +15,11 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { db } from '@/db'
 import { checkIns, dayRatings, events, eventSeries, users } from '@/db/schema'
+import { MAX_PAGE_LIMIT } from '@/server/core/paging'
 import { WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import { zonedWeekBounds } from '@/lib/weekly-fit'
 import {
-  MAX_SEARCH_LIMIT,
   NOT_FOUND,
   getDayRatingsFor,
   getEventFor,
@@ -130,10 +130,8 @@ describe('another user’s rows never reach a read (the owner condition of each 
     await seedEvent(OTHER, { title: 'Theirs', description: SHARED_WORD })
     await seedEvent(OTHER, { title: 'Theirs', location: SHARED_WORD })
 
-    const core = dataOf(
-      await searchEventsFor(OWNER, { query: SHARED_WORD, limit: MAX_SEARCH_LIMIT }),
-    )
-    const tool = await call('search_events', { query: SHARED_WORD, limit: MAX_SEARCH_LIMIT })
+    const core = dataOf(await searchEventsFor(OWNER, { query: SHARED_WORD, limit: MAX_PAGE_LIMIT }))
+    const tool = await call('search_events', { query: SHARED_WORD, limit: MAX_PAGE_LIMIT })
 
     expect(idsOf(core.events)).toEqual([mine.id])
     expect(idsOf(tool.structuredContent!.events)).toEqual([mine.id])
