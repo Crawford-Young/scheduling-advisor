@@ -140,7 +140,7 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 /** A rule edit's rebuild leaves a day that holds a kept fixed occurrence alone (#285). */
-const REBUILD = { skipFixedDays: true }
+const REBUILD = { skipFixedDays: true, skipStartedDay: true }
 
 describe('module export shape', () => {
   it('every export from series is a function (use server contract)', async () => {

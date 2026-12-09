@@ -111,6 +111,19 @@ export interface GenerateSeriesSeedsArgs {
    * puts a second occurrence on a day that still holds a kept one.
    */
   readonly keptStartAts?: readonly Date[]
+  /**
+   * The kept occurrences that are all-day (#291), each as its stored span. An
+   * all-day event holds the local 00:00–23:59 of the browser that saved it, so
+   * in another zone its start is not a day boundary in the series' zone and the
+   * start's local day there can be the wrong one. A slot inside a span
+   * (inclusive) is skipped instead, wherever the series' own day boundary falls.
+   */
+  readonly keptAllDaySpans?: readonly KeptSpan[]
+}
+
+export interface KeptSpan {
+  readonly startAt: Date
+  readonly endAt: Date
 }
 
 /** window.from = now, window.to = now + HORIZON_WEEKS weeks. */
@@ -152,10 +165,15 @@ export function ruleEditWindow(
   series: { readonly startsAt: Date | null; readonly timeZone: string | null },
 ): GenerationWindow {
   if (series.startsAt === null) return resolveGenerationWindow(now)
-  const timeZone = series.timeZone ?? DEFAULT_TIME_ZONE
-  const day = zonedWallClock(timeZone, series.startsAt)
-  const firstDay = wallClockToUtc(timeZone, day.year, day.month, day.day, 0, 0, 0, 0)
+  const firstDay = localDayStart(series.timeZone, series.startsAt)
   return resolveGenerationWindow(new Date(Math.max(now.getTime(), firstDay.getTime())))
+}
+
+/** Midnight of `instant`'s local calendar day in `timeZone` (UTC when null). */
+export function localDayStart(timeZone: string | null, instant: Date): Date {
+  const zone = timeZone ?? DEFAULT_TIME_ZONE
+  const day = zonedWallClock(zone, instant)
+  return wallClockToUtc(zone, day.year, day.month, day.day, 0, 0, 0, 0)
 }
 
 // ─── TZ-aware wall-clock ↔ UTC construction ────────────────────────────────
@@ -347,6 +365,10 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
   const keptDays = new Set(
     (args.keptStartAts ?? []).map((startAt) => localDayKey(zonedWallClock(timeZone, startAt))),
   )
+  const keptSpans = (args.keptAllDaySpans ?? []).map((span) => ({
+    from: span.startAt.getTime(),
+    to: span.endAt.getTime(),
+  }))
   const highWaterMark = series.generatedThrough ?? EPOCH
   const hour = Math.floor(series.startMinutes / MINUTES_PER_HOUR)
   const minute = series.startMinutes % MINUTES_PER_HOUR
@@ -375,7 +397,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
         t < window.to.getTime() &&
         (series.until === null || t <= series.until.getTime()) &&
         !existingStartAtMs?.has(t) &&
-        !keptDays.has(localDayKey(cursor))
+        !keptDays.has(localDayKey(cursor)) &&
+        !keptSpans.some((span) => t >= span.from && t <= span.to)
       ) {
         seeds.push({
           title: series.title,
