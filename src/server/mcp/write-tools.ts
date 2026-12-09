@@ -90,7 +90,11 @@ export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond you
 export const WRITE_FAILED = 'Could not save that. Read it back before you try again.'
 
 const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
-/** A `didnt` on an old or a fixed event would hand it to the app's TTL delete: see `CheckInOptions`. */
+/**
+ * No person is at the screen: the save is held to the check-in window (a
+ * `didnt` on an old event would hand it to the app's TTL delete) and may not
+ * set a fixed event that is not tracked back to pending. See `CheckInOptions`.
+ */
 const UNATTENDED: CheckInOptions = { unattended: true }
 /**
  * The same, for a grant that may also change events (`cybond.write`): its

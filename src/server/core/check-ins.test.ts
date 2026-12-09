@@ -226,7 +226,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
     ],
   })
 
-  /** A `didnt` may not reopen a fixed event the TTL sweep could then delete. */
+  /** A `didnt` may not reopen a fixed event that is not tracked: the kind the TTL sweep acts on. */
   const KEEPS_FIXED = {
     op: 'or',
     args: [
@@ -463,7 +463,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
     })
   })
 
-  describe('a didnt on a fixed event the TTL sweep could delete', () => {
+  describe('a didnt on a fixed event that is not tracked', () => {
     const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
 
     it('is refused before anything is written', async () => {

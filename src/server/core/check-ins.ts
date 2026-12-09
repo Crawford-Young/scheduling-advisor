@@ -58,17 +58,18 @@ export interface CheckInOptions {
    * the read alone could be raced). Both are there because a `didnt` sets an
    * event back to `pending`, and the app's TTL sweep
    * (src/server/actions/event-ttl.ts) hard-deletes a pending event with
-   * `tracked = false` once it ended before the person's cutoff, a fixed one
-   * included.
+   * `tracked = false` once it ended before the person's cutoff. The sweep
+   * skips a fixed event and a goal's done event; nothing else.
    *
    * - The window (`CHECK_IN_WINDOW_ERROR`), for either answer: refuse an event
    *   that has not started, or that ended more than `CHECK_IN_WINDOW_DAYS`
    *   ago, or before the person's own TTL cutoff (`calendar_prefs.ttl_days`).
    * - The fixed rule (`FIXED_DIDNT_ERROR`), for a `didnt` only: refuse an
-   *   event that is fixed and not tracked, whatever its status. Inside the
-   *   window it is not old enough to be swept today, but once reopened it
-   *   would be on a later day. A `did` is saved: it can only keep an event
-   *   from the sweep.
+   *   event that is fixed and not tracked, whatever its status. The sweep
+   *   leaves a fixed event alone, so this is the second of two guards and
+   *   does not lean on the first: no caller without a person at the screen
+   *   sets a fixed event back to the one status the sweep acts on. A `did`
+   *   is saved: it can only keep an event from the sweep.
    *
    * A third rule comes with them, unless `reopenCompleted` lifts it:
    *
@@ -145,9 +146,10 @@ function insideWindow(window: CheckInWindow): SQL | undefined {
 }
 
 /**
- * Whether the TTL sweep could delete this fixed event once it is pending. The
- * sweep's own test is the event's `tracked = false`; its end time is left out
- * here because the person can add one later.
+ * Whether this fixed event is of the kind the TTL sweep deletes once pending:
+ * not tracked. The sweep skips a fixed event itself, so this is what would be
+ * left to it were the event unfixed, or the sweep's own skip lost. The end
+ * time is left out here because the person can add one later.
  */
 function fixedAndSweepable(event: EventFlags): boolean {
   return event.fixed && !event.tracked

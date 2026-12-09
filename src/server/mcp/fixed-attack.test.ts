@@ -119,7 +119,7 @@ interface Flags {
   readonly fixed: boolean
   readonly tracked: boolean
 }
-/** A fixed event the TTL sweep can delete once it is pending and old: `tracked = false`. */
+/** A fixed event of the kind the TTL sweep acts on once pending and old (`tracked = false`); the sweep itself skips it. */
 const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
 /** An event the person can reopen in the app too; their own TTL then cleans it up. */
 const NOT_FIXED: Flags = { fixed: false, tracked: false }
