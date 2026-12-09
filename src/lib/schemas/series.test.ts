@@ -468,6 +468,10 @@ describe('createSeriesSchema — misc field validation', () => {
     ['Europe/Paris', 'Europe/Paris'],
     ['UTC', 'UTC'],
     ['Etc/GMT+5', 'Etc/GMT+5'],
+    ['EST5EDT', 'America/New_York'],
+    ['CST6CDT', 'America/Chicago'],
+    ['MST7MDT', 'America/Denver'],
+    ['PST8PDT', 'America/Los_Angeles'],
   ])('canonicalSeriesTimeZone(%s) is %s', (input, expected) => {
     expect(canonicalSeriesTimeZone(input)).toBe(expected)
   })

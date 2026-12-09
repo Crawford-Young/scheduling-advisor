@@ -38,9 +38,15 @@ const ZONE_NAME_START = /^[A-Za-z]/
 // Node's ICU resolves some zones to a pre-rename spelling that a Postgres built
 // on a tzdata without the backward links refuses (`time zone "Asia/Calcutta"
 // not recognized`). Each maps to the current IANA name, which every tzdata
-// knows. The integration suite checks every value `Intl.supportedValuesOf`
-// lists, mapped, against `pg_timezone_names`.
+// knows. The four POSIX-rule names became links to these cities in tzdata
+// 2024b, and a Postgres on a newer tzdata has no `EST5EDT`. The integration
+// suite checks every value `Intl.supportedValuesOf` lists, mapped, against
+// `pg_timezone_names`.
 const CURRENT_ZONE_NAME: Readonly<Record<string, string>> = {
+  CST6CDT: 'America/Chicago',
+  EST5EDT: 'America/New_York',
+  MST7MDT: 'America/Denver',
+  PST8PDT: 'America/Los_Angeles',
   'Africa/Asmera': 'Africa/Asmara',
   'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
   'America/Catamarca': 'America/Argentina/Catamarca',
