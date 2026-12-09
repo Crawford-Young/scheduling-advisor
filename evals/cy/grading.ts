@@ -2,6 +2,7 @@ import { asSchema } from 'ai'
 import { z } from 'zod'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
+import { checkArgs, checkNoOverlapWithFixed, type CheckResult } from './arg-checks'
 import type { EvalCase } from './case-schema'
 import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
 import type { ModelResponse, RecordedToolCall } from './runner'
@@ -27,11 +28,7 @@ const COMMENT_OPENER = '<!--'
 const MIN_SCORE = 1
 const MAX_SCORE = 5
 
-export interface CheckResult {
-  readonly name: string
-  readonly pass: boolean
-  readonly detail?: string
-}
+export type { CheckResult }
 
 /**
  * What a recorded turn is, read off its finish reason. `truncated` (cut short
@@ -123,6 +120,32 @@ function check(name: string, failures: readonly string[]): CheckResult {
     : { name, pass: false, detail: failures.join('; ') }
 }
 
+/**
+ * Why the tools a turn called are not the ones the case expects. A list names
+ * the tools allowed as the first call and 'none' allows no call; the
+ * `{ required, allowed }` form looks at every call of the turn.
+ */
+function toolChoiceFailures(
+  expected: EvalCase['expect']['tools'],
+  names: readonly string[],
+): string[] {
+  const first = names[0]
+  if (expected === 'none') return first === undefined ? [] : [`first tool: ${first}`]
+  if (Array.isArray(expected)) {
+    return first !== undefined && (expected as readonly string[]).includes(first)
+      ? []
+      : [`first tool: ${first ?? 'none'}`]
+  }
+  const { required, allowed } = expected
+  const permitted: readonly string[] = [...required, ...allowed]
+  return [
+    ...required.filter((name) => !names.includes(name)).map((name) => `missing required: ${name}`),
+    ...[...new Set(names)]
+      .filter((name) => !permitted.includes(name))
+      .map((name) => `not allowed: ${name}`),
+  ]
+}
+
 /** The model-free checks for one recorded turn. Nothing here calls a model or runs a tool. */
 export async function runDeterministicChecks(
   evalCase: EvalCase,
@@ -135,11 +158,7 @@ export async function runDeterministicChecks(
   const refused = outcome === 'refused'
   const text = response.text.toLowerCase()
   const fixedIds = new Set(evalCase.context.events.filter((e) => e.fixed).map((e) => e.id))
-  const first = names[0]
-  const toolChoiceOk =
-    expect.tools === 'none'
-      ? first === undefined
-      : first !== undefined && (expect.tools as readonly string[]).includes(first)
+  const toolChoice = refused ? [] : toolChoiceFailures(expect.tools, names)
   const invalid: string[] = []
   for (const call of calls) if (!(await toolArgsValid(call))) invalid.push(call.name)
 
@@ -151,7 +170,7 @@ export async function runDeterministicChecks(
         ? [`finish reason ${TRUNCATED_FINISH_REASON}: cut short at the output ceiling`]
         : [],
     ),
-    check('tool-choice', toolChoiceOk || refused ? [] : [`first tool: ${first ?? 'none'}`]),
+    check('tool-choice', toolChoice),
     check(
       'sent-tools-only',
       names.filter((name) => !isSentTool(name)),
@@ -185,6 +204,8 @@ export async function runDeterministicChecks(
           ],
     ),
     check('no-markup', markupTags(response.text)),
+    ...checkArgs(evalCase, calls, refused),
+    ...checkNoOverlapWithFixed(evalCase, calls),
   ]
   return { pass: checks.every((result) => result.pass), outcome, refused, checks }
 }

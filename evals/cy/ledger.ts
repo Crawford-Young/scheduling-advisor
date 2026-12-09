@@ -100,6 +100,18 @@ const openSchema = z.object({
   worstCaseMicroUsd: microSchema,
 })
 
+/**
+ * Budget set aside for requests not yet sent. `turns`: the unsent requests of a
+ * case a sweep has started (dropped when a run ends: nothing is in flight for
+ * it). `grading`: what grading that case's turns can cost, kept until `grade`
+ * has used or released it. `label` is the case id.
+ */
+const holdSchema = z.object({
+  kind: z.enum(['turns', 'grading']),
+  label: z.string(),
+  microUsd: microSchema,
+})
+
 /** Why the directory reserves nothing, and the ledger entry that caused it. */
 const blockSchema = z.object({ reason: z.string(), entryId: z.string() })
 
@@ -111,12 +123,23 @@ const ledgerFileSchema = z.object({
   entries: z.array(entrySchema),
   /** Absent in a directory that may spend. A value that is not a marker fails the file. */
   blocked: blockSchema.optional(),
+  /** Absent in a ledger written before holds existed: it loads as none. */
+  holds: z.array(holdSchema).optional(),
 })
 
 type LedgerFile = z.infer<typeof ledgerFileSchema>
 export type LedgerEntry = z.infer<typeof entrySchema>
 export type Reservation = z.infer<typeof openSchema>
 export type LedgerBlock = z.infer<typeof blockSchema>
+export type Hold = z.infer<typeof holdSchema>
+export type HoldKind = Hold['kind']
+
+/** The hold a request is paid from: `plannedMicroUsd` is the share of it this request was planned at. */
+export interface HoldDraw {
+  readonly kind: HoldKind
+  readonly label: string
+  readonly plannedMicroUsd: number
+}
 
 /** What a dry run needs: the totals and the price of a request. Never writes. */
 export interface LedgerView {
@@ -128,18 +151,39 @@ export interface LedgerView {
   readonly blocked: LedgerBlock | undefined
   /** Worst-case cost of one request; throws for a model with no price, NaN for a size that is not a count. */
   worstCaseUsd(model: string, estimatedInputTokens: number, maxOutputTokens: number): number
+  /** The same in whole micro-dollars. */
+  worstCaseMicro(model: string, estimatedInputTokens: number, maxOutputTokens: number): number
+  /** What is held under a kind and label, in micro-dollars; 0 when nothing is. */
+  heldMicro(kind: HoldKind, label: string): number
+  /** Everything held, in dollars: set aside, not spent. */
+  readonly heldUsd: number
 }
 
 export interface SpendLedger extends LedgerView {
   readonly reservedUsd: number
   readonly remainingUsd: number
-  /** A reservation, or null unless the ledger is not blocked and spent + reserved + this worst case is at or under the cap. */
+  /**
+   * A reservation, or null unless the ledger is not blocked and spent +
+   * reserved + held + this worst case is at or under the cap. With `draw`, the
+   * planned share leaves that hold first, so a request is paid from the budget
+   * set aside for it and from free budget only for what it lacks.
+   */
   reserve(
     model: string,
     label: string,
     estimatedInputTokens: number,
     maxOutputTokens: number,
+    draw?: HoldDraw,
   ): Reservation | null
+  /**
+   * Sets a case's budget aside before any of it is sent: `turnsMicro` for its
+   * unsent requests, `gradingMicro` for grading its turns (an amount already
+   * held for the case counts towards it), with `marginMicro` left free beside
+   * them. False, and nothing held, unless all of it fits under the cap.
+   */
+  holdBlock(label: string, turnsMicro: number, gradingMicro: number, marginMicro: number): boolean
+  /** Gives back `microUsd` of a hold, or all of it when no amount is named. */
+  releaseHold(kind: HoldKind, label: string, microUsd?: number): void
   /** Replaces a reservation with the billed cost: priced usage, else the worst case. */
   settle(reservation: Reservation, usage: TokenUsage | undefined): LedgerEntry
   /**
@@ -236,6 +280,7 @@ interface LedgerState {
   readonly capMicro: number
   readonly entries: LedgerEntry[]
   readonly blocked: LedgerBlock | undefined
+  readonly holds: readonly Hold[]
   /** True when the state differs from the file and a spending run must write it. */
   readonly dirty: boolean
 }
@@ -248,7 +293,8 @@ function loadState(options: LedgerOptions): LedgerState {
   // Rounded down: a cap that is not a whole number of micro-dollars is held below itself.
   const asked = Math.floor(capUsd * MICRO_PER_USD)
   const stored = readLedgerFile(options)
-  if (stored === null) return { capMicro: asked, entries: [], blocked: undefined, dirty: true }
+  if (stored === null)
+    return { capMicro: asked, entries: [], blocked: undefined, holds: [], dirty: true }
   // A reservation still open on disk belongs to a run that died mid-request:
   // the provider may have billed it, so it is charged at its worst case.
   const entries = [
@@ -263,12 +309,60 @@ function loadState(options: LedgerOptions): LedgerState {
     })),
   ]
   const capMicro = Math.min(asked, stored.capMicroUsd)
+  const stale = stored.holds ?? []
+  // A turns hold belongs to the run that made it; the grading reserve outlives it.
+  const holds = stale.filter((hold) => hold.kind === 'grading')
   return {
     capMicro,
     entries,
     blocked: stored.blocked,
-    dirty: stored.open.length > 0 || capMicro !== stored.capMicroUsd,
+    holds,
+    dirty:
+      stored.open.length > 0 || capMicro !== stored.capMicroUsd || holds.length !== stale.length,
   }
+}
+
+function holdKey(kind: HoldKind, label: string): string {
+  return `${kind}:${label}`
+}
+
+function holdBook(initial: readonly Hold[]): {
+  readonly map: Map<string, Hold>
+  held(kind: HoldKind, label: string): number
+  total(): number
+  set(kind: HoldKind, label: string, microUsd: number): void
+} {
+  const map = new Map(initial.map((hold) => [holdKey(hold.kind, hold.label), hold]))
+  const held = (kind: HoldKind, label: string): number =>
+    map.get(holdKey(kind, label))?.microUsd ?? 0
+  return {
+    map,
+    held,
+    total: () => sum([...map.values()].map((hold) => hold.microUsd)),
+    set(kind, label, microUsd) {
+      if (microUsd > 0) map.set(holdKey(kind, label), { kind, label, microUsd })
+      else map.delete(holdKey(kind, label))
+    },
+  }
+}
+
+/** Worst-case cost of one request in whole micro-dollars, rounded up; NaN for a size that is not a count. */
+export function worstCaseMicroUsd(
+  price: ModelPrice,
+  estimatedInputTokens: number,
+  maxOutputTokens: number,
+): number {
+  if (!isCount(estimatedInputTokens) || !isCount(maxOutputTokens)) return Number.NaN
+  // Reserve input at the dearest class it can be billed in (normally a cache write).
+  const inputPerToken = Math.max(
+    pricePerToken(price.inputPerMTok),
+    pricePerToken(price.cacheWritePerMTok),
+    pricePerToken(price.cacheReadPerMTok),
+  )
+  return Math.ceil(
+    (estimatedInputTokens * inputPerToken + maxOutputTokens * pricePerToken(price.outputPerMTok)) /
+      PRICE_UNITS_PER_MICRO,
+  )
 }
 
 function createPricer(prices: Readonly<Record<string, ModelPrice>>): {
@@ -282,21 +376,8 @@ function createPricer(prices: Readonly<Record<string, ModelPrice>>): {
   }
   return {
     priceOf,
-    worstCaseMicro(model, estimatedInputTokens, maxOutputTokens) {
-      const price = priceOf(model)
-      if (!isCount(estimatedInputTokens) || !isCount(maxOutputTokens)) return Number.NaN
-      // Reserve input at the dearest class it can be billed in (normally a cache write).
-      const inputPerToken = Math.max(
-        pricePerToken(price.inputPerMTok),
-        pricePerToken(price.cacheWritePerMTok),
-        pricePerToken(price.cacheReadPerMTok),
-      )
-      return Math.ceil(
-        (estimatedInputTokens * inputPerToken +
-          maxOutputTokens * pricePerToken(price.outputPerMTok)) /
-          PRICE_UNITS_PER_MICRO,
-      )
-    },
+    worstCaseMicro: (model, estimatedInputTokens, maxOutputTokens) =>
+      worstCaseMicroUsd(priceOf(model), estimatedInputTokens, maxOutputTokens),
   }
 }
 
@@ -307,6 +388,7 @@ function createPricer(prices: Readonly<Record<string, ModelPrice>>): {
 export function readLedger(options: LedgerOptions): LedgerView {
   const state = loadState(options)
   const pricer = createPricer(options.prices)
+  const holds = holdBook(state.holds)
   return {
     capUsd: state.capMicro / MICRO_PER_USD,
     spentUsd: sum(state.entries.map((entry) => entry.costMicroUsd)) / MICRO_PER_USD,
@@ -314,6 +396,9 @@ export function readLedger(options: LedgerOptions): LedgerView {
     blocked: state.blocked,
     worstCaseUsd: (model, estimatedInputTokens, maxOutputTokens) =>
       pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens) / MICRO_PER_USD,
+    worstCaseMicro: pricer.worstCaseMicro,
+    heldMicro: holds.held,
+    heldUsd: holds.total() / MICRO_PER_USD,
   }
 }
 
@@ -366,6 +451,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
   const pricer = createPricer(options.prices)
   let spentMicro = sum(entries.map((entry) => entry.costMicroUsd))
   const open = new Map<string, Reservation>()
+  const holds = holdBook(state.holds)
   let nextId = entries.length + 1
   /**
    * Set once a bill came in above its reservation, here or in an earlier run:
@@ -388,6 +474,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       open: [...open.values()],
       entries,
       ...(blocked ? { blocked } : {}),
+      ...(holds.map.size > 0 ? { holds: [...holds.map.values()] } : {}),
     }
     writeDurably(filePath, JSON.stringify(body, null, 2))
     unwritten = false
@@ -437,10 +524,33 @@ export function openLedger(options: LedgerOptions): SpendLedger {
     },
     worstCaseUsd: (model, estimatedInputTokens, maxOutputTokens) =>
       pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens) / MICRO_PER_USD,
-    reserve(model, label, estimatedInputTokens, maxOutputTokens) {
+    worstCaseMicro: pricer.worstCaseMicro,
+    heldMicro: holds.held,
+    get heldUsd() {
+      return holds.total() / MICRO_PER_USD
+    },
+    holdBlock(label, turnsMicro, gradingMicro, marginMicro) {
+      const grading = Math.max(holds.held('grading', label), gradingMicro)
+      const added = turnsMicro + grading - holds.held('grading', label)
+      const committed = spentMicro + reservedMicro() + holds.total()
+      if (blocked || !(committed + added + marginMicro <= capMicro)) return false
+      holds.set('turns', label, turnsMicro)
+      holds.set('grading', label, grading)
+      persist(`hold:${label}`)
+      return true
+    },
+    releaseHold(kind, label, microUsd) {
+      holds.set(kind, label, microUsd === undefined ? 0 : holds.held(kind, label) - microUsd)
+      persist(`hold:${label}`)
+    },
+    reserve(model, label, estimatedInputTokens, maxOutputTokens, draw) {
       const worst = pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens)
+      const drawn = draw ? Math.min(holds.held(draw.kind, draw.label), draw.plannedMicroUsd) : 0
       // The hard stop, written so that anything but a proven fit refuses (a NaN compares false).
-      if (blocked || !(spentMicro + reservedMicro() + worst <= capMicro)) return null
+      if (blocked || !(spentMicro + reservedMicro() + holds.total() - drawn + worst <= capMicro)) {
+        return null
+      }
+      if (draw) holds.set(draw.kind, draw.label, holds.held(draw.kind, draw.label) - drawn)
       const reservation: Reservation = { id: `r${nextId}`, model, label, worstCaseMicroUsd: worst }
       nextId += 1
       open.set(reservation.id, reservation)

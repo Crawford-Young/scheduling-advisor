@@ -482,8 +482,8 @@ describe('the CLI when a write outside a request throws', () => {
   it('blocks the directory when the ledger could not be written, and a later run is refused', async () => {
     const h = cli()
     let renames = 0
-    // 1: the new ledger; 2 to 5: the first four reservations; 6: the first settle.
-    const FIRST_SETTLE = 6
+    // 1: the new ledger; 2 to 9: the first four cases, each held and then reserved; 10: the first settle.
+    const FIRST_SETTLE = 10
     fsControl.failRename = () => {
       renames += 1
       return renames === FIRST_SETTLE
@@ -506,7 +506,7 @@ describe('the CLI when a write outside a request throws', () => {
   it('leaves the lock in place when the ledger cannot be written at the end either', async () => {
     const h = cli()
     let renames = 0
-    const FIRST_SETTLE = 6
+    const FIRST_SETTLE = 10
     fsControl.failRename = () => {
       renames += 1
       return renames >= FIRST_SETTLE

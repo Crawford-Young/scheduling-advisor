@@ -37,15 +37,15 @@ migrate:
 migrate-apply:
     APPLY=true node --env-file-if-exists=.env.local scripts/db/migrate.mjs
 
-# Cy eval harness: measure | sweep | grade (dry run unless --confirm-spend; see docs/agents/cy-eval.md)
+# Cy eval harness: measure | sweep | grade | probe (dry run unless --confirm-spend; see docs/agents/cy-eval.md)
 [positional-arguments]
 cy-eval *args:
     node evals/cy/run.mjs "$@"
 
 # Owner-run: one account's Cy chats, rule-scrubbed, to one local file. DATABASE_URL from the environment
 [positional-arguments]
-cy-eval-export email out:
-    @node evals/cy/export-chats.mjs "$1" "$2"
+cy-eval-export *args:
+    @node evals/cy/export-chats.mjs "$@"
 
 # Drizzle Studio
 db-studio:

@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
@@ -52,11 +52,32 @@ describe('loadCases', () => {
     const cases = loadCases(FIXTURES)
     expect(cases.length).toBeGreaterThanOrEqual(8)
     const expected = new Set(
-      cases.flatMap((c) => (c.expect.tools === 'none' ? [] : c.expect.tools)),
+      cases.flatMap(({ expect: { tools } }) => {
+        if (tools === 'none') return []
+        return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
+      }),
     )
     for (const name of ADVISOR_TOOL_NAMES) expect(expected).toContain(name)
     expect(cases.some((c) => c.expect.tools === 'none')).toBe(true)
-    expect(cases.map((c) => c.id)).toEqual([...cases.map((c) => c.id)].sort())
+    // The loader's own order rule: by file name, whatever the ids inside are.
+    const idsByFileName = readdirSync(FIXTURES)
+      .filter((name) => name.endsWith('.json'))
+      .sort()
+      .map((name) => (JSON.parse(readFileSync(path.join(FIXTURES, name), 'utf8')) as EvalCase).id)
+    expect(cases.map((c) => c.id)).toEqual(idsByFileName)
+  })
+
+  it('returns cases in file-name order, which is not the order of their ids', () => {
+    const second = { ...MINIMAL, id: 'life-balance-02' }
+    const first = { ...MINIMAL, id: 'life-balance' }
+    // Written in the other order: the order on disk is not what decides either.
+    const dir = dirWith({
+      'life-balance.json': JSON.stringify(first),
+      'life-balance-02.json': JSON.stringify(second),
+    })
+
+    // `-` sorts before `.`, so `life-balance-02.json` is the first file name.
+    expect(loadCases(dir).map((c) => c.id)).toEqual(['life-balance-02', 'life-balance'])
   })
 
   it('names the file when a case is malformed', () => {

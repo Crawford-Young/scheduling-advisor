@@ -264,6 +264,8 @@ const CONFIRMED_LINE =
 /** The line the action card writes: `[CONFIRM] <the proposed action, in the model's words>`. */
 const CONFIRM_LINE = /^\[CONFIRM\] (.*)$/
 const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
+/** What a Windows line end leaves on a line once the text is split at its line feeds. */
+const CARRIAGE_RETURN = '\r'
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
 /** One part of a stored name: letters and digits, with an apostrophe allowed inside ("D'Angelo"). */
 const NAME_PART = new RegExp(`${LETTER_OR_DIGIT}+(?:${NAME_APOSTROPHES}${LETTER_OR_DIGIT}+)*`, 'gu')
@@ -517,7 +519,11 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
     scrub: (text, shiftDays) =>
       comparable(text)
         .split('\n')
-        .map((line) => scrubLine(line, shiftDays))
+        .map((stored) => {
+          // The carriage return of a Windows line end is kept, outside what a template is read from.
+          const lineEnd = stored.endsWith(CARRIAGE_RETURN) ? CARRIAGE_RETURN : ''
+          return scrubLine(stored.slice(0, stored.length - lineEnd.length), shiftDays) + lineEnd
+        })
         .join('\n'),
   }
 }
