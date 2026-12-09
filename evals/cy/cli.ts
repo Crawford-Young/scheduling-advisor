@@ -1164,7 +1164,11 @@ async function run(
     total = forecast.worstTotal
     for (const line of forecastLines(ctx, forecast, view)) out(line)
   }
-  if (options.mode === 'measure') for (const line of await sweepFitLines(ctx, view)) out(line)
+  // A confirmed measure prints the forecast once, after it has measured: a preview here would be a
+  // second verdict, from the measurement before this one.
+  if (options.mode === 'measure' && !options.confirmSpend) {
+    for (const line of await sweepFitLines(ctx, view)) out(line)
+  }
   // Said, never refused: the cap is held request by request, by `reserve`. Written
   // like the ledger's own check, so anything but a proven fit is reported.
   if (!(view.spentUsd + view.heldUsd + total <= view.capUsd)) {

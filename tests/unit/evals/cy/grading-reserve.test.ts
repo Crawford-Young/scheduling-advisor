@@ -488,7 +488,11 @@ describe('one fit figure', () => {
     const measured = await run(['measure', ...argv, '--confirm-spend'], small())
     const sweep = await run(['sweep', ...argv])
 
-    const fit = measured.lines.findLast((line) => line.startsWith('Sweep fit:'))
+    // One verdict only: the one after the measurement, not a preview before it.
+    const fits = measured.lines.filter((line) => line.startsWith('Sweep fit:'))
+    expect(fits).toHaveLength(1)
+    expect(measured.lines.filter((line) => line.startsWith('Sweep forecast for'))).toHaveLength(1)
+    const fit = fits[0]
     expect(fit).toContain(`measured total $${dollars(sweep.lines, 'Measured total:').toFixed(4)}`)
     expect(fit).toMatch(/: fits$/)
   })
