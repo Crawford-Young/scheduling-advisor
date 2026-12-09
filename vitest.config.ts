@@ -13,8 +13,9 @@ export default defineConfig({
       provider: 'v8',
       include: ['src/**', 'evals/**'],
       exclude: [
-        // Process wiring only (the cy-eval entry shim) and data, not code.
+        // Process wiring only (the cy-eval entry shims) and data, not code.
         'evals/cy/run.mjs',
+        'evals/cy/export-chats.mjs',
         'evals/cy/fixtures/**',
         'src/app/**',
         'src/components/providers/**',

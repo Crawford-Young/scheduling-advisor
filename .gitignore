@@ -48,3 +48,5 @@ next-env.d.ts
 
 # Cy eval results (ledger, recorded turns, grades): never committed
 /evals/cy/results/
+# Cy chat export (`just cy-eval-export`): the one name it may write inside this tree
+cy-chats-export*.json

@@ -1,0 +1,539 @@
+import { randomInt, randomUUID } from 'node:crypto'
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { z } from 'zod'
+import { extractText } from '@/lib/chat/message-content'
+
+/**
+ * The owner-run export behind `just cy-eval-export`: one account's own Cy
+ * conversations, read with SELECTs only, passed through the rule-based scrub
+ * and written to one local file. Everything it touches is an argument
+ * (`ExportDeps`), so tests drive it with a fake query function;
+ * `export-chats.mjs` is the only place that wires the real database client.
+ *
+ * The rules find shapes (an address, a number, a date), never meaning: another
+ * person's name, a place, an employer or an event title passes through
+ * untouched. The file therefore says `manualPassRequired: true`, and no turn
+ * from it may enter a case set unread. See docs/agents/cy-eval.md.
+ */
+
+export const EXIT_OK = 0
+/** Refused before anything was read, or failed; nothing was written either way. */
+export const EXIT_FAILED = 1
+
+/** One read-only statement against the database; the entry script supplies the real one. */
+export type QueryFn = (text: string, params: readonly unknown[]) => Promise<readonly unknown[]>
+
+export interface ExportDeps {
+  /** Arguments after the script name: the account email, then the output file. */
+  readonly argv: readonly string[]
+  readonly env: Readonly<Record<string, string | undefined>>
+  readonly out: (line: string) => void
+  /** Called once with `DATABASE_URL`, and only after every refusal check has passed. */
+  readonly connect: (databaseUrl: string) => QueryFn
+  /** This repository's working tree: an output file inside it is refused. */
+  readonly repoRoot: string
+  readonly cwd: string
+  readonly randomKey?: () => string
+  /** As `node:crypto`'s: an integer from `min` (inclusive) to `max` (exclusive). */
+  readonly randomInt?: (min: number, max: number) => number
+}
+
+export interface AccountIdentity {
+  readonly name: string | null
+  readonly username: string | null
+  readonly email: string
+}
+
+/** Every rule that is counted, in the order the counts are printed. */
+export const SCRUB_RULES = [
+  'url',
+  'ownEmail',
+  'email',
+  'uuid',
+  'address',
+  'phone',
+  'profilePath',
+  'handle',
+  'ownUsername',
+  'ownName',
+  'date',
+  'confirmedLine',
+  'denyLine',
+] as const
+
+export type ScrubRule = (typeof SCRUB_RULES)[number]
+
+export interface Scrubber {
+  /** The text with every rule applied and its dates moved `shiftDays` days back. */
+  scrub(text: string, shiftDays: number): string
+  /** Replacements made so far, per rule. */
+  readonly counts: Readonly<Record<ScrubRule, number>>
+}
+
+const DATABASE_URL_ENV = 'DATABASE_URL'
+const HELP_FLAGS: readonly string[] = ['--help', '-h']
+const FLAG_PREFIX = '-'
+const URL_SCHEME_MARK = '://'
+const EMAIL_MARK = '@'
+const EXPECTED_ARGS = 2
+/** The one file name allowed inside the working tree; `.gitignore` ignores the same pattern. */
+const IN_REPO_ALLOWED_NAME = /^cy-chats-export.*\.json$/
+const EXCLUSIVE_CREATE = 'wx'
+const OWNER_ONLY_MODE = 0o600
+const JSON_INDENT = 2
+const SAFE_ERROR_NAME = /^[A-Za-z][A-Za-z0-9]*$/
+const FALLBACK_ERROR_NAME = 'Error'
+
+const DAYS_PER_WEEK = 7
+const MS_PER_DAY = 86_400_000
+const MIN_SHIFT_WEEKS = 1
+const MAX_SHIFT_WEEKS = 52
+const ISO_DATE_LENGTH = 10
+/** A run with fewer digits is a time, a count or a room number; any longer run is replaced. */
+const MIN_PHONE_DIGITS = 7
+/** A one-letter part of a name (an initial) is too common a word to replace. */
+const MIN_NAME_PART_LENGTH = 2
+
+const USAGE = `Usage: just cy-eval-export <email> <out-file>
+
+  Reads the Cy conversations of the one account with that exact email (SELECT only),
+  applies the rule-based scrub and writes one JSON file. It never overwrites a file and
+  refuses a path inside this repository unless the file is named cy-chats-export*.json.
+
+  ${DATABASE_URL_ENV} is read from the environment only; it is never an argument and never printed.
+  Only counts are printed. The rules cannot find names of people or places: read every kept
+  turn by hand before it enters a case set (docs/agents/cy-eval.md).`
+
+const MANUAL_PASS_NOTE =
+  'Rule-based scrub only. The names of other people and of places, and anything else personal in free text (event titles included), are NOT found by rule. Read and rewrite every kept turn by hand before it enters a case set, read the finished set against this file once more, then delete this file.'
+
+/** The account, by exact email. The id it returns is the only one any later statement uses. */
+const USER_SQL = 'SELECT id, name, username, email FROM users WHERE email = $1'
+
+/**
+ * Every message of that user's conversations that are not deleted. The
+ * conversation is told apart by a rank computed in the database, so no id,
+ * user id or title is selected at all.
+ */
+const MESSAGES_SQL = `SELECT
+  dense_rank() OVER (ORDER BY c.created_at, c.id) AS grp,
+  c.type AS type,
+  c.model AS model,
+  m.role AS role,
+  m.content AS content,
+  to_char(m.created_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS "createdAt"
+FROM conversations c
+JOIN messages m ON m.conversation_id = c.id
+WHERE c.user_id = $1 AND c.deleted_at IS NULL
+ORDER BY c.created_at, c.id, m.created_at, m.id`
+
+const userRowSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().nullable(),
+  username: z.string().nullable(),
+  email: z.string().min(1),
+})
+
+/** `type` and `model` are short enum words in the schema; anything else is not copied out. */
+const enumWord = z.string().regex(/^[a-z0-9_-]{1,32}$/)
+
+const messageRowSchema = z.object({
+  grp: z.union([z.string(), z.number()]),
+  type: enumWord,
+  model: enumWord,
+  role: z.string(),
+  content: z.unknown(),
+  createdAt: z
+    .union([z.string(), z.date()])
+    .transform((value) => new Date(value))
+    .refine((date) => !Number.isNaN(date.getTime())),
+})
+
+type MessageRow = z.infer<typeof messageRowSchema>
+
+const EXPORTED_ROLES = ['user', 'assistant'] as const
+type ExportedRole = (typeof EXPORTED_ROLES)[number]
+
+interface ExportedMessage {
+  readonly role: ExportedRole
+  readonly createdAt: string
+  readonly text: string
+}
+
+interface ExportedConversation {
+  /** Random, made here: it is not the conversation's id and cannot be traced to it. */
+  readonly key: string
+  readonly type: string
+  readonly model: string
+  readonly messages: readonly ExportedMessage[]
+}
+
+/** A refusal with a fixed message: it never carries an argument, a path or a row. */
+class Refusal extends Error {}
+
+const LETTER_OR_DIGIT = String.raw`[\p{L}\p{N}]`
+const WORD_CHAR = String.raw`[\p{L}\p{N}_]`
+const NOT_IN_WORD = `(?<!${WORD_CHAR})`
+const NOT_BEFORE_WORD = `(?!${WORD_CHAR})`
+const ISO_DATE_SHAPE = String.raw`\d{4}-\d{2}-\d{2}(?!\d)`
+const HANDLE_NAME = String.raw`[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?`
+const URL_END = String.raw`[^\s<>"'.,;:!?)\]]`
+const URL_BODY = String.raw`[^\s<>"']*${URL_END}`
+const ADDRESS_NAME_WORD = String.raw`[ \t]+\p{L}[\p{L}\p{N}'.-]*`
+
+/** Street words that are rarely anything else: matched in any letter case. */
+const STREET_WORDS = [
+  'street',
+  'st',
+  'avenue',
+  'ave',
+  'road',
+  'rd',
+  'boulevard',
+  'blvd',
+  'lane',
+  'ln',
+  'highway',
+  'hwy',
+  'parkway',
+  'pkwy',
+  'terrace',
+  'crescent',
+] as const
+
+/** Street words that are also everyday words ("a 30 minute drive"): matched only capitalised. */
+const STREET_WORDS_CAPITALISED = [
+  'Drive',
+  'Dr',
+  'Court',
+  'Ct',
+  'Way',
+  'Place',
+  'Pl',
+  'Square',
+  'Close',
+] as const
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/
+const CONFIRMED_LINE =
+  /^\[CONFIRMED\] (.*) — (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2})–(\d{2}:\d{2})( \(recurring\))?$/
+const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
+const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
+const WHITESPACE = /\s+/
+const NOT_A_DIGIT = /\D/g
+
+/** A pattern that matches `literal` in any letter case, with its other characters taken literally. */
+function anyCase(literal: string): string {
+  return Array.from(literal, (char) => {
+    const lower = char.toLowerCase()
+    const upper = char.toUpperCase()
+    return lower === upper ? char.replace(SYNTAX_CHARACTER, String.raw`\$&`) : `[${lower}${upper}]`
+  }).join('')
+}
+
+/** An ISO calendar date moved `days` back, or the text itself when it is no real date. */
+function shiftIsoDate(text: string, days: number): string {
+  // The caller's pattern has already matched this shape, so the three groups exist.
+  const [year, month, day] = ISO_DATE.exec(text)!.slice(1).map(Number) as [number, number, number]
+  const date = new Date(Date.UTC(year, month - 1, day))
+  const real =
+    date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+  if (!real) return text
+  return new Date(date.getTime() - days * MS_PER_DAY).toISOString().slice(0, ISO_DATE_LENGTH)
+}
+
+interface PatternRule {
+  readonly rule: ScrubRule
+  /** Source of the pattern, with no capturing group of its own. */
+  readonly pattern: string
+  /** What replaces a match; returning the match itself leaves it and counts nothing. */
+  readonly replace: (match: string, shiftDays: number) => string
+}
+
+function placeholder(rule: ScrubRule, pattern: string, text: string): PatternRule {
+  return { rule, pattern, replace: () => text }
+}
+
+/** The whole name first, then each part of it, so "Robin Quill" becomes one placeholder. */
+function namePatterns(name: string | null): string[] {
+  const parts = (name ?? '').split(WHITESPACE).filter((part) => part !== '')
+  const whole = parts.length > 1 ? [parts.map(anyCase).join(String.raw`[ \t]+`)] : []
+  const single = parts
+    .filter((part) => Array.from(part).length >= MIN_NAME_PART_LENGTH)
+    .sort((a, b) => b.length - a.length)
+    .map(anyCase)
+  return [...whole, ...single]
+}
+
+/**
+ * The rules as one alternation, tried in this order at every position of a
+ * line. One pass, so a placeholder is never scrubbed again and a date already
+ * handled is never read as a phone number.
+ */
+function patternRules(identity: AccountIdentity): PatternRule[] {
+  const streetWords = [...STREET_WORDS.map(anyCase), ...STREET_WORDS_CAPITALISED].join('|')
+  const names = namePatterns(identity.name)
+  const username = (identity.username ?? '').trim()
+  const rules: PatternRule[] = [
+    placeholder(
+      'url',
+      String.raw`https?://${URL_BODY}|www\.${URL_BODY}|(?<!${LETTER_OR_DIGIT})[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/(?:${URL_BODY})?`,
+      '[URL]',
+    ),
+    placeholder(
+      'ownEmail',
+      String.raw`(?<![A-Za-z0-9._%+-])${anyCase(identity.email)}(?![A-Za-z0-9-])`,
+      '[OWN_EMAIL]',
+    ),
+    placeholder(
+      'email',
+      String.raw`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`,
+      '[EMAIL]',
+    ),
+    placeholder(
+      'uuid',
+      String.raw`(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z])`,
+      '[UUID]',
+    ),
+    {
+      rule: 'date',
+      pattern: String.raw`(?<!\d)${ISO_DATE_SHAPE}`,
+      replace: shiftIsoDate,
+    },
+    placeholder(
+      'address',
+      String.raw`(?<!${LETTER_OR_DIGIT})\d{1,6}[A-Za-z]?(?:${ADDRESS_NAME_WORD}){1,4}?[ \t]+(?:${streetWords})(?!${LETTER_OR_DIGIT})`,
+      '[ADDRESS]',
+    ),
+    {
+      rule: 'phone',
+      // A run of digits and separators that never starts at, or runs into, an ISO date.
+      pattern: String.raw`(?<![\p{L}\p{N}.])(?!\(?${ISO_DATE_SHAPE})[+(]?\d(?:(?!${ISO_DATE_SHAPE})[\d \t().-]){5,}\d(?!${LETTER_OR_DIGIT})`,
+      replace: (match) => {
+        const digits = match.replace(NOT_A_DIGIT, '').length
+        return digits >= MIN_PHONE_DIGITS ? '[PHONE]' : match
+      },
+    },
+    placeholder('profilePath', `/u/${HANDLE_NAME}`, '/u/[HANDLE]'),
+    placeholder('handle', `(?<![\\p{L}\\p{N}_@.])@${HANDLE_NAME}`, '[HANDLE]'),
+  ]
+  if (username !== '') {
+    rules.push(
+      placeholder(
+        'ownUsername',
+        `${NOT_IN_WORD}${anyCase(username)}${NOT_BEFORE_WORD}`,
+        '[OWN_USERNAME]',
+      ),
+    )
+  }
+  if (names.length > 0) {
+    rules.push(
+      placeholder(
+        'ownName',
+        `${NOT_IN_WORD}(?:${names.join('|')})${NOT_BEFORE_WORD}`,
+        '[OWN_NAME]',
+      ),
+    )
+  }
+  return rules
+}
+
+/** The scrub of one account's text: its rules, and a running count per rule. */
+export function createScrubber(identity: AccountIdentity): Scrubber {
+  const counts = Object.fromEntries(SCRUB_RULES.map((rule) => [rule, 0])) as Record<
+    ScrubRule,
+    number
+  >
+  const rules = patternRules(identity)
+  const pattern = new RegExp(rules.map((rule) => `(${rule.pattern})`).join('|'), 'gu')
+
+  function scrubFreeText(text: string, shiftDays: number): string {
+    return text.replace(pattern, (match: string, ...rest: unknown[]) => {
+      // One capturing group per rule: the one that is set names the rule that matched.
+      const rule = rules[rest.findIndex((group) => group !== undefined)]!
+      const replaced = rule.replace(match, shiftDays)
+      if (replaced !== match) counts[rule.rule] += 1
+      return replaced
+    })
+  }
+
+  /**
+   * The two lines the approval card writes keep their fixed wording: only the
+   * free text in them (the title, the reason) is scrubbed, and the date moves
+   * with the rest of the conversation.
+   */
+  function scrubLine(line: string, shiftDays: number): string {
+    const confirmed = CONFIRMED_LINE.exec(line)
+    if (confirmed) {
+      const [title, date, start, end, recurring] = confirmed.slice(1) as [
+        string,
+        string,
+        string,
+        string,
+        string | undefined,
+      ]
+      counts.confirmedLine += 1
+      const shifted = shiftIsoDate(date, shiftDays)
+      if (shifted !== date) counts.date += 1
+      return `[CONFIRMED] ${scrubFreeText(title, shiftDays)} — ${shifted} ${start}–${end}${recurring ?? ''}`
+    }
+    const denied = DENY_LINE.exec(line)
+    if (denied) {
+      counts.denyLine += 1
+      const reason = denied[1]
+      return reason === undefined ? '[DENY]' : `[DENY] reason: ${scrubFreeText(reason, shiftDays)}`
+    }
+    return scrubFreeText(line, shiftDays)
+  }
+
+  return {
+    counts,
+    scrub: (text, shiftDays) =>
+      text
+        .split('\n')
+        .map((line) => scrubLine(line, shiftDays))
+        .join('\n'),
+  }
+}
+
+/** The two arguments, or null for `--help`. */
+function parseArguments(argv: readonly string[]): { email: string; outArg: string } | null {
+  if (argv.some((arg) => HELP_FLAGS.includes(arg))) return null
+  if (argv.some((arg) => arg.includes(URL_SCHEME_MARK))) {
+    throw new Refusal(
+      `a connection string is never an argument; set ${DATABASE_URL_ENV} in the environment.`,
+    )
+  }
+  const [email, outArg] = argv
+  if (
+    argv.length !== EXPECTED_ARGS ||
+    email === undefined ||
+    outArg === undefined ||
+    argv.some((arg) => arg.startsWith(FLAG_PREFIX)) ||
+    !email.includes(EMAIL_MARK)
+  ) {
+    throw new Refusal('expected exactly an account email and an output file; see --help.')
+  }
+  return { email, outArg }
+}
+
+/** The file to create, or a refusal: no directory, inside this repository, or already there. */
+function resolveTarget(outArg: string, cwd: string, repoRoot: string): string {
+  const requested = path.resolve(cwd, outArg)
+  const directory = path.dirname(requested)
+  if (!existsSync(directory)) throw new Refusal('the output directory does not exist.')
+  // Real paths on both sides, so a symlink into the working tree is still inside it.
+  const target = path.join(realpathSync(directory), path.basename(requested))
+  const fromRepo = path.relative(realpathSync(repoRoot), target)
+  const inside = !fromRepo.startsWith('..') && !path.isAbsolute(fromRepo)
+  if (inside && !IN_REPO_ALLOWED_NAME.test(path.basename(target))) {
+    throw new Refusal(
+      'the output path is inside this repository, which is public. Write it outside, or name the file cy-chats-export*.json (git-ignored).',
+    )
+  }
+  if (existsSync(target)) {
+    throw new Refusal('the output file already exists; this script never overwrites.')
+  }
+  return target
+}
+
+interface Collected {
+  readonly conversations: readonly ExportedConversation[]
+  readonly messages: number
+  readonly leftOut: number
+}
+
+function isExportedRole(role: string): role is ExportedRole {
+  return EXPORTED_ROLES.some((exported) => exported === role)
+}
+
+/** Groups the rows by conversation and builds each exported shape field by field. */
+function collect(rows: readonly MessageRow[], scrubber: Scrubber, deps: ExportDeps): Collected {
+  const newKey = deps.randomKey ?? randomUUID
+  const pickInt = deps.randomInt ?? randomInt
+  const groups = new Map<string, MessageRow[]>()
+  for (const row of rows) {
+    const group = String(row.grp)
+    groups.set(group, [...(groups.get(group) ?? []), row])
+  }
+  const conversations: ExportedConversation[] = []
+  let messages = 0
+  for (const group of groups.values()) {
+    const kept = group.flatMap((row) => {
+      // Text parts only: a tool call or result stored in an older row is left out.
+      const text = extractText(row.content)
+      return isExportedRole(row.role) && text !== '' ? [{ row, role: row.role, text }] : []
+    })
+    const [first] = kept
+    if (first === undefined) continue
+    // Whole weeks, so a weekday named in the text still matches its date.
+    const shiftDays = pickInt(MIN_SHIFT_WEEKS, MAX_SHIFT_WEEKS + 1) * DAYS_PER_WEEK
+    messages += kept.length
+    conversations.push({
+      key: newKey(),
+      type: first.row.type,
+      model: first.row.model,
+      messages: kept.map(({ row, role, text }) => ({
+        role,
+        createdAt: new Date(row.createdAt.getTime() - shiftDays * MS_PER_DAY).toISOString(),
+        text: scrubber.scrub(text, shiftDays),
+      })),
+    })
+  }
+  return { conversations, messages, leftOut: rows.length - messages }
+}
+
+async function run(deps: ExportDeps): Promise<number> {
+  const args = parseArguments(deps.argv)
+  if (args === null) {
+    deps.out(USAGE)
+    return EXIT_OK
+  }
+  const target = resolveTarget(args.outArg, deps.cwd, deps.repoRoot)
+  const databaseUrl = deps.env[DATABASE_URL_ENV]
+  if (!databaseUrl) throw new Refusal(`${DATABASE_URL_ENV} is not set in the environment.`)
+
+  const query = deps.connect(databaseUrl)
+  const [userRow] = await query(USER_SQL, [args.email])
+  if (userRow === undefined) throw new Refusal('no account has that email.')
+  const user = userRowSchema.parse(userRow)
+  const rows = z.array(messageRowSchema).parse(await query(MESSAGES_SQL, [user.id]))
+
+  const scrubber = createScrubber(user)
+  const { conversations, messages, leftOut } = collect(rows, scrubber, deps)
+  const file = { manualPassRequired: true, manualPass: MANUAL_PASS_NOTE, conversations }
+  writeFileSync(target, `${JSON.stringify(file, null, JSON_INDENT)}\n`, {
+    flag: EXCLUSIVE_CREATE,
+    mode: OWNER_ONLY_MODE,
+  })
+
+  deps.out('Export written to the output file.')
+  deps.out(`Conversations: ${conversations.length}`)
+  deps.out(
+    `Messages: ${messages} (${leftOut} left out: no text, or a role other than user or assistant)`,
+  )
+  deps.out('Replacements by rule:')
+  for (const rule of SCRUB_RULES) deps.out(`  ${rule}: ${scrubber.counts[rule]}`)
+  deps.out(
+    'Manual pass required: the rules cannot find names of people or places. Read every kept turn before it enters a case set (docs/agents/cy-eval.md).',
+  )
+  return EXIT_OK
+}
+
+/** The name of a thrown error, and nothing else of it: a message can quote a row or the connection string. */
+function errorName(error: unknown): string {
+  return error instanceof Error && SAFE_ERROR_NAME.test(error.name)
+    ? error.name
+    : FALLBACK_ERROR_NAME
+}
+
+/** Runs one export and returns its exit code. It prints counts and fixed messages only. */
+export async function exportChats(deps: ExportDeps): Promise<number> {
+  try {
+    return await run(deps)
+  } catch (error) {
+    deps.out(error instanceof Refusal ? `Refused: ${error.message}` : `Failed: ${errorName(error)}`)
+    return EXIT_FAILED
+  }
+}

@@ -41,6 +41,10 @@ migrate-apply:
 cy-eval *args:
     node evals/cy/run.mjs {{args}}
 
+# Owner-run: one account's Cy chats, rule-scrubbed, to one local file. DATABASE_URL from the environment
+cy-eval-export email out:
+    @node evals/cy/export-chats.mjs "{{email}}" "{{out}}"
+
 # Drizzle Studio
 db-studio:
     pnpm exec drizzle-kit studio
