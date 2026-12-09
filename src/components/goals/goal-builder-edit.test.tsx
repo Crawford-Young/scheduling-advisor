@@ -238,6 +238,30 @@ describe('GoalBuilder editing a goal', () => {
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
   })
 
+  it('refuses a target added here that is due today, on its Due field: it starts today', async () => {
+    const user = userEvent.setup()
+    renderEdit()
+    // A saved target may still be due from today on.
+    expect(target(2).getByLabelText('Due')).toHaveAttribute('min', TODAY)
+    await user.click(screen.getByRole('button', { name: 'Add target' }))
+    await user.selectOptions(target(4).getByLabelText('Measure'), RUNS_ID)
+    await user.type(target(4).getByLabelText('Value (mi)'), '26')
+    const due = target(4).getByLabelText('Due (optional)')
+    expect(due).toHaveAttribute('min', '2027-02-18')
+    fireEvent.change(due, { target: { value: TODAY } })
+    await user.click(screen.getByRole('button', { name: 'Save changes' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('Check the highlighted fields.')
+    expect(due).toHaveAccessibleDescription(
+      'This target starts today, so its due date must be after today',
+    )
+    expect(updateGoalMock).not.toHaveBeenCalled()
+
+    fireEvent.change(due, { target: { value: '2027-02-18' } })
+    const sent = await save()
+    expect(sent.targets[3]).toMatchObject({ measureId: RUNS_ID, dueOn: '2027-02-18' })
+    expect(sent.targets[3]).not.toHaveProperty('id')
+  })
+
   it('has no checkpoints to move on a goal without one', () => {
     renderEdit({ ...MARATHON, targets: [MARATHON.targets[0] as StoredTarget] })
     fireEvent.change(screen.getByLabelText('Target date'), { target: { value: '2027-10-24' } })

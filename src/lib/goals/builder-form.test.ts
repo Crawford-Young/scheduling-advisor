@@ -9,6 +9,7 @@ import {
   buildGoalUpdate,
   dayAfter,
   daysMoved,
+  earliestDue,
   editDateError,
   goalToDrafts,
   isTemplateDraft,
@@ -236,6 +237,9 @@ describe('goalToDrafts', () => {
   })
 })
 
+/** An edit that leaves the goal's kind and date alone, saved on TODAY. */
+const EDIT = { today: TODAY }
+
 describe('buildGoalUpdate', () => {
   const MARATHON: readonly GoalTargetDraft[] = [
     {
@@ -271,6 +275,7 @@ describe('buildGoalUpdate', () => {
     },
   ]
   const FIELDS = { kind: 'milestone', targetDate: '2027-10-10' } as const
+  const EDIT_FIELDS = { ...FIELDS, today: TODAY }
 
   function saved(drafts: readonly GoalTargetDraft[], prefs: UnitPrefs): StoredGoal {
     const built = buildGoalInput('Marathon', drafts, MEASURES, prefs, noId, FIELDS)
@@ -283,7 +288,7 @@ describe('buildGoalUpdate', () => {
     const drafts = goalToDrafts(first, MEASURES, IMPERIAL)
     // The form's own keys become the stored ids; nothing else moves.
     expect(drafts.map((d) => ({ ...d, key: '' }))).toEqual(MARATHON.map((d) => ({ ...d, key: '' })))
-    const update = buildGoalUpdate(first, 'Marathon', drafts, MEASURES, IMPERIAL, noId, FIELDS)
+    const update = buildGoalUpdate(first, 'Marathon', drafts, MEASURES, IMPERIAL, noId, EDIT_FIELDS)
     if ('errors' in update) throw new Error(JSON.stringify(update.errors))
     expect(updateGoalSchema.safeParse(update.input).success).toBe(true)
     expect(update.input).toMatchObject({ id: GOAL_ID, title: 'Marathon', ...FIELDS })
@@ -301,7 +306,7 @@ describe('buildGoalUpdate', () => {
     ])
     const drafts = goalToDrafts(metric, MEASURES, IMPERIAL)
     expect(drafts.map((d) => d.value)).toEqual(['176.4', '11', '154.4'])
-    const renamed = buildGoalUpdate(metric, 'New name', drafts, MEASURES, IMPERIAL, noId, {})
+    const renamed = buildGoalUpdate(metric, 'New name', drafts, MEASURES, IMPERIAL, noId, EDIT)
     if ('errors' in renamed) throw new Error(JSON.stringify(renamed.errors))
     expect(renamed.input.title).toBe('New name')
     expect(asStored(renamed.input.targets)).toEqual(metric.targets)
@@ -310,12 +315,12 @@ describe('buildGoalUpdate', () => {
     const typed = drafts.map((d, i) =>
       i === 1 ? { ...d, value: '12', direction: 'up' as const } : d,
     )
-    const edited = buildGoalUpdate(metric, 'New name', typed, MEASURES, IMPERIAL, noId, {})
+    const edited = buildGoalUpdate(metric, 'New name', typed, MEASURES, IMPERIAL, noId, EDIT)
     if ('errors' in edited) throw new Error(JSON.stringify(edited.errors))
     expect(edited.input.targets[1]).toMatchObject({ value: 12 * KG_PER_LB, baseline: 82.55 })
     // A kept amount follows a flipped direction.
     const flipped = drafts.map((d, i) => (i === 1 ? { ...d, direction: 'up' as const } : d))
-    const gain = buildGoalUpdate(metric, 'New name', flipped, MEASURES, IMPERIAL, noId, {})
+    const gain = buildGoalUpdate(metric, 'New name', flipped, MEASURES, IMPERIAL, noId, EDIT)
     if ('errors' in gain) throw new Error(JSON.stringify(gain.errors))
     expect(gain.input.targets[1]).toMatchObject({ id: targetId(2), value: 5 })
   })
@@ -330,7 +335,7 @@ describe('buildGoalUpdate', () => {
       MEASURES,
       IMPERIAL,
       noId,
-      {},
+      EDIT,
     )
     if ('errors' in asCount) throw new Error(JSON.stringify(asCount.errors))
     expect(asCount.input.targets[0]).toMatchObject({ id: targetId(1), value: 176.4 })
@@ -350,7 +355,7 @@ describe('buildGoalUpdate', () => {
       MEASURES,
       PREFS,
       noId,
-      {},
+      EDIT,
     )
     if ('errors' in update) throw new Error(JSON.stringify(update.errors))
     const [first, second, third] = update.input.targets
@@ -367,7 +372,7 @@ describe('buildGoalUpdate', () => {
     const before = goal([stored()])
     const [draft] = goalToDrafts(before, MEASURES, PREFS)
     expect(
-      buildGoalUpdate(before, ' ', [{ ...draft!, value: '' }], MEASURES, PREFS, noId, {}),
+      buildGoalUpdate(before, ' ', [{ ...draft!, value: '' }], MEASURES, PREFS, noId, EDIT),
     ).toEqual({ errors: { title: 'Enter a title', [`${targetId(1)}.value`]: 'Enter a number' } })
   })
 
@@ -380,9 +385,89 @@ describe('buildGoalUpdate', () => {
       MEASURES,
       PREFS,
       noId,
-      FIELDS,
+      EDIT_FIELDS,
     )
     expect(update).not.toHaveProperty('input.templateKeys')
+  })
+
+  describe('a due date against the day its target starts', () => {
+    const STARTS_TODAY = 'This target starts today, so its due date must be after today'
+    const before = goal([
+      stored({ startsOn: '2027-02-10', dueOn: '2027-06-01' }),
+      stored({ id: targetId(2), dueOn: '2027-06-01' }),
+    ])
+    const [started, unstarted] = goalToDrafts(before, MEASURES, PREFS) as [
+      GoalTargetDraft,
+      GoalTargetDraft,
+    ]
+    const added = (dueOn: string): GoalTargetDraft => ({
+      ...newTargetDraft('t1', RUNS_ID),
+      value: '10',
+      dueOn,
+    })
+    const build = (drafts: readonly GoalTargetDraft[], title = 'T'): unknown =>
+      buildGoalUpdate(before, title, drafts, MEASURES, PREFS, noId, EDIT)
+
+    it('refuses a target this edit adds that is due today or earlier: it starts today', () => {
+      const refusal = { errors: { 't1.dueOn': STARTS_TODAY } }
+      expect(build([started, unstarted, added(TODAY)])).toEqual(refusal)
+      expect(build([started, unstarted, added('2027-02-16')])).toEqual(refusal)
+      expect(build([started, unstarted, added(dayAfter(TODAY))])).toHaveProperty('input')
+      expect(build([started, unstarted, added('')])).toHaveProperty('input')
+    })
+
+    it('counts a change of measure as a target added today', () => {
+      const remade = { ...unstarted, measure: RUNS_ID, dueOn: TODAY }
+      expect(build([started, remade])).toEqual({
+        errors: { [`${targetId(2)}.dueOn`]: STARTS_TODAY },
+      })
+    })
+
+    it('judges a kept target against its stored start, and not at all when it has none', () => {
+      expect(build([{ ...started, dueOn: '2027-02-10' }, unstarted])).toEqual({
+        errors: { [`${targetId(1)}.dueOn`]: 'The due date must be after the start date' },
+      })
+      // The day after its start is enough, and a target with no start of its own may be due today.
+      expect(
+        build([
+          { ...started, dueOn: '2027-02-11' },
+          { ...unstarted, dueOn: TODAY },
+        ]),
+      ).toHaveProperty('input')
+    })
+
+    it('ignores a date left behind on a kind that has no due date', () => {
+      const maintain: GoalTargetDraft = { ...added(TODAY), kind: 'above' }
+      const update = build([started, unstarted, maintain])
+      expect(update).toHaveProperty('input')
+      expect(update).not.toHaveProperty('input.targets.2.dueOn')
+    })
+
+    it('shows it beside the form’s other field errors, the checkpoint rule first on its field', () => {
+      expect(build([started, unstarted, added(TODAY)], ' ')).toEqual({
+        errors: { title: 'Enter a title', 't1.dueOn': STARTS_TODAY },
+      })
+      // Before the goal's start (2027-01-10) is before today as well: one message, the nearer rule.
+      const checkpoint: GoalTargetDraft = { ...added('2027-01-01'), kind: 'checkpoint' }
+      expect(
+        buildGoalUpdate(before, 'T', [started, unstarted, checkpoint], MEASURES, PREFS, noId, {
+          kind: 'milestone',
+          targetDate: '2027-10-10',
+          today: TODAY,
+        }),
+      ).toEqual({ errors: { 't1.dueOn': 'A checkpoint cannot be before the goal starts' } })
+    })
+
+    it('offers the first day a due date can be', () => {
+      // A target added here, or remade on another measure, starts today.
+      expect(earliestDue(before, added(''), TODAY)).toBe('2027-02-18')
+      expect(earliestDue(before, { ...unstarted, measure: RUNS_ID }, TODAY)).toBe('2027-02-18')
+      // A kept target: today, unless its own start is today or later.
+      expect(earliestDue(before, unstarted, TODAY)).toBe(TODAY)
+      expect(earliestDue(before, started, TODAY)).toBe(TODAY)
+      expect(earliestDue(before, started, '2027-02-10')).toBe('2027-02-11')
+      expect(earliestDue(before, started, '2027-02-09')).toBe('2027-02-11')
+    })
   })
 })
 
@@ -439,14 +524,14 @@ describe('shiftCheckpoints', () => {
   })
 
   it('refuses a shifted checkpoint that lands before the goal starts, or after its date', () => {
-    const fields = { kind: 'milestone', targetDate: '2027-09-09' } as const
+    const fields = { kind: 'milestone', targetDate: '2027-09-09', today: TODAY } as const
     const early = shiftCheckpoints(before, drafts, daysMoved('2027-10-10', '2027-09-09'))
     expect(dues(early)[0]).toBe('2026-12-31')
     expect(buildGoalUpdate(before, 'T', early, MEASURES, PREFS, noId, fields)).toEqual({
       errors: { [`${targetId(1)}.dueOn`]: 'A checkpoint cannot be before the goal starts' },
     })
     // Unshifted, a checkpoint the new date leaves behind is refused as well.
-    const sooner = { kind: 'milestone', targetDate: '2027-05-01' } as const
+    const sooner = { kind: 'milestone', targetDate: '2027-05-01', today: TODAY } as const
     expect(buildGoalUpdate(before, 'T', drafts, MEASURES, PREFS, noId, sooner)).toEqual({
       errors: { [`${targetId(3)}.dueOn`]: 'A checkpoint cannot be after the target date' },
     })

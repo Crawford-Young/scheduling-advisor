@@ -23,6 +23,7 @@ import {
   buildGoalUpdate,
   dayAfter,
   daysMoved,
+  earliestDue,
   editDateError,
   goalToDrafts,
   isTemplateDraft,
@@ -247,6 +248,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
     const built = buildGoalUpdate(goal, title, sent, measures, prefs, newId, {
       kind,
       targetDate,
+      today,
     })
     if (refused('errors' in built ? built.errors : null) || 'errors' in built) return
     startTransition(async () => {
@@ -366,7 +368,7 @@ export function GoalBuilder({ measures, prefs, today, edit }: GoalBuilderProps):
           templateMeasures={templateMeasures(templateKeys)}
           milestone={kind === 'milestone'}
           prefs={prefs}
-          today={today}
+          dueMin={edit === undefined ? today : earliestDue(edit, draft, today)}
           errors={errors}
           baselineKept={edit !== undefined && keepsBaseline(edit, draft)}
           onChange={(patch) => update(draft.key, patch)}
@@ -415,7 +417,8 @@ interface TargetFieldsProps {
   /** A milestone goal: the only kind whose targets can be checkpoints. */
   readonly milestone: boolean
   readonly prefs: UnitPrefs
-  readonly today: string
+  /** The earliest due date offered: today, or the day after a start that is today or later. */
+  readonly dueMin: string
   readonly errors: DraftErrors
   /** An edited target's stored starting value: shown, never re-captured. */
   readonly baselineKept: boolean
@@ -430,7 +433,7 @@ function TargetFields({
   templateMeasures,
   milestone,
   prefs,
-  today,
+  dueMin,
   errors,
   baselineKept,
   onChange,
@@ -643,7 +646,7 @@ function TargetFields({
               <Input
                 {...aria}
                 type="date"
-                min={today}
+                min={dueMin}
                 value={draft.dueOn}
                 onChange={(e) => onChange({ dueOn: e.target.value })}
               />

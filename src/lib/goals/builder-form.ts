@@ -2,6 +2,7 @@ import {
   buildGoalInput,
   isCounting,
   newTargetDraft,
+  takesDueDate,
   type DraftErrors,
   type ExistingMeasure,
   type GoalDraftFields,
@@ -11,6 +12,7 @@ import {
 import { typedAmount, type ComposedGoal } from '@/lib/goals/compose'
 import { TEMPLATES_BY_KEY } from '@/lib/goals/templates'
 import {
+  DUE_AFTER_START_ERROR,
   MAX_TARGETS_PER_GOAL,
   editedTargetDateError,
   type GoalKind,
@@ -223,6 +225,54 @@ function keepStored(
   }
 }
 
+export const STARTS_TODAY_DUE_ERROR =
+  'This target starts today, so its due date must be after today'
+
+/**
+ * The day an edited draft's target counts from, as `updateGoal` writes it: a
+ * target the goal does not hold yet (added here, or moved to another measure)
+ * starts today, and a kept one keeps its stored start, which may be none.
+ */
+function startOf(
+  goal: Pick<StoredGoal, 'targets'>,
+  draft: GoalTargetDraft,
+  today: string,
+): string | null {
+  const own = editedTarget(goal, draft)
+  return own === null ? today : own.startsOn
+}
+
+/** The first day the edit form offers as a draft's due date: after its start, never before today. */
+export function earliestDue(
+  goal: Pick<StoredGoal, 'targets'>,
+  draft: GoalTargetDraft,
+  today: string,
+): string {
+  const start = startOf(goal, draft, today)
+  return start !== null && start >= today ? dayAfter(start) : today
+}
+
+/**
+ * What is wrong with a draft's due date against the day its target starts, or
+ * null: the server refuses a due date on or before that day, so the form says
+ * so on the field first.
+ */
+function dueStartError(
+  goal: Pick<StoredGoal, 'targets'>,
+  draft: GoalTargetDraft,
+  today: string,
+): string | null {
+  if (!takesDueDate(draft.kind) || draft.dueOn === '') return null
+  const start = startOf(goal, draft, today)
+  if (start === null || draft.dueOn > start) return null
+  return editedTarget(goal, draft) === null ? STARTS_TODAY_DUE_ERROR : DUE_AFTER_START_ERROR
+}
+
+/** What an edit sets beside the title and targets, and the viewer's local day it is saved on. */
+export interface GoalEditFields extends Pick<GoalDraftFields, 'kind' | 'targetDate'> {
+  readonly today: string
+}
+
 export type UpdateResult = { readonly input: UpdateGoalRequest } | { readonly errors: DraftErrors }
 
 /**
@@ -236,11 +286,19 @@ export function buildGoalUpdate(
   existing: readonly ExistingMeasure[],
   prefs: UnitPrefs,
   newId: () => string,
-  fields: Pick<GoalDraftFields, 'kind' | 'targetDate'>,
+  { today, ...fields }: GoalEditFields,
 ): UpdateResult {
   const dated = { ...fields, startedOn: goal.startedOn }
   const built = buildGoalInput(title, drafts, existing, prefs, newId, dated)
-  if ('errors' in built) return built
+  const dueErrors: DraftErrors = Object.fromEntries(
+    drafts.flatMap((draft) => {
+      const error = dueStartError(goal, draft, today)
+      return error === null ? [] : [[`${draft.key}.dueOn`, error]]
+    }),
+  )
+  // On a shared field the form's own message (a checkpoint outside its goal) is the one shown.
+  if ('errors' in built) return { errors: { ...dueErrors, ...built.errors } }
+  if (Object.keys(dueErrors).length > 0) return { errors: dueErrors }
   const targets = built.input.targets.map((target, index): UpdateTarget => {
     const draft = drafts[index] as GoalTargetDraft
     const own = editedTarget(goal, draft)
