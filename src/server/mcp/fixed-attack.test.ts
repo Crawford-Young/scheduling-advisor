@@ -134,10 +134,10 @@ function checkInReads(
   return ({ sql }: Call): unknown[][] => {
     if (
       sql.startsWith(
-        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked" from "events"',
+        'select "id", "series_id", "start_at", "end_at", "fixed", "tracked", "status" from "events"',
       )
     ) {
-      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked]]
+      return [[FIXED_OCCURRENCE, SERIES, startAt, endAt, fixed, tracked, 'completed']]
     }
     if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[ttlDays]]
     if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]

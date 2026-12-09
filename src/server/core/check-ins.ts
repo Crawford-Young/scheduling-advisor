@@ -1,6 +1,6 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gte, inArray, isNotNull, isNull, lte, or, sql, type SQL } from 'drizzle-orm'
+import { and, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
 import { errorName } from '@/lib/log-error'
@@ -36,6 +36,14 @@ export const CHECK_IN_WINDOW_ERROR =
 export const FIXED_DIDNT_ERROR =
   'This event is fixed, so it cannot be marked as not done from here. Ask the person to do that in the Cybond app.'
 /**
+ * What an unattended caller hears for a `didnt` on an event that is completed,
+ * unless it was told it may reopen one. It names no scope: the caller that
+ * knows why it may not (the MCP tool) says so in its own words.
+ */
+export const COMPLETED_DIDNT_ERROR =
+  'This event is marked as done, so it cannot be marked as not done from here.'
+const COMPLETED = 'completed'
+/**
  * How long after an event ended a caller held to the window may still check
  * it in: the same reach back as a day rating.
  */
@@ -62,10 +70,30 @@ export interface CheckInOptions {
    *   would be on a later day. A `did` is saved: it can only keep an event
    *   from the sweep.
    *
+   * A third rule comes with them, unless `reopenCompleted` lifts it:
+   *
+   * - The completed rule (`COMPLETED_DIDNT_ERROR`), for a `didnt` only: refuse
+   *   an event whose status is `completed`. A `did`, and a `didnt` on an
+   *   event that is still pending, are saved: the status does not go down.
+   *
    * A third argument, never a key of `input`: no `'use server'` wrapper
    * passes it, so the app's save is exactly what it was.
    */
   readonly unattended?: boolean
+  /**
+   * Read only beside `unattended`: let a `didnt` set a completed event back
+   * to `pending`. Only exactly `true` lifts the completed rule, so an
+   * unattended caller that says nothing is held to it. The window and the
+   * fixed rule are not lifted. The MCP tool passes it only for a grant that
+   * may change events (`cybond.write`).
+   */
+  readonly reopenCompleted?: boolean
+}
+
+/** What an unattended save is held to: the window, and whether a completed event may be reopened. */
+interface UnattendedRules {
+  readonly window: CheckInWindow
+  readonly keepCompleted: boolean
 }
 
 /** The window at one instant: an event must have started by `now` and ended no earlier than `earliestEnd`. */
@@ -82,6 +110,10 @@ interface EventTimes {
 interface EventFlags {
   readonly fixed: boolean
   readonly tracked: boolean
+}
+
+interface EventStatus {
+  readonly status: string
 }
 
 /** The window for `userId` at `now`: the shorter of their TTL and `CHECK_IN_WINDOW_DAYS`. */
@@ -126,29 +158,44 @@ function notFixedAndSweepable(): SQL | undefined {
   return or(eq(events.fixed, false), eq(events.tracked, true))
 }
 
+/** Whether a `didnt` would take this event's status down: it is completed. */
+function isCompleted(event: EventStatus): boolean {
+  return event.status === COMPLETED
+}
+
+/** The same rule as `isCompleted`, negated, as a condition inside a `didnt`'s UPDATE. */
+function notCompleted(): SQL {
+  return ne(events.status, COMPLETED)
+}
+
+/** The conditions a `didnt`'s UPDATE carries on top of the window. */
+function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
+  return [notFixedAndSweepable(), ...(rules.keepCompleted ? [notCompleted()] : [])]
+}
+
 /**
- * Sets the status of `ids`. With a window the UPDATE is conditional on it,
- * and on the fixed rule when it sets `pending`, and answers whether every row
- * was written; without one it always answers true.
+ * Sets the status of `ids`. With rules the UPDATE is conditional on the
+ * window, and on the fixed and completed rules when it sets `pending`, and
+ * answers whether every row was written; without them it always answers true.
  */
 async function updateStatus(
   userId: string,
   ids: readonly string[],
-  status: 'completed' | 'pending',
+  status: typeof COMPLETED | 'pending',
   now: Date,
-  window: CheckInWindow | null,
+  rules: UnattendedRules | null,
 ): Promise<boolean> {
   if (ids.length === 0) return true
   const write = db.update(events).set({ status, updatedAt: now })
   const owner = eq(events.userId, userId)
   const named = inArray(events.id, [...ids])
-  if (window === null) {
+  if (rules === null) {
     await write.where(and(owner, named))
     return true
   }
-  const reopens = status === 'pending' ? [notFixedAndSweepable()] : []
+  const reopens = status === 'pending' ? reopenConditions(rules) : []
   const written = await write
-    .where(and(owner, named, insideWindow(window), ...reopens))
+    .where(and(owner, named, insideWindow(rules.window), ...reopens))
     .returning({ id: events.id })
   return written.length === ids.length
 }
@@ -214,7 +261,8 @@ function revalidateCheckIns(): void {
  * session check-in refuses the whole save. Every failure is `{ error }`, never
  * a throw. With `unattended` (`CheckInOptions`) an event outside the
  * check-in window refuses the whole save too, and so does a `didnt` on a
- * fixed event that is not tracked.
+ * fixed event that is not tracked, or on a completed event unless
+ * `reopenCompleted` allows it.
  */
 export async function saveDayCheckInFor(
   userId: string,
@@ -236,6 +284,7 @@ export async function saveDayCheckInFor(
         endAt: events.endAt,
         fixed: events.fixed,
         tracked: events.tracked,
+        status: events.status,
       })
       .from(events)
       .where(and(eq(events.userId, userId), inArray(events.id, ids)))
@@ -247,10 +296,19 @@ export async function saveDayCheckInFor(
     const did = entries.filter((e) => e.answer === 'did').map((e) => e.eventId)
     const didnt = entries.filter((e) => e.answer === 'didnt').map((e) => e.eventId)
 
-    const window = rules.unattended === true ? await checkInWindowFor(userId, now) : null
-    if (window !== null) {
-      if (rows.some((r) => outsideWindow(r, window))) return { error: CHECK_IN_WINDOW_ERROR }
+    const held: UnattendedRules | null =
+      rules.unattended === true
+        ? {
+            window: await checkInWindowFor(userId, now),
+            keepCompleted: rules.reopenCompleted !== true,
+          }
+        : null
+    if (held !== null) {
+      if (rows.some((r) => outsideWindow(r, held.window))) return { error: CHECK_IN_WINDOW_ERROR }
       if (didnt.some((id) => fixedAndSweepable(byId.get(id)!))) return { error: FIXED_DIDNT_ERROR }
+      if (held.keepCompleted && didnt.some((id) => isCompleted(byId.get(id)!))) {
+        return { error: COMPLETED_DIDNT_ERROR }
+      }
     }
 
     const sessionRows = await db
@@ -265,21 +323,21 @@ export async function saveDayCheckInFor(
       )
     if (sessionRows.length > 0) return { error: SESSION_CHECK_IN_ERROR }
 
-    if (window === null) {
+    if (held === null) {
       // The app's order: the answer, then the status. Same rule as saveCheckIn:
       // did → completed, didn't → pending. neon-http has no transactions; a
       // re-save repairs a status update that failed here.
       if (!(await saveAnswers(userId, entries, byId, now))) return { error: SAVE_FAILED }
-      await updateStatus(userId, did, 'completed', now, null)
+      await updateStatus(userId, did, COMPLETED, now, null)
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
       // Unattended, the status goes first: its UPDATE carries the rules, so an
-      // event that left the window or was fixed after the read stops the save
+      // event that left the window, was fixed or was completed after the read stops the save
       // before any answer is written. With one entry nothing at all is written
       // then; with several, an earlier row's status may already be.
       const allowed =
-        (await updateStatus(userId, did, 'completed', now, window)) &&
-        (await updateStatus(userId, didnt, 'pending', now, window))
+        (await updateStatus(userId, did, COMPLETED, now, held)) &&
+        (await updateStatus(userId, didnt, 'pending', now, held))
       if (!allowed) {
         revalidateCheckIns()
         return { error: CHECK_IN_WINDOW_ERROR }

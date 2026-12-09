@@ -47,6 +47,7 @@ import {
 } from '@/lib/schemas/event-bulk'
 import {
   CHECK_IN_WINDOW_ERROR,
+  COMPLETED_DIDNT_ERROR,
   FIXED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
@@ -583,7 +584,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
-      { unattended: true },
+      { unattended: true, reopenCompleted: true },
     )
     expect(answer).toEqual({
       outcome: 'ok',
@@ -599,7 +600,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }] },
-      { unattended: true },
+      { unattended: true, reopenCompleted: true },
     )
     expect(JSON.stringify(answer)).not.toContain('Felt off')
   })
@@ -1400,5 +1401,88 @@ describe('update_event clearing a field', () => {
     for (const key of ['title', 'location', 'description']) {
       expect(JSON.stringify(property('create_event', key))).not.toContain('"null"')
     }
+  })
+})
+
+// The owner's rule: with only cybond.checkins, log_check_in may not downgrade
+// a completed event (completed to pending, a `didnt`, needs cybond.write). The
+// core holds the rule; the tool lifts it only for a grant that may write.
+describe('log_check_in on a completed event', () => {
+  const STRICT = { unattended: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const SAVED = { data: { savedAt: '2026-12-09T02:00:00.000Z' } }
+  const REOPEN_MESSAGE =
+    'This connection does not have the cybond.write permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.'
+  const grant = (...scopes: McpActor['scopes'][number][]): McpActor => ({ ...ACTOR, scopes })
+  const WITHOUT_WRITE: readonly (readonly [string, McpActor])[] = [
+    ['cybond.checkins alone', grant('cybond.checkins')],
+    ['cybond.checkins and cybond.read', grant('cybond.checkins', 'cybond.read')],
+  ]
+
+  it.each(
+    WITHOUT_WRITE.flatMap(([what, actor]) =>
+      (['did', 'didnt'] as const).map((answer) => [what, answer, actor] as const),
+    ),
+  )('with %s, a %s is saved under the rule: no reopenCompleted', async (_what, answer, actor) => {
+    cores.saveDayCheckInFor.mockResolvedValue(SAVED)
+
+    const reply = await run('log_check_in', { eventId: A_EVENT, answer }, actor)
+
+    expect(reply.outcome).toBe('ok')
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledTimes(1)
+    expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+      USER_A,
+      { entries: [{ eventId: A_EVENT, answer }] },
+      STRICT,
+    )
+  })
+
+  it.each(WITHOUT_WRITE)(
+    'with %s, the core’s refusal goes out naming the scope that is missing',
+    async (_what, actor) => {
+      cores.saveDayCheckInFor.mockResolvedValue({ error: COMPLETED_DIDNT_ERROR })
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' }, actor)
+
+      expect(reply).toEqual({ outcome: 'refused', message: REOPEN_MESSAGE })
+      expect(REOPEN_MESSAGE).toContain('cybond.write')
+    },
+  )
+
+  it.each([
+    ['cybond.checkins and cybond.write', grant('cybond.checkins', 'cybond.write')],
+    ['every scope', ACTOR],
+  ])(
+    'with %s, a didnt may reopen: the window and the fixed rule still apply',
+    async (_w, actor) => {
+      cores.saveDayCheckInFor.mockResolvedValue(SAVED)
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' }, actor)
+
+      expect(reply.outcome).toBe('ok')
+      expect(cores.saveDayCheckInFor).toHaveBeenCalledTimes(1)
+      expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
+        USER_A,
+        { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
+        MAY_REOPEN,
+      )
+    },
+  )
+
+  it.each([CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR, SESSION_CHECK_IN_ERROR])(
+    'a grant that may write still hears the other refusals as they are (%s)',
+    async (sentence) => {
+      cores.saveDayCheckInFor.mockResolvedValue({ error: sentence })
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'didnt' })
+
+      expect(reply).toEqual({ outcome: 'refused', message: sentence })
+    },
+  )
+
+  it('says so in the tool description', () => {
+    expect(tool('log_check_in').description).toContain(
+      'An event already marked as done can be answered didnt only by a connection that also has the cybond.write permission.',
+    )
   })
 })

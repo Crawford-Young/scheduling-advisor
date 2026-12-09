@@ -41,6 +41,7 @@ vi.mock('@/db/schema', () => ({
     endAt: 'events.endAt',
     fixed: 'events.fixed',
     tracked: 'events.tracked',
+    status: 'events.status',
   },
   calendarPrefs: { userId: 'calendarPrefs.userId', ttlDays: 'calendarPrefs.ttlDays' },
   checkIns: {
@@ -56,6 +57,7 @@ vi.mock('drizzle-orm', () => ({
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
+  ne: vi.fn((col: unknown, val: unknown) => ({ op: 'ne', col, val })),
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
@@ -69,6 +71,7 @@ import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
+  COMPLETED_DIDNT_ERROR,
   FIXED_DIDNT_ERROR,
   saveDayCheckInFor,
 } from '@/server/core/check-ins'
@@ -305,6 +308,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(7)),
         KEEPS_FIXED,
+        { op: 'ne', col: 'events.status', val: 'completed' },
       ],
     })
   })
@@ -369,6 +373,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
         KEEPS_FIXED,
+        { op: 'ne', col: 'events.status', val: 'completed' },
       ],
     })
     expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
@@ -561,4 +566,231 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
     event(new Date(NOW.getTime() + MS_PER_DAY), null)
     expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
   })
+})
+
+// The rule for a caller with no person at the screen: a `didnt` may not set a
+// completed event back to pending unless the caller says it may
+// (`reopenCompleted`, which the MCP tool passes only for a grant that holds
+// cybond.write). A `did`, and a `didnt` on an event that is still pending,
+// are saved either way.
+describe('saveDayCheckInFor with unattended: a didnt on a completed event', () => {
+  const NOW = new Date('2026-12-09T12:00:00.000Z')
+  const UNATTENDED = { unattended: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const DIDNT = { entries: [{ eventId: EVENT_ID, answer: 'didnt' }] }
+  const DID_WITH_NOTE = { entries: [{ eventId: EVENT_ID, answer: 'did', note: 'Felt good' }] }
+  const NOT_COMPLETED = { op: 'ne', col: 'events.status', val: 'completed' }
+
+  function stored(status: 'pending' | 'completed', flags: Record<string, unknown> = {}): void {
+    mockEventWhere.mockResolvedValue([
+      {
+        id: EVENT_ID,
+        seriesId: null,
+        startAt: START,
+        endAt: END,
+        fixed: false,
+        tracked: false,
+        status,
+        ...flags,
+      },
+    ])
+  }
+  /** The conditions of the last status UPDATE, after the owner, the ids and the window. */
+  function extraConditions(): unknown[] {
+    const where = mockUpdateWhere.mock.calls.at(-1)![0] as { args: unknown[] }
+    return where.args.slice(3)
+  }
+  function expectNothingWritten(): void {
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is refused before anything is written: no status UPDATE is sent', async () => {
+    stored('completed')
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: COMPLETED_DIDNT_ERROR,
+    })
+    expectNothingWritten()
+  })
+
+  it('has its own sentence, which names no scope and no time', () => {
+    expect(COMPLETED_DIDNT_ERROR).toBe(
+      'This event is marked as done, so it cannot be marked as not done from here.',
+    )
+  })
+
+  it.each([
+    { unattended: true, reopenCompleted: false },
+    { unattended: true, reopenCompleted: 1 },
+  ])('only exactly reopenCompleted: true lifts it (%o)', async (rules) => {
+    stored('completed')
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, rules as never)).toEqual({
+      error: COMPLETED_DIDNT_ERROR,
+    })
+    expectNothingWritten()
+  })
+
+  it('refuses the whole save when one of several answers is such a didnt', async () => {
+    const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+    const row = { seriesId: null, startAt: START, endAt: END, fixed: false, tracked: false }
+    mockEventWhere.mockResolvedValue([
+      { ...row, id: EVENT_ID, status: 'pending' },
+      { ...row, id: OTHER, status: 'completed' },
+    ])
+
+    const result = await saveDayCheckInFor(
+      USER_B,
+      {
+        entries: [
+          { eventId: EVENT_ID, answer: 'did' },
+          { eventId: OTHER, answer: 'didnt' },
+        ],
+      },
+      UNATTENDED,
+    )
+
+    expect(result).toEqual({ error: COMPLETED_DIDNT_ERROR })
+    expectNothingWritten()
+  })
+
+  it('a didnt on a pending event is saved, and its UPDATE refuses a row completed since the read', async () => {
+    stored('pending')
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+    expect(extraConditions()).toContainEqual(NOT_COMPLETED)
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('a row completed after the read stops the save in the UPDATE: no answer is written', async () => {
+    stored('pending')
+    mockUpdateReturning.mockResolvedValue([])
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: CHECK_IN_WINDOW_ERROR,
+    })
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the same answer saved again', INPUT],
+    ['the note alone changed', DID_WITH_NOTE],
+  ])('a did on a completed event is saved (%s)', async (_what, input) => {
+    stored('completed')
+
+    expect(await saveDayCheckInFor(USER_B, input, UNATTENDED)).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+    expect(extraConditions()).toEqual([])
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('a did on a pending event is saved', async () => {
+    stored('pending')
+
+    expect(await saveDayCheckInFor(USER_B, INPUT, UNATTENDED)).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+  })
+
+  describe('with reopenCompleted', () => {
+    it('the didnt is saved inside the window, with no status condition on its UPDATE', async () => {
+      stored('completed')
+
+      expect(await saveDayCheckInFor(USER_B, DIDNT, MAY_REOPEN)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(extraConditions()).not.toContainEqual(NOT_COMPLETED)
+      expect(extraConditions()).toHaveLength(1)
+      expect(mockInsert).toHaveBeenCalledTimes(1)
+    })
+
+    it('the window still holds', async () => {
+      mockEventWhere.mockResolvedValue([
+        {
+          id: EVENT_ID,
+          seriesId: null,
+          startAt: new Date('2026-10-01T14:00:00Z'),
+          endAt: new Date('2026-10-01T15:00:00Z'),
+          fixed: false,
+          tracked: false,
+          status: 'completed',
+        },
+      ])
+
+      expect(await saveDayCheckInFor(USER_B, DIDNT, MAY_REOPEN)).toEqual({
+        error: CHECK_IN_WINDOW_ERROR,
+      })
+      expectNothingWritten()
+    })
+
+    it('the fixed rule still holds', async () => {
+      stored('completed', { fixed: true })
+
+      expect(await saveDayCheckInFor(USER_B, DIDNT, MAY_REOPEN)).toEqual({
+        error: FIXED_DIDNT_ERROR,
+      })
+      expectNothingWritten()
+    })
+
+    it('does nothing without unattended: the app’s save has no window to hold', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      stored('completed')
+
+      expect(await saveDayCheckInFor(USER_B, DIDNT, { reopenCompleted: true })).toHaveProperty(
+        'data',
+      )
+      expect(mockPrefsWhere).not.toHaveBeenCalled()
+    })
+  })
+
+  it('the fixed rule answers first for a completed event that is fixed and not tracked', async () => {
+    stored('completed', { fixed: true })
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({ error: FIXED_DIDNT_ERROR })
+    expectNothingWritten()
+  })
+
+  it('answers before the session check-in guard, which is not read', async () => {
+    stored('completed')
+    mockCheckInWhere.mockResolvedValue([{ eventId: EVENT_ID }])
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: COMPLETED_DIDNT_ERROR,
+    })
+    expect(mockCheckInWhere).not.toHaveBeenCalled()
+  })
+
+  it.each([undefined, {}, { unattended: false }])(
+    'the app’s save is what it was: a person can mark a completed event as not done (%o)',
+    async (options) => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      stored('completed')
+
+      const result =
+        options === undefined
+          ? await saveDayCheckInFor(USER_B, DIDNT)
+          : await saveDayCheckInFor(USER_B, DIDNT, options)
+
+      expect(result).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
+    },
+  )
 })

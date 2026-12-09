@@ -19,6 +19,7 @@ import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
+  COMPLETED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
   FIXED_DIDNT_ERROR,
@@ -88,7 +89,17 @@ export const WRITE_FAILED = 'Could not save that. Read it back before you try ag
 const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
 /** A `didnt` on an old or a fixed event would hand it to the app's TTL delete: see `CheckInOptions`. */
 const UNATTENDED: CheckInOptions = { unattended: true }
+/**
+ * The same, for a grant that may also change events (`cybond.write`): its
+ * `didnt` may set a completed event back to pending. Any other grant's may not.
+ */
+const UNATTENDED_MAY_REOPEN: CheckInOptions = { unattended: true, reopenCompleted: true }
 const FIXED_REFUSAL: ToolRefusal = { outcome: 'refused', message: FIXED_EVENT_MESSAGE }
+/** The scope that lets a grant change events. A check-in must not stand in for it. */
+const WRITE_SCOPE: McpScope = 'cybond.write'
+/** What a grant without `WRITE_SCOPE` hears when its `didnt` would reopen a completed event. */
+export const REOPEN_SCOPE_MESSAGE = `This connection does not have the ${WRITE_SCOPE} permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.`
+const REOPEN_REFUSAL: ToolRefusal = { outcome: 'refused', message: REOPEN_SCOPE_MESSAGE }
 
 /** The core sentences that mean "a fixed row is in the way". All answer `FIXED_EVENT_MESSAGE`. */
 const FIXED_SENTENCES: readonly string[] = [FIXED_EVENT_ERROR, SERIES_FIXED_ERROR, SERIES_FIXED]
@@ -114,6 +125,8 @@ type CoreData<Result> = Extract<Result, { data: unknown }>['data']
 function write<Data>(result: CoreResult<Data>): ToolReply<Data> {
   if ('error' in result && typeof result.error === 'string') {
     if (FIXED_SENTENCES.includes(result.error)) return FIXED_REFUSAL
+    // Only a grant without the write scope is held to the rule, so the answer names that scope.
+    if (result.error === COMPLETED_DIDNT_ERROR) return REOPEN_REFUSAL
     // The occurrences did change, so the caller must hear it; it is still our failure.
     if (result.error === SERIES_UPDATE_ERROR) return { outcome: 'error', message: result.error }
   }
@@ -467,7 +480,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'log_check_in',
     title: 'Log check-in',
-    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. A fixed event that is not tracked can be answered did, never didnt. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
+    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. Only an event that has started, and that ended no more than ${CHECK_IN_WINDOW_DAYS} days ago and inside the person's own auto-delete window, can be checked in here; for any other, ask the person to check in in the Cybond app. A fixed event that is not tracked can be answered did, never didnt. An event already marked as done can be answered didnt only by a connection that also has the ${WRITE_SCOPE} permission. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
     scope: 'cybond.checkins',
     // Destructive: the answer saved before is overwritten and not kept.
     annotations: annotations(true, true),
@@ -486,7 +499,14 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         answer: input.answer,
         ...(input.note === undefined ? {} : { note: input.note }),
       }
-      const reply = write(await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED))
+      // A check-in is not an edit: only a grant that may change events may
+      // take a completed event's status back down. Two calls, each with its
+      // own constant, so the boundary scan can read both.
+      const reply = write(
+        actor.scopes.includes(WRITE_SCOPE)
+          ? await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_MAY_REOPEN)
+          : await saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED),
+      )
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
     },
