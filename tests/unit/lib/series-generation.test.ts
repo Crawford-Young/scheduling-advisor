@@ -424,6 +424,40 @@ describe('generateSeriesSeeds — dedupe (existingStartAtMs)', () => {
   })
 })
 
+describe('generateSeriesSeeds — kept fixed occurrences (keptStartAts, #285)', () => {
+  const window: GenerationWindow = {
+    from: new Date('2026-01-05T00:00:00.000Z'),
+    to: new Date('2026-01-09T00:00:00.000Z'),
+  }
+
+  it('skips a slot on a local day that already holds a kept occurrence, at any time of day', () => {
+    // The rule moved from 09:00 to 10:00; the occurrence kept on Jan 6 is still at 09:00.
+    const series = makeSeries({ freq: 'daily', startMinutes: 600 })
+    const keptStartAts = [new Date('2026-01-06T09:00:00.000Z')]
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts }))).toEqual([
+      iso('2026-01-05T10:00:00.000Z'),
+      iso('2026-01-07T10:00:00.000Z'),
+      iso('2026-01-08T10:00:00.000Z'),
+    ])
+  })
+
+  it('reads the day in the series’ own time zone', () => {
+    // 03:00 UTC on Jan 7 is 22:00 on Jan 6 in New York: Jan 6 is the day held.
+    const series = makeSeries({ freq: 'daily', startMinutes: 600, timeZone: NY })
+    const keptStartAts = [new Date('2026-01-07T03:00:00.000Z')]
+    expect(starts(generateSeriesSeeds({ series, window, keptStartAts }))).toEqual([
+      iso('2026-01-05T15:00:00.000Z'),
+      iso('2026-01-07T15:00:00.000Z'),
+      iso('2026-01-08T15:00:00.000Z'),
+    ])
+  })
+
+  it('skips nothing when no occurrence was kept', () => {
+    const series = makeSeries({ freq: 'daily', startMinutes: 600 })
+    expect(generateSeriesSeeds({ series, window, keptStartAts: [] })).toHaveLength(4)
+  })
+})
+
 describe('generateSeriesSeeds — DST (America/New_York)', () => {
   it('keeps wall-clock startMinutes across the spring-forward boundary', () => {
     // Spring forward: 2026-03-08 02:00 local. Daily 05:00 local.

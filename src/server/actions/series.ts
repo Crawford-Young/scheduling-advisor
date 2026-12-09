@@ -1,10 +1,12 @@
 'use server'
 import {
+  countKeptFixedOccurrencesFor,
   createDaySeriesFor,
   createSeriesFor,
   deleteSeriesFor,
   updateSeriesFor,
   type DeleteSeriesResult,
+  type KeptFixedCountResult,
   type SeriesResult,
 } from '@/server/core/series'
 import { sessionUserId } from '@/server/session-user'
@@ -37,4 +39,14 @@ export async function deleteSeries(input: unknown): Promise<DeleteSeriesResult> 
   const userId = await sessionUserId()
   if (typeof userId !== 'string') return userId
   return deleteSeriesFor(userId, input)
+}
+
+/**
+ * How many of one of the session user's series' upcoming occurrences a rule
+ * change or "delete future" keeps because each is fixed on its own (#285).
+ */
+export async function countKeptFixedOccurrences(input: unknown): Promise<KeptFixedCountResult> {
+  const userId = await sessionUserId()
+  if (typeof userId !== 'string') return userId
+  return countKeptFixedOccurrencesFor(userId, input)
 }

@@ -23,6 +23,7 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    fixed: 'events.fixed',
   },
 }))
 
@@ -290,6 +291,40 @@ describe('generateEventsForSeries', () => {
       (mockInsertValues.mock.calls[0]?.[0] as Array<Record<string, unknown>> | undefined) ?? []
     const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
     expect(starts).not.toContain('2026-01-05T10:00:00.000Z')
+  })
+
+  it('with skipFixedDays, leaves alone a day that holds a fixed occurrence of the series (#285)', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    // The rule moved to 10:00; a fixed occurrence stayed on Monday the 12th at 09:00.
+    const series = makeSeriesRow({ id: 'series-1' })
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T09:00:00.000Z'), fixed: true },
+      // One that is not fixed holds only its own instant, as before.
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: false },
+    ])
+
+    await generateEventsForSeries(series, now, undefined, { skipFixedDays: true })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).toContain('2026-01-05T10:00:00.000Z')
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+    expect(mockSelect).toHaveBeenCalledWith({ startAt: events.startAt, fixed: events.fixed })
+  })
+
+  it('without skipFixedDays, a fixed occurrence holds only its own instant: the sweep', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z')
+    const series = makeSeriesRow({ id: 'series-1' })
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T09:00:00.000Z'), fixed: true },
+    ])
+
+    await generateEventsForSeries(series, now)
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).toContain('2026-01-12T10:00:00.000Z')
   })
 
   it('generates into a caller-supplied window, past days included (#26 day series)', async () => {
