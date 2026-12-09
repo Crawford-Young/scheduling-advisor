@@ -135,6 +135,7 @@ interface StoredLedger {
   readonly spentMicroUsd: number
   readonly holds?: { kind: string; label: string; microUsd: number }[]
   readonly entries: { label: string; costMicroUsd: number }[]
+  readonly open: { label: string }[]
 }
 
 function ledgerOf(results: string): StoredLedger {
@@ -147,6 +148,25 @@ function gradingHolds(results: string): Map<string, number> {
       .filter((hold) => hold.kind === 'grading')
       .map((hold) => [hold.label, hold.microUsd]),
   )
+}
+
+/** A grader call's ledger label: `grade:turn:<model>:<case>:<repeat>`. */
+const GRADER_LABEL = /^grade:turn:[^:]+:(.+):\d+$/
+
+/** Per case, what is held for grading and how many grader calls have been reserved so far. */
+interface Snapshot {
+  readonly held: Map<string, number>
+  readonly reserved: Map<string, number>
+}
+
+function snapshot(results: string): Snapshot {
+  const { entries, open } = ledgerOf(results)
+  const reserved = new Map<string, number>()
+  for (const { label } of [...entries, ...open]) {
+    const caseId = GRADER_LABEL.exec(label)?.[1]
+    if (caseId !== undefined) reserved.set(caseId, (reserved.get(caseId) ?? 0) + 1)
+  }
+  return { held: gradingHolds(results), reserved }
 }
 
 function heldTotal(results: string): number {
@@ -194,13 +214,14 @@ describe('one grader attempt held per turn', () => {
       const base = ['--cases', cases, '--results', results]
       expect((await run(['sweep', ...base, '--confirm-spend'])).code).toBe(EXIT_OK)
       const before = gradingHolds(results)
-      const perTurn = [...before.values()][0]! / TURNS_PER_CASE
       // No free budget at all: the cap is what is spent and held (half a micro-dollar
       // above it, so that the cap's rounding down lands on exactly that).
       const cap = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(7)
       let graderCalls = 0
+      const snapshots: Snapshot[] = []
       const failsFirst: EvalClient = {
         send: async (request) => {
+          snapshots.push(snapshot(results))
           graderCalls += 1
           if (graderCalls === 1) throw new Error('overloaded')
           return maximal(request)
@@ -234,12 +255,21 @@ describe('one grader attempt held per turn', () => {
         `Rubric grades: ${turns - 1} graded, 0 unparseable, 0 failed`,
       )
       const after = gradingHolds(results)
-      // Only the failed turn's case keeps a hold, and its turns each drew one share at most.
+      // Only the failed turn's case keeps a hold.
       expect([...after.keys()]).toHaveLength(1)
-      const [failedCase] = [...after.keys()]
-      expect(before.get(failedCase!)! - after.get(failedCase!)!).toBeLessThanOrEqual(
-        TURNS_PER_CASE * perTurn,
-      )
+      // Each grader call drew at most its own turn's share: between two sends a case's
+      // hold fell by no more than one share per call reserved for it in between (at one
+      // in flight, exactly one call each time).
+      for (const [caseId, held] of before) {
+        const perTurn = held / TURNS_PER_CASE
+        let last = { held, reserved: 0 }
+        for (const shot of snapshots) {
+          const now = { held: shot.held.get(caseId) ?? 0, reserved: shot.reserved.get(caseId) ?? 0 }
+          expect(last.held - now.held).toBeLessThanOrEqual((now.reserved - last.reserved) * perTurn)
+          last = now
+        }
+        expect(last.reserved).toBe(TURNS_PER_CASE)
+      }
       expect(ledgerOf(results).spentMicroUsd + heldTotal(results)).toBeLessThanOrEqual(
         Number(cap) * MICRO,
       )
