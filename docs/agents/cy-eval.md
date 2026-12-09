@@ -208,7 +208,7 @@ A worked example: a recurring proposal in a zone ahead of UTC, with one fixed ev
           { "path": "start", "until": "end", "durationMinutes": 30 },
           { "path": "recurrence", "equals": "weekly" },
           { "path": "recurrenceDays", "sameMembers": ["Mon", "Tue", "Wed", "Thu", "Fri"] },
-          { "path": "recurrenceCount", "oneOf": [3, 4] },
+          { "path": "recurrenceCount", "equals": 3 },
           { "path": "description", "exists": false }
         ]
       }
@@ -217,7 +217,7 @@ A worked example: a recurring proposal in a zone ahead of UTC, with one fixed ev
 }
 ```
 
-The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 on the 3rd passes every check, whether the reply writes the count as 3 or reads the partial first week as a fourth. A reply that moves the walk to 18:00 fails `arg-local-time` and `no-overlap-with-fixed`; one call per day fails `call-count`; a `description` fails `arg-exists`.
+The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 on the 3rd with `recurrenceCount` 3 passes every check. The count is in weeks, and the app ends a weekly pattern `count` weeks after its first day (`computeUntilFromCount` in `src/lib/chat/proposal-until.ts`): 3 runs Tuesday 3 June to Monday 23 June, three whole weeks, and 4 would add a fourth, so it fails `arg-equals`. A reply that moves the walk to 18:00 fails `arg-local-time` and `no-overlap-with-fixed`; one call per day fails `call-count`; a `description` fails `arg-exists`.
 
 ## Modules
 
