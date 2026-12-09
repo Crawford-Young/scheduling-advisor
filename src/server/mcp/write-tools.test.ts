@@ -48,6 +48,7 @@ import {
 import {
   CHECK_IN_WINDOW_ERROR,
   COMPLETED_DIDNT_ERROR,
+  GOAL_DONE_CHECK_IN_ERROR,
   FIXED_DIDNT_ERROR,
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
@@ -69,6 +70,7 @@ import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool, ToolAnswer } from '@/server/mcp/tool'
 import {
   FIXED_EVENT_MESSAGE,
+  GOAL_CHECK_IN_SCOPE_MESSAGE,
   GOAL_DONE_EVENT_MESSAGE,
   WRITE_FAILED,
   WRITE_TOOLS,
@@ -614,7 +616,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'didnt' }] },
-      { unattended: true, reopenCompleted: true },
+      { unattended: true, reopenCompleted: true, goalDoneEvent: true },
     )
     expect(answer).toEqual({
       outcome: 'ok',
@@ -630,7 +632,7 @@ describe('log_check_in', () => {
     expect(cores.saveDayCheckInFor).toHaveBeenCalledWith(
       USER_A,
       { entries: [{ eventId: A_EVENT, answer: 'did', note: 'Felt off' }] },
-      { unattended: true, reopenCompleted: true },
+      { unattended: true, reopenCompleted: true, goalDoneEvent: true },
     )
     expect(JSON.stringify(answer)).not.toContain('Felt off')
   })
@@ -1493,7 +1495,7 @@ describe('update_event clearing a field', () => {
 // core holds the rule; the tool lifts it only for a grant that may write.
 describe('log_check_in on a completed event', () => {
   const STRICT = { unattended: true }
-  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true, goalDoneEvent: true }
   const SAVED = { data: { savedAt: '2026-12-09T02:00:00.000Z' } }
   const REOPEN_MESSAGE =
     'This connection does not have the cybond.write permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.'
@@ -1567,6 +1569,26 @@ describe('log_check_in on a completed event', () => {
   it('says so in the tool description', () => {
     expect(tool('log_check_in').description).toContain(
       'An event already marked as done can be answered didnt only by a connection that also has the cybond.write permission.',
+    )
+  })
+
+  it.each(WITHOUT_WRITE)(
+    'with %s, a goal’s done event is refused naming the scope that is missing',
+    async (_what, actor) => {
+      cores.saveDayCheckInFor.mockResolvedValue({ error: GOAL_DONE_CHECK_IN_ERROR })
+
+      const reply = await run('log_check_in', { eventId: A_EVENT, answer: 'did' }, actor)
+
+      expect(reply).toEqual({ outcome: 'refused', message: GOAL_CHECK_IN_SCOPE_MESSAGE })
+      expect(GOAL_CHECK_IN_SCOPE_MESSAGE).toBe(
+        'This connection does not have the cybond.write permission, which checking in an event that marks a goal as done needs. Reconnect Cybond and allow it, or ask the person to check in in the Cybond app.',
+      )
+    },
+  )
+
+  it('the description says a goal’s done event needs the write permission', () => {
+    expect(tool('log_check_in').description).toContain(
+      'An event that marks a goal as done can be checked in only by a connection that also has the cybond.write permission.',
     )
   })
 })
