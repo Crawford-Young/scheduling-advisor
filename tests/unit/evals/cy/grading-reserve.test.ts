@@ -465,11 +465,22 @@ describe('one fit figure', () => {
     return file
   }
 
-  it('measure prints the measured total a dry sweep prints, and the verdict the sweep acts on', async () => {
+  /** The smoke grading `measure` adds to the sweep's figure (smoke runs first, from the same cap), in micro-dollars. */
+  async function smokeMicro(
+    shape: readonly string[],
+    config: EvalConfig = CONFIG,
+  ): Promise<number> {
+    const measure = await run(['measure', ...shape, '--results', resultsDir()], undefined, config)
+    return Math.round(dollars(measure.lines, 'Smoke grading:') * MICRO)
+  }
+
+  it('measure prints the measured total a dry sweep prints, and the verdict the sweep acts on once smoke is paid', async () => {
     const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--results']
     const open = await run(['sweep', ...shape, resultsDir()])
     const total = dollars(open.lines, 'Measured total:')
     const margin = dollars(open.lines, 'In-flight margin:')
+    const smoke = (await smokeMicro(shape.slice(0, -1))) / MICRO
+    expect(smoke).toBeGreaterThan(0)
     const below = (Math.floor((total + margin) * 10_000) / 10_000 - 0.0001).toFixed(4)
     const above = (Math.ceil((total + margin) * 10_000) / 10_000).toFixed(4)
 
@@ -478,7 +489,9 @@ describe('one fit figure', () => {
       [above, FITS, EXIT_OK],
     ] as const) {
       const sweep = await run(['sweep', ...shape, resultsDir(), '--cap-usd', cap])
-      const measure = await run(['measure', ...shape, resultsDir(), '--cap-usd', cap])
+      // The same cap with the smoke's spend on top: what is left for the sweep once smoke has run.
+      const measureCap = (Number(cap) + smoke).toFixed(4)
+      const measure = await run(['measure', ...shape, resultsDir(), '--cap-usd', measureCap])
 
       expect(sweep.code).toBe(code)
       expect(dollars(measure.lines, 'Measured total:')).toBe(total)
@@ -573,10 +586,12 @@ describe('one fit figure', () => {
 
     it('the forecast says fits and the sweep sends every turn', async () => {
       const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
-      const cap = capAt(await forecastMicro(shape))
+      const forecast = await forecastMicro(shape)
+      const cap = capAt(forecast)
+      const measureCap = capAt(forecast + (await smokeMicro(shape, SHAPE)))
 
       const measure = await run(
-        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', cap],
+        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', measureCap],
         undefined,
         SHAPE,
       )
@@ -593,10 +608,12 @@ describe('one fit figure', () => {
 
     it('one micro-dollar below, the forecast says it does not fit and nothing is sent', async () => {
       const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
-      const cap = capAt((await forecastMicro(shape)) - 1)
+      const forecast = await forecastMicro(shape)
+      const cap = capAt(forecast - 1)
+      const measureCap = capAt(forecast + (await smokeMicro(shape, SHAPE)) - 1)
 
       const measure = await run(
-        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', cap],
+        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', measureCap],
         undefined,
         SHAPE,
       )

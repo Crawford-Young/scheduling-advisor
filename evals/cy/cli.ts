@@ -14,6 +14,7 @@ import { loadCases, type EvalCase } from './case-schema'
 import {
   API_KEY_ENV,
   EVAL_CONFIG,
+  SMOKE_CASES,
   evalConfigSchema,
   redactKey,
   requirePrices,
@@ -42,6 +43,13 @@ import {
 import { KEY_CHECK_MODE, runKeyCheck } from './key-check'
 import { PROBE_MODE, runProbe } from './probe'
 import { checkLine, checkSummaryLines, type CheckLine } from './check-summary'
+import {
+  NULL_REPLY,
+  oracleReply,
+  pickSmokeCases,
+  smokeFailures,
+  type SmokeSetResult,
+} from './oracle'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
   meanInterval,
@@ -74,10 +82,12 @@ export const EXIT_OK = 0
 export const EXIT_REFUSED = 1
 /** The spend cap was reached, or a request was billed above its reservation. */
 export const EXIT_CAP_REACHED = 2
+/** The smoke run's verdict is STOP: the runner stops here and reports. */
+export const EXIT_SMOKE_STOP = 3
 /** Ended by SIGINT or SIGTERM while requests were in flight. */
 export const EXIT_INTERRUPTED = 130
 
-const MODES = ['measure', 'sweep', 'grade'] as const
+const MODES = ['measure', 'smoke', 'sweep', 'grade'] as const
 type Mode = (typeof MODES)[number]
 
 /** Enough to see one cache write and whether the requests after it read the cache. */
@@ -94,12 +104,13 @@ const MEASURE_FILE = 'measure.jsonl'
 const TURNS_FILE = 'turns.jsonl'
 const CHECKS_FILE = 'checks.jsonl'
 const GRADES_FILE = 'grades.jsonl'
+const SMOKE_FILE = 'smoke.jsonl'
 const MEASUREMENT_FILE = 'measurement.json'
 const MEASUREMENT_VERSION = 1
 /** The stated margin over the measured p95 that a case's hold is sized at; a request is always reserved at its full worst case. */
 const MEASURED_MARGIN = 1.5
 /** Files only a spending run writes: with one present, a missing ledger is refused. */
-const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
+const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE, SMOKE_FILE] as const
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
 /** A fit verdict carries what it assumes: the margin covers bills at their plan, not every failure. */
 const FITS_VERDICT =
@@ -123,10 +134,11 @@ export interface ProcessHooks {
   exit(code: number): unknown
 }
 
-const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
+const USAGE = `Usage: just cy-eval <measure|smoke|sweep|grade|${PROBE_MODE}> [flags]
        just cy-eval ${KEY_CHECK_MODE} <dir>
 
   measure  ${MEASURE_REQUESTS} requests on one model with the same prefix and one grader request: usage, whether each prefix cached, the sweep forecast
+  smoke    up to ${SMOKE_CASES} cases graded with an oracle reply and with an empty one, no model turns: PASS, or STOP (exit ${EXIT_SMOKE_STOP})
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
   ${PROBE_MODE}    one request with a credential that is not a key: does the harness reach the API from here? No flags, no spend
@@ -270,6 +282,8 @@ interface ModePlan {
   readonly prepare: () => void
   readonly onRecord: (record: TaskRecord) => void | Promise<void>
   readonly report: (records: readonly TaskRecord[], ledger: SpendLedger) => Promise<string[]>
+  /** The exit code of a run that sent everything it planned, once `report` has run; EXIT_OK when absent. */
+  readonly exitCode?: () => number
 }
 
 interface RunContext {
@@ -920,6 +934,8 @@ function sweepForecast(
   plan: ModePlan,
   view: LedgerView,
   scale: number,
+  /** What a smoke run before the sweep is forecast to spend: `measure` counts it, a sweep (run after it) does not. */
+  smokeMicro = 0,
 ): SweepForecast {
   const attempts = 1 + ctx.config.maxRetries
   const blocks = [...plan.blocks!]
@@ -965,7 +981,8 @@ function sweepForecast(
         Math.round(view.heldUsd * MICRO_PER_USD) +
         turnsMicro +
         gradingMicro +
-        marginMicro <=
+        marginMicro +
+        smokeMicro <=
       Math.round(view.capUsd * MICRO_PER_USD)
   }
   return {
@@ -995,11 +1012,58 @@ function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerVie
   return lines
 }
 
-/** The sweep forecast as `measure` prints it: the figures and the verdict a dry sweep of the same shape gives. */
+/**
+ * What the smoke run before the sweep is forecast to spend, in micro-dollars, and the line that
+ * says how: one grader call per set and case, counted at `SMOKE_CASES` cases however many the
+ * cases found give an oracle, at the measured grader call x the margin, or while the grader is
+ * not measured at the largest worst case of a planned smoke call.
+ */
+async function smokeForecast(ctx: RunContext): Promise<{ micro: number; line: string }> {
+  const plan = await planSmoke({ ...ctx, out: () => undefined })
+  if (plan.tasks.length === 0) {
+    return {
+      micro: 0,
+      line: `Smoke grading: ${usd(0)} (no case has an oracle reply that passes its own checks: smoke would send nothing)`,
+    }
+  }
+  const measured = measuredGraderMicro(ctx)
+  const perCall =
+    measured ??
+    Math.max(
+      ...plan.tasks.map(({ request }) =>
+        worstCaseMicroUsd(
+          requirePrices(ctx.config, [request.model])[request.model]!,
+          request.estimatedInputTokens,
+          request.maxOutputTokens,
+        ),
+      ),
+    )
+  const calls = SMOKE_SETS.length * SMOKE_CASES
+  const basis =
+    measured === null
+      ? 'the largest worst case of a planned smoke grader call, the grader not being measured'
+      : `the measured grader call x ${MEASURED_MARGIN}`
+  return {
+    micro: calls * perCall,
+    line: `Smoke grading: ${microUsd(calls * perCall)} (${calls} grader call(s) x ${microUsd(perCall)}: ${basis}; counted at ${SMOKE_CASES} case(s) whether or not that many have an oracle reply)`,
+  }
+}
+
+/**
+ * The sweep forecast as `measure` prints it: the figures a dry sweep of the same shape gives, and
+ * a verdict that also counts the smoke run, which is paid from the same cap before the sweep.
+ */
 async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[]> {
   const { options, cases } = ctx
   const planned = options.casesPlanned ?? cases.length
-  const forecast = sweepForecast(ctx, await planSweep(ctx), view, planned / cases.length)
+  const smoke = await smokeForecast(ctx)
+  const forecast = sweepForecast(
+    ctx,
+    await planSweep(ctx),
+    view,
+    planned / cases.length,
+    smoke.micro,
+  )
   const scaled =
     planned === cases.length
       ? ''
@@ -1008,9 +1072,10 @@ async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[
     `Sweep forecast for ${planned} case(s) x ${options.sweepModels.length} model(s) x ${options.repeats} repeat(s) (what a dry sweep prints${scaled}):`,
     `  Sweep turns: ${usd(forecast.worstTurns)} (worst case: every request and retry charged its full reservation)`,
     ...forecastLines(ctx, forecast, view).map((line) => `  ${line}`),
+    `  ${smoke.line}`,
     forecast.measured === undefined
       ? 'Sweep fit: not measured yet, so there is no verdict: the worst case total above is not what a sweep is refused on.'
-      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? FITS_VERDICT : 'does NOT fit'}`,
+      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${microUsd(smoke.micro)} smoke grading + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? FITS_VERDICT : 'does NOT fit'}`,
   ]
 }
 
@@ -1288,8 +1353,115 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   }
 }
 
+const SMOKE_SETS = ['oracle', 'null'] as const
+type SmokeSet = (typeof SMOKE_SETS)[number]
+
+function idList(cases: readonly EvalCase[]): string {
+  return cases.length === 0 ? 'none' : cases.map((evalCase) => evalCase.id).join(', ')
+}
+
+/**
+ * The smoke run: the picked cases' oracle replies and the null reply, through
+ * the same checks and the same grader call as a sweep's turns, paid from the
+ * same ledger. No model turn is sent, and nothing is resumed: a re-run sends
+ * every call again and is judged on its own calls only.
+ */
+async function planSmoke(ctx: RunContext): Promise<ModePlan> {
+  const { config, cases } = ctx
+  const oracles = new Map<string, ModelResponse>()
+  const failsOwnChecks = new Set<string>()
+  for (const evalCase of cases) {
+    const reply = oracleReply(evalCase)
+    if (reply === null) continue
+    if ((await runDeterministicChecks(evalCase, reply)).pass) oracles.set(evalCase.id, reply)
+    else failsOwnChecks.add(evalCase.id)
+  }
+  const { picked, skipped } = pickSmokeCases(cases, (c) => oracles.has(c.id), SMOKE_CASES)
+  const tasks: EvalTask[] = []
+  const passed: Record<SmokeSet, number> = { oracle: 0, null: 0 }
+  /** Per task key, whether its reply passed the deterministic checks. */
+  const checked = new Map<string, boolean>()
+  for (const set of SMOKE_SETS) {
+    for (const evalCase of picked) {
+      const reply = set === 'oracle' ? oracles.get(evalCase.id)! : NULL_REPLY
+      const { pass } = await runDeterministicChecks(evalCase, reply)
+      if (pass) passed[set] += 1
+      const key = `smoke:${set}:${evalCase.id}`
+      checked.set(key, pass)
+      // No draw: paid from free budget, reserved at its full worst case like every request.
+      tasks.push({
+        key,
+        meta: { set, caseId: evalCase.id },
+        request: graderRequest(ctx, evalCase, reply),
+      })
+    }
+  }
+  ctx.out(`Smoke cases: ${picked.length} picked of ${SMOKE_CASES} wanted: ${idList(picked)}`)
+  if (picked.length < SMOKE_CASES) {
+    ctx.out(
+      `Fewer than ${SMOKE_CASES} cases have an oracle reply that passes its own checks: the smoke runs on ${picked.length}.`,
+    )
+  }
+  ctx.out(`Skipped, no oracle reply: ${idList(skipped.filter((c) => !failsOwnChecks.has(c.id)))}`)
+  ctx.out(
+    `Skipped, oracle reply fails its own checks: ${idList(skipped.filter((c) => failsOwnChecks.has(c.id)))}`,
+  )
+  ctx.out(
+    `Deterministic checks (no model): oracle ${passed.oracle} of ${picked.length} pass, null ${passed.null} of ${picked.length} pass`,
+  )
+  ctx.out('A re-run sends every smoke grader call again: there is no resume.')
+
+  let stop = false
+  return {
+    tasks,
+    models: [config.graderModel],
+    concurrency: ctx.options.concurrency,
+    prepare: () => undefined,
+    onRecord: (record) => {
+      const outcome = record.response
+        ? parseGrade(record.response.text)
+        : { status: 'failed' as const }
+      ctx.append(
+        SMOKE_FILE,
+        recordLine(record, {
+          pass: checked.get(record.key),
+          graderModel: record.model,
+          graderServedModel: record.response?.servedModel,
+          ...outcome,
+        }),
+      )
+    },
+    report: async (records) => {
+      const lines: string[] = []
+      const result = (set: SmokeSet): SmokeSetResult => {
+        // Only this run's calls: an earlier run's lines in smoke.jsonl are never counted.
+        const scores = records.flatMap(({ response, model, meta }) => {
+          if (meta.set !== set || response === undefined) return []
+          // A grade another model served is not this grader's: the reply counts as ungraded.
+          if (response.servedModel !== undefined && response.servedModel !== model) return []
+          const outcome = parseGrade(response.text)
+          if (outcome.status !== 'graded') return []
+          const rubric = Object.values(rubricScoresSchema.parse(outcome.grade))
+          return [rubric.reduce((sum, value) => sum + value, 0) / rubric.length]
+        })
+        const pass = { passed: passed[set], total: picked.length }
+        lines.push(
+          `Smoke ${set}: pass ${intervalText(wilsonInterval(pass), false)} (${pass.passed} of ${pass.total} replies), judge score ${intervalText(meanInterval(scores), false)} (${scores.length} grade(s))`,
+        )
+        return { pass, scores }
+      }
+      const failures = smokeFailures(result('oracle'), result('null'))
+      stop = failures.length > 0
+      lines.push(`Smoke verdict: ${stop ? `STOP: ${failures.join('; ')}` : 'PASS'}`)
+      return lines
+    },
+    exitCode: () => (stop ? EXIT_SMOKE_STOP : EXIT_OK),
+  }
+}
+
 const PLANNERS: Readonly<Record<Mode, (ctx: RunContext) => Promise<ModePlan>>> = {
   measure: planMeasure,
+  smoke: planSmoke,
   sweep: planSweep,
   grade: planGrade,
 }
@@ -1480,7 +1652,7 @@ async function run(
       out(`Spend cap reached: ${unsent} request(s) not sent${retries}. ${kept}`)
       return EXIT_CAP_REACHED
     }
-    return EXIT_OK
+    return plan.exitCode?.() ?? EXIT_OK
   } finally {
     for (const signal of STOP_SIGNALS) deps.proc.off(signal, onSignal)
     if (!ledger.close()) {

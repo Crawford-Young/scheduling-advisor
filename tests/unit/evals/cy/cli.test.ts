@@ -225,7 +225,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
   it('prints the usage for --help and for no mode', async () => {
     const h = harness()
     expect(await h.run(['--help'])).toBe(EXIT_OK)
-    expect(h.output()).toContain('just cy-eval <measure|sweep|grade|probe>')
+    expect(h.output()).toContain('just cy-eval <measure|smoke|sweep|grade|probe>')
     expect(await h.run([])).toBe(EXIT_REFUSED)
     expect(h.keysGiven).toEqual([])
   })
@@ -647,7 +647,7 @@ describe('cy-eval measure', () => {
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
     expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
     expect(h.output()).toMatch(
-      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} smoke grading \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
     )
   })
 

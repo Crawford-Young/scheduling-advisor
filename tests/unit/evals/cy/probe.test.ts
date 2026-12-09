@@ -284,12 +284,12 @@ describe('cy-eval probe: a client that cannot be built', () => {
 })
 
 describe('cy-eval --help', () => {
-  it('lists probe beside the three spending modes', async () => {
+  it('lists probe beside the four spending modes', async () => {
     const { code, text, sent } = await probe(UNAUTHORIZED, {}, ['--help'])
 
     expect(code).toBe(EXIT_OK)
     expect(sent).toEqual([])
-    expect(text).toContain('<measure|sweep|grade|probe>')
+    expect(text).toContain('<measure|smoke|sweep|grade|probe>')
     expect(text).toMatch(/\n {2}probe {2,}one request with a credential that is not a key/)
   })
 })
