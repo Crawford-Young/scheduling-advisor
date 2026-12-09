@@ -4,9 +4,10 @@ import { describe, expect, it } from 'vitest'
 
 // cybond-specs#39 slice 1: goals, measures and their entries are the owner's
 // private data. No friend, profile, search or Cy module reads them (sharing is
-// slice 5, through one field-by-field query; Cy's read tool is slice 4), so
-// none of those modules may import the owner-only goal modules or name the
-// goal tables from the schema. The check is import-based rather than a bare
+// slice 5, through one field-by-field query), so none of those modules may
+// import the owner-only goal modules or name the goal tables from the schema.
+// Cy's read tool (slice 4) arrives only through `src/server/queries/cy-goals.ts`,
+// a session-bound module whose shapes are built field by field. The check is import-based rather than a bare
 // word match, so prose such as "your goals" in a prompt never trips it.
 
 const ROOT = path.resolve(__dirname, '../..')
@@ -93,6 +94,21 @@ describe('goals privacy', () => {
     expect(offending).toEqual([])
   })
 
+  it("Cy's one goal read is a plain, session-bound module that takes no user id", () => {
+    const source = readFileSync(path.join(ROOT, 'src/server/queries/cy-goals.ts'), 'utf8')
+    expect(source).not.toMatch(/['"]use server['"]/)
+    expect(source).not.toMatch(/\buserId\b\s*[:,)]/)
+    expect(source).not.toMatch(/from\s*['"]@\/db(?:\/schema)?['"]/)
+    expect(source).toMatch(/export async function getCyGoals\(\)/)
+  })
+
+  it('only the chat tools module reads goals for Cy', () => {
+    const readers = CROSS_USER_AND_CY_PATHS.flatMap(sourceFiles)
+      .filter((file) => /['"]@\/server\/queries\/cy-goals['"]/.test(readFileSync(file, 'utf8')))
+      .map((file) => path.relative(ROOT, file))
+    expect(readers).toEqual(['src/lib/chat/tools.ts'])
+  })
+
   it.each([
     "import { getGoals } from '@/server/queries/goals'",
     "import { createGoal } from '@/server/actions/goals'",
@@ -116,6 +132,8 @@ describe('goals privacy', () => {
     "import { events, users } from '@/db/schema'",
     "import { goalsLabel } from '@/lib/copy'",
     "import { computeTargetStatus } from '@/lib/goals/status'",
+    // Cy's one read (slice 4): the field-by-field, session-bound query module.
+    "import { getCyGoals } from '@/server/queries/cy-goals'",
   ])('the scan ignores %s', (source) => {
     expect(goalReach(source)).toBeNull()
   })

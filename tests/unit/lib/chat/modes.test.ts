@@ -28,6 +28,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -47,6 +48,7 @@ describe('mode registry (habits model)', () => {
     const expectedTools = CHAT_TOOL_NAMES.filter((t) => t !== 'createEvent' && t !== 'createEvents')
     expect([...m.toolNames].sort()).toEqual([...expectedTools].sort())
     expect(m.toolNames).toContain('proposeEvent')
+    expect(m.toolNames).toContain('getGoals')
     expect(m.toolNames).not.toContain('createEvent')
     expect(m.toolNames).not.toContain('createEvents')
     expect(m).toMatchObject({ persisted: true, historyLimit: 50, maxSteps: 5 })

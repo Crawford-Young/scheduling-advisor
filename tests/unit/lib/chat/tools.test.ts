@@ -31,6 +31,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -47,6 +48,7 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
+import { getCyGoals } from '@/server/queries/cy-goals'
 
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
@@ -86,10 +88,43 @@ describe('buildChatTools (habits model)', () => {
     mockLimit.mockResolvedValue([{ fixed: false }])
   })
 
-  it('exposes exactly the 11 tools, getHabits included and no habit create tool', () => {
+  it('exposes exactly the 12 tools, getHabits and getGoals included and no habit create tool', () => {
     expect(Object.keys(buildChatTools('u1', 'UTC')).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(11)
+    expect(CHAT_TOOL_NAMES).toHaveLength(12)
     expect(CHAT_TOOL_NAMES).toContain('getHabits')
+    expect(CHAT_TOOL_NAMES).toContain('getGoals')
+  })
+
+  // cybond-specs#39 slice 4: Cy reads goals through one session-bound query.
+  describe('getGoals', () => {
+    const OWN_GOALS = {
+      today: '2027-02-15',
+      goals: [
+        {
+          title: 'Lighter by spring',
+          status: 'On track',
+          progressPercent: 52,
+          targetDate: null,
+          targets: [],
+        },
+      ],
+      measures: [],
+    }
+
+    it("returns the session user's goals as the query built them, and takes no input", async () => {
+      vi.mocked(getCyGoals).mockResolvedValueOnce(OWN_GOALS)
+      // A model-sent user id is not an input: the query binds the session user itself.
+      const result = await execute(buildChatTools('u1', 'UTC'), 'getGoals', { userId: 'u2' })
+      expect(result).toEqual(OWN_GOALS)
+      expect(getCyGoals).toHaveBeenCalledWith()
+    })
+
+    it('answers an error, not an empty list, when there is no session', async () => {
+      vi.mocked(getCyGoals).mockResolvedValueOnce(null)
+      await expect(execute(buildChatTools('u1', 'UTC'), 'getGoals', {})).resolves.toEqual({
+        error: 'Not signed in',
+      })
+    })
   })
 
   it('no longer exposes any killed task/habit/goal/check-in tool', () => {
