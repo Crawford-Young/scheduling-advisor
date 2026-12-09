@@ -260,6 +260,9 @@ const gradeLineSchema = z.object({
   graderModel: z.string().optional(),
   /** What the grader's response body named; absent when it named none. */
   graderServedModel: z.string().optional(),
+  /** How the grader's reply ended; absent on a failed call and on lines written before it was recorded. */
+  finishReason: z.string().optional(),
+  rawFinishReason: z.string().optional(),
   grade: rubricScoresSchema.optional(),
 })
 
@@ -540,6 +543,17 @@ function recordLine(record: TaskRecord, extra: Record<string, unknown>): Record<
     ...extra,
     usage: record.response?.usage,
     error: record.error,
+  }
+}
+
+/**
+ * How a grader reply ended: the SDK's finish reason and the provider's own stop
+ * reason (`end_turn`, `max_tokens`, `refusal`). A failed call has neither.
+ */
+function stopReasonOf(record: TaskRecord): Pick<GradeLine, 'finishReason' | 'rawFinishReason'> {
+  return {
+    finishReason: record.response?.finishReason,
+    rawFinishReason: record.response?.rawFinishReason,
   }
 }
 
@@ -1498,15 +1512,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
         `${checkLines.map((line) => JSON.stringify(line)).join('\n')}\n`,
       ),
     onRecord: (record) => {
-      const outcome = record.response
-        ? parseGrade(record.response.text)
-        : { status: 'failed' as const }
+      const outcome = record.response ? parseGrade(record.response) : { status: 'failed' as const }
       counts[outcome.status] += 1
       if (outcome.status !== 'failed') graded.add(record.key.slice('grade:'.length))
       ctx.append(GRADES_FILE, {
         ...recordLine(record, {
           graderModel: record.model,
           graderServedModel: record.response?.servedModel,
+          ...stopReasonOf(record),
           ...outcome,
         }),
         key: record.key.slice('grade:'.length),
@@ -1598,15 +1611,14 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
     concurrency: ctx.options.concurrency,
     prepare: () => undefined,
     onRecord: (record) => {
-      const outcome = record.response
-        ? parseGrade(record.response.text)
-        : { status: 'failed' as const }
+      const outcome = record.response ? parseGrade(record.response) : { status: 'failed' as const }
       ctx.append(
         SMOKE_FILE,
         recordLine(record, {
           pass: checked.get(record.key),
           graderModel: record.model,
           graderServedModel: record.response?.servedModel,
+          ...stopReasonOf(record),
           ...outcome,
         }),
       )
@@ -1624,7 +1636,7 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
           ) {
             return []
           }
-          const outcome = parseGrade(response.text)
+          const outcome = parseGrade(response)
           if (outcome.status !== 'graded') return []
           const rubric = Object.values(rubricScoresSchema.parse(outcome.grade))
           return [rubric.reduce((sum, value) => sum + value, 0) / rubric.length]

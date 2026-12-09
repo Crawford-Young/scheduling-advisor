@@ -1,5 +1,5 @@
 import { createAnthropic } from '@ai-sdk/anthropic'
-import { generateText, isStepCount, type LanguageModel, type Tool } from 'ai'
+import { generateText, isStepCount, Output, type LanguageModel, type Tool } from 'ai'
 import { z } from 'zod'
 import { API_KEY_ENV, redactKey } from './config'
 import type { TokenUsage } from './ledger'
@@ -60,19 +60,49 @@ function servedModelOf(result: unknown): string | undefined {
   return parsed.success ? parsed.data.response.body.model : undefined
 }
 
+/** The provider's native structured output (`output_config.format`), never its forced-tool fallback. */
+const NATIVE_STRUCTURED_OUTPUT = 'outputFormat'
+
 /**
- * The provider options of a request: thinking off at an explicit effort for a
- * grader request, and none at all for a turn, which goes out as the route sends it.
+ * The provider options of a request: for a grader request, thinking off at an
+ * explicit effort and native structured output for the schema it asks for (the
+ * mode acts only on a schema, which `buildGraderRequest` always sets); none at
+ * all for a turn, which goes out as the route sends it.
  */
 function providerOptionsOf(request: ModelRequest): {
-  providerOptions?: { anthropic: { thinking: { type: 'disabled' }; effort: string } }
+  providerOptions?: {
+    anthropic: {
+      thinking: { type: 'disabled' }
+      effort: string
+      structuredOutputMode: typeof NATIVE_STRUCTURED_OUTPUT
+    }
+  }
 } {
   if (request.thinkingOff === undefined) return {}
   return {
     providerOptions: {
-      anthropic: { thinking: { type: 'disabled' }, effort: request.thinkingOff.effort },
+      anthropic: {
+        thinking: { type: 'disabled' },
+        effort: request.thinkingOff.effort,
+        structuredOutputMode: NATIVE_STRUCTURED_OUTPUT,
+      },
     },
   }
+}
+
+/**
+ * The output of a request that asks for a schema: structured output the SDK
+ * sends but does not parse, i.e. the response format of `Output.object` (the
+ * schema, as JSON schema) with the text output's identity parse. `Output.object`
+ * would throw on a reply cut short or refused, so it would come back as a failed
+ * request and be sent again; this way every reply comes back as text with its
+ * finish reason, and the caller validates it (`parseGrade`). A turn asks for no
+ * schema and gets the SDK's default.
+ */
+function outputOf(request: ModelRequest): { output?: ReturnType<typeof Output.text> } {
+  const schema = request.outputSchema
+  if (schema === undefined) return {}
+  return { output: { ...Output.text(), responseFormat: Output.object({ schema }).responseFormat } }
 }
 
 /** The HTTP status a thrown provider error carries, when the failure was an answer. */
@@ -134,6 +164,7 @@ export function createEvalClient(
           // Kept on the result only, for the served model; nothing on the wire changes.
           include: { responseBody: true },
           ...providerOptionsOf(request),
+          ...outputOf(request),
         })
         const servedModel = servedModelOf(result)
         return {
