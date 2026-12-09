@@ -62,7 +62,8 @@ const SWEEP_TURNS = 8
 /** The cases `twoCases` copies. */
 const TWO_CASES = 2
 /** What `measure` sends, whatever the case set. */
-const MEASURE_REQUESTS = 4
+/** Four turn requests and the one grader request. */
+const MEASURE_REQUESTS = 5
 /** One try and every retry of a request under the shipped config. */
 const SHIPPED_ATTEMPTS = 1 + EVAL_CONFIG.maxRetries
 /** The case files that ship, counted from the directory: the tests below hold for any number. */
@@ -239,7 +240,9 @@ describe('cy-eval: nothing is sent without clearance', () => {
       expect(h.sent).toEqual([])
       expect(h.keysGiven).toEqual([])
       expect(existsSync(h.results)).toBe(false)
-      expect(h.output()).toContain(`Planned requests: ${mode === 'measure' ? 4 : SWEEP_TURNS}`)
+      expect(h.output()).toContain(
+        `Planned requests: ${mode === 'measure' ? MEASURE_REQUESTS : SWEEP_TURNS}`,
+      )
       expect(h.output()).toContain('Cap: $100.0000')
       expect(h.output()).toMatch(/Worst case: \$\d+\.\d{4}/)
       expect(h.output()).toContain('Dry run')
@@ -444,10 +447,16 @@ describe('cy-eval measure', () => {
     expect(await h.run(['measure', '--confirm-spend', '--model', 'model-b'])).toBe(EXIT_OK)
 
     expect(h.keysGiven).toEqual([KEY])
-    expect(h.sent).toHaveLength(4)
+    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(4)
+    expect(h.sent.filter(isGrader)).toHaveLength(1)
     expect(h.maxInFlight).toBe(1)
-    expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
-    expect(new Set(h.sent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(1)
+    const turnsSent = h.sent.filter((request) => !isGrader(request))
+    expect(new Set(turnsSent.map((request) => request.model))).toEqual(new Set(['model-b']))
+    expect(new Set(turnsSent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(
+      1,
+    )
+    // The grader request comes last, after the replies it can grade exist.
+    expect(h.sent.findIndex(isGrader)).toBe(4)
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
     expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
     expect(h.output()).toContain(
@@ -456,8 +465,9 @@ describe('cy-eval measure', () => {
     // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
     expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
     expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
-    expect(h.jsonl('measure.jsonl')).toHaveLength(4)
-    expect(h.ledger().entries).toHaveLength(4)
+    // One line per request sent: the four turns and the grader request.
+    expect(h.jsonl('measure.jsonl')).toHaveLength(MEASURE_REQUESTS)
+    expect(h.ledger().entries).toHaveLength(MEASURE_REQUESTS)
   })
 
   it('labels which part of the estimate is measured and which is a worst-case ceiling', async () => {
@@ -470,7 +480,7 @@ describe('cy-eval measure', () => {
     const grading = h
       .output()
       .match(
-        /^ {2}grading reserve \(by grader: 8 call\(s\), 1 attempt\(s\) each, a reply of up to 75 tokens\): \$(\d+\.\d{4})$/m,
+        /^ {2}grading by grader: 8 call\(s\) x \$\d+\.\d{4} \(the measured grader call\) = \$(\d+\.\d{4})$/m,
       )
     expect(grading).not.toBeNull()
     const ceiling = Number(grading![1])
@@ -478,11 +488,14 @@ describe('cy-eval measure', () => {
     const total = h
       .output()
       .match(
-        /^Estimated total: \$(\d+\.\d{4}) = \$5\.2800 measured \+ \$(\d+\.\d{4}) grading reserve, against the cap of \$100\.0000 \(\$2\.6400 spent so far\): fits$/m,
+        /^Expected spend: \$(\d+\.\d{4}) \(measured: the mean measured usage, every request sent once; /m,
       )
     expect(total).not.toBeNull()
-    expect(Number(total![2])).toBe(ceiling)
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
+    expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
+    expect(h.output()).toMatch(
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$100\.0000: fits$/m,
+    )
   })
 
   it('says so when the prefix did not cache or no usage came back', async () => {
@@ -522,7 +535,9 @@ describe('cy-eval measure', () => {
 
     // 1000 turns per model at $0.66 is far past the cap on its own.
     expect(h.output()).toContain('model-a: 1000 turns x $0.6600 = $660.0000')
-    expect(h.output()).toMatch(/against the cap of \$100\.0000 .*: does NOT fit$/m)
+    expect(h.output()).toMatch(
+      /^Sweep fit: measured total \$\d+\.\d{4} .* against the cap of \$100\.0000: does NOT fit$/m,
+    )
   })
 })
 
@@ -747,7 +762,7 @@ describe('cy-eval: consecutive failures stop the run', () => {
     })
     expect(await down.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
     expect(down.sent).toHaveLength(3)
-    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 1 request')
+    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 2 request')
 
     const h = harness((request) => {
       if (isGrader(request)) throw new Error('grader gone')

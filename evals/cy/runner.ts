@@ -64,8 +64,21 @@ export interface EvalTask {
   readonly request: ModelRequest
   /** The block (a sweep: the case) the task belongs to: none of a block is sent before all of it is held. */
   readonly block?: string
-  /** The hold each attempt is paid from; `releaseUnused` gives back the attempts a finished task did not need. */
-  readonly draw?: HoldDraw & { readonly releaseUnused: boolean }
+  /**
+   * The hold each attempt is paid from; `releaseUnused` gives back the attempts
+   * a finished task did not need. With `firstAttemptOnly` the hold covers one
+   * attempt: a retry draws nothing from it and must fit in free budget.
+   */
+  readonly draw?: HoldDraw & {
+    readonly releaseUnused: boolean
+    readonly firstAttemptOnly?: boolean
+  }
+  /**
+   * Builds the request when the task is reached, from what the run has
+   * recorded so far; `request` is then only what a dry run prices. Null: the
+   * task is not sent and leaves no record.
+   */
+  readonly resolveRequest?: (records: readonly TaskRecord[]) => ModelRequest | null
 }
 
 export interface TaskRecord {
@@ -105,6 +118,8 @@ export interface RunOutcome {
   readonly sent: number
   /** True when tasks were left unsent because the spend cap was reached. */
   readonly stoppedByCap: boolean
+  /** Of the tasks left unsent at the cap, the ones whose first attempt had failed: a retry that did not fit. */
+  readonly retriesNotSent: number
   /** True when the circuit breaker ended the run: tasks may be unsent, and no retry was owed. */
   readonly stoppedByFailures: boolean
   /** The consecutive-failure limit this run used. */
@@ -155,6 +170,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let failure: { readonly error: unknown } | undefined
   const started = new Set<string>()
   let blockRefused = false
+  let retriesNotSent = 0
 
   /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
   function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
@@ -164,17 +180,19 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     if (reservedMicroUsd !== undefined) overrun ??= { ...entry, reservedMicroUsd }
   }
 
-  async function runTask(task: EvalTask): Promise<TaskRecord | null> {
-    const { request } = task
+  async function runTask(task: EvalTask, request: ModelRequest): Promise<TaskRecord | null> {
     for (let attempt = 1; ; attempt += 1) {
       const reservation = ledger.reserve(
         request.model,
         task.key,
         request.estimatedInputTokens,
         request.maxOutputTokens,
-        task.draw,
+        attempt > 1 && task.draw?.firstAttemptOnly ? undefined : task.draw,
       )
-      if (reservation === null) return null
+      if (reservation === null) {
+        if (attempt > 1) retriesNotSent += 1
+        return null
+      }
       sent += 1
       const base = { key: task.key, meta: task.meta, model: request.model, attempts: attempt }
       const startedAt = Date.now()
@@ -215,7 +233,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
           }
           started.add(block)
         }
-        const record = await runTask(task)
+        const request = task.resolveRequest ? task.resolveRequest(records) : task.request
+        if (request === null) continue
+        const record = await runTask(task, request)
         if (record === null) {
           queue.unshift(task)
           return
@@ -237,6 +257,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     records,
     sent,
     stoppedByCap: queue.length > 0 && !tripped && !overrun && !failure,
+    retriesNotSent,
     stoppedByFailures: tripped,
     failureLimit,
     ...(overrun ? { overrun } : {}),

@@ -262,7 +262,8 @@ describe('reply-quality grading', () => {
   it('builds a tool-free grader request that never names the model under test', () => {
     const request = buildGraderRequest(evalCase, response, RUBRIC, 'grader-model', 500)
     expect(request).toMatchObject({ model: 'grader-model', maxOutputTokens: 500, tools: {} })
-    expect(request.instructions).toEqual([{ role: 'system', content: RUBRIC }])
+    expect(request.instructions).toMatchObject([{ role: 'system', content: RUBRIC }])
+    expect(request.instructions).toHaveLength(1)
     const body = request.messages[0]!.content
     expect(body).toContain('Is Thursday evening already busy for me?')
     expect(body).toContain('Pottery class is at 18:00.')

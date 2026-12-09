@@ -252,7 +252,15 @@ export function buildGraderRequest(
   ].join('\n')
   return {
     model,
-    instructions: [{ role: 'system', content: rubric }],
+    // The rubric is the same on every grader call: a cache breakpoint on it lets the
+    // calls after the first read it from the cache, where it is long enough to be cached.
+    instructions: [
+      {
+        role: 'system',
+        content: rubric,
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+    ],
     messages: [{ role: 'user', content }],
     tools: {},
     maxOutputTokens,

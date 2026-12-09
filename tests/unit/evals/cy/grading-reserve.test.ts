@@ -1,0 +1,463 @@
+// @vitest-environment node
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { describe, it, expect } from 'vitest'
+import { loadCases } from '../../../../evals/cy/case-schema'
+import { EXIT_CAP_REACHED, EXIT_OK, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
+import { buildGraderRequest } from '../../../../evals/cy/grading'
+import type { ModelRequest } from '../../../../evals/cy/request'
+import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
+
+/**
+ * The grading reserve under the owner's ruling: one grader attempt is held per
+ * turn, sized from a measured grader call once there is one; a grader retry is
+ * paid from free budget or not sent; the rubric prefix carries a cache
+ * breakpoint; and `measure` reports the sweep's own fit figure.
+ */
+
+const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+const ENV = { CY_EVAL_ANTHROPIC_KEY: 'test-key-not-real' }
+const MICRO = 1_000_000
+const MEASURED_MARGIN = 1.5
+const PRICE: ModelPrice = {
+  verified: '2031-01',
+  inputPerMTok: 1000,
+  outputPerMTok: 10_000,
+  cacheWritePerMTok: 2000,
+  cacheReadPerMTok: 100,
+}
+const CONFIG: EvalConfig = {
+  ...EVAL_CONFIG,
+  capUsd: 1_000_000,
+  maxOutputTokens: 100,
+  graderMaxOutputTokens: 100,
+  concurrency: 1,
+  maxRetries: 1,
+  repeats: 2,
+  measureModel: 'model-a',
+  graderModel: 'grader',
+  sweepModels: ['model-a', 'model-b'],
+  prices: { 'model-a': PRICE, 'model-b': PRICE, grader: PRICE },
+  minCacheablePrefixTokens: { grader: 1024 },
+}
+const TURNS_PER_CASE = 4
+const TURN_REQUESTS = 4
+const FIXTURES = [
+  'plain-advice-no-tool.json',
+  'propose-event-weekly.json',
+  'fixed-event-left-alone.json',
+]
+const GRADE = '{"grounded":3,"responsive":3,"concise":3,"protocol":3,"rationale":"ok"}'
+const NO_PROC: ProcessHooks = {
+  pid: 4242,
+  once: () => undefined,
+  off: () => undefined,
+  exit: () => undefined,
+}
+
+function casesDir(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'cy-reserve-cases-'))
+  for (const name of FIXTURES)
+    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+  return dir
+}
+
+function resultsDir(): string {
+  return mkdtempSync(path.join(tmpdir(), 'cy-reserve-'))
+}
+
+/** A reply billed at everything the request reserved; a grader request gets a valid grade. */
+function maximal(request: ModelRequest): ModelResponse {
+  return {
+    text: request.model === CONFIG.graderModel ? GRADE : 'Pottery class is at 18:00 on Thursday.',
+    toolCalls: [],
+    finishReason: 'stop',
+    rawFinishReason: undefined,
+    usage: {
+      inputTokens: request.estimatedInputTokens,
+      outputTokens: request.maxOutputTokens,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+    },
+  }
+}
+
+/** A small bill: what a real reply costs next to its reservation. */
+function small(cacheWriteTokens = 0): EvalClient {
+  return {
+    send: async (request) => ({
+      ...maximal(request),
+      usage: { inputTokens: 40, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens },
+    }),
+  }
+}
+
+interface Run {
+  readonly code: number
+  readonly lines: string[]
+  readonly sent: ModelRequest[]
+}
+
+async function run(argv: string[], client?: EvalClient, config: EvalConfig = CONFIG): Promise<Run> {
+  const lines: string[] = []
+  const sent: ModelRequest[] = []
+  const inner = client ?? { send: async (request) => maximal(request) }
+  const code = await main({
+    argv,
+    env: ENV,
+    out: (line) => lines.push(line),
+    createClient: () => ({
+      send: async (request) => {
+        sent.push(request)
+        return inner.send(request)
+      },
+    }),
+    evalDir: EVAL_DIR,
+    proc: NO_PROC,
+    config,
+  })
+  return { code, lines, sent }
+}
+
+function dollars(lines: readonly string[], label: string): number {
+  const line = lines.find((candidate) => candidate.trimStart().startsWith(label))
+  return Number(/\$([\d.]+)/.exec(line ?? '')![1])
+}
+
+function lineOf(lines: readonly string[], label: string): string | undefined {
+  return lines.find((candidate) => candidate.trimStart().startsWith(label))?.trim()
+}
+
+interface StoredLedger {
+  readonly spentMicroUsd: number
+  readonly holds?: { kind: string; label: string; microUsd: number }[]
+  readonly entries: { label: string; costMicroUsd: number }[]
+}
+
+function ledgerOf(results: string): StoredLedger {
+  return JSON.parse(readFileSync(path.join(results, 'ledger.json'), 'utf8'))
+}
+
+function gradingHolds(results: string): Map<string, number> {
+  return new Map(
+    (ledgerOf(results).holds ?? [])
+      .filter((hold) => hold.kind === 'grading')
+      .map((hold) => [hold.label, hold.microUsd]),
+  )
+}
+
+function heldTotal(results: string): number {
+  return (ledgerOf(results).holds ?? []).reduce((sum, hold) => sum + hold.microUsd, 0)
+}
+
+describe('rubric prefix', () => {
+  it('carries a cache breakpoint on the rubric, and nothing after it does', () => {
+    const [evalCase] = loadCases(path.join(EVAL_DIR, 'fixtures'))
+    const reply: ModelResponse = { ...maximal({ model: 'model-a' } as ModelRequest), text: 'Hi.' }
+
+    const request = buildGraderRequest(evalCase!, reply, 'THE RUBRIC', 'grader', 100)
+
+    expect(request.instructions).toEqual([
+      {
+        role: 'system',
+        content: 'THE RUBRIC',
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+    ])
+    expect(JSON.stringify(request.messages)).not.toContain('cacheControl')
+  })
+})
+
+describe('one grader attempt held per turn', () => {
+  it('the grading reserve does not grow with the retry policy', async () => {
+    const base = ['sweep', '--cases', casesDir(), '--results', resultsDir()]
+
+    const noRetry = await run(base, undefined, { ...CONFIG, maxRetries: 0 })
+    const twoRetries = await run(base, undefined, { ...CONFIG, maxRetries: 2 })
+
+    expect(dollars(noRetry.lines, 'Grading reserve:')).toBeGreaterThan(0)
+    expect(dollars(twoRetries.lines, 'Grading reserve:')).toBe(
+      dollars(noRetry.lines, 'Grading reserve:'),
+    )
+  })
+
+  it('a grader retry that free budget does not cover is not sent, and no other turn loses its hold', async () => {
+    const cases = casesDir()
+    const results = resultsDir()
+    const base = ['--cases', cases, '--results', results]
+    expect((await run(['sweep', ...base, '--confirm-spend'])).code).toBe(EXIT_OK)
+    const before = gradingHolds(results)
+    const perTurn = [...before.values()][0]! / TURNS_PER_CASE
+    // No free budget at all: the cap is what is spent and held (half a micro-dollar
+    // above it, so that the cap's rounding down lands on exactly that).
+    const cap = ((ledgerOf(results).spentMicroUsd + heldTotal(results) + 0.5) / MICRO).toFixed(7)
+    let graderCalls = 0
+    const failsFirst: EvalClient = {
+      send: async (request) => {
+        graderCalls += 1
+        if (graderCalls === 1) throw new Error('overloaded')
+        return maximal(request)
+      },
+    }
+
+    const stopped = await run(['grade', ...base, '--cap-usd', cap, '--confirm-spend'], failsFirst)
+
+    expect(stopped.code).toBe(EXIT_CAP_REACHED)
+    expect(stopped.sent).toHaveLength(1)
+    expect(stopped.lines.join('\n')).toMatch(
+      /Spend cap reached: \d+ request\(s\) not sent \(1 of them a retry: a retry is paid from free budget only/,
+    )
+    const after = gradingHolds(results)
+    const drawn = [...before].filter(([label, micro]) => after.get(label) !== micro)
+    // The one failed attempt used its own turn's share and nothing else.
+    expect(drawn).toHaveLength(1)
+    expect(before.get(drawn[0]![0])! - after.get(drawn[0]![0])!).toBeLessThanOrEqual(perTurn)
+    expect(ledgerOf(results).spentMicroUsd + heldTotal(results)).toBeLessThanOrEqual(
+      Number(cap) * MICRO,
+    )
+
+    // The next run does not pay that turn from its siblings' holds either.
+    const again = await run(['grade', ...base, '--cap-usd', cap, '--confirm-spend'])
+
+    expect(again.code).toBe(EXIT_CAP_REACHED)
+    expect(again.sent).toHaveLength(0)
+    expect(gradingHolds(results)).toEqual(after)
+  })
+
+  it('a grader retry is sent when free budget covers it', async () => {
+    const cases = casesDir()
+    const results = resultsDir()
+    const base = ['--cases', cases, '--results', results]
+    await run(['sweep', ...base, '--confirm-spend'])
+    let graderCalls = 0
+    const failsFirst: EvalClient = {
+      send: async (request) => {
+        graderCalls += 1
+        if (graderCalls === 1) throw new Error('overloaded')
+        return maximal(request)
+      },
+    }
+
+    const graded = await run(['grade', ...base, '--confirm-spend'], failsFirst)
+
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.sent).toHaveLength(FIXTURES.length * TURNS_PER_CASE + 1)
+    expect(graded.lines.join('\n')).toContain(
+      `Rubric grades: ${FIXTURES.length * TURNS_PER_CASE} graded, 0 unparseable, 0 failed`,
+    )
+    expect(heldTotal(results)).toBe(0)
+  })
+})
+
+describe('measured grader call', () => {
+  it('measure sends one grader request after its turn requests and records its usage', async () => {
+    const results = resultsDir()
+    const argv = ['measure', '--cases', casesDir(), '--results', results]
+
+    const dry = await run(argv)
+    const measured = await run([...argv, '--confirm-spend'], small(1200))
+
+    expect(dry.lines).toContain(
+      `Planned requests: ${TURN_REQUESTS + 1} (at most ${(TURN_REQUESTS + 1) * 2} with retries)`,
+    )
+    expect(measured.code).toBe(EXIT_OK)
+    expect(measured.sent.map((request) => request.model)).toEqual([
+      ...Array.from({ length: TURN_REQUESTS }, () => 'model-a'),
+      'grader',
+    ])
+    // The grader request grades a measured reply with the real rubric.
+    const grader = measured.sent.at(-1)!
+    expect(grader.instructions[0]!.content).toBe(
+      readFileSync(path.join(EVAL_DIR, 'rubric.md'), 'utf8'),
+    )
+    expect(JSON.stringify(grader.messages)).toContain('Pottery class is at 18:00 on Thursday.')
+    const file = JSON.parse(readFileSync(path.join(results, 'measurement.json'), 'utf8'))
+    expect(file.graders.grader).toMatchObject({
+      inputTokens: 40,
+      outputTokens: 10,
+      cacheWriteTokens: 1200,
+      cacheReadTokens: 0,
+    })
+    expect(file.models['model-a'].requests).toHaveLength(TURN_REQUESTS)
+    expect(lineOf(measured.lines, 'Rubric prefix cached on grader')).toBe(
+      'Rubric prefix cached on grader (minimum cacheable prefix: 1024 tokens): yes (1200 tokens written to or read from the cache)',
+    )
+  })
+
+  it('says so when the rubric prefix did not cache, and when no reply could be graded', async () => {
+    const argv = ['measure', '--cases', casesDir(), '--confirm-spend', '--results']
+
+    const uncached = await run([...argv, resultsDir()], small())
+    const refusedTurns = await run([...argv, resultsDir()], {
+      send: async (request) => ({ ...maximal(request), finishReason: 'content-filter' }),
+    })
+
+    expect(lineOf(uncached.lines, 'Rubric prefix cached on grader')).toMatch(
+      /: no \(no cache write or read reported: a prefix below the minimum is billed as plain input on every grader call\)$/,
+    )
+    const graderDown = await run([...argv, resultsDir()], {
+      send: async (request) => {
+        if (request.model === CONFIG.graderModel) throw new Error('overloaded')
+        return maximal(request)
+      },
+    })
+
+    expect(graderDown.lines.join('\n')).toContain(
+      'Grader not measured (its request reported no usage): the grading reserve stays at its worst case.',
+    )
+    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS)
+    expect(refusedTurns.lines.join('\n')).toContain(
+      'Grader not measured (no measured turn was answered): the grading reserve stays at its worst case.',
+    )
+  })
+
+  it('sizes the reserve per turn at the measured grader call x 1.5, never above the worst case', async () => {
+    const cases = casesDir()
+    const measuredDir = resultsDir()
+    const argv = ['--cases', cases, '--results', measuredDir]
+    await run(['measure', ...argv, '--confirm-spend'], small())
+    const graderCostMicro = (40 * PRICE.inputPerMTok + 10 * PRICE.outputPerMTok) / 1
+    const turns = FIXTURES.length * TURNS_PER_CASE
+
+    const dry = await run(['sweep', ...argv])
+    const worst = await run(['sweep', '--cases', cases, '--results', resultsDir()])
+    // A grader call dearer than any worst case: the reserve stops at the worst case.
+    const dearFile = path.join(resultsDir(), 'dear.json')
+    const stored = JSON.parse(readFileSync(path.join(measuredDir, 'measurement.json'), 'utf8'))
+    writeFileSync(
+      dearFile,
+      JSON.stringify({
+        ...stored,
+        graders: { grader: { inputTokens: 10_000_000, outputTokens: 10_000 } },
+      }),
+    )
+    const dear = await run(['sweep', ...argv, '--measurement', dearFile])
+
+    expect(dollars(dry.lines, 'Measured grading reserve:')).toBeCloseTo(
+      (turns * graderCostMicro * MEASURED_MARGIN) / MICRO,
+      4,
+    )
+    expect(dollars(dry.lines, 'Measured grading reserve:')).toBeLessThan(
+      dollars(worst.lines, 'Grading reserve:'),
+    )
+    expect(dollars(dear.lines, 'Measured grading reserve:')).toBeLessThanOrEqual(
+      dollars(worst.lines, 'Grading reserve:'),
+    )
+    expect(dollars(dear.lines, 'Measured grading reserve:')).toBeGreaterThan(
+      dollars(dry.lines, 'Measured grading reserve:'),
+    )
+  })
+
+  it('holds that amount per turn in a confirmed sweep and grades every turn from it', async () => {
+    const cases = casesDir()
+    const results = resultsDir()
+    const argv = ['--cases', cases, '--results', results]
+    await run(['measure', ...argv, '--confirm-spend'], small())
+
+    const swept = await run(['sweep', ...argv, '--confirm-spend'], small())
+    const held = gradingHolds(results)
+    const graded = await run(['grade', ...argv, '--confirm-spend'], small())
+
+    expect(swept.code).toBe(EXIT_OK)
+    const perTurn = Math.ceil(
+      (40 * PRICE.inputPerMTok + 10 * PRICE.outputPerMTok) * MEASURED_MARGIN,
+    )
+    expect([...held.values()]).toEqual(FIXTURES.map(() => TURNS_PER_CASE * perTurn))
+    expect(graded.code).toBe(EXIT_OK)
+    expect(graded.lines.join('\n')).toContain(
+      `Rubric grades: ${FIXTURES.length * TURNS_PER_CASE} graded, 0 unparseable, 0 failed`,
+    )
+    expect(heldTotal(results)).toBe(0)
+  })
+})
+
+describe('one fit figure', () => {
+  /** A measurement by hand: small turns and a small grader call. */
+  function measurementFile(): string {
+    const file = path.join(resultsDir(), 'hand.json')
+    const request = { estimatedInputTokens: 4000, inputTokens: 400, outputTokens: 20 }
+    writeFileSync(
+      file,
+      JSON.stringify({
+        version: 1,
+        models: { 'model-a': { prefixCachedOnSecondRequest: false, requests: [request] } },
+        graders: { grader: { ...request, inputTokens: 40, outputTokens: 10 } },
+      }),
+    )
+    return file
+  }
+
+  it('measure prints the measured total a dry sweep prints, and the verdict the sweep acts on', async () => {
+    const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--results']
+    const open = await run(['sweep', ...shape, resultsDir()])
+    const total = dollars(open.lines, 'Measured total:')
+    const below = (Math.floor(total * 10_000) / 10_000 - 0.0001).toFixed(4)
+    const above = (Math.ceil(total * 10_000) / 10_000).toFixed(4)
+
+    for (const [cap, verdict, code] of [
+      [below, 'does NOT fit', EXIT_CAP_REACHED],
+      [above, 'fits', EXIT_OK],
+    ] as const) {
+      const sweep = await run(['sweep', ...shape, resultsDir(), '--cap-usd', cap])
+      const measure = await run(['measure', ...shape, resultsDir(), '--cap-usd', cap])
+
+      expect(sweep.code).toBe(code)
+      expect(dollars(measure.lines, 'Measured total:')).toBe(total)
+      expect(dollars(measure.lines, 'Worst case total:')).toBe(
+        dollars(sweep.lines, 'Worst case total:'),
+      )
+      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(
+        new RegExp(`^Sweep fit: measured total \\$${total.toFixed(4)} .*: ${verdict}$`),
+      )
+    }
+  })
+
+  it('a confirmed measure ends on the figure a dry sweep in that directory then prints', async () => {
+    const results = resultsDir()
+    const argv = ['--cases', casesDir(), '--results', results]
+
+    const measured = await run(['measure', ...argv, '--confirm-spend'], small())
+    const sweep = await run(['sweep', ...argv])
+
+    const fit = measured.lines.findLast((line) => line.startsWith('Sweep fit:'))
+    expect(fit).toContain(`measured total $${dollars(sweep.lines, 'Measured total:').toFixed(4)}`)
+    expect(fit).toMatch(/: fits$/)
+  })
+
+  it('before any measurement, measure says the sweep figure is the worst case and not a verdict', async () => {
+    const dry = await run(['measure', '--cases', casesDir(), '--results', resultsDir()])
+
+    expect(lineOf(dry.lines, 'Worst case total:')).toMatch(/worst case/)
+    expect(lineOf(dry.lines, 'Sweep fit:')).toBe(
+      'Sweep fit: not measured yet, so there is no verdict: the worst case total above is not what a sweep is refused on.',
+    )
+    expect(dry.lines.join('\n')).not.toContain('Measured total:')
+  })
+
+  it('the refusal names both the measured and the worst case total', async () => {
+    const shape = ['sweep', '--cases', casesDir(), '--measurement', measurementFile(), '--results']
+    const open = await run([...shape, resultsDir()])
+
+    const refused = await run([...shape, resultsDir(), '--cap-usd', '0.0001'])
+
+    expect(refused.code).toBe(EXIT_CAP_REACHED)
+    expect(refused.lines.join('\n')).toContain(
+      `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)})`,
+    )
+  })
+
+  it('scales the figure to --cases-planned and says so', async () => {
+    const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--results']
+    const sweep = await run(['sweep', ...shape, resultsDir()])
+
+    const measure = await run(['measure', ...shape, resultsDir(), '--cases-planned', '6'])
+
+    expect(dollars(measure.lines, 'Measured total:')).toBeCloseTo(
+      dollars(sweep.lines, 'Measured total:') * 2,
+      3,
+    )
+    expect(measure.lines.join('\n')).toContain('scaled from the 3 case(s) found to 6 planned')
+  })
+})
