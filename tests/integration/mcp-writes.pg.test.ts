@@ -22,6 +22,7 @@ import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users 
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
@@ -971,25 +972,27 @@ describe('a stored zone that is a raw offset or no zone (users.timezone)', () =>
   )
 })
 
-describe('a series whose zone is a raw offset (event_series.time_zone)', () => {
-  // The series schema takes any zone Intl accepts, raw offsets included, and
-  // stores it as sent. The scope series move hands it to AT TIME ZONE, where
-  // Postgres reads a bare offset with the POSIX sign (west of UTC positive).
+describe('a series zone (event_series.time_zone, #299)', () => {
+  // The series schema stores the zone spelling `resolveTimeZone` returns, in
+  // its current IANA name, and refuses a raw offset: the scope series move
+  // hands the stored zone to AT TIME ZONE, where Postgres reads a bare offset
+  // with the POSIX sign (west of UTC positive) or refuses it.
   const HOURS_AHEAD = 48
+  // Asia/Kolkata keeps no daylight saving, so a move never crosses a clock change.
+  const KOLKATA_UTC_HOUR = 4
+  const KOLKATA_UTC_MINUTE = 30
 
-  async function createZonedSeries(timeZone: string): Promise<string> {
+  function seriesInput(timeZone: string): Record<string, unknown> {
     const anchor = new Date(`${dateDaysAgo(-HOURS_AHEAD / HOURS_PER_DAY)}T00:00:00Z`)
-    const result = await createSeriesFor(ZONED, {
-      title: 'Offset series',
+    return {
+      title: 'Zoned series',
       freq: 'daily',
       startMinutes: 600,
       durationMin: 60,
       timeZone,
       anchorStartAt: anchor,
       until: new Date(anchor.getTime() + 2 * HOURS_PER_DAY * MS_PER_HOUR),
-    })
-    expect(result).toMatchObject({ data: { timeZone } })
-    return 'data' in result ? result.data.id : ''
+    }
   }
 
   async function occurrencesOf(seriesId: string): Promise<EventRow[]> {
@@ -1008,11 +1011,37 @@ describe('a series whose zone is a raw offset (event_series.time_zone)', () => {
     expect(await postgresWallClock('2027-08-11T12:00:00Z', 'Etc/GMT-2')).toBe('2027-08-11 14:00:00')
   })
 
-  it('"+02:00": generated at 10:00 UTC+2, and a move shifts each upcoming one by its amount', async () => {
-    const id = await createZonedSeries('+02:00')
+  it('Postgres refuses "-0500" as a zone', async () => {
+    await expect(postgresWallClock('2027-08-11T12:00:00Z', '-0500')).rejects.toThrow()
+  })
+
+  it.each(['-0500', '+02:00', '+0200', '-05:00'])(
+    'the schema refuses "%s": no series and no occurrence is written',
+    async (timeZone) => {
+      const seriesBefore = await db.select().from(eventSeries).where(eq(eventSeries.userId, ZONED))
+      const eventsBefore = await db.select().from(events).where(eq(events.userId, ZONED))
+
+      const result = await createSeriesFor(ZONED, seriesInput(timeZone))
+
+      expect(result).toHaveProperty('error')
+      expect(JSON.stringify(result)).toContain('Invalid IANA time zone')
+      expect(await db.select().from(eventSeries).where(eq(eventSeries.userId, ZONED))).toEqual(
+        seriesBefore,
+      )
+      expect(await db.select().from(events).where(eq(events.userId, ZONED))).toEqual(eventsBefore)
+    },
+  )
+
+  it('"Asia/Calcutta": stored as Asia/Kolkata, and a move shifts each upcoming one by its amount', async () => {
+    const created = await createSeriesFor(ZONED, seriesInput('Asia/Calcutta'))
+    expect(created).toMatchObject({ data: { timeZone: 'Asia/Kolkata' } })
+    const id = 'data' in created ? created.data.id : ''
     const before = await occurrencesOf(id)
     expect(before.length).toBeGreaterThan(1)
-    for (const row of before) expect(row.startAt!.getUTCHours()).toBe(8)
+    for (const row of before) {
+      expect(row.startAt!.getUTCHours()).toBe(KOLKATA_UTC_HOUR)
+      expect(row.startAt!.getUTCMinutes()).toBe(KOLKATA_UTC_MINUTE)
+    }
     const [named] = before
     const later = (from: Date): Date => new Date(from.getTime() + MS_PER_HOUR)
 
@@ -1027,35 +1056,22 @@ describe('a series whose zone is a raw offset (event_series.time_zone)', () => {
       actor(EVERY_SCOPE, ZONED),
     )
 
-    // The POSIX reading is used both ways, so for a fixed offset it cancels.
     expectSaved(reply)
     const after = await occurrencesOf(id)
     expect(after.map((row) => row.startAt)).toEqual(before.map((row) => later(row.startAt!)))
-    expect(await seriesRowOf(id)).toMatchObject({ timeZone: '+02:00', startMinutes: 660 })
+    expect(await seriesRowOf(id)).toMatchObject({ timeZone: 'Asia/Kolkata', startMinutes: 660 })
   })
 
-  it('"-0500": stored as sent, and a move fails in Postgres with every row as it was', async () => {
-    const id = await createZonedSeries('-0500')
-    const before = await occurrencesOf(id)
-    expect(before.length).toBeGreaterThan(1)
-    for (const row of before) expect(row.startAt!.getUTCHours()).toBe(15)
-    const series = await seriesRowOf(id)
-    const [named] = before
+  it('Postgres knows every zone the schema can store', async () => {
+    const listed = [...Intl.supportedValuesOf('timeZone'), 'UTC', 'Etc/GMT+5', 'EST5EDT']
+    const stored = new Set(listed.map((zone) => canonicalSeriesTimeZone(zone)))
+    expect(stored.has(null)).toBe(false)
 
-    const reply = await call(
-      'update_event',
-      {
-        id: named!.id,
-        scope: 'series',
-        startAt: new Date(named!.startAt!.getTime() + MS_PER_HOUR).toISOString(),
-        endAt: new Date(named!.endAt!.getTime() + MS_PER_HOUR).toISOString(),
-      },
-      actor(EVERY_SCOPE, ZONED),
-    )
+    const known = await db.execute<{ name: string }>(sql`select name from pg_timezone_names`)
+    const names = new Set(known.rows.map((row) => row.name))
+    const unknown = [...stored].filter((zone) => !names.has(zone!))
 
-    expectRefused(reply, WRITE_FAILED)
-    expect(await occurrencesOf(id)).toEqual(before)
-    expect(await seriesRowOf(id)).toEqual(series)
+    expect(unknown).toEqual([])
   })
 })
 
