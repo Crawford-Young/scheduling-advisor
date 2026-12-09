@@ -14,9 +14,8 @@ interface Settled {
 }
 
 const NONE_KEPT = 0
-const COUNT_FAILED_MESSAGE = 'Could not count kept fixed occurrences'
 
-/** A failed count is reported, never shown: the line is advisory. */
+/** A count call that throws is reported, never shown: the line is advisory. */
 function reportCountFailure(error: unknown): void {
   reportBoundaryError(error, window.location.pathname, sendClientError)
 }
@@ -25,7 +24,7 @@ function reportCountFailure(error: unknown): void {
  * How many of a series' upcoming occurrences a rule change or a "delete
  * future" keeps because each is fixed on its own (#285), asked once each time
  * `open` turns true. Zero while closed, while the answer is on its way and when
- * the call fails, so a dialog shows its line only for an answer of one or more
+ * the call fails or is refused, so a dialog shows its line only for an answer of one or more
  * and is never held up by the count. An answer belongs to the opening it was
  * asked for: a reopen reads zero until its own answer lands.
  */
@@ -41,11 +40,10 @@ export function useKeptFixedCount(seriesId: string, open: boolean): number {
     let active = true
     countKeptFixedOccurrences(request)
       .then((result) => {
-        if ('error' in result) {
-          // A fixed message: the action's own error text stays out of the report.
-          reportCountFailure(new Error(COUNT_FAILED_MESSAGE))
-          return
-        }
+        // An `{ error }` answer is the action refusing (signed out, rate
+        // limited, an id it does not accept): an outcome it already answered
+        // for, so nothing is reported (#291). Only a call that throws is.
+        if ('error' in result) return
         if (active) setSettled({ request, count: result.data.count })
       })
       .catch(reportCountFailure)
