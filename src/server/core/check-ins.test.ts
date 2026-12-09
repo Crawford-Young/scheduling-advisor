@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The userId-parameter core (cybond-specs#37): identity is the caller's
 // argument, never a session read, and every statement is scoped to it. The
@@ -8,6 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockEventWhere = vi.hoisted(() => vi.fn())
 const mockCheckInWhere = vi.hoisted(() => vi.fn())
+const mockPrefsWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
 
@@ -17,6 +18,7 @@ const mockValues = vi.hoisted(() => vi.fn().mockReturnValue({ onConflictDoUpdate
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockValues }))
 
 const mockUpdateWhere = vi.hoisted(() => vi.fn())
+const mockUpdateReturning = vi.hoisted(() => vi.fn())
 const mockUpdateSet = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockUpdateWhere }))
 const mockUpdate = vi.hoisted(() => vi.fn().mockReturnValue({ set: mockUpdateSet }))
 
@@ -36,7 +38,11 @@ vi.mock('@/db/schema', () => ({
     userId: 'events.userId',
     seriesId: 'events.seriesId',
     startAt: 'events.startAt',
+    endAt: 'events.endAt',
+    fixed: 'events.fixed',
+    tracked: 'events.tracked',
   },
+  calendarPrefs: { userId: 'calendarPrefs.userId', ttlDays: 'calendarPrefs.ttlDays' },
   checkIns: {
     id: 'checkIns.id',
     userId: 'checkIns.userId',
@@ -46,6 +52,9 @@ vi.mock('@/db/schema', () => ({
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
+  lte: vi.fn((col: unknown, val: unknown) => ({ op: 'lte', col, val })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
@@ -54,21 +63,30 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { revalidatePath } from 'next/cache'
-import { checkIns, events } from '@/db/schema'
+import { calendarPrefs, checkIns, events } from '@/db/schema'
+import { logger } from '@/lib/logger'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
-import { saveDayCheckInFor } from '@/server/core/check-ins'
+import {
+  CHECK_IN_WINDOW_DAYS,
+  CHECK_IN_WINDOW_ERROR,
+  FIXED_DIDNT_ERROR,
+  saveDayCheckInFor,
+} from '@/server/core/check-ins'
 
 const USER_B = 'user-b'
 const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const START = new Date('2026-12-07T14:00:00Z')
+const END = new Date('2026-12-07T15:00:00Z')
 const INPUT = { entries: [{ eventId: EVENT_ID, answer: 'did' }] }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mockFrom.mockImplementation((table: unknown) =>
-    table === events ? { where: mockEventWhere } : { where: mockCheckInWhere },
-  )
-  mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt: START }])
+  mockFrom.mockImplementation((table: unknown) => {
+    if (table === events) return { where: mockEventWhere }
+    return table === calendarPrefs ? { where: mockPrefsWhere } : { where: mockCheckInWhere }
+  })
+  mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt: START, endAt: END }])
+  mockPrefsWhere.mockResolvedValue([])
   mockCheckInWhere.mockResolvedValue([])
   mockReturning.mockResolvedValue([{ id: 'c1' }])
   mockUpdateWhere.mockResolvedValue(undefined)
@@ -145,5 +163,402 @@ describe('saveDayCheckInFor', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('logs only the class name of a failure: a driver error carries the note it was writing', async () => {
+    const failure = Object.assign(new Error('Failed query: insert ... params: a private note'), {
+      name: 'DrizzleQueryError',
+      params: [USER_B, EVENT_ID, 'a private note'],
+    })
+    mockReturning.mockRejectedValue(failure)
+
+    expect(await saveDayCheckInFor(USER_B, INPUT)).toEqual({ error: 'Failed to save check-in' })
+
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'DrizzleQueryError' },
+      'saveDayCheckIn failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('private note')
+  })
+
+  it('logs a thrown value that is no Error as unknown', async () => {
+    mockReturning.mockRejectedValue('a private note')
+
+    await saveDayCheckInFor(USER_B, INPUT)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'unknown' },
+      'saveDayCheckIn failed',
+    )
+  })
+})
+
+describe('saveDayCheckInFor with unattended (the MCP path)', () => {
+  const NOW = new Date('2026-12-09T12:00:00.000Z')
+  const MS_PER_DAY = 86_400_000
+  const WINDOW = { unattended: true }
+  const DIDNT = { entries: [{ eventId: EVENT_ID, answer: 'didnt' }] }
+  const daysAgo = (days: number, offsetMs = 0): Date =>
+    new Date(NOW.getTime() - days * MS_PER_DAY + offsetMs)
+
+  /** The window as it must read inside the status UPDATE, for a given earliest end. */
+  const insideWindow = (earliestEnd: Date): unknown => ({
+    op: 'and',
+    args: [
+      { op: 'lte', col: 'events.startAt', val: NOW },
+      {
+        op: 'or',
+        args: [
+          { op: 'gte', col: 'events.endAt', val: earliestEnd },
+          {
+            op: 'and',
+            args: [
+              { op: 'isNull', col: 'events.endAt' },
+              { op: 'gte', col: 'events.startAt', val: earliestEnd },
+            ],
+          },
+        ],
+      },
+    ],
+  })
+
+  /** A `didnt` may not reopen a fixed event the TTL sweep could then delete. */
+  const KEEPS_FIXED = {
+    op: 'or',
+    args: [
+      { op: 'eq', col: 'events.fixed', val: false },
+      { op: 'eq', col: 'events.tracked', val: true },
+    ],
+  }
+
+  interface Flags {
+    readonly fixed: boolean
+    readonly tracked: boolean
+  }
+  const PLAIN: Flags = { fixed: false, tracked: false }
+
+  function event(startAt: Date, endAt: Date | null, flags: Flags = PLAIN): void {
+    mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt, endAt, ...flags }])
+  }
+
+  function expectRefusedBeforeAnyWrite(result: unknown): void {
+    expect(result).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('the window is the day-rating edit window: 30 days', () => {
+    expect(CHECK_IN_WINDOW_DAYS).toBe(30)
+  })
+
+  it('tells the model to send the person to the app, and names no time', () => {
+    expect(CHECK_IN_WINDOW_ERROR).toMatch(/in the Cybond app/)
+    expect(CHECK_IN_WINDOW_ERROR).not.toMatch(/\d/)
+  })
+
+  it.each(['did', 'didnt'])('refuses an event that has not started yet: %s', async (answer) => {
+    event(new Date(NOW.getTime() + 1), new Date(NOW.getTime() + MS_PER_DAY))
+    const result = await saveDayCheckInFor(
+      USER_B,
+      { entries: [{ eventId: EVENT_ID, answer }] },
+      WINDOW,
+    )
+    expectRefusedBeforeAnyWrite(result)
+  })
+
+  it('allows an event that starts at this very instant', async () => {
+    event(NOW, new Date(NOW.getTime() + MS_PER_DAY))
+    expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+  })
+
+  it('refuses an event that ended before the person’s TTL cutoff', async () => {
+    mockPrefsWhere.mockResolvedValue([{ ttlDays: 7 }])
+    event(daysAgo(8), daysAgo(7, -1))
+    expectRefusedBeforeAnyWrite(await saveDayCheckInFor(USER_B, DIDNT, WINDOW))
+    expect(mockPrefsWhere).toHaveBeenCalledWith({
+      op: 'eq',
+      col: 'calendarPrefs.userId',
+      val: USER_B,
+    })
+  })
+
+  it('allows an event that ended exactly at the TTL cutoff, with the cutoff in the UPDATE', async () => {
+    mockPrefsWhere.mockResolvedValue([{ ttlDays: 7 }])
+    event(daysAgo(8), daysAgo(7))
+    expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        insideWindow(daysAgo(7)),
+        KEEPS_FIXED,
+      ],
+    })
+  })
+
+  it.each([
+    ['no prefs row', []],
+    ['TTL off', [{ ttlDays: null }]],
+    ['a TTL longer than the window', [{ ttlDays: 90 }]],
+  ])('refuses an event that ended more than 30 days ago: %s', async (_what, prefs) => {
+    mockPrefsWhere.mockResolvedValue(prefs)
+    event(daysAgo(31), daysAgo(30, -1))
+    expectRefusedBeforeAnyWrite(await saveDayCheckInFor(USER_B, DIDNT, WINDOW))
+  })
+
+  it('allows an event that ended exactly 30 days ago, with that bound in the UPDATE', async () => {
+    event(daysAgo(31), daysAgo(30))
+    expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+    expect(mockUpdateWhere).toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining([insideWindow(daysAgo(30))]) }),
+    )
+  })
+
+  it('reads an event with no end by its start', async () => {
+    event(daysAgo(30), null)
+    expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+    mockInsert.mockClear()
+    mockUpdate.mockClear()
+    vi.mocked(revalidatePath).mockClear()
+    event(daysAgo(30, -1), null)
+    expectRefusedBeforeAnyWrite(await saveDayCheckInFor(USER_B, DIDNT, WINDOW))
+  })
+
+  it('refuses the whole save when one of several events is outside the window', async () => {
+    const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+    mockEventWhere.mockResolvedValue([
+      { id: EVENT_ID, seriesId: null, startAt: START, endAt: END },
+      { id: OTHER, seriesId: null, startAt: daysAgo(400), endAt: daysAgo(400) },
+    ])
+    const result = await saveDayCheckInFor(
+      USER_B,
+      {
+        entries: [
+          { eventId: EVENT_ID, answer: 'did' },
+          { eventId: OTHER, answer: 'didnt' },
+        ],
+      },
+      WINDOW,
+    )
+    expectRefusedBeforeAnyWrite(result)
+  })
+
+  it('the status UPDATE carries the window itself: a row it did not write is the refusal', async () => {
+    // The read saw the event inside the window; by the UPDATE it no longer was.
+    mockUpdateReturning.mockResolvedValue([])
+    const result = await saveDayCheckInFor(USER_B, DIDNT, WINDOW)
+    expect(result).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+        KEEPS_FIXED,
+      ],
+    })
+    expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
+  })
+
+  it('a did answer goes through the same conditional UPDATE', async () => {
+    mockUpdateReturning.mockResolvedValue([])
+    expect(await saveDayCheckInFor(USER_B, INPUT, WINDOW)).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+    // A did never hands an event to the sweep, so it carries the window and nothing else.
+    expect(mockUpdateWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'events.userId', val: USER_B },
+        { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+      ],
+    })
+  })
+
+  describe('the order of the writes', () => {
+    const firstCall = (mock: { mock: { invocationCallOrder: number[] } }): number =>
+      mock.mock.invocationCallOrder[0]!
+
+    it('unattended: the status UPDATE runs first, and the answer is saved after it', async () => {
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+      expect(firstCall(mockUpdate)).toBeLessThan(firstCall(mockInsert))
+    })
+
+    it.each([
+      ['did', INPUT],
+      ['didnt', DIDNT],
+    ])('unattended: a %s the UPDATE refused saves no answer', async (_answer, input) => {
+      mockUpdateReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, input, WINDOW)).toEqual({
+        error: CHECK_IN_WINDOW_ERROR,
+      })
+      expect(mockInsert).not.toHaveBeenCalled()
+    })
+
+    it('unattended: a refused did stops the save before the didnt UPDATE', async () => {
+      const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+      mockEventWhere.mockResolvedValue([
+        { id: EVENT_ID, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+        { id: OTHER, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+      ])
+      mockUpdateReturning.mockResolvedValue([])
+      const result = await saveDayCheckInFor(
+        USER_B,
+        {
+          entries: [
+            { eventId: EVENT_ID, answer: 'did' },
+            { eventId: OTHER, answer: 'didnt' },
+          ],
+        },
+        WINDOW,
+      )
+      expect(result).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+      expect(mockUpdateSet).toHaveBeenCalledTimes(1)
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+      expect(mockInsert).not.toHaveBeenCalled()
+      // Part of a save of several may have been written, so the pages are refreshed.
+      expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('unattended: an answer that was not saved after its status was is a failure', async () => {
+      // A session check-in landed after the read: the upsert skips it.
+      mockReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toEqual({
+        error: 'Failed to save check-in',
+      })
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('the app’s save keeps its order: the answer first, then the status', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
+      expect(firstCall(mockInsert)).toBeLessThan(firstCall(mockUpdate))
+    })
+
+    it('the app’s save writes no status when the answer was not saved', async () => {
+      mockReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toEqual({ error: 'Failed to save check-in' })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('a didnt on a fixed event the TTL sweep could delete', () => {
+    const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
+
+    it('is refused before anything is written', async () => {
+      event(START, END, FIXED_UNTRACKED)
+      const result = await saveDayCheckInFor(USER_B, DIDNT, WINDOW)
+      expect(result).toEqual({ error: FIXED_DIDNT_ERROR })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+
+    it('has its own sentence, which sends the person to the app and names no time', () => {
+      expect(FIXED_DIDNT_ERROR).not.toBe(CHECK_IN_WINDOW_ERROR)
+      expect(FIXED_DIDNT_ERROR).toMatch(/fixed/)
+      expect(FIXED_DIDNT_ERROR).toMatch(/in the Cybond app/)
+      expect(FIXED_DIDNT_ERROR).not.toMatch(/\d/)
+    })
+
+    it('refuses the whole save when one of several answers is such a didnt', async () => {
+      const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+      mockEventWhere.mockResolvedValue([
+        { id: EVENT_ID, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+        { id: OTHER, seriesId: null, startAt: START, endAt: END, ...FIXED_UNTRACKED },
+      ])
+      const result = await saveDayCheckInFor(
+        USER_B,
+        {
+          entries: [
+            { eventId: EVENT_ID, answer: 'did' },
+            { eventId: OTHER, answer: 'didnt' },
+          ],
+        },
+        WINDOW,
+      )
+      expect(result).toEqual({ error: FIXED_DIDNT_ERROR })
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockUpdate).not.toHaveBeenCalled()
+    })
+
+    it('an event outside the window answers the window refusal first', async () => {
+      event(daysAgo(31), daysAgo(30, -1), FIXED_UNTRACKED)
+      expectRefusedBeforeAnyWrite(await saveDayCheckInFor(USER_B, DIDNT, WINDOW))
+    })
+
+    it('a did on the same event is saved: it does not change the plan', async () => {
+      event(START, END, FIXED_UNTRACKED)
+      expect(await saveDayCheckInFor(USER_B, INPUT, WINDOW)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+    })
+
+    it.each<[string, Flags]>([
+      ['a fixed habit occurrence, which the sweep never deletes', { fixed: true, tracked: true }],
+      ['an event that is not fixed, as the person can in the app', PLAIN],
+    ])('a didnt is saved for %s', async (_what, flags) => {
+      event(START, END, flags)
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+    })
+
+    it('the app’s save is what it was: the didnt is saved, with no fixed condition', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      event(START, END, FIXED_UNTRACKED)
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
+      expect(mockUpdateReturning).not.toHaveBeenCalled()
+    })
+  })
+
+  it.each([undefined, {}, { unattended: false }])(
+    'without it the app’s save is what it was: any age, no prefs read, no window (%o)',
+    async (options) => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      event(new Date('2001-01-01T10:00:00Z'), new Date('2001-01-01T11:00:00Z'))
+      const result =
+        options === undefined
+          ? await saveDayCheckInFor(USER_B, DIDNT)
+          : await saveDayCheckInFor(USER_B, DIDNT, options)
+      expect(result).toHaveProperty('data')
+      expect(mockPrefsWhere).not.toHaveBeenCalled()
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
+      expect(mockUpdateReturning).not.toHaveBeenCalled()
+    },
+  )
+
+  it('the app’s save still takes an event that has not started', async () => {
+    mockUpdateWhere.mockResolvedValue(undefined)
+    event(new Date(NOW.getTime() + MS_PER_DAY), null)
+    expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
   })
 })

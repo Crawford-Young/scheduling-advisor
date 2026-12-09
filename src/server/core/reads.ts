@@ -244,7 +244,12 @@ type EventRow = (typeof events)['$inferSelect']
 type McpEventRow = Pick<EventRow, keyof typeof EVENT_COLUMNS>
 type McpSummaryRow = Pick<EventRow, keyof typeof SUMMARY_COLUMNS>
 
-function toMcpEvent(row: McpEventRow): McpEvent {
+/**
+ * One stored row as a tool answers it, built key by key with its typed text
+ * made safe. Exported for the MCP write tools, which answer the row a write
+ * returned without reading it again.
+ */
+export function toMcpEvent(row: McpEventRow): McpEvent {
   return {
     id: row.id,
     title: sanitizeUntrusted(row.title, UNTRUSTED_TITLE_MAX),
