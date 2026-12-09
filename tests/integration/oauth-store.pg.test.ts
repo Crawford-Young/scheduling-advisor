@@ -796,7 +796,7 @@ describe('sweep', () => {
   }
 
   it('deletes each row just past its retention and keeps each row just inside it', async () => {
-    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 1 })
+    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 1, audit: 0 })
     expect(await exists('codes', kept.code!)).toBe(true)
     expect(await exists('codes', deleted.code!)).toBe(false)
     for (const name of [
@@ -830,7 +830,7 @@ describe('sweep', () => {
   })
 
   it('the next run takes the client orphaned by the last one, and nothing else', async () => {
-    expect(await sweep()).toEqual({ codes: 0, tokens: 0, grants: 0, clients: 1 })
+    expect(await sweep()).toEqual({ codes: 0, tokens: 0, grants: 0, clients: 1, audit: 0 })
     expect(await exists('clients', ORPHANED_CLIENT)).toBe(false)
     expect(await exists('clients', SWEEP_CLIENT)).toBe(true)
   })

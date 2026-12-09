@@ -41,6 +41,11 @@ import {
   rotateRefreshToken,
   spendCode,
   sweep,
+  touchGrant,
+  reserveAuditRow,
+  finishAuditRow,
+  AUDIT_RETENTION_SECONDS,
+  GRANT_TOUCH_INTERVAL_SECONDS,
   upsertCimdClient,
   upsertGrant,
 } from './store'
@@ -406,8 +411,8 @@ describe('revokeConnection', () => {
 
 describe('sweep', () => {
   it('deletes in one statement with conservative, named retentions, and counts each table', async () => {
-    client.rows.push([{ codes: 1, tokens: 2, grants: 3, clients: 4 }])
-    expect(await sweep()).toEqual({ codes: 1, tokens: 2, grants: 3, clients: 4 })
+    client.rows.push([{ codes: 1, tokens: 2, grants: 3, clients: 4, audit: 5 }])
+    expect(await sweep()).toEqual({ codes: 1, tokens: 2, grants: 3, clients: 4, audit: 5 })
     const { text, params } = only()
     expect(text).toMatch(
       /delete from oauth_codes where expires_at < now\(\) - \$1::int \* interval '1 second'/,
@@ -419,6 +424,10 @@ describe('sweep', () => {
     expect(text).toMatch(
       /delete from oauth_clients c where c.kind = 'dcr' and c.created_at < now\(\) - \$6::int \* interval '1 second' and not exists \(select 1 from oauth_grants g where g.client_id = c.id\)/,
     )
+    expect(text).toMatch(
+      /delete from mcp_audit_log where created_at < now\(\) - \$7::int \* interval '1 second'/,
+    )
+    expect(text).toMatch(/\(select count\(\*\) from audit\)::int as audit$/)
     expect(params).toEqual([
       CODE_RETENTION_SECONDS,
       TOKEN_RETENTION_SECONDS,
@@ -426,6 +435,7 @@ describe('sweep', () => {
       TOKEN_RETENTION_SECONDS,
       REVOKED_GRANT_RETENTION_SECONDS,
       UNUSED_DCR_CLIENT_SECONDS,
+      AUDIT_RETENTION_SECONDS,
     ])
   })
 
@@ -434,10 +444,58 @@ describe('sweep', () => {
     expect(TOKEN_RETENTION_SECONDS).toBe(7 * SECONDS_PER_DAY)
     expect(REVOKED_GRANT_RETENTION_SECONDS).toBe(90 * SECONDS_PER_DAY)
     expect(UNUSED_DCR_CLIENT_SECONDS).toBe(SECONDS_PER_DAY)
+    expect(AUDIT_RETENTION_SECONDS).toBe(90 * SECONDS_PER_DAY)
     expect([CODE_TTL_SECONDS, ACCESS_TOKEN_TTL_SECONDS]).toEqual([60, 1800])
     expect([REFRESH_TOKEN_TTL_SECONDS, FAMILY_TTL_SECONDS]).toEqual([
       30 * SECONDS_PER_DAY,
       90 * SECONDS_PER_DAY,
     ])
+  })
+})
+
+describe('grant last use', () => {
+  it('stamps the live grant in one conditional statement, at most once per interval', async () => {
+    client.rows.push([{ id: GRANT }], [])
+    expect(await touchGrant(GRANT)).toBe(true)
+    expect(await touchGrant(GRANT)).toBe(false)
+    const [first] = sent()
+    expect(first!.text).toBe(
+      "update oauth_grants set last_used_at = now() where id = $1 and revoked_at is null and (last_used_at is null or last_used_at < now() - $2::int * interval '1 second') returning id",
+    )
+    expect(first!.params).toEqual([GRANT, GRANT_TOUCH_INTERVAL_SECONDS])
+    expect(GRANT_TOUCH_INTERVAL_SECONDS).toBe(5 * 60)
+  })
+})
+
+describe('the audit log', () => {
+  const AUDIT_ID = '5e000000-0000-4000-8000-00000000005e'
+  const EVENT = '6f000000-0000-4000-8000-00000000006f'
+
+  it('reserves a row as error before the write, in one statement, and answers its id', async () => {
+    client.rows.push([{ id: AUDIT_ID }])
+    const reserved = await reserveAuditRow({
+      userId: USER,
+      grantId: GRANT,
+      clientName: 'Store client',
+      tool: 'create_event',
+      action: 'event.create',
+    })
+    expect(reserved).toBe(AUDIT_ID)
+    const { text, params } = only()
+    expect(text).toBe(
+      "insert into mcp_audit_log (user_id, grant_id, client_name, tool, action, outcome) values ($1, $2, $3, $4, $5, 'error') returning id",
+    )
+    expect(params).toEqual([USER, GRANT, 'Store client', 'create_event', 'event.create'])
+  })
+
+  it("finishes the user's own row with the outcome and the target id", async () => {
+    await finishAuditRow({ id: AUDIT_ID, userId: USER, outcome: 'ok', targetId: EVENT })
+    await finishAuditRow({ id: AUDIT_ID, userId: USER, outcome: 'refused', targetId: null })
+    const [first, second] = sent()
+    expect(first!.text).toBe(
+      'update mcp_audit_log set outcome = $1, target_id = $2 where id = $3 and user_id = $4',
+    )
+    expect(first!.params).toEqual(['ok', EVENT, AUDIT_ID, USER])
+    expect(second!.params).toEqual(['refused', null, AUDIT_ID, USER])
   })
 })

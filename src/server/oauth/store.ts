@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { db } from '@/db'
 import type { UserPlan } from '@/lib/plan'
 import type { McpScope } from '@/server/mcp/actor'
+import type { ToolOutcome } from '@/server/mcp/tool'
 import { mintDcrClientId } from './crypto'
 
 // The OAuth authorization server's SQL (cybond-specs#37,
@@ -34,6 +35,10 @@ export const TOKEN_RETENTION_SECONDS = 7 * SECONDS_PER_DAY
 export const REVOKED_GRANT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
 /** A DCR registration nobody approved within a day is removed. */
 export const UNUSED_DCR_CLIENT_SECONDS = SECONDS_PER_DAY
+/** MCP audit rows are kept this long (design §4). */
+export const AUDIT_RETENTION_SECONDS = 90 * SECONDS_PER_DAY
+/** A grant's `last_used_at` moves at most this often: the stamp is self-throttling. */
+export const GRANT_TOUCH_INTERVAL_SECONDS = 5 * SECONDS_PER_MINUTE
 
 const grantIdSchema = z.uuid()
 
@@ -156,6 +161,27 @@ export interface SweepCounts {
   readonly tokens: number
   readonly grants: number
   readonly clients: number
+  readonly audit: number
+}
+
+/** An MCP write's audit row as `reserveAuditRow` opens it, before the write runs. */
+export interface AuditReservation {
+  readonly userId: string
+  readonly grantId: string
+  /** The grant's client name snapshot, so the row outlives its grant. */
+  readonly clientName: string
+  readonly tool: string
+  /** Server-built fixed vocabulary, never caller text. */
+  readonly action: string
+}
+
+/** How the write an audit row was opened for ended. */
+export interface AuditFinish {
+  readonly id: string
+  readonly userId: string
+  readonly outcome: ToolOutcome
+  /** The event the write named or made, or null when there is none. */
+  readonly targetId: string | null
 }
 
 interface ClientRow {
@@ -524,12 +550,48 @@ export async function revokeConnection(userId: string, grantId: string): Promise
 }
 
 /**
+ * Stamps a live grant's `last_used_at` (Settings shows it), at most once per
+ * `GRANT_TOUCH_INTERVAL_SECONDS`: one conditional UPDATE, so concurrent
+ * requests need no flag. True when this call moved the stamp.
+ */
+export async function touchGrant(grantId: string): Promise<boolean> {
+  const rows = await rowsOf<{ readonly id: string }>(sql`
+    UPDATE oauth_grants SET last_used_at = now()
+    WHERE id = ${grantId} AND revoked_at IS NULL
+      AND (last_used_at IS NULL OR last_used_at < ${agoNow(GRANT_TOUCH_INTERVAL_SECONDS)})
+    RETURNING id`)
+  return rows.length > 0
+}
+
+/**
+ * Opens an MCP write's audit row BEFORE the write, with the outcome `error`
+ * until `finishAuditRow` says otherwise: a write whose row cannot be written
+ * does not run (fail closed). Answers the row's id.
+ */
+export async function reserveAuditRow(input: AuditReservation): Promise<string> {
+  const [row] = await rowsOf<{ readonly id: string }>(sql`
+    INSERT INTO mcp_audit_log (user_id, grant_id, client_name, tool, action, outcome)
+    VALUES (${input.userId}, ${input.grantId}, ${input.clientName}, ${input.tool},
+      ${input.action}, 'error')
+    RETURNING id`)
+  return row!.id
+}
+
+/** Records how the write ended, and its event, on the user's own reserved row. */
+export async function finishAuditRow(input: AuditFinish): Promise<void> {
+  await db.execute(sql`
+    UPDATE mcp_audit_log SET outcome = ${input.outcome}, target_id = ${input.targetId}
+    WHERE id = ${input.id} AND user_id = ${input.userId}`)
+}
+
+/**
  * The daily clean-up, one statement. Codes go a day past expiry. A token
  * goes once its family is a week past its cap, or a week after it expired or
  * was revoked, EXCEPT a `rotated` refresh token: that row is what detects a
  * reuse, so it stays until its family is past its cap. Revoked grants go
  * after 90 days (their tokens and codes cascade). A DCR client goes a day
- * after registering if no grant was ever made for it.
+ * after registering if no grant was ever made for it. MCP audit rows go
+ * after 90 days.
  */
 export async function sweep(): Promise<SweepCounts> {
   const [row] = await rowsOf<SweepCounts>(sql`
@@ -551,8 +613,12 @@ export async function sweep(): Promise<SweepCounts> {
       WHERE c.kind = 'dcr' AND c.created_at < ${agoNow(UNUSED_DCR_CLIENT_SECONDS)}
         AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = c.id)
       RETURNING 1
+    ), audit AS (
+      DELETE FROM mcp_audit_log WHERE created_at < ${agoNow(AUDIT_RETENTION_SECONDS)}
+      RETURNING 1
     )
     SELECT (SELECT count(*) FROM codes)::int AS codes, (SELECT count(*) FROM tokens)::int AS tokens,
-      (SELECT count(*) FROM grants)::int AS grants, (SELECT count(*) FROM clients)::int AS clients`)
+      (SELECT count(*) FROM grants)::int AS grants, (SELECT count(*) FROM clients)::int AS clients,
+      (SELECT count(*) FROM audit)::int AS audit`)
   return row!
 }

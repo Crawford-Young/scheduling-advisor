@@ -207,7 +207,7 @@ Every write tool is `readOnlyHint: false`, `openWorldHint: false`, `kind: 'write
 
 ### The write hooks (`server.ts`)
 
-`WriteHooks` is the pair every write tool call passes through and no read does: `beforeWrite(actor, tool)` answers a `WriteDecision` (`'allow'` or `'refuse'`), and `afterWrite(actor, tool, outcome)` hears how the call ended. They are where the route's rate limit and the audit row go.
+`WriteHooks` is the pair every write tool call passes through and no read does: `beforeWrite(actor, tool)` answers a `WriteDecision` (`'allow'` or `'refuse'`), and `afterWrite(actor, tool, outcome, targetId)` hears how the call ended and the event it named or made (null when none or the input did not parse; Q-e). They are where the route's rate limit and the audit row go.
 
 - **Order for a write:** plan, scope, `beforeWrite`, the tool (the input parse, the guard read, the core), `afterWrite`. A paused plan or a missing scope answers first, and no hook runs for it. A read (`kind: 'read'`) goes plan, scope, tool and never meets a hook.
 - **Only an exact `read` skips the hooks.** The dispatch is `tool.kind === 'read' ? run : write`, so a tool whose kind is anything else (a third kind added later, a typo the types missed) takes the write path and is refused without hooks.

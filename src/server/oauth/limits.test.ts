@@ -12,6 +12,8 @@ const limiters = vi.hoisted(() => ({
   oauthRegisterRatelimit: { limit: vi.fn() },
   cimdFetchRatelimit: { limit: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
+  mcpReadRatelimit: { limit: vi.fn() },
+  mcpWriteRatelimit: { limit: vi.fn() },
   ratelimit: { limit: vi.fn() },
 }))
 const reportError = vi.hoisted(() => vi.fn())
@@ -22,6 +24,8 @@ vi.mock('@/lib/report-error', () => ({ reportError }))
 import {
   cimdFetchLimit,
   mcpClientLimit,
+  mcpReadLimit,
+  mcpWriteLimit,
   registerLimit,
   revokeLimit,
   tokenMintLimit,
@@ -119,5 +123,35 @@ describe('mcpClientLimit', () => {
   it('fails OPEN when the limiter is down (ruling: per-client 600/min fails open)', async () => {
     limiters.mcpClientRatelimit.limit.mockImplementation(outage)
     expect(await mcpClientLimit('dcr_abc')).toBe('ok')
+  })
+})
+
+describe('mcpReadLimit', () => {
+  it('keys every /api/mcp request by user on its own limiter', async () => {
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpReadLimit('user-1')).toBe('limited')
+    expect(limiters.mcpReadRatelimit.limit).toHaveBeenCalledWith('mcp:u:user-1')
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN when the limiter is down (ruling: MCP reads fail open)', async () => {
+    limiters.mcpReadRatelimit.limit.mockImplementation(outage)
+    expect(await mcpReadLimit('user-1')).toBe('ok')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('mcpWriteLimit', () => {
+  it('keys each MCP write by user on its own limiter', async () => {
+    limiters.mcpWriteRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpWriteLimit('user-1')).toBe('limited')
+    expect(limiters.mcpWriteRatelimit.limit).toHaveBeenCalledWith('mcp-w:u:user-1')
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('fails CLOSED when the limiter is down (ruling: MCP writes fail closed)', async () => {
+    limiters.mcpWriteRatelimit.limit.mockImplementation(outage)
+    expect(await mcpWriteLimit('user-1')).toBe('unavailable')
+    expect(reportError).toHaveBeenCalled()
   })
 })

@@ -74,3 +74,19 @@ export const mcpClientRatelimit = new Ratelimit({
   prefix: 'ratelimit:mcp-client',
   analytics: true,
 })
+
+/** `/api/mcp`, every request of one user (fails open in its seam). */
+export const mcpReadRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(60, '1 m'),
+  prefix: 'ratelimit:mcp-read',
+  analytics: true,
+})
+
+/** `/api/mcp`, every write tool call of one user (fails closed in its seam). */
+export const mcpWriteRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(20, '10 m'),
+  prefix: 'ratelimit:mcp-write',
+  analytics: true,
+})

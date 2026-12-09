@@ -156,6 +156,8 @@ interface WriteCase {
   readonly args: Record<string, unknown>
   /** The series the first read finds the event in. */
   readonly seriesId: string | null
+  /** The event afterWrite is told the write named or made (Q-e), or null. */
+  readonly targetId: string | null
   readonly core: ReturnType<typeof vi.fn>
   /** What the core must be handed, after the actor's id. */
   readonly coreArgs: readonly unknown[]
@@ -170,6 +172,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.write',
     args: { title: 'Dentist' },
     seriesId: null,
+    targetId: A_EVENT,
     core: cores.createEventFor,
     coreArgs: [{ title: 'Dentist' }],
     data: { event: EVENT, untrustedFields: EVENT_FIELDS },
@@ -180,6 +183,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.write',
     args: { id: A_EVENT, scope: 'this', title: 'Dentist' },
     seriesId: null,
+    targetId: A_EVENT,
     core: cores.updateEventFor,
     coreArgs: [{ id: A_EVENT, title: 'Dentist' }, UNLESS_FIXED],
     data: { updated: 1, event: EVENT, untrustedFields: EVENT_FIELDS },
@@ -190,6 +194,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.write',
     args: { id: A_EVENT, scope: 'series', title: 'Dentist' },
     seriesId: A_SERIES,
+    targetId: A_EVENT,
     core: cores.updateSeriesOccurrencesFor,
     coreArgs: [{ eventId: A_EVENT, fields: { title: 'Dentist' } }, UNLESS_FIXED],
     data: { updated: 3, untrustedFields: [] },
@@ -200,6 +205,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.write',
     args: { id: A_EVENT, scope: 'this' },
     seriesId: null,
+    targetId: A_EVENT,
     core: cores.deleteEventFor,
     coreArgs: [{ id: A_EVENT }, UNLESS_FIXED],
     data: { success: true, untrustedFields: [] },
@@ -210,6 +216,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.write',
     args: { id: A_EVENT, scope: 'series' },
     seriesId: A_SERIES,
+    targetId: A_EVENT,
     core: cores.deleteSeriesFor,
     coreArgs: [{ id: A_SERIES, mode: 'deleteFuture' }, UNLESS_FIXED],
     data: { success: true, untrustedFields: [] },
@@ -220,6 +227,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.checkins',
     args: { eventId: A_EVENT, answer: 'did' },
     seriesId: null,
+    targetId: A_EVENT,
     core: cores.saveDayCheckInFor,
     coreArgs: [
       { entries: [{ eventId: A_EVENT, answer: 'did' }] },
@@ -233,6 +241,7 @@ const WRITES: readonly WriteCase[] = [
     scope: 'cybond.checkins',
     args: { date: '2026-12-08', rating: 4 },
     seriesId: null,
+    targetId: null,
     core: cores.setDayRatingFor,
     coreArgs: [{ date: '2026-12-08', rating: 4 }, '2026-12-08'],
     data: { date: '2026-12-08', rating: 4, timeZone: 'America/New_York', untrustedFields: [] },
@@ -338,7 +347,7 @@ describe('a write with a hook that allows it', () => {
 
       const tool = expect.objectContaining({ name: write.name, kind: 'write', scope: write.scope })
       expect(hooks.beforeWrite).toHaveBeenCalledExactlyOnceWith(ACTOR, tool)
-      expect(hooks.afterWrite).toHaveBeenCalledExactlyOnceWith(ACTOR, tool, 'ok')
+      expect(hooks.afterWrite).toHaveBeenCalledExactlyOnceWith(ACTOR, tool, 'ok', write.targetId)
       const [asked] = hooks.beforeWrite.mock.invocationCallOrder
       const [wrote] = write.core.mock.invocationCallOrder
       const [told] = hooks.afterWrite.mock.invocationCallOrder
@@ -559,6 +568,7 @@ describe('the gates before the hook', () => {
       ACTOR,
       expect.objectContaining({ name: 'create_event' }),
       'invalid_input',
+      null,
     )
     expectNoCoreCall()
   })
@@ -574,6 +584,7 @@ describe('afterWrite', () => {
       ACTOR,
       expect.objectContaining({ name: 'delete_event' }),
       'refused',
+      A_EVENT,
     )
   })
 
@@ -586,14 +597,28 @@ describe('afterWrite', () => {
       ACTOR,
       expect.objectContaining({ name: 'create_event' }),
       'error',
+      null,
     )
   })
 
-  it('is handed the outcome and nothing of the answer it could change', async () => {
+  it('is handed the outcome and the event id, nothing of the answer it could change', async () => {
     const hooks = allowAll()
     await callTool('create_event', { title: 'Dentist' }, hooks)
-    expect(hooks.afterWrite.mock.calls[0]).toHaveLength(3)
-    expect(hooks.afterWrite.mock.calls[0]?.[2]).toBe('ok')
+    expect(hooks.afterWrite.mock.calls[0]).toHaveLength(4)
+    expect(hooks.afterWrite.mock.calls[0]?.slice(2)).toEqual(['ok', A_EVENT])
+  })
+
+  it('hears the event a refused write named, from the parsed input (Q-e)', async () => {
+    target(null, true)
+    const hooks = allowAll()
+    await callTool('update_event', { id: A_EVENT, scope: 'this', title: 'Dentist' }, hooks)
+    expect(hooks.afterWrite.mock.calls[0]?.slice(2)).toEqual(['refused', A_EVENT])
+  })
+
+  it('hears no event for an id that did not parse: unchecked input never reaches the audit', async () => {
+    const hooks = allowAll()
+    await callTool('delete_event', { id: 'not-a-uuid', scope: 'this' }, hooks)
+    expect(hooks.afterWrite.mock.calls[0]?.slice(2)).toEqual(['invalid_input', null])
   })
 
   it('cannot change the answer by what it returns', async () => {
