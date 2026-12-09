@@ -77,6 +77,45 @@ describe('TargetChart', () => {
     expect(container.querySelector('[data-target-line]')).toBeNull()
   })
 
+  describe("an achievement target's entry dots follow the target's status", () => {
+    // Every entry short of the target reads `passed: false`; that is not a miss.
+    const losing = (pointStatus: ChartModel['pointStatus']): ChartModel => ({
+      shape: 'points',
+      unit: 'kg',
+      line: { lo: 78, hi: null },
+      points: [
+        point(81.6, { start: '2027-02-01', label: 'Feb 1, 2027', passed: false }),
+        point(80.3, { start: '2027-02-09', label: 'Feb 9, 2027', passed: false }),
+      ],
+      pointStatus,
+    })
+    const dotClasses = (chart: ChartModel): string[] => {
+      const { container } = render(<TargetChart label="Reach 78 kg" chart={chart} />)
+      return [...container.querySelectorAll('[data-point]')].map(
+        (dot) => dot.getAttribute('class') ?? '',
+      )
+    }
+
+    it.each(['on_track', 'met', 'upcoming', 'no_data'] as const)(
+      'is not red while the target is %s',
+      (status) => {
+        expect(dotClasses(losing(status))).toEqual(['stroke-primary', 'stroke-primary'])
+      },
+    )
+
+    it('takes the warning tone when the target is behind', () => {
+      expect(dotClasses(losing('behind'))).toEqual(['stroke-warning-text', 'stroke-warning-text'])
+    })
+
+    it('is red only once the target is missed', () => {
+      expect(dotClasses(losing('missed'))).toEqual(['stroke-destructive', 'stroke-destructive'])
+    })
+
+    it("keeps each entry's own pass or breach on a maintain target", () => {
+      expect(dotClasses(WEIGHT_RANGE)).toEqual(['stroke-primary', 'stroke-destructive'])
+    })
+  })
+
   it('centres a single entry and draws no connecting line', () => {
     const { container } = render(
       <TargetChart
