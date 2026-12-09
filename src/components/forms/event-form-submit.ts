@@ -42,6 +42,12 @@ export function nextFullHourRange(): { readonly startAt: string; readonly endAt:
   if (end.getDate() !== start.getDate()) {
     end.setTime(start.getTime())
     end.setHours(UNTIL_END_HOUR, UNTIL_END_MINUTE, 0, 0)
+    // A spring-forward gap that ends the day (Nuuk: 23:00 → 00:00) skips 23:59
+    // too, and Date resolves it past midnight: move it back by the gap's length.
+    if (end.getDate() !== start.getDate()) {
+      const gapMinutes = start.getTimezoneOffset() - end.getTimezoneOffset()
+      end.setTime(end.getTime() - gapMinutes * MS_PER_MINUTE)
+    }
   }
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }

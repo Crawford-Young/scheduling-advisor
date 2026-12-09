@@ -16,6 +16,8 @@ import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 const ORIGINAL_TZ = process.env['TZ']
 const SUITE_TZ = 'America/New_York'
 const SANTIAGO = 'America/Santiago'
+const NUUK = 'America/Nuuk'
+const SCORESBYSUND = 'America/Scoresbysund'
 
 const DETAILS: readonly DetailBlock[] = [
   { id: 'n1', kind: 'note', text: 'Bring water', shared: false },
@@ -104,6 +106,23 @@ describe('nextFullHourRange across a DST change (#191)', () => {
     expect(localHourMinute(range.startAt)).toEqual([23, 0])
     expect(localHourMinute(range.endAt)).toEqual([UNTIL_END_HOUR, UNTIL_END_MINUTE])
   })
+
+  it.each([NUUK, SCORESBYSUND])(
+    'a spring-forward that skips 23:00-24:00 ends on the start day, after the start (%s)',
+    (zone) => {
+      // Saturday 2026-03-28 23:00 (UTC-2) jumps to Sunday 00:00 (UTC-1) at 01:00Z,
+      // so 23:59 does not exist; the day's last minute is 22:59.
+      process.env['TZ'] = zone
+      vi.useFakeTimers()
+      vi.setSystemTime(new Date('2026-03-28T23:41:00.000Z')) // 21:41, UTC-2
+
+      const range = nextFullHourRange()
+      expect(range.startAt).toBe('2026-03-29T00:00:00.000Z') // Saturday 22:00, UTC-2
+      expect(range.endAt).toBe('2026-03-29T00:59:00.000Z') // Saturday 22:59, UTC-2
+      expect(new Date(range.endAt).getDate()).toBe(new Date(range.startAt).getDate())
+      expect(localHourMinute(range.endAt)).toEqual([22, 59])
+    },
+  )
 })
 
 describe('newHabitDefaults', () => {
