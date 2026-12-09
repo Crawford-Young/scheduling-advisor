@@ -195,8 +195,16 @@ const TOP_LEVEL_NAME = String.raw`[A-Za-z]{2,}`
 const EMAIL_LOCAL_CHAR = String.raw`[A-Za-z0-9._%+-]`
 const EMAIL_LABEL = String.raw`[A-Za-z0-9-]+`
 const EMAIL_DOMAIN = String.raw`${EMAIL_LABEL}(?:\.${EMAIL_LABEL})+`
-const PHONE_DIGIT = String.raw`\d`
-const PHONE_SEPARATOR = String.raw` \t().-`
+/** A decimal digit of any script: ASCII, Arabic-Indic, full-width and the rest. */
+const PHONE_DIGIT = String.raw`\p{Nd}`
+/**
+ * What may sit between the digits of one number: spaces (no-break, figure, thin
+ * and narrow no-break ones too), brackets, a full stop, an underscore, a slash,
+ * and the hyphens and dashes from U+2010 to U+2013 beside the ASCII one.
+ */
+const PHONE_SEPARATOR = String.raw` \t\u00a0\u2007\u2009\u202f()._/\-\u2010-\u2013`
+/** "x12", "ext. 12": up to six digits, and never the start of a longer run of them. */
+const PHONE_EXTENSION = String.raw`[ \t]?(?:[xX]|[eE][xX][tT]\.?)[ \t]?${PHONE_DIGIT}{1,6}(?!${PHONE_DIGIT})`
 const ADDRESS_NAME_WORD = String.raw`[ \t]+\p{L}[\p{L}\p{N}'.-]*`
 
 /** Street words that are rarely anything else: matched in any letter case. */
@@ -241,6 +249,7 @@ const DENY_LINE = /^\[DENY\](?: reason: (.*))?$/
 const SYNTAX_CHARACTER = /[\\^$.*+?()[\]{}|/]/g
 const WHITESPACE = /\s+/
 const NOT_A_PHONE_DIGIT = new RegExp(`[^${PHONE_DIGIT}]`, 'gu')
+const PHONE_EXTENSION_AT_END = new RegExp(`${PHONE_EXTENSION}$`, 'u')
 
 /** A pattern that matches `literal` in any letter case, with its other characters taken literally. */
 function anyCase(literal: string): string {
@@ -333,10 +342,12 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
     ),
     {
       rule: 'phone',
-      // Every run of digits and separators is taken whole; the count of its digits decides.
-      pattern: String.raw`(?<![\p{L}\p{N}.])[+(]?${PHONE_DIGIT}(?:[${PHONE_DIGIT}${PHONE_SEPARATOR}]*${PHONE_DIGIT})?(?!${LETTER_OR_DIGIT})`,
+      // Every run of digits and separators is taken whole, wherever it starts (glued to a
+      // word or not); the count of its digits, any extension aside, decides.
+      pattern: `[+(]?${PHONE_DIGIT}(?:[${PHONE_DIGIT}${PHONE_SEPARATOR}]*${PHONE_DIGIT})?(?:${PHONE_EXTENSION})?`,
       replace: (match) => {
-        const digits = match.replace(NOT_A_PHONE_DIGIT, '').length
+        const number = match.replace(PHONE_EXTENSION_AT_END, '')
+        const digits = Array.from(number.replace(NOT_A_PHONE_DIGIT, '')).length
         return digits >= MIN_PHONE_DIGITS ? '[PHONE]' : match
       },
     },

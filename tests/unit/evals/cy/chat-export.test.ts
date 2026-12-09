@@ -34,6 +34,17 @@ const FIXED_WEEKS = 3
 const FIXED_SHIFT_DAYS = FIXED_WEEKS * DAYS_PER_WEEK
 const MAX_WEEKS = 52
 
+const NO_BREAK_SPACE = '\u00a0'
+const NARROW_NO_BREAK_SPACE = '\u202f'
+const NON_BREAKING_HYPHEN = '\u2011'
+const ARABIC_INDIC_ZERO = 0x0660
+const FULL_WIDTH_ZERO = 0xff10
+
+/** The ASCII digits of `ascii` written in the digit set that starts at `zero`. */
+function digitsFrom(zero: number, ascii: string): string {
+  return Array.from(ascii, (digit) => String.fromCodePoint(zero + Number(digit))).join('')
+}
+
 const FIRST_TEXT = [
   'Hi, I am Robin Quill (robinq). Mail robin.quill@example-mail.test or pat@elsewhere.test,',
   'call +1 (555) 010-9999. See https://example.test/u/robinq and /u/patfriend, ping @patfriend.',
@@ -294,12 +305,43 @@ describe('scrub rules', () => {
   })
 
   it.each([
+    ['no-break spaces', `+33${NO_BREAK_SPACE}1${NO_BREAK_SPACE}23${NO_BREAK_SPACE}45 67 89`],
+    ['narrow no-break spaces', `06${NARROW_NO_BREAK_SPACE}12${NARROW_NO_BREAK_SPACE}34 56 78`],
+    ['non-breaking hyphens', `555${NON_BREAKING_HYPHEN}123${NON_BREAKING_HYPHEN}4567`],
+    ['en dashes', '555–123–4567'],
+    ['underscores', '555_123_4567'],
+    ['a slash', '020/7946 0958'],
+    ['Arabic-Indic digits', digitsFrom(ARABIC_INDIC_ZERO, '0551234567')],
+    ['full-width digits', digitsFrom(FULL_WIDTH_ZERO, '0551234567')],
+  ])('replaces a phone number written with %s, whole', (_label, phone) => {
+    expect(scrub(`call ${phone} today`)).toBe('call [PHONE] today')
+  })
+
+  it('replaces a phone number glued to letters or to a full stop', () => {
+    expect(scrub('tel5551234567')).toBe('tel[PHONE]')
+    expect(scrub('5551234567ext')).toBe('[PHONE]ext')
+    expect(scrub('No.5551234567 is mine')).toBe('No.[PHONE] is mine')
+  })
+
+  it('takes an extension together with its number', () => {
+    expect(scrub('call 5551234567x12 or 555-010-9999 ext. 204 now')).toBe(
+      'call [PHONE] or [PHONE] now',
+    )
+    expect(scrub('call 5551234567 X 9')).toBe('call [PHONE]')
+    // A short count before the "x" is no number, and the long one after it still is.
+    expect(scrub('do 5 x 5551234567')).toBe('do 5 x [PHONE]')
+  })
+
+  it.each([
     '09:00–10:00',
     '3 sets of 10',
     'in 2026',
     'room 12-34',
     'at 10:30 or 11:30',
     'rows 12 - 34 - 5',
+    '3x10 then 4 x 12',
+    'on 4/3/2026',
+    'gate A12, seat 34_5',
   ])('leaves "%s", which is not a phone number, alone', (text) => {
     expect(scrub(text)).toBe(text)
   })
