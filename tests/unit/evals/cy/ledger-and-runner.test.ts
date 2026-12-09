@@ -551,13 +551,13 @@ describe('config', () => {
     expect(requirePrices(config, ['model-a', 'model-a'])).toEqual({ 'model-a': PRICE })
   })
 
-  it('sweeps the two models the app runs today plus the two candidates, under a 100 dollar cap', () => {
+  it('sweeps the two models the app runs today plus the two candidates, under a 110 dollar cap', () => {
     const appModels = readFileSync(path.resolve(__dirname, '../../../../src/lib/ai.ts'), 'utf8')
     const [sonnet, opus, ...candidates] = EVAL_CONFIG.sweepModels
     expect(appModels).toContain(`'${sonnet}'`)
     expect(appModels).toContain(`'${opus}'`)
     expect(candidates).toEqual(['claude-sonnet-5-5', 'claude-opus-5-5'])
-    expect(EVAL_CONFIG.capUsd).toBe(100)
+    expect(EVAL_CONFIG.capUsd).toBe(110)
     expect(EVAL_CONFIG.repeats).toBe(3)
   })
 

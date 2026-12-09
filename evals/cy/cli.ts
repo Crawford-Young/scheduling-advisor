@@ -154,6 +154,8 @@ const USAGE = `Usage: just cy-eval <measure|smoke|sweep|grade|${PROBE_MODE}> [fl
   --repeats <n>        runs per case and model
   --concurrency <n>    requests in flight at once (sweep, grade)
   --cap-usd <n>        a spend cap below the configured one; it can never raise it
+  --raise-cap          raise the cap stored in --results to the configured one, once (owner approval
+                       first); not with --cap-usd; a dry run only says what it would do
   --measurement <file> the measurement a sweep sizes its holds from (default: measurement.json in --results)
   --cases-planned <n>  the number of cases measure forecasts for (default: the cases found)
 
@@ -185,6 +187,7 @@ interface Options {
   readonly repeats: number
   readonly concurrency: number
   readonly capUsd: number
+  readonly raiseCap: boolean
   readonly measurementFile: string | undefined
   readonly casesPlanned: number | undefined
 }
@@ -415,6 +418,7 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
       repeats: { type: 'string' },
       concurrency: { type: 'string' },
       'cap-usd': { type: 'string' },
+      'raise-cap': { type: 'boolean' },
       measurement: { type: 'string' },
       'cases-planned': { type: 'string' },
     },
@@ -429,6 +433,12 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   if (capUsd > config.capUsd) {
     throw new Error(
       `--cap-usd may only lower the configured cap of ${usd(config.capUsd)}, never raise it`,
+    )
+  }
+  const raiseCap = values['raise-cap'] === true
+  if (raiseCap && values['cap-usd'] !== undefined) {
+    throw new Error(
+      '--raise-cap cannot be given with --cap-usd: it raises the stored cap to the configured one',
     )
   }
   // A model named twice would be swept, and paid for, twice.
@@ -471,6 +481,7 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
       shape.concurrency,
     ),
     capUsd,
+    raiseCap,
     measurementFile: values.measurement,
     casesPlanned:
       values['cases-planned'] === undefined
@@ -1715,7 +1726,11 @@ async function run(
     `Planned requests: ${preview.tasks.length} (at most ${preview.tasks.length * attempts} with retries)`,
   )
 
-  const ledgerOptions = ledgerOptionsFor(options, config, preview.models)
+  // Only here: a ledger read while planning never raises (under the lock it is already raised).
+  const ledgerOptions = {
+    ...ledgerOptionsFor(options, config, preview.models),
+    raiseCap: options.raiseCap,
+  }
   // Read-only: a dry run takes no lock and leaves the ledger file as it found it.
   const view = readLedger(ledgerOptions)
   // A blocked directory spends nothing, so its plan is refused, dry or not.
@@ -1723,6 +1738,9 @@ async function run(
     throw new Error(
       blockedMessage(view.blocked, view.entries, options.resultsDir, ledgerOptions.filePath),
     )
+  }
+  if (view.raisedFromUsd !== undefined && !options.confirmSpend) {
+    out(`Would raise the cap: ${usd(view.raisedFromUsd)} → ${usd(view.capUsd)} (not written)`)
   }
   const worstCase = preview.tasks.reduce(
     (sum, { request }) =>
@@ -1819,6 +1837,9 @@ async function run(
     ...ledgerOptions,
     lockOwner: { pid: deps.proc.pid, startedAt: new Date().toISOString() },
   })
+  if (ledger.raisedFromUsd !== undefined) {
+    out(`Cap raised: ${usd(ledger.raisedFromUsd)} → ${usd(ledger.capUsd)}`)
+  }
   // A request in flight at a signal stays an open reservation: the next run charges it in full.
   const onSignal = (): void => {
     ledger.close()

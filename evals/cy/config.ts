@@ -122,7 +122,7 @@ function price(
 }
 
 export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
-  capUsd: 100,
+  capUsd: 110,
   maxOutputTokens: 8000,
   graderMaxOutputTokens: 1000,
   graderEffort: 'high',
