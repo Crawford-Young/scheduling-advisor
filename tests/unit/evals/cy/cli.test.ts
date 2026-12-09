@@ -205,7 +205,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
   it('prints the usage for --help and for no mode', async () => {
     const h = harness()
     expect(await h.run(['--help'])).toBe(EXIT_OK)
-    expect(h.output()).toContain('just cy-eval <measure|sweep|grade>')
+    expect(h.output()).toContain('just cy-eval <measure|sweep|grade|probe>')
     expect(await h.run([])).toBe(EXIT_REFUSED)
     expect(h.keysGiven).toEqual([])
   })

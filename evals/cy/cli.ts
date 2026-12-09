@@ -31,6 +31,7 @@ import {
   type SpendLedger,
   worstCaseMicroUsd,
 } from './ledger'
+import { PROBE_MODE, runProbe } from './probe'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
   runTasks,
@@ -96,11 +97,12 @@ export interface ProcessHooks {
   exit(code: number): unknown
 }
 
-const USAGE = `Usage: just cy-eval <measure|sweep|grade> [flags]
+const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
 
   measure  ${MEASURE_REQUESTS} requests on one model with the same prefix: usage, whether the prefix cached on that model, a sweep estimate
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
+  ${PROBE_MODE}    one request with a credential that is not a key: does the harness reach the API from here? No flags, no spend
 
   --confirm-spend      send requests; without it the run is a dry run that prints the plan
   --cases <dir>        case files (default: the synthetic fixtures)
@@ -120,7 +122,10 @@ export interface CliDeps {
   readonly argv: readonly string[]
   readonly env: Readonly<Record<string, string | undefined>>
   readonly out: (line: string) => void
-  /** Called once, with the key read from `API_KEY_ENV`, and only after every refusal check has passed. */
+  /**
+   * Called once, and only after every refusal check has passed: with the key
+   * read from `API_KEY_ENV`, or by `probe` with its credential that is not one.
+   */
   readonly createClient: (apiKey: string) => EvalClient
   /** The `evals/cy` directory: fixtures, rubric and the default results directory. */
   readonly evalDir: string
@@ -301,7 +306,7 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   if (values.help) return null
   const mode = MODES.find((name) => name === positionals[0])
   if (mode === undefined || positionals.length !== 1) {
-    throw new Error(`expected one mode (${MODES.join(', ')}); see --help`)
+    throw new Error(`expected one mode (${[...MODES, PROBE_MODE].join(', ')}); see --help`)
   }
   const { shape } = evalConfigSchema
   const capUsd = numberFlag('cap-usd', values['cap-usd'], config.capUsd, shape.capUsd)
@@ -836,6 +841,16 @@ async function run(
 ): Promise<number> {
   const out = (line: string): void => deps.out(redact(line))
   const config = deps.config ?? EVAL_CONFIG
+  if (deps.argv[0] === PROBE_MODE) {
+    if (deps.argv.length !== 1) throw new Error('probe takes no flag and no other argument')
+    // No key is read and none is set as the secret: the probe sends its own fixed credential.
+    return runProbe({
+      env: deps.env,
+      out,
+      createClient: deps.createClient,
+      model: config.measureModel,
+    })
+  }
   const options = parseOptions(deps, config)
   if (options === null) {
     out(USAGE)

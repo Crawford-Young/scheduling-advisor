@@ -48,6 +48,28 @@ function usageOf(source: unknown): TokenUsage | undefined {
   return parsed.success ? toTokenUsage(parsed.data.usage) : undefined
 }
 
+/** The HTTP status a thrown provider error carries, when the failure was an answer. */
+function statusOf(source: unknown): number | undefined {
+  const parsed = z.object({ statusCode: z.number().int() }).safeParse(source)
+  return parsed.success ? parsed.data.statusCode : undefined
+}
+
+/**
+ * The class of a thrown value and of its cause, and the cause's error code
+ * (`ECONNREFUSED`, `UND_ERR_CONNECT_TIMEOUT`): what tells a refused
+ * connection from a refused certificate, as names only.
+ */
+function errorClassOf(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error
+  const cause: unknown = error.cause
+  const code = z.object({ code: z.string() }).safeParse(cause)
+  return [
+    error.name,
+    ...(cause instanceof Error ? [cause.name] : []),
+    ...(code.success ? [code.data.code] : []),
+  ].join(' / ')
+}
+
 /**
  * The tools with any `execute` removed. `request.ts` never adds one; this
  * holds the rule at the last step before the SDK, so a tool call can only come
@@ -91,11 +113,13 @@ export function createEvalClient(
           usage: usageOf(result),
         }
       } catch (error) {
-        // Only the scrubbed message and the usage leave here: never the error
-        // object, whose request and response fields are not ours to vouch for.
+        // Only the scrubbed message, the usage, the status and the class names
+        // leave here: never the error object, whose request and response fields
+        // are not ours to vouch for.
         throw new EvalRequestError(
           scrub(error instanceof Error ? error.message : String(error)),
           usageOf(error),
+          { status: statusOf(error), errorClass: scrub(errorClassOf(error)) },
         )
       }
     },
@@ -110,6 +134,12 @@ export function createEvalClient(
  * key is refused here, before a provider exists. The key is replaced in the
  * text of every error this client throws. `fetch` is replaceable so tests can
  * inspect the wire request without a network.
+ *
+ * With no `fetch` handed in the provider uses Node's global one, as Node
+ * was started: it does not read `HTTPS_PROXY` on its own, and TLS is verified
+ * against Node's trust store plus `NODE_EXTRA_CA_CERTS`. Nothing here changes
+ * either; `probe` (`probe.ts`) is the check that this transport reaches the
+ * API from where the harness runs.
  */
 export function createAnthropicEvalClient(
   apiKey: string | undefined,

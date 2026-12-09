@@ -133,6 +133,14 @@ describe('cy-eval: where the key may come from, read off the source', () => {
       '\n[positional-arguments]\ncy-eval *args:\n    node evals/cy/run.mjs "$@"\n\n',
     )
   })
+
+  it('never turns certificate checking off, in a recipe or in the harness', () => {
+    const justfile = readFileSync(path.join(REPO_ROOT, 'justfile'), 'utf8')
+    const TLS_OFF = /NODE_TLS_REJECT_UNAUTHORIZED|rejectUnauthorized|--insecure-http-parser/
+
+    expect(justfile).not.toMatch(TLS_OFF)
+    expect(evalFiles().filter((file) => TLS_OFF.test(read(file)))).toEqual([])
+  })
 })
 
 describe('cy-eval recipes: an argument reaches the script as it was typed', () => {

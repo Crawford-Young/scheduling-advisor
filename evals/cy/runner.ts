@@ -21,14 +21,26 @@ export interface EvalClient {
   send(request: ModelRequest): Promise<ModelResponse>
 }
 
+/** Where a failed request failed: read off the thrown value, which is itself never kept. */
+export interface RequestErrorOrigin {
+  readonly status?: number
+  readonly errorClass?: string
+}
+
 /** A failed request that still knows what the provider billed for it. */
 export class EvalRequestError extends Error {
   readonly usage: TokenUsage | undefined
+  /** The HTTP status the provider answered with; none when the failure was not an answer. */
+  readonly status: number | undefined
+  /** The class of the failure and of its cause, with the cause's error code: names, never a message. */
+  readonly errorClass: string | undefined
 
-  constructor(message: string, usage?: TokenUsage) {
+  constructor(message: string, usage?: TokenUsage, origin: RequestErrorOrigin = {}) {
     super(message)
     this.name = 'EvalRequestError'
     this.usage = usage
+    this.status = origin.status
+    this.errorClass = origin.errorClass
   }
 }
 
