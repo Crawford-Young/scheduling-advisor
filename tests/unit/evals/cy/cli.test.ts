@@ -403,6 +403,46 @@ describe('cy-eval: nothing is sent without clearance', () => {
       },
     )
 
+    it.each(SPENDING_MODES)(
+      '%s refuses a directory in or at any checkout above the results target, links resolved',
+      async (mode) => {
+        // A checkout unrelated to this one: a sibling, not above evals/cy.
+        const sibling = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-sibling-')))
+        mkdirSync(path.join(sibling, '.git'))
+        // A results directory that is itself a linked worktree (a `.git` file).
+        const worktree = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-self-')))
+        writeFileSync(path.join(worktree, '.git'), 'gitdir: /not/a/real/path\n')
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(sibling, link)
+
+        for (const [results, root] of [
+          [path.join(sibling, 'a', 'b', 'cy-out'), sibling],
+          [path.join(link, 'cy-out'), sibling],
+          [worktree, worktree],
+        ] as const) {
+          const { code, lines, clients } = await confirmed(mode, ['--results', results])
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toBe(
+            `Refused: --results ${results} is inside the repository at ${root}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+          )
+          expect(clients).toBe(0)
+        }
+        expect(existsSync(path.join(sibling, 'a'))).toBe(false)
+        expect(existsSync(path.join(sibling, 'cy-out'))).toBe(false)
+      },
+    )
+
+    it('a spending run may write under a home directory that holds no checkout', async () => {
+      const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-home-')))
+      const results = path.join(home, 'cy-eval-results', 'run-1')
+
+      const { lines, clients } = await confirmed('sweep', ['--results', results])
+
+      expect(lines.join('\n')).not.toMatch(/is inside the repository/)
+      expect(clients).toBe(1)
+    })
+
     it('a dry run may still read a directory in the repository', async () => {
       const lines: string[] = []
 

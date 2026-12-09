@@ -320,17 +320,26 @@ function isInside(dir: string, root: string): boolean {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
 }
 
+/** Every directory from `dir` up to the root, links resolved, that holds a `.git` entry (a directory, or a worktree's file). */
+function checkoutsAbove(dir: string): string[] {
+  const found: string[] = []
+  for (let at = realTarget(dir); ; at = path.dirname(at)) {
+    if (lstatSync(path.join(at, GIT_ENTRY), { throwIfNoEntry: false })) found.push(at)
+    if (path.dirname(at) === at) return found
+  }
+}
+
 /**
  * Every checkout a spending run must keep out of: the repository two levels above
- * `evalDir`, and every directory above `evalDir`, links resolved, that holds a `.git`
- * entry (a directory, or a worktree's file).
+ * `evalDir`, every checkout above `evalDir`, and every checkout at or above the results
+ * target itself, so no checkout of any repository can receive the ledger or records.
  */
-function checkoutRoots(evalDir: string): string[] {
-  const roots = [path.resolve(evalDir, '..', '..')]
-  for (let dir = realTarget(evalDir); ; dir = path.dirname(dir)) {
-    if (lstatSync(path.join(dir, GIT_ENTRY), { throwIfNoEntry: false })) roots.push(dir)
-    if (path.dirname(dir) === dir) return roots
-  }
+function checkoutRoots(evalDir: string, resultsDir: string): string[] {
+  return [
+    path.resolve(evalDir, '..', '..'),
+    ...checkoutsAbove(evalDir),
+    ...checkoutsAbove(resultsDir),
+  ]
 }
 
 function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
@@ -377,10 +386,11 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   if (sweepModels.length === 0) throw new Error('--models names no model')
   const confirmSpend = values['confirm-spend'] === true
   const resultsDir = values.results ?? path.join(deps.evalDir, 'results')
-  // The repository is public: a spending run never writes its ledger or records into it, nor
-  // into a checkout that holds this one (a worktree nested inside the main checkout).
+  // The repository is public: a spending run never writes its ledger or records into it, into
+  // a checkout that holds this one (a worktree nested inside the main checkout), or into any
+  // other checkout, where a record could be committed by accident.
   const repoRoot = confirmSpend
-    ? checkoutRoots(deps.evalDir).find((root) => isInside(resultsDir, root))
+    ? checkoutRoots(deps.evalDir, resultsDir).find((root) => isInside(resultsDir, root))
     : undefined
   if (repoRoot !== undefined) {
     throw new Error(
