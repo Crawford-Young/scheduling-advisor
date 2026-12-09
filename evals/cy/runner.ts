@@ -66,8 +66,9 @@ export interface EvalTask {
   readonly block?: string
   /**
    * The hold each attempt is paid from; `releaseUnused` gives back the attempts
-   * a finished task did not need, or did not send because a retry was refused. With `firstAttemptOnly` the hold covers one
-   * attempt: a retry draws nothing from it and must fit in free budget.
+   * a finished task did not need, or did not send because a retry was refused.
+   * With `firstAttemptOnly` the hold covers one attempt: a retry draws nothing
+   * from it and must fit in free budget.
    */
   readonly draw?: HoldDraw & {
     readonly releaseUnused: boolean
