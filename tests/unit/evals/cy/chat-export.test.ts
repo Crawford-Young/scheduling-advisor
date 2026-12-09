@@ -570,6 +570,40 @@ describe('scrub rules', () => {
     expect(scrub('[CONFIRM]: see @patfriend')).toBe('[CONFIRM]: see [HANDLE]')
   })
 
+  it('reads a template line stored with a Windows line end as the template it is', () => {
+    const scrubber = createScrubber(IDENTITY)
+    expect(scrubber.scrub('[DENY] reason: ask pat@elsewhere.test\r', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] reason: ask [EMAIL]\r',
+    )
+    expect(scrubber.scrub('[DENY]\r\n[CONFIRM] Move the run\r\nthanks\r\n', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY]\r\n[CONFIRM] Move the run\r\nthanks\r\n',
+    )
+    expect(scrubber.scrub('[CONFIRMED] Run — 2026-03-04 18:30–19:15\r', FIXED_SHIFT_DAYS)).toBe(
+      '[CONFIRMED] Run — 2026-02-11 18:30–19:15\r',
+    )
+    expect(scrubber.counts).toMatchObject({
+      denyLine: 2,
+      confirmLine: 1,
+      confirmedLine: 1,
+      email: 1,
+      date: 1,
+    })
+    // The fixed word stays out of the rules there too: it is not the account's name.
+    const named = createScrubber({ name: 'Deny Confirmed', username: 'confirm', email: EMAIL })
+    expect(named.scrub('[DENY]\r\n[CONFIRM] call Deny\r', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY]\r\n[CONFIRM] call [OWN_NAME]\r',
+    )
+  })
+
+  it('keeps a carriage return that does not end the line inside ordinary text', () => {
+    const scrubber = createScrubber(IDENTITY)
+    expect(scrubber.scrub('[DENY] reason: ask\r@patfriend', FIXED_SHIFT_DAYS)).toBe(
+      '[DENY] reason: ask\r[HANDLE]',
+    )
+    expect(scrubber.scrub('see @patfriend\r', FIXED_SHIFT_DAYS)).toBe('see [HANDLE]\r')
+    expect(scrubber.counts).toMatchObject({ denyLine: 0, handle: 2 })
+  })
+
   it('scrubs every line of a message', () => {
     expect(scrub('first @one\n[DENY] reason: @two\nthird 2026-03-04')).toBe(
       'first [HANDLE]\n[DENY] reason: [HANDLE]\nthird 2026-02-11',
