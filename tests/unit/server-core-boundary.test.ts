@@ -1,10 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
 import {
   ROOT,
+  SOURCE_FILE,
   SRC,
+  TEST_FILE,
   WILDCARD,
   allFiles,
   descendants,
@@ -2002,7 +2005,18 @@ describe('the goalDoneEvent pin in src/server/mcp and src/lib/mcp', () => {
 // actor, makes one (a cast, a typed literal) or calls a link of the chain.
 const NOT_IDENTITY_CALLS: ReadonlySet<string> = new Set(['toMcpEvent'])
 const ACTOR_TYPE = 'McpActor'
-const USER_ID_KEY = 'userId'
+/** actor.ts's runtime guard: the id of an actor `checkedActor` made, or a throw. */
+const IDENTITY_OF = 'identityOf'
+/** What reads every key of an object at once, or one by a name the scan cannot follow. */
+const REFLECTIVE_READS: ReadonlySet<string> = new Set([
+  'values',
+  'entries',
+  'getOwnPropertyDescriptor',
+  'getOwnPropertyDescriptors',
+])
+const REFLECT = 'Reflect'
+const OBJECT = 'Object'
+const ACTOR_FILE = 'src/server/mcp/actor.ts'
 /** The core calls the MCP files make today that take an identity: a new one is counted here. */
 const CORE_IDENTITY_CALL_SITES = 14
 /**
@@ -2011,6 +2025,7 @@ const CORE_IDENTITY_CALL_SITES = 14
  * `actor` it was handed first, so each passes on the server's actor.
  */
 const ACTOR_RELAYS: Readonly<Record<string, readonly string[]>> = {
+  'src/server/mcp/actor.ts': ['identityOf'],
   'src/server/mcp/server.ts': ['callTool', 'answer', 'write', 'run'],
   'src/server/mcp/tool.ts': ['actorTimeZone'],
   'src/server/mcp/write-tools.ts': ['writeTarget', 'writtenEvent'],
@@ -2036,16 +2051,16 @@ const WHOLE_WRAPPERS: ReadonlySet<string> = new Set([
   'NonNullable',
 ])
 
-/** True for exactly `actor.userId`: no `?.`, no `!`, no brackets, no parentheses. */
-function isActorUserId(argument: ts.Expression | undefined): boolean {
+/** True for exactly `identityOf(actor)`, `identityOf` being actor.ts's, imported unrenamed and bound once. */
+function isActorIdentity(tree: ts.SourceFile, argument: ts.Expression | undefined): boolean {
   return (
     argument !== undefined &&
-    ts.isPropertyAccessExpression(argument) &&
+    ts.isCallExpression(argument) &&
     argument.questionDotToken === undefined &&
-    ts.isIdentifier(argument.expression) &&
-    argument.expression.text === ACTOR &&
-    ts.isIdentifier(argument.name) &&
-    argument.name.text === USER_ID_KEY
+    isBareName(argument.expression, IDENTITY_OF) &&
+    argument.arguments.length === 1 &&
+    isBareActor(argument.arguments[0]) &&
+    importedOnce(tree, IDENTITY_OF, ACTOR_MODULE)
   )
 }
 
@@ -2275,7 +2290,7 @@ function chainLink(node: ts.Node, relays: ReadonlySet<string>): ts.Expression | 
     return (key !== null && DISPATCH_KEYS.has(key)) || (key === WILDCARD && called) ? node : null
   }
   if (!ts.isIdentifier(node) || isMemberName(node) || declaresName(node)) return null
-  return relays.has(node.text) || node.text === ENTRY_KEY ? node : null
+  return relays.has(node.text) || DISPATCH_KEYS.has(node.text) ? node : null
 }
 
 /** Where a link of the chain is read other than as a call that hands it the bare `actor` first. */
@@ -2311,18 +2326,151 @@ function identityViolations(file: string, source: string): string[] {
         names.has(node.expression.text) &&
         !NOT_IDENTITY_CALLS.has(names.get(node.expression.text) ?? ''),
     )
-    .filter((call) => !isActorUserId(call.arguments[0]))
+    .filter((call) => !isActorIdentity(tree, call.arguments[0]))
     .map(
       (call) =>
-        `${relative(file)} calls the core as someone other than actor.userId: ${call.getText()}`,
+        `${relative(file)} calls the core as someone other than identityOf(actor): ${call.getText()}`,
     )
-  return [...wrong, ...actorBindingViolations(tree), ...dispatchViolations(tree)]
+  return [
+    ...wrong,
+    ...actorBindingViolations(tree),
+    ...dispatchViolations(tree),
+    ...dispatchReadViolations(tree),
+    ...coreExportViolations(tree),
+    ...mcpModuleLoadViolations(tree),
+    ...actorMintViolations(tree),
+  ]
+}
+
+/** The key a destructuring element reads: its name, literal text, `*` when not readable, null for an array slot. */
+function bindingKey(element: ts.BindingElement): string | null {
+  const key = element.propertyName
+  if (key === undefined) return ts.isIdentifier(element.name) ? element.name.text : null
+  if (ts.isIdentifier(key) || ts.isStringLiteralLike(key)) return key.text
+  if (ts.isComputedPropertyName(key) && ts.isStringLiteralLike(key.expression)) {
+    return key.expression.text
+  }
+  return ts.isNumericLiteral(key) ? null : WILDCARD
+}
+
+/**
+ * Where a tool's `run` or an entry's `call` is read in a way the dispatch
+ * rule cannot follow to its call: destructured under another name, by a key
+ * the scan cannot read, by a destructuring assignment, through `Reflect`, or
+ * among all of an object's values or descriptors at once.
+ */
+function dispatchReadViolations(tree: ts.SourceFile): string[] {
+  const where = relative(tree.fileName)
+  return descendants(tree).flatMap((node) => {
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      const key = bindingKey(node)
+      const renamed = node.propertyName !== undefined
+      if (key === WILDCARD || (key !== null && DISPATCH_KEYS.has(key) && renamed)) {
+        return [`${where} destructures a tool's entry the scan cannot follow: ${node.getText()}`]
+      }
+      return []
+    }
+    if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const key = memberKey(node)
+      const target = ts.isPropertyAssignment(node) ? node.initializer : node.name
+      if (key !== null && DISPATCH_KEYS.has(key) && writeOf(target) !== null) {
+        return [`${where} destructures a tool's entry by assignment: ${node.getText()}`]
+      }
+      return []
+    }
+    if (ts.isIdentifier(node) && node.text === REFLECT && !isMemberName(node)) {
+      return [
+        `${where} uses Reflect, which reads a key the scan cannot follow: ${node.parent.getText()}`,
+      ]
+    }
+    const access =
+      (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) &&
+      isBareName(node.expression, OBJECT)
+    const key = access ? accessKey(node) : null
+    if (key !== null && (key === WILDCARD || REFLECTIVE_READS.has(key))) {
+      return [`${where} reads every key of an object at once: ${node.parent.getText()}`]
+    }
+    return []
+  })
+}
+
+/** A re-export of the core, or an export of a name imported from it: a core call by another name. */
+function coreExportViolations(tree: ts.SourceFile): string[] {
+  const where = relative(tree.fileName)
+  const { names } = coreNames(tree)
+  return descendants(tree).flatMap((node) => {
+    if (!ts.isExportDeclaration(node)) return []
+    const specifier = node.moduleSpecifier === undefined ? null : moduleText(node.moduleSpecifier)
+    const fromCore = specifier !== null && targetsCore(tree, specifier)
+    const local =
+      node.moduleSpecifier === undefined &&
+      node.exportClause !== undefined &&
+      ts.isNamedExports(node.exportClause) &&
+      node.exportClause.elements.some((element) =>
+        names.has((element.propertyName ?? element.name).text),
+      )
+    return fromCore || local ? [`${where} exports the core again: ${node.getText()}`] : []
+  })
+}
+
+/**
+ * A load of an MCP module other than by name: a namespace or default import,
+ * `import = require`, `require()` or `import()`. Each hands over a module
+ * object whose functions the dispatch rule cannot follow by name.
+ */
+function mcpModuleLoadViolations(tree: ts.SourceFile): string[] {
+  const where = relative(tree.fileName)
+  return descendants(tree).flatMap((node) => {
+    const specifier = loadedSpecifier(node)
+    if (specifier === null) return []
+    const targets = isOpaque(specifier) ? [] : resolveSpecifier(tree.fileName, specifier)
+    if (!targets.some(isScanned)) return []
+    if (ts.isImportDeclaration(node)) {
+      const clause = node.importClause
+      const whole =
+        clause !== undefined &&
+        !clause.isTypeOnly &&
+        (clause.name !== undefined ||
+          (clause.namedBindings !== undefined && ts.isNamespaceImport(clause.namedBindings)))
+      return whole ? [`${where} imports an MCP module whole: ${node.getText()}`] : []
+    }
+    if (ts.isExportDeclaration(node) || ts.isImportTypeNode(node)) return []
+    return [`${where} loads an MCP module whole: ${node.getText()}`]
+  })
+}
+
+/** True for a mention of `checkedActor` the identity rule allows: its declaration, server.ts's import and the origin. */
+function isAllowedMint(tree: ts.SourceFile, node: ts.Node): boolean {
+  const parent = node.parent
+  const file = relative(tree.fileName)
+  if (file === ACTOR_FILE) return ts.isFunctionDeclaration(parent) && parent.name === node
+  if (file !== ACTOR_ORIGIN_FILE) return false
+  if (ts.isImportSpecifier(parent)) return importedOnce(tree, ACTOR_CHECK, ACTOR_MODULE)
+  const declaration = parent.parent
+  return (
+    ts.isCallExpression(parent) &&
+    parent.expression === node &&
+    ts.isVariableDeclaration(declaration) &&
+    isActorOrigin(tree, declaration)
+  )
+}
+
+/** Where `checkedActor` is named but at the one place the server's actor is made. */
+function actorMintViolations(tree: ts.SourceFile): string[] {
+  return descendants(tree).flatMap((node) => {
+    const named =
+      (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && node.text === ACTOR_CHECK
+    if (!named || isAllowedMint(tree, node)) return []
+    return [
+      `${relative(tree.fileName)} names ${ACTOR_CHECK} outside the server's one actor: ${node.parent.getText()}`,
+    ]
+  })
 }
 
 describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
   const HEADER = [
     "import { getEventFor, toMcpEvent } from '@/server/core/reads'",
-    "import type { McpActor } from '@/server/mcp/actor'",
+    "import { identityOf, type McpActor } from '@/server/mcp/actor'",
     "import { defineTool } from '@/server/mcp/tool'",
   ].join('\n')
   function identity(source: string): string[] {
@@ -2368,11 +2516,12 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
   })
 
   it.each([
-    ['actor.userId in a tool entry', entry('getEventFor(actor.userId, { id: input.id })')],
+    ['identityOf(actor) with the input', entry('getEventFor(identityOf(actor), { id: input.id })')],
     [
       'a tool entry typed McpActor',
-      entry('getEventFor(actor.userId, input)', 'actor: McpActor, input: Input'),
+      entry('getEventFor(identityOf(actor), input)', 'actor: McpActor, input: Input'),
     ],
+    ['identityOf(actor) in a tool entry', entry('getEventFor(identityOf(actor), {})')],
     ['a core value that takes no identity', 'const f = (row: Row) => toMcpEvent(row)'],
     ['no core call at all', 'const userId = other.userId'],
     ['a function type that names an actor', 'type Hook = (actor: McpActor) => Promise<void>'],
@@ -2401,19 +2550,36 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
     ],
     [
       'an actor declared as a constant',
-      'const actor = { userId: input.id }\nconst f = () => getEventFor(actor.userId, {})',
+      'const actor = { userId: input.id }\nconst f = () => getEventFor(identityOf(actor), {})',
     ],
-    ['an actor parameter with a default', entry('getEventFor(actor.userId, {})', 'actor = forged')],
+    [
+      'an actor parameter with a default',
+      entry('getEventFor(identityOf(actor), {})', 'actor = forged'),
+    ],
     [
       'an actor parameter of another type',
-      entry('getEventFor(actor.userId, {})', 'actor: { userId: string }'),
+      entry('getEventFor(identityOf(actor), {})', 'actor: { userId: string }'),
     ],
-    ['a rest actor parameter', entry('getEventFor(actor.userId, {})', '...actor: McpActor[]')],
-    ['an actor taken out of a pattern', entry('getEventFor(actor.userId, {})', '{ actor }: Ctx')],
-    ['an assignment to actor', entry('{ actor = forged; return getEventFor(actor.userId, {}) }')],
+    ['a rest actor parameter', entry('getEventFor(identityOf(actor), {})', '...actor: McpActor[]')],
+    [
+      'an actor taken out of a pattern',
+      entry('getEventFor(identityOf(actor), {})', '{ actor }: Ctx'),
+    ],
+    [
+      'an assignment to actor',
+      entry('{ actor = forged; return getEventFor(identityOf(actor), {}) }'),
+    ],
+    ['actor.userId, not identityOf(actor)', entry('getEventFor(actor.userId, {})')],
+    ['identityOf of another object', entry('getEventFor(identityOf(other), {})')],
+    ['identityOf with a second argument', entry('getEventFor(identityOf(actor, other), {})')],
+    ['identityOf through optional call', entry('getEventFor(identityOf?.(actor), {})')],
+    [
+      'an identityOf that is not actor.ts’s',
+      `const identityOf = (a: unknown) => 'x'\n${entry('getEventFor(identityOf(actor), {})')}`,
+    ],
     [
       'an assignment to actor.userId',
-      entry("{ actor.userId = 'x'; return getEventFor(actor.userId, {}) }"),
+      entry("{ actor.userId = 'x'; return getEventFor(identityOf(actor), {}) }"),
     ],
   ])('refuses %s', (_name, source) => {
     expect(identity(source)).not.toEqual([])
@@ -2425,54 +2591,57 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
     [
       'a wrapper IIFE handed a spread copy',
       entry(
-        '(async (actor: McpActor) => getEventFor(actor.userId, { id: input.id }))({ ...owner, userId: input.id })',
+        '(async (actor: McpActor) => getEventFor(identityOf(actor), { id: input.id }))({ ...owner, userId: input.id })',
         'owner, input',
       ),
     ],
     [
       'a helper handed a cast object',
       [
-        'async function lookup(actor: McpActor, id: string) { return getEventFor(actor.userId, { id }) }',
+        'async function lookup(actor: McpActor, id: string) { return getEventFor(identityOf(actor), { id }) }',
         entry('lookup({ userId: input.userId } as McpActor, input.id)'),
       ].join('\n'),
     ],
     [
       'a nested arrow that shadows actor',
       entry(
-        '{ const read = (actor: McpActor) => getEventFor(actor.userId, {}); return read({ ...actor, userId: input.id }) }',
+        '{ const read = (actor: McpActor) => getEventFor(identityOf(actor), {}); return read({ ...actor, userId: input.id }) }',
       ),
     ],
     [
       'a cast IIFE',
       entry(
-        '(async (actor) => getEventFor(actor.userId, {}))({ userId: input.id } as McpActor)',
+        '(async (actor) => getEventFor(identityOf(actor), {}))({ userId: input.id } as McpActor)',
         'owner, input',
       ),
     ],
     [
       'a class method parameter',
-      'class Reader { read(actor: McpActor) { return getEventFor(actor.userId, {}) } }',
+      'class Reader { read(actor: McpActor) { return getEventFor(identityOf(actor), {}) } }',
     ],
-    ['a function outside any tool', 'const f = (actor: McpActor) => getEventFor(actor.userId, {})'],
+    [
+      'a function outside any tool',
+      'const f = (actor: McpActor) => getEventFor(identityOf(actor), {})',
+    ],
     [
       'an entry not written in defineTool’s argument',
-      'const spec = { call: async (actor, input) => getEventFor(actor.userId, input) }',
+      'const spec = { call: async (actor, input) => getEventFor(identityOf(actor), input) }',
     ],
     [
       'an entry wrapped in another call',
-      "defineTool({ name: 'x', call: wrap(async (actor, input) => getEventFor(actor.userId, input)) })",
+      "defineTool({ name: 'x', call: wrap(async (actor, input) => getEventFor(identityOf(actor), input)) })",
     ],
     [
       'an entry as an object method',
-      "defineTool({ name: 'x', call(actor, input) { return getEventFor(actor.userId, input) } })",
+      "defineTool({ name: 'x', call(actor, input) { return getEventFor(identityOf(actor), input) } })",
     ],
-    ['a second parameter named actor', entry('getEventFor(actor.userId, {})', 'owner, actor')],
+    ['a second parameter named actor', entry('getEventFor(identityOf(actor), {})', 'owner, actor')],
     [
       'a defineTool that is not tool.ts’s',
       [
         "import { defineTool as realTool } from '@/server/mcp/tool'",
         'const defineTool = (spec: Spec) => spec.call({ userId: forged }, {})',
-        entry('getEventFor(actor.userId, {})'),
+        entry('getEventFor(identityOf(actor), {})'),
       ].join('\n'),
     ],
     ['a parameter of another name typed McpActor', 'const f = (owner: McpActor) => owner.userId'],
@@ -2485,6 +2654,47 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
       'a tool run with a forged actor',
       "const answer = TOOLS[0]!.run({ ...other, userId: id }, {})\nimport { TOOLS } from './x'",
     ],
+    [
+      'A1: run destructured under another name',
+      'const { run: go } = READ_TOOLS[3]!\nawait go({ ...actor, userId: input.id }, {})',
+    ],
+    ['run destructured by its own name', 'const { run } = TOOL\nrun({ ...other, userId: id }, {})'],
+    ['call destructured under another name', 'const { call: go } = SPEC'],
+    ['run destructured by a quoted key', "const { ['run']: go } = TOOL"],
+    ['a key destructured that the scan cannot read', 'const { [key]: go } = TOOL'],
+    ['run taken by a destructuring assignment', 'let go\n;({ run: go } = TOOL)'],
+    [
+      'A6: run destructured in a for...of',
+      'for (const { run: go } of READ_TOOLS) go({ ...other, userId: id }, {})',
+    ],
+    ['A2: run read through Reflect.get', "const go = Reflect.get(TOOL, 'run')"],
+    ['Reflect named at all', 'const get = Reflect'],
+    ['A3: Object.values of a tool', 'const go = Object.values(TOOL).find(isFunction)'],
+    ['Object.entries of a tool', 'const pairs = Object.entries(TOOL)'],
+    ['a property descriptor of a tool', "const go = Object.getOwnPropertyDescriptor(TOOL, 'run')"],
+    ['every property descriptor of a tool', 'const all = Object.getOwnPropertyDescriptors(TOOL)'],
+    ['Object.values read by a quoted key', "const go = Object['values'](TOOL)"],
+    [
+      'A4: a core function re-exported under another name',
+      "export { getScheduleFor as plan } from '@/server/core/reads'",
+    ],
+    ['a core module re-exported whole', "export * from '@/server/core/reads'"],
+    ['a core module re-exported as a namespace', "export * as core from '@/server/core/reads'"],
+    ['an imported core function exported again', 'export { getEventFor as lookup }'],
+    ['an imported core function exported by its name', 'export { getEventFor }'],
+    [
+      'A5: a namespace import of an MCP module',
+      "import * as W from './write-tools'\nW.writeTarget({ ...other, userId: id }, id, 'this')",
+    ],
+    ['an MCP module loaded by import()', "const W = await import('./write-tools')"],
+    ['an MCP module loaded by import = require', "import W = require('./write-tools')"],
+    ['an MCP module loaded by require', "const W = require('@/server/mcp/write-tools')"],
+    ['a default import of an MCP module', "import W from './write-tools'"],
+    [
+      'a second actor made by checkedActor',
+      "import { checkedActor } from '@/server/mcp/actor'\nconst made = checkedActor({ ...other, userId: id })",
+    ],
+    ['checkedActor read as a key', "const make = actorModule['checkedActor']"],
     [
       'a tool entry reached by its key',
       "const spec = TOOLS[0]!\nconst answer = spec['run']({ userId: id }, {})",
@@ -2537,6 +2747,18 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
       'const reply = await call({ ...actor, userId: String(args) }, parsed.data)',
     ],
     [
+      'server.ts making a second actor',
+      MCP_SERVER,
+      'const actor = checkedActor(given)',
+      'const actor = checkedActor(given)\n  const other = checkedActor({ ...given, userId: given.grantId })',
+    ],
+    [
+      'server.ts making the actor of something other than given',
+      MCP_SERVER,
+      'const actor = checkedActor(given)',
+      'const actor = checkedActor({ ...given })',
+    ],
+    [
       'tool.ts binding actor in a new helper',
       MCP_TOOL,
       'export function actorTimeZone(actor: McpActor): string {',
@@ -2546,9 +2768,26 @@ describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
     expect(edited(file, from, to)).not.toEqual([])
   })
 
+  // The shapes a review used to get past the scan, appended to the real files.
+  it.each([
+    [
+      'A1',
+      MCP_SERVER,
+      "const { run: go } = READ_TOOLS[3]!\nvoid go({ ...actor, userId: 'x' }, {})",
+    ],
+    ['A2', MCP_SERVER, "const go = Reflect.get(READ_TOOLS[3]!, 'run')"],
+    ['A3', MCP_SERVER, 'const go = Object.values(READ_TOOLS[3]!).find(Boolean)'],
+    ['A4', MCP_WRITE_TOOLS, "export { getScheduleFor as plan } from '@/server/core/reads'"],
+    ['A5', MCP_SERVER, "import * as W from './write-tools'"],
+    ['A6', MCP_SERVER, 'for (const { run: go } of READ_TOOLS) void go'],
+    ['a second checkedActor', MCP_SERVER, "const other = checkedActor({ userId: 'x' })"],
+  ])('refuses %s appended to the real file', (_name, file, tail) => {
+    expect(identityViolations(file, `${read(file)}\n${tail}`)).not.toEqual([])
+  })
+
   it('says what it refuses', () => {
     expect(identity(entry('getEventFor(input.userId, {})'))).toEqual([
-      'src/server/mcp/fixture.ts calls the core as someone other than actor.userId: getEventFor(input.userId, {})',
+      'src/server/mcp/fixture.ts calls the core as someone other than identityOf(actor): getEventFor(input.userId, {})',
     ])
   })
 })
@@ -2618,9 +2857,42 @@ function loadedModules(file: string, source: string): string[] {
 function importViolations(file: string, source: string): string[] {
   const allowed = MCP_IMPORTS[relative(file)]
   if (allowed === undefined) return [`${relative(file)} has no entry in MCP_IMPORTS`]
-  return loadedModules(file, source)
-    .filter((specifier) => !allowed.includes(specifier))
-    .map((specifier) => `${relative(file)} loads ${specifier}, which MCP_IMPORTS does not allow it`)
+  return [
+    ...loadedModules(file, source)
+      .filter((specifier) => !allowed.includes(specifier))
+      .map(
+        (specifier) => `${relative(file)} loads ${specifier}, which MCP_IMPORTS does not allow it`,
+      ),
+    ...requireViolations(file, source),
+  ]
+}
+
+const REQUIRE = 'require'
+const MODULE = 'module'
+
+/**
+ * Every `require` that is not a direct `require('<literal>')`, which the list
+ * reads: an alias, `(0, require)`, `require` handed on as a value, a
+ * `require` reached as a key (`module.require`, `x['require']`) and any use of
+ * `module`, whose keys could name it.
+ */
+function requireViolations(file: string, source: string): string[] {
+  return descendants(parse(file, source)).flatMap((node) => {
+    const key = accessKey(node)
+    if (key === REQUIRE) return [`${relative(file)} reaches require as a key: ${node.getText()}`]
+    if (!ts.isIdentifier(node) || isMemberName(node) || declaresName(node)) return []
+    if (node.text === MODULE) return [`${relative(file)} uses module: ${node.parent.getText()}`]
+    if (node.text !== REQUIRE) return []
+    const call = node.parent
+    const direct =
+      ts.isCallExpression(call) &&
+      call.expression === node &&
+      call.arguments.length === 1 &&
+      ts.isStringLiteralLike(call.arguments[0]!)
+    return direct
+      ? []
+      : [`${relative(file)} uses require other than as require('<literal>'): ${call.getText()}`]
+  })
 }
 
 describe('the import allow-list in src/server/mcp and src/lib/mcp', () => {
@@ -2660,9 +2932,47 @@ describe('the import allow-list in src/server/mcp and src/lib/mcp', () => {
       "const loaded = process.mainModule?.require('@/server/queries/profile')",
     ],
     ['a dynamic import the scan cannot read', 'const loaded = await import(name)'],
+    ['an aliased require', "const req = require\nconst loaded = req('zod')"],
+    ['require called through a comma', "const loaded = (0, require)('zod')"],
+    ['require read as a quoted key', "const loaded = module['require']('zod')"],
+    ['module.require of an allowed module', "const loaded = module.require('zod')"],
+    ['require handed on as a value', "const loaded = ['zod'].map(require)"],
   ])('refuses %s in read-tools.ts', (_name, source) => {
     const file = path.join(MCP_DIR, 'read-tools.ts')
     expect(importViolations(file, `${read(file)}\n${source}`)).not.toEqual([])
+  })
+
+  it('allows a direct require of a module the entry names', () => {
+    const file = path.join(MCP_DIR, 'read-tools.ts')
+    expect(importViolations(file, `${read(file)}\nconst loaded = require('zod')`)).toEqual([])
+  })
+
+  it.each(['js', 'jsx', 'mjs', 'cjs', 'mts', 'cts', 'ts', 'tsx'])(
+    'scans a .%s file, so a new one needs an entry',
+    (extension) => {
+      expect(SOURCE_FILE.test(`helper.${extension}`)).toBe(true)
+      expect(TEST_FILE.test(`helper.test.${extension}`)).toBe(true)
+      expect(TEST_FILE.test(`helper.${extension}`)).toBe(false)
+      const file = path.join(MCP_DIR, `helper.${extension}`)
+      expect(importViolations(file, "import { db } from '@/db'")).toEqual([
+        `src/server/mcp/helper.${extension} has no entry in MCP_IMPORTS`,
+      ])
+    },
+  )
+
+  it('lists a .js, .mjs, .cjs, .mts or .cts file in a scanned directory', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'mcp-scan-'))
+    try {
+      const names = ['a.js', 'b.mjs', 'c.cjs', 'd.mts', 'e.cts', 'f.jsx', 'g.ts', 'h.test.mjs']
+      for (const name of names) writeFileSync(path.join(dir, name), '')
+      expect(
+        sourceFiles(dir)
+          .map((file) => path.basename(file))
+          .sort(),
+      ).toEqual(names.filter((name) => !name.includes('.test.')).sort())
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('refuses a new file with no entry', () => {
@@ -2687,11 +2997,19 @@ const FROZEN_CONSTANTS: Readonly<Record<string, readonly string[]>> = {
     'DAY_RATING_UNTRUSTED_FIELDS',
   ],
   'src/server/mcp/read-tools.ts': ['READ_ANNOTATIONS', 'READ_TOOL', 'READ_REFUSALS', 'READ_TOOLS'],
+  'src/server/mcp/actor.ts': ['MCP_SCOPES'],
   'src/server/mcp/write-tools.ts': [
     'WRITE_TOOL',
     'FIXED_SENTENCES',
     'WRITE_REFUSALS',
     'WRITE_TOOLS',
+    'UNLESS_FIXED',
+    'UNATTENDED',
+    'UNATTENDED_WITH_WRITE',
+    'FIXED_REFUSAL',
+    'GOAL_DONE_REFUSAL',
+    'REOPEN_REFUSAL',
+    'GOAL_CHECK_IN_REFUSAL',
   ],
 }
 

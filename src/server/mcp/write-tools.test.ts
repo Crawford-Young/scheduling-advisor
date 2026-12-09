@@ -66,7 +66,7 @@ import { NOT_FOUND, READ_FAILED } from '@/server/core/reads'
 import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
 import { NOT_IN_SERIES, NO_TIME, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { getWriteTargetFor } from '@/server/core/write-guard'
-import type { McpActor } from '@/server/mcp/actor'
+import { checkedActor, type McpActor } from '@/server/mcp/actor'
 import type { McpTool, ToolAnswer } from '@/server/mcp/tool'
 import {
   FIXED_EVENT_MESSAGE,
@@ -76,15 +76,15 @@ import {
   WRITE_TOOLS,
 } from '@/server/mcp/write-tools'
 
-const USER_A = 'user-a'
-const ACTOR: McpActor = {
+const USER_A = '0a000000-0000-4000-8000-00000000000a'
+const ACTOR: McpActor = checkedActor({
   userId: USER_A,
   grantId: 'grant-a',
   clientName: 'Example Client',
   scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
   timeZone: 'America/New_York',
   planActive: true,
-}
+})
 const A_EVENT = '11111111-1111-4111-8111-111111111111'
 const A_SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const UNLESS_FIXED = { unlessFixed: true }
@@ -714,7 +714,7 @@ describe('rate_day', () => {
     const answer = await run(
       'rate_day',
       { date: '2026-12-08', rating: 4 },
-      { ...ACTOR, timeZone: 'Not/AZone' },
+      checkedActor({ ...ACTOR, timeZone: 'Not/AZone' }),
     )
 
     expect(cores.setDayRatingFor).toHaveBeenCalledWith(USER_A, expect.anything(), '2026-12-09')
@@ -1079,7 +1079,10 @@ describe('hostile text and times', () => {
 // not read it. The stored event in a write's answer would be a read, so such a
 // grant gets the id and the keys its own call set, and nothing else.
 describe('a write answered to a grant without cybond.read', () => {
-  const WRITE_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.write', 'cybond.checkins'] }
+  const WRITE_ONLY: McpActor = checkedActor({
+    ...ACTOR,
+    scopes: ['cybond.write', 'cybond.checkins'],
+  })
 
   it('create_event answers the id and the keys the call set, not the stored event', async () => {
     cores.createEventFor.mockResolvedValue({ data: ROW } as never)
@@ -1188,7 +1191,7 @@ describe('a write answered to a grant without cybond.read', () => {
   })
 
   describe('rate_day', () => {
-    const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+    const CHECKINS_ONLY: McpActor = checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] })
     beforeEach(() => {
       cores.setDayRatingFor.mockResolvedValue({ data: { date: '2026-12-08', rating: 4 } })
     })
@@ -1365,7 +1368,7 @@ describe('update_event clearing a field', () => {
     const answer = await run(
       'update_event',
       { id: A_EVENT, scope: 'this', location: null },
-      { ...ACTOR, scopes: ['cybond.write'] },
+      checkedActor({ ...ACTOR, scopes: ['cybond.write'] }),
     )
 
     expect(answer).toEqual({
@@ -1499,7 +1502,8 @@ describe('log_check_in on a completed event', () => {
   const SAVED = { data: { savedAt: '2026-12-09T02:00:00.000Z' } }
   const REOPEN_MESSAGE =
     'This connection does not have the cybond.write permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.'
-  const grant = (...scopes: McpActor['scopes'][number][]): McpActor => ({ ...ACTOR, scopes })
+  const grant = (...scopes: McpActor['scopes'][number][]): McpActor =>
+    checkedActor({ ...ACTOR, scopes })
   const WITHOUT_WRITE: readonly (readonly [string, McpActor])[] = [
     ['cybond.checkins alone', grant('cybond.checkins')],
     ['cybond.checkins and cybond.read', grant('cybond.checkins', 'cybond.read')],
@@ -1634,7 +1638,7 @@ describe('the options and refusals a write tool shares', () => {
 
   it.each([
     ['cybond.write', ACTOR],
-    ['cybond.checkins alone', { ...ACTOR, scopes: ['cybond.checkins'] } as McpActor],
+    ['cybond.checkins alone', checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] })],
   ])('hands the check-in save frozen options with %s', async (_what, actor) => {
     cores.saveDayCheckInFor.mockResolvedValue({ data: { savedAt: '2026-12-09T02:00:00.000Z' } })
 
@@ -1650,7 +1654,7 @@ describe('the options and refusals a write tool shares', () => {
     const reopen = await run(
       'log_check_in',
       { eventId: A_EVENT, answer: 'didnt' },
-      { ...ACTOR, scopes: ['cybond.checkins'] },
+      checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] }),
     )
 
     expect(fixed).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })

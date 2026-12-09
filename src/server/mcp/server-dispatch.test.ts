@@ -24,7 +24,7 @@ vi.mock('@/server/mcp/write-tools', () => ({
 
 import { logger } from '@/lib/logger'
 import { McpServer } from '@modelcontextprotocol/server'
-import { ACTOR_ERROR, checkedActor, type McpActor } from '@/server/mcp/actor'
+import { ACTOR_ERROR, checkedActor, type McpActorClaims } from '@/server/mcp/actor'
 import {
   WRITES_OFF_MESSAGE,
   WRITE_BLOCKED_MESSAGE,
@@ -36,7 +36,7 @@ import type { McpTool } from '@/server/mcp/tool'
 import { connectTo, type ToolCallReply } from '../../../tests/mocks/mcp-connection'
 
 const USER_A = '0a000000-0000-4000-8000-00000000000a'
-const ACTOR: McpActor = {
+const ACTOR: McpActorClaims = {
   userId: USER_A,
   grantId: 'grant-a',
   clientName: 'Example Client',
@@ -267,12 +267,14 @@ describe('the actor a server is built for', () => {
     ['one scope', ['cybond.checkins']],
     ['no scope at all: every call is then refused', []],
   ])('builds for an actor with %s', (_what, scopes) => {
-    expect(() => createMcpServer({ ...ACTOR, scopes } as McpActor)).not.toThrow()
-    expect(() => createMcpServer({ ...ACTOR, scopes, planActive: false } as McpActor)).not.toThrow()
+    expect(() => createMcpServer({ ...ACTOR, scopes } as McpActorClaims)).not.toThrow()
+    expect(() =>
+      createMcpServer({ ...ACTOR, scopes, planActive: false } as McpActorClaims),
+    ).not.toThrow()
   })
 
   it('acts as the actor it checked: a scope added to the caller’s list afterwards grants nothing', async () => {
-    const scopes: McpActor['scopes'][number][] = []
+    const scopes: McpActorClaims['scopes'][number][] = []
     const connection = await connectTo(createMcpServer({ ...ACTOR, scopes }))
     scopes.push('cybond.read')
 

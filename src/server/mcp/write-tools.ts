@@ -55,7 +55,7 @@ import {
   type SeriesEditResult,
 } from '@/server/core/series-edit'
 import { getWriteTargetFor, type WriteTarget } from '@/server/core/write-guard'
-import type { McpActor, McpScope } from '@/server/mcp/actor'
+import { identityOf, type McpActor, type McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   TEXT_RULE,
@@ -75,7 +75,7 @@ import {
 
 // The v1 MCP write tools (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable. Identity is
-// `actor.userId` and nothing else: no input schema has an identity key, and
+// `identityOf(actor)` and nothing else: no input schema has an identity key, and
 // every schema is strict, so a key it does not name is refused before the
 // core is called. The core's input is built key by key from the parsed
 // arguments, never a spread of them.
@@ -191,7 +191,7 @@ async function writeTarget(
   id: string,
   scope: 'this' | 'series',
 ): Promise<ToolReply<WriteTarget>> {
-  const reply = write(await getWriteTargetFor(actor.userId, { id, scope }))
+  const reply = write(await getWriteTargetFor(identityOf(actor), { id, scope }))
   if ('outcome' in reply) return reply
   return reply.data.fixed ? FIXED_REFUSAL : reply
 }
@@ -419,7 +419,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
     }) satisfies z.ZodType<EventWriteResult>,
     call: async (actor, input) => {
       const reply = write(
-        await createEventFor(actor.userId, { ...textFields(input), ...instants(input) }),
+        await createEventFor(identityOf(actor), { ...textFields(input), ...instants(input) }),
       )
       if ('outcome' in reply) return reply
       return { data: writtenEvent(actor, toMcpEvent(reply.data), input) }
@@ -458,7 +458,11 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       const times = instants(input)
       if (input.scope === 'this') {
         const reply = write(
-          await updateEventFor(actor.userId, { id: input.id, ...fields, ...times }, UNLESS_FIXED),
+          await updateEventFor(
+            identityOf(actor),
+            { id: input.id, ...fields, ...times },
+            UNLESS_FIXED,
+          ),
         )
         if ('outcome' in reply) return reply
         return { data: { updated: 1, ...writtenEvent(actor, toMcpEvent(reply.data), input) } }
@@ -466,7 +470,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       if (target.data.seriesId === null) return { outcome: 'refused', message: NOT_IN_SERIES }
       const reply = write(
         await updateSeriesOccurrencesFor(
-          actor.userId,
+          identityOf(actor),
           {
             eventId: input.id,
             ...times,
@@ -503,11 +507,11 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       const reply = write(
         await (target.data.seriesId !== null && input.scope === 'series'
           ? deleteSeriesFor(
-              actor.userId,
+              identityOf(actor),
               { id: target.data.seriesId, mode: 'deleteFuture' },
               UNLESS_FIXED,
             )
-          : deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED)),
+          : deleteEventFor(identityOf(actor), { id: input.id }, UNLESS_FIXED)),
       )
       if ('outcome' in reply) return reply
       return { data: { success: reply.data.success, untrustedFields: [] } }
@@ -544,8 +548,8 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       // the second arm alone, and the refusal check below then reads as unrun.
       const reply = write(
         await (actor.scopes.includes(WRITE_SCOPE)
-          ? saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_WITH_WRITE)
-          : saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED)),
+          ? saveDayCheckInFor(identityOf(actor), { entries: [entry] }, UNATTENDED_WITH_WRITE)
+          : saveDayCheckInFor(identityOf(actor), { entries: [entry] }, UNATTENDED)),
       )
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
@@ -575,7 +579,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       const timeZone = actorTimeZone(actor)
       const reply = write(
         await setDayRatingFor(
-          actor.userId,
+          identityOf(actor),
           { date: input.date, rating: input.rating },
           localDateKey(new Date(), timeZone),
         ),

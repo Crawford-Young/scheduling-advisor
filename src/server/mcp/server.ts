@@ -7,7 +7,7 @@ import type { z } from 'zod'
 import { logger } from '@/lib/logger'
 import { answerText } from '@/lib/mcp/answer-budget'
 import { SITE_URL } from '@/lib/site-routes'
-import { checkedActor, type McpActor, type McpScope } from '@/server/mcp/actor'
+import { checkedActor, type McpActor, type McpActorClaims, type McpScope } from '@/server/mcp/actor'
 import { READ_TOOLS } from '@/server/mcp/read-tools'
 import type { McpTool, ToolAnswer, ToolOutcome } from '@/server/mcp/tool'
 import { WRITE_TOOLS } from '@/server/mcp/write-tools'
@@ -85,7 +85,11 @@ function checkedWriteHooks(hooks: unknown): WriteHooks | undefined {
   if (hooks !== null && typeof hooks === 'object') {
     const { beforeWrite, afterWrite } = hooks as Partial<Record<keyof WriteHooks, unknown>>
     if (typeof beforeWrite === 'function' && typeof afterWrite === 'function') {
-      return hooks as WriteHooks
+      // A frozen copy: a hook swapped on the object handed in later changes nothing here.
+      return Object.freeze({
+        beforeWrite: beforeWrite as WriteHooks['beforeWrite'],
+        afterWrite: afterWrite as WriteHooks['afterWrite'],
+      })
     }
   }
   throw new TypeError(WRITE_HOOKS_ERROR)
@@ -206,7 +210,7 @@ async function callTool(
  * a server exists or a tool is registered, and the server acts as the checked
  * copy, never as the object it was handed.
  */
-export function createMcpServer(given: McpActor, options: McpServerOptions = {}): McpServer {
+export function createMcpServer(given: McpActorClaims, options: McpServerOptions = {}): McpServer {
   const actor = checkedActor(given)
   const writeHooks = checkedWriteHooks(options.writeHooks)
   const server = new McpServer(

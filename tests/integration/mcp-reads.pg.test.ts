@@ -27,7 +27,7 @@ import {
   getScheduleFor,
   searchEventsFor,
 } from '@/server/core/reads'
-import type { McpActor, McpScope } from '@/server/mcp/actor'
+import type { McpActorClaims, McpScope } from '@/server/mcp/actor'
 import { createMcpServer } from '@/server/mcp/server'
 import { connectTo, type ToolCallReply } from '../mocks/mcp-connection'
 import { resetDatabase } from '../e2e/support/database'
@@ -59,7 +59,7 @@ const MAX_PAGES_READ = 20
 type EventRow = typeof events.$inferSelect
 type NewEvent = Partial<typeof events.$inferInsert>
 
-function actor(): McpActor {
+function actor(): McpActorClaims {
   return {
     userId: OWNER,
     grantId: 'pg-read-grant',

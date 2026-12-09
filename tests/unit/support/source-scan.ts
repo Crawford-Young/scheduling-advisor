@@ -9,8 +9,9 @@ import ts from 'typescript'
 export const ROOT = path.resolve(__dirname, '../../..')
 export const SRC = path.join(ROOT, 'src')
 
-export const SOURCE_FILE = /\.tsx?$/
-export const TEST_FILE = /\.test\.tsx?$/
+/** Every kind of source `allowJs` lets the build compile: .ts .tsx .js .jsx .mjs .cjs .mts .cts. */
+export const SOURCE_FILE = /\.(?:[cm]?[jt]s|[jt]sx)$/
+export const TEST_FILE = /\.test\.(?:[cm]?[jt]s|[jt]sx)$/
 export const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const
 /** A TypeScript source may name its sibling by the file it compiles to. */
 export const JS_EXTENSION = /\.(?:m?js|jsx)$/

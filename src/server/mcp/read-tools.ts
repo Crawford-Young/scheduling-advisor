@@ -3,6 +3,7 @@ import { ANSWER_BYTE_BUDGET } from '@/lib/mcp/answer-budget'
 import { SEARCH_QUERY_MAX_LENGTH } from '@/lib/schemas/search'
 import {
   DEFAULT_PAGE_LIMIT,
+  INVALID_CURSOR,
   MAX_CURSOR_LENGTH,
   MAX_PAGE_LIMIT,
   MIN_PAGE_LIMIT,
@@ -26,7 +27,7 @@ import {
   type McpSearchResults,
   type ReadResult,
 } from '@/server/core/reads'
-import type { McpScope } from '@/server/mcp/actor'
+import { identityOf, type McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   EVENT_SUMMARY_OUTPUT,
@@ -50,7 +51,7 @@ import {
 // module, never 'use server' and never client-reachable. Each tool has its
 // own strict input schema with no identity in it, builds the core's input
 // key by key (never a spread of the arguments) and calls the read core as
-// `actor.userId`. Titles and descriptions are static: nothing a person or a
+// `identityOf(actor)`. Titles and descriptions are static: nothing a person or a
 // client wrote is ever put in one.
 
 const READ_ANNOTATIONS: Readonly<ToolAnnotations> = Object.freeze({
@@ -97,10 +98,14 @@ const limitInput = z
   .max(MAX_PAGE_LIMIT)
   .default(DEFAULT_PAGE_LIMIT)
   .describe('The most items to answer.')
-/** A list tool's cursor: capped here, read (and refused when forged) by the core. */
+/**
+ * A list tool's cursor: capped here, read (and refused when forged) by the
+ * core. Every refusal answers the core's fixed `INVALID_CURSOR`, never zod's
+ * own text.
+ */
 const cursorInput = z
-  .string()
-  .max(MAX_CURSOR_LENGTH, { abort: true })
+  .string({ error: INVALID_CURSOR })
+  .max(MAX_CURSOR_LENGTH, { abort: true, error: INVALID_CURSOR })
   .optional()
   .describe('The nextCursor of an earlier answer of this tool, unchanged, for the page after it.')
 const nextCursorOutput = z.string().nullable()
@@ -133,7 +138,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
     }) satisfies z.ZodType<McpSchedule>,
     call: async (actor, input) =>
       read(
-        await getScheduleFor(actor.userId, {
+        await getScheduleFor(identityOf(actor), {
           from: input.from,
           to: input.to,
           timeZone: input.timeZone ?? actorTimeZone(actor),
@@ -167,7 +172,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
     }) satisfies z.ZodType<McpSearchResults>,
     call: async (actor, input) =>
       read(
-        await searchEventsFor(actor.userId, {
+        await searchEventsFor(identityOf(actor), {
           query: input.query,
           limit: input.limit,
           cursor: input.cursor,
@@ -191,7 +196,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<EventToolResult>,
     call: async (actor, input) => {
-      const reply = read(await getEventFor(actor.userId, { id: input.id }))
+      const reply = read(await getEventFor(identityOf(actor), { id: input.id }))
       if ('outcome' in reply || actor.scopes.includes(NOTE_SCOPE)) return reply
       const { event, untrustedFields } = reply.data
       return {
@@ -233,7 +238,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
     }) satisfies z.ZodType<McpHabits>,
     call: async (actor, input) =>
       read(
-        await getHabitsFor(actor.userId, {
+        await getHabitsFor(identityOf(actor), {
           timeZone: input.timeZone ?? actorTimeZone(actor),
           limit: input.limit,
           cursor: input.cursor,
@@ -260,7 +265,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
     // Rebuilt key by key: a rating's note must never leave, whatever the core hands over.
     call: async (actor, input) => {
       const reply = read(
-        await getDayRatingsFor(actor.userId, {
+        await getDayRatingsFor(identityOf(actor), {
           from: input.from,
           to: input.to,
           limit: input.limit,

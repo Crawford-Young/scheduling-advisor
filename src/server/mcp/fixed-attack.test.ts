@@ -40,7 +40,7 @@ vi.mock('@/db', async () => {
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import { deleteEventFor } from '@/server/core/events'
-import type { McpActor } from '@/server/mcp/actor'
+import { checkedActor, type McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
 import {
   FIXED_EVENT_MESSAGE,
@@ -51,20 +51,20 @@ import {
   WRITE_TOOLS,
 } from '@/server/mcp/write-tools'
 
-const USER = 'user-a'
+const USER = '0a000000-0000-4000-8000-00000000000a'
 /** The event the agent names: an occurrence of the series that is not fixed. */
 const NAMED = '11111111-1111-4111-8111-111111111111'
 /** Another occurrence of the same series: fixed, and then checked in. */
 const FIXED_OCCURRENCE = '22222222-2222-4222-8222-222222222222'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
-const ACTOR: McpActor = {
+const ACTOR: McpActor = checkedActor({
   userId: USER,
   grantId: 'grant-1',
   clientName: 'client',
   scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
   timeZone: 'UTC',
   planActive: true,
-}
+})
 
 /** "No fixed occurrence of this series", as it must read inside a write: no status, no time. */
 const NO_FIXED_OCCURRENCE = [
@@ -495,7 +495,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
 // saved `did` can sit under a status that is still `pending`. A grant that may
 // not change events must not use that moment to take the `did` down.
 describe('a didnt from a grant without cybond.write does not replace a saved did', () => {
-  const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+  const CHECKINS_ONLY: McpActor = checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] })
   const PENDING_EVENT = '33333333-3333-4333-8333-333333333333'
   const SAVED_DID = [{ itemId: '__event__', status: 'done' }]
   const SAVED_ANSWERS = [
@@ -573,7 +573,7 @@ describe('a didnt from a grant without cybond.write does not replace a saved did
 })
 
 describe('a check-in from a grant without cybond.write does not change a goal’s done event', () => {
-  const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+  const CHECKINS_ONLY: McpActor = checkedActor({ ...ACTOR, scopes: ['cybond.checkins'] })
   const DONE_EVENT = '44444444-4444-4444-8444-444444444444'
   /** What that grant's status UPDATE carries: never an event a goal of the actor's names. */
   const NOT_GOAL_DONE_EVENT = [
