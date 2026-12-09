@@ -113,7 +113,10 @@ describe('getCyGoals', () => {
           name: 'Body weight',
           dimension: 'mass',
           unit: 'kg',
-          latest: { date: '2027-02-14', amount: '79.4 kg' },
+          recent: [
+            { date: '2027-02-14', amount: '79.4 kg' },
+            { date: '2027-02-01', amount: '80.6 kg' },
+          ],
         },
       ],
     })
@@ -126,11 +129,14 @@ describe('getCyGoals', () => {
     const result = await getCyGoals()
     expect(result?.measures[0]).toMatchObject({
       unit: 'lb',
-      latest: { date: '2027-02-14', amount: '175.0 lb' },
+      recent: [
+        { date: '2027-02-14', amount: '175.0 lb' },
+        { date: '2027-02-01', amount: '177.7 lb' },
+      ],
     })
   })
 
-  it('a measure with no entries has no latest, and a unitless one no unit', async () => {
+  it('a measure with no entries has an empty recent list, and a unitless one no unit', async () => {
     const pages: OwnerMeasure = {
       id: 'm2',
       name: 'Pages read',
@@ -154,8 +160,25 @@ describe('getCyGoals', () => {
     )
     const result = await getCyGoals()
     expect(result?.measures).toEqual([
-      { id: 'm2', name: 'Pages read', dimension: 'count', unit: null, latest: null },
+      { id: 'm2', name: 'Pages read', dimension: 'count', unit: null, recent: [] },
     ])
+  })
+
+  it.each([
+    [1, 1],
+    [3, 3],
+    [4, 3],
+    [7, 3],
+  ])('%i entries report %i, newest first', async (count, expected) => {
+    const days = Array.from(
+      { length: count },
+      (_, i) => `2027-02-${String(i + 1).padStart(2, '0')}`,
+    )
+    vi.mocked(getGoals).mockResolvedValueOnce(
+      owned({ measures: [weight(days.map((d, i) => [d, 80 - i] as [string, number]))] }),
+    )
+    const result = await getCyGoals()
+    expect(result?.measures[0]?.recent.map((e) => e.date)).toEqual(days.slice(-expected).reverse())
   })
 
   it('is built field by field: no user id, goal or entry id, note, link or raw entry leaves', async () => {
@@ -180,11 +203,11 @@ describe('getCyGoals', () => {
     expect(Object.keys(result?.measures[0] ?? {}).sort()).toEqual([
       'dimension',
       'id',
-      'latest',
       'name',
+      'recent',
       'unit',
     ])
-    expect(Object.keys(result?.measures[0]?.latest ?? {}).sort()).toEqual(['amount', 'date'])
+    expect(Object.keys(result?.measures[0]?.recent[0] ?? {}).sort()).toEqual(['amount', 'date'])
     const text = JSON.stringify(result)
     expect(text).not.toContain('felt heavy')
     expect(text).not.toContain('Morning run')
