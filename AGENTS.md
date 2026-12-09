@@ -20,7 +20,7 @@ Next.js App Router (Server Components first), TypeScript strict, Tailwind with t
 ## Security invariants (never miss these)
 
 - `'use server'` files export only async functions, and identity comes only from `auth()` inside each one, never from a parameter.
-- `getProfileWeekEvents` is the only cross-user query returning event rows or fields; `getFriendGoalProgress` reads one owner-bound milestone done-bit that surfaces only as the status word. `private` rows are excluded in SQL and other shapes are built field by field. Full rule: `docs/agents/profiles-visibility-friends.md`.
+- `getProfileWeekEvents` is the only cross-user query returning event rows or fields (its `private` rows are excluded in SQL and other shapes are built field by field); `getFriendGoalProgress` reads one owner-bound milestone done-bit that surfaces only as the status word. Full rule: `docs/agents/profiles-visibility-friends.md`.
 - Series generation helpers live in a plain module and must never become client-reachable. Full rule: `docs/agents/series-and-habits.md`.
 - `src/server/core/*` takes the caller's `userId` as an argument: plain modules, never `'use server'`, never client-reachable, and no `'use server'` export takes a `userId`. Full rule: `docs/agents/mcp-core.md`.
 - No model-written markup ever reaches the DOM (exercise diagrams): `docs/agents/sessions-and-check-ins.md`.

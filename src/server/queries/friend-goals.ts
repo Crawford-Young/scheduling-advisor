@@ -72,7 +72,7 @@ function acceptedFriendOf(viewerId: string): SQL {
  */
 function doneEventCompleted(): SQL<boolean | null> {
   const done = db
-    .select({ completed: sql`${events.status} = 'completed'` })
+    .select({ completed: eq(events.status, 'completed') })
     .from(events)
     .where(and(eq(events.id, goals.doneEventId), eq(events.userId, goals.userId)))
   return sql<boolean | null>`(${done})`

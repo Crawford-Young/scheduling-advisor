@@ -24,6 +24,9 @@ const STRANGER = '1c000000-0000-4000-8000-00000000001c'
 const REQUESTER = '1d000000-0000-4000-8000-00000000001d'
 const REMOVED = '1e000000-0000-4000-8000-00000000001e'
 const BLOCKED = '1f000000-0000-4000-8000-00000000001f'
+/** Not friends of OWNER, but accepted friends of PRIVATE_ONLY: as requester, as addressee. */
+const OUTSIDER_REQUESTER = '3a000000-0000-4000-8000-00000000003a'
+const OUTSIDER_ADDRESSEE = '3b000000-0000-4000-8000-00000000003b'
 /** Accepted friends of FRIEND whose only goal is private, or archived. */
 const PRIVATE_ONLY = '2a000000-0000-4000-8000-00000000002a'
 const ARCHIVED_ONLY = '2b000000-0000-4000-8000-00000000002b'
@@ -142,6 +145,8 @@ beforeAll(async () => {
       PRIVATE_ONLY,
       ARCHIVED_ONLY,
       FOREIGN_DONE,
+      OUTSIDER_REQUESTER,
+      OUTSIDER_ADDRESSEE,
     ].map((id, index) => ({
       id,
       email: `pg-friend-goals-${index}@example.test`,
@@ -198,6 +203,8 @@ beforeAll(async () => {
   await befriend(PRIVATE_ONLY, FRIEND, 'accepted')
   await befriend(FRIEND, ARCHIVED_ONLY, 'accepted')
   await befriend(REQUESTER, OWNER, 'pending')
+  await befriend(OUTSIDER_REQUESTER, PRIVATE_ONLY, 'accepted')
+  await befriend(PRIVATE_ONLY, OUTSIDER_ADDRESSEE, 'accepted')
   await befriend(OWNER, REMOVED, 'accepted')
   // The model has no block yet; a row in any status but accepted must read as no friendship.
   await db.execute(
@@ -231,6 +238,17 @@ describe('getFriendGoalProgress on Postgres', () => {
     signedInAs(viewer)
     expect(await getFriendGoalProgress(OWNER)).toEqual([])
   })
+
+  it.each([
+    ['requester', OUTSIDER_REQUESTER],
+    ['addressee', OUTSIDER_ADDRESSEE],
+  ])(
+    'returns nothing to a viewer who is the %s of an accepted friendship with someone else',
+    async (_side, viewer) => {
+      signedInAs(viewer)
+      expect(await getFriendGoalProgress(OWNER)).toEqual([])
+    },
+  )
 
   it('returns nothing on the next request once the friendship is removed', async () => {
     signedInAs(REMOVED)

@@ -40,15 +40,11 @@ export function FriendGoals({ goals }: FriendGoalsProps): React.JSX.Element | nu
           // The shape carries no id by design; the list is fixed for the render.
           <li key={`${index}:${goal.title}`} className="space-y-1.5">
             <p className="text-sm font-medium break-words">{goal.title}</p>
-            <p className="text-muted-foreground flex flex-wrap items-center gap-x-2 text-sm">
+            <p className="text-muted-foreground flex flex-wrap gap-x-2 text-sm">
               <span className="text-foreground font-medium">{goal.status}</span>
-              <span aria-hidden="true">·</span>
               <span>{`${goal.progressPercent}% there`}</span>
               {goal.targetDate !== null && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{`Target date: ${formatLocalDate(goal.targetDate)}`}</span>
-                </>
+                <span>{`Target date: ${formatLocalDate(goal.targetDate)}`}</span>
               )}
             </p>
             <ProgressBar percent={goal.progressPercent} label={`${goal.title} progress`} />
