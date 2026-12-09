@@ -32,6 +32,14 @@ export class EvalRequestError extends Error {
   }
 }
 
+/**
+ * The circuit breaker: this many failed requests in a row (retries count) end
+ * the run. A wrong model id or a dead key fails every request, and each
+ * failure is charged its full reservation, so without a stop the whole cap
+ * would be spent on paper.
+ */
+export const MAX_CONSECUTIVE_FAILURES = 3
+
 export interface EvalTask {
   /** Stable across runs, so a resumed run can skip what is already recorded. */
   readonly key: string
@@ -60,6 +68,8 @@ export interface RunOptions {
   readonly maxRetries: number
   /** Called once per finished task, e.g. to append it to the results file; a promise is awaited. */
   readonly onRecord?: (record: TaskRecord) => unknown
+  /** Failed requests in a row that end the run; defaults to `MAX_CONSECUTIVE_FAILURES`. */
+  readonly maxConsecutiveFailures?: number
 }
 
 export interface RunOutcome {
@@ -68,6 +78,8 @@ export interface RunOutcome {
   readonly sent: number
   /** True when tasks were left unsent because the spend cap was reached. */
   readonly stoppedByCap: boolean
+  /** True when the circuit breaker ended the run: tasks may be unsent, and no retry was owed. */
+  readonly stoppedByFailures: boolean
 }
 
 function errorMessage(error: unknown): string {
@@ -78,13 +90,19 @@ function errorMessage(error: unknown): string {
  * Runs the tasks through the client, at most `concurrency` at once. Every
  * request, retries included, is reserved in the ledger first; a worker whose
  * reservation is refused sends nothing, puts its task back and stops. The run
- * ends when the queue is empty or every worker has been refused.
+ * ends when the queue is empty, every worker has been refused, or the circuit
+ * breaker trips: after `maxConsecutiveFailures` failed requests in a row no
+ * task is started and no retry is sent; requests already in flight are still
+ * settled and recorded. Any success resets the count.
  */
 export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   const { client, ledger, maxRetries, onRecord } = options
+  const failureLimit = options.maxConsecutiveFailures ?? MAX_CONSECUTIVE_FAILURES
   const queue = [...options.tasks]
   const records: TaskRecord[] = []
   let sent = 0
+  let consecutiveFailures = 0
+  let tripped = false
 
   async function runTask(task: EvalTask): Promise<TaskRecord | null> {
     const { request } = task
@@ -102,12 +120,15 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
       try {
         const response = await client.send(request)
         ledger.settle(reservation, response.usage)
+        consecutiveFailures = 0
         return { ...base, latencyMs: Date.now() - startedAt, response }
       } catch (error) {
         // The provider may have billed a failed request: the reservation is
         // charged in full unless the error carries usage that proves less.
         ledger.settle(reservation, error instanceof EvalRequestError ? error.usage : undefined)
-        if (attempt > maxRetries) {
+        consecutiveFailures += 1
+        if (consecutiveFailures >= failureLimit) tripped = true
+        if (attempt > maxRetries || tripped) {
           return { ...base, latencyMs: Date.now() - startedAt, error: errorMessage(error) }
         }
       }
@@ -115,7 +136,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   }
 
   async function worker(): Promise<void> {
-    for (let task = queue.shift(); task !== undefined; task = queue.shift()) {
+    while (!tripped) {
+      const task = queue.shift()
+      if (task === undefined) return
       const record = await runTask(task)
       if (record === null) {
         queue.unshift(task)
@@ -127,5 +150,10 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   }
 
   await Promise.all(Array.from({ length: options.concurrency }, () => worker()))
-  return { records, sent, stoppedByCap: queue.length > 0 }
+  return {
+    records,
+    sent,
+    stoppedByCap: queue.length > 0 && !tripped,
+    stoppedByFailures: tripped,
+  }
 }

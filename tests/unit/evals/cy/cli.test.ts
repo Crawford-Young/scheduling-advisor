@@ -446,27 +446,75 @@ describe('cy-eval sweep', () => {
   })
 
   it('records a failed turn, retries it on resume, and never writes the key', async () => {
+    // Two failures in a row, under the circuit breaker's three: the run goes on.
     let failing = true
     const h = harness((request) => {
-      if (failing && request.model === 'model-b') throw new Error(`401 for key ${KEY}`)
-      return turnReply(request)
+      const reply = turnReply(request)
+      if (failing && request.model === 'model-b' && reply.toolCalls.length === 0) {
+        throw new Error(`401 for key ${KEY}`)
+      }
+      return reply
     })
 
     expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
 
     const failed = h.jsonl('turns.jsonl').filter((turn) => turn.error !== undefined)
-    expect(failed).toHaveLength(SWEEP_TURNS / 2)
+    expect(failed).toHaveLength(2)
     expect(failed[0]!.error).toBe('401 for key [redacted]')
     expect(readFileSync(path.join(h.results, 'turns.jsonl'), 'utf8')).not.toContain(KEY)
     expect(readFileSync(path.join(h.results, 'ledger.json'), 'utf8')).not.toContain(KEY)
     expect(h.output()).not.toContain(KEY)
-    expect(h.output()).toContain('4 failed')
+    expect(h.output()).toContain('Sweep: 6 turn(s) recorded, 2 failed.')
 
     failing = false
     h.sent.length = 0
     expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
-    expect(h.sent).toHaveLength(SWEEP_TURNS / 2)
+    expect(h.sent).toHaveLength(2)
     expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
+  })
+})
+
+describe('cy-eval: consecutive failures stop the run', () => {
+  it('stops a sweep whose every request fails after 3, exits 1 and says so', async () => {
+    const h = harness(() => {
+      throw new Error(`404 model not found (key ${KEY})`)
+    })
+
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_REFUSED)
+
+    expect(h.sent).toHaveLength(3)
+    const turns = h.jsonl('turns.jsonl')
+    expect(turns).toHaveLength(3)
+    expect(turns.every((turn) => turn.error === '404 model not found (key [redacted])')).toBe(true)
+    expect(h.output()).toContain('Sweep: 0 turn(s) recorded, 3 failed.')
+    expect(h.output()).toContain(
+      `Stopped after 3 consecutive failures (last: 404 model not found (key [redacted])): ${SWEEP_TURNS - 3} request(s) not sent.`,
+    )
+    expect(h.output()).not.toContain('Spend cap reached')
+    expect(h.output()).not.toContain(KEY)
+    // Three full reservations, nowhere near what 8 failing turns would have reserved.
+    expect(h.ledger().entries).toHaveLength(3)
+    expect(h.ledger().spentUsd).toBeLessThan(CONFIG.capUsd)
+  })
+
+  it('stops measure and grade the same way', async () => {
+    const down = harness(() => {
+      throw new Error('503')
+    })
+    expect(await down.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(down.sent).toHaveLength(3)
+    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 1 request')
+
+    const h = harness((request) => {
+      if (isGrader(request)) throw new Error('grader gone')
+      return turnReply(request)
+    })
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+    expect(await h.run(['grade', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_REFUSED)
+    expect(h.sent).toHaveLength(3)
+    expect(h.output()).toContain('Rubric grades: 0 graded, 0 unparseable, 3 failed')
+    expect(h.output()).toContain('Stopped after 3 consecutive failures (last: grader gone)')
   })
 })
 

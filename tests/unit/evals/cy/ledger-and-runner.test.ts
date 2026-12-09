@@ -11,6 +11,7 @@ import {
 } from '../../../../evals/cy/ledger'
 import {
   EvalRequestError,
+  MAX_CONSECUTIVE_FAILURES,
   runTasks,
   type EvalClient,
   type EvalTask,
@@ -299,6 +300,130 @@ describe('spend cap: the run stops', () => {
     expect(client.calls).toBe(1)
     expect(outcome.records).toEqual([])
     expect(outcome.stoppedByCap).toBe(true)
+  })
+})
+
+describe('circuit breaker: the run stops on consecutive failures', () => {
+  // Room for every request of every test here: the cap is never what stops these runs.
+  const ROOMY_CAP = 1000
+
+  function failing(message = 'model not found'): FakeClient {
+    return fakeClient(async () => {
+      throw new Error(message)
+    })
+  }
+
+  it('stops after 3 consecutive failed requests by default and leaves the rest unsent', async () => {
+    const ledger = ledgerAt(ledgerFile(), ROOMY_CAP)
+    const client = failing()
+
+    const outcome = await runTasks({
+      tasks: tasks(10),
+      client,
+      ledger,
+      concurrency: 1,
+      maxRetries: 0,
+    })
+
+    expect(MAX_CONSECUTIVE_FAILURES).toBe(3)
+    expect(client.calls).toBe(3)
+    expect(outcome.sent).toBe(3)
+    expect(outcome.records.map((r) => r.key)).toEqual(['t0', 't1', 't2'])
+    expect(outcome.records.every((r) => r.error === 'model not found')).toBe(true)
+    expect(outcome.stoppedByFailures).toBe(true)
+    expect(outcome.stoppedByCap).toBe(false)
+    // Each failure is charged its full reservation; the breaker bounds how many there are.
+    expect(ledger.spentUsd).toBe(3 * WORST)
+  })
+
+  it('counts a retry as a request: the task in flight when it trips is recorded as failed', async () => {
+    const client = failing()
+
+    const outcome = await runTasks({
+      tasks: tasks(10),
+      client,
+      ledger: ledgerAt(ledgerFile(), ROOMY_CAP),
+      concurrency: 1,
+      maxRetries: 1,
+    })
+
+    expect(client.calls).toBe(3)
+    expect(outcome.records).toHaveLength(2)
+    expect(outcome.records[0]).toMatchObject({ key: 't0', attempts: 2, error: 'model not found' })
+    // Its retry is never sent: the run is already over.
+    expect(outcome.records[1]).toMatchObject({ key: 't1', attempts: 1, error: 'model not found' })
+    expect(outcome.stoppedByFailures).toBe(true)
+  })
+
+  it('resets the count on a success, so scattered failures never stop the run', async () => {
+    // Two failures, then a success, over and over.
+    const client = fakeClient(async (call) => {
+      if (call % 3 !== 0) throw new Error('flaky')
+      return response(USAGE)
+    })
+
+    const outcome = await runTasks({
+      tasks: tasks(9),
+      client,
+      ledger: ledgerAt(ledgerFile(), ROOMY_CAP),
+      concurrency: 1,
+      maxRetries: 0,
+    })
+
+    expect(client.calls).toBe(9)
+    expect(outcome.records).toHaveLength(9)
+    expect(outcome.records.filter((r) => r.error !== undefined)).toHaveLength(6)
+    expect(outcome.stoppedByFailures).toBe(false)
+    expect(outcome.stoppedByCap).toBe(false)
+  })
+
+  it('takes the limit as an option', async () => {
+    const client = failing()
+
+    const outcome = await runTasks({
+      tasks: tasks(10),
+      client,
+      ledger: ledgerAt(ledgerFile(), ROOMY_CAP),
+      concurrency: 1,
+      maxRetries: 0,
+      maxConsecutiveFailures: 1,
+    })
+
+    expect(client.calls).toBe(1)
+    expect(outcome.stoppedByFailures).toBe(true)
+  })
+
+  it('records the requests already in flight when it trips and starts no other', async () => {
+    const client = failing()
+    const seen: string[] = []
+
+    const outcome = await runTasks({
+      tasks: tasks(10),
+      client,
+      ledger: ledgerAt(ledgerFile(), ROOMY_CAP),
+      concurrency: 4,
+      maxRetries: 0,
+      onRecord: (record) => seen.push(record.key),
+    })
+
+    // Four workers each sent one request before the first failure came back: the
+    // fourth fails after the breaker tripped and is still recorded.
+    expect(client.calls).toBe(4)
+    expect(seen.sort()).toEqual(['t0', 't1', 't2', 't3'])
+    expect(outcome.records.every((r) => r.error !== undefined)).toBe(true)
+    expect(outcome.stoppedByFailures).toBe(true)
+    expect(outcome.stoppedByCap).toBe(false)
+  })
+
+  it('reports a clean run as not stopped', async () => {
+    const outcome = await runTasks({
+      tasks: tasks(2),
+      client: fakeClient(async () => response(USAGE)),
+      ledger: ledgerAt(ledgerFile(), ROOMY_CAP),
+      concurrency: 1,
+      maxRetries: 0,
+    })
+    expect(outcome.stoppedByFailures).toBe(false)
   })
 })
 

@@ -8,6 +8,7 @@ import { buildGraderRequest, parseGrade, runDeterministicChecks, toolArgsValid }
 import { openLedger, priceUsage, type SpendLedger } from './ledger'
 import { buildEvalRequest } from './request'
 import {
+  MAX_CONSECUTIVE_FAILURES,
   runTasks,
   type EvalClient,
   type EvalTask,
@@ -23,6 +24,7 @@ import {
  */
 
 export const EXIT_OK = 0
+/** Refused before sending anything, or stopped by the runner's circuit breaker. */
 export const EXIT_REFUSED = 1
 export const EXIT_CAP_REACHED = 2
 
@@ -500,9 +502,17 @@ async function run(
   })
   for (const line of await plan.report(outcome.records, ledger)) out(line)
   out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
+  const unsent = plan.tasks.length - outcome.records.length
+  if (outcome.stoppedByFailures) {
+    const last = outcome.records.filter((record) => record.error !== undefined).at(-1)
+    out(
+      `Stopped after ${MAX_CONSECUTIVE_FAILURES} consecutive failures (last: ${last?.error}): ${unsent} request(s) not sent. Each failure was charged its full reservation; fix the cause, then re-run to resume. Partial results are kept in ${options.resultsDir}.`,
+    )
+    return EXIT_REFUSED
+  }
   if (outcome.stoppedByCap) {
     out(
-      `Spend cap reached: ${plan.tasks.length - outcome.records.length} request(s) not sent. Partial results are kept in ${options.resultsDir}.`,
+      `Spend cap reached: ${unsent} request(s) not sent. Partial results are kept in ${options.resultsDir}.`,
     )
     return EXIT_CAP_REACHED
   }
