@@ -72,7 +72,7 @@ import {
 import { FIXED_EVENT_MESSAGE, WRITE_FAILED } from '@/server/mcp/write-tools'
 import { connectTo, type ToolCallReply } from '../../../tests/mocks/mcp-connection'
 
-const USER_A = 'user-a'
+const USER_A = '0a000000-0000-4000-8000-00000000000a'
 const ACTOR: McpActor = {
   userId: USER_A,
   grantId: 'grant-a',
