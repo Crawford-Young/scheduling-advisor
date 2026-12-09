@@ -836,7 +836,7 @@ interface MeasuredForecast {
   readonly grading: number
   /** Turns + grading: what the sweep sets aside. */
   readonly total: number
-  /** The largest `marginMicro` of a case: what `holdBlock` wants free beside the case's hold. */
+  /** The largest `marginMicro` of a case: what `holdBlock` wants beside the case's hold, in-flight excess included. */
   readonly margin: number
 }
 
@@ -864,14 +864,15 @@ function sweepForecast(
 ): SweepForecast {
   const attempts = 1 + ctx.config.maxRetries
   const blocks = [...plan.blocks!]
-  /** What is not held for a case yet, summed, in dollars. */
-  const unheld = (pick: (block: BlockPlan) => number): number =>
-    (blocks.reduce(
-      (sum, [label, block]) => sum + Math.max(0, pick(block) - view.heldMicro('grading', label)),
-      0,
-    ) /
-      MICRO_PER_USD) *
-    scale
+  /** What is not held for a case yet, summed, in whole micro-dollars (a scaled figure rounds up). */
+  const unheldMicro = (pick: (block: BlockPlan) => number): number =>
+    Math.ceil(
+      blocks.reduce(
+        (sum, [label, block]) => sum + Math.max(0, pick(block) - view.heldMicro('grading', label)),
+        0,
+      ) * scale,
+    )
+  const unheld = (pick: (block: BlockPlan) => number): number => unheldMicro(pick) / MICRO_PER_USD
   const worstTurns =
     plan.tasks.reduce(
       (sum, { request }) =>
@@ -882,22 +883,38 @@ function sweepForecast(
     ) * scale
   const worstGrading = unheld((block) => block.worstGradingMicro)
   let measured: SweepForecast['measured']
+  let fits: boolean | undefined
   if (ctx.measurement) {
-    const turns =
-      (blocks.reduce((sum, [, block]) => sum + block.turnsMicro, 0) / MICRO_PER_USD) * scale
-    const grading = unheld((block) => block.gradingMicro)
+    const turnsMicro = Math.ceil(
+      blocks.reduce((sum, [, block]) => sum + block.turnsMicro, 0) * scale,
+    )
+    const gradingMicro = unheldMicro((block) => block.gradingMicro)
     // Not scaled: it is sized by the requests in flight, not by the number of cases.
-    const margin = Math.max(0, ...blocks.map(([, block]) => block.marginMicro)) / MICRO_PER_USD
-    measured = { turns, grading, total: turns + grading, margin }
+    const marginMicro = Math.max(0, ...blocks.map(([, block]) => block.marginMicro))
+    measured = {
+      turns: turnsMicro / MICRO_PER_USD,
+      grading: gradingMicro / MICRO_PER_USD,
+      total: (turnsMicro + gradingMicro) / MICRO_PER_USD,
+      margin: marginMicro / MICRO_PER_USD,
+    }
+    // In whole micro-dollars, the ledger's own units. `holdBlock` asks for the margin less what the
+    // requests in flight already reserved above their planned share, and at most `--concurrency`
+    // requests are in flight, so with bills at or under plan every hold and every reservation of a
+    // sweep that fits here fits under the cap. `reserve` alone sends, so no verdict lets one past it.
+    fits =
+      Math.round(view.spentUsd * MICRO_PER_USD) +
+        Math.round(view.heldUsd * MICRO_PER_USD) +
+        turnsMicro +
+        gradingMicro +
+        marginMicro <=
+      Math.round(view.capUsd * MICRO_PER_USD)
   }
   return {
     worstTurns,
     worstGrading,
     worstTotal: worstTurns + worstGrading,
     measured,
-    // The ledger holds a case only with its margin free beside it: the total alone could say fits and stop early.
-    fits:
-      measured && view.spentUsd + view.heldUsd + measured.total + measured.margin <= view.capUsd,
+    fits,
   }
 }
 
@@ -913,7 +930,7 @@ function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerVie
       `Measured turns: ${usd(forecast.measured.turns)} (each request is still reserved at its full worst case when it is sent; held per request at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
       `Measured grading reserve: ${usd(forecast.measured.grading)} (${measuredGraderMicro(ctx) === null ? `${config.graderModel} was not measured: one worst-case grader call per turn, for a reply up to the measured bound` : `one grader call per turn at the measured grader call x ${MEASURED_MARGIN}, never above its worst case`}; a grader retry is paid from free budget or not sent)`,
       `Measured total: ${usd(forecast.measured.total)} (measured: turns + grading reserve, what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
-      `In-flight margin: ${usd(forecast.measured.margin)} (left free beside each case's hold, as the ledger requires before it holds one: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,
+      `In-flight margin: ${usd(forecast.measured.margin)} (kept beside each case's hold, as the ledger requires before it holds one, what the requests in flight already reserved above their plan counted towards it: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,
     )
   }
   return lines

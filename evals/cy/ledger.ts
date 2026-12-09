@@ -179,7 +179,10 @@ export interface SpendLedger extends LedgerView {
    * Sets a case's budget aside before any of it is sent: `turnsMicro` for its
    * unsent requests, `gradingMicro` for grading its turns (an amount already
    * held for the case counts towards it), with `marginMicro` left free beside
-   * them. False, and nothing held, unless all of it fits under the cap.
+   * them, less what the requests in flight have reserved above the share they
+   * drew from a hold (that part is already reserved). False, and nothing held,
+   * unless all of it fits under the cap. A hold never sends anything: `reserve`
+   * alone admits a request, so no hold, granted or refused, lets one past the cap.
    */
   holdBlock(label: string, turnsMicro: number, gradingMicro: number, marginMicro: number): boolean
   /** Gives back `microUsd` of a hold, or all of it when no amount is named. */
@@ -460,6 +463,9 @@ export function openLedger(options: LedgerOptions): SpendLedger {
    */
   let blocked = state.blocked
 
+  /** Per open reservation, what it reserved beyond the share it drew from a hold. */
+  const excess = new Map<string, number>()
+
   const reservedMicro = (): number =>
     sum([...open.values()].map((reservation) => reservation.worstCaseMicroUsd))
 
@@ -533,7 +539,10 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       const grading = Math.max(holds.held('grading', label), gradingMicro)
       const added = turnsMicro + grading - holds.held('grading', label)
       const committed = spentMicro + reservedMicro() + holds.total()
-      if (blocked || !(committed + added + marginMicro <= capMicro)) return false
+      // The margin is room for requests in flight above their planned share; what the
+      // requests already in flight reserved above theirs is in `committed` and counts towards it.
+      const margin = Math.max(0, marginMicro - sum([...excess.values()]))
+      if (blocked || !(committed + added + margin <= capMicro)) return false
       holds.set('turns', label, turnsMicro)
       holds.set('grading', label, grading)
       persist(`hold:${label}`)
@@ -554,6 +563,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       const reservation: Reservation = { id: `r${nextId}`, model, label, worstCaseMicroUsd: worst }
       nextId += 1
       open.set(reservation.id, reservation)
+      excess.set(reservation.id, worst - drawn)
       // Held before the write on purpose: if the write throws, the caller gets
       // no reservation to send with, and the amount stays reserved here and is
       // charged in full by the next run (over-counted, never under-counted).
@@ -592,6 +602,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
         entry = { ...base, costMicroUsd: billed, basis: 'usage', usage: usageSchema.parse(usage) }
       }
       open.delete(reservation.id)
+      excess.delete(reservation.id)
       spentMicro += entry.costMicroUsd
       entries.push(entry)
       persist(reservation.id)

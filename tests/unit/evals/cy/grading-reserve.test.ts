@@ -481,6 +481,89 @@ describe('one fit figure', () => {
     expect(swept.sent.length).toBeGreaterThan(0)
   })
 
+  describe('at a cap exactly on the figure, with requests in flight', () => {
+    /** One task per case, two in flight, no retries: a case is held while another case's request is out. */
+    const SHAPE: EvalConfig = {
+      ...CONFIG,
+      maxRetries: 0,
+      repeats: 1,
+      sweepModels: ['model-a'],
+      concurrency: 2,
+    }
+    const CASE_COUNT = FIXTURES.length
+    const SLOW_CALL = 2
+    const SLOW_MS = 30
+    const FAST_MS = 1
+
+    /** Bills a small reply; the second request comes back last, so the third case is held while it is out. */
+    function delayed(): EvalClient {
+      let calls = 0
+      const inner = small()
+      return {
+        send: async (request) => {
+          calls += 1
+          const ms = calls === SLOW_CALL ? SLOW_MS : FAST_MS
+          await new Promise((resolve) => setTimeout(resolve, ms))
+          return inner.send(request)
+        },
+      }
+    }
+
+    /** The forecast in whole micro-dollars: every price here is a whole number of $0.001 per token. */
+    async function forecastMicro(shape: readonly string[]): Promise<number> {
+      const open = await run(['sweep', ...shape, '--results', resultsDir()], undefined, SHAPE)
+      return Math.round(
+        (dollars(open.lines, 'Measured total:') + dollars(open.lines, 'In-flight margin:')) * MICRO,
+      )
+    }
+
+    /** A cap the ledger rounds down to exactly `micro`. */
+    function capAt(micro: number): string {
+      return ((micro + 0.5) / MICRO).toFixed(7)
+    }
+
+    it('the forecast says fits and the sweep sends every turn', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const cap = capAt(await forecastMicro(shape))
+
+      const measure = await run(
+        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', cap],
+        undefined,
+        SHAPE,
+      )
+      const swept = await run(
+        ['sweep', ...shape, '--results', resultsDir(), '--cap-usd', cap, '--confirm-spend'],
+        delayed(),
+        SHAPE,
+      )
+
+      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: fits$/)
+      expect(swept.code).toBe(EXIT_OK)
+      expect(swept.sent).toHaveLength(CASE_COUNT)
+    })
+
+    it('one micro-dollar below, the forecast says it does not fit and nothing is sent', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const cap = capAt((await forecastMicro(shape)) - 1)
+
+      const measure = await run(
+        ['measure', ...shape, '--results', resultsDir(), '--cap-usd', cap],
+        undefined,
+        SHAPE,
+      )
+      const refused = await run(
+        ['sweep', ...shape, '--results', resultsDir(), '--cap-usd', cap, '--confirm-spend'],
+        delayed(),
+        SHAPE,
+      )
+
+      expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: does NOT fit$/)
+      expect(refused.code).toBe(EXIT_CAP_REACHED)
+      expect(refused.sent).toHaveLength(0)
+      expect(refused.lines.join('\n')).toContain('Measured forecast exceeds the cap')
+    })
+  })
+
   it('a confirmed measure ends on the figure a dry sweep in that directory then prints', async () => {
     const results = resultsDir()
     const argv = ['--cases', casesDir(), '--results', results]
