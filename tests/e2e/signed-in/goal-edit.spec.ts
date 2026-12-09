@@ -171,8 +171,13 @@ async function coveredBy(control: Locator): Promise<string[]> {
   }, EDGE_PROBE_PX)
 }
 
+/**
+ * The control's laid-out height. Read in the page, not through `boundingBox()`:
+ * that one comes back from single-precision quads, so a 44px control at a
+ * fractional offset has read 43.99998.
+ */
 async function heightOf(control: Locator): Promise<number> {
-  return (await control.boundingBox())!.height
+  return control.evaluate((el) => el.getBoundingClientRect().height)
 }
 
 /** Saves the viewport as it stands (E2E_SCREENSHOT_DIR set). */
