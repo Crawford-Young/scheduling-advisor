@@ -882,6 +882,62 @@ describe('hostile text and times', () => {
     expect(answer.outcome).toBe('ok')
   })
 
+  it('checks the length of a date before it reads it: a long one is only called long', async () => {
+    const answer = await run('rate_day', { date: `2026-12-08${' '.repeat(1_000_000)}`, rating: 3 })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect('message' in answer && answer.message).toMatch(/too big/i)
+    // The path names the key; nothing reads the value as a date or a year.
+    expect('message' in answer && answer.message).not.toMatch(/ISO|year/i)
+    expectNoWrite()
+  })
+
+  it.each(['2026-13-45', 'not-a-date', '26-12-08'])(
+    'a date that is no date is only called that: the year rule never reads it (%s)',
+    async (date) => {
+      const answer = await run('rate_day', { date, rating: 3 })
+
+      expect(answer.outcome).toBe('invalid_input')
+      expect('message' in answer && answer.message).toMatch(/date/i)
+      expect('message' in answer && answer.message).not.toMatch(/year/i)
+      expectNoWrite()
+    },
+  )
+
+  it.each([
+    ['update_event', 'id', { scope: 'this', title: 'x' }],
+    ['delete_event', 'id', { scope: 'this' }],
+    ['log_check_in', 'eventId', { answer: 'did' }],
+  ])('%s checks the length of %s before it reads it as an id', async (name, key, rest) => {
+    const answer = await run(name, { ...rest, [key]: `${A_EVENT}${'0'.repeat(1_000_000)}` })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect('message' in answer && answer.message).toMatch(/too big/i)
+    expect('message' in answer && answer.message).not.toMatch(/uuid|guid/i)
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it('still refuses a short id that is no id, as one', async () => {
+    const answer = await run('delete_event', { id: 'nope', scope: 'this' })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect('message' in answer && answer.message).toMatch(/uuid|guid/i)
+  })
+
+  it('lists the cap on a date and on an id, so a client can see it', () => {
+    const listed = (name: string): Record<string, { maxLength?: number }> =>
+      (
+        z.toJSONSchema(tool(name).inputSchema) as {
+          properties: Record<string, { maxLength?: number }>
+        }
+      ).properties
+    expect(listed('rate_day').date?.maxLength).toBe(10)
+    expect(listed('update_event').id?.maxLength).toBe(36)
+    expect(listed('delete_event').id?.maxLength).toBe(36)
+    expect(listed('log_check_in').eventId?.maxLength).toBe(36)
+  })
+
   it.each(['1999-12-31', '2101-01-01', '0000-01-01', '9999-12-31'])(
     'rate_day refuses the date %s',
     async (date) => {

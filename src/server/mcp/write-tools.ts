@@ -171,7 +171,9 @@ const INSTANT_RULE = 'an ISO 8601 time with Z or an offset'
 const FIXED_RULE =
   'A fixed event cannot be changed or deleted here: only the person can, in Cybond.'
 
-const idInput = z.guid().describe('The event id.')
+/** The length of a UUID as text. A longer string is refused before it is read as an id. */
+const ID_LENGTH = 36
+const idInput = z.string().max(ID_LENGTH, { abort: true }).check(z.guid()).describe('The event id.')
 const scopeInput = z
   .enum(['this', 'series'])
   .describe('this: the one event. series: the event and its series.')
@@ -217,8 +219,13 @@ const descriptionInput = textInput(MAX_DESCRIPTION_LENGTH).min(1).describe('A de
 const noteInput = textInput(MAX_NOTE_LENGTH).describe('A short private note.')
 const startInput = instantInput().describe(`The start: ${INSTANT_RULE}.`)
 const endInput = instantInput().describe(`The end: ${INSTANT_RULE}.`)
-const dateInput = z.iso
-  .date()
+/** The length of `YYYY-MM-DD`. */
+const DATE_LENGTH = 10
+/** A local date. Its length is checked first, and the year only once it reads as a date. */
+const dateInput = z
+  .string()
+  .max(DATE_LENGTH, { abort: true })
+  .check(z.iso.date({ abort: true }))
   .refine(yearAllowed, { abort: true, message: YEAR_RULE })
   .describe('The local date, YYYY-MM-DD.')
 
