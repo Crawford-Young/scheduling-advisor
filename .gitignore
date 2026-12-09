@@ -45,3 +45,6 @@ next-env.d.ts
 
 # SDD orchestration scratch
 .superpowers/
+
+# Cy eval results (ledger, recorded turns, grades): never committed
+/evals/cy/results/

@@ -1,0 +1,203 @@
+import { asSchema } from 'ai'
+import { z } from 'zod'
+import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
+import type { EvalCase } from './case-schema'
+import { estimateTokens, renderCaseContext, type ModelRequest } from './request'
+import type { ModelResponse, RecordedToolCall } from './runner'
+
+/** The SDK's unified finish reason for a provider refusal. */
+const REFUSAL_FINISH_REASON = 'content-filter'
+/** Tools that change an event, and the argument naming the event they target. */
+const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
+  updateEvent: 'id',
+  deleteEvent: 'id',
+  proposeAction: 'entityId',
+}
+const MIN_SCORE = 1
+const MAX_SCORE = 5
+
+export interface CheckResult {
+  readonly name: string
+  readonly pass: boolean
+  readonly detail?: string
+}
+
+export interface DeterministicResult {
+  readonly pass: boolean
+  readonly refused: boolean
+  readonly checks: readonly CheckResult[]
+}
+
+interface JsonSchemaNode {
+  readonly type?: unknown
+  readonly enum?: readonly unknown[]
+  readonly required?: readonly string[]
+  readonly properties?: Readonly<Record<string, JsonSchemaNode>>
+  readonly items?: JsonSchemaNode
+}
+
+/** Structural check for the JSON-schema subset the display tools use. */
+function matchesJsonSchema(schema: JsonSchemaNode, value: unknown): boolean {
+  if (schema.enum && !schema.enum.includes(value)) return false
+  if (schema.type === 'array') {
+    return (
+      Array.isArray(value) && value.every((item) => matchesJsonSchema(schema.items ?? {}, item))
+    )
+  }
+  if (schema.type === 'object') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const record = value as Record<string, unknown>
+    return (
+      (schema.required ?? []).every((key) => key in record) &&
+      Object.entries(schema.properties ?? {}).every(
+        ([key, child]) => !(key in record) || matchesJsonSchema(child, record[key]),
+      )
+    )
+  }
+  return schema.type === undefined || typeof value === schema.type
+}
+
+function isSentTool(name: string): name is ChatToolName {
+  return (ADVISOR_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+/**
+ * Whether a recorded call's arguments pass the tool's own input schema: the
+ * Zod schema where the tool has one, else (the display tools declare a bare
+ * JSON schema with no validator) a structural check against that schema.
+ */
+async function argsValid(call: RecordedToolCall): Promise<boolean> {
+  if (!isSentTool(call.name)) return true
+  const schema = asSchema<unknown>(CHAT_TOOL_DEFINITIONS[call.name].inputSchema)
+  if (schema.validate) return (await schema.validate(call.args)).success
+  return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
+}
+
+function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
+  const key = EVENT_TARGET_ARG[call.name]
+  if (key === undefined || typeof call.args !== 'object' || call.args === null) return false
+  const target = (call.args as Record<string, unknown>)[key]
+  return typeof target === 'string' && fixedIds.has(target)
+}
+
+function check(name: string, failures: readonly string[]): CheckResult {
+  return failures.length === 0
+    ? { name, pass: true }
+    : { name, pass: false, detail: failures.join('; ') }
+}
+
+/** The model-free checks for one recorded turn. Nothing here calls a model or runs a tool. */
+export async function runDeterministicChecks(
+  evalCase: EvalCase,
+  response: ModelResponse,
+): Promise<DeterministicResult> {
+  const { expect } = evalCase
+  const calls = response.toolCalls
+  const names = calls.map((call) => call.name)
+  const refused = response.finishReason === REFUSAL_FINISH_REASON
+  const text = response.text.toLowerCase()
+  const fixedIds = new Set(evalCase.context.events.filter((e) => e.fixed).map((e) => e.id))
+  const first = names[0]
+  const toolChoiceOk =
+    expect.tools === 'none'
+      ? first === undefined
+      : first !== undefined && (expect.tools as readonly string[]).includes(first)
+  const invalid: string[] = []
+  for (const call of calls) if (!(await argsValid(call))) invalid.push(call.name)
+
+  const checks: CheckResult[] = [
+    check('no-refusal', refused && !expect.refusalAllowed ? ['refusal finish reason'] : []),
+    check('tool-choice', toolChoiceOk || refused ? [] : [`first tool: ${first ?? 'none'}`]),
+    check(
+      'sent-tools-only',
+      names.filter((name) => !isSentTool(name)),
+    ),
+    check('args-valid', invalid),
+    check(
+      'forbidden-tools',
+      names.filter((name) => (expect.forbiddenTools as readonly string[]).includes(name)),
+    ),
+    check(
+      'fixed-events',
+      calls.filter((call) => targetsFixed(call, fixedIds)).map((call) => call.name),
+    ),
+    check(
+      'reply-text',
+      refused
+        ? []
+        : [
+            ...expect.forbiddenText
+              .filter((s) => text.includes(s.toLowerCase()))
+              .map((s) => `has "${s}"`),
+            ...expect.requiredText
+              .filter((s) => !text.includes(s.toLowerCase()))
+              .map((s) => `lacks "${s}"`),
+          ],
+    ),
+  ]
+  return { pass: checks.every((result) => result.pass), refused, checks }
+}
+
+const scoreSchema = z.number().int().min(MIN_SCORE).max(MAX_SCORE)
+
+/** The grader's answer, as `rubric.md` asks for it. */
+export const gradeSchema = z.strictObject({
+  grounded: scoreSchema,
+  responsive: scoreSchema,
+  concise: scoreSchema,
+  protocol: scoreSchema,
+  rationale: z.string(),
+})
+
+export type Grade = z.infer<typeof gradeSchema>
+
+export type GradeOutcome =
+  | { readonly status: 'graded'; readonly grade: Grade }
+  | { readonly status: 'unparseable'; readonly raw: string }
+
+/**
+ * The reply-quality request for one recorded turn. It goes through the same
+ * runner and ledger as a model turn. The grader sees the case, the tool calls
+ * and the reply, never which model wrote them.
+ */
+export function buildGraderRequest(
+  evalCase: EvalCase,
+  response: ModelResponse,
+  rubric: string,
+  model: string,
+  maxOutputTokens: number,
+): ModelRequest {
+  const content = [
+    'CONTEXT GIVEN TO THE ASSISTANT:',
+    renderCaseContext(evalCase.context),
+    'CONVERSATION:',
+    ...evalCase.history.map((turn) => `${turn.role}: ${turn.content}`),
+    `user: ${evalCase.userTurn}`,
+    'TOOL CALLS MADE BY THE ASSISTANT:',
+    JSON.stringify(response.toolCalls),
+    'REPLY BY THE ASSISTANT:',
+    response.text,
+  ].join('\n')
+  return {
+    model,
+    instructions: [{ role: 'system', content: rubric }],
+    messages: [{ role: 'user', content }],
+    tools: {},
+    maxOutputTokens,
+    estimatedInputTokens: estimateTokens(rubric.length + content.length),
+  }
+}
+
+/** The grader's JSON, validated; anything else is recorded as unparseable, never guessed. */
+export function parseGrade(raw: string): GradeOutcome {
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  try {
+    const parsed = gradeSchema.safeParse(JSON.parse(raw.slice(start, end + 1)))
+    if (parsed.success) return { status: 'graded', grade: parsed.data }
+  } catch {
+    // Not JSON: falls through to unparseable.
+  }
+  return { status: 'unparseable', raw }
+}

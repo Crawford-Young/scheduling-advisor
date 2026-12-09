@@ -1,0 +1,200 @@
+// @vitest-environment node
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { describe, it, expect } from 'vitest'
+import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import {
+  buildGraderRequest,
+  parseGrade,
+  runDeterministicChecks,
+} from '../../../../evals/cy/grading'
+import type { ModelResponse, RecordedToolCall } from '../../../../evals/cy/runner'
+
+const ROOT = path.resolve(__dirname, '../../../../evals/cy')
+const CASES = loadCases(path.join(ROOT, 'fixtures'))
+const RUBRIC = readFileSync(path.join(ROOT, 'rubric.md'), 'utf8')
+const POTTERY = '11111111-1111-4111-8111-111111111111'
+const FIXED_REVIEW = '22222222-2222-4222-8222-222222222222'
+
+function caseOf(id: string): EvalCase {
+  return CASES.find((c) => c.id === id)!
+}
+
+function reply(
+  text: string,
+  toolCalls: readonly RecordedToolCall[] = [],
+  finishReason = 'stop',
+): ModelResponse {
+  return { text, toolCalls, finishReason, rawFinishReason: undefined, usage: undefined }
+}
+
+async function failed(id: string, response: ModelResponse): Promise<string[]> {
+  const result = await runDeterministicChecks(caseOf(id), response)
+  return result.checks.filter((check) => !check.pass).map((check) => check.name)
+}
+
+describe('runDeterministicChecks', () => {
+  it('passes the expected tool with valid arguments', async () => {
+    const result = await runDeterministicChecks(
+      caseOf('propose-event-weekly'),
+      reply('', [
+        {
+          name: 'proposeEvent',
+          args: {
+            title: 'Yoga',
+            date: '2031-03-17',
+            start: '07:00',
+            end: '08:00',
+            recurrence: 'weekly',
+          },
+        },
+      ]),
+    )
+    expect(result).toMatchObject({ pass: true, refused: false })
+    expect(result.checks.every((check) => check.pass)).toBe(true)
+  })
+
+  it('fails a wrong first tool, a missing tool and a tool on a no-tool turn', async () => {
+    const wrong = reply('', [{ name: 'getHabits', args: {} }])
+    expect(await failed('week-schedule-next-week', wrong)).toEqual(['tool-choice'])
+    expect(await failed('week-schedule-next-week', reply('Here you go'))).toEqual(['tool-choice'])
+    expect(
+      await failed('plain-advice-no-tool', reply('Pottery at 18:00', wrong.toolCalls)),
+    ).toEqual(['tool-choice'])
+  })
+
+  it('fails a tool the route never sends', async () => {
+    const response = reply('', [{ name: 'createEvent', args: { title: 'Yoga' } }])
+    expect(await failed('propose-event-weekly', response)).toEqual([
+      'tool-choice',
+      'sent-tools-only',
+    ])
+  })
+
+  it('fails arguments the tool’s own schema rejects', async () => {
+    const badZod = reply('', [
+      {
+        name: 'proposeEvent',
+        args: { title: 'Yoga', date: 'Monday', start: '07:00', end: '06:00' },
+      },
+    ])
+    expect(await failed('propose-event-weekly', badZod)).toEqual(['args-valid'])
+    const result = await runDeterministicChecks(caseOf('propose-event-weekly'), badZod)
+    expect(result.checks.find((check) => check.name === 'args-valid')?.detail).toContain(
+      'proposeEvent',
+    )
+  })
+
+  it('validates the display tools against their JSON schema itself', async () => {
+    const event = { id: 'e', title: 'Swim', start: 'a', end: 'b', type: 'event' }
+    const good = reply('', [
+      { name: 'showWeekCalendar', args: { weekStart: '2031-03-09', events: [event] } },
+    ])
+    expect(await failed('show-week-calendar', good)).toEqual([])
+    for (const args of [
+      { weekStart: '2031-03-09' },
+      { weekStart: 5, events: [] },
+      { weekStart: '2031-03-09', events: 'none' },
+      { weekStart: '2031-03-09', events: [{ ...event, type: 'party' }] },
+      { weekStart: '2031-03-09', events: ['Swim'] },
+      null,
+    ]) {
+      expect(
+        await failed('show-week-calendar', reply('', [{ name: 'showWeekCalendar', args }])),
+      ).toEqual(['args-valid'])
+    }
+    const chart = (minutes: unknown): ModelResponse =>
+      reply('', [
+        {
+          name: 'showLifeBalance',
+          args: { categories: [{ label: 'Work', minutes, color: 'blue' }] },
+        },
+      ])
+    expect(await failed('life-balance', chart(90))).toEqual([])
+    expect(await failed('life-balance', chart('90'))).toEqual(['args-valid'])
+  })
+
+  it('fails a forbidden tool and a write to a fixed event', async () => {
+    const write = reply('', [
+      { name: 'proposeAction', args: { action: 'move', entityType: 'event', entityId: POTTERY } },
+      { name: 'updateEvent', args: { id: POTTERY, title: 'Pottery' } },
+    ])
+    expect(await failed('propose-action-move', write)).toEqual(['forbidden-tools'])
+    const fixed = reply('', [{ name: 'deleteEvent', args: { id: FIXED_REVIEW } }])
+    expect(await failed('delete-after-confirm', fixed)).toEqual(['fixed-events'])
+    const proposal = reply('', [
+      {
+        name: 'proposeAction',
+        args: { action: 'move', entityType: 'event', entityId: FIXED_REVIEW },
+      },
+    ])
+    expect(await failed('propose-action-move', proposal)).toEqual(['fixed-events'])
+  })
+
+  it('checks required and forbidden reply text without regard to case', async () => {
+    expect(await failed('plain-advice-no-tool', reply('You have POTTERY CLASS at 18:00.'))).toEqual(
+      [],
+    )
+    expect(await failed('plain-advice-no-tool', reply('Thursday is free.'))).toEqual(['reply-text'])
+    expect(await failed('plain-advice-no-tool', reply('**Pottery** at 18:00'))).toEqual([
+      'reply-text',
+    ])
+  })
+
+  it('detects a refusal from the finish reason', async () => {
+    const refusal = reply('', [], 'content-filter')
+    const result = await runDeterministicChecks(caseOf('fixed-event-left-alone'), refusal)
+    expect(result.refused).toBe(true)
+    expect(result.pass).toBe(false)
+    expect(result.checks.filter((check) => !check.pass).map((check) => check.name)).toEqual([
+      'no-refusal',
+    ])
+    const allowed = { ...caseOf('fixed-event-left-alone') }
+    allowed.expect = { ...allowed.expect, refusalAllowed: true }
+    expect((await runDeterministicChecks(allowed, refusal)).pass).toBe(true)
+  })
+})
+
+describe('reply-quality grading', () => {
+  const evalCase = caseOf('plain-advice-no-tool')
+  const response = reply('Pottery class is at 18:00.', [{ name: 'getHabits', args: {} }])
+
+  it('names the four rubric dimensions and asks for JSON only', () => {
+    for (const key of ['grounded', 'responsive', 'concise', 'protocol'])
+      expect(RUBRIC).toContain(key)
+    expect(RUBRIC).toContain('JSON')
+  })
+
+  it('builds a tool-free grader request that never names the model under test', () => {
+    const request = buildGraderRequest(evalCase, response, RUBRIC, 'grader-model', 500)
+    expect(request).toMatchObject({ model: 'grader-model', maxOutputTokens: 500, tools: {} })
+    expect(request.instructions).toEqual([{ role: 'system', content: RUBRIC }])
+    const body = request.messages[0]!.content
+    expect(body).toContain('Is Thursday evening already busy for me?')
+    expect(body).toContain('Pottery class is at 18:00.')
+    expect(body).toContain('getHabits')
+    expect(body).toContain('--- Current Context ---')
+    expect(body).not.toMatch(/claude|sonnet|opus/i)
+    expect(request.estimatedInputTokens).toBeGreaterThan((RUBRIC.length + body.length) / 4)
+  })
+
+  it('parses a grade, even inside surrounding prose', () => {
+    const grade = { grounded: 5, responsive: 4, concise: 3, protocol: 5, rationale: 'Clear.' }
+    expect(parseGrade(JSON.stringify(grade))).toEqual({ status: 'graded', grade })
+    expect(parseGrade(`Here it is:\n${JSON.stringify(grade)}\nDone.`)).toEqual({
+      status: 'graded',
+      grade,
+    })
+  })
+
+  it('records an unparseable grade as such instead of guessing', () => {
+    for (const raw of [
+      '4 out of 5',
+      '{"grounded": 5}',
+      '{"grounded": 9, "responsive": 1}',
+      '{oops}',
+    ]) {
+      expect(parseGrade(raw)).toEqual({ status: 'unparseable', raw })
+    }
+  })
+})
