@@ -59,6 +59,11 @@ export const evalConfigSchema = z.strictObject({
   measureModel: z.string().min(1),
   graderModel: z.string().min(1),
   sweepModels: z.array(z.string().min(1)).min(1),
+  /**
+   * Per candidate, the swept model it would replace. `grade` compares each pair
+   * it swept, candidate minus baseline, and prints a verdict by the decision rule.
+   */
+  baselines: z.record(z.string(), z.string().min(1)),
   prices: z.record(z.string(), modelPriceSchema.nullable()),
   /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
   minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
@@ -97,6 +102,11 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   graderModel: 'claude-opus-5',
   // The first two are the ids in src/lib/ai.ts (a test holds them to it).
   sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+  // Each candidate against the model of its tier the app runs today (a test holds both to sweepModels).
+  baselines: {
+    'claude-sonnet-5-5': 'claude-sonnet-4-6',
+    'claude-opus-5-5': 'claude-opus-4-8',
+  },
   // verified: 2026-11. Source: Anthropic published model pricing, US dollars per
   // million tokens; 5-minute cache write = 1.25x input; cache read = 0.1x input,
   // 0.05x on the two 5.5 models. Re-read the published page and move the month

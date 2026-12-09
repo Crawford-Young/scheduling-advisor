@@ -44,6 +44,16 @@ import { PROBE_MODE, runProbe } from './probe'
 import { checkLine, checkSummaryLines, type CheckLine } from './check-summary'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
+  meanInterval,
+  newcombeDifference,
+  verdict,
+  welchDifference,
+  wilsonInterval,
+  type Interval,
+  type PassCount,
+  type Verdict,
+} from './stats'
+import {
   runTasks,
   type EvalClient,
   type EvalTask,
@@ -216,11 +226,25 @@ const turnLineSchema = z.object({
 
 type TurnLine = z.infer<typeof turnLineSchema>
 
-/** One line of `grades.jsonl`, as far as a resume needs it. */
+/** The four rubric scores of a graded turn; its judge score is their mean. */
+const rubricScoresSchema = z.object({
+  grounded: z.number(),
+  responsive: z.number(),
+  concise: z.number(),
+  protocol: z.number(),
+})
+
+/** One line of `grades.jsonl`, as far as a resume and the summary need it. */
 const gradeLineSchema = z.object({
   key: z.string(),
   status: z.enum(['graded', 'unparseable', 'failed']),
+  graderModel: z.string().optional(),
+  /** What the grader's response body named; absent when it named none. */
+  graderServedModel: z.string().optional(),
+  grade: rubricScoresSchema.optional(),
 })
+
+type GradeLine = z.infer<typeof gradeLineSchema>
 
 /** What a sweep sets aside for one case before it sends any of it, in micro-dollars. */
 interface BlockPlan {
@@ -1002,6 +1026,101 @@ function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelRespo
   )
 }
 
+/** Decimals of a rate, a mean and a difference in the summary. */
+const SUMMARY_DECIMALS = 2
+
+/** One arm of the grade summary: the asked model's checked turns, scores, refusals and turn spend. */
+interface ArmSummary {
+  readonly model: string
+  readonly pass: PassCount
+  readonly scores: readonly number[]
+  readonly refusals: number
+  readonly costMicro: number
+}
+
+/** `0.80 [0.49, 0.94]`, or with `sign` `-0.10 [-0.44, +0.26]`; `n/a` for no interval. */
+function intervalText(interval: Interval | null, sign: boolean): string {
+  if (interval === null) return 'n/a'
+  const text = (value: number): string => {
+    // Rounded first: a value that rounds to zero prints as +0.00, never -0.00.
+    const rounded = Number(value.toFixed(SUMMARY_DECIMALS))
+    return `${sign && rounded >= 0 ? '+' : ''}${rounded.toFixed(SUMMARY_DECIMALS)}`
+  }
+  return `${text(interval.estimate)} [${text(interval.low)}, ${text(interval.high)}]`
+}
+
+function verdictText(result: Verdict, candidate: ArmSummary, baseline: ArmSummary): string {
+  if (result === 'worse') return `worse; ${baseline.model} stays.`
+  if (result === 'not-enough-data') return 'not enough data for a verdict.'
+  return `within noise; cost and refusals decide (cost ${microUsd(candidate.costMicro)} vs ${microUsd(baseline.costMicro)}, refusals ${candidate.refusals} vs ${baseline.refusals}).`
+}
+
+/**
+ * Per arm, the pass rate (Wilson) and the mean judge score (normal) with their
+ * 95% intervals; then each candidate in `baselines` against its baseline,
+ * candidate minus baseline (Newcombe, Welch), with the verdict of the decision
+ * rule. A grade another model served is counted apart and scored nowhere.
+ */
+function armSummaryLines(
+  ctx: RunContext,
+  checkLines: readonly CheckLine[],
+  entries: readonly LedgerEntry[],
+): string[] {
+  const { options, config } = ctx
+  const armOf = new Map(checkLines.map((line) => [line.key, line.turnModel]))
+  // The last answer per turn: a failed call is followed by the one that answered.
+  const answered = new Map<string, GradeLine>()
+  for (const line of readJsonl(path.join(options.resultsDir, GRADES_FILE), gradeLineSchema)) {
+    if (line.status !== 'failed' && armOf.has(line.key)) answered.set(line.key, line)
+  }
+  let graderMismatch = 0
+  const scores = new Map<string, number[]>()
+  for (const line of answered.values()) {
+    if (line.graderServedModel !== undefined && line.graderServedModel !== line.graderModel) {
+      graderMismatch += 1
+      continue
+    }
+    if (line.grade === undefined) continue
+    const rubric = Object.values(line.grade)
+    const arm = armOf.get(line.key)!
+    const score = rubric.reduce((sum, value) => sum + value, 0) / rubric.length
+    scores.set(arm, [...(scores.get(arm) ?? []), score])
+  }
+  const arms = new Map(
+    options.sweepModels.map((model): [string, ArmSummary] => {
+      const turns = checkLines.filter((line) => line.turnModel === model)
+      return [
+        model,
+        {
+          model,
+          pass: { passed: turns.filter((line) => line.pass).length, total: turns.length },
+          scores: scores.get(model) ?? [],
+          refusals: turns.filter((line) => line.outcome === 'refused').length,
+          costMicro: entries
+            .filter((entry) => entry.label.startsWith(`turn:${model}:`))
+            .reduce((sum, entry) => sum + entry.costMicroUsd, 0),
+        },
+      ]
+    }),
+  )
+  const lines = [...arms.values()].map(
+    (arm) =>
+      `Arm ${arm.model}: pass ${intervalText(wilsonInterval(arm.pass), false)} (${arm.pass.passed} of ${arm.pass.total} turns), judge score ${intervalText(meanInterval(arm.scores), false)} (${arm.scores.length} grade(s)), refusals ${arm.refusals}, cost ${microUsd(arm.costMicro)}.`,
+  )
+  for (const [candidateModel, baselineModel] of Object.entries(config.baselines)) {
+    const candidate = arms.get(candidateModel)
+    const baseline = arms.get(baselineModel)
+    if (candidate === undefined || baseline === undefined) continue
+    const pass = newcombeDifference(candidate.pass, baseline.pass)
+    const score = welchDifference(candidate.scores, baseline.scores)
+    lines.push(
+      `${candidateModel} vs ${baselineModel}: pass ${intervalText(pass, true)}, score ${intervalText(score, true)} -> ${verdictText(verdict(pass, score), candidate, baseline)}`,
+    )
+  }
+  lines.push(`Grader model mismatch, not counted: ${graderMismatch}.`)
+  return lines
+}
+
 async function planGrade(ctx: RunContext): Promise<ModePlan> {
   const { options, config, cases } = ctx
   // The last answered line per key wins: a failed turn may have been retried.
@@ -1032,11 +1151,8 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   const dropped = [...turns.values()].filter((turn) => incomplete.has(turn.caseId))
   const graderPrice = requirePrices(config, [config.graderModel])[config.graderModel]!
   // A grader request the ledger already holds for a turn has used that turn's share of the hold.
-  const paid = new Set(
-    readLedger(ledgerOptionsFor(options, config, [config.graderModel])).entries.map(
-      (entry) => entry.label,
-    ),
-  )
+  const ledgerEntries = readLedger(ledgerOptionsFor(options, config, [config.graderModel])).entries
+  const paid = new Set(ledgerEntries.map((entry) => entry.label))
   /** Per whole case, the turns the grader owes an answer for. */
   const gradable = new Map<string, string[]>()
   for (const turn of turns.values()) {
@@ -1114,6 +1230,10 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   ctx.out(
     `Model mismatch, not checked or graded: ${[...mismatched].map(([arm, count]) => `${arm} ${count}`).join(', ')}.`,
   )
+  // A spending run prints the summary once, after its grades are in.
+  if (!options.confirmSpend) {
+    for (const line of armSummaryLines(ctx, checkLines, ledgerEntries)) ctx.out(line)
+  }
 
   const counts = { graded: 0, unparseable: 0, failed: 0 }
   return {
@@ -1151,6 +1271,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       }
       return [
         `Rubric grades: ${counts.graded} graded, ${counts.unparseable} unparseable, ${counts.failed} failed`,
+        ...armSummaryLines(ctx, checkLines, ledger.entries),
         `Grading reserve still held: ${usd(ledger.heldUsd)} (for turns not graded yet).`,
       ]
     },
