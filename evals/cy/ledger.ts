@@ -47,6 +47,8 @@ const LOCK_SUFFIX = '.lock'
 const REASON_NO_USAGE = 'no usage reported'
 const REASON_LEFT_OPEN = 'left open by an earlier run'
 const REASON_OVER_RESERVATION = 'billed above its reservation'
+/** The block a failed ledger write leaves: what is on disk may be behind what was sent. */
+export const REASON_WRITE_FAILED = 'the ledger could not be written'
 
 /** Token counts as the provider reports them; input is net of cache reads and writes. */
 export interface TokenUsage {
@@ -130,8 +132,13 @@ export interface SpendLedger extends LedgerView {
   ): Reservation | null
   /** Replaces a reservation with the billed cost: priced usage, else the worst case. */
   settle(reservation: Reservation, usage: TokenUsage | undefined): LedgerEntry
-  /** Releases the directory lock. The ledger must not be used after it. */
-  close(): void
+  /**
+   * Releases the directory lock; the ledger must not be used after it. When a
+   * write had failed it is tried once more first, and if the state still
+   * cannot reach the disk the lock is LEFT in place and this returns false: the
+   * next run is refused until a person has looked.
+   */
+  close(): boolean
 }
 
 export interface LedgerOptions {
@@ -332,7 +339,10 @@ export function openLedger(options: LedgerOptions): SpendLedger {
   const reservedMicro = (): number =>
     sum([...open.values()].map((reservation) => reservation.worstCaseMicroUsd))
 
-  function persist(): void {
+  /** True while the file is behind the state in memory: the last write failed. */
+  let unwritten = false
+
+  function write(): void {
     const body: LedgerFile = {
       version: LEDGER_VERSION,
       capMicroUsd: capMicro,
@@ -344,9 +354,33 @@ export function openLedger(options: LedgerOptions): SpendLedger {
     const tmpPath = `${filePath}${TMP_SUFFIX}`
     writeFileSync(tmpPath, JSON.stringify(body, null, 2))
     renameSync(tmpPath, filePath)
+    unwritten = false
   }
 
-  if (state.dirty) persist()
+  /**
+   * Writes the state after a change to `id`. A failed write blocks the
+   * directory, in memory at once and on disk with the next write that works:
+   * the file may then be behind what was sent, so a person has to look.
+   */
+  function persist(id: string): void {
+    try {
+      write()
+    } catch (error) {
+      unwritten = true
+      blocked ??= { reason: REASON_WRITE_FAILED, entryId: id }
+      throw new Error(`${REASON_WRITE_FAILED} (${filePath}): ${String(error)}`)
+    }
+  }
+
+  if (state.dirty) {
+    try {
+      persist('open')
+    } catch (error) {
+      // Nothing was reserved or sent under this lock, so it does not outlive the failure.
+      release()
+      throw error
+    }
+  }
 
   return {
     capUsd: capMicro / MICRO_PER_USD,
@@ -374,7 +408,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       const reservation: Reservation = { id: `r${nextId}`, model, label, worstCaseMicroUsd: worst }
       nextId += 1
       open.set(reservation.id, reservation)
-      persist()
+      persist(reservation.id)
       return reservation
     },
     settle(reservation, usage) {
@@ -402,9 +436,19 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       open.delete(reservation.id)
       spentMicro += entry.costMicroUsd
       entries.push(entry)
-      persist()
+      persist(reservation.id)
       return entry
     },
-    close: release,
+    close() {
+      if (unwritten) {
+        try {
+          write()
+        } catch {
+          return false
+        }
+      }
+      release()
+      return true
+    },
   }
 }

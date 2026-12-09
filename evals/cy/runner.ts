@@ -87,6 +87,13 @@ export interface RunOutcome {
    * the first such ledger entry. The input estimate was not an upper bound.
    */
   readonly overrun?: LedgerEntry
+  /**
+   * Set when something outside a request threw (the ledger could not be
+   * written, a record could not be appended): the error's message. No request
+   * was started after it, and every request in flight was awaited and settled
+   * before `runTasks` returned.
+   */
+  readonly aborted?: string
 }
 
 function errorMessage(error: unknown): string {
@@ -102,6 +109,12 @@ function errorMessage(error: unknown): string {
  * task is started and no retry is sent; requests already in flight are still
  * settled and recorded. Any success resets the count. A request billed above
  * its reservation ends the run the same way, whether it succeeded or failed.
+ *
+ * A throw from the ledger or from `onRecord` is not a failed request: it stops
+ * every worker before its next request, retries included, and is reported as
+ * `aborted` once the requests in flight have come back and been settled. The
+ * promise never rejects while a request is in flight, so a caller that
+ * releases the lock after `runTasks` cannot release it under a live request.
  */
 export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   const { client, ledger, maxRetries, onRecord } = options
@@ -112,6 +125,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let consecutiveFailures = 0
   let tripped = false
   let overrun: LedgerEntry | undefined
+  let failure: { readonly error: unknown } | undefined
 
   /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
   function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
@@ -132,35 +146,43 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
       sent += 1
       const base = { key: task.key, meta: task.meta, model: request.model, attempts: attempt }
       const startedAt = Date.now()
+      let response: ModelResponse
       try {
-        const response = await client.send(request)
-        settle(reservation, response.usage)
-        consecutiveFailures = 0
-        return { ...base, latencyMs: Date.now() - startedAt, response }
+        response = await client.send(request)
       } catch (error) {
         // The provider may have billed a failed request: the reservation is
         // charged in full unless the error carries usage that proves less.
         settle(reservation, error instanceof EvalRequestError ? error.usage : undefined)
         consecutiveFailures += 1
         if (consecutiveFailures >= failureLimit) tripped = true
-        if (attempt > maxRetries || tripped || overrun) {
+        if (attempt > maxRetries || tripped || overrun || failure) {
           return { ...base, latencyMs: Date.now() - startedAt, error: errorMessage(error) }
         }
+        continue
       }
+      // Outside the try: a ledger that cannot settle an answered request ends
+      // the run. It is never read as a failed request, settled again or re-sent.
+      settle(reservation, response.usage)
+      consecutiveFailures = 0
+      return { ...base, latencyMs: Date.now() - startedAt, response }
     }
   }
 
   async function worker(): Promise<void> {
-    while (!tripped && !overrun) {
-      const task = queue.shift()
-      if (task === undefined) return
-      const record = await runTask(task)
-      if (record === null) {
-        queue.unshift(task)
-        return
+    try {
+      while (!tripped && !overrun && !failure) {
+        const task = queue.shift()
+        if (task === undefined) return
+        const record = await runTask(task)
+        if (record === null) {
+          queue.unshift(task)
+          return
+        }
+        records.push(record)
+        await onRecord?.(record)
       }
-      records.push(record)
-      await onRecord?.(record)
+    } catch (error) {
+      failure ??= { error }
     }
   }
 
@@ -168,9 +190,10 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   return {
     records,
     sent,
-    stoppedByCap: queue.length > 0 && !tripped && !overrun,
+    stoppedByCap: queue.length > 0 && !tripped && !overrun && !failure,
     stoppedByFailures: tripped,
     failureLimit,
     ...(overrun ? { overrun } : {}),
+    ...(failure ? { aborted: errorMessage(failure.error) } : {}),
   }
 }

@@ -1,0 +1,397 @@
+// @vitest-environment node
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { EXIT_REFUSED, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
+import { openLedger, readLedger, type SpendLedger } from '../../../../evals/cy/ledger'
+import type { ModelRequest } from '../../../../evals/cy/request'
+import {
+  runTasks,
+  type EvalClient,
+  type EvalTask,
+  type ModelResponse,
+} from '../../../../evals/cy/runner'
+
+/**
+ * A throw outside a request (the ledger cannot be written, a record cannot be
+ * appended) must stop every worker before it starts another request, and the
+ * lock must outlive every request still in flight. Fake clients only; the
+ * write failures are injected through a pass-through mock of `node:fs`.
+ */
+
+const fsControl = vi.hoisted(() => ({
+  /** Decides, per call, whether a `renameSync` fails. */
+  failRename: (): boolean => false,
+  /** Decides, per call, whether an `appendFileSync` fails. */
+  failAppend: (): boolean => false,
+  /** Called when an injected failure is thrown. */
+  onFail: (): void => undefined,
+}))
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  const wrapped = {
+    ...actual,
+    renameSync: (...args: Parameters<typeof actual.renameSync>) => {
+      if (fsControl.failRename()) {
+        fsControl.onFail()
+        throw new Error('EPERM: rename refused (test)')
+      }
+      return actual.renameSync(...args)
+    },
+    appendFileSync: (...args: Parameters<typeof actual.appendFileSync>) => {
+      if (fsControl.failAppend()) {
+        fsControl.onFail()
+        throw new Error('ENOSPC: append refused (test)')
+      }
+      return actual.appendFileSync(...args)
+    },
+  }
+  return { ...wrapped, default: wrapped }
+})
+
+const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+const KEY = 'test-key-not-real'
+const SEND_MS = 5
+const CONCURRENCY = 4
+const TASKS = 12
+const PRICE: ModelPrice = {
+  verified: '2031-01',
+  inputPerMTok: 1,
+  outputPerMTok: 1,
+  cacheWritePerMTok: 1,
+  cacheReadPerMTok: 1,
+}
+const REQUEST: ModelRequest = {
+  model: 'm',
+  instructions: [],
+  messages: [],
+  tools: {},
+  maxOutputTokens: 10,
+  estimatedInputTokens: 10,
+}
+const RESPONSE: ModelResponse = {
+  text: 'ok',
+  toolCalls: [],
+  finishReason: 'stop',
+  rawFinishReason: 'end_turn',
+  usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+}
+
+interface DiskLedger {
+  readonly open: readonly { id: string }[]
+  readonly entries: readonly { id: string }[]
+  readonly blocked?: { reason: string; entryId: string }
+}
+
+function readDisk(filePath: string): DiskLedger {
+  return JSON.parse(readFileSync(filePath, 'utf8')) as DiskLedger
+}
+
+function tasks(count: number): EvalTask[] {
+  return Array.from({ length: count }, (_, i) => ({ key: `t${i}`, meta: {}, request: REQUEST }))
+}
+
+/** A run over a real ledger file with a fake client that counts what it is asked to send. */
+function harness(): {
+  filePath: string
+  lockPath: string
+  ledger: SpendLedger
+  client: EvalClient
+  state: { sends: number; inFlight: number; sendsAtFail: number; lockAtEverySettle: boolean }
+  onResolve: { fn: (n: number) => void }
+} {
+  const filePath = path.join(mkdtempSync(path.join(tmpdir(), 'cy-abort-')), 'ledger.json')
+  const lockPath = `${filePath}.lock`
+  const ledger = openLedger({ capUsd: 100, prices: { m: PRICE }, filePath })
+  const state = { sends: 0, inFlight: 0, sendsAtFail: -1, lockAtEverySettle: true }
+  const onResolve: { fn: (n: number) => void } = { fn: () => undefined }
+  fsControl.onFail = () => {
+    if (state.sendsAtFail < 0) state.sendsAtFail = state.sends
+  }
+  const client: EvalClient = {
+    send: async () => {
+      state.sends += 1
+      const n = state.sends
+      state.inFlight += 1
+      await new Promise((resolve) => setTimeout(resolve, SEND_MS))
+      state.inFlight -= 1
+      if (!existsSync(lockPath)) state.lockAtEverySettle = false
+      onResolve.fn(n)
+      return RESPONSE
+    },
+  }
+  return { filePath, lockPath, ledger, client, state, onResolve }
+}
+
+beforeEach(() => {
+  fsControl.failRename = () => false
+  fsControl.failAppend = () => false
+  fsControl.onFail = () => undefined
+})
+
+describe('runTasks when a write outside a request throws', () => {
+  it('stops every worker when the ledger cannot persist a settle, and settles what is in flight', async () => {
+    const h = harness()
+    let failNext = false
+    // The first answer's settle is the next ledger write.
+    h.onResolve.fn = (n) => {
+      if (n === 1) failNext = true
+    }
+    fsControl.failRename = () => {
+      const fail = failNext
+      failNext = false
+      return fail
+    }
+    const outcome = await runTasks({
+      tasks: tasks(TASKS),
+      client: h.client,
+      ledger: h.ledger,
+      concurrency: CONCURRENCY,
+      maxRetries: 1,
+    })
+    expect(outcome.aborted).toContain('EPERM: rename refused (test)')
+    // Nothing was started after the failure, and nothing is still in flight.
+    expect(h.state.sendsAtFail).toBe(CONCURRENCY)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(h.state.inFlight).toBe(0)
+    expect(outcome.sent).toBe(CONCURRENCY)
+    expect(h.state.lockAtEverySettle).toBe(true)
+    expect(existsSync(h.lockPath)).toBe(true)
+    // One entry per answered request, the failed write's included; the block is on disk.
+    const disk = readDisk(h.filePath)
+    expect(disk.entries.map((entry) => entry.id).sort()).toEqual(['r1', 'r2', 'r3', 'r4'])
+    expect(disk.open).toEqual([])
+    expect(disk.blocked).toEqual({ reason: 'the ledger could not be written', entryId: 'r1' })
+    expect(h.ledger.close()).toBe(true)
+    expect(existsSync(h.lockPath)).toBe(false)
+    expect(readLedger({ capUsd: 100, prices: { m: PRICE }, filePath: h.filePath }).blocked).toEqual(
+      disk.blocked,
+    )
+  })
+
+  it('stops every worker when the ledger cannot persist a reservation, which is never sent', async () => {
+    const h = harness()
+    let failNext = false
+    fsControl.failRename = () => {
+      const fail = failNext
+      failNext = false
+      return fail
+    }
+    const outcome = await runTasks({
+      tasks: tasks(TASKS),
+      client: h.client,
+      ledger: h.ledger,
+      concurrency: CONCURRENCY,
+      maxRetries: 1,
+      // The first record's worker reserves its next request right after this.
+      onRecord: (record) => {
+        if (record.key === 't0') failNext = true
+      },
+    })
+    expect(outcome.aborted).toContain('EPERM: rename refused (test)')
+    expect(h.state.sendsAtFail).toBe(CONCURRENCY)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(outcome.sent).toBe(CONCURRENCY)
+    expect(h.state.inFlight).toBe(0)
+    expect(h.state.lockAtEverySettle).toBe(true)
+    expect(outcome.records).toHaveLength(CONCURRENCY)
+    const disk = readDisk(h.filePath)
+    expect(disk.entries).toHaveLength(CONCURRENCY)
+    expect(disk.blocked).toEqual({ reason: 'the ledger could not be written', entryId: 'r5' })
+    h.ledger.close()
+  })
+
+  it('stops every worker when a record cannot be appended, sends no retry, and does not block', async () => {
+    const h = harness()
+    let failed = false
+    const client: EvalClient = {
+      send: async (request) => {
+        // The third request fails after the append error: its retry must not be sent.
+        if (h.state.sends === 2) {
+          h.state.sends += 1
+          await new Promise((resolve) => setTimeout(resolve, SEND_MS))
+          throw new Error('503 (test)')
+        }
+        return h.client.send(request)
+      },
+    }
+    const outcome = await runTasks({
+      tasks: tasks(TASKS),
+      client,
+      ledger: h.ledger,
+      concurrency: CONCURRENCY,
+      maxRetries: 1,
+      onRecord: () => {
+        if (failed) return
+        failed = true
+        fsControl.onFail()
+        throw new Error('ENOSPC: append refused (test)')
+      },
+    })
+    expect(outcome.aborted).toBe('ENOSPC: append refused (test)')
+    expect(h.state.sendsAtFail).toBe(CONCURRENCY)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(outcome.sent).toBe(CONCURRENCY)
+    expect(h.state.inFlight).toBe(0)
+    expect(outcome.records.filter((record) => record.error !== undefined)).toHaveLength(1)
+    const disk = readDisk(h.filePath)
+    expect(disk.entries).toHaveLength(CONCURRENCY)
+    expect(disk.open).toEqual([])
+    expect(disk.blocked).toBeUndefined()
+    h.ledger.close()
+  })
+
+  it('keeps the lock when the ledger cannot be written even at close', () => {
+    const h = harness()
+    fsControl.failRename = () => true
+    expect(() => h.ledger.reserve('m', 'a', 10, 10)).toThrow('could not be written')
+    // Blocked in memory: nothing more is reserved.
+    fsControl.failRename = () => true
+    expect(h.ledger.reserve('m', 'b', 10, 10)).toBeNull()
+    expect(h.ledger.close()).toBe(false)
+    expect(existsSync(h.lockPath)).toBe(true)
+    // The write works again: the marker reaches the disk and the lock goes.
+    fsControl.failRename = () => false
+    expect(h.ledger.close()).toBe(true)
+    expect(existsSync(h.lockPath)).toBe(false)
+    expect(readDisk(h.filePath).blocked).toEqual({
+      reason: 'the ledger could not be written',
+      entryId: 'r1',
+    })
+  })
+
+  it('releases the lock when the very first write of a new ledger fails', () => {
+    const filePath = path.join(mkdtempSync(path.join(tmpdir(), 'cy-abort-')), 'ledger.json')
+    fsControl.failRename = () => true
+    expect(() => openLedger({ capUsd: 100, prices: { m: PRICE }, filePath })).toThrow(
+      'could not be written',
+    )
+    expect(existsSync(`${filePath}.lock`)).toBe(false)
+  })
+})
+
+describe('the CLI when a write outside a request throws', () => {
+  const CONFIG: EvalConfig = {
+    ...EVAL_CONFIG,
+    capUsd: 100,
+    maxOutputTokens: 100,
+    graderMaxOutputTokens: 100,
+    concurrency: CONCURRENCY,
+    maxRetries: 1,
+    repeats: 1,
+    measureModel: 'm',
+    graderModel: 'm',
+    sweepModels: ['m'],
+    prices: { m: PRICE },
+  }
+  const PROC: ProcessHooks = {
+    pid: 4242,
+    once: () => undefined,
+    off: () => undefined,
+    exit: () => undefined,
+  }
+
+  function cli(): {
+    results: string
+    lockPath: string
+    lines: string[]
+    state: { sends: number; lockAtEverySettle: boolean; sendsAtFail: number }
+    run: (...argv: string[]) => Promise<number>
+  } {
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-abort-cli-'))
+    const lockPath = path.join(results, 'ledger.json.lock')
+    const lines: string[] = []
+    const state = { sends: 0, lockAtEverySettle: true, sendsAtFail: -1 }
+    fsControl.onFail = () => {
+      if (state.sendsAtFail < 0) state.sendsAtFail = state.sends
+    }
+    const client: EvalClient = {
+      send: async () => {
+        state.sends += 1
+        await new Promise((resolve) => setTimeout(resolve, SEND_MS))
+        if (!existsSync(lockPath)) state.lockAtEverySettle = false
+        return RESPONSE
+      },
+    }
+    return {
+      results,
+      lockPath,
+      lines,
+      state,
+      run: (...argv) =>
+        main({
+          argv: [...argv, '--results', results],
+          env: { CY_EVAL_ANTHROPIC_KEY: KEY },
+          out: (line) => lines.push(line),
+          createClient: () => client,
+          evalDir: EVAL_DIR,
+          proc: PROC,
+          config: CONFIG,
+        }),
+    }
+  }
+
+  it('says how many requests were sent, exits 1 and releases the lock only after the last settle', async () => {
+    const h = cli()
+    let appends = 0
+    fsControl.failAppend = () => {
+      appends += 1
+      return appends === 1
+    }
+    expect(await h.run('sweep', '--confirm-spend')).toBe(EXIT_REFUSED)
+    expect(h.state.sendsAtFail).toBe(CONCURRENCY)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(h.state.lockAtEverySettle).toBe(true)
+    expect(existsSync(h.lockPath)).toBe(false)
+    const stop = h.lines.find((line) => line.startsWith('Stopped:'))
+    expect(stop).toContain('ENOSPC: append refused (test)')
+    expect(stop).toContain(`${CONCURRENCY} request(s) had been sent`)
+    expect(stop).not.toContain('blocked')
+    expect(readDisk(path.join(h.results, 'ledger.json')).entries).toHaveLength(CONCURRENCY)
+  })
+
+  it('blocks the directory when the ledger could not be written, and a later run is refused', async () => {
+    const h = cli()
+    let renames = 0
+    // 1: the new ledger; 2 to 5: the first four reservations; 6: the first settle.
+    const FIRST_SETTLE = 6
+    fsControl.failRename = () => {
+      renames += 1
+      return renames === FIRST_SETTLE
+    }
+    expect(await h.run('sweep', '--confirm-spend')).toBe(EXIT_REFUSED)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(h.state.lockAtEverySettle).toBe(true)
+    expect(existsSync(h.lockPath)).toBe(false)
+    const stop = h.lines.find((line) => line.startsWith('Stopped:'))
+    expect(stop).toContain(`${CONCURRENCY} request(s) had been sent`)
+    expect(stop).toContain('is now blocked')
+    const file = path.join(h.results, 'ledger.json')
+    expect(readDisk(file).blocked?.reason).toBe('the ledger could not be written')
+    h.lines.length = 0
+    expect(await h.run('sweep')).toBe(EXIT_REFUSED)
+    expect(h.lines.at(-1)).toContain('is blocked: the ledger could not be written')
+    expect(h.lines.at(-1)).toContain('compare the ledger with the usage the provider reports')
+  })
+
+  it('leaves the lock in place when the ledger cannot be written at the end either', async () => {
+    const h = cli()
+    let renames = 0
+    const FIRST_SETTLE = 6
+    fsControl.failRename = () => {
+      renames += 1
+      return renames >= FIRST_SETTLE
+    }
+    expect(await h.run('sweep', '--confirm-spend')).toBe(EXIT_REFUSED)
+    expect(h.state.sends).toBe(CONCURRENCY)
+    expect(existsSync(h.lockPath)).toBe(true)
+    expect(h.lines.at(-1)).toContain('is left in place')
+    fsControl.failRename = () => false
+    h.lines.length = 0
+    expect(await h.run('sweep', '--confirm-spend')).toBe(EXIT_REFUSED)
+    expect(h.lines.at(-1)).toContain('Another run holds')
+  })
+})

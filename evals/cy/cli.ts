@@ -23,6 +23,7 @@ import {
   openLedger,
   priceUsage,
   readLedger,
+  REASON_WRITE_FAILED,
   type LedgerBlock,
   type LedgerEntry,
   type LedgerOptions,
@@ -172,8 +173,11 @@ function microUsd(amount: number | undefined): string {
 }
 
 /** How a person lifts a block; the code never does. */
-function unblockHint(ledgerPath: string): string {
-  return `fix the input estimate first, then remove the "blocked" key from ${ledgerPath} by hand, or use a new results directory. See docs/agents/cy-eval.md.`
+function unblockHint(ledgerPath: string, writeFailed: boolean): string {
+  const first = writeFailed
+    ? 'compare the ledger with the usage the provider reports for the key first'
+    : 'fix the input estimate first'
+  return `${first}, then remove the "blocked" key from ${ledgerPath} by hand, or use a new results directory. See docs/agents/cy-eval.md.`
 }
 
 /** Why a blocked results directory is refused, with the bill that blocked it when the ledger still holds it. */
@@ -188,7 +192,7 @@ function blockedMessage(
     entry?.reservedMicroUsd === undefined
       ? `${reason} (ledger entry ${entryId})`
       : `${entry.label} (ledger entry ${entryId}) was billed ${microUsd(entry.costMicroUsd)}, above its reservation of ${microUsd(entry.reservedMicroUsd)}, in an earlier run, so the input estimate is not an upper bound`
-  return `${resultsDir} is blocked: ${cause}. Nothing is reserved here until a person removes the block: ${unblockHint(ledgerPath)}`
+  return `${resultsDir} is blocked: ${cause}. Nothing is reserved here until a person removes the block: ${unblockHint(ledgerPath, reason === REASON_WRITE_FAILED)}`
 }
 
 /**
@@ -654,10 +658,19 @@ async function run(
     out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
     const unsent = plan.tasks.length - outcome.records.length
     const kept = `Partial results are kept in ${options.resultsDir}.`
+    if (outcome.aborted !== undefined) {
+      const block = ledger.blocked
+        ? ` This results directory is now blocked and every later run in it is refused: ${unblockHint(ledgerOptions.filePath, ledger.blocked.reason === REASON_WRITE_FAILED)}`
+        : ''
+      out(
+        `Stopped: ${outcome.aborted}. ${outcome.sent} request(s) had been sent; none was started after the error, and every one in flight was awaited and settled before the lock was released.${block} ${kept}`,
+      )
+      return EXIT_REFUSED
+    }
     if (outcome.overrun) {
       const { label, costMicroUsd, reservedMicroUsd } = outcome.overrun
       out(
-        `Stopped: ${label} was billed ${microUsd(costMicroUsd)}, above its reservation of ${microUsd(reservedMicroUsd)}, so the input estimate is not an upper bound and the cap can no longer be guaranteed. ${unsent} request(s) not sent. This results directory is now blocked and every later run in it is refused: ${unblockHint(ledgerOptions.filePath)} ${kept}`,
+        `Stopped: ${label} was billed ${microUsd(costMicroUsd)}, above its reservation of ${microUsd(reservedMicroUsd)}, so the input estimate is not an upper bound and the cap can no longer be guaranteed. ${unsent} request(s) not sent. This results directory is now blocked and every later run in it is refused: ${unblockHint(ledgerOptions.filePath, false)} ${kept}`,
       )
       return EXIT_CAP_REACHED
     }
@@ -675,7 +688,11 @@ async function run(
     return EXIT_OK
   } finally {
     for (const signal of STOP_SIGNALS) deps.proc.off(signal, onSignal)
-    ledger.close()
+    if (!ledger.close()) {
+      out(
+        `${ledgerOptions.filePath} could not be written at the end either, so its lock is left in place: the file is behind what was sent. Compare it with the usage the provider reports for the key before deleting the lock.`,
+      )
+    }
   }
 }
 
