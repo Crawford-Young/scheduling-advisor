@@ -427,3 +427,35 @@ for (const [width, viewport] of WIDTHS) {
     })
   })
 }
+
+// The headline's own lines sit a Tailwind `2` apart and its bar a `4` clear of the actions.
+const HEADLINE_LINE_GAP_PX = 8
+const HEADLINE_BAR_GAP_PX = 16
+const WRAPPING_TITLE = 'Morning runs before the spring half marathon'
+
+test('a goal headline has room between its lines and its bar on a phone', async ({
+  page,
+  owner,
+}) => {
+  test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+  await page.setViewportSize(PHONE)
+  const { goalId } = await seedRunningGoal(owner.id, {
+    title: WRAPPING_TITLE,
+    measureName: SEEDED_MEASURE,
+    archived: false,
+  })
+  await open(page, `/goals/${goalId}`, WRAPPING_TITLE, 'dark')
+  const boxOf = async (target: Locator): Promise<{ top: number; bottom: number }> => {
+    const box = await target.boundingBox()
+    if (box === null) throw new Error('not rendered')
+    return { top: box.y, bottom: box.y + box.height }
+  }
+  const title = await boxOf(page.getByRole('heading', { level: 1, name: WRAPPING_TITLE }))
+  const status = await boxOf(page.locator('h1 ~ p').first())
+  const actions = await boxOf(page.getByRole('link', { name: 'Edit' }))
+  const bar = await boxOf(page.getByRole('progressbar', { name: `${WRAPPING_TITLE} progress` }))
+  expect(status.top - title.bottom).toBeGreaterThanOrEqual(HEADLINE_LINE_GAP_PX)
+  expect(actions.top - status.bottom).toBeGreaterThanOrEqual(HEADLINE_BAR_GAP_PX)
+  expect(bar.top - actions.bottom).toBeGreaterThanOrEqual(HEADLINE_BAR_GAP_PX)
+  expect(await horizontalOverflow(page)).toBe(0)
+})

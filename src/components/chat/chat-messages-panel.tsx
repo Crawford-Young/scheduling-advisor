@@ -32,7 +32,7 @@ function toToolResultPart(part: UIMessage['parts'][number]): ToolResultPart | nu
 /** A finished tool part the renderer draws: one that earns an assistant row its Cy. */
 function drawsSomething(part: UIMessage['parts'][number]): boolean {
   const toolResult = toToolResultPart(part)
-  return toolResult !== null && rendersToolResult(toolResult.toolName)
+  return toolResult !== null && rendersToolResult(toolResult.toolName, toolResult.result)
 }
 
 const CHAT_ERROR_MESSAGE = "Cy couldn't respond. Try again."

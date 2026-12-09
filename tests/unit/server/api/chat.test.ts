@@ -85,6 +85,11 @@ vi.mock('@/server/actions/events', () => ({
   deleteEvent: vi.fn().mockResolvedValue({}),
 }))
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn().mockResolvedValue({}) }))
+// tools.ts reads goals through this session-bound module; keep its graph out of the route test.
+vi.mock('@/server/queries/cy-goals', () => ({
+  getCyGoals: vi.fn().mockResolvedValue(null),
+  getCyMeasure: vi.fn().mockResolvedValue(null),
+}))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
@@ -197,8 +202,10 @@ describe('POST /api/chat', () => {
     expect(sys[1]!.providerOptions).toBeUndefined()
     // No system message leaks into the conversation turns.
     expect((args.messages as Array<{ role: string }>).some((m) => m.role === 'system')).toBe(false)
-    // Advisor drops the direct event-create pair (createEvent/createEvents) — 11 registry tools − 2.
-    expect(Object.keys(args.tools!)).toHaveLength(9)
+    // Advisor drops the direct event-create pair (createEvent/createEvents) — 13 registry tools − 2.
+    expect(Object.keys(args.tools!)).toHaveLength(11)
+    expect(Object.keys(args.tools!)).toContain('getGoals')
+    expect(Object.keys(args.tools!)).toContain('proposeMeasureEntry')
   })
 
   it('persisted: concatenated system content stays byte-equivalent to the prior single message', async () => {

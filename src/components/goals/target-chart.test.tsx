@@ -77,6 +77,70 @@ describe('TargetChart', () => {
     expect(container.querySelector('[data-target-line]')).toBeNull()
   })
 
+  describe("an achievement target's entry dots follow the target's status", () => {
+    // Every entry short of the target reads `passed: false`; that is not a miss.
+    const losing = (pointStatus: ChartModel['pointStatus']): ChartModel => ({
+      shape: 'points',
+      unit: 'kg',
+      line: { lo: 78, hi: null },
+      points: [
+        point(81.6, { start: '2027-02-01', label: 'Feb 1, 2027', passed: false }),
+        point(80.3, { start: '2027-02-09', label: 'Feb 9, 2027', passed: false }),
+      ],
+      pointStatus,
+    })
+    const dotClasses = (chart: ChartModel): string[] => {
+      const { container } = render(<TargetChart label="Reach 78 kg" chart={chart} />)
+      return [...container.querySelectorAll('[data-point]')].map(
+        (dot) => dot.getAttribute('class') ?? '',
+      )
+    }
+
+    it.each(['on_track', 'met', 'upcoming', 'no_data'] as const)(
+      'is not red while the target is %s',
+      (status) => {
+        expect(dotClasses(losing(status))).toEqual(['stroke-primary', 'stroke-primary'])
+      },
+    )
+
+    it('takes the warning tone when the target is behind', () => {
+      expect(dotClasses(losing('behind'))).toEqual(['stroke-warning-text', 'stroke-warning-text'])
+    })
+
+    it('is red only once the target is missed', () => {
+      expect(dotClasses(losing('missed'))).toEqual(['stroke-destructive', 'stroke-destructive'])
+    })
+
+    it("keeps each entry's own pass or breach on a maintain target", () => {
+      expect(dotClasses(WEIGHT_RANGE)).toEqual(['stroke-primary', 'stroke-destructive'])
+    })
+
+    // The table is the chart's text alternative: its Result column says what
+    // the dots show, in the status wording the goal page already uses.
+    const tableResults = async (chart: ChartModel): Promise<(string | null)[]> => {
+      const user = userEvent.setup()
+      render(<TargetChart label="Reach 78 kg" chart={chart} />)
+      await user.click(screen.getByRole('button', { name: 'Show as table' }))
+      return within(screen.getByRole('table'))
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell').at(-1)?.textContent ?? null)
+    }
+
+    it.each([
+      ['on_track', 'On track'],
+      ['behind', 'Behind'],
+      ['missed', 'Missed'],
+      ['met', 'Met'],
+    ] as const)('the table reads the target status while it is %s', async (status, text) => {
+      expect(await tableResults(losing(status))).toEqual([text, text])
+    })
+
+    it("the table keeps each entry's own result on a maintain target", async () => {
+      expect(await tableResults(WEIGHT_RANGE)).toEqual(['Met', 'Missed'])
+    })
+  })
+
   it('centres a single entry and draws no connecting line', () => {
     const { container } = render(
       <TargetChart
