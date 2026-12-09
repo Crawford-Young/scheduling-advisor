@@ -387,6 +387,46 @@ describe('src/server/mcp boundary', () => {
   })
 })
 
+// cybond-specs#37: src/server/oauth is the authorization server's store and
+// token service. Like the core it takes the caller's userId as a parameter
+// (`revokeConnection`), and it mints, hashes and compares every secret. So it
+// is a plain server-only module: never a server-action module (each export
+// would become a client-callable endpoint) and never bundled into the browser.
+const OAUTH_DIR = path.join(SRC, 'server', 'oauth')
+const isOAuth = (file: string): boolean => file.startsWith(OAUTH_DIR + path.sep)
+const oauthFiles = existsSync(OAUTH_DIR) ? sourceFiles(OAUTH_DIR) : []
+
+describe('src/server/oauth boundary', () => {
+  it('the scan is not vacuous', () => {
+    expect(oauthFiles.map(relative)).toEqual(
+      expect.arrayContaining(['src/server/oauth/store.ts', 'src/server/oauth/tokens.ts']),
+    )
+  })
+
+  it('isOAuth names the files under src/server/oauth and no others', () => {
+    expect(oauthFiles.every(isOAuth)).toBe(true)
+    expect(isOAuth(OAUTH_DIR)).toBe(false)
+    expect(isOAuth(`${OAUTH_DIR}-other${path.sep}store.ts`)).toBe(false)
+    expect(isOAuth(path.join(CORE_DIR, 'events.ts'))).toBe(false)
+  })
+
+  it('no OAuth file is a server-action or a client module', () => {
+    const offending = oauthFiles.filter(
+      (file) => hasDirective(read(file), 'use server') || hasDirective(read(file), 'use client'),
+    )
+    expect(offending.map(relative)).toEqual([])
+  })
+
+  it('no client module reaches src/server/oauth through value imports', () => {
+    const offending = clientFiles.flatMap((file) =>
+      [...walkFrom(file).bundled]
+        .filter(isOAuth)
+        .map((reached) => `${relative(file)} -> ${relative(reached)}`),
+    )
+    expect(offending).toEqual([])
+  })
+})
+
 const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
 const MCP_SERVER = path.join(MCP_DIR, 'server.ts')
 const SERVICES_DIR = path.join(SRC, 'server', 'services')
