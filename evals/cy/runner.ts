@@ -1,4 +1,4 @@
-import type { LedgerEntry, Reservation, SpendLedger, TokenUsage } from './ledger'
+import type { HoldDraw, LedgerEntry, Reservation, SpendLedger, TokenUsage } from './ledger'
 import type { ModelRequest } from './request'
 
 /** A tool call as the model wrote it: recorded, never executed. */
@@ -45,6 +45,10 @@ export interface EvalTask {
   readonly key: string
   readonly meta: Readonly<Record<string, string | number>>
   readonly request: ModelRequest
+  /** The block (a sweep: the case) the task belongs to: none of a block is sent before all of it is held. */
+  readonly block?: string
+  /** The hold each attempt is paid from; `releaseUnused` gives back the attempts a finished task did not need. */
+  readonly draw?: HoldDraw & { readonly releaseUnused: boolean }
 }
 
 export interface TaskRecord {
@@ -70,6 +74,12 @@ export interface RunOptions {
   readonly onRecord?: (record: TaskRecord) => unknown
   /** Failed requests in a row that end the run; defaults to `MAX_CONSECUTIVE_FAILURES`. */
   readonly maxConsecutiveFailures?: number
+  /**
+   * Called once per block, before its first task: false when the block's
+   * budget cannot be set aside. Then no task of it, or of any block after it,
+   * is sent, and the run ends as a cap stop once the blocks under way are done.
+   */
+  readonly startBlock?: (block: string) => boolean
 }
 
 export interface RunOutcome {
@@ -126,6 +136,8 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let tripped = false
   let overrun: LedgerEntry | undefined
   let failure: { readonly error: unknown } | undefined
+  const started = new Set<string>()
+  let blockRefused = false
 
   /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
   function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
@@ -141,6 +153,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         task.key,
         request.estimatedInputTokens,
         request.maxOutputTokens,
+        task.draw,
       )
       if (reservation === null) return null
       sent += 1
@@ -173,10 +186,24 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
       while (!tripped && !overrun && !failure) {
         const task = queue.shift()
         if (task === undefined) return
+        const { block, draw } = task
+        if (block !== undefined && !started.has(block)) {
+          // Blocks are queued in order, so nothing behind a refused block has started either.
+          blockRefused ||= !options.startBlock!(block)
+          if (blockRefused) {
+            queue.unshift(task)
+            return
+          }
+          started.add(block)
+        }
         const record = await runTask(task)
         if (record === null) {
           queue.unshift(task)
           return
+        }
+        if (draw?.releaseUnused) {
+          const unused = maxRetries + 1 - record.attempts
+          ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
         }
         records.push(record)
         await onRecord?.(record)

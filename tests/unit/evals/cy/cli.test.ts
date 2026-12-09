@@ -62,6 +62,8 @@ const SWEEP_TURNS = 8
 /** Far above the worst case of every plan in this file. */
 const ROOMY_CAP_USD = 100_000
 const WORST_CASE_ABOVE_CAP = 'Worst case exceeds the cap'
+/** A cap no block is ever refused under: a case is held whole, at its worst case, before it is sent. */
+const ROOMY = { config: { ...CONFIG, capUsd: ROOMY_CAP_USD } }
 // 100 input + 600 cache read + 50 output at the prices above.
 const USAGE: TokenUsage = {
   inputTokens: 100,
@@ -541,21 +543,31 @@ describe('cy-eval sweep', () => {
   it('stops at the cap with partial results, exits non-zero and stays under the cap', async () => {
     // No usage comes back, so every request is charged its full reservation.
     const h = harness(silentReply)
-    const args = ['sweep', '--confirm-spend', '--cap-usd', '50', '--concurrency', '1']
+    // Room for one whole case with its grading reserve, not for the second.
+    await h.run(['sweep'], ROOMY)
+    const total = Number(
+      /\$([\d.]+)/.exec(h.lines.find((line) => line.startsWith('Worst case total:'))!)![1],
+    )
+    const tight = { config: { ...CONFIG, capUsd: total * 0.75 } }
+    h.lines.length = 0
 
-    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'], tight)).toBe(
+      EXIT_CAP_REACHED,
+    )
 
     const recorded = h.jsonl('turns.jsonl').length
     expect(recorded).toBeGreaterThan(0)
     expect(recorded).toBeLessThan(SWEEP_TURNS)
     expect(h.sent).toHaveLength(recorded)
     expect(h.ledger().spentUsd).toBeGreaterThan(0)
-    expect(h.ledger().spentUsd).toBeLessThanOrEqual(50)
+    expect(h.ledger().spentUsd).toBeLessThanOrEqual(total * 0.75)
     expect(h.output()).toContain('Spend cap reached')
     expect(h.output()).toContain(`${SWEEP_TURNS - recorded} request(s) not sent`)
 
     // A resume under the same cap sends nothing more.
-    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'], tight)).toBe(
+      EXIT_CAP_REACHED,
+    )
     expect(h.sent).toHaveLength(recorded)
     expect(h.jsonl('turns.jsonl')).toHaveLength(recorded)
   })
@@ -573,7 +585,8 @@ describe('cy-eval sweep', () => {
     const warning = h.lines.find((line) => line.startsWith(WORST_CASE_ABOVE_CAP))
     expect(warning).toContain('$50.0000')
     expect(warning).toContain('the run stops at the cap, possibly before every request is sent')
-    expect(h.lines.indexOf(warning!)).toBe(h.lines.indexOf(worstCase!) + 1)
+    // The grading reserve and the total stand between the two.
+    expect(h.lines.indexOf(warning!)).toBe(h.lines.indexOf(worstCase!) + 3)
     expect(h.output()).toContain('Dry run')
   })
 
@@ -604,9 +617,17 @@ describe('cy-eval sweep', () => {
   it('starts a confirmed run whose worst case is above the cap and stops it at the cap', async () => {
     // No usage comes back, so every request is charged its full reservation.
     const h = harness(silentReply)
-    const args = ['sweep', '--confirm-spend', '--cap-usd', '50', '--concurrency', '1']
+    // Room for one whole case with its grading reserve, not for the second.
+    await h.run(['sweep'], ROOMY)
+    const total = Number(
+      /\$([\d.]+)/.exec(h.lines.find((line) => line.startsWith('Worst case total:'))!)![1],
+    )
+    const tight = { config: { ...CONFIG, capUsd: total * 0.75 } }
+    h.lines.length = 0
 
-    expect(await h.run(args)).toBe(EXIT_CAP_REACHED)
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'], tight)).toBe(
+      EXIT_CAP_REACHED,
+    )
 
     expect(h.output()).toContain(WORST_CASE_ABOVE_CAP)
     expect(h.output()).not.toContain('Refused')
@@ -614,7 +635,7 @@ describe('cy-eval sweep', () => {
     expect(h.sent.length).toBeGreaterThan(0)
     expect(h.sent.length).toBeLessThan(SWEEP_TURNS)
     expect(h.jsonl('turns.jsonl')).toHaveLength(h.sent.length)
-    expect(h.ledger().spentUsd).toBeLessThanOrEqual(50)
+    expect(h.ledger().spentUsd).toBeLessThanOrEqual(total * 0.75)
     expect(h.output()).toContain(`Spend cap reached: ${SWEEP_TURNS - h.sent.length} request(s)`)
   })
 
@@ -629,7 +650,7 @@ describe('cy-eval sweep', () => {
       return reply
     })
 
-    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(await h.run(['sweep', '--confirm-spend'], ROOMY)).toBe(EXIT_OK)
 
     const failed = h.jsonl('turns.jsonl').filter((turn) => turn.error !== undefined)
     expect(failed).toHaveLength(2)
@@ -641,7 +662,7 @@ describe('cy-eval sweep', () => {
 
     failing = false
     h.sent.length = 0
-    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(await h.run(['sweep', '--confirm-spend'], ROOMY)).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
     expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
   })
@@ -714,7 +735,8 @@ describe('cy-eval grade', () => {
     )
     writeFileSync(path.join(h.results, 'ledger.json'), JSON.stringify(LEDGER_BODY))
 
-    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    const shape = ['--models', 'model-a', '--repeats', '1']
+    expect(await h.run(['grade', '--confirm-spend', ...shape])).toBe(EXIT_OK)
 
     expect(h.output()).toContain('Deterministic checks: 0 of 1 turns pass')
     const [line] = h.jsonl('checks.jsonl')
@@ -786,25 +808,24 @@ describe('cy-eval grade', () => {
     expect(h.sent).toEqual([])
   })
 
-  it('skips refused and failed turns and records a failed grader call for a retry', async () => {
+  it('skips refused turns and records a failed grader call for a retry', async () => {
     let graderDown = true
     const h = harness((request) => {
       if (isGrader(request)) {
         if (graderDown) throw new Error('grader unavailable')
         return graderReply(GOOD_GRADE)
       }
-      if (request.model === 'model-b') throw new Error('turn failed')
       const reply = turnReply(request)
       return reply.toolCalls.length > 0
         ? reply
         : { ...reply, text: '', finishReason: 'content-filter' }
     })
-    await h.run(['sweep', '--confirm-spend'])
+    await h.run(['sweep', '--confirm-spend', '--repeats', '1'])
     h.sent.length = 0
 
-    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
 
-    // model-b failed (4 turns) and 2 of model-a's 4 turns were refused.
+    // One repeat: 4 turns, of which the 2 plain-advice ones were refused.
     expect(h.jsonl('checks.jsonl')).toHaveLength(4)
     expect(h.output()).toContain('Deterministic checks: 2 of 4 turns pass')
     expect(h.sent).toHaveLength(2)
@@ -813,7 +834,7 @@ describe('cy-eval grade', () => {
 
     graderDown = false
     h.sent.length = 0
-    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
   })
 })
@@ -1032,7 +1053,9 @@ describe('cy-eval: one budget per results directory', () => {
       turnReply(request, over ? { ...USAGE, outputTokens: 5000 } : USAGE),
     )
     const file = path.join(h.results, 'ledger.json')
-    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_CAP_REACHED)
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'], ROOMY)).toBe(
+      EXIT_CAP_REACHED,
+    )
     expect(h.output()).toContain(`This results directory is now blocked`)
     expect(h.output()).toContain(`remove the "blocked" key from ${file}`)
     over = false
@@ -1041,10 +1064,10 @@ describe('cy-eval: one budget per results directory', () => {
 
     // Spending or dry, any mode: refused before anything is sent or written.
     const before = readFileSync(file, 'utf8')
-    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
-    expect(await h.run(['sweep'])).toBe(EXIT_REFUSED)
-    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
-    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--confirm-spend'], ROOMY)).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_REFUSED)
+    expect(await h.run(['measure', '--confirm-spend'], ROOMY)).toBe(EXIT_REFUSED)
+    expect(await h.run(['grade', '--confirm-spend'], ROOMY)).toBe(EXIT_REFUSED)
     expect(h.sent).toEqual([])
     expect(h.keysGiven).toHaveLength(1)
     expect(readFileSync(file, 'utf8')).toBe(before)
@@ -1059,7 +1082,7 @@ describe('cy-eval: one budget per results directory', () => {
     expect(blocked).toEqual({ reason: 'billed above its reservation', entryId: 'r1' })
     writeFileSync(file, JSON.stringify(rest))
 
-    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(await h.run(['sweep', '--confirm-spend'], ROOMY)).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(SWEEP_TURNS - 1)
   })
 

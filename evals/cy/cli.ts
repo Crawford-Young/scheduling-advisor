@@ -28,6 +28,8 @@ import {
   type LedgerEntry,
   type LedgerOptions,
   type LedgerView,
+  type SpendLedger,
+  worstCaseMicroUsd,
 } from './ledger'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
@@ -71,6 +73,16 @@ const GRADES_FILE = 'grades.jsonl'
 /** Files only a spending run writes: with one present, a missing ledger is refused. */
 const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
+/** Bytes one reply token is taken to cover when the grading of a reply not yet written is reserved. */
+const REPLY_BYTES_PER_TOKEN = 4
+/** A turn before its reply exists: what the grading reserve is sized from. */
+const EMPTY_REPLY: ModelResponse = {
+  text: '',
+  toolCalls: [],
+  finishReason: 'stop',
+  rawFinishReason: undefined,
+  usage: undefined,
+}
 
 /** The part of the Node process the CLI uses: its id for the lock, and its stop signals. */
 export interface ProcessHooks {
@@ -142,16 +154,28 @@ const gradeLineSchema = z.object({
   status: z.enum(['graded', 'unparseable', 'failed']),
 })
 
+/** What a sweep sets aside for one case before it sends any of it, in micro-dollars. */
+interface BlockPlan {
+  /** Every unsent request of the case with its retries, at the reservation in force. */
+  readonly turnsMicro: number
+  /** Grading every turn of the case, retries included. */
+  readonly gradingMicro: number
+  /** Left free for the requests in flight, each of which may be billed up to its full worst case. */
+  readonly marginMicro: number
+}
+
 /** What a mode will send and what it does with each answer. */
 interface ModePlan {
   readonly tasks: readonly EvalTask[]
   /** Every model whose price the mode needs. */
   readonly models: readonly string[]
   readonly concurrency: number
+  /** A sweep's cases: each is held whole before its first request. */
+  readonly blocks?: ReadonlyMap<string, BlockPlan>
   /** Writes what the mode derives without a model; called only in a spending run, under the lock. */
   readonly prepare: () => void
   readonly onRecord: (record: TaskRecord) => void | Promise<void>
-  readonly report: (records: readonly TaskRecord[], ledger: LedgerView) => Promise<string[]>
+  readonly report: (records: readonly TaskRecord[], ledger: SpendLedger) => Promise<string[]>
 }
 
 interface RunContext {
@@ -389,15 +413,8 @@ function measureReport(
   }
   // The grader is not measured here: its calls are counted at their full
   // reservation, so this part is a ceiling and the report labels it as one.
-  const emptyReply: ModelResponse = {
-    text: '',
-    toolCalls: [],
-    finishReason: 'stop',
-    rawFinishReason: undefined,
-    usage: undefined,
-  }
   const gradingPerRound = cases.reduce((sum, evalCase) => {
-    const request = graderRequest(ctx, evalCase, emptyReply)
+    const request = graderRequest(ctx, evalCase, EMPTY_REPLY)
     return (
       sum +
       ledger.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens)
@@ -417,27 +434,111 @@ function measureReport(
   ]
 }
 
-async function planSweep(ctx: RunContext): Promise<ModePlan> {
-  const { options, config, cases } = ctx
+/** The turns the sweep shape asks of a case, and the ones no finished record exists for yet. */
+interface CaseProgress {
+  readonly evalCase: EvalCase
+  readonly turns: readonly SweepTurn[]
+  readonly pending: readonly SweepTurn[]
+}
+
+interface SweepTurn {
+  readonly key: string
+  readonly model: string
+  readonly repeat: number
+}
+
+function caseProgress(ctx: RunContext): CaseProgress[] {
+  const { options, cases } = ctx
   const done = new Set(
     readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)
       .filter((turn) => turn.finishReason !== undefined)
       .map((turn) => turn.key),
   )
+  return cases.map((evalCase) => {
+    const turns = options.sweepModels.flatMap((model) =>
+      Array.from({ length: options.repeats }, (_, index) => ({
+        key: `turn:${model}:${evalCase.id}:${index + 1}`,
+        model,
+        repeat: index + 1,
+      })),
+    )
+    return { evalCase, turns, pending: turns.filter((turn) => !done.has(turn.key)) }
+  })
+}
+
+/** A case counts only whole: with a model or a repeat missing it is dropped until a re-run completes it. */
+function caseCounts(progress: readonly CaseProgress[]): string {
+  const whole = progress.filter(({ pending }) => pending.length === 0).length
+  const notStarted = progress.filter(({ pending, turns }) => pending.length === turns.length).length
+  return `Cases: ${whole} whole (every model and repeat recorded), ${progress.length - whole - notStarted} incomplete (dropped from the checks and the grading until a re-run completes them), ${notStarted} not started.`
+}
+
+/** The input and output tokens one request is planned at: the reservation in force. */
+function reservationInForce(request: ModelRequest): { inputTokens: number; outputTokens: number } {
+  return { inputTokens: request.estimatedInputTokens, outputTokens: request.maxOutputTokens }
+}
+
+/** Worst case of one grader call for a turn of this case whose reply runs to `replyTokens`. */
+function graderWorstMicro(ctx: RunContext, evalCase: EvalCase, replyTokens: number): number {
+  const request = graderRequest(ctx, evalCase, EMPTY_REPLY)
+  return worstCaseMicroUsd(
+    requirePrices(ctx.config, [request.model])[request.model]!,
+    request.estimatedInputTokens + replyTokens * REPLY_BYTES_PER_TOKEN,
+    request.maxOutputTokens,
+  )
+}
+
+async function planSweep(ctx: RunContext): Promise<ModePlan> {
+  const { options, config } = ctx
+  const models = [...options.sweepModels, config.graderModel]
+  const prices = requirePrices(config, models)
+  const attempts = 1 + config.maxRetries
+  const progress = caseProgress(ctx)
+  const begun = ({ pending, turns }: CaseProgress): boolean => pending.length < turns.length
+  // A case a stopped run left incomplete is completed before a new one is started.
+  const ordered = [...progress.filter(begun), ...progress.filter((entry) => !begun(entry))]
   const tasks: EvalTask[] = []
-  for (const model of options.sweepModels) {
-    for (const evalCase of cases) {
+  const blocks = new Map<string, BlockPlan>()
+  for (const { evalCase, pending } of ordered) {
+    if (pending.length === 0) continue
+    let turnsMicro = 0
+    let gradingMicro = 0
+    let excessMicro = 0
+    for (const model of options.sweepModels) {
       const request = await buildEvalRequest(evalCase, model, config.maxOutputTokens)
-      for (let repeat = 1; repeat <= options.repeats; repeat += 1) {
-        const key = `turn:${model}:${evalCase.id}:${repeat}`
-        if (!done.has(key)) tasks.push({ key, meta: { caseId: evalCase.id, repeat }, request })
+      const inForce = reservationInForce(request)
+      const price = prices[model]!
+      const plannedMicroUsd = worstCaseMicroUsd(price, inForce.inputTokens, inForce.outputTokens)
+      const hardMicro = worstCaseMicroUsd(
+        price,
+        request.estimatedInputTokens,
+        request.maxOutputTokens,
+      )
+      excessMicro = Math.max(excessMicro, hardMicro - plannedMicroUsd)
+      gradingMicro +=
+        options.repeats * attempts * graderWorstMicro(ctx, evalCase, inForce.outputTokens)
+      for (const turn of pending.filter((candidate) => candidate.model === model)) {
+        turnsMicro += attempts * plannedMicroUsd
+        tasks.push({
+          key: turn.key,
+          meta: { caseId: evalCase.id, repeat: turn.repeat },
+          request,
+          block: evalCase.id,
+          draw: { kind: 'turns', label: evalCase.id, plannedMicroUsd, releaseUnused: true },
+        })
       }
     }
+    blocks.set(evalCase.id, {
+      turnsMicro,
+      gradingMicro,
+      marginMicro: options.concurrency * excessMicro,
+    })
   }
   return {
     tasks,
-    models: options.sweepModels,
+    models,
     concurrency: options.concurrency,
+    blocks,
     prepare: () => undefined,
     onRecord: async (record) => ctx.append(TURNS_FILE, await turnLine(record)),
     report: async (records) => {
@@ -447,6 +548,7 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
       return [
         `Sweep: ${outcomes.length} turn(s) recorded, ${records.length - outcomes.length} failed.`,
         `Outcomes: ${outcomeCounts(outcomes, ['answered', 'truncated', 'refused'])}.`,
+        caseCounts(caseProgress(ctx)),
       ]
     },
   }
@@ -476,7 +578,15 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   const tasks: EvalTask[] = []
   const ungraded: TurnOutcome[] = []
   let passed = 0
+  // A case counts only whole: one a stopped sweep left incomplete is not checked or graded.
+  const incomplete = new Set(
+    caseProgress(ctx)
+      .filter(({ pending }) => pending.length > 0)
+      .map(({ evalCase }) => evalCase.id),
+  )
+  const dropped = [...turns.values()].filter((turn) => incomplete.has(turn.caseId))
   for (const turn of turns.values()) {
+    if (incomplete.has(turn.caseId)) continue
     const evalCase = cases.find((candidate) => candidate.id === turn.caseId)
     if (evalCase === undefined) {
       throw new Error(
@@ -511,7 +621,10 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     }
   }
   ctx.out(
-    `Deterministic checks: ${passed} of ${turns.size} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
+    `Dropped: ${new Set(dropped.map((turn) => turn.caseId)).size} incomplete case(s) (not every model and repeat recorded), ${dropped.length} turn(s) left out of the checks and the grading. Re-run sweep with the same --models and --repeats to complete them.`,
+  )
+  ctx.out(
+    `Deterministic checks: ${passed} of ${turns.size - dropped.length} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
   )
   ctx.out(`Not sent to the grader: ${outcomeCounts(ungraded, ['truncated', 'refused'])}.`)
 
@@ -606,11 +719,25 @@ async function run(
   )
   out(`Cap: ${usd(view.capUsd)} (${usd(view.spentUsd)} spent so far in ${options.resultsDir})`)
   out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
+  let total = worstCase
+  if (preview.blocks) {
+    const reserve =
+      [...preview.blocks].reduce(
+        (sum, [label, block]) =>
+          sum + Math.max(0, block.gradingMicro - view.heldMicro('grading', label)),
+        0,
+      ) / MICRO_PER_USD
+    total += reserve
+    out(
+      `Grading reserve: ${usd(reserve)} (held back case by case, so every recorded turn can be graded under the same cap; ${usd(view.heldUsd)} already held)`,
+    )
+    out(`Worst case total: ${usd(total)} (turns + grading reserve)`)
+  }
   // Said, never refused: the cap is held request by request, by `reserve`. Written
   // like the ledger's own check, so anything but a proven fit is reported.
-  if (!(view.spentUsd + worstCase <= view.capUsd)) {
+  if (!(view.spentUsd + view.heldUsd + total <= view.capUsd)) {
     out(
-      `Worst case exceeds the cap (${usd(worstCase)} worst case + ${usd(view.spentUsd)} spent is above ${usd(view.capUsd)}): the run stops at the cap, possibly before every request is sent. Each request is reserved in full before it is sent, so the cap holds; a re-run resumes what was left.`,
+      `Worst case exceeds the cap (${usd(total)} worst case + ${usd(view.spentUsd)} spent is above ${usd(view.capUsd)}): the run stops at the cap, possibly before every request is sent. Each request is reserved in full before it is sent, so the cap holds; a re-run resumes what was left.`,
     )
   }
   if (!options.confirmSpend) {
@@ -662,6 +789,10 @@ async function run(
       concurrency: plan.concurrency,
       maxRetries: config.maxRetries,
       onRecord: plan.onRecord,
+      startBlock: (label) => {
+        const block = plan.blocks!.get(label)!
+        return ledger.holdBlock(label, block.turnsMicro, block.gradingMicro, block.marginMicro)
+      },
     })
     for (const line of await plan.report(outcome.records, ledger)) out(line)
     out(`Sent ${outcome.sent} request(s); ${usd(ledger.spentUsd)} of ${usd(ledger.capUsd)} spent.`)
