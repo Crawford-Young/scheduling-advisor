@@ -161,7 +161,7 @@ beforeEach(() => {
   m.count.mockResolvedValue(0)
   m.returning.mockResolvedValue([{ id: GOAL_ID }])
   vi.mocked(writeNewGoal).mockResolvedValue(undefined)
-  vi.mocked(replaceGoal).mockResolvedValue(undefined)
+  vi.mocked(replaceGoal).mockResolvedValue(true)
   vi.mocked(resolveKeyedMeasures).mockImplementation((_db, _userId, rows) => Promise.resolve(rows))
 })
 
@@ -402,6 +402,13 @@ describe('updateGoal', () => {
     m.selectRows = [[{ ...OWNED, archivedAt: new Date('2026-12-01T12:00:00Z') }]]
     expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
     expect(replaceGoal).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('refuses a goal archived after the read: the batch itself matched no active goal', async () => {
+    m.selectRows = [[OWNED], [{ id: EXISTING_ID }]]
+    vi.mocked(replaceGoal).mockResolvedValueOnce(false)
+    expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
     expect(revalidatePath).not.toHaveBeenCalled()
   })
 

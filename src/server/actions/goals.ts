@@ -296,7 +296,9 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
  * (`keepStoredTargets`). A target date the goal already has is saved as it is,
  * even once it has passed; a changed one must be after today and after the
  * goal's own start (the `goals_target_after_start` CHECK). An archived goal is
- * refused: it is restored before it is edited.
+ * refused: it is restored before it is edited. The read below answers the
+ * usual case; `replaceGoal` holds the same rule inside its batch, so a goal
+ * archived between the read and the write is refused with nothing written.
  */
 export async function updateGoal(input: unknown): Promise<GoalResult> {
   const caller = await signedInUser()
@@ -330,13 +332,15 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
     if (badChange) return { error: badChange }
     const refused = await measureError(userId, rows)
     if (refused) return refused
-    await replaceGoal(db, {
+    const replaced = await replaceGoal(db, {
       userId,
       goalId: id,
       now: new Date(),
       ...goalFields(parsed.data),
       ...rows,
     })
+    // Archived (or deleted) since the read above: the batch wrote nothing.
+    if (!replaced) return GOAL_ARCHIVED
   } catch (error) {
     return writeFailure(error, 'updateGoal')
   }

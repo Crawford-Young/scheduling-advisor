@@ -7,7 +7,9 @@ vi.mock('drizzle-orm', async (importOriginal) => ({
   or: (...args: unknown[]) => ({ or: args }),
   inArray: (col: { name?: string }, vals: unknown) => ({ in: [col.name ?? 'lower(name)', vals] }),
   notInArray: (col: { name: string }, vals: unknown) => ({ notIn: [col.name, vals] }),
+  isNull: (col: { name: string }) => ({ isNull: col.name }),
 }))
+import { PgDialect } from 'drizzle-orm/pg-core'
 import { goalTargets, goals, measures } from '@/db/schema'
 import {
   replaceGoal,
@@ -32,7 +34,20 @@ function fakeDb(owned: unknown[] = []): {
       values: (values: unknown) => ({ op: 'insert', table, values }),
     }),
     update: (table: unknown) => ({
-      set: (set: unknown) => ({ where: (where: unknown) => ({ op: 'update', table, set, where }) }),
+      set: (set: unknown) => ({
+        where: (where: unknown) => {
+          const query = { op: 'update', table, set, where }
+          return { ...query, returning: (returned: unknown) => ({ ...query, returned }) }
+        },
+      }),
+    }),
+    // A CTE and the select reading it: the statement stays the CTE's own query,
+    // tagged with what the outer select computes from its rows.
+    $with: (alias: string) => ({ as: (query: object) => ({ alias, query }) }),
+    with: (cte: { query: object }) => ({
+      select: (guard: unknown) => ({
+        from: (source: unknown) => ({ ...cte.query, guard, reads: source === cte }),
+      }),
     }),
     delete: (table: unknown) => ({ where: (where: unknown) => ({ op: 'delete', table, where }) }),
     batch,
@@ -162,13 +177,44 @@ describe('replaceGoal', () => {
       doneEventId: null,
       updatedAt: NOW,
     })
-    // Both the update and the delete bind the goal id AND the session user.
+    // Both the update and the delete bind the goal id AND the session user; the
+    // update matches only a goal that is not archived.
     expect(queries[0]?.where).toEqual({
-      and: [{ eq: ['id', 'g-1'] }, { eq: ['user_id', 'user-1'] }],
+      and: [{ eq: ['id', 'g-1'] }, { eq: ['user_id', 'user-1'] }, { isNull: 'archived_at' }],
     })
     expect(queries[1]?.where).toEqual({
       and: [{ eq: ['goal_id', 'g-1'] }, { eq: ['user_id', 'user-1'] }],
     })
+  })
+
+  it('fails the whole batch when the goal update matched no row', async () => {
+    const { db, batch } = fakeDb()
+    expect(await replaceGoal(db, PLAN)).toBe(true)
+    const [queries] = batch.mock.calls[0] as [Array<Record<string, unknown>>]
+    // The first statement divides by the rows the goal update returned, in the
+    // update's own statement: zero rows raise, and the transaction rolls back.
+    const guard = queries[0] as { guard: { matched: never }; reads: boolean; returned: object }
+    expect(Object.keys(guard.returned)).toEqual(['id'])
+    expect(guard.reads).toBe(true)
+    expect(new PgDialect().sqlToQuery(guard.guard.matched).sql).toBe('1 / count(*)')
+  })
+
+  it('answers false, not a failure, when that guard refused the batch', async () => {
+    const { db, batch } = fakeDb()
+    batch.mockRejectedValueOnce(Object.assign(new Error('division by zero'), { code: '22012' }))
+    expect(await replaceGoal(db, PLAN)).toBe(false)
+    // drizzle may wrap the driver's error.
+    const cause = Object.assign(new Error('division by zero'), { code: '22012' })
+    batch.mockRejectedValueOnce(new Error('Failed query', { cause }))
+    expect(await replaceGoal(db, PLAN)).toBe(false)
+  })
+
+  it('propagates any other batch failure (the caller maps it)', async () => {
+    const { db, batch } = fakeDb()
+    batch.mockRejectedValueOnce(Object.assign(new Error('duplicate key'), { code: '23505' }))
+    await expect(replaceGoal(db, PLAN)).rejects.toThrow('duplicate key')
+    batch.mockRejectedValueOnce(null)
+    await expect(replaceGoal(db, PLAN)).rejects.toBeNull()
   })
 
   it('skips the measures insert when there are no new measures', async () => {

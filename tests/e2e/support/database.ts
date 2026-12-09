@@ -1129,9 +1129,20 @@ export async function writeGoalBatch(plan: GoalWritePlan & { startedOn: string }
   await writeNewGoal(db, plan)
 }
 
-/** Runs the app's own goal-edit batch (`replaceGoal`) against this database. */
-export async function replaceGoalBatch(plan: GoalWritePlan): Promise<void> {
-  await replaceGoal(db, plan)
+/**
+ * Runs the app's own goal-edit batch (`replaceGoal`) against this database;
+ * false when the goal was not there to edit and nothing was written.
+ */
+export async function replaceGoalBatch(plan: GoalWritePlan): Promise<boolean> {
+  return replaceGoal(db, plan)
+}
+
+/** Archives a goal, or restores it, as `archiveGoal` stores it. */
+export async function archiveGoalRow(goalId: string, archived: boolean): Promise<void> {
+  await db
+    .update(schema.goals)
+    .set({ archivedAt: archived ? new Date() : null })
+    .where(eq(schema.goals.id, goalId))
 }
 
 export interface StoredGoalTarget {

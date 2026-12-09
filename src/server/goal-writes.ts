@@ -1,4 +1,4 @@
-import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, notInArray, or, sql } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
@@ -228,19 +228,37 @@ export async function writeNewGoal(
   ])
 }
 
+/** SQLSTATE `division_by_zero`: what `replaceGoal`'s guard raises when the goal matched no row. */
+const DIVISION_BY_ZERO = '22012'
+
+/** Whether the batch was refused by that guard; drizzle may wrap the driver's error. */
+function isGuardRefusal(error: unknown): boolean {
+  const refused = (e: unknown): boolean =>
+    (e as { code?: unknown } | null)?.code === DIVISION_BY_ZERO
+  return refused(error) || refused((error as { cause?: unknown } | null)?.cause)
+}
+
 /**
  * Renames the goal, sets its kind and target date and replaces its whole
  * target list, atomically: a target carrying an `id` is edited in place (same
  * row, same `created_at`), the rest of the stored ones are deleted and the
  * ones without an id inserted. An ongoing goal has no done event, so turning
- * a milestone into one clears it. A goal that is not the user's matches no
- * row in any statement, and a target insert then fails the (goal_id, user_id)
- * FK, so the whole batch rolls back.
+ * a milestone into one clears it.
+ *
+ * Answers false, with nothing written, when the goal is not the user's own
+ * active one (archived, deleted or someone else's). The caller's read of
+ * `archived_at` cannot decide that: neon-http has no interactive transaction,
+ * so the batch cannot look at one statement's row count before sending the
+ * next. Instead the goal UPDATE, matching only `archived_at IS NULL`, is a CTE
+ * whose own statement divides by the rows it returned: zero rows raise
+ * `division_by_zero`, which fails the batch's one transaction before any
+ * target or measure statement can apply. A matched row is locked until the
+ * commit, so the goal cannot be archived under the statements that follow.
  */
-export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise<void> {
+export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise<boolean> {
   const { userId, goalId, title, now } = plan
   const kind = plan.kind ?? 'ongoing'
-  await db.batch([
+  const edited = db.$with('edited').as(
     db
       .update(goals)
       .set({
@@ -251,9 +269,22 @@ export async function replaceGoal(db: GoalWriteDb, plan: GoalWritePlan): Promise
         ...(plan.templateKeys ? { templateKeys: [...plan.templateKeys] } : {}),
         updatedAt: now,
       })
-      .where(and(eq(goals.id, goalId), eq(goals.userId, userId))),
-    ...keptTargetWrites(db, plan),
-    ...measureInserts(db, plan),
-    ...targetInserts(db, plan),
-  ])
+      .where(and(eq(goals.id, goalId), eq(goals.userId, userId), isNull(goals.archivedAt)))
+      .returning({ id: goals.id }),
+  )
+  try {
+    await db.batch([
+      db
+        .with(edited)
+        .select({ matched: sql<number>`1 / count(*)` })
+        .from(edited),
+      ...keptTargetWrites(db, plan),
+      ...measureInserts(db, plan),
+      ...targetInserts(db, plan),
+    ])
+  } catch (error) {
+    if (isGuardRefusal(error)) return false
+    throw error
+  }
+  return true
 }
