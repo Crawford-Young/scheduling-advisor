@@ -703,19 +703,23 @@ describe('log_check_in: the fixed rule, the window and an event with no time', (
 
   it('the person’s own auto-delete setting shortens the window', async () => {
     await db.insert(calendarPrefs).values({ userId: OTHER, ttlDays: 1 })
-    const old = await seedEvent({ startAt: daysAgo(3), endAt: daysAgo(2) }, OTHER)
-    const recent = await seedEvent({}, OTHER)
-    const as = actor(EVERY_SCOPE, OTHER)
+    try {
+      const old = await seedEvent({ startAt: daysAgo(3), endAt: daysAgo(2) }, OTHER)
+      const recent = await seedEvent({}, OTHER)
+      const as = actor(EVERY_SCOPE, OTHER)
 
-    expectRefused(
-      await call('log_check_in', { eventId: old.id, answer: 'did' }, as),
-      CHECK_IN_WINDOW_ERROR,
-    )
-    expectSaved(await call('log_check_in', { eventId: recent.id, answer: 'did' }, as))
+      expectRefused(
+        await call('log_check_in', { eventId: old.id, answer: 'did' }, as),
+        CHECK_IN_WINDOW_ERROR,
+      )
+      expectSaved(await call('log_check_in', { eventId: recent.id, answer: 'did' }, as))
 
-    expect(await eventRow(old.id)).toEqual(old)
-    expect(await answersOf(old.id)).toEqual([])
-    expect(await eventRow(recent.id)).toMatchObject({ status: 'completed' })
+      expect(await eventRow(old.id)).toEqual(old)
+      expect(await answersOf(old.id)).toEqual([])
+      expect(await eventRow(recent.id)).toMatchObject({ status: 'completed' })
+    } finally {
+      await db.delete(calendarPrefs).where(eq(calendarPrefs.userId, OTHER))
+    }
   })
 })
 
