@@ -291,6 +291,73 @@ describe('MyGear', () => {
     })
 
     it.each([
+      ['Enter pressed twice', async (user: User) => user.type(nameInput(), 'Rope{Enter}{Enter}')],
+      [
+        'Add double-clicked',
+        async (user: User) => {
+          await user.type(nameInput(), 'Rope')
+          await user.dblClick(screen.getByRole('button', { name: 'Add' }))
+        },
+      ],
+    ])('saves once and raises no field error for %s', async (_label, submitTwice) => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await submitTwice(user)
+      expect(addGear).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(nameInput()).not.toHaveAttribute('aria-invalid')
+      call.settle({ data: { id: SAVED_ID, name: 'Rope', group: 'workout' } })
+      expect(await screen.findByText('Added Rope to Workout')).toBeInTheDocument()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(nameInput()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('clears a field error raised while an add was open once that add saves', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await user.type(nameInput(), 'Rope{Enter}')
+      await user.type(nameInput(), '  {Enter}')
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a name')
+      expect(nameInput()).toHaveAttribute('aria-invalid', 'true')
+      call.settle({ data: { id: SAVED_ID, name: 'Rope', group: 'workout' } })
+      await screen.findByText('Added Rope to Workout')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(nameInput()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it('keeps the alert of a later failed save when an earlier add saves', async () => {
+      const user = userEvent.setup()
+      const first = deferred()
+      addGear.mockReturnValueOnce(first.promise)
+      addGear.mockResolvedValueOnce({ error: 'Failed to save gear', code: 'failed' })
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add kettlebell to Workout' }))
+      await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      first.settle({ data: { id: SAVED_ID, name: 'Kettlebell', group: 'workout' } })
+      await screen.findByText('Added Kettlebell to Workout')
+      expect(screen.getByRole('alert')).toHaveTextContent(SAVE_ERROR)
+    })
+
+    it.each([
+      ['saved', { data: { id: SAVED_ID, name: 'Desk', group: 'code' } }],
+      ['failed', { error: 'Failed to save gear', code: 'failed' }],
+    ])('refuses an empty field again once the open add has %s', async (_label, answer) => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce(answer)
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
+      await screen.findByText(/^Added Desk to Code$|^Could not save/)
+      await user.type(nameInput(), '{Enter}')
+      expect(screen.getByRole('alert')).toHaveTextContent('Enter a name')
+      expect(nameInput()).toHaveAttribute('aria-invalid', 'true')
+    })
+
+    it.each([
       ['duplicate', 'Already in your gear, under Stretch'],
       ['cap', 'You can list up to 50 items'],
       ['invalid', 'Enter a name'],

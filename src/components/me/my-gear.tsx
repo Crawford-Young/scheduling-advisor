@@ -80,6 +80,8 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
   const inputRef = useRef<HTMLInputElement>(null)
   // The id of an element to focus once it is on the page: a chip that is not rendered yet.
   const focusOnceShown = useRef<string | null>(null)
+  // Adds whose save has not answered yet.
+  const addsInFlight = useRef(0)
   const [, startSaving] = useTransition()
 
   useEffect(() => {
@@ -103,6 +105,7 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
     const current = begin()
     const pendingId = `${PENDING_ID_PREFIX}${current}`
     setItems((latest) => [...latest, { id: pendingId, name: itemName, group: itemGroup }])
+    addsInFlight.current += 1
     startSaving(async () => {
       let result: Awaited<ReturnType<typeof addGear>> | null
       try {
@@ -110,9 +113,12 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
       } catch {
         result = null
       }
+      addsInFlight.current -= 1
       if (result && 'data' in result) {
         const saved = result.data
         setItems((latest) => latest.map((item) => (item.id === pendingId ? saved : item)))
+        // A refusal raised against the field while this save was open is out of date now.
+        setNotice((latest) => (latest?.field === true ? null : latest))
         setAnnouncement(`Added ${saved.name} to ${GEAR_GROUP_LABELS[saved.group]}`)
         return
       }
@@ -149,6 +155,8 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
 
   function submit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault()
+    // A second Enter or click lands on the field the first one just emptied: nothing to refuse.
+    if (name === '' && addsInFlight.current > 0) return
     const parsed = addGearSchema.safeParse({ name, group })
     if (!parsed.success) {
       refuse(parsed.error.issues.map((issue) => issue.message).join('; '))
