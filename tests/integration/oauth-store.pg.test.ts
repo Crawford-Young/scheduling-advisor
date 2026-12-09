@@ -20,17 +20,20 @@ vi.mock('@/server/oauth/crypto', async (importOriginal) => {
 import { randomUUID } from 'node:crypto'
 import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { oauthClients, oauthCodes, oauthGrants, oauthTokens, users } from '@/db/schema'
+import { mcpAuditLog, oauthClients, oauthCodes, oauthGrants, oauthTokens, users } from '@/db/schema'
 import type { McpScope } from '@/server/mcp/actor'
 import { hashSecret, mintRefreshToken, pkceChallengeOf, randomToken } from '@/server/oauth/crypto'
 import {
+  AUDIT_RETENTION_SECONDS,
   CODE_RETENTION_SECONDS,
+  GRANT_TOUCH_INTERVAL_SECONDS,
   REVOKED_GRANT_RETENTION_SECONDS,
   TOKEN_RETENTION_SECONDS,
   UNUSED_DCR_CLIENT_SECONDS,
   findAccessToken,
   revokeConnection,
   sweep,
+  touchGrant,
   upsertGrant,
 } from '@/server/oauth/store'
 import {
@@ -655,6 +658,72 @@ describe('RFC 7009 revoke', () => {
   })
 })
 
+describe('touchGrant', () => {
+  const TOUCH_CLIENTS = ['never', 'recent', 'stale', 'revoked'].map(
+    (name) => `dcr_pg-touch-${name}`,
+  )
+
+  beforeAll(async () => {
+    await db.insert(oauthClients).values(
+      TOUCH_CLIENTS.map((id) => ({
+        id,
+        kind: 'dcr' as const,
+        clientName: 'PG client',
+        redirectUris: [REDIRECT_URI],
+      })),
+    )
+  })
+
+  /** A grant of its own client, so each case's live grant is the only one. */
+  async function touchable(
+    clientId: string,
+    lastUsedAt: Date | null,
+    revokedAt: Date | null = null,
+  ): Promise<string> {
+    const [row] = await db
+      .insert(oauthGrants)
+      .values({
+        userId: OWNER,
+        clientId,
+        clientNameSnapshot: 'PG client',
+        redirectHost: REDIRECT_HOST,
+        scopes: EVERY_SCOPE,
+        lastUsedAt,
+        revokedAt,
+      })
+      .returning({ id: oauthGrants.id })
+    return row!.id
+  }
+
+  it('a grant never used is stamped now', async () => {
+    const grantId = await touchable(TOUCH_CLIENTS[0]!, null)
+    const before = secondsAgo(MARGIN_SECONDS)
+    expect(await touchGrant(grantId)).toBe(true)
+    expect((await grantRow(grantId)).lastUsedAt!.getTime()).toBeGreaterThan(before.getTime())
+  })
+
+  it('a stamp inside the interval is left as it was', async () => {
+    const stamp = secondsAgo(GRANT_TOUCH_INTERVAL_SECONDS - MARGIN_SECONDS)
+    const grantId = await touchable(TOUCH_CLIENTS[1]!, stamp)
+    expect(await touchGrant(grantId)).toBe(false)
+    expect((await grantRow(grantId)).lastUsedAt).toEqual(stamp)
+  })
+
+  it('a stamp past the interval moves to now', async () => {
+    const stamp = secondsAgo(GRANT_TOUCH_INTERVAL_SECONDS + MARGIN_SECONDS)
+    const grantId = await touchable(TOUCH_CLIENTS[2]!, stamp)
+    const before = secondsAgo(MARGIN_SECONDS)
+    expect(await touchGrant(grantId)).toBe(true)
+    expect((await grantRow(grantId)).lastUsedAt!.getTime()).toBeGreaterThan(before.getTime())
+  })
+
+  it('a revoked grant is not touched', async () => {
+    const grantId = await touchable(TOUCH_CLIENTS[3]!, null, secondsAgo(MARGIN_SECONDS))
+    expect(await touchGrant(grantId)).toBe(false)
+    expect((await grantRow(grantId)).lastUsedAt).toBeNull()
+  })
+})
+
 describe('sweep', () => {
   const SWEEP_CLIENT = 'dcr_pg-sweep-client'
   const ORPHANED_CLIENT = 'dcr_pg-sweep-orphaned'
@@ -780,13 +849,41 @@ describe('sweep', () => {
     for (const [name, row] of Object.entries(tokens)) {
       ;(name.startsWith('kept') ? kept : deleted)[name] = row.id!
     }
+
+    const audit = (grantId: string | null, createdAt: Date): typeof mcpAuditLog.$inferInsert => ({
+      userId: OWNER,
+      grantId,
+      clientName: 'PG client',
+      tool: 'createEvent',
+      action: 'create',
+      outcome: 'ok',
+      createdAt,
+    })
+    const auditRows = await db
+      .insert(mcpAuditLog)
+      .values([
+        audit(live, inside(AUDIT_RETENTION_SECONDS)),
+        audit(live, past(AUDIT_RETENTION_SECONDS)),
+        // A row whose grant is gone (set null) ages out the same way.
+        audit(null, past(AUDIT_RETENTION_SECONDS)),
+      ])
+      .returning({ id: mcpAuditLog.id })
+    const [auditKept, auditGone, auditOrphanGone] = auditRows.map((row) => row.id) as [
+      string,
+      string,
+      string,
+    ]
+    kept.audit = auditKept
+    deleted.audit = auditGone
+    deleted.auditOrphan = auditOrphanGone
   })
 
   async function exists(
-    table: 'codes' | 'tokens' | 'grants' | 'clients',
+    table: 'codes' | 'tokens' | 'grants' | 'clients' | 'audit',
     id: string,
   ): Promise<boolean> {
     const query = {
+      audit: () => db.select().from(mcpAuditLog).where(eq(mcpAuditLog.id, id)),
       codes: () => db.select().from(oauthCodes).where(eq(oauthCodes.codeHash, id)),
       tokens: () => db.select().from(oauthTokens).where(eq(oauthTokens.id, id)),
       grants: () => db.select().from(oauthGrants).where(eq(oauthGrants.id, id)),
@@ -796,7 +893,10 @@ describe('sweep', () => {
   }
 
   it('deletes each row just past its retention and keeps each row just inside it', async () => {
-    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 1, audit: 0 })
+    expect(await sweep()).toEqual({ codes: 1, tokens: 4, grants: 1, clients: 1, audit: 2 })
+    expect(await exists('audit', kept.audit!)).toBe(true)
+    expect(await exists('audit', deleted.audit!)).toBe(false)
+    expect(await exists('audit', deleted.auditOrphan!)).toBe(false)
     expect(await exists('codes', kept.code!)).toBe(true)
     expect(await exists('codes', deleted.code!)).toBe(false)
     for (const name of [
