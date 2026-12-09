@@ -290,6 +290,14 @@ describe('create_event', () => {
     expect((await run('create_event', args)).outcome).toBe('invalid_input')
     expectNoWrite()
   })
+
+  it('answers the fixed write failure, not the text, when the core could not save', async () => {
+    cores.createEventFor.mockResolvedValue({ error: 'insert into "events" SECRET' } as never)
+    expect(await run('create_event', { title: 'Dentist' })).toEqual({
+      outcome: 'error',
+      message: WRITE_FAILED,
+    })
+  })
 })
 
 describe('update_event', () => {

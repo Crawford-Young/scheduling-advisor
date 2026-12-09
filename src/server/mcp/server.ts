@@ -9,7 +9,8 @@ import { UNTRUSTED_CONTENT_NOTICE } from '@/lib/mcp/untrusted-content'
 import { SITE_URL } from '@/lib/site-routes'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import { READ_TOOLS } from '@/server/mcp/read-tools'
-import type { McpTool, ToolAnswer } from '@/server/mcp/tool'
+import type { McpTool, ToolAnswer, ToolOutcome } from '@/server/mcp/tool'
+import { WRITE_TOOLS } from '@/server/mcp/write-tools'
 
 // The MCP server object for one verified actor (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -27,10 +28,55 @@ export const MCP_SERVER_INSTRUCTIONS =
 /** What every tool call answers while the user's plan is not active. */
 export const PLAN_INACTIVE_MESSAGE = `Your Cybond plan isn't active, so this connection is paused. Renew at ${SITE_URL}/upgrade.`
 
+/** What a write answers on a server built with no write hook. */
+export const WRITES_OFF_MESSAGE =
+  'Changes are switched off for this connection. Nothing was changed.'
+/** What a write answers when the write hook refused it, or failed before it could say. */
+export const WRITE_BLOCKED_MESSAGE =
+  'Cybond is not taking changes from this connection right now. Nothing was changed. Try again later.'
+
+/** What `beforeWrite` answers. Anything that is not exactly `allow` stops the write. */
+export type WriteDecision = 'allow' | 'refuse'
+
+/**
+ * The pair every write tool call passes through, and no read does. This is
+ * where the route's rate limit (`beforeWrite`) and the audit row
+ * (`afterWrite`) go.
+ */
+export interface WriteHooks {
+  /**
+   * Runs after the plan and scope gates and before the tool, so before the
+   * arguments are parsed and before any read or write as the actor. The write
+   * runs only when this answers `allow`: a refusal, any other answer or a
+   * throw stops it (fail closed) and the caller gets `WRITE_BLOCKED_MESSAGE`.
+   */
+  readonly beforeWrite: (actor: McpActor, tool: McpTool) => Promise<WriteDecision>
+  /**
+   * Runs once the tool has answered, whatever the outcome; never for a write
+   * that `beforeWrite` stopped. It is handed the outcome alone, so it cannot
+   * change the answer, and a throw here is logged while the answer stands.
+   */
+  readonly afterWrite: (actor: McpActor, tool: McpTool, outcome: ToolOutcome) => Promise<void>
+}
+
+export interface McpServerOptions {
+  /**
+   * The hooks around every write. Without them every write is refused with
+   * `WRITES_OFF_MESSAGE`: a caller that wants writes with no limit must pass
+   * a pair that does nothing, on purpose.
+   */
+  readonly writeHooks?: WriteHooks
+}
+
 const UNKNOWN_ERROR_NAME = 'unknown'
 
 function missingScopeMessage(scope: McpScope): string {
   return `This connection does not have the ${scope} permission. Reconnect Cybond and allow it, then try again.`
+}
+
+/** The class name of what was thrown: all of an error that is ever logged. */
+function errorNameOf(error: unknown): string {
+  return error instanceof Error ? error.name : UNKNOWN_ERROR_NAME
 }
 
 /**
@@ -44,32 +90,71 @@ function listedOnly(schema: z.ZodType): StandardSchemaWithJSON<unknown, unknown>
   return { '~standard': { ...schema['~standard'], validate: (value) => ({ value }) } }
 }
 
-/**
- * The gates, then the tool. A tool that throws answers its fixed failure,
- * never the thrown text, and only the error's class name is kept for the log.
- */
-async function answer(actor: McpActor, tool: McpTool, args: unknown): Promise<ToolAnswer> {
-  if (!actor.planActive) return { outcome: 'plan_inactive', message: PLAN_INACTIVE_MESSAGE }
-  if (!actor.scopes.includes(tool.scope)) {
-    return { outcome: 'missing_scope', message: missingScopeMessage(tool.scope) }
-  }
+/** The tool. One that throws answers its fixed failure, never the thrown text. */
+async function run(actor: McpActor, tool: McpTool, args: unknown): Promise<ToolAnswer> {
   try {
     return await tool.run(actor, args)
   } catch (error) {
-    const errorName = error instanceof Error ? error.name : UNKNOWN_ERROR_NAME
-    return { outcome: 'error', message: tool.failure, errorName }
+    return { outcome: 'error', message: tool.failure, errorName: errorNameOf(error) }
   }
 }
 
 /**
- * One tool call, start to finish. Every call passes through here, so this is
- * where a per-tool rate limit and the write tools' audit row belong when
- * those slices land. The log line holds the user, the tool and the outcome,
- * plus the class name of a thrown error: never an argument, a result or an
- * error's message.
+ * A write tool, between its hooks. No hooks, a hook that does not answer
+ * `allow` and a hook that throws all end here, before the tool runs.
  */
-async function callTool(actor: McpActor, tool: McpTool, args: unknown): Promise<CallToolResult> {
-  const result = await answer(actor, tool, args)
+async function write(
+  actor: McpActor,
+  tool: McpTool,
+  args: unknown,
+  hooks: WriteHooks | undefined,
+): Promise<ToolAnswer> {
+  if (hooks === undefined) return { outcome: 'write_blocked', message: WRITES_OFF_MESSAGE }
+  try {
+    if ((await hooks.beforeWrite(actor, tool)) !== 'allow') {
+      return { outcome: 'write_blocked', message: WRITE_BLOCKED_MESSAGE }
+    }
+  } catch (error) {
+    return { outcome: 'error', message: WRITE_BLOCKED_MESSAGE, errorName: errorNameOf(error) }
+  }
+  const result = await run(actor, tool, args)
+  try {
+    await hooks.afterWrite(actor, tool, result.outcome)
+  } catch (error) {
+    logger.error(
+      { userId: actor.userId, tool: tool.name, errorName: errorNameOf(error) },
+      'MCP afterWrite hook failed',
+    )
+  }
+  return result
+}
+
+/** The gates, then the tool: the plan, the scope, and for a write its hooks. */
+async function answer(
+  actor: McpActor,
+  tool: McpTool,
+  args: unknown,
+  hooks: WriteHooks | undefined,
+): Promise<ToolAnswer> {
+  if (!actor.planActive) return { outcome: 'plan_inactive', message: PLAN_INACTIVE_MESSAGE }
+  if (!actor.scopes.includes(tool.scope)) {
+    return { outcome: 'missing_scope', message: missingScopeMessage(tool.scope) }
+  }
+  return tool.kind === 'write' ? write(actor, tool, args, hooks) : run(actor, tool, args)
+}
+
+/**
+ * One tool call, start to finish. Every call passes through here. The log
+ * line holds the user, the tool and the outcome, plus the class name of a
+ * thrown error: never an argument, a result or an error's message.
+ */
+async function callTool(
+  actor: McpActor,
+  tool: McpTool,
+  args: unknown,
+  hooks: WriteHooks | undefined,
+): Promise<CallToolResult> {
+  const result = await answer(actor, tool, args, hooks)
   const thrown =
     result.outcome !== 'ok' && result.errorName !== undefined ? { errorName: result.errorName } : {}
   logger.info(
@@ -90,10 +175,11 @@ async function callTool(actor: McpActor, tool: McpTool, args: unknown): Promise<
 /**
  * A new MCP server that acts for `actor` and no one else. Build one per
  * request: the actor is closed over, and no tool takes an identity as input.
- * The tools are the same for every actor; what an actor may not do is refused
- * when it calls.
+ * The tools are the same for every actor and every server; what an actor may
+ * not do is refused when it calls. The write tools are always listed, and
+ * every write is refused unless `options.writeHooks` is given.
  */
-export function createMcpServer(actor: McpActor): McpServer {
+export function createMcpServer(actor: McpActor, options: McpServerOptions = {}): McpServer {
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
@@ -102,7 +188,7 @@ export function createMcpServer(actor: McpActor): McpServer {
       capabilities: { tools: { listChanged: false } },
     },
   )
-  for (const tool of READ_TOOLS) {
+  for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) {
     server.registerTool(
       tool.name,
       {
@@ -112,7 +198,7 @@ export function createMcpServer(actor: McpActor): McpServer {
         outputSchema: tool.outputSchema,
         annotations: tool.annotations,
       },
-      (args) => callTool(actor, tool, args),
+      (args) => callTool(actor, tool, args, options.writeHooks),
     )
   }
   return server

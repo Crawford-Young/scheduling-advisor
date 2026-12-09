@@ -15,11 +15,13 @@ import type { McpActor, McpScope } from '@/server/mcp/actor'
  * How a tool call ended. The only thing about a call, beside the user and the
  * tool, that is logged. `invalid_input` and `refused` are the caller's doing
  * (arguments that do not parse; an id that is not theirs, a fixed event, a
- * date outside the window). `error` is ours: the core failed, threw, or
- * answered a shape the output schema does not allow.
+ * date outside the window). `write_blocked` is a write the server's write
+ * hook did not let through, or a write on a server built with no hook: the
+ * tool never ran. `error` is ours: the core failed, threw, or answered a
+ * shape the output schema does not allow, or the write hook itself threw.
  */
 export type ToolOutcome =
-  'ok' | 'plan_inactive' | 'missing_scope' | 'invalid_input' | 'refused' | 'error'
+  'ok' | 'plan_inactive' | 'missing_scope' | 'write_blocked' | 'invalid_input' | 'refused' | 'error'
 
 export interface ToolSuccess {
   readonly outcome: 'ok'
