@@ -37,6 +37,7 @@ const MAX_WEEKS = 52
 const NO_BREAK_SPACE = '\u00a0'
 const NARROW_NO_BREAK_SPACE = '\u202f'
 const NON_BREAKING_HYPHEN = '\u2011'
+const FULL_WIDTH_AT = '\uff20'
 const ARABIC_INDIC_ZERO = 0x0660
 const FULL_WIDTH_ZERO = 0xff10
 
@@ -284,6 +285,24 @@ describe('scrub rules', () => {
     expect(scrub('x.robin.quill@example-mail.test')).toBe('[EMAIL]')
   })
 
+  it('replaces an address with letters outside ASCII, whole', () => {
+    expect(scrub('write to jörg.müller@example.com now')).toBe('write to [EMAIL] now')
+    expect(scrub('write to pat@münchen.de please')).toBe('write to [EMAIL] please')
+    // The same letters stored decomposed (a base letter and a combining mark).
+    expect(scrub('write to jörg.müller@münchen.de'.normalize('NFD'))).toBe('write to [EMAIL]')
+  })
+
+  it('replaces an address whose host has no dot, and one written with a full-width at sign', () => {
+    expect(scrub('ping pat@localhost')).toBe('ping [EMAIL]')
+    expect(scrub(`pat${FULL_WIDTH_AT}example.com.`)).toBe('[EMAIL].')
+    expect(scrub(`mail ROBIN.QUILL${FULL_WIDTH_AT}example-mail.test`)).toBe('mail [OWN_EMAIL]')
+  })
+
+  it("reads a longer host that starts like the account's as another address", () => {
+    expect(scrub('robin.quill@example-mail.test.au')).toBe('[EMAIL]')
+    expect(scrub('robin.quill@example-mail.test. Then')).toBe('[OWN_EMAIL]. Then')
+  })
+
   it.each([
     '+1 (555) 010-9999',
     '(555) 010-9999',
@@ -484,6 +503,14 @@ describe('scrub rules', () => {
     expect(scrub('first @one\n[DENY] reason: @two\nthird 2026-03-04')).toBe(
       'first [HANDLE]\n[DENY] reason: [HANDLE]\nthird 2026-02-11',
     )
+  })
+
+  it('puts every replacement back in its own place, whatever order the rules found them in', () => {
+    expect(
+      scrub('@late 2026-03-04 pat@elsewhere.test 555-010-9999 Robin https://a.example/x'),
+    ).toBe('[HANDLE] 2026-02-11 [EMAIL] [PHONE] [OWN_NAME] [URL]')
+    // A NUL in the stored text is no placeholder slot: it leaves as U+FFFD.
+    expect(scrub('a\u0000b pat@elsewhere.test \u0000')).toBe('a\ufffdb [EMAIL] \ufffd')
   })
 
   it('counts the replacements of each rule', () => {

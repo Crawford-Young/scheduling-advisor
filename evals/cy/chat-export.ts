@@ -180,21 +180,26 @@ class Refusal extends Error {}
  * starts (the negative look-behind on the same class), and a rule that may turn
  * a candidate down takes the whole candidate first and decides afterwards.
  */
-const LETTER_OR_DIGIT = String.raw`[\p{L}\p{N}]`
-const WORD_CHAR = String.raw`[\p{L}\p{N}_]`
+/** Combining marks count as letters: a decomposed "ö" is a letter and a mark. */
+const LETTER_OR_DIGIT = String.raw`[\p{L}\p{M}\p{N}]`
+const WORD_CHAR = String.raw`[\p{L}\p{M}\p{N}_]`
 const NOT_IN_WORD = `(?<!${WORD_CHAR})`
 const NOT_BEFORE_WORD = `(?!${WORD_CHAR})`
 const ISO_DATE_SHAPE = String.raw`\d{4}-\d{2}-\d{2}(?!\d)`
 const HANDLE_NAME = String.raw`[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?`
-const URL_END = String.raw`[^\s<>"'.,;:!?)\]]`
-const URL_BODY = String.raw`[^\s<>"']*${URL_END}`
+const URL_END = String.raw`[^\s\0<>"'.,;:!?)\]]`
+const URL_BODY = String.raw`[^\s\0<>"']*${URL_END}`
 /** A character of a host name, dots included: the run a bare domain is looked for in. */
 const DOMAIN_RUN_CHAR = String.raw`[A-Za-z0-9.-]`
 const DOMAIN_LABEL_END = String.raw`[A-Za-z0-9-]`
 const TOP_LEVEL_NAME = String.raw`[A-Za-z]{2,}`
-const EMAIL_LOCAL_CHAR = String.raw`[A-Za-z0-9._%+-]`
-const EMAIL_LABEL = String.raw`[A-Za-z0-9-]+`
-const EMAIL_DOMAIN = String.raw`${EMAIL_LABEL}(?:\.${EMAIL_LABEL})+`
+/** The ASCII at sign, the full-width one and the small one. */
+const AT_SIGNS = String.raw`@\uff20\ufe6b`
+const AT_SIGN = `[${AT_SIGNS}]`
+const EMAIL_LOCAL_CHAR = String.raw`[\p{L}\p{M}\p{N}._%+-]`
+const EMAIL_LABEL_CHAR = String.raw`[\p{L}\p{M}\p{N}-]`
+/** One label or more: a host with no dot ("pat@localhost") is an address too. */
+const EMAIL_DOMAIN = String.raw`${EMAIL_LABEL_CHAR}+(?:\.${EMAIL_LABEL_CHAR}+)*`
 /** A decimal digit of any script: ASCII, Arabic-Indic, full-width and the rest. */
 const PHONE_DIGIT = String.raw`\p{Nd}`
 /**
@@ -281,10 +286,27 @@ interface PatternRule {
   readonly closesUnchanged?: boolean
 }
 
-/** A stretch of a line: still open to the rules, or closed (a replacement, never read again). */
-interface Piece {
+/**
+ * A line part-way through the rules: what is still open to them, with one
+ * `CLOSED` mark where each replacement goes, and the replacements in order.
+ */
+interface Work {
   readonly text: string
-  readonly closed: boolean
+  readonly closed: readonly string[]
+}
+
+/** Stands for one replacement in the working text. No rule matches it, and no input keeps one. */
+const CLOSED = '\u0000'
+const CLOSED_MARK = /\u0000/g
+/** What a NUL in the stored text becomes, so that it can never pass for a mark. */
+const REPLACEMENT_CHARACTER = '\ufffd'
+
+/**
+ * The form every text is compared in: composed (NFC), so a letter matches
+ * whether it was stored as one character or as a base letter and a mark.
+ */
+function comparable(text: string): string {
+  return text.normalize('NFC').replace(CLOSED_MARK, REPLACEMENT_CHARACTER)
 }
 
 function placeholder(rule: ScrubRule, pattern: string, text: string): PatternRule {
@@ -293,7 +315,9 @@ function placeholder(rule: ScrubRule, pattern: string, text: string): PatternRul
 
 /** The whole name first, then each part of it, so "Robin Quill" becomes one placeholder. */
 function namePatterns(name: string | null): string[] {
-  const parts = (name ?? '').split(WHITESPACE).filter((part) => part !== '')
+  const parts = comparable(name ?? '')
+    .split(WHITESPACE)
+    .filter((part) => part !== '')
   const whole = parts.length > 1 ? [parts.map(anyCase).join(String.raw`[ \t]+`)] : []
   const single = parts
     .filter((part) => Array.from(part).length >= MIN_NAME_PART_LENGTH)
@@ -310,7 +334,8 @@ function namePatterns(name: string | null): string[] {
 function patternRules(identity: AccountIdentity): PatternRule[] {
   const streetWords = [...STREET_WORDS.map(anyCase), ...STREET_WORDS_CAPITALISED].join('|')
   const names = namePatterns(identity.name)
-  const username = (identity.username ?? '').trim()
+  const username = comparable(identity.username ?? '').trim()
+  const email = comparable(identity.email)
   const rules: PatternRule[] = [
     placeholder(
       'url',
@@ -319,10 +344,15 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
     ),
     placeholder(
       'ownEmail',
-      String.raw`(?<!${EMAIL_LOCAL_CHAR})${anyCase(identity.email)}(?![A-Za-z0-9-])`,
+      // Not when the host goes on: a longer address is another address.
+      String.raw`(?<!${EMAIL_LOCAL_CHAR})${email.split('@').map(anyCase).join(AT_SIGN)}(?!\.?${EMAIL_LABEL_CHAR})`,
       '[OWN_EMAIL]',
     ),
-    placeholder('email', `(?<!${EMAIL_LOCAL_CHAR})${EMAIL_LOCAL_CHAR}+@${EMAIL_DOMAIN}`, '[EMAIL]'),
+    placeholder(
+      'email',
+      `(?<!${EMAIL_LOCAL_CHAR})${EMAIL_LOCAL_CHAR}+${AT_SIGN}${EMAIL_DOMAIN}`,
+      '[EMAIL]',
+    ),
     placeholder(
       'uuid',
       String.raw`(?<![0-9A-Za-z])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9A-Za-z])`,
@@ -352,7 +382,11 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
       },
     },
     placeholder('profilePath', `/u/${HANDLE_NAME}`, '/u/[HANDLE]'),
-    placeholder('handle', `(?<![\\p{L}\\p{N}_@.])@${HANDLE_NAME}`, '[HANDLE]'),
+    placeholder(
+      'handle',
+      String.raw`(?<![\p{L}\p{M}\p{N}_.${AT_SIGNS}])${AT_SIGN}${HANDLE_NAME}`,
+      '[HANDLE]',
+    ),
   ]
   if (username !== '') {
     rules.push(
@@ -387,13 +421,23 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
   }))
 
   /**
-   * One rule over one open stretch. The search starts again on what is left
-   * after every match, so a look-behind never sees text a match has taken.
+   * One rule over the working text, in which every replacement made so far is
+   * one `CLOSED` mark (its text waits in `closed`, in order). The search starts
+   * again on what is left after every match, so a look-behind never sees text
+   * a match has taken; no rule can match a mark, so the marks keep their order.
    */
-  function applyRule(rule: (typeof rules)[number], text: string, shiftDays: number): Piece[] {
-    const pieces: Piece[] = []
-    let open = ''
-    let rest = text
+  function applyRule(rule: (typeof rules)[number], work: Work, shiftDays: number): Work {
+    const closed: string[] = []
+    let carried = 0
+    let text = ''
+    function keepOpen(stretch: string): void {
+      for (let at = stretch.indexOf(CLOSED); at !== -1; at = stretch.indexOf(CLOSED, at + 1)) {
+        closed.push(work.closed[carried]!)
+        carried += 1
+      }
+      text += stretch
+    }
+    let rest = work.text
     for (
       let match = rule.expression.exec(rest);
       match !== null;
@@ -403,29 +447,24 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
       const end = match.index + found.length
       const replaced = rule.replace(found, shiftDays)
       if (replaced === found && rule.closesUnchanged !== true) {
-        open += rest.slice(0, end)
+        keepOpen(rest.slice(0, end))
       } else {
         if (replaced !== found) counts[rule.rule] += 1
-        pieces.push(
-          { text: open + rest.slice(0, match.index), closed: false },
-          { text: replaced, closed: true },
-        )
-        open = ''
+        keepOpen(rest.slice(0, match.index))
+        closed.push(replaced)
+        text += CLOSED
       }
       rest = rest.slice(end)
     }
-    pieces.push({ text: open + rest, closed: false })
-    return pieces
+    keepOpen(rest)
+    return { text, closed }
   }
 
   function scrubFreeText(text: string, shiftDays: number): string {
-    let pieces: readonly Piece[] = [{ text, closed: false }]
-    for (const rule of rules) {
-      pieces = pieces.flatMap((piece) =>
-        piece.closed || piece.text === '' ? [piece] : applyRule(rule, piece.text, shiftDays),
-      )
-    }
-    return pieces.map((piece) => piece.text).join('')
+    let work: Work = { text, closed: [] }
+    for (const rule of rules) work = applyRule(rule, work, shiftDays)
+    let restored = 0
+    return work.text.replace(CLOSED_MARK, () => work.closed[restored++]!)
   }
 
   /**
@@ -466,7 +505,7 @@ export function createScrubber(identity: AccountIdentity): Scrubber {
   return {
     counts,
     scrub: (text, shiftDays) =>
-      text
+      comparable(text)
         .split('\n')
         .map((line) => scrubLine(line, shiftDays))
         .join('\n'),
