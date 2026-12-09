@@ -47,6 +47,11 @@ const MS_PER_MINUTE = 60_000
 const MS_PER_DAY = 86_400_000
 const OWNER_RATING = 4
 const OTHER_RATING = 1
+/** Rows sharing one start in the paging cases, and a page size that splits them. */
+const TIED_ROWS = 5
+const TIE_PAGE_LIMIT = 2
+/** A bound on the pages one paging case follows, so a cursor that never ends fails the case. */
+const MAX_PAGES_READ = 20
 
 type EventRow = typeof events.$inferSelect
 type NewEvent = Partial<typeof events.$inferInsert>
@@ -212,5 +217,158 @@ describe('another user’s rows never reach a read (the owner condition of each 
 
     expect(core.ratings).toEqual([{ date: DAY, rating: OWNER_RATING }])
     expect(tool.structuredContent!.ratings).toEqual([{ date: DAY, rating: OWNER_RATING }])
+  })
+})
+
+/** The ids `read` answers over every page, `limit` at a time, following each nextCursor. */
+async function readAllPages(
+  read: (cursor: string | undefined) => Promise<{
+    readonly events: readonly { readonly id: string }[]
+    readonly nextCursor: string | null
+  }>,
+): Promise<string[]> {
+  const ids: string[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_PAGES_READ; page += 1) {
+    const answer = await read(cursor)
+    ids.push(...idsOf(answer.events))
+    if (answer.nextCursor === null) return ids
+    cursor = answer.nextCursor
+  }
+  throw new Error(`still a nextCursor after ${MAX_PAGES_READ} pages`)
+}
+
+/** The ids sorted as Postgres sorts uuids: canonical lowercase hex compares byte by byte. */
+function byId(rows: readonly { readonly id: string }[]): string[] {
+  return rows.map((row) => row.id).sort()
+}
+
+describe('paging (the cursor is a position, never an identity, and ties resume by id)', () => {
+  const PAGED_DAY = '2027-06-14'
+  const at = (time: string): Date => new Date(`${PAGED_DAY}T${time}Z`)
+  const PAGE_WORD = 'quokkapage'
+  const TIE_WORD = 'pangolintie'
+
+  it('get_schedule with another user’s nextCursor answers only the person’s rows after it', async () => {
+    // Their events before and after the place their cursor marks, and the
+    // person's events on both sides of it: the cursor query's owner condition
+    // is all that keeps their later events out of the person's page.
+    await seedEvent(OTHER, { title: 'Their first', startAt: at('08:00:00'), endAt: null })
+    await seedEvent(OTHER, { title: 'Their second', startAt: at('10:00:00'), endAt: null })
+    await seedEvent(OTHER, { title: 'Their third', startAt: at('12:00:00'), endAt: null })
+    await seedEvent(OWNER, { title: 'Mine before', startAt: at('07:00:00'), endAt: null })
+    const mine = await seedEvent(OWNER, {
+      title: 'Mine after',
+      startAt: at('11:00:00'),
+      endAt: null,
+    })
+    const range = { from: PAGED_DAY, to: PAGED_DAY, timeZone: 'UTC' }
+    const theirCursor = dataOf(await getScheduleFor(OTHER, { ...range, limit: 1 })).nextCursor
+    expect(theirCursor).not.toBeNull()
+
+    const core = dataOf(await getScheduleFor(OWNER, { ...range, cursor: theirCursor }))
+    const tool = await call('get_schedule', { ...range, cursor: theirCursor })
+
+    expect(idsOf(core.events)).toEqual([mine.id])
+    expect(idsOf(tool.structuredContent!.events)).toEqual([mine.id])
+    expect(core.nextCursor).toBeNull()
+  })
+
+  it('search_events with another user’s nextCursor answers only the person’s hits after it', async () => {
+    await seedEvent(OTHER, {
+      title: `Their first ${PAGE_WORD}`,
+      startAt: at('08:00:00'),
+      endAt: null,
+    })
+    await seedEvent(OTHER, {
+      title: `Their second ${PAGE_WORD}`,
+      startAt: at('10:00:00'),
+      endAt: null,
+    })
+    await seedEvent(OTHER, {
+      title: 'Their undated',
+      description: PAGE_WORD,
+      startAt: null,
+      endAt: null,
+    })
+    await seedEvent(OWNER, {
+      title: `Mine before ${PAGE_WORD}`,
+      startAt: at('07:00:00'),
+      endAt: null,
+    })
+    const mine = await seedEvent(OWNER, {
+      title: 'Mine after',
+      location: PAGE_WORD,
+      startAt: at('11:00:00'),
+      endAt: null,
+    })
+    const theirCursor = dataOf(
+      await searchEventsFor(OTHER, { query: PAGE_WORD, limit: 1 }),
+    ).nextCursor
+    expect(theirCursor).not.toBeNull()
+
+    const core = dataOf(await searchEventsFor(OWNER, { query: PAGE_WORD, cursor: theirCursor }))
+    const tool = await call('search_events', { query: PAGE_WORD, cursor: theirCursor })
+
+    expect(idsOf(core.events)).toEqual([mine.id])
+    expect(idsOf(tool.structuredContent!.events)).toEqual([mine.id])
+    expect(core.nextCursor).toBeNull()
+  })
+
+  it('get_schedule pages through events with equal starts, each once, in start then id order', async () => {
+    const TIE_DAY = '2027-06-21'
+    const tied = new Date(`${TIE_DAY}T09:00:00Z`)
+    const later = new Date(`${TIE_DAY}T09:00:00.001Z`)
+    const first = await seedEvent(OWNER, {
+      title: 'Earliest',
+      startAt: new Date(`${TIE_DAY}T08:00:00Z`),
+      endAt: null,
+    })
+    const ties: EventRow[] = []
+    for (let index = 0; index < TIED_ROWS; index += 1)
+      ties.push(await seedEvent(OWNER, { title: `Tie ${index}`, startAt: tied, endAt: null }))
+    const last = await seedEvent(OWNER, {
+      title: 'A millisecond later',
+      startAt: later,
+      endAt: null,
+    })
+    const range = { from: TIE_DAY, to: TIE_DAY, timeZone: 'UTC', limit: TIE_PAGE_LIMIT }
+
+    const ids = await readAllPages(async (cursor) =>
+      dataOf(await getScheduleFor(OWNER, { ...range, cursor })),
+    )
+
+    expect(ids).toEqual([first.id, ...byId(ties), last.id])
+  })
+
+  it('search_events pages through tied upcoming, tied past and undated hits, each once, in order', async () => {
+    // Upcoming hits nearest first, then past hits latest first, then undated
+    // ones; every tie by id. Each group has a tie that straddles a page.
+    const upcoming = new Date('2027-07-01T09:00:00Z')
+    const past = new Date('2020-07-01T09:00:00Z')
+    const seed = (title: string, startAt: Date | null): Promise<EventRow> =>
+      seedEvent(OWNER, { title: `${title} ${TIE_WORD}`, startAt, endAt: null })
+    const upcomingTies: EventRow[] = []
+    const pastTies: EventRow[] = []
+    const undated: EventRow[] = []
+    for (let index = 0; index < TIED_ROWS; index += 1) {
+      upcomingTies.push(await seed(`Upcoming ${index}`, upcoming))
+      pastTies.push(await seed(`Past ${index}`, past))
+      undated.push(await seed(`Undated ${index}`, null))
+    }
+    const furtherUpcoming = await seed('Further upcoming', new Date('2027-07-02T09:00:00Z'))
+    const earlierPast = await seed('Earlier past', new Date('2020-06-30T09:00:00Z'))
+
+    const ids = await readAllPages(async (cursor) =>
+      dataOf(await searchEventsFor(OWNER, { query: TIE_WORD, limit: TIE_PAGE_LIMIT, cursor })),
+    )
+
+    expect(ids).toEqual([
+      ...byId(upcomingTies),
+      furtherUpcoming.id,
+      ...byId(pastTies),
+      earlierPast.id,
+      ...byId(undated),
+    ])
   })
 })
