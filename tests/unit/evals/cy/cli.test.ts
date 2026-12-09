@@ -316,10 +316,33 @@ describe('cy-eval measure', () => {
     // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 1.2 + 0.5)) / 4 = 0.945; 4 turns per model.
     expect(h.output()).toContain('model-a: 4 turns x $0.9450 = $3.7800')
     expect(h.output()).toContain('model-b: 4 turns x $0.9450 = $3.7800')
-    expect(h.output()).toMatch(/grading \(grader\): 8 calls, worst case \$\d+\.\d{4}/)
-    expect(h.output()).toMatch(/Estimated total: \$\d+\.\d{4} against the cap of \$100\.0000/)
     expect(h.jsonl('measure.jsonl')).toHaveLength(4)
     expect(h.ledger().entries).toHaveLength(4)
+  })
+
+  it('labels which part of the estimate is measured and which is a worst-case ceiling', async () => {
+    const h = harness()
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    // 8 turns at the measured $0.66.
+    expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
+    const grading = h
+      .output()
+      .match(
+        /^ {2}worst case, not measured \(grading by grader: 8 calls, each at its full reservation\): \$(\d+\.\d{4})$/m,
+      )
+    expect(grading).not.toBeNull()
+    const ceiling = Number(grading![1])
+    expect(ceiling).toBeGreaterThan(0)
+    const total = h
+      .output()
+      .match(
+        /^Estimated total: \$(\d+\.\d{4}) = \$5\.2800 measured \+ \$(\d+\.\d{4}) worst-case grading ceiling, against the cap of \$100\.0000 \(\$2\.6400 spent so far\): fits$/m,
+      )
+    expect(total).not.toBeNull()
+    expect(Number(total![2])).toBe(ceiling)
+    expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
   })
 
   it('says so when the prefix did not cache or no usage came back', async () => {

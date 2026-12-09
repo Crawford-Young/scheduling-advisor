@@ -279,7 +279,7 @@ function measureReport(
     record.response?.usage ? [record.response.usage] : [],
   )
   const turnsPerModel = cases.length * options.repeats
-  let total = 0
+  let measuredTotal = 0
   const perModel: string[] = []
   for (const model of options.sweepModels) {
     const costs = measured
@@ -287,12 +287,13 @@ function measureReport(
       .filter((cost) => cost !== null)
     if (costs.length === 0) return [...lines, 'No usage was reported, so there is no estimate.']
     const perTurn = costs.reduce((sum, cost) => sum + cost, 0) / costs.length
-    total += perTurn * turnsPerModel
+    measuredTotal += perTurn * turnsPerModel
     perModel.push(
       `  ${model}: ${turnsPerModel} turns x ${usd(perTurn)} = ${usd(perTurn * turnsPerModel)}`,
     )
   }
-  // The grader is not measured here: its calls are counted at their reservation.
+  // The grader is not measured here: its calls are counted at their full
+  // reservation, so this part is a ceiling and the report labels it as one.
   const emptyReply: ModelResponse = {
     text: '',
     toolCalls: [],
@@ -309,14 +310,15 @@ function measureReport(
   }, 0)
   const gradingCalls = turnsPerModel * options.sweepModels.length
   const grading = gradingPerRound * options.repeats * options.sweepModels.length
-  total += grading
+  const total = measuredTotal + grading
   const fits = ledger.spentUsd + total <= ledger.capUsd
   return [
     ...lines,
     'Estimate for the full sweep (the measured tokens at each model’s price; tokenizers and reply lengths differ by model):',
     ...perModel,
-    `  grading (${config.graderModel}): ${gradingCalls} calls, worst case ${usd(grading)}`,
-    `Estimated total: ${usd(total)} against the cap of ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far): ${fits ? 'fits' : 'does NOT fit'}`,
+    `  measured (model turns, from the usage above): ${usd(measuredTotal)}`,
+    `  worst case, not measured (grading by ${config.graderModel}: ${gradingCalls} calls, each at its full reservation): ${usd(grading)}`,
+    `Estimated total: ${usd(total)} = ${usd(measuredTotal)} measured + ${usd(grading)} worst-case grading ceiling, against the cap of ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far): ${fits ? 'fits' : 'does NOT fit'}`,
   ]
 }
 
