@@ -829,14 +829,23 @@ function ledgerOptionsFor(
   }
 }
 
+/** The measured figures of a sweep forecast, in dollars. */
+interface MeasuredForecast {
+  readonly turns: number
+  readonly grading: number
+  /** Turns + grading: what the sweep sets aside. */
+  readonly total: number
+  /** The largest `marginMicro` of a case: what `holdBlock` wants free beside the case's hold. */
+  readonly margin: number
+}
+
 /** What a sweep of the shape asked for sets aside, in dollars, and whether that fits under the cap. */
 interface SweepForecast {
   readonly worstTurns: number
   readonly worstGrading: number
   readonly worstTotal: number
   /** Undefined without a measurement. */
-  readonly measured:
-    { readonly turns: number; readonly grading: number; readonly total: number } | undefined
+  readonly measured: MeasuredForecast | undefined
   /** The one verdict: `measure` prints it and a sweep is refused on it. Undefined without a measurement. */
   readonly fits: boolean | undefined
 }
@@ -876,14 +885,18 @@ function sweepForecast(
     const turns =
       (blocks.reduce((sum, [, block]) => sum + block.turnsMicro, 0) / MICRO_PER_USD) * scale
     const grading = unheld((block) => block.gradingMicro)
-    measured = { turns, grading, total: turns + grading }
+    // Not scaled: it is sized by the requests in flight, not by the number of cases.
+    const margin = Math.max(0, ...blocks.map(([, block]) => block.marginMicro)) / MICRO_PER_USD
+    measured = { turns, grading, total: turns + grading, margin }
   }
   return {
     worstTurns,
     worstGrading,
     worstTotal: worstTurns + worstGrading,
     measured,
-    fits: measured && view.spentUsd + view.heldUsd + measured.total <= view.capUsd,
+    // The ledger holds a case only with its margin free beside it: the total alone could say fits and stop early.
+    fits:
+      measured && view.spentUsd + view.heldUsd + measured.total + measured.margin <= view.capUsd,
   }
 }
 
@@ -899,6 +912,7 @@ function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerVie
       `Measured turns: ${usd(forecast.measured.turns)} (each request reserved at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
       `Measured grading reserve: ${usd(forecast.measured.grading)} (${measuredGraderMicro(ctx) === null ? `${config.graderModel} was not measured: one worst-case grader call per turn, for a reply up to the measured bound` : `one grader call per turn at the measured grader call x ${MEASURED_MARGIN}, never above its worst case`}; a grader retry is paid from free budget or not sent)`,
       `Measured total: ${usd(forecast.measured.total)} (measured: turns + grading reserve, what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
+      `In-flight margin: ${usd(forecast.measured.margin)} (left free beside each case's hold, as the ledger requires before it holds one: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,
     )
   }
   return lines
@@ -919,7 +933,7 @@ async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[
     ...forecastLines(ctx, forecast, view).map((line) => `  ${line}`),
     forecast.measured === undefined
       ? 'Sweep fit: not measured yet, so there is no verdict: the worst case total above is not what a sweep is refused on.'
-      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? 'fits' : 'does NOT fit'}`,
+      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? 'fits' : 'does NOT fit'}`,
   ]
 }
 
@@ -1162,7 +1176,7 @@ async function run(
   // fit, and which cases to leave out is not the harness's call.
   if (forecast?.measured && !forecast.fits) {
     out(
-      `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
+      `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
     )
     return EXIT_CAP_REACHED
   }

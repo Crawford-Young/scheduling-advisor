@@ -422,8 +422,9 @@ describe('one fit figure', () => {
     const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--results']
     const open = await run(['sweep', ...shape, resultsDir()])
     const total = dollars(open.lines, 'Measured total:')
-    const below = (Math.floor(total * 10_000) / 10_000 - 0.0001).toFixed(4)
-    const above = (Math.ceil(total * 10_000) / 10_000).toFixed(4)
+    const margin = dollars(open.lines, 'In-flight margin:')
+    const below = (Math.floor((total + margin) * 10_000) / 10_000 - 0.0001).toFixed(4)
+    const above = (Math.ceil((total + margin) * 10_000) / 10_000).toFixed(4)
 
     for (const [cap, verdict, code] of [
       [below, 'does NOT fit', EXIT_CAP_REACHED],
@@ -438,9 +439,46 @@ describe('one fit figure', () => {
         dollars(sweep.lines, 'Worst case total:'),
       )
       expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(
-        new RegExp(`^Sweep fit: measured total \\$${total.toFixed(4)} .*: ${verdict}$`),
+        new RegExp(
+          `^Sweep fit: measured total \\$${total.toFixed(4)} \\+ \\$${margin.toFixed(4)} in-flight margin .*: ${verdict}$`,
+        ),
       )
     }
+  })
+
+  it('counts the margin the ledger keeps free for requests in flight, so a fit is never stopped by it', async () => {
+    const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--concurrency', '2']
+    const open = await run(['sweep', ...shape, '--results', resultsDir()])
+    const total = dollars(open.lines, 'Measured total:')
+    const margin = dollars(open.lines, 'In-flight margin:')
+    expect(margin).toBeGreaterThan(0)
+    // Above the measured total, but short of the margin the ledger wants free beside each case.
+    const between = (total + margin / 2).toFixed(4)
+    const enough = (Math.ceil((total + margin) * 10_000) / 10_000).toFixed(4)
+
+    const measure = await run([
+      'measure',
+      ...shape,
+      '--results',
+      resultsDir(),
+      '--cap-usd',
+      between,
+    ])
+    const refused = await run(
+      ['sweep', ...shape, '--results', resultsDir(), '--cap-usd', between, '--confirm-spend'],
+      small(),
+    )
+    const swept = await run(
+      ['sweep', ...shape, '--results', resultsDir(), '--cap-usd', enough, '--confirm-spend'],
+      small(),
+    )
+
+    expect(lineOf(measure.lines, 'Sweep fit:')).toMatch(/: does NOT fit$/)
+    expect(refused.code).toBe(EXIT_CAP_REACHED)
+    expect(refused.sent).toHaveLength(0)
+    expect(refused.lines.join('\n')).toContain('Measured forecast exceeds the cap')
+    expect(swept.code).toBe(EXIT_OK)
+    expect(swept.sent.length).toBeGreaterThan(0)
   })
 
   it('a confirmed measure ends on the figure a dry sweep in that directory then prints', async () => {
@@ -473,7 +511,7 @@ describe('one fit figure', () => {
 
     expect(refused.code).toBe(EXIT_CAP_REACHED)
     expect(refused.lines.join('\n')).toContain(
-      `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)})`,
+      `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $${dollars(open.lines, 'In-flight margin:').toFixed(4)} in-flight margin + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)})`,
     )
   })
 
