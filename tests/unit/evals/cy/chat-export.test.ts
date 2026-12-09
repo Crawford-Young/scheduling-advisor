@@ -372,6 +372,25 @@ describe('scrub rules', () => {
     expect(scrub('at a.example/page/two now')).toBe('at [URL] now')
   })
 
+  it('replaces a link of any scheme', () => {
+    expect(scrub('get ftp://files.example.com/home/pat and slack://user/U123 now')).toBe(
+      'get [URL] and [URL] now',
+    )
+    expect(scrub('open file:///home/pat/x.')).toBe('open [URL].')
+    expect(scrub('(obsidian://vault/Pat%20notes)')).toBe('([URL])')
+  })
+
+  it('replaces a bare domain followed by a port or a query', () => {
+    expect(scrub('see example.com:8080/robin and example.com?u=robinq')).toBe('see [URL] and [URL]')
+    expect(scrub('see mail.example.co.uk:443 and example.com#top')).toBe('see [URL] and [URL]')
+    expect(scrub('see münchen.example/straße')).toBe('see [URL]')
+  })
+
+  it('leaves a sentence that only looks like a domain before a colon or a question mark', () => {
+    const text = 'Ready.Why? See the note.Then: 3 things, ratio 4:3, and e.g.: this'
+    expect(scrub(text)).toBe(text)
+  })
+
   it('replaces a street address', () => {
     expect(scrub('Meet at 12 Baker Street tomorrow')).toBe('Meet at [ADDRESS] tomorrow')
     expect(scrub('it is 4b elm rd, upstairs')).toBe('it is [ADDRESS], upstairs')
@@ -615,6 +634,8 @@ describe('scrub time', () => {
     ['dashes', repeated('-')],
     ['www prefixes', repeated('www.')],
     ['scheme marks', repeated('a://')],
+    ['dotted names before colons', repeated('ab.cd:')],
+    ['dotted names before slashes', repeated('a.b/')],
     ['profile paths', repeated('/u/-')],
     ['the account name glued to itself', repeated('robin')],
     ['name parts and spaces', repeated('robin  ')],

@@ -197,9 +197,12 @@ const HANDLE_NAME = String.raw`[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?`
 const URL_END = String.raw`[^\s\0<>"'.,;:!?)\]]`
 const URL_BODY = String.raw`[^\s\0<>"']*${URL_END}`
 /** A character of a host name, dots included: the run a bare domain is looked for in. */
-const DOMAIN_RUN_CHAR = String.raw`[A-Za-z0-9.-]`
-const DOMAIN_LABEL_END = String.raw`[A-Za-z0-9-]`
-const TOP_LEVEL_NAME = String.raw`[A-Za-z]{2,}`
+const DOMAIN_RUN_CHAR = String.raw`[\p{L}\p{M}\p{N}.-]`
+const TOP_LEVEL_NAME = String.raw`\p{L}{2,}`
+/** What tells a bare domain from a sentence: a path or fragment, a port, or a query. */
+const AFTER_DOMAIN = String.raw`(?=[/#]|:\d|\?${LETTER_OR_DIGIT})`
+/** A character of a scheme, for any `scheme://`: slack://, file:///, ftp:// as much as https://. */
+const SCHEME_CHAR = String.raw`[\p{L}\p{M}\p{N}+.-]`
 /** The ASCII at sign, the full-width one and the small one. */
 const AT_SIGNS = String.raw`@\uff20\ufe6b`
 const AT_SIGN = `[${AT_SIGNS}]`
@@ -351,7 +354,7 @@ function patternRules(identity: AccountIdentity): PatternRule[] {
   const rules: PatternRule[] = [
     placeholder(
       'url',
-      String.raw`https?://${URL_BODY}|www\.${URL_BODY}|(?<!${DOMAIN_RUN_CHAR})${DOMAIN_RUN_CHAR}*${DOMAIN_LABEL_END}\.${TOP_LEVEL_NAME}/(?:${URL_BODY})?`,
+      String.raw`(?<!${SCHEME_CHAR})${SCHEME_CHAR}+://(?:${URL_BODY})?|www\.${URL_BODY}|(?<!${DOMAIN_RUN_CHAR})${DOMAIN_RUN_CHAR}*${LETTER_OR_DIGIT}\.${TOP_LEVEL_NAME}${AFTER_DOMAIN}(?:${URL_BODY})?`,
       '[URL]',
     ),
     placeholder(
