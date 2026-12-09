@@ -150,9 +150,26 @@ describe('cy-eval recipes: an argument reaches the script as it was typed', () =
     expect(justfile).not.toContain('{{')
   })
 
-  it('hands the export its two arguments as two positional parameters, each quoted', () => {
+  it('hands the export every argument as its own quoted positional parameter, so --help reaches it', () => {
+    // Variadic: `just cy-eval-export --help` is one argument, and just must not ask for a second.
     expect(justfile).toContain(
-      '\n[positional-arguments]\ncy-eval-export email out:\n    @node evals/cy/export-chats.mjs "$1" "$2"\n\n',
+      '\n[positional-arguments]\ncy-eval-export *args:\n    @node evals/cy/export-chats.mjs "$@"\n\n',
     )
+  })
+
+  it('runs each entry shim with "$@" and nothing else after it', () => {
+    const shimLines = justfile.split('\n').filter((line) => /^\s.*evals\/cy\//.test(line))
+
+    expect(shimLines).toHaveLength(2)
+    for (const line of shimLines) {
+      expect(line).toMatch(/^ {4}@?node evals\/cy\/[\w-]+\.mjs "\$@"$/)
+    }
+  })
+
+  it('never expands a shell parameter outside double quotes', () => {
+    // `$@`, `$*` or `$1` bare would split an argument at its spaces and expand what is in it.
+    const parameters = justfile.match(/.?\$[@*\d]"?/g) ?? []
+
+    expect(parameters).toEqual(['"$@"', '"$@"'])
   })
 })

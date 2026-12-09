@@ -239,8 +239,8 @@ function usd(amount: number): string {
   return `$${amount.toFixed(USD_DECIMALS)}`
 }
 
-function microUsd(amount: number | undefined): string {
-  return usd((amount ?? 0) / MICRO_PER_USD)
+function microUsd(amount: number): string {
+  return usd(amount / MICRO_PER_USD)
 }
 
 /** How a person lifts a block; the code never does. */

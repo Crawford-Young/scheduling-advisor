@@ -44,8 +44,8 @@ cy-eval *args:
 
 # Owner-run: one account's Cy chats, rule-scrubbed, to one local file. DATABASE_URL from the environment
 [positional-arguments]
-cy-eval-export email out:
-    @node evals/cy/export-chats.mjs "$1" "$2"
+cy-eval-export *args:
+    @node evals/cy/export-chats.mjs "$@"
 
 # Drizzle Studio
 db-studio:

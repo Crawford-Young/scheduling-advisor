@@ -1,6 +1,11 @@
 import type { HoldDraw, LedgerEntry, Reservation, SpendLedger, TokenUsage } from './ledger'
 import type { ModelRequest } from './request'
 
+/** A ledger entry billed above its reservation: it always carries what had been reserved. */
+export interface OverrunEntry extends LedgerEntry {
+  readonly reservedMicroUsd: number
+}
+
 /** A tool call as the model wrote it: recorded, never executed. */
 export interface RecordedToolCall {
   readonly name: string
@@ -108,7 +113,7 @@ export interface RunOutcome {
    * Set when a request was billed above its reservation, which ended the run:
    * the first such ledger entry. The input estimate was not an upper bound.
    */
-  readonly overrun?: LedgerEntry
+  readonly overrun?: OverrunEntry
   /**
    * Set when something outside a request threw (the ledger could not be
    * written, a record could not be appended): the error's message. No request
@@ -146,7 +151,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let sent = 0
   let consecutiveFailures = 0
   let tripped = false
-  let overrun: LedgerEntry | undefined
+  let overrun: OverrunEntry | undefined
   let failure: { readonly error: unknown } | undefined
   const started = new Set<string>()
   let blockRefused = false
@@ -154,7 +159,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
   function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
     const entry = ledger.settle(reservation, usage)
-    if (entry.overReservation) overrun ??= entry
+    const { reservedMicroUsd } = entry
+    // The ledger names what had been reserved only on a bill above it.
+    if (reservedMicroUsd !== undefined) overrun ??= { ...entry, reservedMicroUsd }
   }
 
   async function runTask(task: EvalTask): Promise<TaskRecord | null> {
