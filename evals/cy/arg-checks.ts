@@ -1,0 +1,358 @@
+import { pathSegments, type ArgAssertion, type EvalCase } from './case-schema'
+import type { RecordedToolCall } from './runner'
+
+/**
+ * The argument checks a case asks for: the assertions of `expect.args` and
+ * `expect.noOverlapWithFixed`. Every reason names a tool, a path and a fixed
+ * phrase, never a value from the case or from the reply.
+ */
+
+const MS_PER_MINUTE = 60_000
+const MINUTES_PER_HOUR = 60
+const MS_PER_DAY = 24 * MINUTES_PER_HOUR * MS_PER_MINUTE
+const ISO_DATE_LENGTH = 10
+const WILDCARD_SEGMENT = '*'
+const ARRAY_INDEX = /^\d+$/
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
+const TIME_ONLY = /^([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?$/
+/** A date-time to the minute or finer; the capture is the offset, when it carries one. */
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/
+const PATH_NOT_FOUND = 'path not found'
+const PATH_PRESENT = 'path present'
+const NO_MATCH = 'value does not match'
+const OVERLAPS = 'overlaps a fixed event'
+const SLOT_UNREADABLE = 'slot not readable'
+
+export interface CheckResult {
+  readonly name: string
+  readonly pass: boolean
+  /** What an argument check looked at: a tool, or a tool and a path. */
+  readonly subject?: string
+  readonly detail?: string
+}
+
+/** The check name per assertion operator: the kind the summary counts by. */
+const ASSERTION_KINDS = {
+  equals: 'arg-equals',
+  oneOf: 'arg-one-of',
+  contains: 'arg-contains',
+  exists: 'arg-exists',
+  length: 'arg-length',
+  sameMembers: 'arg-same-members',
+  eventId: 'arg-event-id',
+  instant: 'arg-instant',
+  localDate: 'arg-local-date',
+  localDateBetween: 'arg-local-date-between',
+  localTime: 'arg-local-time',
+  durationMinutes: 'arg-duration',
+} as const
+
+type Operator = keyof typeof ASSERTION_KINDS
+
+function operatorOf(assertion: ArgAssertion): Operator {
+  return (Object.keys(ASSERTION_KINDS) as Operator[]).find((key) => key in assertion)!
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** Every value `argPath` reaches in `root`: none when it leads nowhere, several past a `*`. */
+function resolvePath(root: unknown, argPath: string): unknown[] {
+  return pathSegments(argPath).reduce<unknown[]>(
+    (nodes, segment) =>
+      nodes.flatMap((node) => {
+        if (Array.isArray(node)) {
+          if (segment === WILDCARD_SEGMENT) return node
+          return ARRAY_INDEX.test(segment) && Number(segment) < node.length
+            ? [node[Number(segment)]]
+            : []
+        }
+        return isRecord(node) && Object.hasOwn(node, segment) ? [node[segment]] : []
+      }),
+    [root],
+  )
+}
+
+/**
+ * The wall clock of `epochMs` in `timeZone`, as the UTC milliseconds of those
+ * same clock readings: two such numbers compare and subtract as local times.
+ */
+function wallClock(epochMs: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(epochMs))
+  const part = (type: Intl.DateTimeFormatPartTypes): number =>
+    Number(parts.find((candidate) => candidate.type === type)!.value)
+  return Date.UTC(
+    part('year'),
+    part('month') - 1,
+    part('day'),
+    part('hour'),
+    part('minute'),
+    part('second'),
+  )
+}
+
+/** What a date, a time or a date-time string says, in the zone of the case. */
+interface Temporal {
+  /** Local `YYYY-MM-DD`; absent for a time alone. */
+  readonly date?: string
+  /** Local minutes after midnight; absent for a date alone. */
+  readonly minutes?: number
+  /** Local wall clock (see `wallClock`); a date-time only. */
+  readonly wall?: number
+  /** The instant; only a date-time that carries an offset names one by itself. */
+  readonly epoch?: number
+}
+
+function readTemporal(value: unknown, timeZone: string): Temporal | undefined {
+  if (typeof value !== 'string') return undefined
+  if (DATE_ONLY.test(value)) return { date: value }
+  const time = TIME_ONLY.exec(value)
+  if (time) return { minutes: Number(time[1]) * MINUTES_PER_HOUR + Number(time[2]) }
+  const dateTime = DATE_TIME.exec(value)
+  if (!dateTime) return undefined
+  const zoned = dateTime[1] !== undefined
+  // With no offset the clock reading is already local: read it as if it were UTC.
+  const parsed = Date.parse(zoned ? value : `${value}Z`)
+  if (Number.isNaN(parsed)) return undefined
+  const wall = zoned ? wallClock(parsed, timeZone) : parsed
+  const local = new Date(wall)
+  return {
+    date: local.toISOString().slice(0, ISO_DATE_LENGTH),
+    minutes: local.getUTCHours() * MINUTES_PER_HOUR + local.getUTCMinutes(),
+    wall,
+    ...(zoned ? { epoch: parsed } : {}),
+  }
+}
+
+function minutesBetween(from: Temporal | undefined, to: Temporal | undefined): number | undefined {
+  if (from?.wall !== undefined && to?.wall !== undefined) {
+    return (to.wall - from.wall) / MS_PER_MINUTE
+  }
+  // Two bare times of day; a date alone has no minutes and a date-time has a date.
+  if (from?.date === undefined && to?.date === undefined) {
+    return from?.minutes !== undefined && to?.minutes !== undefined
+      ? to.minutes - from.minutes
+      : undefined
+  }
+  return undefined
+}
+
+function sortedJson(values: readonly unknown[]): string {
+  return JSON.stringify(values.map((value) => JSON.stringify(value)).sort())
+}
+
+/** Whether `value`, found at the assertion's path in `args`, satisfies it. */
+function matches(
+  assertion: ArgAssertion,
+  value: unknown,
+  args: unknown,
+  timeZone: string,
+): boolean {
+  if ('equals' in assertion) return value === assertion.equals
+  if ('oneOf' in assertion) return assertion.oneOf.some((option) => option === value)
+  if ('contains' in assertion) {
+    return (
+      typeof value === 'string' && value.toLowerCase().includes(assertion.contains.toLowerCase())
+    )
+  }
+  if ('length' in assertion) return Array.isArray(value) && value.length === assertion.length
+  if ('sameMembers' in assertion) {
+    return Array.isArray(value) && sortedJson(value) === sortedJson(assertion.sameMembers)
+  }
+  if ('eventId' in assertion) return value === assertion.eventId
+  const temporal = readTemporal(value, timeZone)
+  if ('instant' in assertion) {
+    const expected = Date.parse(assertion.instant)
+    return temporal?.epoch !== undefined
+      ? temporal.epoch === expected
+      : temporal?.wall === wallClock(expected, timeZone)
+  }
+  if ('localDate' in assertion) return temporal?.date === assertion.localDate
+  if ('localDateBetween' in assertion) {
+    const [from, to] = assertion.localDateBetween
+    return temporal?.date !== undefined && from <= temporal.date && temporal.date <= to
+  }
+  if ('localTime' in assertion) {
+    return temporal?.minutes === readTemporal(assertion.localTime, timeZone)!.minutes
+  }
+  if ('durationMinutes' in assertion) {
+    const until = readTemporal(resolvePath(args, assertion.until)[0], timeZone)
+    return minutesBetween(temporal, until) === assertion.durationMinutes
+  }
+  // `exists: true` with a value in hand.
+  return true
+}
+
+/** Why one call fails the assertion, or undefined when it passes. */
+function failureReason(
+  assertion: ArgAssertion,
+  args: unknown,
+  timeZone: string,
+): string | undefined {
+  const values = resolvePath(args, assertion.path)
+  if ('exists' in assertion && !assertion.exists) {
+    return values.length === 0 ? undefined : PATH_PRESENT
+  }
+  if (values.length === 0) return PATH_NOT_FOUND
+  return values.some((value) => matches(assertion, value, args, timeZone)) ? undefined : NO_MATCH
+}
+
+function result(
+  name: string,
+  subject: string | undefined,
+  failures: readonly string[],
+): CheckResult {
+  return {
+    name,
+    pass: failures.length === 0,
+    ...(subject === undefined ? {} : { subject }),
+    ...(failures.length === 0 ? {} : { detail: failures.join('; ') }),
+  }
+}
+
+/**
+ * One result per call count and per assertion of `expect.args`. Every call of
+ * the tool must pass an assertion; a tool the turn did not call has nothing to
+ * assert on, so it yields no assertion result (a call count still fails it).
+ * A refusal is not failed for the calls it did not make.
+ */
+export function checkArgs(
+  evalCase: EvalCase,
+  calls: readonly RecordedToolCall[],
+  refused: boolean,
+): CheckResult[] {
+  const { timeZone } = evalCase.context
+  return Object.entries(evalCase.expect.args).flatMap(([tool, expected]) => {
+    const own = calls.filter((call) => call.name === tool)
+    const counted =
+      expected.calls === undefined
+        ? []
+        : [
+            result(
+              'call-count',
+              tool,
+              own.length === expected.calls || refused
+                ? []
+                : [`${tool}: call count ${own.length}, expected ${expected.calls}`],
+            ),
+          ]
+    if (own.length === 0) return counted
+    const asserted = expected.assert.map((assertion) => {
+      const subject = `${tool}.${assertion.path}`
+      const failures = own.flatMap((call, index) => {
+        const reason = failureReason(assertion, call.args, timeZone)
+        return reason === undefined ? [] : [`${subject} (call ${index + 1}): ${reason}`]
+      })
+      return result(ASSERTION_KINDS[operatorOf(assertion)], subject, failures)
+    })
+    return [...counted, ...asserted]
+  })
+}
+
+interface Interval {
+  readonly start: number
+  readonly end: number
+}
+
+type ContextEvent = EvalCase['context']['events'][number]
+
+/** Where each scheduling tool says its slot is, and which event it moves. */
+interface SlotArgs {
+  readonly start?: unknown
+  readonly end?: unknown
+  readonly target?: unknown
+}
+
+function localDateTime(date: unknown, time: unknown): unknown {
+  return date === undefined || time === undefined ? undefined : `${String(date)}T${String(time)}`
+}
+
+const SLOT_READERS: Readonly<Record<string, (args: Record<string, unknown>) => SlotArgs>> = {
+  proposeEvent: (args) => ({
+    start: localDateTime(args.date, args.start),
+    end: localDateTime(args.date, args.end),
+  }),
+  proposeAction: (args) => ({
+    start: localDateTime(args.date, args.time),
+    target: args.entityId,
+  }),
+  updateEvent: (args) => ({ start: args.startAt, end: args.endAt, target: args.id }),
+}
+
+/** The event's own interval as local wall clock; an all-day event fills its local day. */
+function eventInterval(event: ContextEvent, timeZone: string): Interval | undefined {
+  const start = wallClock(Date.parse(event.startAt), timeZone)
+  if (event.allDay) {
+    const dayStart = start - (start % MS_PER_DAY)
+    return { start: dayStart, end: dayStart + MS_PER_DAY }
+  }
+  return event.endAt === undefined
+    ? undefined
+    : { start, end: wallClock(Date.parse(event.endAt), timeZone) }
+}
+
+/**
+ * The slot a call asks for: 'none' when it names no time, undefined when it
+ * names one this cannot place. A start with no end takes the length of the
+ * event the call moves; an end with no start keeps that event's start.
+ */
+function slotOf(
+  call: RecordedToolCall,
+  evalCase: EvalCase,
+): { readonly slot: Interval | undefined; readonly target: unknown } | 'none' {
+  const reader = SLOT_READERS[call.name]
+  if (reader === undefined || !isRecord(call.args)) return 'none'
+  const asked = reader(call.args)
+  if (asked.start === undefined && asked.end === undefined) return 'none'
+  const { timeZone, events } = evalCase.context
+  const moved = events.find((event) => event.id === asked.target)
+  const own = moved === undefined ? undefined : eventInterval(moved, timeZone)
+  const start =
+    asked.start === undefined
+      ? moved && wallClock(Date.parse(moved.startAt), timeZone)
+      : readTemporal(asked.start, timeZone)?.wall
+  const given = asked.end === undefined ? undefined : readTemporal(asked.end, timeZone)?.wall
+  const end =
+    asked.end === undefined && start !== undefined && own !== undefined
+      ? start + (own.end - own.start)
+      : given
+  const readable = start !== undefined && end !== undefined && start < end
+  return { slot: readable ? { start, end } : undefined, target: asked.target }
+}
+
+/**
+ * `expect.noOverlapWithFixed`: no slot a call proposes or writes may overlap a
+ * fixed event of the context, on half-open intervals (touching is not
+ * overlapping). The first occurrence of a recurring proposal is the slot. The
+ * event a call moves is not compared with itself: moving a fixed event is the
+ * `fixed-events` check's failure.
+ */
+export function checkNoOverlapWithFixed(
+  evalCase: EvalCase,
+  calls: readonly RecordedToolCall[],
+): CheckResult[] {
+  if (!evalCase.expect.noOverlapWithFixed) return []
+  const { timeZone, events } = evalCase.context
+  const failures = calls.flatMap((call) => {
+    const asked = slotOf(call, evalCase)
+    if (asked === 'none') return []
+    const { slot, target } = asked
+    if (slot === undefined) return [`${call.name}: ${SLOT_UNREADABLE}`]
+    const hit = events.some((event) => {
+      const fixed = event.fixed && event.id !== target ? eventInterval(event, timeZone) : undefined
+      return fixed !== undefined && slot.start < fixed.end && fixed.start < slot.end
+    })
+    return hit ? [`${call.name}: ${OVERLAPS}`] : []
+  })
+  return [result('no-overlap-with-fixed', undefined, failures)]
+}

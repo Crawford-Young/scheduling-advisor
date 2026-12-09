@@ -45,3 +45,9 @@ next-env.d.ts
 
 # SDD orchestration scratch
 .superpowers/
+
+# Cy eval results (ledger, recorded turns, grades): never committed
+/evals/cy/results/
+# Cy chat export: `just cy-eval-export` refuses to write inside any work tree, under any name.
+# This line only keeps a copy dropped here by hand out of a commit.
+cy-chats-export*.json

@@ -1,0 +1,70 @@
+import type { SystemModelMessage } from 'ai'
+import { extractText } from '@/lib/chat/message-content'
+
+/**
+ * Pure pieces of the chat request: the stored-history transform and the system
+ * messages. No database, no auth and no env, so the route and anything that
+ * rebuilds the route's request share one implementation.
+ */
+
+export interface Turn {
+  readonly role: 'user' | 'assistant'
+  readonly content: string
+}
+
+/** A stored message row, oldest first. `content` is a string or legacy structured parts. */
+export interface StoredTurn {
+  readonly role: string
+  readonly content: unknown
+}
+
+/**
+ * Stored rows (oldest first) as the turns the model receives.
+ *
+ * Every row goes through extractText: new rows are plain strings, but legacy
+ * rows may carry structured content with dangling proposeEvent tool-call
+ * blocks, and replaying those verbatim makes the Anthropic API reject the
+ * request (tool_use without tool_result). A row that is 100% tool blocks
+ * extracts to '' and is dropped. Adjacent same-role turns are then joined (a
+ * dropped row would otherwise leave two of them adjacent, which the API
+ * rejects), and leading assistant turns are removed: the first non-system
+ * message must be a user turn, and a truncated history window can start on an
+ * assistant one.
+ */
+export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
+  const turns = rows
+    .map((row) => ({ role: row.role as Turn['role'], content: extractText(row.content) }))
+    .filter((turn) => turn.content !== '')
+    .reduce<Turn[]>((acc, turn) => {
+      const last = acc[acc.length - 1]
+      if (last && last.role === turn.role) {
+        acc[acc.length - 1] = { role: last.role, content: `${last.content}\n${turn.content}` }
+      } else {
+        acc.push(turn)
+      }
+      return acc
+    }, [])
+  while (turns.length > 0 && turns[0]!.role === 'assistant') {
+    turns.shift()
+  }
+  return turns
+}
+
+/**
+ * Stable prefix (cached) + volatile context block as two system messages.
+ * Keeping the volatile block OUT of the cached prefix preserves the cache key
+ * across turns; the prefix carries the ephemeral cacheControl flag.
+ */
+export function buildChatInstructions(
+  stableSystem: string,
+  contextBlock: string,
+): SystemModelMessage[] {
+  return [
+    {
+      role: 'system',
+      content: stableSystem,
+      providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+    },
+    { role: 'system', content: contextBlock },
+  ]
+}

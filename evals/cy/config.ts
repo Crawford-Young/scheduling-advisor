@@ -1,0 +1,123 @@
+import { z } from 'zod'
+
+const MAX_CONCURRENCY = 8
+const MAX_RETRIES = 2
+
+/**
+ * The one environment variable the harness reads its provider key from, and
+ * only for a spending run. It is deliberately not the name the provider SDK
+ * and other tooling read by default: setting that one would also steer
+ * everything else in the same shell or session. No other variable is a
+ * fallback, and this is the only place the name is spelled.
+ */
+export const API_KEY_ENV = 'CY_EVAL_ANTHROPIC_KEY'
+
+const REDACTED = '[redacted]'
+
+/** `text` with the key replaced by a marker: the key is never printed, recorded or thrown. */
+export function redactKey(text: string, apiKey: string): string {
+  return text.replaceAll(apiKey, REDACTED)
+}
+
+export const modelPriceSchema = z.strictObject({
+  /** The month these four numbers were read off the provider's price page. */
+  verified: z.string().regex(/^\d{4}-\d{2}$/),
+  /** US dollars per million tokens, by token class. */
+  inputPerMTok: z.number().positive(),
+  outputPerMTok: z.number().positive(),
+  cacheWritePerMTok: z.number().positive(),
+  cacheReadPerMTok: z.number().positive(),
+})
+
+export type ModelPrice = z.infer<typeof modelPriceSchema>
+
+export const evalConfigSchema = z.strictObject({
+  /** Hard stop for everything a results directory spends: measure + sweep + grade. */
+  capUsd: z.number().positive(),
+  /**
+   * Output ceiling per request. The chat route sets none; the eval must,
+   * because the ledger reserves `maxOutputTokens x output price` before every
+   * request. A reply cut short by it (finish reason `length`) is recorded as
+   * outcome `truncated` and is not graded.
+   */
+  maxOutputTokens: z.number().int().positive(),
+  graderMaxOutputTokens: z.number().int().positive(),
+  concurrency: z.number().int().min(1).max(MAX_CONCURRENCY),
+  /** Retries per request after the first try; each one is reserved in the ledger. */
+  maxRetries: z.number().int().min(0).max(MAX_RETRIES),
+  repeats: z.number().int().positive(),
+  measureModel: z.string().min(1),
+  graderModel: z.string().min(1),
+  sweepModels: z.array(z.string().min(1)).min(1),
+  prices: z.record(z.string(), modelPriceSchema.nullable()),
+  /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
+  minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
+})
+
+export type EvalConfig = z.infer<typeof evalConfigSchema>
+
+/** The month the price table and the cache minimums below were read off the published page. */
+const PRICES_VERIFIED = '2026-11'
+
+function price(
+  inputPerMTok: number,
+  outputPerMTok: number,
+  cacheWritePerMTok: number,
+  cacheReadPerMTok: number,
+): ModelPrice {
+  return {
+    verified: PRICES_VERIFIED,
+    inputPerMTok,
+    outputPerMTok,
+    cacheWritePerMTok,
+    cacheReadPerMTok,
+  }
+}
+
+export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
+  capUsd: 100,
+  maxOutputTokens: 8000,
+  graderMaxOutputTokens: 1000,
+  concurrency: 4,
+  maxRetries: 1,
+  repeats: 3,
+  measureModel: 'claude-sonnet-4-6',
+  graderModel: 'claude-opus-4-8',
+  // The first two are the ids in src/lib/ai.ts (a test holds them to it).
+  sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
+  // verified: 2026-11. Source: Anthropic published model pricing, US dollars per
+  // million tokens; 5-minute cache write = 1.25x input; cache read = 0.1x input,
+  // 0.05x on the two 5.5 models. Re-read the published page and move the month
+  // before a run in a later month; never fill a price from memory. A run refuses
+  // to start for any model whose entry is `null`.
+  prices: {
+    'claude-sonnet-4-6': price(3, 15, 3.75, 0.3),
+    'claude-opus-4-8': price(5, 25, 6.25, 0.5),
+    'claude-sonnet-5-5': price(2, 10, 2.5, 0.1),
+    'claude-opus-5-5': price(4, 20, 5, 0.2),
+  },
+  // verified: 2026-11, same source. A prefix shorter than this is sent and billed
+  // as plain input and never cached, so `measure` reports per model whether the
+  // prefix cached.
+  minCacheablePrefixTokens: {
+    'claude-sonnet-4-6': 1024,
+    'claude-opus-4-8': 1024,
+    'claude-sonnet-5-5': 512,
+    'claude-opus-5-5': 512,
+  },
+})
+
+/** The price of every model in `models`, or an error naming the ones with no entry. */
+export function requirePrices(
+  config: EvalConfig,
+  models: readonly string[],
+): Record<string, ModelPrice> {
+  const wanted = [...new Set(models)]
+  const missing = wanted.filter((model) => !config.prices[model])
+  if (missing.length > 0) {
+    throw new Error(
+      `No price entry for: ${missing.join(', ')}. Fill evals/cy/config.ts from the provider's published price page first.`,
+    )
+  }
+  return Object.fromEntries(wanted.map((model) => [model, config.prices[model]!]))
+}

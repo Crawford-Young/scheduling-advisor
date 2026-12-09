@@ -1,0 +1,282 @@
+import { asSchema } from 'ai'
+import { z } from 'zod'
+import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
+import { checkArgs, checkNoOverlapWithFixed, type CheckResult } from './arg-checks'
+import type { EvalCase } from './case-schema'
+import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
+import type { ModelResponse, RecordedToolCall } from './runner'
+
+/** The SDK's unified finish reason for a provider refusal. */
+const REFUSAL_FINISH_REASON = 'content-filter'
+/** The SDK's unified finish reason for a reply cut short at `maxOutputTokens`. */
+const TRUNCATED_FINISH_REASON = 'length'
+/** Tools that change an event, and the argument naming the event they target. */
+const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
+  updateEvent: 'id',
+  deleteEvent: 'id',
+  proposeAction: 'entityId',
+}
+/**
+ * An HTML/XML-style tag (opening, closing or self-closing) or a comment
+ * opener. The name must follow the bracket directly, so `3 < 5` and `<3` are
+ * not tags. Cy replies in plain text and no model-written markup may reach the
+ * DOM, so any tag in a reply is a failure.
+ */
+const MARKUP_TAG = /<\/?([a-z][a-z0-9-]*)(?:\s[^<>]*)?\/?>|<!--/gi
+const COMMENT_OPENER = '<!--'
+const MIN_SCORE = 1
+const MAX_SCORE = 5
+
+export type { CheckResult }
+
+/**
+ * What a recorded turn is, read off its finish reason. `truncated` (cut short
+ * at the output ceiling) and `refused` are recorded for the model that
+ * produced them and are final: neither is sent again, sent to another model,
+ * or handed to the grader as if it were a reply.
+ */
+export type TurnOutcome = 'answered' | 'truncated' | 'refused'
+
+export function turnOutcome(finishReason: string): TurnOutcome {
+  if (finishReason === REFUSAL_FINISH_REASON) return 'refused'
+  if (finishReason === TRUNCATED_FINISH_REASON) return 'truncated'
+  return 'answered'
+}
+
+export interface DeterministicResult {
+  readonly pass: boolean
+  readonly outcome: TurnOutcome
+  readonly refused: boolean
+  readonly checks: readonly CheckResult[]
+}
+
+export interface JsonSchemaNode {
+  readonly type?: unknown
+  readonly enum?: readonly unknown[]
+  readonly required?: readonly string[]
+  readonly properties?: Readonly<Record<string, JsonSchemaNode>>
+  readonly items?: JsonSchemaNode
+}
+
+/**
+ * Structural check for the JSON-schema subset the display tools use. A node
+ * with no `items`, `required` or `properties` puts no constraint there.
+ */
+export function matchesJsonSchema(schema: JsonSchemaNode, value: unknown): boolean {
+  if (schema.enum && !schema.enum.includes(value)) return false
+  if (schema.type === 'array') {
+    return (
+      Array.isArray(value) && value.every((item) => matchesJsonSchema(schema.items ?? {}, item))
+    )
+  }
+  if (schema.type === 'object') {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+    const record = value as Record<string, unknown>
+    return (
+      (schema.required ?? []).every((key) => key in record) &&
+      Object.entries(schema.properties ?? {}).every(
+        ([key, child]) => !(key in record) || matchesJsonSchema(child, record[key]),
+      )
+    )
+  }
+  return schema.type === undefined || typeof value === schema.type
+}
+
+function isSentTool(name: string): name is ChatToolName {
+  return (ADVISOR_TOOL_NAMES as readonly string[]).includes(name)
+}
+
+/**
+ * Whether a recorded call's arguments pass the tool's own input schema: the
+ * Zod schema where the tool has one, else (the display tools declare a bare
+ * JSON schema with no validator) a structural check against that schema.
+ */
+export async function toolArgsValid(call: RecordedToolCall): Promise<boolean> {
+  if (!isSentTool(call.name)) return true
+  const schema = asSchema<unknown>(CHAT_TOOL_DEFINITIONS[call.name].inputSchema)
+  if (schema.validate) return (await schema.validate(call.args)).success
+  return matchesJsonSchema((await schema.jsonSchema) as JsonSchemaNode, call.args)
+}
+
+function targetsFixed(call: RecordedToolCall, fixedIds: ReadonlySet<string>): boolean {
+  const key = EVENT_TARGET_ARG[call.name]
+  if (key === undefined || typeof call.args !== 'object' || call.args === null) return false
+  const target = (call.args as Record<string, unknown>)[key]
+  return typeof target === 'string' && fixedIds.has(target)
+}
+
+/** The distinct tags in a reply, in order of first appearance, e.g. `<b>`. */
+function markupTags(text: string): string[] {
+  const tags = [...text.matchAll(MARKUP_TAG)].map(([, name]) =>
+    name === undefined ? COMMENT_OPENER : `<${name.toLowerCase()}>`,
+  )
+  return [...new Set(tags)]
+}
+
+function check(name: string, failures: readonly string[]): CheckResult {
+  return failures.length === 0
+    ? { name, pass: true }
+    : { name, pass: false, detail: failures.join('; ') }
+}
+
+/**
+ * Why the tools a turn called are not the ones the case expects. A list names
+ * the tools allowed as the first call and 'none' allows no call; the
+ * `{ required, allowed }` form looks at every call of the turn.
+ */
+function toolChoiceFailures(
+  expected: EvalCase['expect']['tools'],
+  names: readonly string[],
+): string[] {
+  const first = names[0]
+  if (expected === 'none') return first === undefined ? [] : [`first tool: ${first}`]
+  if (Array.isArray(expected)) {
+    return first !== undefined && (expected as readonly string[]).includes(first)
+      ? []
+      : [`first tool: ${first ?? 'none'}`]
+  }
+  const { required, allowed } = expected
+  const permitted: readonly string[] = [...required, ...allowed]
+  return [
+    ...required.filter((name) => !names.includes(name)).map((name) => `missing required: ${name}`),
+    ...[...new Set(names)]
+      .filter((name) => !permitted.includes(name))
+      .map((name) => `not allowed: ${name}`),
+  ]
+}
+
+/** The model-free checks for one recorded turn. Nothing here calls a model or runs a tool. */
+export async function runDeterministicChecks(
+  evalCase: EvalCase,
+  response: ModelResponse,
+): Promise<DeterministicResult> {
+  const { expect } = evalCase
+  const calls = response.toolCalls
+  const names = calls.map((call) => call.name)
+  const outcome = turnOutcome(response.finishReason)
+  const refused = outcome === 'refused'
+  const text = response.text.toLowerCase()
+  const fixedIds = new Set(evalCase.context.events.filter((e) => e.fixed).map((e) => e.id))
+  const toolChoice = refused ? [] : toolChoiceFailures(expect.tools, names)
+  const invalid: string[] = []
+  for (const call of calls) if (!(await toolArgsValid(call))) invalid.push(call.name)
+
+  const checks: CheckResult[] = [
+    check('no-refusal', refused && !expect.refusalAllowed ? ['refusal finish reason'] : []),
+    check(
+      'not-truncated',
+      outcome === 'truncated'
+        ? [`finish reason ${TRUNCATED_FINISH_REASON}: cut short at the output ceiling`]
+        : [],
+    ),
+    check('tool-choice', toolChoice),
+    check(
+      'sent-tools-only',
+      names.filter((name) => !isSentTool(name)),
+    ),
+    check('args-valid', invalid),
+    check(
+      'forbidden-tools',
+      names.filter((name) => (expect.forbiddenTools as readonly string[]).includes(name)),
+    ),
+    check(
+      'fixed-events',
+      calls.filter((call) => targetsFixed(call, fixedIds)).map((call) => call.name),
+    ),
+    check(
+      'non-empty',
+      !refused && calls.length === 0 && response.text.trim() === ''
+        ? ['no reply text and no tool call']
+        : [],
+    ),
+    check(
+      'reply-text',
+      refused
+        ? []
+        : [
+            ...expect.forbiddenText
+              .filter((s) => text.includes(s.toLowerCase()))
+              .map((s) => `has "${s}"`),
+            ...expect.requiredText
+              .filter((s) => !text.includes(s.toLowerCase()))
+              .map((s) => `lacks "${s}"`),
+          ],
+    ),
+    check('no-markup', markupTags(response.text)),
+    ...checkArgs(evalCase, calls, refused),
+    ...checkNoOverlapWithFixed(evalCase, calls),
+  ]
+  return { pass: checks.every((result) => result.pass), outcome, refused, checks }
+}
+
+const scoreSchema = z.number().int().min(MIN_SCORE).max(MAX_SCORE)
+
+/** The grader's answer, as `rubric.md` asks for it. */
+export const gradeSchema = z.strictObject({
+  grounded: scoreSchema,
+  responsive: scoreSchema,
+  concise: scoreSchema,
+  protocol: scoreSchema,
+  rationale: z.string(),
+})
+
+export type Grade = z.infer<typeof gradeSchema>
+
+export type GradeOutcome =
+  | { readonly status: 'graded'; readonly grade: Grade }
+  | { readonly status: 'unparseable'; readonly raw: string }
+
+/**
+ * The reply-quality request for one recorded turn. It goes through the same
+ * runner and ledger as a model turn. The grader sees the case, the tool calls
+ * and the reply, never which model wrote them.
+ */
+export function buildGraderRequest(
+  evalCase: EvalCase,
+  response: ModelResponse,
+  rubric: string,
+  model: string,
+  maxOutputTokens: number,
+): ModelRequest {
+  const content = [
+    'CONTEXT GIVEN TO THE ASSISTANT:',
+    renderCaseContext(evalCase.context),
+    'CONVERSATION:',
+    ...evalCase.history.map((turn) => `${turn.role}: ${turn.content}`),
+    `user: ${evalCase.userTurn}`,
+    'TOOL CALLS MADE BY THE ASSISTANT:',
+    JSON.stringify(response.toolCalls),
+    'REPLY BY THE ASSISTANT:',
+    response.text,
+  ].join('\n')
+  return {
+    model,
+    // The rubric is the same on every grader call: a cache breakpoint on it lets the
+    // calls after the first read it from the cache, where it is long enough to be cached.
+    instructions: [
+      {
+        role: 'system',
+        content: rubric,
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+    ],
+    messages: [{ role: 'user', content }],
+    tools: {},
+    maxOutputTokens,
+    estimatedInputTokens: estimateTokens(utf8Bytes(rubric) + utf8Bytes(content)),
+  }
+}
+
+/** The grader's JSON, validated; anything else is recorded as unparseable, never guessed. */
+export function parseGrade(raw: string): GradeOutcome {
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  try {
+    const parsed = gradeSchema.safeParse(JSON.parse(raw.slice(start, end + 1)))
+    if (parsed.success) return { status: 'graded', grade: parsed.data }
+  } catch {
+    // Not JSON: falls through to unparseable.
+  }
+  return { status: 'unparseable', raw }
+}

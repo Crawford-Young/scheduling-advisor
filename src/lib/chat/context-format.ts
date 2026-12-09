@@ -1,0 +1,124 @@
+import { zonedWeekBounds } from '@/lib/weekly-fit'
+
+/**
+ * Pure formatting of the volatile chat context block: no database and no
+ * auth. `context-builder.ts` loads the user's data and renders it through
+ * these, so anything else that needs the same block text shares the format.
+ */
+
+/** Today, the Sunday–Saturday week and the wall-clock formatters, all in one zone. */
+export interface ContextClock {
+  readonly todayStr: string
+  readonly weekRange: string
+  readonly weekStart: Date
+  readonly weekEnd: Date
+  formatDate(instant: Date): string
+  formatTime(instant: Date): string
+}
+
+export function contextClock(now: Date, timezone: string): ContextClock {
+  const dateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone })
+  const timeFormatter = new Intl.DateTimeFormat('en-GB', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  })
+  // The week header, this-week fit and event window all use the viewer's
+  // Sunday–Saturday week in `timezone` (the route passes the tz cookie's
+  // zone, #85), the same bounds the Events page uses (computeWeeklyFit), so
+  // the numbers Cy sees match what the user sees.
+  const { start: weekStart, end: weekEnd } = zonedWeekBounds(now, timezone)
+  const lastDayOfWeek = new Date(weekEnd.getTime() - 1)
+  return {
+    todayStr: dateFormatter.format(now),
+    weekRange: `${dateFormatter.format(weekStart)} – ${dateFormatter.format(lastDayOfWeek)}`,
+    weekStart,
+    weekEnd,
+    formatDate: (instant) => dateFormatter.format(instant),
+    formatTime: (instant) => timeFormatter.format(instant),
+  }
+}
+
+export interface ContextEvent {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date
+  readonly allDay: boolean
+  readonly completed: boolean
+  /** cybond-specs#9: Cy plans around fixed events (stable-prefix rule). */
+  readonly fixed: boolean
+}
+
+export function formatContextEventLine(event: ContextEvent, clock: ContextClock): string {
+  const dateStr = clock.formatDate(event.startAt)
+  const timeStr = event.allDay ? 'all day' : clock.formatTime(event.startAt)
+  const status = event.completed ? 'done' : 'pending'
+  const fixed = event.fixed ? ' [fixed]' : ''
+  return `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}${fixed}`
+}
+
+/** A detail-block summary, indented under its event line. */
+export function formatContextDetailLine(summary: string): string {
+  return `    · ${summary}`
+}
+
+export interface ContextHabit {
+  readonly id: string
+  readonly title: string
+  /** The series pattern label, e.g. from `formatSeriesLabel`. */
+  readonly label: string
+  readonly completed: number
+  readonly target: number | null
+}
+
+/** "target N/wk · this week c/N", or a bare count when the habit has no target. */
+function fitLabel(completed: number, target: number | null): string {
+  return target === null
+    ? `no weekly target · this week ${completed}`
+    : `target ${target}/wk · this week ${completed}/${target}`
+}
+
+export function formatContextHabitLine(habit: ContextHabit): string {
+  const fit = fitLabel(habit.completed, habit.target)
+  return `  [${habit.id}] ${habit.title} — ${habit.label} · ${fit}`
+}
+
+export interface ContextSeries {
+  readonly id: string
+  readonly title: string
+  readonly label: string
+}
+
+export function formatContextSeriesLine(series: ContextSeries): string {
+  return `  [${series.id}] ${series.title} — ${series.label}`
+}
+
+export interface ContextBlockParts {
+  readonly todayStr: string
+  readonly weekRange: string
+  readonly timezone: string
+  readonly balance: number
+  /** Newline-joined lines; an empty string renders as "(none)". */
+  readonly habitLines: string
+  readonly eventLines: string
+  readonly seriesLines: string
+}
+
+export function renderContextBlock(parts: ContextBlockParts): string {
+  return `--- Current Context ---
+Date: ${parts.todayStr}
+Week: ${parts.weekRange}
+Timezone: ${parts.timezone}
+Credits remaining: ${parts.balance}
+
+Habits (tracked series, with this week's progress):
+${parts.habitLines || '  (none)'}
+
+This week's events:
+${parts.eventLines || '  (none)'}
+
+Repeating series (not tracked as habits):
+${parts.seriesLines || '  (none)'}
+--- End Context ---`
+}
