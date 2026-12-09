@@ -17,6 +17,8 @@ import { SESSION_CHECK_IN_ERROR, saveDayCheckInSchema, wholeEventResults } from 
 export type SaveDayCheckInResult = { data: { savedAt: string } } | { error: unknown }
 
 const SAVE_FAILED = 'Failed to save check-in'
+export const EVENT_NOT_FOUND = 'Event not found'
+export const EVENT_HAS_NO_TIME = 'This event has no time'
 
 async function updateStatus(
   userId: string,
@@ -54,9 +56,9 @@ export async function saveDayCheckInFor(
       .from(events)
       .where(and(eq(events.userId, userId), inArray(events.id, ids)))
     const byId = new Map(rows.map((r) => [r.id, r]))
-    if (ids.some((id) => !byId.has(id))) return { error: 'Event not found' }
+    if (ids.some((id) => !byId.has(id))) return { error: EVENT_NOT_FOUND }
     // occurred_at is NOT NULL and keys the weekly measure: an untimed event has no week.
-    if (rows.some((r) => r.startAt === null)) return { error: 'This event has no time' }
+    if (rows.some((r) => r.startAt === null)) return { error: EVENT_HAS_NO_TIME }
 
     const sessionRows = await db
       .select({ eventId: checkIns.eventId })
