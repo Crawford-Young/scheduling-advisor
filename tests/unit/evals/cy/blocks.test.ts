@@ -11,6 +11,7 @@ import {
   main,
   type ProcessHooks,
 } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
@@ -93,7 +94,7 @@ async function run(argv: string[], client?: EvalClient, config: EvalConfig = CON
   const sent: ModelRequest[] = []
   const inner = client ?? { send: async (request) => maximal(request) }
   const code = await main({
-    argv,
+    argv: withVerifiedMeasurement(argv, config),
     env: ENV,
     out: (line) => lines.push(line),
     createClient: () => ({

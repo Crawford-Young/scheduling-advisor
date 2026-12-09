@@ -219,7 +219,11 @@ const measurementSchema = z.object({
   graders: z.record(z.string(), measuredUsageSchema).optional(),
   /** What the served-model check of the run that wrote this file found; absent in older files. */
   probe: z
-    .object({ failures: z.array(z.object({ model: z.string(), reason: z.string() })) })
+    .object({
+      failures: z.array(z.object({ model: z.string(), reason: z.string() })),
+      /** Models whose served model the run verified; absent in older files, so none is verified. */
+      verified: z.array(z.string()).optional(),
+    })
     .optional(),
 })
 
@@ -298,6 +302,10 @@ interface RunContext {
   readonly measurement: Measurement | null
   /** The served-model failures the measurement file records, measured model or not. */
   readonly probeFailures: readonly ServedModelFailure[]
+  /** The models the measurement file records as verified; none without a file or a probe field. */
+  readonly probeVerified: readonly string[]
+  /** The parsed file as written, kept apart from the sizing measurement so graders and probe survive. */
+  readonly rawMeasurement: Measurement | null
   readonly out: (line: string) => void
   /** Appends one JSON line to a file in the results directory. */
   readonly append: (file: string, value: unknown) => void
@@ -631,8 +639,10 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
 /** A file that only records a probe (no usage came back) sizes nothing. */
 function measurementContext(
   measurement: Measurement | null,
-): Pick<RunContext, 'measurement' | 'probeFailures'> {
+): Pick<RunContext, 'measurement' | 'probeFailures' | 'probeVerified' | 'rawMeasurement'> {
   return {
+    rawMeasurement: measurement,
+    probeVerified: measurement?.probe?.verified ?? [],
     measurement:
       measurement !== null && Object.keys(measurement.models).length > 0 ? measurement : null,
     probeFailures: measurement?.probe?.failures ?? [],
@@ -655,9 +665,10 @@ interface ServedModelFailure {
  */
 function servedModelChecks(
   checks: readonly { readonly model: string; readonly records: readonly TaskRecord[] }[],
-): { lines: string[]; failures: ServedModelFailure[] } {
+): { lines: string[]; failures: ServedModelFailure[]; verifiedModels: string[] } {
   const lines: string[] = []
   const failures: ServedModelFailure[] = []
+  const verifiedModels: string[] = []
   for (const { model, records } of checks) {
     const outcomes = records.flatMap((record) =>
       record.response === undefined
@@ -670,9 +681,12 @@ function servedModelChecks(
           ],
     )
     const mismatch = outcomes.find(({ outcome }) => outcome === 'model-mismatch')
-    const verified = outcomes.find(
-      ({ outcome, served }) => outcome === 'answered' && served !== undefined,
-    )
+    // Verified only when every answered reply names the model asked for.
+    const answered = outcomes.filter(({ outcome }) => outcome === 'answered')
+    const verified =
+      answered.length > 0 && answered.every(({ served }) => served !== undefined)
+        ? answered[0]
+        : undefined
     let verdict: string
     let served: string
     if (mismatch !== undefined) {
@@ -682,6 +696,7 @@ function servedModelChecks(
     } else if (verified !== undefined) {
       verdict = 'ok'
       served = verified.served!
+      verifiedModels.push(model)
     } else {
       // An answer that named no model was not verified, so it cannot pass.
       verdict = outcomes.some(({ outcome }) => outcome === 'answered')
@@ -694,7 +709,7 @@ function servedModelChecks(
     }
     lines.push(`Served model check: ${model}: requested ${model}, served ${served} (${verdict})`)
   }
-  return { lines, failures }
+  return { lines, failures, verifiedModels }
 }
 
 async function measureReport(
@@ -740,7 +755,11 @@ async function measureReport(
   }
 
   const armModels = [...new Set([options.measureModel, ...options.sweepModels])]
-  const { lines: checkLines, failures } = servedModelChecks([
+  const {
+    lines: checkLines,
+    failures,
+    verifiedModels,
+  } = servedModelChecks([
     ...armModels.map((model) => ({
       model,
       records: records.filter((record) => record.model === model && record.meta.role !== 'grader'),
@@ -760,6 +779,7 @@ async function measureReport(
   const checked = new Set([...armModels, graderModel])
   const probe = {
     failures: [...ctx.probeFailures.filter(({ model }) => !checked.has(model)), ...failures],
+    verified: [...ctx.probeVerified.filter((model) => !checked.has(model)), ...verifiedModels],
   }
   const measured = turnRecords.flatMap((record) =>
     record.response?.usage ? [record.response.usage] : [],
@@ -775,7 +795,7 @@ async function measureReport(
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
     models: {
-      ...ctx.measurement?.models,
+      ...ctx.rawMeasurement?.models,
       ...(requests.length === 0
         ? {}
         : {
@@ -788,7 +808,7 @@ async function measureReport(
           }),
     },
     graders: {
-      ...ctx.measurement?.graders,
+      ...ctx.rawMeasurement?.graders,
       ...(graderUsage.success ? { [graderModel]: graderUsage.data } : {}),
     },
     probe,
@@ -1720,11 +1740,28 @@ async function run(
     return EXIT_CAP_REACHED
   }
   const failedProbes = ctx.probeFailures
-  if ((options.mode === 'smoke' || options.mode === 'sweep') && failedProbes.length > 0) {
+  const paying = options.mode === 'smoke' || options.mode === 'sweep'
+  if (paying && failedProbes.length > 0) {
     out(
       `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,
     )
     return EXIT_SMOKE_STOP
+  }
+  // Every model the run would pay for must have been verified by measure; checked before any key.
+  const unverified = paying
+    ? [...new Set([...options.sweepModels, config.graderModel])].filter(
+        (model) => !ctx.probeVerified.includes(model),
+      )
+    : []
+  if (unverified.length > 0) {
+    const names = unverified.join(', ')
+    if (options.confirmSpend) {
+      out(
+        `Refused: ${names} ${unverified.length === 1 ? 'has' : 'have'} not been verified by measure (no served-model check passed in the measurement): nothing is sent. Run measure first, on these models.`,
+      )
+      return EXIT_SMOKE_STOP
+    }
+    out(`Would refuse: ${names} not verified by measure; run measure first before --confirm-spend.`)
   }
   if (!options.confirmSpend) {
     out(

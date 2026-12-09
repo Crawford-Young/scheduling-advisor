@@ -5,6 +5,7 @@ import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases } from '../../../../evals/cy/case-schema'
 import { EXIT_CAP_REACHED, EXIT_OK, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import { buildGraderRequest } from '../../../../evals/cy/grading'
 import type { ModelRequest } from '../../../../evals/cy/request'
@@ -109,7 +110,7 @@ async function run(argv: string[], client?: EvalClient, config: EvalConfig = CON
   const sent: ModelRequest[] = []
   const inner = client ?? { send: async (request) => maximal(request) }
   const code = await main({
-    argv,
+    argv: withVerifiedMeasurement(argv, config),
     env: ENV,
     out: (line) => lines.push(line),
     createClient: () => ({
@@ -464,6 +465,7 @@ describe('one fit figure', () => {
         version: 1,
         models: { 'model-a': { prefixCachedOnSecondRequest: false, requests: [request] } },
         graders: { grader: { ...request, inputTokens: 40, outputTokens: 10 } },
+        probe: { failures: [], verified: [...CONFIG.sweepModels, CONFIG.graderModel] },
       }),
     )
     return file

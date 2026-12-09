@@ -19,6 +19,7 @@ import {
   main,
   type ProcessHooks,
 } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, SMOKE_CASES, type EvalConfig } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 import type { ModelResponse } from '../../../../evals/cy/runner'
@@ -124,7 +125,10 @@ function smoke(cases: string, results: string) {
     const lines: string[] = []
     const sent: ModelRequest[] = []
     const code = await main({
-      argv: ['smoke', ...flags, '--cases', cases, '--results', results],
+      argv: withVerifiedMeasurement(
+        ['smoke', ...flags, '--cases', cases, '--results', results],
+        CONFIG,
+      ),
       env: ENV,
       out: (line) => lines.push(line),
       createClient: () => ({
