@@ -398,11 +398,32 @@ describe('src/server/mcp boundary', () => {
     expect(offending.map(relative)).toEqual([])
   })
 
-  it('no MCP file reads a session or the Google services: identity is the actor', () => {
-    const offending = mcpFiles.filter((file) =>
-      importsOf(file).some((specifier) => SESSION_OR_GOOGLE.test(specifier)),
+  it('isMcp names the files under src/server/mcp and no others', () => {
+    expect(isMcp(MCP_SERVER)).toBe(true)
+    expect(mcpFiles.every(isMcp)).toBe(true)
+    expect(isMcp(path.join(CORE_DIR, 'events.ts'))).toBe(false)
+    expect(isMcp(MCP_DIR)).toBe(false)
+    expect(isMcp(`${MCP_DIR}-other${path.sep}server.ts`)).toBe(false)
+  })
+
+  it('no MCP file reaches a session read or the Google services, however far down: identity is the actor', () => {
+    expect(AUTH_FILES.some((file) => existsSync(file))).toBe(true)
+    expect(existsSync(SERVICES_DIR)).toBe(true)
+    const offending = mcpFiles.flatMap((file) =>
+      [...walkFrom(file).bundled]
+        .filter((reached) => AUTH_FILES.includes(reached) || isService(reached))
+        .map((reached) => `${relative(file)} -> ${relative(reached)}`),
     )
-    expect(offending.map(relative)).toEqual([])
+    expect(offending).toEqual([])
+  })
+
+  it('no MCP file reaches a server action, which would read a session', () => {
+    const offending = mcpFiles.flatMap((file) =>
+      [...walkFrom(file).serverReferences].map(
+        (action) => `${relative(file)} -> ${relative(action)}`,
+      ),
+    )
+    expect(offending).toEqual([])
   })
 
   it('no MCP file reaches the profile queries, the only cross-user reads', () => {
@@ -419,16 +440,22 @@ describe('src/server/mcp boundary', () => {
     expect(offending).toEqual([])
   })
 
-  it('no server-action file imports src/server/mcp: an action could name its own actor', () => {
-    const offending = serverActionFiles.filter((file) =>
-      importsOf(file).some((specifier) => resolveSpecifier(file, specifier).some(isMcp)),
+  it('no server-action file reaches src/server/mcp, however far down: an action could name its own actor', () => {
+    const offending = serverActionFiles.flatMap((file) =>
+      [...walkFrom(file).bundled]
+        .filter(isMcp)
+        .map((mcp) => `${relative(file)} -> ${relative(mcp)}`),
     )
-    expect(offending.map(relative)).toEqual([])
+    expect(offending).toEqual([])
   })
 })
 
 const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
 const MCP_SERVER = path.join(MCP_DIR, 'server.ts')
+const SERVICES_DIR = path.join(SRC, 'server', 'services')
+const isService = (file: string): boolean => file.startsWith(SERVICES_DIR + path.sep)
+/** Every file `@/auth` could name. */
+const AUTH_FILES = resolveSpecifier(MCP_SERVER, '@/auth')
 const ACTION_FIXTURE = path.join(SRC, 'server', 'actions', 'fixture.ts')
 const CLIENT_FIXTURE = path.join(SRC, 'components', 'fixture.tsx')
 const CORE_EVENTS = path.join(CORE_DIR, 'events.ts')

@@ -33,8 +33,13 @@ import {
   getScheduleFor,
   searchEventsFor,
 } from '@/server/core/reads'
+import { SITE_URL } from '@/lib/site-routes'
 import { MCP_SCOPES, type McpActor, type McpScope } from '@/server/mcp/actor'
-import { MCP_SERVER_INSTRUCTIONS, createMcpServer } from '@/server/mcp/server'
+import {
+  MCP_SERVER_INSTRUCTIONS,
+  PLAN_INACTIVE_MESSAGE,
+  createMcpServer,
+} from '@/server/mcp/server'
 
 const USER_A = 'user-a'
 
@@ -138,8 +143,7 @@ const B_EVENT = '22222222-2222-4222-8222-222222222222'
 const A_SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const A_ZONE = 'America/New_York'
 const RANGE = { from: '2026-12-01', to: '2026-12-07' }
-const PLAN_INACTIVE =
-  "Your Cybond plan isn't active, so this connection is paused. Renew at https://cybond.crawfordyoung.dev/upgrade."
+const PLAN_INACTIVE = `Your Cybond plan isn't active, so this connection is paused. Renew at ${SITE_URL}/upgrade.`
 
 const EVENT = {
   id: A_EVENT,
@@ -482,10 +486,26 @@ describe('tools/call', () => {
       data: { ...SCHEDULE, events: [{ ...EVENT, visibility: 'LEAKED-VALUE' }] },
     } as never)
     const reply = await callTool('get_schedule', RANGE)
-    expect(reply.isError).toBe(true)
-    expect(reply.structuredContent).toBeUndefined()
-    expect(JSON.stringify(reply)).not.toContain('LEAKED-VALUE')
+    expect(reply).toEqual({ content: [{ type: 'text', text: READ_FAILED }], isError: true })
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER_A, tool: 'get_schedule', outcome: 'error' },
+      'MCP tool call',
+    )
   })
+
+  // get_day_ratings rebuilds its answer key by key, so an extra key is dropped, not refused.
+  it.each(TABLE.filter(([name]) => name !== 'get_day_ratings'))(
+    '%s answers the fixed failure, and names no key, for a result its schema does not allow',
+    async (name, toolCase) => {
+      toolCase.core.mockResolvedValue({ data: { ...toolCase.data, email: 'LEAK@example.test' } })
+      const reply = await callTool(name, toolCase.args)
+      expect(reply).toEqual({ content: [{ type: 'text', text: READ_FAILED }], isError: true })
+      expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+        { userId: USER_A, tool: name, outcome: 'error' },
+        'MCP tool call',
+      )
+    },
+  )
 
   it('answers a JSON-RPC error for a tool that does not exist', async () => {
     const reply = await (await connect()).request('tools/call', { name: 'delete_everything' })
@@ -513,7 +533,7 @@ describe('identity', () => {
     expect(getEventFor).toHaveBeenCalledExactlyOnceWith(USER_A, { id: B_EVENT })
     expect(reply).toEqual({ content: [{ type: 'text', text: 'Not found' }], isError: true })
     expect(logger.info).toHaveBeenCalledExactlyOnceWith(
-      { userId: USER_A, tool: 'get_event', outcome: 'error' },
+      { userId: USER_A, tool: 'get_event', outcome: 'refused' },
       'MCP tool call',
     )
   })
@@ -572,6 +592,13 @@ describe('scopes', () => {
 describe('a lapsed plan', () => {
   const LAPSED = { ...ACTOR, planActive: false }
 
+  it('names the upgrade page on the one canonical origin', () => {
+    expect(PLAN_INACTIVE_MESSAGE).toBe(PLAN_INACTIVE)
+    expect(PLAN_INACTIVE_MESSAGE).toBe(
+      "Your Cybond plan isn't active, so this connection is paused. Renew at https://cybond.crawfordyoung.dev/upgrade.",
+    )
+  })
+
   it.each(TABLE)('%s answers the paused message and reads nothing', async (name, toolCase) => {
     const reply = await callTool(name, toolCase.args, LAPSED)
     expect(reply).toEqual({ content: [{ type: 'text', text: PLAN_INACTIVE }], isError: true })
@@ -597,6 +624,20 @@ describe('a core error', () => {
     toolCase.core.mockResolvedValue({ error: READ_FAILED })
     const reply = await callTool(name, toolCase.args)
     expect(reply).toEqual({ content: [{ type: 'text', text: READ_FAILED }], isError: true })
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER_A, tool: name, outcome: 'error' },
+      'MCP tool call',
+    )
+  })
+
+  it('answers the fixed failure, not the text, for a core sentence it does not know', async () => {
+    vi.mocked(getEventFor).mockResolvedValue({ error: 'relation "events" SECRET' })
+    const reply = await callTool('get_event', { id: A_EVENT })
+    expect(reply).toEqual({ content: [{ type: 'text', text: READ_FAILED }], isError: true })
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER_A, tool: 'get_event', outcome: 'error' },
+      'MCP tool call',
+    )
   })
 
   it('answers the core’s validation errors as text the model can act on', async () => {
@@ -609,6 +650,10 @@ describe('a core error', () => {
     expect(textOf(reply)).toBe(
       'Invalid input: {"formErrors":["The range may cover at most 31 days"],"fieldErrors":{}}',
     )
+    expect(logger.info).toHaveBeenCalledExactlyOnceWith(
+      { userId: USER_A, tool: 'get_schedule', outcome: 'invalid_input' },
+      'MCP tool call',
+    )
   })
 
   it('answers the fixed read failure if the core ever throws, and never the thrown text', async () => {
@@ -616,8 +661,29 @@ describe('a core error', () => {
     const reply = await callTool('get_event', { id: A_EVENT })
     expect(reply).toEqual({ content: [{ type: 'text', text: READ_FAILED }], isError: true })
     expect(vi.mocked(logger.info).mock.calls).toEqual([
-      [{ userId: USER_A, tool: 'get_event', outcome: 'error' }, 'MCP tool call'],
+      [
+        { userId: USER_A, tool: 'get_event', outcome: 'error', errorName: 'Error' },
+        'MCP tool call',
+      ],
     ])
+  })
+
+  it('logs the class of what was thrown, or unknown when it is not an error', async () => {
+    vi.mocked(getEventFor).mockRejectedValueOnce(new TypeError('SECRET TITLE'))
+    await callTool('get_event', { id: A_EVENT })
+    vi.mocked(getEventFor).mockRejectedValueOnce('SECRET TITLE')
+    await callTool('get_event', { id: A_EVENT })
+    expect(vi.mocked(logger.info).mock.calls).toEqual([
+      [
+        { userId: USER_A, tool: 'get_event', outcome: 'error', errorName: 'TypeError' },
+        'MCP tool call',
+      ],
+      [
+        { userId: USER_A, tool: 'get_event', outcome: 'error', errorName: 'unknown' },
+        'MCP tool call',
+      ],
+    ])
+    expect(JSON.stringify(vi.mocked(logger.info).mock.calls)).not.toContain('SECRET')
   })
 })
 
