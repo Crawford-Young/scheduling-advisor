@@ -1473,6 +1473,63 @@ describe('another user’s rows, refused by the statement’s own user_id (the c
     },
   )
 
+  it('getWriteTargetFor: their series, and their fixed occurrence in the owner’s, do not count', async () => {
+    const theirSeries = await seedSeries({ fixed: true }, OTHER)
+    const inTheirs = await seedEvent({ seriesId: theirSeries })
+    const seriesId = await seedSeries()
+    const named = await seedEvent({ seriesId })
+    await seedEvent({ seriesId, fixed: true }, OTHER)
+
+    expect(await getWriteTargetFor(OWNER, { id: inTheirs.id, scope: 'series' })).toEqual({
+      error: NOT_FOUND,
+    })
+    expect(await getWriteTargetFor(OWNER, { id: named.id, scope: 'series' })).toEqual({
+      data: { seriesId, fixed: false },
+    })
+  })
+
+  it.each(OPTIONS)(
+    'updateSeriesOccurrencesFor %s: their event, and the owner’s event in their series, are not found',
+    async (_what, options) => {
+      const seriesId = await seedSeries()
+      const theirs = await seedEvent({ seriesId }, OTHER)
+      const theirSeries = await seedSeries({}, OTHER)
+      const inTheirs = await seedEvent({ seriesId: theirSeries })
+      const before = [await seriesRowOf(seriesId), await seriesRowOf(theirSeries)]
+      const fields = { title: 'Changed' }
+
+      for (const eventId of [theirs.id, inTheirs.id]) {
+        expect(await updateSeriesOccurrencesFor(OWNER, { eventId, fields }, options)).toEqual({
+          error: NOT_FOUND,
+        })
+      }
+
+      expect([await seriesRowOf(seriesId), await seriesRowOf(theirSeries)]).toEqual(before)
+      expect(await eventRow(theirs.id)).toEqual(theirs)
+      expect(await eventRow(inTheirs.id)).toEqual(inTheirs)
+    },
+  )
+
+  it('with unlessFixed, their fixed row planted in the owner’s series does not close it', async () => {
+    const seriesId = await seedSeries()
+    const named = await seedEvent({ seriesId, startAt: hoursFromNow(24), endAt: hoursFromNow(25) })
+    const theirs = await seedEvent({ seriesId, fixed: true }, OTHER)
+    const fields = { title: 'Changed' }
+
+    expect(
+      await updateSeriesOccurrencesFor(OWNER, { eventId: named.id, fields }, UNLESS_FIXED),
+    ).toEqual({ data: { count: 1 } })
+    expect(await seriesRowOf(seriesId)).toMatchObject(fields)
+    expect(
+      await deleteSeriesFor(OWNER, { id: seriesId, mode: 'deleteFuture' }, UNLESS_FIXED),
+    ).toEqual({ data: { success: true } })
+
+    expect(await seriesExists(seriesId)).toBe(false)
+    expect(await eventRow(named.id)).toBeUndefined()
+    // Past, so neither statement reached it; the foreign key emptied its series.
+    expect(await eventRow(theirs.id)).toMatchObject({ userId: OTHER, fixed: true, seriesId: null })
+  })
+
   it('log_check_in: the upsert does not replace their answer planted on the event', async () => {
     const event = await seedEvent()
     await seedCheckIn({ ...event, userId: OTHER }, SKIPPED)
