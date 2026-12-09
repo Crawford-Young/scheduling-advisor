@@ -43,6 +43,8 @@ export const FIXED_DIDNT_ERROR =
 export const COMPLETED_DIDNT_ERROR =
   'This event is marked as done, so it cannot be marked as not done from here.'
 const COMPLETED = 'completed'
+/** The status of a whole-event result that stands for a `didnt` (`wholeEventResults`). */
+const SKIPPED = 'skipped'
 /**
  * How long after an event ended a caller held to the window may still check
  * it in: the same reach back as a day rating.
@@ -74,8 +76,12 @@ export interface CheckInOptions {
    * A third rule comes with them, unless `reopenCompleted` lifts it:
    *
    * - The completed rule (`COMPLETED_DIDNT_ERROR`), for a `didnt` only: refuse
-   *   an event whose status is `completed`. A `did`, and a `didnt` on an
-   *   event that is still pending, are saved: the status does not go down.
+   *   an event whose status is `completed`, or whose saved whole-event answer
+   *   is a `did` (the app writes the answer, then the status, so a `did` can
+   *   sit under a status that is still `pending`). A `did`, and a `didnt` on
+   *   a pending event with no saved `did`, are saved: nothing goes down. The
+   *   status half is in the status UPDATE's WHERE, the answer half in the
+   *   upsert's own.
    *
    * A third argument, never a key of `input`: no `'use server'` wrapper
    * passes it, so the app's save is exactly what it was.
@@ -83,8 +89,8 @@ export interface CheckInOptions {
   readonly unattended?: boolean
   /**
    * Read only beside `unattended`: let a `didnt` set a completed event back
-   * to `pending`. Only exactly `true` lifts the completed rule, so an
-   * unattended caller that says nothing is held to it. The window and the
+   * to `pending`, or replace a saved `did`. Only exactly `true` lifts the
+   * completed rule, so an unattended caller that says nothing is held to it. The window and the
    * fixed rule are not lifted. The MCP tool passes it only for a grant that
    * may change events (`cybond.write`).
    */
@@ -114,6 +120,10 @@ interface EventFlags {
 }
 
 interface EventStatus {
+  readonly status: string
+}
+
+interface SavedResult {
   readonly status: string
 }
 
@@ -170,6 +180,41 @@ function notCompleted(): SQL {
   return ne(events.status, COMPLETED)
 }
 
+/**
+ * Whether a saved whole-event answer is a `did`: its one result is anything
+ * but `skipped`. Results with nothing in them cannot be read as a `didnt`.
+ */
+function isSavedDid(results: readonly SavedResult[]): boolean {
+  return results[0]?.status !== SKIPPED
+}
+
+/**
+ * The same rule as `isSavedDid`, negated, as a condition inside the upsert: a
+ * row is replaced when it holds a `didnt`, or when the new answer is a `did`.
+ * Fixed text, no value of the caller's.
+ */
+function keepsSavedDid(): SQL {
+  return sql.raw(
+    `("check_ins"."results" -> 0 ->> 'status' = '${SKIPPED}' or excluded.results -> 0 ->> 'status' <> '${SKIPPED}')`,
+  )
+}
+
+/** Whether a `didnt` would replace a saved whole-event `did` of one of `ids`. */
+async function anySavedDid(userId: string, ids: readonly string[]): Promise<boolean> {
+  if (ids.length === 0) return false
+  const saved = await db
+    .select({ results: checkIns.results })
+    .from(checkIns)
+    .where(
+      and(
+        eq(checkIns.userId, userId),
+        inArray(checkIns.eventId, [...ids]),
+        isNull(checkIns.routeId),
+      ),
+    )
+  return saved.some((row) => isSavedDid(row.results))
+}
+
 /** The conditions a `didnt`'s UPDATE carries on top of the window. */
 function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
   return [notFixedAndSweepable(), ...(rules.keepCompleted ? [notCompleted()] : [])]
@@ -210,12 +255,14 @@ interface CheckedInEvent {
 /**
  * Upserts one route-less `check_ins` row per entry and answers whether every
  * one was written. Each entry's event must be in `byId`, with a start time.
+ * With `keepDid` a `didnt` does not replace a saved `did`: that row is skipped.
  */
 async function saveAnswers(
   userId: string,
   entries: SaveDayCheckInInput['entries'],
   byId: ReadonlyMap<string, CheckedInEvent>,
   now: Date,
+  keepDid: boolean,
 ): Promise<boolean> {
   const written = await db
     .insert(checkIns)
@@ -244,7 +291,11 @@ async function saveAnswers(
       },
       // Only the caller's own day rows: a session check-in (with a route)
       // that landed after the caller's read is skipped, and the count catches it.
-      setWhere: and(eq(checkIns.userId, userId), isNull(checkIns.routeId)),
+      setWhere: and(
+        eq(checkIns.userId, userId),
+        isNull(checkIns.routeId),
+        ...(keepDid ? [keepsSavedDid()] : []),
+      ),
     })
     .returning({ id: checkIns.id })
   return written.length === entries.length
@@ -263,8 +314,8 @@ function revalidateCheckIns(): void {
  * session check-in refuses the whole save. Every failure is `{ error }`, never
  * a throw. With `unattended` (`CheckInOptions`) an event outside the
  * check-in window refuses the whole save too, and so does a `didnt` on a
- * fixed event that is not tracked, or on a completed event unless
- * `reopenCompleted` allows it.
+ * fixed event that is not tracked, or on an event that is completed or holds
+ * a saved `did` unless `reopenCompleted` allows it.
  */
 export async function saveDayCheckInFor(
   userId: string,
@@ -308,8 +359,9 @@ export async function saveDayCheckInFor(
     if (held !== null) {
       if (rows.some((r) => outsideWindow(r, held.window))) return { error: CHECK_IN_WINDOW_ERROR }
       if (didnt.some((id) => fixedAndSweepable(byId.get(id)!))) return { error: FIXED_DIDNT_ERROR }
-      if (held.keepCompleted && didnt.some((id) => isCompleted(byId.get(id)!))) {
-        return { error: COMPLETED_DIDNT_ERROR }
+      if (held.keepCompleted) {
+        if (didnt.some((id) => isCompleted(byId.get(id)!))) return { error: COMPLETED_DIDNT_ERROR }
+        if (await anySavedDid(userId, didnt)) return { error: COMPLETED_DIDNT_ERROR }
       }
     }
 
@@ -329,7 +381,7 @@ export async function saveDayCheckInFor(
       // The app's order: the answer, then the status. Same rule as saveCheckIn:
       // did → completed, didn't → pending. neon-http has no transactions; a
       // re-save repairs a status update that failed here.
-      if (!(await saveAnswers(userId, entries, byId, now))) return { error: SAVE_FAILED }
+      if (!(await saveAnswers(userId, entries, byId, now, false))) return { error: SAVE_FAILED }
       await updateStatus(userId, did, COMPLETED, now, null)
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
@@ -344,9 +396,10 @@ export async function saveDayCheckInFor(
         revalidateCheckIns()
         return { error: CHECK_IN_WINDOW_ERROR }
       }
-      // The status is written by now. An answer that is not (a session check-in
-      // landed since the read) is a failure, and a re-save repairs it.
-      if (!(await saveAnswers(userId, entries, byId, now))) {
+      // The status is written by now. An answer that is not (a session
+      // check-in landed since the read, or a `did` this save may not replace)
+      // is a failure.
+      if (!(await saveAnswers(userId, entries, byId, now, held.keepCompleted))) {
         revalidateCheckIns()
         return { error: SAVE_FAILED }
       }

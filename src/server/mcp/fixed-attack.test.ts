@@ -41,7 +41,12 @@ import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
-import { FIXED_EVENT_MESSAGE, WRITE_TOOLS } from '@/server/mcp/write-tools'
+import {
+  FIXED_EVENT_MESSAGE,
+  REOPEN_SCOPE_MESSAGE,
+  WRITE_FAILED,
+  WRITE_TOOLS,
+} from '@/server/mcp/write-tools'
 
 const USER = 'user-a'
 /** The event the agent names: an occurrence of the series that is not fixed. */
@@ -349,5 +354,86 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     // The UPDATE ran first and matched no row, so the answer was never saved.
     expect(statements('insert')).toEqual([])
     expect(statements('update')).toHaveLength(1)
+  })
+})
+
+// The app's save writes the answer, then the status, with no transaction, so a
+// saved `did` can sit under a status that is still `pending`. A grant that may
+// not change events must not use that moment to take the `did` down.
+describe('a didnt from a grant without cybond.write does not replace a saved did', () => {
+  const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+  const PENDING_EVENT = '33333333-3333-4333-8333-333333333333'
+  const SAVED_DID = [{ itemId: '__event__', status: 'done' }]
+  const SAVED_ANSWERS = [
+    'select "results" from "check_ins" where ("check_ins"."user_id" = ?',
+    ' and "check_ins"."event_id" in (?) and "check_ins"."route_id" is null)',
+  ].join('')
+  const OWN_DAY_ROW = '"check_ins"."user_id" = ? and "check_ins"."route_id" is null'
+  /** What that grant's upsert carries: a `didnt` never replaces a saved `did`. */
+  const KEEPS_SAVED_DID = [
+    `("check_ins"."results" -> 0 ->> 'status' = 'skipped'`,
+    ` or excluded.results -> 0 ->> 'status' <> 'skipped')`,
+  ].join('')
+
+  /** A pending event that ended yesterday, with the saved whole-event answer the read finds. */
+  function pendingEvent(saved: unknown[] | null) {
+    return ({ sql }: Call): unknown[][] => {
+      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+        const start = fromNow(-MS_PER_DAY)
+        const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
+        return [[PENDING_EVENT, null, start, end, false, false, 'pending']]
+      }
+      if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
+      if (sql.startsWith('select "results" from "check_ins"'))
+        return saved === null ? [] : [[saved]]
+      if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
+      return sql.startsWith('update "events"') ? [[PENDING_EVENT]] : []
+    }
+  }
+
+  async function logDidnt(actor: McpActor): Promise<unknown> {
+    return tool('log_check_in').run(actor, { eventId: PENDING_EVENT, answer: 'didnt' })
+  }
+
+  it('the did is saved and the status is not yet: refused by scope, nothing written', async () => {
+    proxy.respond = pendingEvent(SAVED_DID)
+
+    expect(await logDidnt(CHECKINS_ONLY)).toEqual({
+      outcome: 'refused',
+      message: REOPEN_SCOPE_MESSAGE,
+    })
+    expect(statements('insert')).toEqual([])
+    expect(statements('update')).toEqual([])
+    expect(statements('delete')).toEqual([])
+    // The saved answer was read for the actor's own event, and for no one else's.
+    const read = proxy.calls.find((call) => call.sql.startsWith('select "results"'))
+    expect(shape(read!.sql)).toBe(SAVED_ANSWERS)
+    expect(read!.params).toEqual([USER, PENDING_EVENT])
+  })
+
+  it('with no did saved the didnt goes through, and its upsert carries the rule itself', async () => {
+    proxy.respond = pendingEvent(null)
+
+    expect(await logDidnt(CHECKINS_ONLY)).toMatchObject({ outcome: 'ok' })
+    const [upsert] = statements('insert')
+    expect(upsert).toContain(
+      ` on conflict ("event_id") do update set "series_id" = excluded.series_id, "occurred_at" = excluded.occurred_at, "results" = excluded.results, "updated_at" = ? where (${OWN_DAY_ROW} and ${KEEPS_SAVED_DID}) returning "id"`,
+    )
+  })
+
+  it('a did the app saved after the read is not replaced: the upsert writes no row', async () => {
+    const reads = pendingEvent(null)
+    proxy.respond = (call) => (call.sql.startsWith('insert into "check_ins"') ? [] : reads(call))
+
+    expect(await logDidnt(CHECKINS_ONLY)).toEqual({ outcome: 'error', message: WRITE_FAILED })
+  })
+
+  it('a grant with cybond.write may: no read of the answer, no rule in its upsert', async () => {
+    proxy.respond = pendingEvent(SAVED_DID)
+
+    expect(await logDidnt(ACTOR)).toMatchObject({ outcome: 'ok' })
+    expect(statements('select "results"')).toEqual([])
+    const [upsert] = statements('insert')
+    expect(upsert).toContain(` where (${OWN_DAY_ROW}) returning "id"`)
   })
 })

@@ -794,3 +794,166 @@ describe('saveDayCheckInFor with unattended: a didnt on a completed event', () =
     },
   )
 })
+
+// The app's save writes the answer, then the status, with no transaction: a
+// saved `did` can sit under a status that is still `pending`. The completed
+// rule therefore reads the saved answer too, and the upsert carries it.
+describe('saveDayCheckInFor with unattended: a didnt over a saved did answer', () => {
+  const NOW = new Date('2026-12-09T12:00:00.000Z')
+  const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+  const UNATTENDED = { unattended: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const DIDNT = { entries: [{ eventId: EVENT_ID, answer: 'didnt' }] }
+  const SAVED_DID = [{ itemId: '__event__', status: 'done', note: 'Felt good' }]
+  const SAVED_DIDNT = [{ itemId: '__event__', status: 'skipped' }]
+  const PENDING = { seriesId: null, startAt: START, endAt: END, fixed: false, tracked: false }
+  /** A `didnt` never replaces a saved `did`, as it must read inside the upsert. */
+  const KEEPS_SAVED_DID = {
+    op: 'raw',
+    text: `("check_ins"."results" -> 0 ->> 'status' = 'skipped' or excluded.results -> 0 ->> 'status' <> 'skipped')`,
+  }
+  const OWN_DAY_ROW = [
+    { op: 'eq', col: 'checkIns.userId', val: USER_B },
+    { op: 'isNull', col: 'checkIns.routeId' },
+  ]
+  /** The read of the saved whole-event answers of `ids`, bound to the user. */
+  const savedAnswersOf = (ids: readonly string[]): unknown => ({
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'checkIns.userId', val: USER_B },
+      { op: 'inArray', col: 'checkIns.eventId', val: ids },
+      { op: 'isNull', col: 'checkIns.routeId' },
+    ],
+  })
+
+  /** The event is pending; its saved whole-event answer is `results`, or there is none. */
+  function saved(results: unknown): void {
+    mockEventWhere.mockResolvedValue([{ ...PENDING, id: EVENT_ID, status: 'pending' }])
+    mockCheckInWhere.mockResolvedValueOnce(results === null ? [] : [{ eventId: EVENT_ID, results }])
+  }
+  function expectNothingWritten(): void {
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('is refused as a completed event is, before anything is written', async () => {
+    saved(SAVED_DID)
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: COMPLETED_DIDNT_ERROR,
+    })
+    expectNothingWritten()
+    expect(mockCheckInWhere).toHaveBeenNthCalledWith(1, savedAnswersOf([EVENT_ID]))
+    // The session check-in guard comes after it, and is not read.
+    expect(mockCheckInWhere).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['a saved didnt', SAVED_DIDNT],
+    ['no saved answer', null],
+  ])('a didnt over %s is saved', async (_what, results) => {
+    saved(results)
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toHaveProperty('data')
+    expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+    expect(mockInsert).toHaveBeenCalledTimes(1)
+  })
+
+  it('a saved answer with no result in it is refused: it cannot be read as a didnt', async () => {
+    saved([])
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: COMPLETED_DIDNT_ERROR,
+    })
+    expectNothingWritten()
+  })
+
+  it('the upsert carries the rule itself: a did saved after the read is not replaced', async () => {
+    saved(null)
+    // The app saved a `did` after the read: the upsert skips that row.
+    mockReturning.mockResolvedValue([])
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, UNATTENDED)).toEqual({
+      error: 'Failed to save check-in',
+    })
+    expect(mockOnConflict).toHaveBeenCalledWith(
+      expect.objectContaining({ setWhere: { op: 'and', args: [...OWN_DAY_ROW, KEEPS_SAVED_DID] } }),
+    )
+  })
+
+  it('reads the saved answers of the didnt entries alone', async () => {
+    mockEventWhere.mockResolvedValue([
+      { ...PENDING, id: EVENT_ID, status: 'completed' },
+      { ...PENDING, id: OTHER, status: 'pending' },
+    ])
+    mockUpdateReturning.mockResolvedValue([{ id: 'one row per UPDATE' }])
+    mockReturning.mockResolvedValue([{ id: 'c1' }, { id: 'c2' }])
+
+    const result = await saveDayCheckInFor(
+      USER_B,
+      {
+        entries: [
+          { eventId: EVENT_ID, answer: 'did' },
+          { eventId: OTHER, answer: 'didnt' },
+        ],
+      },
+      UNATTENDED,
+    )
+
+    expect(result).toHaveProperty('data')
+    expect(mockCheckInWhere).toHaveBeenNthCalledWith(1, savedAnswersOf([OTHER]))
+  })
+
+  it('a did reads no saved answer: it takes nothing down', async () => {
+    mockEventWhere.mockResolvedValue([{ ...PENDING, id: EVENT_ID, status: 'pending' }])
+
+    expect(await saveDayCheckInFor(USER_B, INPUT, UNATTENDED)).toHaveProperty('data')
+    // The session check-in guard's read, and no other.
+    expect(mockCheckInWhere).toHaveBeenCalledTimes(1)
+    expect(mockCheckInWhere).not.toHaveBeenCalledWith(savedAnswersOf([EVENT_ID]))
+  })
+
+  it('with reopenCompleted the didnt is saved: no read of the answer, no condition in the upsert', async () => {
+    mockEventWhere.mockResolvedValue([{ ...PENDING, id: EVENT_ID, status: 'pending' }])
+    // Were the saved answer read, this would be it.
+    mockCheckInWhere.mockResolvedValueOnce([])
+
+    expect(await saveDayCheckInFor(USER_B, DIDNT, MAY_REOPEN)).toHaveProperty('data')
+    expect(mockCheckInWhere).toHaveBeenCalledTimes(1)
+    expect(mockCheckInWhere).not.toHaveBeenCalledWith(savedAnswersOf([EVENT_ID]))
+    expect(mockOnConflict).toHaveBeenCalledWith(
+      expect.objectContaining({ setWhere: { op: 'and', args: OWN_DAY_ROW } }),
+    )
+  })
+
+  it.each([undefined, {}, { unattended: false }])(
+    'the app’s save is what it was: a person can answer didnt over their own did (%o)',
+    async (options) => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      mockEventWhere.mockResolvedValue([{ ...PENDING, id: EVENT_ID, status: 'pending' }])
+
+      const result =
+        options === undefined
+          ? await saveDayCheckInFor(USER_B, DIDNT)
+          : await saveDayCheckInFor(USER_B, DIDNT, options)
+
+      expect(result).toHaveProperty('data')
+      expect(mockCheckInWhere).toHaveBeenCalledTimes(1)
+      expect(mockCheckInWhere).not.toHaveBeenCalledWith(savedAnswersOf([EVENT_ID]))
+      expect(mockOnConflict).toHaveBeenCalledWith(
+        expect.objectContaining({ setWhere: { op: 'and', args: OWN_DAY_ROW } }),
+      )
+    },
+  )
+})
