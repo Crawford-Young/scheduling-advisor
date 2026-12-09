@@ -185,8 +185,8 @@ export interface SpendLedger extends LedgerView {
    * alone admits a request, so no hold, granted or refused, lets one past the cap.
    */
   holdBlock(label: string, turnsMicro: number, gradingMicro: number, marginMicro: number): boolean
-  /** Gives back `microUsd` of a hold, or all of it when no amount is named. */
-  releaseHold(kind: HoldKind, label: string, microUsd?: number): void
+  /** Gives back all of a hold. */
+  releaseHold(kind: HoldKind, label: string): void
   /** Replaces a reservation with the billed cost: priced usage, else the worst case. */
   settle(reservation: Reservation, usage: TokenUsage | undefined): LedgerEntry
   /**
@@ -548,8 +548,8 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       persist(`hold:${label}`)
       return true
     },
-    releaseHold(kind, label, microUsd) {
-      holds.set(kind, label, microUsd === undefined ? 0 : holds.held(kind, label) - microUsd)
+    releaseHold(kind, label) {
+      holds.set(kind, label, 0)
       persist(`hold:${label}`)
     },
     reserve(model, label, estimatedInputTokens, maxOutputTokens, draw) {
