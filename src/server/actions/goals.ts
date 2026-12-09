@@ -55,6 +55,7 @@ type DoneEventResult = { data: { goalId: string; eventId: string | null } } | Fa
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
 const RATE_LIMITED = { error: 'Too many requests' } as const
 const NOT_FOUND = { error: 'Goal not found' } as const
+const GOAL_ARCHIVED = { error: 'Restore this goal to edit it' } as const
 const MEASURE_NOT_FOUND = { error: 'Measure not found' } as const
 const EVENT_NOT_FOUND = { error: 'Event not found' } as const
 const NOT_MILESTONE = { error: 'Only a milestone has a done event' } as const
@@ -289,7 +290,8 @@ export async function createGoal(input: unknown): Promise<CreateGoalResult> {
  * one atomic batch. A target naming a stored one is edited in place
  * (`keepStoredTargets`). A target date the goal already has is saved as it is,
  * even once it has passed; a changed one must be after today and after the
- * goal's own start (the `goals_target_after_start` CHECK).
+ * goal's own start (the `goals_target_after_start` CHECK). An archived goal is
+ * refused: it is restored before it is edited.
  */
 export async function updateGoal(input: unknown): Promise<GoalResult> {
   const caller = await signedInUser()
@@ -302,11 +304,18 @@ export async function updateGoal(input: unknown): Promise<GoalResult> {
   const { userId } = caller
   const { id, targetDate } = parsed.data
   const [owned] = await db
-    .select({ id: goals.id, startedOn: goals.startedOn, targetDate: goals.targetDate })
+    .select({
+      id: goals.id,
+      startedOn: goals.startedOn,
+      targetDate: goals.targetDate,
+      archivedAt: goals.archivedAt,
+    })
     .from(goals)
     .where(ownGoal(userId, id))
     .limit(1)
   if (!owned) return NOT_FOUND
+  // The edit page is not found for an archived goal; a direct call agrees.
+  if (owned.archivedAt !== null) return GOAL_ARCHIVED
   const badDate = editedTargetDateError(targetDate, owned, today)
   if (badDate) return { error: badDate }
 

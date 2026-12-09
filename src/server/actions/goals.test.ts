@@ -336,7 +336,7 @@ describe('updateGoal', () => {
     targets: [{ ...WEEKLY, measureId: EXISTING_ID }],
   }
 
-  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null }
+  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null, archivedAt: null }
   const DATE_ERROR = { error: 'The target date must be after the goal starts' }
 
   it('turns a goal into a milestone dated after today in the zone', async () => {
@@ -398,6 +398,13 @@ describe('updateGoal', () => {
     expect(await updateGoal(keyed)).toEqual({ error: 'Failed to save goal' })
   })
 
+  it('refuses an archived goal, as its edit page does, and writes nothing', async () => {
+    m.selectRows = [[{ ...OWNED, archivedAt: new Date('2026-12-01T12:00:00Z') }]]
+    expect(await updateGoal(update)).toEqual({ error: 'Restore this goal to edit it' })
+    expect(replaceGoal).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
   it('refuses a goal that is not the caller’s', async () => {
     m.selectRows = [[]]
     expect(await updateGoal(update)).toEqual({ error: 'Goal not found' })
@@ -454,7 +461,7 @@ describe('updateGoal', () => {
 
 describe('updateGoal keeping targets', () => {
   const TARGET_ID = '55555555-5555-4555-8555-555555555555'
-  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null }
+  const OWNED = { id: GOAL_ID, startedOn: '2026-11-01', targetDate: null, archivedAt: null }
   const CHANGE = {
     id: TARGET_ID,
     measureId: EXISTING_ID,
