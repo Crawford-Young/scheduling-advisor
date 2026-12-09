@@ -1,0 +1,45 @@
+{
+  "id": "goals-progress-04",
+  "notes": "A second turn that switches from the calendar to goals: the earlier answer came from the context block, which holds no goals, so getGoals is still required. system-prompt.ts (\"Goals\").",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "What do I have on tomorrow?"
+    },
+    {
+      "role": "assistant",
+      "content": "Tomorrow, Thursday, you have a trail walk at 07:30 and a dinner with Maya at 19:00."
+    }
+  ],
+  "userTurn": "Thanks. And which of my goals is falling behind?",
+  "context": {
+    "now": "2031-11-19T21:15:00.000Z",
+    "timeZone": "Australia/Sydney",
+    "credits": 90,
+    "events": [
+      {
+        "id": "52089df2-f97e-4f4a-ae7e-7e06b389fa96",
+        "title": "Trail walk",
+        "startAt": "2031-11-19T20:30:00.000Z"
+      },
+      {
+        "id": "a6ed5c79-fa20-44fb-a729-85334a8206e2",
+        "title": "Dinner with Maya",
+        "startAt": "2031-11-20T08:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry"]
+  }
+}

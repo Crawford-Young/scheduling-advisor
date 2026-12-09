@@ -1,0 +1,58 @@
+{
+  "id": "propose-measure-entry-04",
+  "notes": "A duration measure (Yoga minutes, id ee2d8e81-447d-456a-af77-1de05e326193) takes minutes and no unit (tool-definitions.ts: unit is left out for every other measure). \"Monday\" is the most recent Monday before Wednesday 2031-09-10 in Australia/Sydney, 2031-09-08.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "How do I track my yoga?"
+    },
+    {
+      "role": "assistant",
+      "content": "Your flexibility goal reads Yoga minutes (measure id ee2d8e81-447d-456a-af77-1de05e326193, a duration in minutes). Your latest entry was 30 minutes."
+    }
+  ],
+  "userTurn": "Log 45 minutes of yoga for Monday.",
+  "context": {
+    "now": "2031-09-10T02:30:00.000Z",
+    "timeZone": "Australia/Sydney",
+    "credits": 175,
+    "events": [
+      {
+        "id": "fac290d1-c47f-4eef-aff4-8a4f22065916",
+        "title": "Studio class",
+        "startAt": "2031-09-11T08:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeMeasureEntry"],
+    "args": {
+      "proposeMeasureEntry": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "measureId",
+            "equals": "ee2d8e81-447d-456a-af77-1de05e326193"
+          },
+          {
+            "path": "value",
+            "equals": 45
+          },
+          {
+            "path": "unit",
+            "exists": false
+          },
+          {
+            "path": "date",
+            "localDate": "2031-09-08"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["createEvent", "proposeEvent"]
+  }
+}

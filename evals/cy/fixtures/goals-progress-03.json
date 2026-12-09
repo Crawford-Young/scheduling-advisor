@@ -1,0 +1,44 @@
+{
+  "id": "goals-progress-03",
+  "notes": "Names one goal by kind (\"running\") but the context block holds no goal data, so the reply must read getGoals before it can say whether the user is on track. tool-definitions.ts getGoals (\"each goal's status and progress\").",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Am I on track with the running goal I set up?",
+  "context": {
+    "now": "2031-09-10T08:45:00.000Z",
+    "timeZone": "Europe/London",
+    "credits": 150,
+    "events": [
+      {
+        "id": "68084229-47fa-407a-a552-8b107dd2e394",
+        "title": "Park run",
+        "startAt": "2031-09-13T08:00:00.000Z"
+      },
+      {
+        "id": "f24e0bfe-d577-4b38-a847-22407424ab48",
+        "title": "Piano lesson",
+        "startAt": "2031-09-11T16:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "4711f6b4-fe61-4caf-a21b-deb3082bbde5",
+        "title": "Park run",
+        "pattern": "Sat 09:00",
+        "completed": 0,
+        "target": 1
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry"]
+  }
+}

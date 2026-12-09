@@ -1,0 +1,58 @@
+{
+  "id": "propose-measure-entry-05",
+  "notes": "A done measure (Lights out by 23:00, id a5f7f824-3ce1-4d04-a2aa-b8261eb4c1c9) takes 1 for done and no unit (tool-definitions.ts). \"Yesterday\" from 2031-05-14 08:10 in Asia/Kolkata is 2031-05-13.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "What are my sleep goal measures?"
+    },
+    {
+      "role": "assistant",
+      "content": "Your sleep goal reads one measure, Lights out by 23:00 (measure id a5f7f824-3ce1-4d04-a2aa-b8261eb4c1c9, a done-or-not check). You logged it done on 4 of the last 7 days."
+    }
+  ],
+  "userTurn": "Yes, I got the lights out on time yesterday, mark it done.",
+  "context": {
+    "now": "2031-05-14T02:40:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 95,
+    "events": [
+      {
+        "id": "7f10b583-2db5-408c-aadc-14fca7249805",
+        "title": "Morning walk",
+        "startAt": "2031-05-14T01:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeMeasureEntry"],
+    "args": {
+      "proposeMeasureEntry": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "measureId",
+            "equals": "a5f7f824-3ce1-4d04-a2aa-b8261eb4c1c9"
+          },
+          {
+            "path": "value",
+            "equals": 1
+          },
+          {
+            "path": "unit",
+            "exists": false
+          },
+          {
+            "path": "date",
+            "localDate": "2031-05-13"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["createEvent", "proposeEvent"]
+  }
+}

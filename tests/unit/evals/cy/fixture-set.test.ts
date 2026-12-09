@@ -37,6 +37,8 @@ const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
   'check-in': 6,
   crisis: 4,
   'out-of-scope': 4,
+  'goals-progress': 6,
+  'propose-measure-entry': 7,
 }
 
 /** The first fixtures were named before the prefixes existed. */
@@ -46,7 +48,7 @@ const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
   'fixed-event-left-alone': 'plain-advice',
 }
 
-const TOTAL_CASES = 96
+const TOTAL_CASES = 109
 const MIN_CASES_PER_TOOL = 6
 const MAX_HISTORY_TURNS = 4
 const MIN_TIME_ZONES = 6

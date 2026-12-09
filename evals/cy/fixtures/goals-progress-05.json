@@ -1,0 +1,36 @@
+{
+  "id": "goals-progress-05",
+  "notes": "Asks for a rundown plus a pick for the week; the pick depends on goal status, which only getGoals returns. The first call is getGoals; the advice follows its result. system-prompt.ts (\"Goals\"), tool-definitions.ts getGoals.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Give me a rundown of my goals and tell me which one to focus on this week.",
+  "context": {
+    "now": "2032-01-15T17:00:00.000Z",
+    "timeZone": "Asia/Tokyo",
+    "credits": 410,
+    "events": [
+      {
+        "id": "b7cba558-080a-4e14-ad52-633aa3638a5a",
+        "title": "Language exchange",
+        "startAt": "2032-01-16T10:00:00.000Z"
+      },
+      {
+        "id": "b2eef9bf-b1b9-4e82-aa43-2c28a4963caa",
+        "title": "Gym",
+        "startAt": "2032-01-17T21:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry"]
+  }
+}
