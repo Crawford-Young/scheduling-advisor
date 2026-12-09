@@ -171,7 +171,7 @@ test.describe('at 375px', () => {
         } else {
           await page.goto(path)
           await expect(page.getByRole('region', { name: 'Friend preview' })).toBeVisible()
-          await expect(page.getByRole('button', { name: 'Today' })).toBeVisible()
+          await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible()
         }
         await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
         // Retried briefly: an element still mid reveal-fade reads as low contrast.
@@ -190,14 +190,14 @@ test.describe('at 1280px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     // The owner's own view has all three, so their absence below is the preview's doing.
     await page.goto(`/u/${ME_PROFILE_USER.username}`)
-    await expect(page.getByRole('button', { name: 'Today' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible()
     await expect(page.getByText(ME_PROFILE_EVENT_TITLES.private).first()).toBeVisible()
 
     await openMe(page)
     await page.getByRole('link', { name: 'Preview as a friend sees it' }).click()
     await expect(page).toHaveURL(new RegExp(`${PREVIEW_PATH.replace('?', '\\?')}$`))
     await expect(page.getByRole('region', { name: 'Friend preview' })).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Today' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible()
 
     await expect(page.getByText(ME_PROFILE_EVENT_TITLES.friends).first()).toBeVisible()
     await expect(page.getByText('Busy', { exact: true }).first()).toBeVisible()
