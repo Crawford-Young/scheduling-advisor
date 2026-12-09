@@ -993,6 +993,13 @@ describe('DayCheckIn — goal values', () => {
       })
     }
 
+    /** Lets every promise chained on a landed write run. */
+    async function settle(): Promise<void> {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0))
+      })
+    }
+
     it('shows today’s saved note in its field beside the rating', () => {
       render(day(4, NOTE))
       expect(noteBox()).toHaveValue(NOTE)
@@ -1005,14 +1012,151 @@ describe('DayCheckIn — goal values', () => {
       expect(screen.queryByText('Save the check-in to add a note for today.')).toBeNull()
     })
 
-    it('says to save first once a rating is chosen, then offers the field', async () => {
+    it('offers the field as soon as a rating is picked, with no "save first" line', () => {
       render(day(null, null))
       rate(4)
-      expect(screen.getByText('Save the check-in to add a note for today.')).toBeInTheDocument()
-      expect(screen.queryByRole('textbox', { name: NOTE_LABEL })).toBeNull()
-      await pressSave()
       expect(noteBox()).toHaveValue('')
       expect(screen.queryByText('Save the check-in to add a note for today.')).toBeNull()
+    })
+
+    // One press of "Save check-in" is the whole first save: rating and note in
+    // the row's ONE write, with no bare rating write beside it.
+    it('saves a first note with its rating in one write', async () => {
+      render(day(null, null))
+      rate(4)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4, note: NOTE })
+      expect(alertText()).toBe('')
+      expect(status()).toHaveTextContent('Saved.')
+      expect(noteBox()).toHaveValue(NOTE)
+      // Nothing is left for a second press.
+      await pressSave()
+      expect(alertText()).toBe('Nothing new to save.')
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('saves a first note with its rating in one write before handing off to Cy', async () => {
+      render(day(null, null, true))
+      rate(2)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Talk it through with Cy' }))
+      })
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 2, note: NOTE })
+      expect(startMock).toHaveBeenCalledWith()
+    })
+
+    it('keeps a refused first note and its pick, and the retry is one write again', async () => {
+      setRatingMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      render(day(null, null))
+      rate(4)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSave()
+      expect(alertText()).toBe('Too many requests')
+      expect(noteBox()).toHaveValue(NOTE)
+      expect(chosenRating()).toBe('Rate today 4 of 5')
+      expect(status()).toHaveTextContent('Not saved yet.')
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: '2026-12-07',
+        rating: 4,
+        note: NOTE,
+      })
+      expect(status()).toHaveTextContent('Saved.')
+    })
+
+    // A natively disabled button drops its focus to <body>; aria-disabled keeps it.
+    it('keeps "Save check-in" focusable while a first note saves, and a second press writes nothing', async () => {
+      let land: (result: unknown) => void = () => undefined
+      setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+      render(day(null, null))
+      rate(4)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      const save = screen.getByRole('button', { name: 'Save check-in' })
+      save.focus()
+      await pressSave()
+      expect(save).toHaveAttribute('aria-disabled', 'true')
+      expect(save).not.toHaveAttribute('disabled')
+      expect(save).toHaveFocus()
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      await act(async () => land({ data: { date: '2026-12-07', rating: 4 } }))
+      expect(save).toHaveAttribute('aria-disabled', 'false')
+      expect(save).toHaveFocus()
+    })
+
+    // "Save note" writes a note with the rating the server holds; with none
+    // stored it would save a rating nobody pressed Save for, so it is not offered.
+    it('offers "Save note" only once a rating is stored', async () => {
+      render(day(null, null))
+      rate(4)
+      expect(noteBox()).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Save note' })).toBeNull()
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 4 })
+      expect(saveNote()).toBeInTheDocument()
+    })
+
+    it('writes nothing when the card goes away with a first note typed and nothing saved', async () => {
+      const { unmount } = render(day(null, null))
+      rate(4)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      unmount()
+      await settle()
+      expect(setRatingMock).not.toHaveBeenCalled()
+    })
+
+    it('saves the note with the stored rating, not an unsaved pick, when the card goes away', () => {
+      const { unmount } = render(day(3, null))
+      rate(5)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      unmount()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 3, note: NOTE })
+    })
+
+    // Stored 3, pick 5, a note, "Save check-in", one more character while that
+    // save is in flight, then away: the last write carries 5, never the old 3.
+    it('never puts the old rating back when the card goes away mid-save with more typed', async () => {
+      let land: (result: unknown) => void = () => undefined
+      setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+      const { unmount } = render(day(3, null))
+      rate(5)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 5, note: NOTE })
+      fireEvent.change(noteBox(), { target: { value: `${NOTE}!` } })
+      unmount()
+      land({ data: { date: '2026-12-07', rating: 5 } })
+      await settle()
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({
+        date: '2026-12-07',
+        rating: 5,
+        note: `${NOTE}!`,
+      })
+    })
+
+    it('never puts the old rating back when a bare rating save is in flight and a note is typed', async () => {
+      let land: (result: unknown) => void = () => undefined
+      setRatingMock.mockReturnValueOnce(new Promise((resolve) => (land = resolve)))
+      const { unmount } = render(day(3, null))
+      rate(5)
+      await pressSave()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
+      expect(setRatingMock).toHaveBeenCalledWith({ date: '2026-12-07', rating: 5 })
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      unmount()
+      land({ data: { date: '2026-12-07', rating: 5 } })
+      await settle()
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: '2026-12-07', rating: 5, note: NOTE })
     })
 
     it('saves the note with the saved rating, not an unsaved pick, and says so politely', async () => {

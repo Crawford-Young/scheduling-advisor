@@ -76,6 +76,20 @@ describe('DayRatingSheet', () => {
     expect(await within(dialog()).findByText('Note saved.')).toBeInTheDocument()
   })
 
+  // The sheet saves a tap at once, so a first note needs no second step.
+  it('offers "Save note" right after a first tap, and it carries the tapped rating', async () => {
+    const user = userEvent.setup()
+    render(<Harness />)
+    expect(within(dialog()).queryByRole('button', { name: 'Save note' })).toBeNull()
+    await user.click(within(dialog()).getByRole('radio', { name: 'Rate this day 3 of 5' }))
+    await user.type(
+      within(dialog()).getByRole('textbox', { name: 'Note for this day (optional)' }),
+      'first note',
+    )
+    await user.click(within(dialog()).getByRole('button', { name: 'Save note' }))
+    expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: 'first note' })
+  })
+
   it.each([
     [
       'Done',

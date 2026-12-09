@@ -68,7 +68,6 @@ const RATING_LABEL = 'How was today?'
 const CARD_NAME = 'Check in on today'
 const SHEET_LABEL = 'How was this day?'
 const CATCH_UP_NAME = 'Catch up on yesterday'
-const SAVE_FIRST_HINT = 'Save the check-in to add a note for today.'
 const NOTE_LABEL = 'Note for this day (optional)'
 const TODAY_NOTE_LABEL = 'Note for today (optional)'
 const READ_ONLY_TEXT = 'This day can no longer be edited.'
@@ -607,22 +606,33 @@ test.describe('the day note at 375px', () => {
     await expect.poll(() => dayRatingsOf(rater.id)).toEqual([])
   })
 
-  test('the Today card takes a note once today’s rating is saved and keeps it across a reload', async ({
+  test('the Today card saves a first note with its rating in one press and keeps it across a reload', async ({
     page,
     rater,
   }) => {
+    const FIRST = 'Good morning run.'
     const NOTE = 'Good morning run, slow afternoon.'
     const EDITED = 'Good morning run, slow afternoon, early night.'
     await openReflections(page)
-    // Nothing rated: no field and no hint.
-    await expect(checkIn(page).getByRole('textbox', { name: TODAY_NOTE_LABEL })).toHaveCount(0)
-    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toHaveCount(0)
-    await tapRating(checkIn(page), 4)
-    // Picked but not saved: the hint, and still no field.
-    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toBeVisible()
+    // Nothing rated: no field.
     await expect(todayNote(checkIn(page))).toHaveCount(0)
+    await tapRating(checkIn(page), 4)
+    // Picked but not saved: the field is there, "Save note" is not (it would
+    // write a rating nobody saved), and nothing is stored yet.
+    await expect(todayNote(checkIn(page))).toBeVisible()
+    await expect(checkIn(page).getByRole('button', { name: 'Save note' })).toHaveCount(0)
+    expect(await dayRatingsOf(rater.id)).toEqual([])
+
+    // One press of "Save check-in" stores the rating and the note, in one write.
+    await todayNote(checkIn(page)).fill(FIRST)
+    let writes = 0
+    page.on('request', (request) => {
+      if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) writes += 1
+    })
     await saveCheckIn(page)
-    await expect(checkIn(page).getByText(SAVE_FIRST_HINT, { exact: true })).toHaveCount(0)
+    await expect.poll(() => dayNoteOf(rater.id, today())).toBe(FIRST)
+    expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
+    expect(writes).toBe(1)
 
     await todayNote(checkIn(page)).fill(NOTE)
     await checkIn(page).getByRole('button', { name: 'Save note' }).click()
@@ -889,6 +899,26 @@ for (const [width, viewport] of WIDTHS) {
         await expectFitsWidth(page, sheet(page), viewport.width)
         await expectNoAxeViolations(page)
         await shoot(page, `read-only-sheet-${width}-${theme}`)
+      })
+
+      // With E2E_SCREENSHOT_DIR set, the card with its first note typed is saved.
+      test(`the Today card with a rating picked and a first note typed, ${theme} theme`, async ({
+        page,
+        rater,
+      }) => {
+        await openReflections(page, theme)
+        await tapRating(checkIn(page), 4)
+        await todayNote(checkIn(page)).fill('Slept well, long walk at lunch.')
+        await expect(checkIn(page).getByText('Not saved yet.', { exact: true })).toBeVisible()
+        await expectFitsWidth(page, checkIn(page), viewport.width)
+        await expectNoAxeViolations(page)
+        await checkIn(page).scrollIntoViewIfNeeded()
+        await shoot(page, `today-first-note-${width}-${theme}`)
+        await saveCheckIn(page)
+        await expect
+          .poll(() => dayNoteOf(rater.id, today()))
+          .toBe('Slept well, long walk at lunch.')
+        expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
       })
 
       test(`the rated evening card with its note field, ${theme} theme`, async ({ page }) => {
