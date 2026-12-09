@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/lib/ui'
+import { RATING_EDIT_DAYS_BACK, daysBefore } from '@/lib/day-rating'
 import { cn } from '@/lib/utils'
 import { buildYearHeatmap, type RatedDay } from '@/lib/day-rating-views'
 import { YearHeatmapView } from './year-heatmap'
@@ -19,6 +20,11 @@ export interface YourDaysViewsProps {
   readonly today: string
   readonly birthYear: number | null
   readonly ratings: readonly RatedDay[]
+  /**
+   * The owner's day notes by local date, for the days that can still be edited; a day
+   * without one has no key. An older day's note is read when its sheet opens.
+   */
+  readonly notes: Readonly<Record<string, string>>
   /** The local date of sign-up; the heatmap leaves earlier days blank. */
   readonly joined: string | null
 }
@@ -51,7 +57,7 @@ function SquareKey({ view }: { readonly view: View }): React.JSX.Element {
   )
 }
 
-/** The day the rating sheet is for, and whether it is showing. */
+/** The day the sheet is for, and whether it is showing. */
 interface SheetState {
   readonly date: string
   readonly open: boolean
@@ -61,6 +67,7 @@ export function YourDaysViews({
   today,
   birthYear,
   ratings,
+  notes,
   joined,
 }: YourDaysViewsProps): React.JSX.Element {
   const [view, setView] = React.useState<View>('year')
@@ -97,6 +104,8 @@ export function YourDaysViews({
         <DayRatingSheet
           date={sheet.date}
           rating={ratings.find((day) => day.date === sheet.date)?.rating ?? null}
+          note={notes[sheet.date] ?? null}
+          readOnly={daysBefore(sheet.date, today) > RATING_EDIT_DAYS_BACK}
           open={sheet.open}
           onOpenChange={(open) => setSheet({ date: sheet.date, open })}
           returnFocusRef={opener}

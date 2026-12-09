@@ -103,6 +103,7 @@ export default async function ReflectionsPage({
               <DayCheckIn
                 reflection={reflection}
                 canTalkToCy={offerCy}
+                note={yourDays?.notes[reflection.date] ?? null}
                 measureFields={measureFields}
               />
             )}
@@ -120,6 +121,7 @@ export default async function ReflectionsPage({
                 today={yourDays.today}
                 birthYear={yourDays.birthYear}
                 ratings={lifeRatings ?? yourDays.ratings}
+                notes={yourDays.notes}
                 joined={yourDays.joined}
               />
             )}
