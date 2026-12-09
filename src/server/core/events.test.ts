@@ -333,3 +333,57 @@ describe('deleteEventFor', () => {
     expect(mockDelete).not.toHaveBeenCalled()
   })
 })
+
+// What the MCP `update_event` null rule rests on (docs/agents/mcp-core.md):
+// the core already reads an absent key as "unchanged" and a null as "clear".
+describe('updateEventFor clearing location and description', () => {
+  const STORED = { location: 'Main St', description: 'Bring the form' }
+
+  it('writes null for a key sent as null, and leaves the other alone', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow(STORED)])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow({ ...STORED, location: null })])
+
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, location: null })
+
+    expect(result).toEqual({ data: storedRow({ ...STORED, location: null }) })
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect(written.location).toBeNull()
+    expect('description' in written).toBe(false)
+    expect('title' in written).toBe(false)
+  })
+
+  it('writes neither when neither was sent', async () => {
+    mockSelectLimit.mockResolvedValueOnce([storedRow(STORED)])
+    mockUpdateReturning.mockResolvedValueOnce([storedRow({ ...STORED, title: 'Long run' })])
+
+    await updateEventFor(USER_B, { id: EVENT_ID, title: 'Long run' })
+
+    const written = mockUpdateSet.mock.calls[0]![0] as Record<string, unknown>
+    expect('location' in written).toBe(false)
+    expect('description' in written).toBe(false)
+  })
+
+  it('refuses a null title before anything is read', async () => {
+    const result = await updateEventFor(USER_B, { id: EVENT_ID, title: null })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('with unlessFixed, a clear still carries the fixed condition in its WHERE', async () => {
+    mockSelectLimit
+      .mockResolvedValueOnce([storedRow({ ...STORED, fixed: true })])
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateEventFor(
+      USER_B,
+      { id: EVENT_ID, description: null },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdateWhere).toHaveBeenCalledWith(OWNED_BY_B_AND_NOT_FIXED)
+  })
+})

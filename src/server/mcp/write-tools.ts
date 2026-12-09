@@ -136,15 +136,19 @@ async function writeTarget(
 
 interface TextInput {
   readonly title?: string | undefined
-  readonly location?: string | undefined
-  readonly description?: string | undefined
+  /** `null` clears it (`update_event` only): the core reads null as "empty this column". */
+  readonly location?: string | null | undefined
+  readonly description?: string | null | undefined
 }
 interface TimeInput {
   readonly startAt?: string | undefined
   readonly endAt?: string | undefined
 }
 
-/** Only the text keys the caller gave: the core counts keys to tell an edit from none. */
+/**
+ * Only the text keys the caller gave: the core counts keys to tell an edit
+ * from none. A key left out stays as stored; a `null` goes through and clears.
+ */
 function textFields(input: TextInput): TextInput {
   return {
     ...(input.title === undefined ? {} : { title: input.title }),
@@ -183,6 +187,16 @@ const NUL = '\u0000'
 /** The longest `startAt` or `endAt` read at all. An instant with nanoseconds and an offset is 35. */
 export const MAX_INSTANT_LENGTH = 64
 const TEXT_RULE = 'No U+0000 and no unpaired surrogate'
+/** What a `null` answers wherever a field cannot be cleared. Only `update_event`'s location and description can. */
+const NULL_RULE = 'null is refused for this field. Leave the key out instead.'
+const KEEP_RULE = 'Leave it out to keep it as it is'
+const CLEARS = `${KEEP_RULE}; null clears it.`
+const NO_CLEAR = `${KEEP_RULE}; null is refused.`
+
+/** A `null` gets its own sentence, so a client's model knows why; any other wrong type keeps zod's. */
+function nullRefused(issue: { readonly input?: unknown }): string | undefined {
+  return issue.input === null ? NULL_RULE : undefined
+}
 const YEAR_RULE = `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`
 
 /** Text Postgres and JSON can both carry: no U+0000, and every surrogate in a pair. */
@@ -202,13 +216,17 @@ function yearAllowed(value: string): boolean {
  * and trimmed to nothing. A bad character is refused, never removed.
  */
 function textInput(max: number): z.ZodString {
-  return z.string().max(max, { abort: true }).refine(storable, TEXT_RULE).trim()
+  return z
+    .string({ error: nullRefused })
+    .max(max, { abort: true })
+    .refine(storable, TEXT_RULE)
+    .trim()
 }
 
 /** A time. Its length is checked first, so nothing long is ever read as one. */
 function instantInput(): z.ZodString {
   return z
-    .string()
+    .string({ error: nullRefused })
     .max(MAX_INSTANT_LENGTH, { abort: true })
     .check(z.iso.datetime({ offset: true, abort: true }))
     .refine(yearAllowed, YEAR_RULE)
@@ -237,6 +255,17 @@ const descriptionInput = requiredText(MAX_DESCRIPTION_LENGTH).describe('A descri
 const noteInput = textInput(MAX_NOTE_LENGTH).describe('A short private note.')
 const startInput = instantInput().describe(`The start: ${INSTANT_RULE}.`)
 const endInput = instantInput().describe(`The end: ${INSTANT_RULE}.`)
+// `update_event`'s own fields. Each says what leaving it out and what null
+// does: only the two optional texts take null, and null empties the column.
+const changedTitleInput = titleInput.describe(`The title. ${NO_CLEAR}`)
+const changedStartInput = startInput.describe(`The start: ${INSTANT_RULE}. ${NO_CLEAR}`)
+const changedEndInput = endInput.describe(`The end: ${INSTANT_RULE}. ${NO_CLEAR}`)
+const changedLocationInput = requiredText(MAX_LOCATION_LENGTH)
+  .nullable()
+  .describe(`The place. ${CLEARS}`)
+const changedDescriptionInput = requiredText(MAX_DESCRIPTION_LENGTH)
+  .nullable()
+  .describe(`A description. ${CLEARS}`)
 /** A local date. Its length is checked first, and the year only once it reads as a date. */
 const ratedDateInput = dateInput()
   .refine(yearAllowed, { abort: true, message: YEAR_RULE })
@@ -352,18 +381,18 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'update_event',
     title: 'Update event',
-    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. Text can be replaced but not cleared: a location or a description cannot be emptied here. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
+    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.write',
     annotations: annotations(true, true),
     inputSchema: z
       .strictObject({
         id: idInput,
         scope: scopeInput,
-        title: titleInput.optional(),
-        startAt: startInput.optional(),
-        endAt: endInput.optional(),
-        location: locationInput.optional(),
-        description: descriptionInput.optional(),
+        title: changedTitleInput.optional(),
+        startAt: changedStartInput.optional(),
+        endAt: changedEndInput.optional(),
+        location: changedLocationInput.optional(),
+        description: changedDescriptionInput.optional(),
       })
       .refine(
         (input) => Object.keys({ ...textFields(input), ...instants(input) }).length > 0,

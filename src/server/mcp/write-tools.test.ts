@@ -422,9 +422,9 @@ describe('update_event', () => {
   })
 
   it.each([
-    ['an empty location: clearing is not offered', { location: '' }],
+    ['an empty location: only null clears', { location: '' }],
     ['a blank description', { description: '   ' }],
-    ['a null location', { location: null }],
+    ['a null title', { title: null }],
     ['an empty title', { title: '' }],
     ['nothing to change', {}],
     ['a scope it does not know', { scope: 'all', title: 'x' }],
@@ -1190,5 +1190,215 @@ describe('the tools that overwrite an earlier answer', () => {
         ({ name }) => name,
       ),
     ).toEqual(['create_event'])
+  })
+})
+
+// The owner's rule: an omitted key is unchanged, an explicit null clears, and
+// only for the optional text (location, description). Anything a person must
+// always have (a title, a time once given) refuses null.
+describe('update_event clearing a field', () => {
+  const NULL_REFUSED = 'null is refused for this field. Leave the key out instead.'
+  const CLEARABLE = ['location', 'description'] as const
+  const NOT_CLEARABLE = ['title', 'startAt', 'endAt'] as const
+
+  function property(name: string, key: string): { description?: string } {
+    const schema = z.toJSONSchema(tool(name).inputSchema) as {
+      properties: Record<string, { description?: string }>
+    }
+    return schema.properties[key]!
+  }
+
+  it('leaves a key that was not sent out of the core call, so the stored value stays', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('update_event', { id: A_EVENT, scope: 'this', title: 'Check-up' })
+
+    const sent = cores.updateEventFor.mock.calls[0]![1] as Record<string, unknown>
+    expect(Object.keys(sent).sort()).toEqual(['id', 'title'])
+  })
+
+  it.each(CLEARABLE)(
+    'hands the core an explicit null for %s, and answers it cleared',
+    async (key) => {
+      target()
+      cores.updateEventFor.mockResolvedValue({ data: { ...ROW, [key]: null } } as never)
+
+      const answer = await run('update_event', { id: A_EVENT, scope: 'this', [key]: null })
+
+      expect(cores.updateEventFor).toHaveBeenCalledWith(
+        USER_A,
+        { id: A_EVENT, [key]: null },
+        UNLESS_FIXED,
+      )
+      expect(answer).toEqual({
+        outcome: 'ok',
+        data: { updated: 1, event: { ...EVENT, [key]: null }, untrustedFields: EVENT_FIELDS },
+      })
+    },
+  )
+
+  it('clears both at once, beside a change', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      title: 'Check-up',
+      location: null,
+      description: null,
+    })
+
+    expect(cores.updateEventFor).toHaveBeenCalledWith(
+      USER_A,
+      { id: A_EVENT, title: 'Check-up', location: null, description: null },
+      UNLESS_FIXED,
+    )
+  })
+
+  it('clears a field across a series, in the fields the core is handed', async () => {
+    target(A_SERIES)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ data: { count: 2 } })
+
+    const answer = await run('update_event', { id: A_EVENT, scope: 'series', description: null })
+
+    expect(cores.updateSeriesOccurrencesFor).toHaveBeenCalledWith(
+      USER_A,
+      { eventId: A_EVENT, fields: { description: null } },
+      UNLESS_FIXED,
+    )
+    expect(answer).toEqual({ outcome: 'ok', data: { updated: 2, untrustedFields: [] } })
+  })
+
+  it('answers a grant without cybond.read the cleared key as null, and nothing else', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: { ...ROW, location: null } } as never)
+
+    const answer = await run(
+      'update_event',
+      { id: A_EVENT, scope: 'this', location: null },
+      { ...ACTOR, scopes: ['cybond.write'] },
+    )
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: { updated: 1, event: { id: A_EVENT, location: null }, untrustedFields: ['location'] },
+    })
+  })
+
+  it.each(NOT_CLEARABLE)('refuses null for %s, and says null is the reason', async (key) => {
+    const answer = await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      location: 'Main St',
+      [key]: null,
+    })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect((answer as { message: string }).message).toContain(NULL_REFUSED)
+    expect((answer as { message: string }).message).toContain(key)
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(['id', 'scope'])('refuses null for %s before any read', async (key) => {
+    const answer = await run('update_event', {
+      id: A_EVENT,
+      scope: 'this',
+      title: 'Check-up',
+      [key]: null,
+    })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(CLEARABLE)('still refuses an empty or blank %s: only null clears', async (key) => {
+    for (const text of ['', '   ', String.fromCodePoint(0x200b)]) {
+      const answer = await run('update_event', { id: A_EVENT, scope: 'this', [key]: text })
+
+      expect(answer.outcome).toBe('invalid_input')
+    }
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(['title', 'location', 'description', 'startAt', 'endAt'])(
+    'create_event refuses null for %s: there is nothing to clear',
+    async (key) => {
+      const answer = await run('create_event', { title: 'Dentist', [key]: null })
+
+      expect(answer.outcome).toBe('invalid_input')
+      expect((answer as { message: string }).message).toContain(NULL_REFUSED)
+      expectNoWrite()
+    },
+  )
+
+  it('log_check_in refuses a null note', async () => {
+    const answer = await run('log_check_in', { eventId: A_EVENT, answer: 'did', note: null })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expectNoWrite()
+  })
+
+  it.each(['this', 'series'])('a fixed target refuses a clear too (scope %s)', async (scope) => {
+    target(A_SERIES, true)
+
+    const answer = await run('update_event', { id: A_EVENT, scope, location: null })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expectNoWrite()
+  })
+
+  it('a clear the write itself refused (fixed after the read) answers the fixed text', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ error: FIXED_EVENT_ERROR })
+
+    const answer = await run('update_event', { id: A_EVENT, scope: 'this', description: null })
+
+    expect(cores.updateEventFor).toHaveBeenCalledWith(
+      USER_A,
+      { id: A_EVENT, description: null },
+      UNLESS_FIXED,
+    )
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+  })
+
+  it.each(CLEARABLE)('says in the description of %s that null clears it', (key) => {
+    expect(property('update_event', key).description).toContain(
+      'Leave it out to keep it as it is; null clears it.',
+    )
+  })
+
+  it.each(NOT_CLEARABLE)('says in the description of %s that null is refused', (key) => {
+    expect(property('update_event', key).description).toContain(
+      'Leave it out to keep it as it is; null is refused.',
+    )
+  })
+
+  it('says so in the tool description, and no longer says text cannot be cleared', () => {
+    const { description } = tool('update_event')
+    expect(description).toContain(
+      'A key left out is unchanged. null clears location or description; title, startAt and endAt refuse null.',
+    )
+    expect(description).not.toContain('cannot be emptied')
+  })
+
+  it('lists null as a type only for the two keys that can be cleared', () => {
+    const takesNull = [
+      'title',
+      'startAt',
+      'endAt',
+      'location',
+      'description',
+      'id',
+      'scope',
+    ].filter((key) => JSON.stringify(property('update_event', key)).includes('"null"'))
+    expect(takesNull).toEqual(['location', 'description'])
+    for (const key of ['title', 'location', 'description']) {
+      expect(JSON.stringify(property('create_event', key))).not.toContain('"null"')
+    }
   })
 })
