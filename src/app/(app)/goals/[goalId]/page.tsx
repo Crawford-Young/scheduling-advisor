@@ -12,6 +12,7 @@ import { buildGoalView, buildMeasureViews, formatLocalDate } from '@/lib/goals/v
 import { StaggerReveal } from '@/lib/ui'
 import { EntryList } from '@/components/goals/entry-list'
 import { GoalActions } from '@/components/goals/goal-actions'
+import { GoalSharing } from '@/components/goals/goal-sharing'
 import { GoalStatusLine, ProgressBar } from '@/components/goals/goal-progress'
 import { MeasureLogForm } from '@/components/goals/measure-log-form'
 import { TargetCard } from '@/components/goals/target-card'
@@ -23,7 +24,8 @@ interface GoalPageProps {
 /**
  * One goal (cybond-specs#39): its derived status, each target with its chart,
  * and per measure a log form and the entry log. Owner-only: `getGoal` binds the
- * session user, so someone else's goal id reads as not found.
+ * session user, so someone else's goal id reads as not found. An active goal
+ * also offers what the owner's friends see of it (slice 5).
  */
 export default async function GoalPage({ params }: GoalPageProps): Promise<React.JSX.Element> {
   const { goalId } = await params
@@ -124,6 +126,8 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
           measures={measures.map(({ id, name }) => ({ id, name }))}
           linkable={linkable}
         />
+        {/* Friends never see an archived goal, so it has nothing to share. */}
+        {!goal.archived && <GoalSharing goalId={goal.id} shareLevel={data.goal.shareLevel} />}
       </StaggerReveal>
     </ViewTransition>
   )

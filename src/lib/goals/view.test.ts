@@ -9,6 +9,7 @@ import {
   buildGoalView,
   buildMeasureViews,
   formatLocalDate,
+  goalHeadline,
   plainAmount,
 } from './view'
 
@@ -57,6 +58,7 @@ function goal(targets: OwnerTarget[], archivedAt: Date | null = null): OwnerGoal
     targetDate: null,
     archivedAt,
     kind: 'ongoing',
+    shareLevel: 'private',
     doneEvent: null,
     targets,
     links: [],
@@ -97,6 +99,26 @@ describe('status presentation', () => {
     expect(STATUS_TONE_CLASS.maintained).toBe('text-success-text')
     expect(STATUS_TONE_CLASS.behind).toBe('text-warning-text')
     expect(STATUS_TONE_CLASS.upcoming).toBe('text-muted-foreground')
+  })
+})
+
+describe('goalHeadline', () => {
+  it('reads a met milestone as Achieved and rounds progress to a whole percent', () => {
+    expect(goalHeadline('milestone', { status: 'met', progress: 1 })).toEqual({
+      statusLabel: 'Achieved',
+      progressPercent: 100,
+    })
+  })
+
+  it('keeps the status word otherwise', () => {
+    expect(goalHeadline('ongoing', { status: 'met', progress: 0.456 })).toEqual({
+      statusLabel: 'Met',
+      progressPercent: 46,
+    })
+    expect(goalHeadline('milestone', { status: 'missed', progress: 0.2 })).toEqual({
+      statusLabel: 'Missed',
+      progressPercent: 20,
+    })
   })
 })
 

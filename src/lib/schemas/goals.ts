@@ -275,6 +275,14 @@ export const setGoalDoneEventSchema = z.strictObject({
 
 export const goalIdSchema = z.strictObject({ id: z.guid() })
 export const archiveGoalSchema = z.strictObject({ id: z.guid(), archived: z.boolean() })
+
+/** What friends see of a goal (slice 5): nothing, or its progress. `values` is unused in v1. */
+export const GOAL_SHARE_CHOICES = ['private', 'progress'] as const
+export type GoalShareChoice = (typeof GOAL_SHARE_CHOICES)[number]
+export const setGoalShareLevelSchema = z.strictObject({
+  id: z.guid(),
+  shareLevel: z.enum(GOAL_SHARE_CHOICES),
+})
 export const deleteMeasureEntrySchema = z.strictObject({ id: z.guid() })
 
 /** Links a series (a habit) to a goal; `promptMeasureId` is what its check-in asks for. */

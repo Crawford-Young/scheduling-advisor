@@ -21,10 +21,12 @@ import {
   goalIdSchema,
   isAchievementKind,
   setGoalDoneEventSchema,
+  setGoalShareLevelSchema,
   targetDateError,
   targetStartError,
   updateGoalSchema,
   type CreateGoalInput,
+  type GoalShareChoice,
   type UpdateGoalInput,
   type UpdateTargetInput,
 } from '@/lib/schemas/goals'
@@ -54,6 +56,7 @@ type GoalResult = { data: { id: string } } | Failure
 /** `measureIds`: the id each measure the client sent was stored under (its own, or a reused one). */
 type CreateGoalResult = { data: { id: string; measureIds: Record<string, string> } } | Failure
 type ArchiveResult = { data: { id: string; archived: boolean } } | Failure
+type ShareLevelResult = { data: { id: string; shareLevel: GoalShareChoice } } | Failure
 type DoneEventResult = { data: { goalId: string; eventId: string | null } } | Failure
 
 const UNAUTHORIZED = { error: 'Unauthorized' } as const
@@ -435,6 +438,34 @@ export async function deleteGoal(input: unknown): Promise<GoalResult> {
   }
   revalidateGoals()
   return { data: { id } }
+}
+
+/**
+ * What the caller's accepted friends see of one of their goals (slice 5):
+ * `private` (nothing) or `progress` (its title, status, progress and target
+ * date on the caller's profile). The WHERE binds the session user, so someone
+ * else's goal id reads as not found and nothing is written.
+ */
+export async function setGoalShareLevel(input: unknown): Promise<ShareLevelResult> {
+  const caller = await signedInUser()
+  if ('error' in caller) return caller
+  const parsed = setGoalShareLevelSchema.safeParse(input)
+  if (!parsed.success) return { error: z.flattenError(parsed.error) }
+  const { id, shareLevel } = parsed.data
+
+  try {
+    const rows = await db
+      .update(goals)
+      .set({ shareLevel, updatedAt: new Date() })
+      .where(ownGoal(caller.userId, id))
+      .returning({ id: goals.id })
+    if (rows.length === 0) return NOT_FOUND
+  } catch (error) {
+    logger.error({ error }, 'setGoalShareLevel failed')
+    return SAVE_FAILED
+  }
+  revalidateGoals()
+  return { data: { id, shareLevel } }
 }
 
 /**
