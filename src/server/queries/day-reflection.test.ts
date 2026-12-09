@@ -30,6 +30,7 @@ vi.mock('@/db/schema', () => ({
     userId: 'dayRatings.userId',
     date: 'dayRatings.date',
     rating: 'dayRatings.rating',
+    note: 'dayRatings.note',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -46,7 +47,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 import { reportMessage } from '@/lib/report-error'
 import { checkIns, dayRatings, events } from '@/db/schema'
 import { and, asc, eq, gte, inArray, lt } from 'drizzle-orm'
-import { MAX_DAY_EVENTS, wholeEventResults } from '@/lib/day-check-in'
+import { MAX_DAY_EVENTS, buildReflectionPrompt, wholeEventResults } from '@/lib/day-check-in'
 import { getDayReflection } from './day-reflection'
 
 const USER_ID = 'user-1'
@@ -189,6 +190,24 @@ describe('getDayReflection', () => {
       and(eq(dayRatings.userId, USER_ID), eq(dayRatings.date, '2026-12-07')),
     )
     expect(reflection).toMatchObject({ date: '2026-12-07', rating: 4 })
+  })
+
+  // The day note is never sent to Cy: this reflection is what the check-in chat's
+  // prefill is built from (buildReflectionPrompt), and it reads the rating alone.
+  it('never selects the day note, so Cy’s prefill cannot contain it', async () => {
+    const NOTE = 'a private note about the day'
+    // Even a driver that handed back the whole row must not leak it.
+    mockRatingWhere.mockResolvedValue([{ rating: 4, note: NOTE }])
+    const reflection = (await getDayReflection())!
+    const ratingSelects = mockSelect.mock.calls
+      .map(([fields]) => fields as Record<string, unknown>)
+      .filter((fields) =>
+        Object.values(fields).some((col) => String(col).startsWith('dayRatings.')),
+      )
+    expect(ratingSelects).toEqual([{ rating: dayRatings.rating }])
+    expect(JSON.stringify(reflection)).not.toContain(NOTE)
+    expect('note' in reflection).toBe(false)
+    expect(buildReflectionPrompt(reflection)).not.toContain(NOTE)
   })
 
   it('reads the rating on an empty day too', async () => {

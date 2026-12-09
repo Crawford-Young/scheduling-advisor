@@ -4,8 +4,10 @@ import { axe } from 'jest-axe'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const setRatingMock = vi.hoisted(() => vi.fn())
+const readNoteMock = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/day-ratings', () => ({
   setDayRating: (input: unknown) => setRatingMock(input),
+  readDayNote: (input: unknown) => readNoteMock(input),
   clearDayRating: vi.fn(),
 }))
 
@@ -28,6 +30,7 @@ function keyItems(): (string | null)[] {
 
 beforeEach(() => {
   setRatingMock.mockReset().mockResolvedValue({ data: { date: '2026-12-02', rating: 2 } })
+  readNoteMock.mockReset().mockResolvedValue({ data: { note: null } })
 })
 
 describe('YourDays', () => {
@@ -84,6 +87,26 @@ describe('YourDays', () => {
     await user.click(within(sheet).getByRole('button', { name: 'Done' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(missed).toHaveFocus()
+  })
+
+  it('shows a tapped day’s own note in its sheet, and no other day’s', async () => {
+    const user = userEvent.setup()
+    render(
+      <YourDays
+        today={TODAY}
+        birthYear={null}
+        ratings={[...RATINGS, { date: '2026-12-03', rating: 2 }]}
+        notes={{ '2026-12-01': 'slept well' }}
+      />,
+    )
+    const name = 'Note for this day (optional)'
+    await user.click(screen.getByRole('gridcell', { name: /^Tuesday, December 1, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('textbox', { name })).toHaveValue('slept well')
+    await user.click(within(sheet).getByRole('button', { name: 'Done' }))
+    await user.click(screen.getByRole('gridcell', { name: /^Thursday, December 3, 2026/ }))
+    const other = screen.getByRole('dialog', { name: 'Thursday, December 3, 2026' })
+    expect(within(other).getByRole('textbox', { name })).toHaveValue('')
   })
 
   it('opens a missed day from the "Rate or change an earlier day" list and gives focus back', async () => {
@@ -165,6 +188,42 @@ describe('YourDays', () => {
       'aria-checked',
       'true',
     )
+  })
+
+  it('opens a rated day more than 30 back read-only, fetching its note on demand', async () => {
+    const user = userEvent.setup()
+    readNoteMock.mockResolvedValue({ data: { note: 'An old good day' } })
+    render(
+      <YourDays
+        today={TODAY}
+        birthYear={null}
+        ratings={[{ date: '2026-10-08', rating: 5 }, ...RATINGS]}
+        notes={{ '2026-12-01': 'A recent note' }}
+      />,
+    )
+    // Nothing is read until the day is opened.
+    expect(readNoteMock).not.toHaveBeenCalled()
+    const cell = screen.getByRole('gridcell', { name: /^Thursday, October 8, 2026/ })
+    await user.click(cell)
+    const sheet = screen.getByRole('dialog', { name: 'Thursday, October 8, 2026' })
+    expect(sheet).toHaveAccessibleDescription('This day can no longer be edited.')
+    expect(readNoteMock).toHaveBeenCalledWith({ date: '2026-10-08' })
+    expect(within(sheet).getByText('5 of 5, Great')).toBeInTheDocument()
+    expect(await within(sheet).findByText('An old good day')).toBeInTheDocument()
+    expect(within(sheet).queryByRole('radio')).toBeNull()
+    expect(within(sheet).queryByRole('textbox')).toBeNull()
+    await user.keyboard('{Escape}')
+    expect(cell).toHaveFocus()
+    expect(setRatingMock).not.toHaveBeenCalled()
+  })
+
+  it('a day inside the window still opens the editor, with no on-demand read', async () => {
+    const user = userEvent.setup()
+    render(<YourDays today={TODAY} birthYear={null} ratings={RATINGS} />)
+    await user.click(screen.getByRole('gridcell', { name: /^Tuesday, December 1, 2026/ }))
+    const sheet = screen.getByRole('dialog', { name: 'Tuesday, December 1, 2026' })
+    expect(within(sheet).getByRole('radiogroup')).toBeInTheDocument()
+    expect(readNoteMock).not.toHaveBeenCalled()
   })
 
   it('leaves a day more than 30 back view-only: no sheet', async () => {

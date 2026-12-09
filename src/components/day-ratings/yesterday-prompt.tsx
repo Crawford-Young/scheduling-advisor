@@ -18,9 +18,15 @@ export interface YesterdayPromptProps {
   readonly date: string
   /** Its saved rating, if any. */
   readonly rating: DayRating | null
+  /** Its saved private note, if any. */
+  readonly note: string | null
 }
 
-export function YesterdayPrompt({ date, rating }: YesterdayPromptProps): React.JSX.Element | null {
+export function YesterdayPrompt({
+  date,
+  rating,
+  note,
+}: YesterdayPromptProps): React.JSX.Element | null {
   const [askedFor, setAskedFor] = React.useState<string | null>(rating === null ? date : null)
   // A new day with yesterday unrated: ask about it (state adjusted during render).
   if (rating === null && askedFor !== date) setAskedFor(date)
@@ -41,6 +47,7 @@ export function YesterdayPrompt({ date, rating }: YesterdayPromptProps): React.J
         key={date}
         date={date}
         rating={rating}
+        note={note}
         label="How was yesterday?"
         subject="yesterday"
       />

@@ -48,12 +48,14 @@ vi.mock('@/components/day-ratings/your-days', () => ({
     today,
     birthYear,
     ratings,
+    notes,
   }: {
     readonly today: string
     readonly birthYear: number | null
     readonly ratings: readonly { readonly date: string; readonly rating: number }[]
+    readonly notes?: Readonly<Record<string, string>>
   }) => (
-    <section data-testid="your-days">
+    <section data-testid="your-days" data-notes={JSON.stringify(notes)}>
       {today}, born {String(birthYear)}: {ratings.map((r) => `${r.date}=${r.rating}`).join(' ')}
     </section>
   ),
@@ -62,15 +64,17 @@ vi.mock('@/components/reflections/day-check-in', () => ({
   DayCheckIn: ({
     reflection,
     canTalkToCy,
+    note,
     measureFields = {},
   }: {
     readonly reflection: { readonly dayLabel: string; readonly events: readonly unknown[] }
     readonly canTalkToCy: boolean
+    readonly note?: string | null
     readonly measureFields?: Readonly<
       Record<string, readonly { readonly name: string; readonly inputUnit: string | null }[]>
     >
   }) => (
-    <section data-testid="day-check-in">
+    <section data-testid="day-check-in" data-note={JSON.stringify(note)}>
       {reflection.dayLabel}: {reflection.events.length} events, Cy: {String(canTalkToCy)}
       {Object.entries(measureFields).map(([id, fields]) => (
         <span key={id}>
@@ -132,6 +136,7 @@ describe('ReflectionsPage', () => {
       today: '2026-12-07',
       from: '2025-12-09',
       ratings: [{ date: '2026-12-06', rating: 4 }],
+      notes: {},
       birthYear: null,
     })
     getAllDayRatingsMock.mockReset().mockResolvedValue([
@@ -261,6 +266,7 @@ describe('ReflectionsPage', () => {
       today: '2026-12-07',
       from: '2025-12-09',
       ratings: [{ date: '2026-12-06', rating: 4 }],
+      notes: {},
       birthYear: 1990,
     })
     render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
@@ -269,11 +275,61 @@ describe('ReflectionsPage', () => {
     )
   })
 
+  it('hands Your days the owner’s day notes', async () => {
+    getYourDaysMock.mockResolvedValueOnce({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-06', rating: 4 }],
+      notes: { '2026-12-06': 'slept well' },
+      birthYear: null,
+    })
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('your-days')).toHaveAttribute(
+      'data-notes',
+      JSON.stringify({ '2026-12-06': 'slept well' }),
+    )
+  })
+
+  it('hands the Today card today’s own note, and no other day’s', async () => {
+    getDayReflectionMock.mockResolvedValueOnce({
+      dayLabel: 'Monday, December 7',
+      date: '2026-12-07',
+      events: [],
+    })
+    getYourDaysMock.mockResolvedValueOnce({
+      today: '2026-12-07',
+      from: '2025-12-09',
+      ratings: [{ date: '2026-12-07', rating: 4 }],
+      notes: { '2026-12-06': 'slept well', '2026-12-07': 'long walk' },
+      birthYear: null,
+    })
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveAttribute(
+      'data-note',
+      JSON.stringify('long walk'),
+    )
+  })
+
+  it('hands the Today card no note when today has none or the ratings cannot be read', async () => {
+    getDayReflectionMock.mockResolvedValue({
+      dayLabel: 'Monday, December 7',
+      date: '2026-12-07',
+      events: [],
+    })
+    const first = render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveAttribute('data-note', 'null')
+    first.unmount()
+    getYourDaysMock.mockResolvedValueOnce(null)
+    render(await ReflectionsPage({ searchParams: Promise.resolve({}) }))
+    expect(screen.getByTestId('day-check-in')).toHaveAttribute('data-note', 'null')
+  })
+
   it('falls back to the year of ratings when the full history reads as signed out', async () => {
     getYourDaysMock.mockResolvedValueOnce({
       today: '2026-12-07',
       from: '2025-12-09',
       ratings: [{ date: '2026-12-06', rating: 4 }],
+      notes: {},
       birthYear: 1990,
     })
     getAllDayRatingsMock.mockResolvedValueOnce(null)

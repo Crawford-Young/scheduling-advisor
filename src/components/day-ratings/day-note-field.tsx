@@ -1,0 +1,239 @@
+'use client'
+
+import * as React from 'react'
+import { Button, Label, Textarea } from '@/lib/ui'
+import { MAX_DAY_NOTE_LENGTH, dayNoteSchema, type DayRating } from '@/lib/day-rating'
+import { setDayRating } from '@/server/actions/day-ratings'
+
+// The optional private note beside a day's 1-5 rating: the field every surface
+// that rates a day shares (the Your days sheet, the yesterday card, the Today
+// card, the calendar's evening card). The note lives on the rating's row, so a
+// day with no rating shows no field and writes nothing; "Save note" sends the
+// text with the rating shown. Unsaved text survives leaving inside the app: when
+// the field unmounts (its sheet closes, an in-app navigation changes the page)
+// a note that differs from the saved one is saved. A hard reload or a closed
+// tab unmounts nothing, so text typed and not saved is lost there.
+//
+// It has no live region of its own: the host has one status line and one alert,
+// and is told when a save starts and how it landed. The host stays mounted
+// around a cleared rating and passes `rating` null from the moment the clear
+// is chosen (not only once it is saved), so the save made on going away never
+// brings a cleared day back.
+//
+// A host with a save of its own (the Today card's "Save check-in") does not
+// keep a second copy of the text: the field owns the draft, tells the host
+// whether it is unsaved (`onDirtyChange`), and the host's save sends it through
+// the field (`ref.flush`), the same write "Save note" makes.
+
+/** The line a host announces once a note save landed. */
+export const NOTE_SAVED = 'Note saved.'
+
+const NOTE_FAILED = 'Failed to save note'
+const NOTE_HINT = 'Only you can see it. Clearing the rating removes the note.'
+const NOTE_ROWS = 3
+/** The characters-left line appears once this few (or fewer) remain. */
+export const NOTE_COUNT_SHOWN_FROM = 100
+
+/** A note this field sent: in flight, or saved and not yet echoed by the server. */
+interface SentNote {
+  readonly note: string | null
+}
+
+/** What the field holds at its last render, for the save made as it goes away. */
+interface Latest {
+  readonly date: string
+  readonly rating: DayRating | null
+  readonly draft: string
+  /** The note the server holds, as far as this field knows. */
+  readonly saved: string | null
+}
+
+function charactersLeft(draft: string): string | null {
+  const left = MAX_DAY_NOTE_LENGTH - draft.length
+  if (left > NOTE_COUNT_SHOWN_FROM) return null
+  return `${left} ${left === 1 ? 'character' : 'characters'} left`
+}
+
+/** The server's reason when it gave one (a message, or the note's field error). */
+function failureText(error: unknown): string {
+  if (typeof error === 'string') return error
+  const fields = (error as { fieldErrors?: { note?: readonly unknown[] } } | null | undefined)
+    ?.fieldErrors
+  const noteError = fields?.note?.[0]
+  return typeof noteError === 'string' ? noteError : NOTE_FAILED
+}
+
+/** What a host with its own save reaches through the field's `ref`. */
+export interface DayNoteFieldHandle {
+  /**
+   * Saves the typed text with `rating` (the rating the host is saving): null
+   * when it saved, else the message to show. `onSaving` / `onSaved` stay quiet.
+   */
+  readonly flush: (rating: DayRating) => Promise<string | null>
+}
+
+export interface DayNoteFieldProps {
+  readonly ref?: React.Ref<DayNoteFieldHandle>
+  /** The local date, `YYYY-MM-DD`; the server refuses one out of its window. */
+  readonly date: string
+  /** The day's rating as its host shows it; null hides the field and writes nothing. */
+  readonly rating: DayRating | null
+  /** The day's saved private note, if any. */
+  readonly note: string | null
+  /** The day the label names: "Note for <subject> (optional)". */
+  readonly subject: string
+  /** The host is writing this day (its rating): "Save note" waits. */
+  readonly busy?: boolean
+  /** Counts the times the host cleared the day's rating, which removes the note. */
+  readonly cleared?: number
+  /** A "Save note" save started. */
+  readonly onSaving: () => void
+  /** That save landed: null when it saved, else the message to show. */
+  readonly onSaved: (failure: string | null) => void
+  /** Whether a rated day's typed text differs from its saved note. */
+  readonly onDirtyChange?: (dirty: boolean) => void
+}
+
+export function DayNoteField({
+  ref,
+  date,
+  rating,
+  note,
+  subject,
+  busy = false,
+  cleared = 0,
+  onSaving,
+  onSaved,
+  onDirtyChange,
+}: DayNoteFieldProps): React.JSX.Element | null {
+  const noteId = React.useId()
+  const noteHintId = React.useId()
+  const [saving, setSaving] = React.useState(false)
+  // The text in the field. The server's note replaces it only when that note
+  // itself changes (this field's own save, or an edit elsewhere), so a refresh
+  // that brings the same note never wipes what is being typed.
+  const [draft, setDraft] = React.useState(note ?? '')
+  const [seenNote, setSeenNote] = React.useState(note)
+  // This field's own saved note, until the server's note moves: its echo must
+  // not replace what has been typed since.
+  const [ownNote, setOwnNote] = React.useState<SentNote | null>(null)
+  // The note went with its rating's row: the field empties, and the server's
+  // echo of that removal is this field's own.
+  const [seenCleared, setSeenCleared] = React.useState(cleared)
+  if (cleared !== seenCleared) {
+    setSeenCleared(cleared)
+    setDraft('')
+    setOwnNote({ note: null })
+  }
+  const waiting = saving || busy
+  // Held while a write is in flight; judged when it lands.
+  if (!waiting && note !== seenNote) {
+    setSeenNote(note)
+    if (ownNote?.note !== note) setDraft(note ?? '')
+    setOwnNote(null)
+  }
+  // The note text of a save in flight, so going away mid-save does not send it twice.
+  const sending = React.useRef<SentNote | null>(null)
+  // The note the server holds, as far as this field knows.
+  const saved = ownNote !== null ? ownNote.note : note
+  const latest = React.useRef<Latest>({ date, rating, draft, saved: note })
+  React.useEffect(() => {
+    latest.current = { date, rating, draft, saved }
+  })
+  // Text the schema refuses counts as unsaved: sending it shows the server's reason.
+  const typed = dayNoteSchema.safeParse(draft)
+  const dirty = rating !== null && (!typed.success || typed.data !== saved)
+  React.useEffect(() => {
+    onDirtyChange?.(dirty)
+  }, [dirty, onDirtyChange])
+  // Going away (the sheet closes, the page changes) with unsaved text saves it.
+  React.useEffect(() => {
+    const held = latest
+    const inFlight = sending
+    return () => {
+      const last = held.current
+      const parsed = dayNoteSchema.safeParse(last.draft)
+      if (last.rating === null || !parsed.success) return
+      const known = inFlight.current !== null ? inFlight.current.note : last.saved
+      if (parsed.data === known) return
+      const request = setDayRating({ date: last.date, rating: last.rating, note: last.draft })
+      // Nothing is left to show a failure in; it must not surface as an unhandled rejection.
+      void request.catch(() => null)
+    }
+  }, [])
+
+  // Set in the press itself: "Save note" stays focusable while a write runs
+  // (aria-disabled), so a second press arrives and must find the first one.
+  const writing = React.useRef(false)
+
+  /** The one note write: null when it saved, else the message to show. */
+  function send(current: DayRating): Promise<string | null> {
+    // The typed text stays in the field whether or not the save lands. Text the
+    // schema refuses still goes to the server, whose reason is then shown.
+    const sent = typed.success ? { note: typed.data } : null
+    sending.current = sent
+    writing.current = true
+    setSaving(true)
+    // A thrown action (network) reads as a failed write, never a crash.
+    return setDayRating({ date, rating: current, note: draft })
+      .catch(() => null)
+      .then((result: { data: unknown } | { error: unknown } | null) => {
+        sending.current = null
+        writing.current = false
+        setSaving(false)
+        if (result === null) return NOTE_FAILED
+        if ('error' in result) return failureText(result.error)
+        setOwnNote(sent)
+        return null
+      })
+  }
+
+  function save(current: DayRating): void {
+    if (busy || writing.current) return
+    onSaving()
+    void send(current).then(onSaved)
+  }
+
+  React.useImperativeHandle(ref, () => ({ flush: send }))
+
+  if (rating === null) return null
+  return (
+    <div className="space-y-1 pt-2">
+      <Label htmlFor={noteId} className="text-sm">
+        Note for {subject} (optional)
+      </Label>
+      <Textarea
+        id={noteId}
+        aria-describedby={noteHintId}
+        maxLength={MAX_DAY_NOTE_LENGTH}
+        rows={NOTE_ROWS}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+      <p id={noteHintId} className="text-muted-foreground text-sm">
+        {NOTE_HINT}
+      </p>
+      {/* Always mounted, so it is a live region before the count first shows. */}
+      <p
+        data-note-count=""
+        aria-live="polite"
+        className="text-muted-foreground text-sm empty:hidden"
+      >
+        {charactersLeft(draft)}
+      </p>
+      {/* aria-disabled, not disabled: a natively disabled button drops its focus
+          to <body>. `save` is a no-op while a write runs. */}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+        aria-busy={waiting}
+        aria-disabled={waiting}
+        onClick={() => save(rating)}
+      >
+        Save note
+      </Button>
+    </div>
+  )
+}

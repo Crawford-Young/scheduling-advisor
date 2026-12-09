@@ -3,11 +3,18 @@
 import * as React from 'react'
 import type { DayRating } from '@/lib/day-rating'
 import { clearDayRating, setDayRating } from '@/server/actions/day-ratings'
+import { DayNoteField, NOTE_SAVED } from './day-note-field'
 import { RatingChoice } from './rating-choice'
 
 // One day's 1-5 rating, saved on tap and clearable (cybond-specs#34): the
 // Your days sheet and the yesterday card share it. One write in flight at a
 // time; a failure puts the previous rating back and shows the error.
+//
+// Once the day has a rating, its optional private note sits beside it
+// (DayNoteField): the note lives on the rating's row, so there is none without
+// a rating and clearing the rating removes it. A rating tap sends no `note`
+// field (the server then leaves the saved note alone). The rating and the note
+// share this editor's one status line and one alert, and never write at once.
 
 const SAVE_FAILED = 'Failed to save rating'
 const CLEAR_FAILED = 'Failed to clear rating'
@@ -29,6 +36,8 @@ export interface DayRatingEditorProps {
   readonly date: string
   /** The day's saved rating, if any. */
   readonly rating: DayRating | null
+  /** The day's saved private note, if any. */
+  readonly note: string | null
   /** The radio group's accessible name, shown above it. */
   readonly label: string
   /** The day each rating names: "Rate <subject> N of 5". */
@@ -38,6 +47,7 @@ export interface DayRatingEditorProps {
 export function DayRatingEditor({
   date,
   rating,
+  note,
   label,
   subject,
 }: DayRatingEditorProps): React.JSX.Element {
@@ -53,7 +63,13 @@ export function DayRatingEditor({
   // "Rating saved." never outlives it. Held while a write is in flight; judged
   // when it lands. The editor's own revalidated save equals the pick, so it stays.
   const [seen, setSeen] = React.useState(rating)
-  if (!saving && rating !== seen) {
+  // The note field's own save: it and a rating write wait for each other.
+  const [noteSaving, setNoteSaving] = React.useState(false)
+  const noteSavingRef = React.useRef(false)
+  // Counts the cleared ratings, each of which took the note with it.
+  const [cleared, setCleared] = React.useState(0)
+  const writing = saving || noteSaving
+  if (!writing && rating !== seen) {
     setSeen(rating)
     if (pick?.value !== rating) {
       setPick(null)
@@ -62,31 +78,66 @@ export function DayRatingEditor({
     }
   }
 
-  function write(value: DayRating | null): void {
-    if (savingRef.current) return
+  function showError(text: string): void {
+    setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+  }
+
+  /** Runs one rating write (never two at once), then says how it went. */
+  function run(
+    request: Promise<WriteResult>,
+    done: string,
+    failed: string,
+    after: (saved: boolean) => void,
+  ): void {
     savingRef.current = true
-    const previous = pick
-    setPick({ value })
     setSaving(true)
     setStatus(null)
-    const request: Promise<WriteResult> =
-      value === null ? clearDayRating({ date }) : setDayRating({ date, rating: value })
     // A thrown action (network) reads as a failed write, never a crash.
     void request
       .catch(() => null)
       .then((result) => {
         savingRef.current = false
         setSaving(false)
-        if (result !== null && !('error' in result)) {
-          setStatus(value === null ? 'Rating cleared.' : 'Rating saved.')
+        const saved = result !== null && !('error' in result)
+        after(saved)
+        if (saved) {
+          setStatus(done)
           setError(null)
           return
         }
-        setPick(previous)
-        const fallback = value === null ? CLEAR_FAILED : SAVE_FAILED
-        const text = typeof result?.error === 'string' ? result.error : fallback
-        setError((prev) => ({ id: (prev?.id ?? 0) + 1, text }))
+        showError(typeof result?.error === 'string' ? result.error : failed)
       })
+  }
+
+  function write(value: DayRating | null): void {
+    if (savingRef.current || noteSavingRef.current) return
+    const previous = pick
+    setPick({ value })
+    if (value === null) {
+      // The note goes with its rating's row.
+      run(clearDayRating({ date }), 'Rating cleared.', CLEAR_FAILED, (saved) => {
+        if (!saved) return setPick(previous)
+        setCleared((count) => count + 1)
+      })
+      return
+    }
+    run(setDayRating({ date, rating: value }), 'Rating saved.', SAVE_FAILED, (saved) => {
+      if (!saved) setPick(previous)
+    })
+  }
+
+  function noteSaveStarted(): void {
+    noteSavingRef.current = true
+    setNoteSaving(true)
+    setStatus(null)
+  }
+
+  function noteSaveLanded(failure: string | null): void {
+    noteSavingRef.current = false
+    setNoteSaving(false)
+    if (failure !== null) return showError(failure)
+    setStatus(NOTE_SAVED)
+    setError(null)
   }
 
   return (
@@ -101,7 +152,18 @@ export function DayRatingEditor({
         value={shown}
         onChange={write}
         onClear={() => write(null)}
+        busy={writing}
+      />
+      {/* Always mounted, so a cleared rating never reads as the field going away. */}
+      <DayNoteField
+        date={date}
+        rating={shown}
+        note={note}
+        subject={subject}
         busy={saving}
+        cleared={cleared}
+        onSaving={noteSaveStarted}
+        onSaved={noteSaveLanded}
       />
       <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
         {status}

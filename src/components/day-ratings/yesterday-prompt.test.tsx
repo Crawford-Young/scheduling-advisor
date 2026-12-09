@@ -24,7 +24,7 @@ beforeEach(() => {
 
 describe('YesterdayPrompt', () => {
   it('asks about yesterday, by name, when it has no rating', () => {
-    render(<YesterdayPrompt date={YESTERDAY} rating={null} />)
+    render(<YesterdayPrompt date={YESTERDAY} rating={null} note={null} />)
     expect(region()).toHaveTextContent('Sunday, December 6, 2026')
     expect(
       within(region()).getByRole('radiogroup', { name: 'How was yesterday?' }),
@@ -35,18 +35,18 @@ describe('YesterdayPrompt', () => {
   })
 
   it('says nothing when yesterday is already rated', () => {
-    const { container } = render(<YesterdayPrompt date={YESTERDAY} rating={3} />)
+    const { container } = render(<YesterdayPrompt date={YESTERDAY} rating={3} note={null} />)
     expect(container).toBeEmptyDOMElement()
   })
 
   it('saves a tap for yesterday and stays to say so after the rating lands', async () => {
     const user = userEvent.setup()
-    const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={null} />)
+    const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={null} note={null} />)
     await user.click(within(region()).getByRole('radio', { name: 'Rate yesterday 4 of 5' }))
     expect(setRatingMock).toHaveBeenCalledWith({ date: YESTERDAY, rating: 4 })
     await within(region()).findByText('Rating saved.')
     // The page refreshes with the saved rating; the card holds its place.
-    rerender(<YesterdayPrompt date={YESTERDAY} rating={4} />)
+    rerender(<YesterdayPrompt date={YESTERDAY} rating={4} note={null} />)
     expect(within(region()).getByText('Rating saved.')).toBeInTheDocument()
     expect(within(region()).getByRole('radio', { name: 'Rate yesterday 4 of 5' })).toHaveAttribute(
       'aria-checked',
@@ -54,14 +54,25 @@ describe('YesterdayPrompt', () => {
     )
   })
 
+  it('offers yesterday’s note once it is rated, and shows the saved one after a refresh', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={null} note={null} />)
+    expect(within(region()).queryByRole('textbox')).toBeNull()
+    await user.click(within(region()).getByRole('radio', { name: 'Rate yesterday 4 of 5' }))
+    const name = 'Note for yesterday (optional)'
+    expect(within(region()).getByRole('textbox', { name })).toHaveValue('')
+    rerender(<YesterdayPrompt date={YESTERDAY} rating={4} note="slept well" />)
+    expect(within(region()).getByRole('textbox', { name })).toHaveValue('slept well')
+  })
+
   it('moves on with the day: a new unrated yesterday is asked about afresh', () => {
-    const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={3} />)
-    rerender(<YesterdayPrompt date="2026-12-07" rating={null} />)
+    const { rerender } = render(<YesterdayPrompt date={YESTERDAY} rating={3} note={null} />)
+    rerender(<YesterdayPrompt date="2026-12-07" rating={null} note={null} />)
     expect(region()).toHaveTextContent('Monday, December 7, 2026')
   })
 
   it('has no axe violations', async () => {
-    const { container } = render(<YesterdayPrompt date={YESTERDAY} rating={null} />)
+    const { container } = render(<YesterdayPrompt date={YESTERDAY} rating={null} note={null} />)
     expect(await axe(container)).toHaveNoViolations()
   })
 })
