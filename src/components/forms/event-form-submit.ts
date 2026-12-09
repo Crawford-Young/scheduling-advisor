@@ -24,12 +24,14 @@ export const UNTIL_END_MS = 999
 const UNTIL_MONTH_OFFSET = 1
 
 /**
- * Today's next full hour (local wall-clock), one hour long on the wall clock,
- * as real UTC instants — the default slot for the header create buttons. The
- * end is the start's local hour plus one, never the start plus 60 real
- * minutes: the form reads both ends as local times of one date, and on a DST
- * fall-back 60 minutes after the first 01:00 is the second 01:00, which reads
- * as an end equal to its start (#191).
+ * Today's next full hour (local wall-clock) as real UTC instants — the default
+ * slot for the header create buttons. The end is the start's local hour plus
+ * one, never the start plus 60 real minutes: the form reads both ends as local
+ * times of one date, and on a DST fall-back 60 minutes after the first 01:00
+ * is the second 01:00, which reads as an end equal to its start (#191). So the
+ * slot is not always an hour long: when a spring-forward skips the end hour,
+ * the end lands where the gap ends (New York 01:00–03:00), and an end past
+ * midnight is cut to the last existing minute of the start's day.
  */
 export function nextFullHourRange(): { readonly startAt: string; readonly endAt: string } {
   const start = new Date()

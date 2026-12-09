@@ -564,9 +564,10 @@ describe('wallClockToUtc — spring-forward gap (#150)', () => {
     },
   )
 
-  it('does the same for a gap a whole day long', () => {
+  it('keeps the first instant after a gap a whole day long', () => {
     // Apia skipped Friday 2011-12-30 entirely: Thursday 24:00 (UTC-10) became
-    // Saturday 00:00 (UTC+14) at 10:00Z.
+    // Saturday 00:00 (UTC+14) at 10:00Z. Moved back a day would be Thursday,
+    // no closer to Friday, so the gap's end stands.
     expect(wallClockToUtc(APIA, 2011, 11, 30, 12, 0, 0, 0)).toEqual(
       new Date('2011-12-30T10:00:00.000Z'),
     )

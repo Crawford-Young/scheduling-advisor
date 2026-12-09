@@ -210,9 +210,11 @@ function zoneOffsetMs(timeZone: string, instant: Date): number {
   return asUtc - instantSec
 }
 
-// First instant at which `timeZone`'s offset is no longer the one in force at
-// `before`, given that it has changed by `after`. Offsets change on a whole
-// second, so halving the span down to one millisecond lands exactly on it.
+// First instant in (`before`, `after`] at which `timeZone`'s offset is no
+// longer the one in force at `before`. The caller guarantees the offset at
+// `after` already differs and changes once in between (a spring-forward gap).
+// Offsets change on a whole second, so halving the span down to one
+// millisecond lands exactly on it.
 function offsetChangeInstant(timeZone: string, before: number, after: number): number {
   const offsetBefore = zoneOffsetMs(timeZone, new Date(before))
   let lo = before
