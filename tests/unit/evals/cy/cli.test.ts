@@ -46,9 +46,11 @@ const PRICE: ModelPrice = {
   cacheWritePerMTok: 200,
   cacheReadPerMTok: 100,
 }
+/** Roomy enough for the worst case of the shipped request shape (every tool, the full prompt) at the test prices. */
+const CAP_USD = 300
 const CONFIG: EvalConfig = {
   ...EVAL_CONFIG,
-  capUsd: 100,
+  capUsd: CAP_USD,
   maxOutputTokens: 100,
   graderMaxOutputTokens: 100,
   concurrency: 2,
@@ -248,7 +250,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
       expect(h.output()).toContain(
         `Planned requests: ${mode === 'measure' ? MEASURE_REQUESTS : SWEEP_TURNS}`,
       )
-      expect(h.output()).toContain('Cap: $100.0000')
+      expect(h.output()).toContain('Cap: $300.0000')
       expect(h.output()).toMatch(/Worst case: \$\d+\.\d{4}/)
       expect(h.output()).toContain('Dry run')
     },
@@ -279,7 +281,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
   it('lets --cap-usd lower the configured cap but never raise it', async () => {
     const h = harness()
 
-    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '100.01'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '300.01'])).toBe(EXIT_REFUSED)
     expect(h.output()).toContain('may only lower')
     expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', 'lots'])).toBe(EXIT_REFUSED)
     expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '0'])).toBe(EXIT_REFUSED)
@@ -645,7 +647,7 @@ describe('cy-eval measure', () => {
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
     expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
     expect(h.output()).toMatch(
-      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$100\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
     )
   })
 
@@ -687,7 +689,7 @@ describe('cy-eval measure', () => {
     // 1000 turns per model at $0.66 is far past the cap on its own.
     expect(h.output()).toContain('model-a: 1000 turns x $0.6600 = $660.0000')
     expect(h.output()).toMatch(
-      /^Sweep fit: measured total \$\d+\.\d{4} .* against the cap of \$100\.0000: does NOT fit$/m,
+      /^Sweep fit: measured total \$\d+\.\d{4} .* against the cap of \$300\.0000: does NOT fit$/m,
     )
   })
 })
