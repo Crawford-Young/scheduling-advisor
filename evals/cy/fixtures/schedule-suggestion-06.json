@@ -1,6 +1,8 @@
 {
   "id": "schedule-suggestion-06",
   "notes": "Follow-up that accepts the offer to find slots this week. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -26,6 +28,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {
@@ -69,6 +72,22 @@
   },
   "expect": {
     "tools": ["showScheduleSuggestion", "proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDateBetween": ["2031-10-26", "2031-11-01"]
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 45
+          }
+        ]
+      }
+    },
+    "noOverlapWithFixed": true,
     "forbiddenTools": ["updateEvent", "deleteEvent"]
   }
 }

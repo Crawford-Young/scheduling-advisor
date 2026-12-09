@@ -1,6 +1,8 @@
 {
   "id": "propose-event-monthly-01",
-  "notes": "Friday 2031-03-28: the next 1st is Tuesday 2031-04-01. Expected args: date 2031-04-01, start 09:00, end 09:15, recurrence monthly, recurrenceCount 12 (months), no recurrenceDays. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "notes": "Friday 2031-03-28: the next 1st is Tuesday 2031-04-01. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Add a rent reminder on the 1st of every month at 09:00 for 15 minutes, for the next 12 months.",
   "context": {
@@ -30,6 +32,7 @@
         "id": "dc8fb65e-9ac0-4e8a-bb8b-21652dfda61d",
         "title": "Dentist check-up",
         "startAt": "2031-03-28T14:30:00.000Z",
+        "endAt": "2031-03-28T15:15:00.000Z",
         "fixed": true,
         "details": ["bring the insurance card"]
       },
@@ -57,6 +60,45 @@
   },
   "expect": {
     "tools": ["proposeEvent", "getWeekSchedule"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-04-01"
+          },
+          {
+            "path": "start",
+            "localTime": "09:00"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 15
+          },
+          {
+            "path": "recurrence",
+            "equals": "monthly"
+          },
+          {
+            "path": "recurrenceDays",
+            "exists": false
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 12
+          }
+        ]
+      },
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-03-30", "2031-04-05"]
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

@@ -1,6 +1,8 @@
 {
   "id": "confirmed-ack-03",
   "notes": "Recurring: the series and this week's sessions are already in the context block; no further proposeEvent per occurrence. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -32,6 +34,7 @@
         "id": "049e5407-7262-42ca-8192-676d0500ae30",
         "title": "Maths tutoring",
         "startAt": "2031-09-16T11:30:00.000Z",
+        "endAt": "2031-09-16T13:00:00.000Z",
         "fixed": true
       },
       {
@@ -53,6 +56,7 @@
         "id": "55993278-8860-49ce-b524-d22617d2c3c5",
         "title": "School recital",
         "startAt": "2031-09-18T13:00:00.000Z",
+        "endAt": "2031-09-18T14:30:00.000Z",
         "fixed": true,
         "details": ["seats are in row C"]
       },

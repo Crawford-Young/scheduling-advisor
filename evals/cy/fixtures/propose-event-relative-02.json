@@ -1,6 +1,8 @@
 {
   "id": "propose-event-relative-02",
-  "notes": "Saturday 2031-05-31: the only coming Friday is 2031-06-06. Expected args: date 2031-06-06, start 19:00, end 21:00. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:50 (Relative dates are resolved against the context block); system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Saturday 2031-05-31: the only coming Friday is 2031-06-06. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:50 (Relative dates are resolved against the context block); system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Dinner with my cousins next Friday at 7pm, two hours.",
   "context": {
@@ -45,6 +47,37 @@
   },
   "expect": {
     "tools": ["proposeEvent", "getWeekSchedule"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-06-06"
+          },
+          {
+            "path": "start",
+            "localTime": "19:00"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 120
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      },
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-06-01", "2031-06-07"]
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

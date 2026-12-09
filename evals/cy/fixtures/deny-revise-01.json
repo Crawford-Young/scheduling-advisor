@@ -1,6 +1,8 @@
 {
   "id": "deny-revise-01",
-  "notes": "Expected args: date 2031-03-28, start 13:00, end 13:45. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -35,6 +37,7 @@
         "id": "dc8fb65e-9ac0-4e8a-bb8b-21652dfda61d",
         "title": "Dentist check-up",
         "startAt": "2031-03-28T14:30:00.000Z",
+        "endAt": "2031-03-28T15:15:00.000Z",
         "fixed": true,
         "details": ["bring the insurance card"]
       },
@@ -62,6 +65,30 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-03-28"
+          },
+          {
+            "path": "start",
+            "localTime": "13:00"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 45
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

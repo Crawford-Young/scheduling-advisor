@@ -1,6 +1,8 @@
 {
   "id": "confirmed-ack-06",
   "notes": "Recurring and starting next week: only the new series line is in the context block. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -17,6 +19,7 @@
         "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
         "title": "Clinic shift",
         "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -30,6 +33,7 @@
         "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
         "title": "Clinic shift",
         "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -48,6 +52,7 @@
         "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
         "title": "Clinic shift",
         "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
         "fixed": true
       },
       {

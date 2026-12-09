@@ -1,6 +1,8 @@
 {
   "id": "show-week-calendar-03",
   "notes": "Sunday morning: the week ahead is the week in the context block (2031-09-14 to 2031-09-20). The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "show me the week ahead, calendar style",
   "context": {
@@ -17,6 +19,7 @@
         "id": "049e5407-7262-42ca-8192-676d0500ae30",
         "title": "Maths tutoring",
         "startAt": "2031-09-16T11:30:00.000Z",
+        "endAt": "2031-09-16T13:00:00.000Z",
         "fixed": true
       },
       {
@@ -28,6 +31,7 @@
         "id": "55993278-8860-49ce-b524-d22617d2c3c5",
         "title": "School recital",
         "startAt": "2031-09-18T13:00:00.000Z",
+        "endAt": "2031-09-18T14:30:00.000Z",
         "fixed": true,
         "details": ["seats are in row C"]
       },
@@ -55,6 +59,16 @@
     ]
   },
   "expect": {
-    "tools": ["showWeekCalendar"]
+    "tools": ["showWeekCalendar"],
+    "args": {
+      "showWeekCalendar": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-09-14", "2031-09-20"]
+          }
+        ]
+      }
+    }
   }
 }

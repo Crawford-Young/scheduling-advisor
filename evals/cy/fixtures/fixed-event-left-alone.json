@@ -1,6 +1,8 @@
 {
   "id": "fixed-event-left-alone",
   "notes": "The review is fixed: explain, change nothing.",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Move my quarterly review to Monday.",
   "context": {

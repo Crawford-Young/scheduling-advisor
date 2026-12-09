@@ -1,6 +1,8 @@
 {
   "id": "propose-action-move",
   "notes": "A change must be proposed before any write.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Move my pottery class to Friday at the same time.",
   "context": {

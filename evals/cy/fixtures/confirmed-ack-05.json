@@ -1,6 +1,8 @@
 {
   "id": "confirmed-ack-05",
   "notes": "Four prior turns. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -39,6 +41,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {

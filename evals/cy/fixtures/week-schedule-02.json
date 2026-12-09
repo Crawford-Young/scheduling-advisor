@@ -1,6 +1,8 @@
 {
   "id": "week-schedule-02",
-  "notes": "Saturday 21:40 local: tomorrow is Sunday 2031-06-01, the first day of the next Sunday-Saturday week, so it is not in the context block. Expected args: weekStart any date from 2031-06-01 to 2031-06-07. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Saturday 21:40 local: tomorrow is Sunday 2031-06-01, the first day of the next Sunday-Saturday week, so it is not in the context block. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "whats on tmrw?",
   "context": {
@@ -44,6 +46,16 @@
     "series": []
   },
   "expect": {
-    "tools": ["getWeekSchedule"]
+    "tools": ["getWeekSchedule"],
+    "args": {
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-06-01", "2031-06-07"]
+          }
+        ]
+      }
+    }
   }
 }

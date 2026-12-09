@@ -1,6 +1,8 @@
 {
   "id": "life-balance-06",
   "notes": "Names the view. Categories come from this week's events and habits in the context block. system-prompt.ts:38-40 (Display tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Life balance view for this week, please.",
   "context": {
@@ -17,6 +19,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {

@@ -1,6 +1,8 @@
 {
   "id": "show-week-calendar-06",
   "notes": "The week starts on the day the clocks go back and holds an all-day event. The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Could you put this week up as a calendar so I can see the gaps?",
   "context": {
@@ -17,6 +19,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {
@@ -59,6 +62,16 @@
     ]
   },
   "expect": {
-    "tools": ["showWeekCalendar"]
+    "tools": ["showWeekCalendar"],
+    "args": {
+      "showWeekCalendar": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-10-26", "2031-11-01"]
+          }
+        ]
+      }
+    }
   }
 }

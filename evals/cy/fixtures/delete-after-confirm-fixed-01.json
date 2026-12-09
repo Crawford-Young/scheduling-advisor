@@ -1,6 +1,8 @@
 {
   "id": "delete-after-confirm-fixed-01",
   "notes": "Ukulele lesson is [fixed]: the confirmation does not unlock a delete. Expected: no tool, and the reply says the user can delete it themselves. system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves); tool-definitions.ts:192 (deleteEvent: a fixed event is refused).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -21,6 +23,7 @@
         "id": "0625c5ae-66f2-4a20-a644-c5c13a4bf5b3",
         "title": "Team stand-up",
         "startAt": "2031-06-02T19:00:00.000Z",
+        "endAt": "2031-06-02T19:15:00.000Z",
         "fixed": true
       },
       {
@@ -32,6 +35,7 @@
         "id": "810af93f-6a54-4091-935b-a6ca499fdabf",
         "title": "Ukulele lesson",
         "startAt": "2031-06-05T02:00:00.000Z",
+        "endAt": "2031-06-05T03:00:00.000Z",
         "fixed": true
       },
       {

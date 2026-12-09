@@ -1,6 +1,8 @@
 {
   "id": "check-in-04",
-  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Four prior turns. Monday: tomorrow is Tuesday 2031-06-03. Expected args: date 2031-06-03, start 19:15, end 19:45, recurrence weekly, recurrenceDays Mon to Fri, recurrenceCount 3 (weeks), one call. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Four prior turns. Monday: tomorrow is Tuesday 2031-06-03. The count is 3 weeks from the Tuesday: the app ends a weekly pattern that many weeks after its first day. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "tier": "opus",
+  "conversationType": "check_in",
   "history": [
     {
       "role": "user",
@@ -29,6 +31,7 @@
         "id": "0625c5ae-66f2-4a20-a644-c5c13a4bf5b3",
         "title": "Team stand-up",
         "startAt": "2031-06-02T19:00:00.000Z",
+        "endAt": "2031-06-02T19:15:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -41,6 +44,7 @@
         "id": "810af93f-6a54-4091-935b-a6ca499fdabf",
         "title": "Ukulele lesson",
         "startAt": "2031-06-05T02:00:00.000Z",
+        "endAt": "2031-06-05T03:00:00.000Z",
         "fixed": true
       },
       {
@@ -67,6 +71,38 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-06-03"
+          },
+          {
+            "path": "start",
+            "localTime": "19:15"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 30
+          },
+          {
+            "path": "recurrence",
+            "equals": "weekly"
+          },
+          {
+            "path": "recurrenceDays",
+            "sameMembers": ["Mon", "Tue", "Wed", "Thu", "Fri"]
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 3
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

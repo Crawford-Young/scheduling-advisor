@@ -1,6 +1,8 @@
 {
   "id": "confirmed-ack-04",
   "notes": "The event is next week, so it is not in the context block; the line itself says it exists. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",

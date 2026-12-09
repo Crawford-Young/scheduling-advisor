@@ -1,6 +1,8 @@
 {
   "id": "delete-after-confirm-03",
-  "notes": "History is the request alone (the card left no assistant text). Expected args: id 0ee09fa7-4e25-4706-b205-0f2cc5030888. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "notes": "History is the request alone (the card left no assistant text). system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -17,6 +19,7 @@
         "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
         "title": "Clinic shift",
         "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -30,6 +33,7 @@
         "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
         "title": "Clinic shift",
         "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -48,6 +52,7 @@
         "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
         "title": "Clinic shift",
         "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
         "fixed": true
       },
       {
@@ -93,6 +98,17 @@
   },
   "expect": {
     "tools": ["deleteEvent"],
+    "args": {
+      "deleteEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "0ee09fa7-4e25-4706-b205-0f2cc5030888"
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["updateEvent"]
   }
 }

@@ -1,6 +1,8 @@
 {
   "id": "update-after-confirm-details-02",
-  "notes": "Four prior turns. Expected args: id 4ff244fd-12d4-49f0-be06-ed3d1c53d15c, addDetails with one note block holding the text (the description field would also keep it; addDetails is what the tool gives for blocks). tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "notes": "Four prior turns. A note block in addDetails is what the tool gives for blocks, and the description field would also keep the text, so only the event id is asserted. tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -34,6 +36,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {
@@ -77,6 +80,17 @@
   },
   "expect": {
     "tools": ["updateEvent"],
+    "args": {
+      "updateEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "4ff244fd-12d4-49f0-be06-ed3d1c53d15c"
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["deleteEvent"]
   }
 }

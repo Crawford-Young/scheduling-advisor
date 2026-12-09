@@ -1,6 +1,8 @@
 {
   "id": "propose-event-daily-02",
-  "notes": "Wednesday 2031-12-31 23:20 local: tomorrow is 2032-01-01, still inside the week in the context block. Expected args: date 2032-01-01, start 07:30, end 08:00, recurrence daily, recurrenceCount 10. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "notes": "Wednesday 2031-12-31 23:20 local: tomorrow is 2032-01-01, still inside the week in the context block. system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Starting tomorrow, block 'Language study' daily 07:30 to 08:00 for 10 days.",
   "context": {
@@ -56,6 +58,37 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "title",
+            "contains": "Language study"
+          },
+          {
+            "path": "date",
+            "localDate": "2032-01-01"
+          },
+          {
+            "path": "start",
+            "localTime": "07:30"
+          },
+          {
+            "path": "end",
+            "localTime": "08:00"
+          },
+          {
+            "path": "recurrence",
+            "equals": "daily"
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 10
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

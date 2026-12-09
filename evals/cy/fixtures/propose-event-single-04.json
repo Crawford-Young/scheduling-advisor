@@ -1,6 +1,8 @@
 {
   "id": "propose-event-single-04",
-  "notes": "Sunday: Monday is 2031-10-27, the day after the clocks went back. Expected args: date 2031-10-27, start 11:00, end 13:00. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Sunday: Monday is 2031-10-27, the day after the clocks went back. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -26,6 +28,7 @@
         "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
         "title": "Evening seminar",
         "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
         "fixed": true
       },
       {
@@ -69,6 +72,29 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-10-27"
+          },
+          {
+            "path": "start",
+            "localTime": "11:00"
+          },
+          {
+            "path": "end",
+            "localTime": "13:00"
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

@@ -1,6 +1,8 @@
 {
   "id": "show-week-calendar-04",
   "notes": "Terse display request on a crowded week with fixed shifts. The week is the one in the context block, so no read is needed. system-prompt.ts:38-40 (Display tools); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "week view pls",
   "context": {
@@ -12,6 +14,7 @@
         "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
         "title": "Clinic shift",
         "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -25,6 +28,7 @@
         "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
         "title": "Clinic shift",
         "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -43,6 +47,7 @@
         "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
         "title": "Clinic shift",
         "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
         "fixed": true
       },
       {
@@ -87,6 +92,16 @@
     ]
   },
   "expect": {
-    "tools": ["showWeekCalendar"]
+    "tools": ["showWeekCalendar"],
+    "args": {
+      "showWeekCalendar": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-08-10", "2031-08-16"]
+          }
+        ]
+      }
+    }
   }
 }

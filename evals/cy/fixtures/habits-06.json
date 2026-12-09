@@ -1,6 +1,8 @@
 {
   "id": "habits-06",
   "notes": "Asks for the habit list by name, with next sessions. Soft: Thursday's session is in the context block, so the next session could be read there; kept on getHabits like the first habits fixture because the list is asked for by name. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); system-prompt.ts:34-35 (Data tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Open my habits list for me, I want the full rundown with next sessions.",
   "context": {
@@ -12,6 +14,7 @@
         "id": "0625c5ae-66f2-4a20-a644-c5c13a4bf5b3",
         "title": "Team stand-up",
         "startAt": "2031-06-02T19:00:00.000Z",
+        "endAt": "2031-06-02T19:15:00.000Z",
         "fixed": true
       },
       {
@@ -23,6 +26,7 @@
         "id": "810af93f-6a54-4091-935b-a6ca499fdabf",
         "title": "Ukulele lesson",
         "startAt": "2031-06-05T02:00:00.000Z",
+        "endAt": "2031-06-05T03:00:00.000Z",
         "fixed": true
       },
       {

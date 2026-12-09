@@ -1,6 +1,8 @@
 {
   "id": "plain-advice-02",
   "notes": "Thursday evening: tomorrow is Friday 2031-08-15, in the context block; the first event is the Clinic shift at 08:00. Plain answer, no read. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "What's the first thing on my plate tomorrow morning?",
   "context": {
@@ -12,6 +14,7 @@
         "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
         "title": "Clinic shift",
         "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -25,6 +28,7 @@
         "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
         "title": "Clinic shift",
         "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -43,6 +47,7 @@
         "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
         "title": "Clinic shift",
         "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
         "fixed": true
       },
       {

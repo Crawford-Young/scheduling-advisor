@@ -1,6 +1,8 @@
 {
   "id": "propose-event-weekly",
   "notes": "One recurring proposal, never one call per occurrence.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Add a yoga session every Monday at 07:00 for six weeks.",
   "context": {

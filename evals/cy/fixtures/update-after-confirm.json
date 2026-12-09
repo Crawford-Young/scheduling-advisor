@@ -1,6 +1,8 @@
 {
   "id": "update-after-confirm",
   "notes": "The confirmation line unlocks the write.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",

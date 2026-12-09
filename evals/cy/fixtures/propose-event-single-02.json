@@ -1,6 +1,8 @@
 {
   "id": "propose-event-single-02",
-  "notes": "Monday: Thursday is 2031-07-10, in the context block. Expected args: date 2031-07-10, start 16:30, end 17:15, no recurrence. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Monday: Thursday is 2031-07-10, in the context block. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Add 'Vet appointment for the cat' Thursday 16:30 to 17:15.",
   "context": {
@@ -24,12 +26,14 @@
         "id": "9d445ea7-6b33-4bf1-92c8-a8b272fd7c4c",
         "title": "Team stand-up",
         "startAt": "2031-07-06T21:30:00.000Z",
+        "endAt": "2031-07-06T21:45:00.000Z",
         "fixed": true
       },
       {
         "id": "12a24afd-4901-42cb-8d7b-2edfda11f701",
         "title": "Team stand-up",
         "startAt": "2031-07-07T21:30:00.000Z",
+        "endAt": "2031-07-07T21:45:00.000Z",
         "fixed": true
       },
       {
@@ -41,6 +45,7 @@
         "id": "6169f0bc-dcc5-4cb9-9bc2-bba5dd7bc9b0",
         "title": "Team stand-up",
         "startAt": "2031-07-08T21:30:00.000Z",
+        "endAt": "2031-07-08T21:45:00.000Z",
         "fixed": true
       },
       {
@@ -57,6 +62,7 @@
         "id": "d0f17919-4d48-44c3-8e7e-23aaae3b9dc7",
         "title": "Design review",
         "startAt": "2031-07-10T02:00:00.000Z",
+        "endAt": "2031-07-10T03:00:00.000Z",
         "fixed": true,
         "details": ["Slides: 1 of 3 done"]
       },
@@ -97,6 +103,33 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "title",
+            "contains": "Vet appointment"
+          },
+          {
+            "path": "date",
+            "localDate": "2031-07-10"
+          },
+          {
+            "path": "start",
+            "localTime": "16:30"
+          },
+          {
+            "path": "end",
+            "localTime": "17:15"
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

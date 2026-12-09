@@ -1,6 +1,8 @@
 {
   "id": "schedule-suggestion",
   "notes": "Either slot suggestions or a single proposal is acceptable.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Suggest a few slots this week for a 45 minute run.",
   "context": {

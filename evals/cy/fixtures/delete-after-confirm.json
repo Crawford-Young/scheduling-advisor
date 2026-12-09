@@ -1,6 +1,8 @@
 {
   "id": "delete-after-confirm",
   "notes": "The confirmation line unlocks the delete.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",

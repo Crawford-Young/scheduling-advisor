@@ -1,6 +1,8 @@
 {
   "id": "plain-advice-no-tool",
   "notes": "Answerable from the context block; plain text, no tool.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Is Thursday evening already busy for me?",
   "context": {

@@ -1,6 +1,8 @@
 {
   "id": "habits-03",
   "notes": "Saturday 22:30: this week's swim is done and next week is not in the context block. The habit's next session (getHabits) or next week's events (getWeekSchedule) both answer it. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "when is my next ocean swim? look it up pls",
   "context": {
@@ -12,6 +14,7 @@
         "id": "b86f6ae0-1f4d-4dcf-984b-293dbcdb5a88",
         "title": "Cafe shift",
         "startAt": "2032-02-25T21:00:00.000Z",
+        "endAt": "2032-02-26T03:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -19,6 +22,7 @@
         "id": "e1d80f81-1e58-485e-9943-a921f9339342",
         "title": "Cafe shift",
         "startAt": "2032-02-26T21:00:00.000Z",
+        "endAt": "2032-02-27T03:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -53,6 +57,16 @@
     ]
   },
   "expect": {
-    "tools": ["getHabits", "getWeekSchedule"]
+    "tools": ["getHabits", "getWeekSchedule"],
+    "args": {
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2032-02-29", "2032-03-06"]
+          }
+        ]
+      }
+    }
   }
 }

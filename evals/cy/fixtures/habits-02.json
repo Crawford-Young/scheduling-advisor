@@ -1,6 +1,8 @@
 {
   "id": "habits-02",
   "notes": "Saturday night, the week is over: no upcoming session is in the context block, and the user asks for the habit list by name. tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); system-prompt.ts:34-35 (Data tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Pull up my habits. When's the next session of each?",
   "context": {

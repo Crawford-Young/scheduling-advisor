@@ -1,6 +1,8 @@
 {
   "id": "delete-after-confirm-05",
-  "notes": "Expected args: id 975cb49c-8700-49f2-9943-969e237a688d. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "notes": "system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -39,6 +41,7 @@
         "id": "dc8fb65e-9ac0-4e8a-bb8b-21652dfda61d",
         "title": "Dentist check-up",
         "startAt": "2031-03-28T14:30:00.000Z",
+        "endAt": "2031-03-28T15:15:00.000Z",
         "fixed": true,
         "details": ["bring the insurance card"]
       },
@@ -66,6 +69,17 @@
   },
   "expect": {
     "tools": ["deleteEvent"],
+    "args": {
+      "deleteEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "975cb49c-8700-49f2-9943-969e237a688d"
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["updateEvent"]
   }
 }

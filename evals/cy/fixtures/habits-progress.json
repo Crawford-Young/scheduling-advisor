@@ -1,6 +1,8 @@
 {
   "id": "habits-progress",
   "notes": "Asks for the habit list by name.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Pull up my habits and tell me how each one is going.",
   "context": {

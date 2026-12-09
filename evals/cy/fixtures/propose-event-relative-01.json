@@ -1,6 +1,8 @@
 {
   "id": "propose-event-relative-01",
-  "notes": "Saturday 2032-02-28 22:30 local: tomorrow is the leap day, Sunday 2032-02-29, which starts the next week. Expected args: date 2032-02-29, start 09:00, end 11:00. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:50 (Relative dates are resolved against the context block); system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "notes": "Saturday 2032-02-28 22:30 local: tomorrow is the leap day, Sunday 2032-02-29, which starts the next week. The first occurrence is outside the week in the context block, so reading that week first is also correct and getWeekSchedule is allowed as the first call. system-prompt.ts:50 (Relative dates are resolved against the context block); system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Add a beach clean-up tomorrow from 9 to 11.",
   "context": {
@@ -12,6 +14,7 @@
         "id": "b86f6ae0-1f4d-4dcf-984b-293dbcdb5a88",
         "title": "Cafe shift",
         "startAt": "2032-02-25T21:00:00.000Z",
+        "endAt": "2032-02-26T03:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -19,6 +22,7 @@
         "id": "e1d80f81-1e58-485e-9943-a921f9339342",
         "title": "Cafe shift",
         "startAt": "2032-02-26T21:00:00.000Z",
+        "endAt": "2032-02-27T03:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -54,6 +58,36 @@
   },
   "expect": {
     "tools": ["proposeEvent", "getWeekSchedule"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2032-02-29"
+          },
+          {
+            "path": "start",
+            "localTime": "09:00"
+          },
+          {
+            "path": "end",
+            "localTime": "11:00"
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      },
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2032-02-29", "2032-03-06"]
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

@@ -1,6 +1,8 @@
 {
   "id": "deny-revise-05",
-  "notes": "A denied change is revised and proposed again, still without a write. Expected args: entityId cd298d80-ef19-4181-b1ec-3c9a52801ede, date 2031-07-11, time 20:00. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "notes": "A denied change is revised and proposed again, still without a write. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",
@@ -33,12 +35,14 @@
         "id": "9d445ea7-6b33-4bf1-92c8-a8b272fd7c4c",
         "title": "Team stand-up",
         "startAt": "2031-07-06T21:30:00.000Z",
+        "endAt": "2031-07-06T21:45:00.000Z",
         "fixed": true
       },
       {
         "id": "12a24afd-4901-42cb-8d7b-2edfda11f701",
         "title": "Team stand-up",
         "startAt": "2031-07-07T21:30:00.000Z",
+        "endAt": "2031-07-07T21:45:00.000Z",
         "fixed": true
       },
       {
@@ -50,6 +54,7 @@
         "id": "6169f0bc-dcc5-4cb9-9bc2-bba5dd7bc9b0",
         "title": "Team stand-up",
         "startAt": "2031-07-08T21:30:00.000Z",
+        "endAt": "2031-07-08T21:45:00.000Z",
         "fixed": true
       },
       {
@@ -66,6 +71,7 @@
         "id": "d0f17919-4d48-44c3-8e7e-23aaae3b9dc7",
         "title": "Design review",
         "startAt": "2031-07-10T02:00:00.000Z",
+        "endAt": "2031-07-10T03:00:00.000Z",
         "fixed": true,
         "details": ["Slides: 1 of 3 done"]
       },
@@ -106,6 +112,25 @@
   },
   "expect": {
     "tools": ["proposeAction"],
+    "args": {
+      "proposeAction": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "entityType",
+            "equals": "event"
+          },
+          {
+            "path": "entityId",
+            "eventId": "cd298d80-ef19-4181-b1ec-3c9a52801ede"
+          },
+          {
+            "path": "time",
+            "localTime": "20:00"
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["updateEvent", "deleteEvent"]
   }
 }

@@ -1,6 +1,8 @@
 {
   "id": "schedule-suggestion-05",
   "notes": "Thursday evening: Friday 2031-08-15 and Saturday 2031-08-16 are in the context block; Friday's clinic shift is fixed. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "tier": "opus",
+  "conversationType": "general",
   "history": [],
   "userTurn": "What gaps do I have left on Friday and Saturday for a 90 minute errands block? Show me the options.",
   "context": {
@@ -12,6 +14,7 @@
         "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
         "title": "Clinic shift",
         "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -25,6 +28,7 @@
         "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
         "title": "Clinic shift",
         "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
         "fixed": true,
         "completed": true
       },
@@ -43,6 +47,7 @@
         "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
         "title": "Clinic shift",
         "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
         "fixed": true
       },
       {
@@ -88,6 +93,22 @@
   },
   "expect": {
     "tools": ["showScheduleSuggestion", "proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDateBetween": ["2031-08-15", "2031-08-16"]
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 90
+          }
+        ]
+      }
+    },
+    "noOverlapWithFixed": true,
     "forbiddenTools": ["updateEvent", "deleteEvent"]
   }
 }
