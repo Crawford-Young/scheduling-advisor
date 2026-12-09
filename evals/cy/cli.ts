@@ -31,6 +31,7 @@ import {
   type SpendLedger,
   worstCaseMicroUsd,
 } from './ledger'
+import { KEY_CHECK_MODE, runKeyCheck } from './key-check'
 import { PROBE_MODE, runProbe } from './probe'
 import { checkLine, checkSummaryLines, type CheckLine } from './check-summary'
 import { buildEvalRequest, type ModelRequest } from './request'
@@ -43,10 +44,11 @@ import {
 } from './runner'
 
 /**
- * The command line of the Cy eval: `measure`, `sweep` and `grade`. `main`
- * takes everything it touches as arguments (argv, environment, output, the
- * client factory), so tests drive it with a fake client; `run.mjs` is the only
- * place that wires the real ones.
+ * The command line of the Cy eval: `measure`, `sweep` and `grade`, and the way
+ * in to `probe` and `key-check`, which live in their own modules. `main` takes
+ * everything it touches as arguments (argv, environment, output, the client
+ * factory), so tests drive it with a fake client; `run.mjs` is the only place
+ * that wires the real ones.
  */
 
 export const EXIT_OK = 0
@@ -99,11 +101,13 @@ export interface ProcessHooks {
 }
 
 const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
+       just cy-eval ${KEY_CHECK_MODE} <dir>
 
   measure  ${MEASURE_REQUESTS} requests on one model with the same prefix and one grader request: usage, whether each prefix cached, the sweep forecast
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
   ${PROBE_MODE}    one request with a credential that is not a key: does the harness reach the API from here? No flags, no spend
+  ${KEY_CHECK_MODE} <dir>  is the key, or its first characters, in any file under <dir>? File names and a count only; sends nothing
 
   --confirm-spend      send requests; without it the run is a dry run that prints the plan
   --cases <dir>        case files (default: the synthetic fixtures)
@@ -116,7 +120,7 @@ const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
   --measurement <file> the measurement a sweep reserves from (default: measurement.json in --results)
   --cases-planned <n>  the number of cases measure forecasts for (default: the cases found)
 
-The API key is read from ${API_KEY_ENV} in the environment, and from no other variable, only with --confirm-spend.`
+The API key is read from ${API_KEY_ENV} in the environment, and from no other variable: with --confirm-spend to send, and by ${KEY_CHECK_MODE} to search for it.`
 
 export interface CliDeps {
   /** Arguments after the script name. */
@@ -1054,6 +1058,10 @@ async function run(
       createClient: deps.createClient,
       model: config.measureModel,
     })
+  }
+  if (deps.argv[0] === KEY_CHECK_MODE) {
+    // The key is read to be searched for, never sent: no client is built and no file is written.
+    return runKeyCheck({ env: deps.env, out, args: deps.argv.slice(1) })
   }
   const options = parseOptions(deps, config)
   if (options === null) {
