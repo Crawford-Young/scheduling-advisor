@@ -99,6 +99,8 @@ const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
  */
 const STEP_PHONE_WIDTH = 'w-9'
 
+// The switcher option that is showing now.
+const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
 /**
@@ -232,6 +234,15 @@ export function CalendarNavigator({
   function switchView(nextView: CalendarView): void {
     rememberView(nextView)
     navigate(nextView, anchor)
+  }
+
+  // The switcher reports nothing when its checked option is clicked again, so
+  // that pick is caught here. A click on another option is not yet checked when
+  // it bubbles up, so it stays with switchView.
+  function rememberRepick(event: React.MouseEvent<HTMLElement>): void {
+    // A click's target is always an element.
+    const target = event.target as Element
+    if (target.closest(CHECKED_OPTION_SELECTOR)) rememberView(view)
   }
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
@@ -392,6 +403,7 @@ export function CalendarNavigator({
             <CalendarViewSwitcher
               value={toSwitcherValue(view)}
               onValueChange={(next) => switchView(fromSwitcherValue(next))}
+              onClick={rememberRepick}
               labels={SWITCHER_LABELS}
               size="lg"
               className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"

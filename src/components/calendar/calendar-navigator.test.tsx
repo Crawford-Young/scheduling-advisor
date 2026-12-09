@@ -357,6 +357,22 @@ describe('CalendarNavigator — header', () => {
     expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
   })
 
+  it('remembers a click on the switcher option already showing, and only then', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    stubPhone(false)
+    renderNavigator({ view: 'day', date: '2026-12-09' })
+    const group = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    await user.click(group)
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+    const day = within(group).getByRole('radio', { name: 'Day' })
+    expect(day).toHaveAttribute('aria-checked', 'true')
+    await user.click(day)
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('day')
+    await user.click(within(group).getByRole('radio', { name: 'Month' }))
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('month')
+  })
+
   it('offers 44px view, step and Today controls', () => {
     renderNavigator({ view: 'week', date: '2026-12-09' })
     for (const name of ['Previous week', 'Next week', 'Today']) {
