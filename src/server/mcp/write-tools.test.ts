@@ -56,6 +56,7 @@ import {
 import { setDayRatingFor } from '@/server/core/day-ratings'
 import {
   FIXED_EVENT_ERROR,
+  GOAL_DONE_EVENT_ERROR,
   createEventFor,
   deleteEventFor,
   updateEventFor,
@@ -66,7 +67,12 @@ import { NOT_IN_SERIES, NO_TIME, updateSeriesOccurrencesFor } from '@/server/cor
 import { getWriteTargetFor } from '@/server/core/write-guard'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool, ToolAnswer } from '@/server/mcp/tool'
-import { FIXED_EVENT_MESSAGE, WRITE_FAILED, WRITE_TOOLS } from '@/server/mcp/write-tools'
+import {
+  FIXED_EVENT_MESSAGE,
+  GOAL_DONE_EVENT_MESSAGE,
+  WRITE_FAILED,
+  WRITE_TOOLS,
+} from '@/server/mcp/write-tools'
 
 const USER_A = 'user-a'
 const ACTOR: McpActor = {
@@ -554,6 +560,30 @@ describe('delete_event', () => {
       expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     },
   )
+
+  it('refuses a goal’s done event with its own text, which names no goal', async () => {
+    target(null)
+    cores.deleteEventFor.mockResolvedValue({ error: GOAL_DONE_EVENT_ERROR })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(GOAL_DONE_EVENT_MESSAGE).toBe(
+      'That event marks a goal as done. Delete it in Cybond yourself.',
+    )
+    // The rule is the delete's own: the tool passes the one option and reads no goal.
+    expect(cores.deleteEventFor).toHaveBeenCalledWith(USER_A, { id: A_EVENT }, UNLESS_FIXED)
+    expect(cores.deleteSeriesFor).not.toHaveBeenCalled()
+  })
+
+  it('answers the fixed text, not the goal text, for a fixed event', async () => {
+    target(null, true)
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expectNoWrite()
+  })
 
   it('answers Not found for an id that is not the actor’s, and deletes nothing', async () => {
     guard.mockResolvedValue({ error: NOT_FOUND })

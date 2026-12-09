@@ -39,10 +39,12 @@ vi.mock('@/db', async () => {
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { CHECK_IN_WINDOW_ERROR, FIXED_DIDNT_ERROR } from '@/server/core/check-ins'
+import { deleteEventFor } from '@/server/core/events'
 import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
 import {
   FIXED_EVENT_MESSAGE,
+  GOAL_DONE_EVENT_MESSAGE,
   REOPEN_SCOPE_MESSAGE,
   WRITE_FAILED,
   WRITE_TOOLS,
@@ -258,6 +260,109 @@ describe('each series write carries the rule itself (a row fixed after the read)
     expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
     expect(statements('update "event_series"')).toEqual([
       `update "event_series" set "title" = ?, "updated_at" = ? where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+    ])
+  })
+})
+
+// A milestone goal's done event (`goals.done_event_id`). Deleting it would
+// empty that column (ON DELETE SET NULL) with nobody looking at the goal, so
+// `delete_event` leaves it, as the TTL sweep does. A done event is a one-off:
+// `setGoalDoneEvent` refuses an event that has a series, and nothing gives an
+// existing event one, so scope `series` deletes none and only scope `this` is
+// played here.
+describe('delete_event does not delete a goal’s done event', () => {
+  const TOOL_READ = 'select "series_id", "fixed" from "events"'
+  const READ_AFTER_A_REFUSAL =
+    'select "fixed" from "events" where ("events"."id" = ? and "events"."user_id" = ?) limit ?'
+  /** The one DELETE: the actor's row, not fixed, and no goal of the actor's naming it. */
+  const DELETE_UNLESS_FIXED_OR_A_DONE_EVENT = [
+    'delete from "events" where ((("events"."id" = ? and "events"."user_id" = ?)',
+    ' and "events"."fixed" = ?)',
+    ' and NOT EXISTS (SELECT 1 FROM "goals" WHERE "goals"."done_event_id" = "events"."id"',
+    ' AND "goals"."user_id" = ?)) returning "id"',
+  ].join('')
+
+  /** What the tool reads first: a one-off of the actor's that is not fixed. It reads no goal. */
+  function toolRead({ sql }: Call): unknown[][] | undefined {
+    return sql.startsWith(TOOL_READ) ? [[null, false]] : undefined
+  }
+  /** The row as the core finds it after a DELETE that removed nothing. */
+  function keptRow(fixed: boolean) {
+    return (call: Call): unknown[][] =>
+      toolRead(call) ?? (call.sql.startsWith('select "fixed" from "events"') ? [[fixed]] : [])
+  }
+  function deletes(): Call[] {
+    return proxy.calls.filter((call) => call.sql.startsWith('delete'))
+  }
+
+  it('the DELETE carries the rule itself, bound to the actor, and no goal is read', async () => {
+    proxy.respond = (call) => toolRead(call) ?? (call.sql.startsWith('delete') ? [[NAMED]] : [])
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'ok', data: { success: true, untrustedFields: [] } })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+    // The event, its owner, not fixed, then the goal's owner: the actor both times.
+    expect(deletes()[0]?.params).toEqual([NAMED, USER, false, USER])
+    expect(statements('select')).toEqual([expect.stringContaining(TOOL_READ)])
+  })
+
+  it('a goal names the event: nothing is deleted and the answer names no goal', async () => {
+    proxy.respond = keptRow(false)
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(answer).toEqual({
+      outcome: 'refused',
+      message: 'That event marks a goal as done. Delete it in Cybond yourself.',
+    })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+    expect(statements('update')).toEqual([])
+    // The read that names the reason asks for the row's own flag, and no goal.
+    expect(statements('select "fixed"')).toEqual([READ_AFTER_A_REFUSAL])
+  })
+
+  it('a goal linked after the tool’s read: the DELETE alone refuses it', async () => {
+    // The person picks the event as a goal's done event right after the tool looked.
+    let linked = false
+    proxy.respond = (call) => {
+      const read = toolRead(call)
+      if (read !== undefined) {
+        linked = true
+        return read
+      }
+      if (call.sql.startsWith('delete')) return linked ? [] : [[NAMED]]
+      return call.sql.startsWith('select "fixed" from "events"') ? [[false]] : []
+    }
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE })
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      expect.stringContaining(TOOL_READ),
+      DELETE_UNLESS_FIXED_OR_A_DONE_EVENT,
+      READ_AFTER_A_REFUSAL,
+    ])
+  })
+
+  it('an event fixed after the tool’s read answers the fixed text, goal or no goal', async () => {
+    proxy.respond = keptRow(true)
+
+    const answer = await tool('delete_event').run(ACTOR, { id: NAMED, scope: 'this' })
+
+    expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
+    expect(statements('delete')).toEqual([DELETE_UNLESS_FIXED_OR_A_DONE_EVENT])
+  })
+
+  it('the app’s own delete is what it was: the owner and the id, and no goal condition', async () => {
+    proxy.respond = (call) => (call.sql.startsWith('delete') ? [[NAMED]] : [])
+
+    const result = await deleteEventFor(USER, { id: NAMED })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(proxy.calls.map((call) => shape(call.sql))).toEqual([
+      'delete from "events" where ("events"."id" = ? and "events"."user_id" = ?) returning "id"',
     ])
   })
 })

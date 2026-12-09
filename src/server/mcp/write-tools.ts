@@ -31,6 +31,7 @@ import {
 import { setDayRatingFor, type SetDayRatingResult } from '@/server/core/day-ratings'
 import {
   FIXED_EVENT_ERROR,
+  GOAL_DONE_EVENT_ERROR,
   createEventFor,
   deleteEventFor,
   updateEventFor,
@@ -83,9 +84,16 @@ import {
 // update or a delete first reads whether it would touch a fixed row and
 // refuses, and then passes `unlessFixed` so the write itself carries the same
 // condition: an event fixed in the app after the read is still not touched.
+// The same option keeps a delete from removing a goal's done event.
 
 /** What an agent is told when its write would touch a fixed event. */
 export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond yourself.'
+/**
+ * What an agent is told when its delete would remove a goal's done event. It
+ * names no goal: the person sees which one in the app, and deletes there.
+ */
+export const GOAL_DONE_EVENT_MESSAGE =
+  'That event marks a goal as done. Delete it in Cybond yourself.'
 /** What a write answers when it fails for a reason that is not the caller's. */
 export const WRITE_FAILED = 'Could not save that. Read it back before you try again.'
 
@@ -102,6 +110,7 @@ const UNATTENDED: CheckInOptions = { unattended: true }
  */
 const UNATTENDED_MAY_REOPEN: CheckInOptions = { unattended: true, reopenCompleted: true }
 const FIXED_REFUSAL: ToolRefusal = { outcome: 'refused', message: FIXED_EVENT_MESSAGE }
+const GOAL_DONE_REFUSAL: ToolRefusal = { outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE }
 /** The scope that lets a grant change events. A check-in must not stand in for it. */
 const WRITE_SCOPE: McpScope = 'cybond.write'
 /** What a grant without `WRITE_SCOPE` hears when its `didnt` would reopen a completed event. */
@@ -132,6 +141,7 @@ type CoreData<Result> = Extract<Result, { data: unknown }>['data']
 function write<Data>(result: CoreResult<Data>): ToolReply<Data> {
   if ('error' in result && typeof result.error === 'string') {
     if (FIXED_SENTENCES.includes(result.error)) return FIXED_REFUSAL
+    if (result.error === GOAL_DONE_EVENT_ERROR) return GOAL_DONE_REFUSAL
     // Only a grant without the write scope is held to the rule, so the answer names that scope.
     if (result.error === COMPLETED_DIDNT_ERROR) return REOPEN_REFUSAL
     // The occurrences did change, so the caller must hear it; it is still our failure.
@@ -456,14 +466,16 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         return { outcome: 'refused', message: NOT_IN_SERIES }
       }
       // The series id is the one the check read for the actor's own event.
+      // One await, outside the choice, as in `log_check_in` below: an await in
+      // each arm makes v8 count the lines after it by the second arm alone.
       const reply = write(
-        target.data.seriesId !== null && input.scope === 'series'
-          ? await deleteSeriesFor(
+        await (target.data.seriesId !== null && input.scope === 'series'
+          ? deleteSeriesFor(
               actor.userId,
               { id: target.data.seriesId, mode: 'deleteFuture' },
               UNLESS_FIXED,
             )
-          : await deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED),
+          : deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED)),
       )
       if ('outcome' in reply) return reply
       return { data: { success: reply.data.success, untrustedFields: [] } }
