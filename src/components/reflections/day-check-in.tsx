@@ -59,7 +59,9 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // the field, and the field is told of a clear being saved like any other rating
 // write, so the save it makes on going away waits for that clear and writes
 // nothing once it landed, whatever was picked or typed since. While the card
-// stays, a clear that lands leaves text typed beside a rating picked since.
+// stays, a clear that lands takes the text the field held when the clear was
+// saved (the note, edited or not), so a rating picked before its answer came
+// back is saved alone; only text changed since stays beside that pick.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -413,7 +415,8 @@ export function DayCheckIn({
     const write = writeRating(date, rating)
     // The field is told, so text typed while this is in flight and saved on
     // going away goes with the new rating, not the one being replaced, and
-    // with nothing after a clear.
+    // with nothing after a clear; a clear that lands also empties the text the
+    // field holds now.
     noteField.current?.carry(rating, write)
     return write
   }

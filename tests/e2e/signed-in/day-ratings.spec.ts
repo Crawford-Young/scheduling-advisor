@@ -632,7 +632,9 @@ test.describe('the day note at 375px', () => {
     await saveCheckIn(page)
     await expect.poll(() => dayNoteOf(rater.id, today())).toBe(FIRST)
     expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
-    await expect.poll(() => writes).toBe(1)
+    // The card read "Saved." (`saveCheckIn`) and the row is stored: every write
+    // the press made has been sent, so this is the count, not a moment in it.
+    expect(writes).toBe(1)
 
     await todayNote(checkIn(page)).fill(NOTE)
     await checkIn(page).getByRole('button', { name: 'Save note' }).click()

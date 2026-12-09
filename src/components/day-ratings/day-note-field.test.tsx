@@ -200,6 +200,35 @@ describe('DayNoteField', () => {
     expect(onDirtyChange).toHaveBeenLastCalledWith(true)
   })
 
+  // The host's cleared count, its stored rating and the server's emptied note
+  // can all arrive in one render, with no write in flight any more.
+  it('keeps text typed beside a new pick when the clear and the emptied note arrive in one render', () => {
+    const shown = { note: 'abc', stored: 4 as DayRating, busy: true }
+    const { rerender } = render(field({ ...shown, rating: null }))
+    rerender(field({ ...shown, rating: 3 }))
+    fireEvent.change(textbox(), { target: { value: 'Typed after the clear' } })
+    rerender(field({ rating: 3, stored: null, note: null, cleared: 1 }))
+    expect(textbox()).toHaveValue('Typed after the clear')
+  })
+
+  // The host's clear took everything the field held when it was sent: the saved
+  // note must not sit beside a rating picked before the clear's answer came back.
+  it('empties text it held when a clear was sent once that clear lands, beside a rating picked since', async () => {
+    const onDirtyChange = vi.fn()
+    const handle = React.createRef<DayNoteFieldHandle>()
+    const shown = { ref: handle, note: 'Old note', onDirtyChange }
+    let land: (failure: string | null) => void = () => undefined
+    const clear = new Promise<string | null>((resolve) => (land = resolve))
+    const { rerender } = render(field({ ...shown, rating: null, stored: 4 }))
+    act(() => handle.current!.carry(null, clear))
+    rerender(field({ ...shown, rating: 3, stored: 4 }))
+    expect(textbox()).toHaveValue('Old note')
+    await act(async () => land(null))
+    rerender(field({ ...shown, rating: 3, stored: null, cleared: 1 }))
+    expect(textbox()).toHaveValue('')
+    expect(onDirtyChange).toHaveBeenLastCalledWith(false)
+  })
+
   describe('when it goes away', () => {
     it('saves unsaved text with the day’s rating', async () => {
       const user = userEvent.setup()
@@ -224,6 +253,24 @@ describe('DayNoteField', () => {
       rerender(field({ note: 'Was here', cleared: 1 }))
       unmount()
       expect(setRatingMock).not.toHaveBeenCalled()
+    })
+
+    // A host that passes no `stored` (the sheet, the yesterday and evening
+    // cards): its `rating` is the rating the server holds, and the newest word.
+    it('sends later text with the host’s latest rating while a "Save note" is in flight', async () => {
+      const user = userEvent.setup()
+      const land = heldSave()
+      const { rerender, unmount } = render(field({ rating: 3, note: 'abc' }))
+      await user.type(textbox(), 'd')
+      await user.click(saveButton())
+      expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 3, note: 'abcd' })
+      rerender(field({ rating: 5, note: 'abc' }))
+      await user.type(textbox(), 'e')
+      unmount()
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 5, note: 'abcde' })
+      await act(async () => land({ data: { date: DATE, rating: 3 } }))
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
     })
   })
 
@@ -333,6 +380,8 @@ describe('DayNoteField', () => {
     const PICKED: DayRating = 5
     const STORED: DayRating = 3
     const LANDED = { data: { date: DATE, rating: PICKED } }
+    /** More microtask turns than any write's promise chain is long. */
+    const DRAIN_TURNS = 30
 
     function picked(
       overrides: Partial<DayNoteFieldProps> = {},
@@ -346,6 +395,11 @@ describe('DayNoteField', () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 0))
       })
+    }
+
+    /** Lets a landed write's promise chain run with no render in between. */
+    async function drain(): Promise<void> {
+      for (let turn = 0; turn < DRAIN_TURNS; turn += 1) await Promise.resolve()
     }
 
     it('shows the field for a picked rating, with no "Save note" until a rating is stored', () => {
@@ -599,18 +653,101 @@ describe('DayNoteField', () => {
         })
       })
 
-      it('forgets the host’s rating write once it has landed', async () => {
+      // A write that landed is known at once, not only once the host has
+      // re-rendered the field with it as `stored`.
+      it('sends the text with a rating that landed before the host showed it as stored', async () => {
+        const user = userEvent.setup()
+        let land: (failure: string | null) => void = () => undefined
+        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, hostWrite))
+        await user.type(textbox(), 'Typed in flight')
+        land(null)
+        await drain()
+        unmount()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Typed in flight',
+        })
+      })
+
+      it('writes nothing after a clear that landed before the host showed the day as cleared', async () => {
+        const user = userEvent.setup()
+        let land: (failure: string | null) => void = () => undefined
+        const hostWrite = new Promise<string | null>((resolve) => (land = resolve))
+        const [element, handle] = picked({ note: 'Abc' })
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(null, hostWrite))
+        await user.type(textbox(), 'd')
+        land(null)
+        await drain()
+        unmount()
+        await settle()
+        expect(setRatingMock).not.toHaveBeenCalled()
+      })
+
+      it('falls back to a rating that landed earlier when a later write is refused', async () => {
+        const user = userEvent.setup()
+        let landFirst: (failure: string | null) => void = () => undefined
+        let landSecond: (failure: string | null) => void = () => undefined
+        const first = new Promise<string | null>((resolve) => (landFirst = resolve))
+        const second = new Promise<string | null>((resolve) => (landSecond = resolve))
+        const LATER: DayRating = 2
+        const [element, handle] = picked()
+        const { unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, first))
+        act(() => handle.current!.carry(LATER, second))
+        await user.type(textbox(), 'Typed in flight')
+        landFirst(null)
+        await drain()
+        unmount()
+        expect(setRatingMock).not.toHaveBeenCalled()
+        landSecond('Failed to save rating')
+        await settle()
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
+        expect(setRatingMock).toHaveBeenCalledWith({
+          date: DATE,
+          rating: PICKED,
+          note: 'Typed in flight',
+        })
+      })
+
+      // The rating that just landed is the one the server holds: a note write
+      // carrying it changes no rating, so later text does not wait for it.
+      it('sends later text at once when the write in flight carries the rating that just landed', async () => {
         const user = userEvent.setup()
         const [element, handle] = picked()
         const { unmount } = render(element)
         act(() => handle.current!.carry(PICKED, Promise.resolve(null)))
+        await drain()
+        await user.type(textbox(), 'Abc')
+        heldSave()
+        act(() => {
+          void handle.current!.flush(PICKED)
+        })
+        await user.type(textbox(), 'd')
+        unmount()
+        expect(setRatingMock).toHaveBeenCalledTimes(2)
+        expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: PICKED, note: 'Abcd' })
+      })
+
+      it('follows the host’s stored rating once it moves after a write landed', async () => {
+        const user = userEvent.setup()
+        const LATER: DayRating = 2
+        const [element, handle] = picked()
+        const { rerender, unmount } = render(element)
+        act(() => handle.current!.carry(PICKED, Promise.resolve(null)))
         await settle()
+        rerender(picked({ ref: handle, stored: LATER })[0])
         await user.type(textbox(), 'Typed later')
         unmount()
-        // The host has not moved `stored`, so the stored rating is all the field knows.
+        expect(setRatingMock).toHaveBeenCalledTimes(1)
         expect(setRatingMock).toHaveBeenCalledWith({
           date: DATE,
-          rating: STORED,
+          rating: LATER,
           note: 'Typed later',
         })
       })
