@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
@@ -359,6 +360,46 @@ describe('cy-eval: nothing is sent without clearance', () => {
         expect(existsSync(inside)).toBe(false)
         expect(existsSync(path.join(EVAL_DIR, 'results'))).toBe(false)
         expect(existsSync(path.join(EVAL_DIR, 'out'))).toBe(false)
+      },
+    )
+
+    it.each(SPENDING_MODES)(
+      '%s refuses a directory in any checkout above a nested worktree, links resolved',
+      async (mode) => {
+        // <main>/.git, and a worktree at <main>/.claude/worktrees/wt with its own .git file.
+        const main_ = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-main-')))
+        mkdirSync(path.join(main_, '.git'))
+        const worktree = path.join(main_, '.claude', 'worktrees', 'wt')
+        const evalDir = path.join(worktree, 'evals', 'cy')
+        mkdirSync(evalDir, { recursive: true })
+        copyFileSync(path.join(EVAL_DIR, 'rubric.md'), path.join(evalDir, 'rubric.md'))
+        writeFileSync(path.join(worktree, '.git'), `gitdir: ${main_}/.git/worktrees/wt\n`)
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(main_, link)
+
+        for (const results of [path.join(main_, 'cy-out'), path.join(link, 'cy-out')]) {
+          const lines: string[] = []
+          let clients = 0
+          const code = await main({
+            argv: [mode, '--confirm-spend', '--cases', twoCases(), '--results', results],
+            env: ENV,
+            out: (line) => lines.push(line),
+            createClient: () => {
+              clients += 1
+              throw new Error('no client may be built')
+            },
+            config: CONFIG,
+            evalDir,
+            proc: NO_PROC,
+          })
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toBe(
+            `Refused: --results ${results} is inside the repository at ${main_}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+          )
+          expect(clients).toBe(0)
+          expect(existsSync(results)).toBe(false)
+        }
       },
     )
 

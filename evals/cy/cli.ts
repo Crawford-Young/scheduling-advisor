@@ -1,6 +1,7 @@
 import {
   appendFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -77,6 +78,8 @@ const PLAIN_DECIMAL = /^\d+(\.\d+)?$/
 const USD_DECIMALS = 4
 const MICRO_PER_USD = 1_000_000
 const LEDGER_FILE = 'ledger.json'
+/** A git checkout's marker: a directory in a main checkout, a file in a worktree. */
+const GIT_ENTRY = '.git'
 const MEASURE_FILE = 'measure.jsonl'
 const TURNS_FILE = 'turns.jsonl'
 const CHECKS_FILE = 'checks.jsonl'
@@ -317,6 +320,19 @@ function isInside(dir: string, root: string): boolean {
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
 }
 
+/**
+ * Every checkout a spending run must keep out of: the repository two levels above
+ * `evalDir`, and every directory above `evalDir`, links resolved, that holds a `.git`
+ * entry (a directory, or a worktree's file).
+ */
+function checkoutRoots(evalDir: string): string[] {
+  const roots = [path.resolve(evalDir, '..', '..')]
+  for (let dir = realTarget(evalDir); ; dir = path.dirname(dir)) {
+    if (lstatSync(path.join(dir, GIT_ENTRY), { throwIfNoEntry: false })) roots.push(dir)
+    if (path.dirname(dir) === dir) return roots
+  }
+}
+
 function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   const { values, positionals } = parseArgs({
     args: [...deps.argv],
@@ -361,9 +377,12 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   if (sweepModels.length === 0) throw new Error('--models names no model')
   const confirmSpend = values['confirm-spend'] === true
   const resultsDir = values.results ?? path.join(deps.evalDir, 'results')
-  // The repository is public: a spending run never writes its ledger or records into it.
-  const repoRoot = path.resolve(deps.evalDir, '..', '..')
-  if (confirmSpend && isInside(resultsDir, repoRoot)) {
+  // The repository is public: a spending run never writes its ledger or records into it, nor
+  // into a checkout that holds this one (a worktree nested inside the main checkout).
+  const repoRoot = confirmSpend
+    ? checkoutRoots(deps.evalDir).find((root) => isInside(resultsDir, root))
+    : undefined
+  if (repoRoot !== undefined) {
     throw new Error(
       `--results ${resultsDir} is inside the repository at ${repoRoot}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
     )
