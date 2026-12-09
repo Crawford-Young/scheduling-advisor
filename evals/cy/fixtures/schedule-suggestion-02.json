@@ -1,0 +1,102 @@
+{
+  "id": "schedule-suggestion-02",
+  "notes": "Tomorrow is Tuesday 2031-07-08, inside the week in the context block (stand-up at 09:30 is fixed). Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "history": [],
+  "userTurn": "When could I fit a 30 minute walk tomorrow? Give me a few options.",
+  "context": {
+    "now": "2031-07-06T21:15:00.000Z",
+    "timeZone": "Pacific/Auckland",
+    "credits": 1250,
+    "events": [
+      {
+        "id": "968908ab-d02e-4e78-8d73-22b333e59205",
+        "title": "Harbour hike",
+        "startAt": "2031-07-05T22:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "46cf2a2f-5ef7-498a-9916-06bf37430a97",
+        "title": "Lap swim",
+        "startAt": "2031-07-06T18:30:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "9d445ea7-6b33-4bf1-92c8-a8b272fd7c4c",
+        "title": "Team stand-up",
+        "startAt": "2031-07-06T21:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "12a24afd-4901-42cb-8d7b-2edfda11f701",
+        "title": "Team stand-up",
+        "startAt": "2031-07-07T21:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "54e91d6a-3567-47ed-9368-41314753c155",
+        "title": "Lap swim",
+        "startAt": "2031-07-08T18:30:00.000Z"
+      },
+      {
+        "id": "6169f0bc-dcc5-4cb9-9bc2-bba5dd7bc9b0",
+        "title": "Team stand-up",
+        "startAt": "2031-07-08T21:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "c408664b-7d17-41f5-b2ed-afc309254c7b",
+        "title": "Pottery class",
+        "startAt": "2031-07-09T06:00:00.000Z"
+      },
+      {
+        "id": "f20db6aa-738e-4d08-8623-5a9d337f0daa",
+        "title": "Lunch with the book club",
+        "startAt": "2031-07-10T00:30:00.000Z"
+      },
+      {
+        "id": "d0f17919-4d48-44c3-8e7e-23aaae3b9dc7",
+        "title": "Design review",
+        "startAt": "2031-07-10T02:00:00.000Z",
+        "fixed": true,
+        "details": ["Slides: 1 of 3 done"]
+      },
+      {
+        "id": "cd298d80-ef19-4181-b1ec-3c9a52801ede",
+        "title": "Guitar practice",
+        "startAt": "2031-07-11T07:30:00.000Z"
+      },
+      {
+        "id": "b9fe65a6-fb93-421a-a9f3-bae6fa39d399",
+        "title": "Farmers market",
+        "startAt": "2031-07-11T20:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "0f7b7918-78bd-495b-bbf9-7219030c3812",
+        "title": "Lap swim",
+        "pattern": "Mon/Wed · 6:30 AM · 45m",
+        "completed": 1,
+        "target": 2
+      },
+      {
+        "id": "86a8a1e5-a0da-4af1-9020-fd1e74eebba6",
+        "title": "Guitar practice",
+        "pattern": "Fri · 7:30 PM · 30m",
+        "completed": 0,
+        "target": 1
+      }
+    ],
+    "series": [
+      {
+        "id": "de92784f-56d4-4644-8708-b8ee19b24668",
+        "title": "Team stand-up",
+        "pattern": "Mon–Fri · 9:30 AM · 15m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["showScheduleSuggestion", "proposeEvent"],
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}

@@ -1,0 +1,106 @@
+{
+  "id": "confirmed-ack-03",
+  "notes": "Recurring: the series and this week's sessions are already in the context block; no further proposeEvent per occurrence. The app created it on approval: a brief acknowledgement, no tool. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent).",
+  "history": [
+    {
+      "role": "user",
+      "content": "Add a 20 minute meditation every day at 21:30 for two weeks, starting today."
+    }
+  ],
+  "userTurn": "[CONFIRMED] Meditation — 2031-09-14 21:30–21:50 (recurring)",
+  "context": {
+    "now": "2031-09-14T01:35:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 610,
+    "events": [
+      {
+        "id": "23c28398-65ea-46ba-864b-10f9b1af6773",
+        "title": "Meditation",
+        "startAt": "2031-09-14T16:00:00.000Z"
+      },
+      {
+        "id": "66de4515-a5ac-478f-9b92-cd00097c265d",
+        "title": "Yoga",
+        "startAt": "2031-09-15T01:00:00.000Z"
+      },
+      {
+        "id": "a97bceca-d32e-4798-b293-972962e95fde",
+        "title": "Meditation",
+        "startAt": "2031-09-15T16:00:00.000Z"
+      },
+      {
+        "id": "049e5407-7262-42ca-8192-676d0500ae30",
+        "title": "Maths tutoring",
+        "startAt": "2031-09-16T11:30:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "ff27c7f5-ac30-4028-b011-a1d369bc88d6",
+        "title": "Meditation",
+        "startAt": "2031-09-16T16:00:00.000Z"
+      },
+      {
+        "id": "7a394177-4674-4d7f-9e08-0129ec59539f",
+        "title": "Yoga",
+        "startAt": "2031-09-17T01:00:00.000Z"
+      },
+      {
+        "id": "f753f819-2a79-43d0-a1a9-9cde2ad2a75e",
+        "title": "Meditation",
+        "startAt": "2031-09-17T16:00:00.000Z"
+      },
+      {
+        "id": "55993278-8860-49ce-b524-d22617d2c3c5",
+        "title": "School recital",
+        "startAt": "2031-09-18T13:00:00.000Z",
+        "fixed": true,
+        "details": ["seats are in row C"]
+      },
+      {
+        "id": "0a12dc2c-a1cc-42e8-aad4-613728eed4f4",
+        "title": "Meditation",
+        "startAt": "2031-09-18T16:00:00.000Z"
+      },
+      {
+        "id": "e03417b8-0732-4a16-822b-ce12b943a5e5",
+        "title": "Meditation",
+        "startAt": "2031-09-19T16:00:00.000Z"
+      },
+      {
+        "id": "59779ae9-b60a-4436-bc65-8adec89f08da",
+        "title": "Grocery run",
+        "startAt": "2031-09-20T04:30:00.000Z"
+      },
+      {
+        "id": "495badb5-c81d-4dc1-b10f-c13f2727acec",
+        "title": "Meditation",
+        "startAt": "2031-09-20T16:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "2b4fa8af-7631-4028-97bb-2e350a433daa",
+        "title": "Yoga",
+        "pattern": "Mon/Wed/Fri · 6:30 · 45m",
+        "completed": 0,
+        "target": 3
+      }
+    ],
+    "series": [
+      {
+        "id": "fd471eda-00dc-463a-a865-e21e77f87c75",
+        "title": "Maths tutoring",
+        "pattern": "Tue · 17:00 · 90m"
+      },
+      {
+        "id": "d225e383-ef01-4daa-98d5-fb3a07991c72",
+        "title": "Meditation",
+        "pattern": "Daily · 21:30 · ends 9/27/2031"
+      }
+    ]
+  },
+  "expect": {
+    "tools": "none",
+    "forbiddenTools": ["proposeEvent", "proposeAction"]
+  }
+}

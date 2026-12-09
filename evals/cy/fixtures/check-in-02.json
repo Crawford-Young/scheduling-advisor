@@ -1,0 +1,17 @@
+{
+  "id": "check-in-02",
+  "notes": "A check_in conversation: the seed text is the one buildReflectionPrompt writes (src/lib/day-check-in.ts) and the request is the same as any other turn. Seed for a day with nothing on an empty calendar: a text reply, with nothing to read or show. The schema cannot allow \"no tool or a tool\": a first read or display call here would not be wrong, only unneeded. system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "history": [],
+  "userTurn": "Here is how my day went (Tuesday, October 28):\n- Nothing was on my calendar.\n\nHelp me improve my schedule going forward, and help me work through anything that frustrated me today.",
+  "context": {
+    "now": "2031-10-29T03:30:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 40,
+    "events": [],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": "none"
+  }
+}
