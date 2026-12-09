@@ -22,6 +22,9 @@ import { acquireLock, type LockOwner } from './lock'
  *   reservation is recorded as billed and ends the run: nothing is reserved
  *   after it. That is the one way spent can pass the cap, by at most what the
  *   requests in flight at that moment were billed over their reservations.
+ * - That stop outlives the run: the settle writes a `blocked` marker into the
+ *   file, and while the marker is there no ledger opened on the file reserves
+ *   anything. Nothing in the code removes it; a person edits it out.
  * - The file is checked on open: spent must equal the sum of its entries, a
  *   reservation left open by a dead run is charged in full, a missing ledger
  *   beside earlier results is refused, and the lowest cap the directory has
@@ -43,6 +46,7 @@ const TMP_SUFFIX = '.tmp'
 const LOCK_SUFFIX = '.lock'
 const REASON_NO_USAGE = 'no usage reported'
 const REASON_LEFT_OPEN = 'left open by an earlier run'
+const REASON_OVER_RESERVATION = 'billed above its reservation'
 
 /** Token counts as the provider reports them; input is net of cache reads and writes. */
 export interface TokenUsage {
@@ -84,17 +88,23 @@ const openSchema = z.object({
   worstCaseMicroUsd: microSchema,
 })
 
+/** Why the directory reserves nothing, and the ledger entry that caused it. */
+const blockSchema = z.object({ reason: z.string(), entryId: z.string() })
+
 const ledgerFileSchema = z.object({
   version: z.literal(LEDGER_VERSION),
   capMicroUsd: microSchema,
   spentMicroUsd: microSchema,
   open: z.array(openSchema),
   entries: z.array(entrySchema),
+  /** Absent in a directory that may spend. A value that is not a marker fails the file. */
+  blocked: blockSchema.optional(),
 })
 
 type LedgerFile = z.infer<typeof ledgerFileSchema>
 export type LedgerEntry = z.infer<typeof entrySchema>
 export type Reservation = z.infer<typeof openSchema>
+export type LedgerBlock = z.infer<typeof blockSchema>
 
 /** What a dry run needs: the totals and the price of a request. Never writes. */
 export interface LedgerView {
@@ -102,6 +112,8 @@ export interface LedgerView {
   readonly capUsd: number
   readonly spentUsd: number
   readonly entries: readonly LedgerEntry[]
+  /** Set while the directory reserves nothing: a bill came in above its reservation, in this run or an earlier one. */
+  readonly blocked: LedgerBlock | undefined
   /** Worst-case cost of one request; throws for a model with no price, NaN for a size that is not a count. */
   worstCaseUsd(model: string, estimatedInputTokens: number, maxOutputTokens: number): number
 }
@@ -109,7 +121,7 @@ export interface LedgerView {
 export interface SpendLedger extends LedgerView {
   readonly reservedUsd: number
   readonly remainingUsd: number
-  /** A reservation, or null unless spent + reserved + this worst case is at or under the cap. */
+  /** A reservation, or null unless the ledger is not blocked and spent + reserved + this worst case is at or under the cap. */
   reserve(
     model: string,
     label: string,
@@ -206,6 +218,7 @@ function readLedgerFile(options: LedgerOptions): LedgerFile | null {
 interface LedgerState {
   readonly capMicro: number
   readonly entries: LedgerEntry[]
+  readonly blocked: LedgerBlock | undefined
   /** True when the state differs from the file and a spending run must write it. */
   readonly dirty: boolean
 }
@@ -218,7 +231,7 @@ function loadState(options: LedgerOptions): LedgerState {
   // Rounded down: a cap that is not a whole number of micro-dollars is held below itself.
   const asked = Math.floor(capUsd * MICRO_PER_USD)
   const stored = readLedgerFile(options)
-  if (stored === null) return { capMicro: asked, entries: [], dirty: true }
+  if (stored === null) return { capMicro: asked, entries: [], blocked: undefined, dirty: true }
   // A reservation still open on disk belongs to a run that died mid-request:
   // the provider may have billed it, so it is charged at its worst case.
   const entries = [
@@ -236,6 +249,7 @@ function loadState(options: LedgerOptions): LedgerState {
   return {
     capMicro,
     entries,
+    blocked: stored.blocked,
     dirty: stored.open.length > 0 || capMicro !== stored.capMicroUsd,
   }
 }
@@ -280,6 +294,7 @@ export function readLedger(options: LedgerOptions): LedgerView {
     capUsd: state.capMicro / MICRO_PER_USD,
     spentUsd: sum(state.entries.map((entry) => entry.costMicroUsd)) / MICRO_PER_USD,
     entries: state.entries,
+    blocked: state.blocked,
     worstCaseUsd: (model, estimatedInputTokens, maxOutputTokens) =>
       pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens) / MICRO_PER_USD,
   }
@@ -307,8 +322,12 @@ export function openLedger(options: LedgerOptions): SpendLedger {
   let spentMicro = sum(entries.map((entry) => entry.costMicroUsd))
   const open = new Map<string, Reservation>()
   let nextId = entries.length + 1
-  /** Set once a bill came in above its reservation: the estimate is not a bound, so nothing more is reserved. */
-  let overrun = false
+  /**
+   * Set once a bill came in above its reservation, here or in an earlier run:
+   * the estimate is not a bound, so nothing more is reserved. Written to the
+   * file with every persist and never cleared by this code.
+   */
+  let blocked = state.blocked
 
   const reservedMicro = (): number =>
     sum([...open.values()].map((reservation) => reservation.worstCaseMicroUsd))
@@ -320,6 +339,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       spentMicroUsd: spentMicro,
       open: [...open.values()],
       entries,
+      ...(blocked ? { blocked } : {}),
     }
     const tmpPath = `${filePath}${TMP_SUFFIX}`
     writeFileSync(tmpPath, JSON.stringify(body, null, 2))
@@ -342,12 +362,15 @@ export function openLedger(options: LedgerOptions): SpendLedger {
     get entries() {
       return entries
     },
+    get blocked() {
+      return blocked
+    },
     worstCaseUsd: (model, estimatedInputTokens, maxOutputTokens) =>
       pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens) / MICRO_PER_USD,
     reserve(model, label, estimatedInputTokens, maxOutputTokens) {
       const worst = pricer.worstCaseMicro(model, estimatedInputTokens, maxOutputTokens)
       // The hard stop, written so that anything but a proven fit refuses (a NaN compares false).
-      if (overrun || !(spentMicro + reservedMicro() + worst <= capMicro)) return null
+      if (blocked || !(spentMicro + reservedMicro() + worst <= capMicro)) return null
       const reservation: Reservation = { id: `r${nextId}`, model, label, worstCaseMicroUsd: worst }
       nextId += 1
       open.set(reservation.id, reservation)
@@ -363,7 +386,8 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       if (billed === null) {
         entry = { ...base, costMicroUsd: reserved, basis: 'worst-case', reason: problem! }
       } else if (billed > reserved) {
-        overrun = true
+        // The first such bill names the block; it is persisted with this settle.
+        blocked ??= { reason: REASON_OVER_RESERVATION, entryId: reservation.id }
         entry = {
           ...base,
           costMicroUsd: billed,

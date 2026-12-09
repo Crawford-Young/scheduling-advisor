@@ -252,6 +252,97 @@ describe('a bill above its reservation stops the run', () => {
   })
 })
 
+describe('a bill above its reservation blocks the results directory', () => {
+  const BLOCK = { reason: 'billed above its reservation', entryId: 'r1' }
+
+  /** Opens a ledger, lets one request be billed 9 against its reservation of 5, and closes it. */
+  function overrunIn(filePath: string): void {
+    const ledger = ledgerAt(filePath, 100)
+    ledger.settle(ledger.reserve('m', 'first', 1, 3)!, usage(6))
+    ledger.close()
+  }
+
+  it('writes a marker naming the entry, and a second ledger on the file reserves nothing', () => {
+    const filePath = path.join(dir(), 'ledger.json')
+    const first = ledgerAt(filePath, 100)
+    expect(first.blocked).toBeUndefined()
+    first.settle(first.reserve('m', 'first', 1, 3)!, usage(6))
+    expect(first.blocked).toEqual(BLOCK)
+    expect(stored(filePath).blocked).toEqual(BLOCK)
+    first.close()
+
+    // A later run, in a new process as far as the ledger can tell: 91 of the cap is left.
+    const second = ledgerAt(filePath, 100)
+    expect(second.remainingUsd).toBe(91)
+    expect(second.blocked).toEqual(BLOCK)
+    expect(second.reserve('m', 'later', 1, 3)).toBeNull()
+    second.close()
+
+    // Opening and closing did not clear it, and a dry run sees it too.
+    expect(stored(filePath).blocked).toEqual(BLOCK)
+    expect(readLedger({ capUsd: 100, prices: { m: PRICE }, filePath }).blocked).toEqual(BLOCK)
+  })
+
+  it('reserves again only after a person removes the marker from the file', () => {
+    const filePath = path.join(dir(), 'ledger.json')
+    overrunIn(filePath)
+    const { blocked, ...rest } = stored(filePath)
+    expect(blocked).toEqual(BLOCK)
+    writeFileSync(filePath, JSON.stringify(rest))
+
+    const cleared = ledgerAt(filePath, 100)
+    expect(cleared.blocked).toBeUndefined()
+    expect(cleared.spentUsd).toBe(9)
+    expect(cleared.reserve('m', 'later', 1, 3)).not.toBeNull()
+    cleared.close()
+  })
+
+  it('keeps the marker of the first bill when a second one comes in over', () => {
+    const filePath = path.join(dir(), 'ledger.json')
+    const ledger = ledgerAt(filePath, 100)
+    const one = ledger.reserve('m', 'one', 1, 3)!
+    const two = ledger.reserve('m', 'two', 1, 3)!
+    ledger.settle(two, usage(6))
+    ledger.settle(one, usage(7))
+    ledger.close()
+
+    expect(stored(filePath).blocked).toEqual({ ...BLOCK, entryId: 'r2' })
+  })
+
+  it('keeps the marker through the settles and the cap change of a later run', () => {
+    const filePath = path.join(dir(), 'ledger.json')
+    overrunIn(filePath)
+
+    // A lower cap makes the later run rewrite the file on open.
+    ledgerAt(filePath, 50).close()
+
+    expect(stored(filePath)).toMatchObject({ capMicroUsd: 50 * MICRO, blocked: BLOCK })
+  })
+
+  it.each([true, null, 'r1', {}, { reason: 'x' }, { entryId: 'r1' }, { reason: 1, entryId: 'r1' }])(
+    'refuses a file whose marker is %j rather than read it as no block',
+    (blocked) => {
+      const filePath = path.join(dir(), 'ledger.json')
+      overrunIn(filePath)
+      writeFileSync(filePath, JSON.stringify({ ...stored(filePath), blocked }))
+
+      expect(() => ledgerAt(filePath, 100)).toThrow(/Unreadable spend ledger/)
+      expect(() => readLedger({ capUsd: 100, prices: { m: PRICE }, filePath })).toThrow(
+        /Unreadable spend ledger/,
+      )
+    },
+  )
+
+  it('does not block a clean run', () => {
+    const filePath = path.join(dir(), 'ledger.json')
+    const ledger = ledgerAt(filePath, 100)
+    ledger.settle(ledger.reserve('m', 'fine', 1, 3)!, usage(1))
+    ledger.close()
+
+    expect(stored(filePath)).not.toHaveProperty('blocked')
+  })
+})
+
 describe('one spending run per results directory', () => {
   it('refuses a second ledger on the same file while the first is open (probe P4)', () => {
     const file = path.join(dir(), 'ledger.json')

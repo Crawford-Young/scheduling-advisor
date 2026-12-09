@@ -12,7 +12,15 @@ import {
   turnOutcome,
   type TurnOutcome,
 } from './grading'
-import { openLedger, priceUsage, readLedger, type LedgerOptions, type LedgerView } from './ledger'
+import {
+  openLedger,
+  priceUsage,
+  readLedger,
+  type LedgerBlock,
+  type LedgerEntry,
+  type LedgerOptions,
+  type LedgerView,
+} from './ledger'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
   runTasks,
@@ -156,6 +164,26 @@ function usd(amount: number): string {
 
 function microUsd(amount: number | undefined): string {
   return usd((amount ?? 0) / MICRO_PER_USD)
+}
+
+/** How a person lifts a block; the code never does. */
+function unblockHint(ledgerPath: string): string {
+  return `fix the input estimate first, then remove the "blocked" key from ${ledgerPath} by hand, or use a new results directory. See docs/agents/cy-eval.md.`
+}
+
+/** Why a blocked results directory is refused, with the bill that blocked it when the ledger still holds it. */
+function blockedMessage(
+  { reason, entryId }: LedgerBlock,
+  entries: readonly LedgerEntry[],
+  resultsDir: string,
+  ledgerPath: string,
+): string {
+  const entry = entries.find((candidate) => candidate.id === entryId)
+  const cause =
+    entry?.reservedMicroUsd === undefined
+      ? `${reason} (ledger entry ${entryId})`
+      : `${entry.label} (ledger entry ${entryId}) was billed ${microUsd(entry.costMicroUsd)}, above its reservation of ${microUsd(entry.reservedMicroUsd)}, in an earlier run, so the input estimate is not an upper bound`
+  return `${resultsDir} is blocked: ${cause}. Nothing is reserved here until a person removes the block: ${unblockHint(ledgerPath)}`
 }
 
 /**
@@ -553,6 +581,12 @@ async function run(
   }
   // Read-only: a dry run takes no lock and leaves the ledger file as it found it.
   const view = readLedger(ledgerOptions)
+  // A blocked directory spends nothing, so its plan is refused, dry or not.
+  if (view.blocked) {
+    throw new Error(
+      blockedMessage(view.blocked, view.entries, options.resultsDir, ledgerOptions.filePath),
+    )
+  }
   const worstCase = plan.tasks.reduce(
     (sum, { request }) =>
       sum +
@@ -606,7 +640,7 @@ async function run(
     if (outcome.overrun) {
       const { label, costMicroUsd, reservedMicroUsd } = outcome.overrun
       out(
-        `Stopped: ${label} was billed ${microUsd(costMicroUsd)}, above its reservation of ${microUsd(reservedMicroUsd)}, so the input estimate is not an upper bound and the cap can no longer be guaranteed. ${unsent} request(s) not sent. Do not re-run until the estimate is fixed. ${kept}`,
+        `Stopped: ${label} was billed ${microUsd(costMicroUsd)}, above its reservation of ${microUsd(reservedMicroUsd)}, so the input estimate is not an upper bound and the cap can no longer be guaranteed. ${unsent} request(s) not sent. This results directory is now blocked and every later run in it is refused: ${unblockHint(ledgerOptions.filePath)} ${kept}`,
       )
       return EXIT_CAP_REACHED
     }

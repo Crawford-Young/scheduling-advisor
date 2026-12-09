@@ -958,6 +958,62 @@ describe('cy-eval: one budget per results directory', () => {
     expect(h.output()).toContain(`${SWEEP_TURNS - 1} request(s) not sent`)
     expect(h.output()).not.toContain('Spend cap reached')
   })
+
+  it('refuses every later run in a directory blocked by such a bill, until the marker is removed by hand', async () => {
+    let over = true
+    const h = harness((request) =>
+      turnReply(request, over ? { ...USAGE, outputTokens: 5000 } : USAGE),
+    )
+    const file = path.join(h.results, 'ledger.json')
+    expect(await h.run(['sweep', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_CAP_REACHED)
+    expect(h.output()).toContain(`This results directory is now blocked`)
+    expect(h.output()).toContain(`remove the "blocked" key from ${file}`)
+    over = false
+    h.sent.length = 0
+    h.lines.length = 0
+
+    // Spending or dry, any mode: refused before anything is sent or written.
+    const before = readFileSync(file, 'utf8')
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_REFUSED)
+    expect(h.sent).toEqual([])
+    expect(h.keysGiven).toHaveLength(1)
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect(readdirSync(h.results).sort()).toEqual(['ledger.json', 'turns.jsonl'])
+    expect(h.lines.at(-1)).toMatch(
+      /^Refused: .* is blocked: turn:model-a:\S+ \(ledger entry r1\) was billed \$50\.1600, above its reservation of \$\d+\.\d{4}/,
+    )
+    expect(h.lines.at(-1)).toContain(`remove the "blocked" key from ${file}`)
+
+    // The deliberate act: a person edits the marker out of the ledger file.
+    const { blocked, ...rest } = JSON.parse(before) as Record<string, unknown>
+    expect(blocked).toEqual({ reason: 'billed above its reservation', entryId: 'r1' })
+    writeFileSync(file, JSON.stringify(rest))
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toHaveLength(SWEEP_TURNS - 1)
+  })
+
+  it('names a block whose entry is gone from the ledger without inventing its amounts', async () => {
+    const h = harness()
+    const file = withFile(
+      h,
+      'ledger.json',
+      JSON.stringify({
+        ...LEDGER_BODY,
+        blocked: { reason: 'billed above its reservation', entryId: 'r9' },
+      }),
+    )
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_REFUSED)
+
+    expect(h.sent).toEqual([])
+    expect(h.lines.at(-1)).toBe(
+      `Refused: ${h.results} is blocked: billed above its reservation (ledger entry r9). Nothing is reserved here until a person removes the block: fix the input estimate first, then remove the "blocked" key from ${file} by hand, or use a new results directory. See docs/agents/cy-eval.md.`,
+    )
+  })
 })
 
 describe('cy-eval: flags are read strictly', () => {
