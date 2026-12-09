@@ -172,6 +172,26 @@ describe('GoalPage', () => {
     expect(screen.queryByText('Archived')).not.toBeInTheDocument()
   })
 
+  it('links an active goal to its edit page, and an archived one nowhere', async () => {
+    const { unmount } = await renderPage()
+    expect(screen.getByRole('link', { name: 'Edit' })).toHaveAttribute(
+      'href',
+      `/goals/${GOAL_ID}/edit`,
+    )
+    unmount()
+    getGoalMock.mockResolvedValue(detail(new Date('2027-02-17T12:00:00Z')))
+    await renderPage()
+    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
+  it('gives the title a line of its own when the actions cannot sit beside it', async () => {
+    await renderPage()
+    // flex-basis is what lets the actions wrap under the title instead of crushing it.
+    const head = screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement
+    expect(head).toHaveClass('min-w-0', 'flex-1', 'basis-64')
+    expect(head.parentElement).toHaveClass('flex', 'flex-wrap')
+  })
+
   it('heads an ongoing goal with its status and no target date', async () => {
     await renderPage()
     const head = within(screen.getByRole('heading', { level: 1 }).parentElement as HTMLElement)

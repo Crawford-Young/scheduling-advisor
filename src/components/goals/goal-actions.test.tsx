@@ -43,6 +43,19 @@ async function confirm(trigger: string, title: string, action: string): Promise<
 }
 
 describe('GoalActions', () => {
+  it('links an active goal to its edit page', () => {
+    render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)
+    expect(screen.getByRole('link', { name: 'Edit' })).toHaveAttribute(
+      'href',
+      `/goals/${GOAL_ID}/edit`,
+    )
+  })
+
+  it('offers no edit link on an archived goal, which is restored first', () => {
+    render(<GoalActions goalId={GOAL_ID} title="Run more" archived />)
+    expect(screen.queryByRole('link', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
   it('archives an active goal after confirming, then refreshes', async () => {
     archiveMock.mockResolvedValue({ data: { id: GOAL_ID, archived: true } })
     render(<GoalActions goalId={GOAL_ID} title="Run more" archived={false} />)

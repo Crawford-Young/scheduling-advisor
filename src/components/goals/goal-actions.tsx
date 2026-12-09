@@ -1,8 +1,9 @@
 'use client'
 
 import * as React from 'react'
+import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { Archive, ArchiveRestore, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, Pencil, Trash2 } from 'lucide-react'
 import { archiveGoal, deleteGoal } from '@/server/actions/goals'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { actionErrorText } from '@/lib/goals/builder'
@@ -64,7 +65,10 @@ interface GoalActionsProps {
   readonly archived: boolean
 }
 
-/** Archive or restore, and delete, each behind a confirmation. */
+/**
+ * Edit (an active goal only: an archived one is restored first), archive or
+ * restore, and delete, the last two each behind a confirmation.
+ */
 export function GoalActions({ goalId, title, archived }: GoalActionsProps): React.JSX.Element {
   const router = useRouter()
   const [pending, startTransition] = React.useTransition()
@@ -94,6 +98,14 @@ export function GoalActions({ goalId, title, archived }: GoalActionsProps): Reac
 
   return (
     <div className="flex flex-wrap gap-2">
+      {!archived && (
+        <Button asChild variant="outline">
+          <Link href={`/goals/${goalId}/edit`}>
+            <Pencil aria-hidden="true" />
+            Edit
+          </Link>
+        </Button>
+      )}
       {archived ? (
         <ConfirmButton
           trigger={

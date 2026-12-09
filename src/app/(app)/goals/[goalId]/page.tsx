@@ -52,8 +52,9 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             <ArrowLeft aria-hidden="true" className="size-4" />
             Goals
           </Link>
-          <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-            <div className="min-w-0 flex-1 space-y-1">
+          {/* The basis lets the actions wrap under the title on a phone, not crush it. */}
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
+            <div className="min-w-0 flex-1 basis-64 space-y-1">
               <h1 className="text-lg font-semibold break-words">{goal.title}</h1>
               {goal.archived && <p className="text-muted-foreground text-sm">Archived</p>}
               <GoalStatusLine
