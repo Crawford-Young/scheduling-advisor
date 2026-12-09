@@ -55,6 +55,11 @@ function futurePendingOccurrences(seriesId: string, userId: string, now: Date): 
   )
 }
 
+/** This series' fixed occurrences, whatever their status or time. */
+function fixedOccurrences(seriesId: string, userId: string): SQL | undefined {
+  return and(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.fixed, true))
+}
+
 function numOrNull(value: number | null | undefined): number | null {
   return value ?? null
 }
@@ -413,12 +418,14 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 
 /**
  * Deletes one series `userId` owns, and optionally its future pending
- * occurrences. With `unlessFixed` nothing goes when a row the delete reaches is
- * fixed (the series row, or an upcoming pending occurrence: the rule
- * `getWriteTargetFor` reads by). Each DELETE carries that condition in its own
- * WHERE, as NOT EXISTS subqueries, so no event fixed in the app after a
- * caller's check is deleted; a row fixed between the two DELETEs keeps the
- * series row, and the call answers the refusal.
+ * occurrences. With `unlessFixed` nothing goes when the series row is fixed or
+ * any occurrence of the series is, whatever its status or time (the rule
+ * `getWriteTargetFor` reads by). An occurrence that is past or completed
+ * counts too: it would be unlinked, and a check-in can complete a fixed
+ * upcoming one. Each DELETE carries that condition in its own WHERE, as NOT
+ * EXISTS subqueries, so no series with a row fixed in the app after a caller's
+ * check is deleted; a row fixed between the two DELETEs keeps the series row,
+ * and the call answers the refusal.
  */
 export async function deleteSeriesFor(
   userId: string,
@@ -436,11 +443,8 @@ export async function deleteSeriesFor(
   let occurrences = upcoming
   let series = seriesRow
   if (guarded) {
-    const noFixedUpcoming = notExists(
-      db
-        .select({ id: events.id })
-        .from(events)
-        .where(and(upcoming, eq(events.fixed, true))),
+    const noFixedOccurrence = notExists(
+      db.select({ id: events.id }).from(events).where(fixedOccurrences(id, userId)),
     )
     const noFixedSeries = notExists(
       db
@@ -450,8 +454,8 @@ export async function deleteSeriesFor(
     )
     // Each row's own `fixed = false` is what a concurrent fix is re-checked
     // against; the subqueries make each statement all or nothing.
-    occurrences = and(upcoming, eq(events.fixed, false), noFixedSeries, noFixedUpcoming)
-    series = and(seriesRow, eq(eventSeries.fixed, false), noFixedUpcoming)
+    occurrences = and(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    series = and(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
   }
 
   // Sequential deletes (no db.transaction — the neon-http driver used here

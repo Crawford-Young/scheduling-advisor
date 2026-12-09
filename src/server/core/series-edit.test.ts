@@ -51,6 +51,7 @@ vi.mock('drizzle-orm', () => ({
   notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
+import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { FIXED_EVENT_ERROR, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 
 const USER_B = 'user-b'
@@ -159,6 +160,34 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     ],
   }
 
+  /** No fixed series row, as a condition inside a write. */
+  const NO_FIXED_SERIES_ROW = {
+    op: 'notExists',
+    query: expect.objectContaining({
+      subquery: {
+        op: 'and',
+        args: [SERIES_OWNED_BY_B, { op: 'eq', col: 'eventSeries.fixed', val: true }],
+      },
+    }),
+  }
+  /**
+   * No fixed occurrence of the series, whatever its status or time: a fixed
+   * upcoming one that a check-in completed still stops the edit.
+   */
+  const NO_FIXED_OCCURRENCE = {
+    op: 'notExists',
+    query: expect.objectContaining({
+      subquery: {
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+          { op: 'eq', col: 'events.fixed', val: true },
+        ],
+      },
+    }),
+  }
+
   function readEditedAndSeries(edited: Record<string, unknown> = EDITED): void {
     mockSelectWhere.mockImplementation((predicate: unknown) => ({
       subquery: predicate,
@@ -182,9 +211,11 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(mockUpdate).not.toHaveBeenCalled()
   })
 
-  it('with unlessFixed, makes the UPDATE conditional on nothing it reaches being fixed', async () => {
+  it('with unlessFixed, makes both UPDATEs conditional on no row of the series being fixed', async () => {
     readEditedAndSeries()
-    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+    mockUpdateReturning
+      .mockResolvedValueOnce([{ id: EVENT_ID }])
+      .mockResolvedValueOnce([{ id: SERIES_ID }])
 
     const result = await updateSeriesOccurrencesFor(
       USER_B,
@@ -198,23 +229,35 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
       args: [
         TARGETS,
         { op: 'eq', col: 'events.fixed', val: false },
-        {
-          op: 'notExists',
-          query: expect.objectContaining({
-            subquery: {
-              op: 'and',
-              args: [SERIES_OWNED_BY_B, { op: 'eq', col: 'eventSeries.fixed', val: true }],
-            },
-          }),
-        },
-        {
-          op: 'notExists',
-          query: expect.objectContaining({
-            subquery: { op: 'and', args: [TARGETS, { op: 'eq', col: 'events.fixed', val: true }] },
-          }),
-        },
+        NO_FIXED_SERIES_ROW,
+        NO_FIXED_OCCURRENCE,
       ],
     })
+    // The series row's own write carries the rule too.
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [
+        SERIES_OWNED_BY_B,
+        { op: 'eq', col: 'eventSeries.fixed', val: false },
+        NO_FIXED_OCCURRENCE,
+      ],
+    })
+    expect(mockUpdateReturning).toHaveBeenCalledTimes(2)
+  })
+
+  it('with unlessFixed, says so when the series row was fixed after the occurrences changed', async () => {
+    readEditedAndSeries()
+    // The occurrences' UPDATE wrote one row; the series row's wrote none.
+    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }]).mockResolvedValueOnce([])
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: SERIES_UPDATE_ERROR })
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
   })
 
   it('with unlessFixed, refuses a change that is not a move and leaves the series row alone', async () => {
@@ -245,5 +288,8 @@ describe('updateSeriesOccurrencesFor and fixed rows', () => {
     expect(result).toEqual({ data: { count: 0 } })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     expect(mockUpdate).toHaveBeenCalledTimes(2)
+    // The app's series write is as it was: by id and owner, and nothing read back.
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
   })
 })

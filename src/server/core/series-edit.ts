@@ -64,11 +64,13 @@ function revalidateCalendar(): void {
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this path.
  * That guard is a read before the write and only covers a move. With
- * `unlessFixed` the occurrences' UPDATE itself is conditional on nothing it
- * reaches being fixed (the edited row, the series row, an upcoming pending
- * occurrence), whatever the change, and a refusal writes nothing. The series
- * row's own write then follows as it always does: the first statement is the
- * one that decides, so the series never disagrees with its occurrences.
+ * `unlessFixed` each UPDATE is itself conditional on no row of the series
+ * being fixed, whatever the change: the series row, or any occurrence,
+ * whatever its status or time (a check-in can complete a fixed upcoming one).
+ * A refusal by the occurrences' UPDATE writes nothing. The series row's
+ * UPDATE carries the same condition; when a row was fixed between the two it
+ * writes nothing either, and the call answers `SERIES_UPDATE_ERROR`, because
+ * the occurrences did change.
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
@@ -176,26 +178,29 @@ export async function updateSeriesOccurrencesFor(
   const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
 
   const guarded = options.unlessFixed === true
-  // The row's own `fixed = false` is what a concurrent fix is re-checked
-  // against; the subqueries make the statement all or nothing.
-  const writable = guarded
-    ? and(
-        targets,
-        eq(events.fixed, false),
-        notExists(
-          db
-            .select({ id: eventSeries.id })
-            .from(eventSeries)
-            .where(and(seriesWhere, eq(eventSeries.fixed, true))),
+  let writable = targets
+  let seriesWritable = seriesWhere
+  if (guarded) {
+    const noFixedSeries = notExists(
+      db
+        .select({ id: eventSeries.id })
+        .from(eventSeries)
+        .where(and(seriesWhere, eq(eventSeries.fixed, true))),
+    )
+    // Any occurrence of the series, whatever its status or time.
+    const noFixedOccurrence = notExists(
+      db
+        .select({ id: events.id })
+        .from(events)
+        .where(
+          and(eq(events.userId, userId), eq(events.seriesId, seriesId), eq(events.fixed, true)),
         ),
-        notExists(
-          db
-            .select({ id: events.id })
-            .from(events)
-            .where(and(targets, eq(events.fixed, true))),
-        ),
-      )
-    : targets
+    )
+    // Each row's own `fixed = false` is what a concurrent fix is re-checked
+    // against; the subqueries make each statement all or nothing.
+    writable = and(targets, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    seriesWritable = and(seriesWhere, eq(eventSeries.fixed, false), noFixedOccurrence)
+  }
   const updated = await db
     .update(events)
     .set({ ...fields, ...time, ...rearm, updatedAt: now })
@@ -208,10 +213,17 @@ export async function updateSeriesOccurrencesFor(
   const seriesValues = { ...fields, ...rule }
   if (Object.keys(seriesValues).length > 0) {
     try {
-      await db
-        .update(eventSeries)
-        .set({ ...seriesValues, updatedAt: now })
-        .where(seriesWhere)
+      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: now })
+      if (guarded) {
+        const written = await write.where(seriesWritable).returning({ id: eventSeries.id })
+        // A row of the series was fixed after the occurrences changed.
+        if (written.length === 0) {
+          revalidateCalendar()
+          return { error: SERIES_UPDATE_ERROR }
+        }
+      } else {
+        await write.where(seriesWritable)
+      }
     } catch (err) {
       reportError(err)
       revalidateCalendar()

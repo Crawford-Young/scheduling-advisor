@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { and, eq, gt } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -22,9 +22,9 @@ export interface WriteTarget {
   /** The series the named event belongs to, or null. */
   readonly seriesId: string | null
   /**
-   * True when the write would touch a fixed row. For one event: the event is
-   * fixed. For a series: the event is, or the series row is, or an upcoming
-   * pending occurrence is (the rows a series edit or delete reaches).
+   * True when the write is refused for a fixed row. For one event: the event
+   * is fixed. For a series: the event is, or the series row is, or any
+   * occurrence of the series is, whatever its status or time.
    */
   readonly fixed: boolean
 }
@@ -66,18 +66,13 @@ export async function getWriteTargetFor(
     if (series === undefined) return { error: NOT_FOUND }
     if (series.fixed) return { data: { seriesId, fixed: true } }
 
+    // Any occurrence, not only the upcoming pending ones a series write
+    // reaches: a check-in can complete a fixed upcoming occurrence, and a rule
+    // that stopped counting it would let that one call switch the rule off.
     const [fixedOccurrence] = await db
       .select({ id: events.id })
       .from(events)
-      .where(
-        and(
-          eq(events.userId, userId),
-          eq(events.seriesId, seriesId),
-          eq(events.fixed, true),
-          eq(events.status, 'pending'),
-          gt(events.startAt, new Date()),
-        ),
-      )
+      .where(and(eq(events.userId, userId), eq(events.seriesId, seriesId), eq(events.fixed, true)))
       .limit(SINGLE_ROW_LIMIT)
     return { data: { seriesId, fixed: fixedOccurrence !== undefined } }
   } catch (error) {

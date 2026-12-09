@@ -267,17 +267,23 @@ describe('deleteSeriesFor with unlessFixed', () => {
       },
     }),
   }
-  const NO_FIXED_UPCOMING_OCCURRENCE = {
+  // Any fixed occurrence of the series, whatever its status or time: a fixed
+  // upcoming one that a check-in completed still stops the delete.
+  const NO_FIXED_OCCURRENCE = {
     op: 'notExists',
     query: expect.objectContaining({
       subquery: {
         op: 'and',
-        args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: true }],
+        args: [
+          { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'eq', col: 'events.fixed', val: true },
+        ],
       },
     }),
   }
 
-  it('makes both DELETEs conditional on nothing they reach being fixed', async () => {
+  it('makes both DELETEs conditional on no row of the series being fixed', async () => {
     tagSubqueries()
     mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
 
@@ -294,7 +300,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
         FUTURE_PENDING_OF_B,
         { op: 'eq', col: 'events.fixed', val: false },
         NO_FIXED_SERIES_ROW,
-        NO_FIXED_UPCOMING_OCCURRENCE,
+        NO_FIXED_OCCURRENCE,
       ],
     })
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, {
@@ -302,7 +308,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
       args: [
         SERIES_OWNED_BY_B,
         { op: 'eq', col: 'eventSeries.fixed', val: false },
-        NO_FIXED_UPCOMING_OCCURRENCE,
+        NO_FIXED_OCCURRENCE,
       ],
     })
     // The conditions are subqueries of the DELETEs: no statement of their own is awaited.
@@ -350,7 +356,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
       args: [
         SERIES_OWNED_BY_B,
         { op: 'eq', col: 'eventSeries.fixed', val: false },
-        NO_FIXED_UPCOMING_OCCURRENCE,
+        NO_FIXED_OCCURRENCE,
       ],
     })
   })

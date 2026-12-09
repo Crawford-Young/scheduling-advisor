@@ -47,13 +47,9 @@ const EVENT = '11111111-1111-4111-8111-111111111111'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
 const OWN_EVENT = [`id = ${EVENT}`, `user_id = ${USER}`]
 const OWN_SERIES = [`id = ${SERIES}`, `user_id = ${USER}`]
-const UPCOMING_FIXED = [
-  `user_id = ${USER}`,
-  `series_id = ${SERIES}`,
-  'fixed = true',
-  'status = pending',
-  'start_at > now',
-]
+// Any fixed occurrence counts, whatever its status or time: a check-in can
+// complete a fixed upcoming one, and that must not switch the rule off.
+const ANY_FIXED_OCCURRENCE = [`user_id = ${USER}`, `series_id = ${SERIES}`, 'fixed = true']
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -114,15 +110,16 @@ describe('getWriteTargetFor', () => {
     expect(wheres).toEqual([OWN_EVENT, OWN_SERIES])
   })
 
-  it('calls a series fixed when an upcoming pending occurrence is', async () => {
+  it('calls a series fixed when any occurrence is, whatever its status or time', async () => {
     answers.push([{ fixed: false, seriesId: SERIES }], [{ fixed: false }], [{ id: 'other' }])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
       data: { seriesId: SERIES, fixed: true },
     })
-    expect(wheres).toEqual([OWN_EVENT, OWN_SERIES, UPCOMING_FIXED])
+    // No status and no start time in the condition: a completed or past fixed row is found.
+    expect(wheres).toEqual([OWN_EVENT, OWN_SERIES, ANY_FIXED_OCCURRENCE])
   })
 
-  it('answers not fixed when the series and every upcoming occurrence are free', async () => {
+  it('answers not fixed when the series and every occurrence are free', async () => {
     answers.push([{ fixed: false, seriesId: SERIES }], [{ fixed: false }], [])
     expect(await getWriteTargetFor(USER, { id: EVENT, scope: 'series' })).toEqual({
       data: { seriesId: SERIES, fixed: false },
