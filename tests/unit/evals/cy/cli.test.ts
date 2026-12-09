@@ -34,7 +34,7 @@ const PRICE: ModelPrice = {
   verified: '2031-01',
   inputPerMTok: 1000,
   outputPerMTok: 10_000,
-  cacheWritePerMTok: 2000,
+  cacheWritePerMTok: 200,
   cacheReadPerMTok: 100,
 }
 const CONFIG: EvalConfig = {
@@ -359,9 +359,9 @@ describe('cy-eval measure', () => {
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
     expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
     expect(h.output()).toContain('Prefix cached: yes')
-    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 1.2 + 0.5)) / 4 = 0.945; 4 turns per model.
-    expect(h.output()).toContain('model-a: 4 turns x $0.9450 = $3.7800')
-    expect(h.output()).toContain('model-b: 4 turns x $0.9450 = $3.7800')
+    // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
+    expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
+    expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
     expect(h.jsonl('measure.jsonl')).toHaveLength(4)
     expect(h.ledger().entries).toHaveLength(4)
   })

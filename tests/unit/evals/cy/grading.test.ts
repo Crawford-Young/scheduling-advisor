@@ -243,7 +243,19 @@ describe('reply-quality grading', () => {
     expect(body).toContain('getHabits')
     expect(body).toContain('--- Current Context ---')
     expect(body).not.toMatch(/claude|sonnet|opus/i)
-    expect(request.estimatedInputTokens).toBeGreaterThan((RUBRIC.length + body.length) / 4)
+    expect(request.estimatedInputTokens).toBeGreaterThan(
+      Buffer.byteLength(`${RUBRIC}${body}`, 'utf8'),
+    )
+  })
+
+  it('reserves the grader input by UTF-8 bytes, so a non-ASCII reply is covered', () => {
+    const plain = buildGraderRequest(evalCase, reply('', []), RUBRIC, 'grader-model', 500)
+    const text = '木曜日の夜は陶芸教室があります 🏺'
+    const cjk = buildGraderRequest(evalCase, reply(text, []), RUBRIC, 'grader-model', 500)
+
+    expect(cjk.estimatedInputTokens - plain.estimatedInputTokens).toBe(
+      Buffer.byteLength(text, 'utf8'),
+    )
   })
 
   it('gives the grader the earlier turns in order, each under its role', () => {

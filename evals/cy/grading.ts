@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
 import type { EvalCase } from './case-schema'
-import { estimateTokens, renderCaseContext, type ModelRequest } from './request'
+import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
 import type { ModelResponse, RecordedToolCall } from './runner'
 
 /** The SDK's unified finish reason for a provider refusal. */
@@ -211,7 +211,7 @@ export function buildGraderRequest(
     messages: [{ role: 'user', content }],
     tools: {},
     maxOutputTokens,
-    estimatedInputTokens: estimateTokens(rubric.length + content.length),
+    estimatedInputTokens: estimateTokens(utf8Bytes(rubric) + utf8Bytes(content)),
   }
 }
 

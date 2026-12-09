@@ -14,11 +14,10 @@ import {
 import type { EvalCase, EvalCaseContext } from './case-schema'
 
 /**
- * A deliberately LOW characters-per-token figure, so the input estimate the
- * spend ledger reserves against errs high for any tokenizer.
+ * Allowance for what the provider adds around the text we send (message and
+ * tool framing, its own tool-use preamble). This part is an allowance, not a
+ * proof: the ledger ends the run if a bill ever comes in above a reservation.
  */
-const RESERVE_CHARS_PER_TOKEN = 2
-/** Allowance for request framing the provider adds around tools and messages. */
 const RESERVE_OVERHEAD_TOKENS = 1000
 
 /** One request to a model: what the chat route sends, minus tool executors. */
@@ -28,7 +27,7 @@ export interface ModelRequest {
   readonly messages: Turn[]
   readonly tools: Record<string, Tool>
   readonly maxOutputTokens: number
-  /** Upper-bound input size, used only to reserve spend before sending. */
+  /** One token per UTF-8 byte sent plus a framing allowance; used only to reserve spend before sending. */
   readonly estimatedInputTokens: number
 }
 
@@ -74,18 +73,28 @@ export function buildRecordOnlyTools(): Record<string, Tool> {
   )
 }
 
-/** Upper-bound token count for a request body of `chars` characters. */
-export function estimateTokens(chars: number): number {
-  return Math.ceil(chars / RESERVE_CHARS_PER_TOKEN) + RESERVE_OVERHEAD_TOKENS
+/** The UTF-8 size of a text, which is how the request body carries it. */
+export function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, 'utf8')
 }
 
-async function toolChars(tools: Record<string, Tool>): Promise<number> {
-  let chars = 0
+/**
+ * Input tokens to reserve for a request whose text is `bytes` UTF-8 bytes: one
+ * token per byte, plus the framing allowance. A token covers at least one
+ * byte of the text it encodes, so the byte count bounds the token count of
+ * that text whatever the script (ASCII, CJK, emoji).
+ */
+export function estimateTokens(bytes: number): number {
+  return bytes + RESERVE_OVERHEAD_TOKENS
+}
+
+async function toolBytes(tools: Record<string, Tool>): Promise<number> {
+  let bytes = 0
   for (const [name, definition] of Object.entries(tools)) {
     const schema = await asSchema(definition.inputSchema).jsonSchema
-    chars += JSON.stringify({ name, description: definition.description, schema }).length
+    bytes += utf8Bytes(JSON.stringify({ name, description: definition.description, schema }))
   }
-  return chars
+  return bytes
 }
 
 /**
@@ -104,13 +113,13 @@ export async function buildEvalRequest(
   )
   const messages = toModelTurns([...evalCase.history, { role: 'user', content: evalCase.userTurn }])
   const tools = buildRecordOnlyTools()
-  const chars = JSON.stringify({ instructions, messages }).length + (await toolChars(tools))
+  const bytes = utf8Bytes(JSON.stringify({ instructions, messages })) + (await toolBytes(tools))
   return {
     model,
     instructions,
     messages,
     tools,
     maxOutputTokens,
-    estimatedInputTokens: estimateTokens(chars),
+    estimatedInputTokens: estimateTokens(bytes),
   }
 }

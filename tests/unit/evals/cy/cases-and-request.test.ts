@@ -3,8 +3,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { asSchema } from 'ai'
 import { evalCaseSchema, loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
-import { buildEvalRequest, renderCaseContext } from '../../../../evals/cy/request'
+import { buildEvalRequest, estimateTokens, renderCaseContext } from '../../../../evals/cy/request'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { buildChatInstructions } from '@/lib/chat/request-parts'
@@ -101,10 +102,42 @@ describe('buildEvalRequest', () => {
     }
   })
 
-  it('estimates input tokens above a plain four-characters-per-token count', async () => {
+  it.each([
+    ['ASCII', 'Move my run to 7am tomorrow, please.'],
+    ['CJK', '明日の朝七時にランニングを移動してください'],
+    ['emoji', '🏃‍♀️ then 🧘🏽 at 🌅'],
+  ])('reserves one input token per UTF-8 byte of %s text', async (name, text) => {
+    const bytes = Buffer.byteLength(text, 'utf8')
+    // A token covers at least one byte, so the byte count bounds the token count.
+    expect(estimateTokens(bytes)).toBeGreaterThanOrEqual(bytes)
+    if (name !== 'ASCII') expect(bytes).toBeGreaterThan(text.length)
+
+    const one = await buildEvalRequest(evalCaseSchema.parse(MINIMAL), 'model-a', 1000)
+    const longer = await buildEvalRequest(
+      evalCaseSchema.parse({ ...MINIMAL, userTurn: `${MINIMAL.userTurn}${text}` }),
+      'model-a',
+      1000,
+    )
+    // Every byte added to the turn adds one token to the reservation: bytes, not characters.
+    expect(longer.estimatedInputTokens - one.estimatedInputTokens).toBe(bytes)
+  })
+
+  it('reserves more tokens than the bytes of everything the request carries', async () => {
     const request = await buildEvalRequest(evalCase, 'model-a', 1000)
-    const systemChars = buildSystemPrompt().length
-    expect(request.estimatedInputTokens).toBeGreaterThan(systemChars / 4)
+    let toolBytes = 0
+    for (const [name, definition] of Object.entries(request.tools)) {
+      const schema = JSON.stringify(await asSchema(definition.inputSchema).jsonSchema)
+      toolBytes += Buffer.byteLength(`${name}${definition.description}${schema}`, 'utf8')
+    }
+    const textBytes = Buffer.byteLength(
+      [
+        ...request.instructions.map((part) => part.content),
+        ...request.messages.map((turn) => turn.content),
+      ].join(''),
+      'utf8',
+    )
+
+    expect(request.estimatedInputTokens).toBeGreaterThan(textBytes + toolBytes)
   })
 
   it('renders the context block in the route’s format, this week only, in time order', () => {
