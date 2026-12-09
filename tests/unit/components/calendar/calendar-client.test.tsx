@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import React from 'react'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -116,6 +116,11 @@ function renderClient(use24h = false): void {
 }
 
 describe('CalendarClient (unit tree)', () => {
+  // Reset here, not at the end of a test body: a failing test must not leak fake timers.
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
   beforeEach(() => {
     vi.clearAllMocks()
     mockCreateEvent.mockResolvedValue({ data: { id: 'new-evt' } })
@@ -337,11 +342,10 @@ describe('CalendarClient (unit tree)', () => {
       ),
     )
     expect(mockCreateEvent).not.toHaveBeenCalled()
-    vi.useRealTimers()
   })
 
   it('opens a real EventFormDialog on New event, empty and ready for a standalone create', async () => {
-    // Pinned mid-morning: after 23:00 local the default "next full hour" ends at
+    // Pinned mid-morning: from 22:00 local the default "next full hour" ends at
     // midnight, which the form rejects, so the real clock made this test fail late at night.
     vi.useFakeTimers({ shouldAdvanceTime: true })
     vi.setSystemTime(new Date(2026, 0, 6, 9, 22))
@@ -363,7 +367,6 @@ describe('CalendarClient (unit tree)', () => {
     expect(mockRefresh).toHaveBeenCalled()
     // Absent recurrence → the createEvent path is byte-unchanged.
     expect(mockCreateSeries).not.toHaveBeenCalled()
-    vi.useRealTimers()
   })
 
   it('routes a recurring New event submit to createSeries via the real Repeat control', async () => {
@@ -406,7 +409,6 @@ describe('CalendarClient (unit tree)', () => {
     )
     expect(mockCreateEvent).not.toHaveBeenCalled()
     expect(mockRefresh).toHaveBeenCalled()
-    vi.useRealTimers()
   })
 
   it('wires onEventDuplicate to set a createRequest seeded from the event, with no activity', async () => {
