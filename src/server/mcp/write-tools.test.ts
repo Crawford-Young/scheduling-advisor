@@ -813,6 +813,60 @@ describe('hostile text and times', () => {
     expectNoWrite()
   })
 
+  // What the reads strip beyond category Cf, and what they keep that still
+  // draws nothing on its own. Written as code points: none sits in this file.
+  const BLANK_ALONE: readonly (readonly [string, number])[] = [
+    ['a Hangul filler (U+3164)', 0x3164],
+    ['a Hangul choseong filler (U+115F)', 0x115f],
+    ['a Hangul jungseong filler (U+1160)', 0x1160],
+    ['the first supplementary variation selector (U+E0100)', 0xe0100],
+    ['the last supplementary variation selector (U+E01EF)', 0xe01ef],
+    ['a blank braille pattern (U+2800)', 0x2800],
+    ['an emoji variation selector (U+FE0F)', 0xfe0f],
+    ['a text variation selector (U+FE0E)', 0xfe0e],
+    ['a combining grapheme joiner (U+034F)', 0x034f],
+    ['an object replacement character (U+FFFC)', 0xfffc],
+    ['a bell, which is a control character (U+0007)', 0x0007],
+  ]
+
+  it.each(
+    REQUIRED_TEXT.flatMap(([name, key, rest]) =>
+      BLANK_ALONE.flatMap(([what, point]) => {
+        const one = String.fromCodePoint(point)
+        return [
+          [name, key, what, { ...rest, [key]: one }],
+          [
+            name,
+            key,
+            `${what}, three times around a space`,
+            { ...rest, [key]: `${one} ${one}${one}` },
+          ],
+        ] as const
+      }),
+    ),
+  )('%s refuses a %s made only of %s, as empty', async (name, _key, _what, args) => {
+    const answer = await run(name, args)
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect((answer as { message: string }).message).toContain('Text that shows nothing is empty')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(BLANK_ALONE)(
+    'takes %s inside real text, and stores the text exactly as sent',
+    async (_what, point) => {
+      cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+      const one = String.fromCodePoint(point)
+      const title = `Run${one}club`
+      const location = `${one}Park`
+      const description = `Bring water${one}`
+
+      expect((await run('create_event', { title, location, description })).outcome).toBe('ok')
+      expect(cores.createEventFor).toHaveBeenCalledWith(USER_A, { title, location, description })
+    },
+  )
+
   it('stores text that shows something exactly as sent, its format characters included', async () => {
     cores.createEventFor.mockResolvedValue({ data: ROW } as never)
     const title = `Run${ZWSP}club`

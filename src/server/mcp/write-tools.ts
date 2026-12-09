@@ -9,6 +9,7 @@ import {
   RATING_EDIT_DAYS_BACK,
   STALE_DATE_ERROR,
 } from '@/lib/day-rating'
+import { showsSomething } from '@/lib/mcp/untrusted-content'
 import { MAX_DESCRIPTION_LENGTH, MAX_LOCATION_LENGTH, MAX_TITLE_LENGTH } from '@/lib/schemas/event'
 import {
   SERIES_DAYS_ERROR,
@@ -245,18 +246,12 @@ function instantInput(): z.ZodString {
     .refine(yearAllowed, YEAR_RULE)
 }
 
-/** Unicode format characters (category Cf): zero-width, bidi and tag characters. They show nothing. */
-const FORMAT_CHARACTERS = /\p{Cf}/gu
 const BLANK_RULE = 'Text that shows nothing is empty'
 
-/** Whether text shows anything once its format characters and outer spaces are set aside. */
-function showsSomething(text: string): boolean {
-  return text.replaceAll(FORMAT_CHARACTERS, '').trim().length > 0
-}
-
 /**
- * Text that must say something. Format characters are set aside for this one
- * test only: what is stored is the text as sent.
+ * Text that must say something. `showsSomething` sets aside what the reads
+ * strip, and what is blank on its own, for this one test only: what is stored
+ * is the text as sent.
  */
 function requiredText(max: number): z.ZodString {
   return textInput(max).min(1).refine(showsSomething, BLANK_RULE)
