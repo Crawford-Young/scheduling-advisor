@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import type { OwnerGoal, OwnerGoals, OwnerMeasure, OwnerTarget } from '@/server/queries/goals'
 
-vi.mock('@/server/queries/goals', () => ({ getGoals: vi.fn() }))
+vi.mock('@/server/queries/goals', () => ({ getGoals: vi.fn(), getMeasureList: vi.fn() }))
 
-import { getGoals } from '@/server/queries/goals'
-import { MAX_CY_GOALS, getCyGoals } from './cy-goals'
+import { getGoals, getMeasureList } from '@/server/queries/goals'
+import { MAX_CY_GOALS, getCyGoals, getCyMeasure } from './cy-goals'
 
 const TODAY = '2027-02-15'
 
@@ -206,5 +206,35 @@ describe('getCyGoals', () => {
     const result = await getCyGoals()
     expect(result?.goals).toHaveLength(MAX_CY_GOALS)
     expect(result?.measures.map((m) => m.id)).toEqual(['m1'])
+  })
+})
+
+// The propose tool's lookup: a measure id the model names is matched against
+// the session user's own measures and nothing else.
+describe('getCyMeasure', () => {
+  const OWN_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+  const FOREIGN_ID = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d'
+  const OWN = { id: OWN_ID, name: 'Body weight', dimension: 'mass', freeUnit: null } as const
+
+  beforeEach(() => {
+    vi.mocked(getMeasureList).mockReset()
+  })
+
+  it("finds one of the caller's own measures, built field by field", async () => {
+    // A row carrying more than the summary: nothing extra may leave.
+    const row = { ...OWN, userId: 'u1', createdAt: new Date('2027-01-01T00:00:00Z') }
+    vi.mocked(getMeasureList).mockResolvedValue([row])
+    await expect(getCyMeasure(OWN_ID)).resolves.toEqual(OWN)
+    expect(getMeasureList).toHaveBeenCalledWith()
+  })
+
+  it("is null for a measure that is not the caller's: the list holds only their own", async () => {
+    vi.mocked(getMeasureList).mockResolvedValue([OWN])
+    await expect(getCyMeasure(FOREIGN_ID)).resolves.toBeNull()
+  })
+
+  it('is null when signed out: the session-bound list is empty', async () => {
+    vi.mocked(getMeasureList).mockResolvedValue([])
+    await expect(getCyMeasure(OWN_ID)).resolves.toBeNull()
   })
 })

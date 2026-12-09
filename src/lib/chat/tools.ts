@@ -7,7 +7,7 @@ import { zonedWeekBounds, zonedWeekBoundsForDay, type WeekBounds } from '@/lib/w
 import { listHabits, toHabitToolSummary } from '@/lib/habits'
 import { getSeriesForUser } from '@/server/queries/series'
 import { getUserEvents } from '@/server/queries/events'
-import { getCyGoals } from '@/server/queries/cy-goals'
+import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
 import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { MAX_DETAIL_LINES_PER_EVENT, summarizeStoredDetails } from '@/lib/chat/detail-summary'
@@ -18,6 +18,8 @@ import {
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
+import { localDateKey } from '@/lib/check-in-prompt'
+import { buildMeasureProposal, proposeMeasureEntryInputSchema } from '@/lib/chat/measure-proposal'
 
 export const CHAT_TOOL_NAMES = [
   'getWeekSchedule',
@@ -29,6 +31,7 @@ export const CHAT_TOOL_NAMES = [
   'deleteEvent',
   'proposeAction',
   'proposeEvent',
+  'proposeMeasureEntry',
   'showWeekCalendar',
   'showScheduleSuggestion',
   'showLifeBalance',
@@ -142,6 +145,7 @@ function toEventToolResult(
 
 const NOT_FOUND: ToolError = { error: 'Not found' }
 const NOT_SIGNED_IN: ToolError = { error: 'Not signed in' }
+const MEASURE_NOT_FOUND: ToolError = { error: 'Measure not found' }
 const FIXED_REFUSAL: ToolError = { error: 'That event is fixed; you can change it yourself.' }
 const eventIdSchema = z.guid()
 
@@ -226,9 +230,10 @@ async function sharedDefaultFor(userId: string, hasBlocks: boolean): Promise<boo
  * getHabits, updateEvent's and deleteEvent's fixed-event check, updateEvent's
  * read of the stored details it appends to, and the user's sharing default for
  * model-written blocks. `timeZone` is the viewer's validated zone (the route's
- * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it.
- * Every write goes through a 'use server' action that re-derives identity
- * from auth() itself. Event mutation tools return the built
+ * `getViewerTimeZone`, #85): getWeekSchedule and getHabits count weeks in it,
+ * and proposeMeasureEntry reads "today" in it. Every write goes through a
+ * 'use server' action that re-derives identity from auth() itself; the propose
+ * tools write nothing. Event mutation tools return the built
  * `WeekScheduleEvent` shape, never the action's raw rows.
  */
 export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
@@ -375,6 +380,17 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
         })
         .refine((v) => v.end > v.start, { message: 'end must be after start' }),
       execute: async (props) => props,
+    }),
+    proposeMeasureEntry: tool({
+      description:
+        "Propose logging one value for one of the user's own measures (weight, distance, minutes, a count, done). Writes nothing: it renders a confirm card with the measure, the value and the day, and the entry is logged only when the user confirms on the card. Take `measureId` and the measure's unit from getGoals. One call per value. An error means no card was shown.",
+      inputSchema: proposeMeasureEntryInputSchema,
+      execute: async (input) => {
+        // The session-bound lookup: an id that is not the caller's reads as not found.
+        const measure = await getCyMeasure(input.measureId)
+        if (measure === null) return MEASURE_NOT_FOUND
+        return buildMeasureProposal(measure, input, localDateKey(new Date(), timeZone))
+      },
     }),
     // ── Mutation tools (only after [CONFIRM]) ───────────────────────────────
     createEvent: tool({

@@ -140,6 +140,32 @@ describe('ChatMessagesPanel', () => {
       expect(container.querySelector('.flex.justify-start')).toBeNull()
     })
 
+    // A refused proposeMeasureEntry answers an error for the model: no card,
+    // so the step earns no row either.
+    it('renders no row, and no Cy, for a measure proposal the tool refused', () => {
+      const refused = toolMessage('2', 'proposeMeasureEntry', 'output-available')
+      ;(refused.parts[0] as { output: unknown }).output = { error: 'Measure not found' }
+      const messages = [textMessage('1', 'user', 'Log 79.4 kg'), refused]
+      const { container } = render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      expect(cyAvatars(container)).toHaveLength(0)
+      expect(container.querySelector('.flex.justify-start')).toBeNull()
+    })
+
+    it('gives a measure proposal its Cy row', () => {
+      const proposed = toolMessage('2', 'proposeMeasureEntry', 'output-available')
+      ;(proposed.parts[0] as { output: unknown }).output = {
+        measureId: '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+        measureName: 'Body weight',
+        value: 79.4,
+        unit: 'kg',
+        date: '2027-02-14',
+        amount: '79.4 kg',
+      }
+      const messages = [textMessage('1', 'user', 'Log 79.4 kg'), proposed]
+      const { container } = render(<ChatMessagesPanel messages={messages} {...noopFns} />)
+      expect(cyAvatars(container)).toHaveLength(1)
+    })
+
     it('gives the loading dots the same avatar column as an assistant row', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading />)
       const row = screen.getByTestId('loading-dots').closest('.flex.justify-start') as HTMLElement

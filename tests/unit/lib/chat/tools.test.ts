@@ -31,7 +31,8 @@ vi.mock('drizzle-orm', () => ({
 }))
 vi.mock('@/server/queries/series', () => ({ getSeriesForUser: vi.fn() }))
 vi.mock('@/server/queries/events', () => ({ getUserEvents: vi.fn() }))
-vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
+vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
 vi.mock('@/server/actions/events', () => ({
   createEvent: vi.fn(),
   updateEvent: vi.fn(),
@@ -48,7 +49,8 @@ import { createEvent, updateEvent, deleteEvent } from '@/server/actions/events'
 import { createEvents } from '@/server/actions/chat-mutations'
 import { getSharingDefaults } from '@/server/sharing-defaults'
 import { buildChatTools, pickTools, CHAT_TOOL_NAMES, type ChatToolSet } from '@/lib/chat/tools'
-import { getCyGoals } from '@/server/queries/cy-goals'
+import { getCyGoals, getCyMeasure } from '@/server/queries/cy-goals'
+import { logMeasureEntry } from '@/server/actions/measures'
 
 const FIXED_EVENT_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 
@@ -88,11 +90,105 @@ describe('buildChatTools (habits model)', () => {
     mockLimit.mockResolvedValue([{ fixed: false }])
   })
 
-  it('exposes exactly the 12 tools, getHabits and getGoals included and no habit create tool', () => {
+  it('exposes exactly the 13 tools, getHabits, getGoals and proposeMeasureEntry included and no habit create tool', () => {
     expect(Object.keys(buildChatTools('u1', 'UTC')).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
-    expect(CHAT_TOOL_NAMES).toHaveLength(12)
+    expect(CHAT_TOOL_NAMES).toHaveLength(13)
     expect(CHAT_TOOL_NAMES).toContain('getHabits')
     expect(CHAT_TOOL_NAMES).toContain('getGoals')
+    expect(CHAT_TOOL_NAMES).toContain('proposeMeasureEntry')
+  })
+
+  // cybond-specs#39 slice 4: Cy proposes a measure entry and writes nothing;
+  // the person's Confirm on the card calls the server action.
+  describe('proposeMeasureEntry', () => {
+    const MEASURE_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+    const OWN_MEASURE = {
+      id: MEASURE_ID,
+      name: 'Body weight',
+      dimension: 'mass',
+      freeUnit: null,
+    } as const
+
+    beforeEach(() => {
+      vi.mocked(getCyMeasure).mockReset()
+      vi.mocked(logMeasureEntry).mockReset()
+      mockSelect.mockClear()
+    })
+
+    function inputSchema(): z.ZodType {
+      return buildChatTools('u1', 'UTC').proposeMeasureEntry.inputSchema as z.ZodType
+    }
+
+    it("refuses a day outside the backfill window with the action's own check, and writes nothing", async () => {
+      vi.mocked(getCyMeasure).mockResolvedValueOnce(OWN_MEASURE)
+      const result = await execute(buildChatTools('u1', 'UTC'), 'proposeMeasureEntry', {
+        measureId: MEASURE_ID,
+        value: 79.4,
+        unit: 'kg',
+        date: '2000-01-01',
+      })
+      // Far outside the window, so this needs no pinned clock.
+      expect(getCyMeasure).toHaveBeenCalledWith(MEASURE_ID)
+      expect(result).toEqual({ error: expect.stringMatching(/last 365 days/) })
+      expect(logMeasureEntry).not.toHaveBeenCalled()
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
+
+    it("defaults the day to today in the viewer's zone", async () => {
+      vi.useFakeTimers()
+      // 03:30 UTC on Feb 15 is still Feb 14 in New York.
+      vi.setSystemTime(new Date('2027-02-15T03:30:00Z'))
+      try {
+        vi.mocked(getCyMeasure).mockResolvedValue(OWN_MEASURE)
+        const input = { measureId: MEASURE_ID, value: 79.4, unit: 'kg' }
+        await expect(
+          execute(buildChatTools('u1', 'America/New_York'), 'proposeMeasureEntry', input),
+        ).resolves.toEqual({
+          measureId: MEASURE_ID,
+          measureName: 'Body weight',
+          value: 79.4,
+          unit: 'kg',
+          date: '2027-02-14',
+          amount: '79.4 kg',
+        })
+        await expect(
+          execute(buildChatTools('u1', 'UTC'), 'proposeMeasureEntry', input),
+        ).resolves.toMatchObject({ date: '2027-02-15' })
+      } finally {
+        vi.useRealTimers()
+      }
+      expect(logMeasureEntry).not.toHaveBeenCalled()
+      expect(mockSelect).not.toHaveBeenCalled()
+    })
+
+    it("answers a plain error and no proposal for a measure that is not the caller's", async () => {
+      vi.mocked(getCyMeasure).mockResolvedValueOnce(null)
+      await expect(
+        execute(buildChatTools('u1', 'UTC'), 'proposeMeasureEntry', {
+          measureId: '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d',
+          value: 79.4,
+          unit: 'kg',
+        }),
+      ).resolves.toEqual({ error: 'Measure not found' })
+      expect(logMeasureEntry).not.toHaveBeenCalled()
+    })
+
+    it('takes a strict input: no user id, note or source, and only a guid names the measure', () => {
+      const schema = inputSchema()
+      const base = { measureId: MEASURE_ID, value: 79.4, unit: 'kg' }
+      expect(schema.safeParse(base).success).toBe(true)
+      expect(schema.safeParse({ ...base, userId: 'u2' }).success).toBe(false)
+      expect(schema.safeParse({ ...base, note: 'hi' }).success).toBe(false)
+      expect(schema.safeParse({ ...base, source: 'manual' }).success).toBe(false)
+      expect(schema.safeParse({ ...base, measureId: 'Body weight' }).success).toBe(false)
+      expect(toJSONSchema(schema)).toMatchObject({ additionalProperties: false })
+    })
+
+    it('never imports a write: the tools module reaches no measure action', () => {
+      const source = readFileSync(join(process.cwd(), 'src/lib/chat/tools.ts'), 'utf8')
+      expect(source).not.toMatch(/@\/server\/actions\/measures/)
+      expect(source).not.toMatch(/measureEntries/)
+    })
   })
 
   // cybond-specs#39 slice 4: Cy reads goals through one session-bound query.

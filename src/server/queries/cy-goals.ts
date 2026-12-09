@@ -1,12 +1,13 @@
 import { STATUS_LABEL, buildGoalView, inputUnitOf, type GoalView } from '@/lib/goals/view'
 import type { EntryUnit } from '@/lib/schemas/goals'
 import { formatMeasureValue, type MeasureDimension, type UnitPrefs } from '@/lib/units'
-import { getGoals, type OwnerMeasure } from '@/server/queries/goals'
+import type { ProposalMeasure } from '@/lib/chat/measure-proposal'
+import { getGoals, getMeasureList, type OwnerMeasure } from '@/server/queries/goals'
 
 // Cy's one read of goal data (cybond-specs#39 slice 4). A plain module, never
 // a server-action file and never client-reachable. It takes no user id: `getGoals`
-// binds the session user, so this can only ever read the caller's own active
-// goals. Every shape below is built field by field, never a row or view
+// and `getMeasureList` bind the session user, so this can only ever read the
+// caller's own active goals and measures. Every shape below is built field by field, never a row or view
 // spread: no user id, goal or entry id, entry note, linked habit or raw entry
 // list reaches the model. Titles, labels and measure names are the person's
 // own text; the chat prompt treats tool results as data, not instructions.
@@ -99,4 +100,15 @@ export async function getCyGoals(): Promise<CyGoals | null> {
     goals,
     measures: data.measures.filter((m) => read.has(m.id)).map((m) => toCyMeasure(m, data.prefs)),
   }
+}
+
+/**
+ * One of the caller's own measures by id, for `proposeMeasureEntry`; null when
+ * the id is not theirs (unknown, another user's, or no session). The id is
+ * matched against the session-bound list, never used in a query of its own.
+ */
+export async function getCyMeasure(measureId: string): Promise<ProposalMeasure | null> {
+  const own = (await getMeasureList()).find((measure) => measure.id === measureId)
+  if (own === undefined) return null
+  return { id: own.id, name: own.name, dimension: own.dimension, freeUnit: own.freeUnit }
 }
