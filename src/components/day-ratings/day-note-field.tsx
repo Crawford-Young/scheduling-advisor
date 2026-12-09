@@ -57,7 +57,8 @@ function charactersLeft(draft: string): string | null {
 /** The server's reason when it gave one (a message, or the note's field error). */
 function failureText(error: unknown): string {
   if (typeof error === 'string') return error
-  const fields = (error as { fieldErrors?: { note?: readonly unknown[] } }).fieldErrors
+  const fields = (error as { fieldErrors?: { note?: readonly unknown[] } } | null | undefined)
+    ?.fieldErrors
   const noteError = fields?.note?.[0]
   return typeof noteError === 'string' ? noteError : NOTE_FAILED
 }
@@ -161,20 +162,24 @@ export function DayNoteField({
     }
   }, [])
 
-  // No in-flight guard: "Save note" is disabled while a write runs, and React
-  // applies that before the next press can arrive.
+  // Set in the press itself: "Save note" stays focusable while a write runs
+  // (aria-disabled), so a second press arrives and must find the first one.
+  const writing = React.useRef(false)
+
   /** The one note write: null when it saved, else the message to show. */
   function send(current: DayRating): Promise<string | null> {
     // The typed text stays in the field whether or not the save lands. Text the
     // schema refuses still goes to the server, whose reason is then shown.
     const sent = typed.success ? { note: typed.data } : null
     sending.current = sent
+    writing.current = true
     setSaving(true)
     // A thrown action (network) reads as a failed write, never a crash.
     return setDayRating({ date, rating: current, note: draft })
       .catch(() => null)
       .then((result: { data: unknown } | { error: unknown } | null) => {
         sending.current = null
+        writing.current = false
         setSaving(false)
         if (result === null) return NOTE_FAILED
         if ('error' in result) return failureText(result.error)
@@ -184,6 +189,7 @@ export function DayNoteField({
   }
 
   function save(current: DayRating): void {
+    if (busy || writing.current) return
     onSaving()
     void send(current).then(onSaved)
   }
@@ -215,13 +221,15 @@ export function DayNoteField({
       >
         {charactersLeft(draft)}
       </p>
+      {/* aria-disabled, not disabled: a natively disabled button drops its focus
+          to <body>. `save` is a no-op while a write runs. */}
       <Button
         type="button"
         variant="outline"
         size="sm"
-        className="min-h-11"
+        className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
         aria-busy={waiting}
-        disabled={waiting}
+        aria-disabled={waiting}
         onClick={() => save(rating)}
       >
         Save note

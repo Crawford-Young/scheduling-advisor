@@ -422,9 +422,14 @@ describe('CheckInPrompt', () => {
       setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (land = resolve)))
       render(prompt(false, 4))
       await tapRating(2)
-      expect(saveNote()).toBeDisabled()
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'true')
+      expect(saveNote()).not.toHaveAttribute('disabled')
+      saveNote().focus()
+      await pressSaveNote()
+      expect(saveNote()).toHaveFocus()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
       await act(async () => land({ data: { date: DATE, rating: 2 } }))
-      expect(saveNote()).toBeEnabled()
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'false')
     })
 
     it('saves unsaved note text when the card is dismissed', () => {

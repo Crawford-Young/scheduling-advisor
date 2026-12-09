@@ -271,25 +271,30 @@ describe('DayRatingEditor', () => {
       renderEditor(3, 'slept well')
       await user.click(saveNoteButton())
       expect(saveNoteButton()).toHaveAttribute('aria-busy', 'true')
-      // Disabled, not only announced: a second press cannot look accepted and be dropped.
-      expect(saveNoteButton()).toBeDisabled()
+      // Marked unavailable, not only busy, and still focusable.
+      expect(saveNoteButton()).toHaveAttribute('aria-disabled', 'true')
+      expect(saveNoteButton()).not.toHaveAttribute('disabled')
       await user.click(radio(5))
       await user.click(saveNoteButton())
       expect(setRatingMock).toHaveBeenCalledTimes(1)
       await act(async () => resolveSave({ data: { date: DATE, rating: 3 } }))
       expect(saveNoteButton()).toHaveAttribute('aria-busy', 'false')
-      expect(saveNoteButton()).toBeEnabled()
+      expect(saveNoteButton()).toHaveAttribute('aria-disabled', 'false')
     })
 
-    it('disables "Save note" while a rating write is in flight too', async () => {
+    it('holds "Save note" while a rating write is in flight too', async () => {
       const user = userEvent.setup()
       let resolveSave: (value: unknown) => void = () => undefined
       setRatingMock.mockImplementationOnce(() => new Promise((resolve) => (resolveSave = resolve)))
       renderEditor(3)
       await user.click(radio(5))
-      expect(saveNoteButton()).toBeDisabled()
+      expect(saveNoteButton()).toHaveAttribute('aria-disabled', 'true')
+      expect(saveNoteButton()).not.toHaveAttribute('disabled')
+      await user.click(saveNoteButton())
+      expect(saveNoteButton()).toHaveFocus()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
       await act(async () => resolveSave({ data: { date: DATE, rating: 5 } }))
-      expect(saveNoteButton()).toBeEnabled()
+      expect(saveNoteButton()).toHaveAttribute('aria-disabled', 'false')
     })
 
     it('shows the server’s own reason for a refused note', async () => {

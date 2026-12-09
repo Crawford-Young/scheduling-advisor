@@ -1069,9 +1069,14 @@ describe('DayCheckIn — goal values', () => {
       render(day(4, null))
       rate(5)
       await pressSave()
-      expect(saveNote()).toBeDisabled()
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'true')
+      expect(saveNote()).not.toHaveAttribute('disabled')
+      saveNote().focus()
+      await pressSaveNote()
+      expect(saveNote()).toHaveFocus()
+      expect(setRatingMock).toHaveBeenCalledTimes(1)
       await act(async () => land({ data: { date: '2026-12-07', rating: 5 } }))
-      expect(saveNote()).toBeEnabled()
+      expect(saveNote()).toHaveAttribute('aria-disabled', 'false')
     })
 
     it('drops the note with a cleared rating, and starts empty when the day is rated again', async () => {

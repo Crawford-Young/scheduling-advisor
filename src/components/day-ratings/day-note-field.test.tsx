@@ -79,12 +79,43 @@ describe('DayNoteField', () => {
     expect(setRatingMock).toHaveBeenCalledWith({ date: DATE, rating: 4, note: 'A long walk' })
     expect(onSaving).toHaveBeenCalledTimes(1)
     expect(onSaved).not.toHaveBeenCalled()
-    expect(saveButton()).toBeDisabled()
     expect(saveButton()).toHaveAttribute('aria-busy', 'true')
     await act(async () => land({ data: { date: DATE, rating: 4 } }))
     expect(onSaved).toHaveBeenCalledWith(null)
-    expect(saveButton()).toBeEnabled()
+    expect(saveButton()).toHaveAttribute('aria-busy', 'false')
     expect(textbox()).toHaveValue('A long walk')
+  })
+
+  // A natively disabled button drops its focus to <body>; aria-disabled keeps it.
+  it('keeps "Save note" focusable while its save runs, and a second press writes nothing', async () => {
+    const user = userEvent.setup()
+    const land = heldSave()
+    render(field())
+    await user.type(textbox(), 'A long walk')
+    await user.click(saveButton())
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
+    expect(saveButton()).not.toHaveAttribute('disabled')
+    expect(saveButton()).toHaveFocus()
+    await user.click(saveButton())
+    await user.keyboard('{Enter}')
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+    expect(onSaving).toHaveBeenCalledTimes(1)
+    await act(async () => land({ data: { date: DATE, rating: 4 } }))
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'false')
+    expect(saveButton()).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(setRatingMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('sends one write for two presses in the same tick', () => {
+    heldSave()
+    render(field())
+    act(() => {
+      saveButton().click()
+      saveButton().click()
+    })
+    expect(setRatingMock).toHaveBeenCalledTimes(1)
+    expect(onSaving).toHaveBeenCalledTimes(1)
   })
 
   it('reports the server’s reason, a field error or a plain failure', async () => {
@@ -104,10 +135,29 @@ describe('DayNoteField', () => {
     expect(onSaved).toHaveBeenLastCalledWith('Failed to save note')
   })
 
-  it('waits while its host is writing the day: "Save note" is disabled', () => {
+  it('reports a plain failure for an error with nothing in it', async () => {
+    const user = userEvent.setup()
+    render(field())
+    setRatingMock.mockResolvedValueOnce({ error: null })
+    await user.click(saveButton())
+    expect(onSaved).toHaveBeenLastCalledWith('Failed to save note')
+    setRatingMock.mockResolvedValueOnce({ error: undefined })
+    await user.click(saveButton())
+    expect(onSaved).toHaveBeenLastCalledWith('Failed to save note')
+    expect(onSaved).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits while its host is writing the day: "Save note" writes nothing and keeps focus', async () => {
+    const user = userEvent.setup()
     render(field({ busy: true }))
-    expect(saveButton()).toBeDisabled()
+    expect(saveButton()).toHaveAttribute('aria-disabled', 'true')
+    expect(saveButton()).not.toHaveAttribute('disabled')
     expect(saveButton()).toHaveAttribute('aria-busy', 'true')
+    await user.click(saveButton())
+    expect(saveButton()).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(setRatingMock).not.toHaveBeenCalled()
+    expect(onSaving).not.toHaveBeenCalled()
   })
 
   it('holds the server’s note while the host is writing, then takes it', () => {
