@@ -132,6 +132,8 @@ export interface McpEventResult {
 }
 
 export interface McpHabits {
+  /** The zone "this week" was counted in, so a caller can see a UTC fallback. */
+  readonly timeZone: string
   readonly habits: readonly HabitToolSummary[]
   readonly untrustedFields: readonly string[]
 }
@@ -199,7 +201,7 @@ const searchSchema = z.strictObject({
 
 const eventIdSchema = z.strictObject({ id: z.guid() })
 
-const noInputSchema = z.strictObject({})
+const habitsSchema = z.strictObject({ timeZone: timeZoneSchema.optional() })
 
 const dayRatingsSchema = z
   .strictObject({ from: dateSchema, to: dateSchema })
@@ -449,19 +451,20 @@ export async function getEventFor(
 /**
  * `userId`'s habits (tracked series) with this week's count and the next
  * session, the same numbers Cy's getHabits reports. "This week" is the week
- * in the user's stored zone. Takes no input; any key is refused. Occurrences
- * are loaded from the start of that week on: the count and the next session
- * need nothing earlier.
+ * in `timeZone` when given, else in the user's stored zone, else in UTC; the
+ * answer names the zone it used. Any other key is refused. Occurrences are
+ * loaded from the start of that week on: the count and the next session need
+ * nothing earlier.
  */
 export async function getHabitsFor(
   userId: string,
   input: unknown = {},
 ): Promise<ReadResult<McpHabits>> {
-  const parsed = noInputSchema.safeParse(input)
+  const parsed = habitsSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   return guarded('getHabitsFor', userId, async () => {
-    const timeZone = await storedTimeZone(userId)
+    const timeZone = parsed.data.timeZone ?? (await storedTimeZone(userId))
     const now = new Date()
     const [series, occurrences] = await Promise.all([
       getSeriesForUser(userId),
@@ -492,7 +495,7 @@ export async function getHabitsFor(
         nextEventAt: summary.nextEventAt,
       }
     })
-    return { data: { habits, untrustedFields: HABIT_UNTRUSTED_FIELDS } }
+    return { data: { timeZone, habits, untrustedFields: HABIT_UNTRUSTED_FIELDS } }
   })
 }
 

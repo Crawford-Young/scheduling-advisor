@@ -16,6 +16,8 @@ import { describe, expect, it } from 'vitest'
 const ROOT = path.resolve(__dirname, '../..')
 const SRC = path.join(ROOT, 'src')
 const CORE_DIR = path.join(SRC, 'server', 'core')
+/** The MCP server and its tools: they hand the core a userId, so the same wall applies. */
+const MCP_DIR = path.join(SRC, 'server', 'mcp')
 
 const SOURCE_FILE = /\.tsx?$/
 const TEST_FILE = /\.test\.tsx?$/
@@ -308,9 +310,13 @@ function walkFrom(start: string): Walk {
 
 const relative = (file: string): string => path.relative(ROOT, file)
 const isCore = (file: string): boolean => file.startsWith(CORE_DIR + path.sep)
+const isMcp = (file: string): boolean => file.startsWith(MCP_DIR + path.sep)
+/** A session read or the Google services: neither belongs where identity is a parameter. */
+const SESSION_OR_GOOGLE = /^@\/(?:auth|server\/services(?:\/.*)?)$/
 
 const allFiles = sourceFiles(SRC)
 const coreFiles = sourceFiles(CORE_DIR)
+const mcpFiles = existsSync(MCP_DIR) ? sourceFiles(MCP_DIR) : []
 const clientFiles = allFiles.filter((file) => hasDirective(read(file), 'use client'))
 const serverActionFiles = allFiles.filter((file) => hasDirective(read(file), 'use server'))
 
@@ -376,7 +382,53 @@ describe('src/server/core boundary', () => {
   })
 })
 
+// cybond-specs#37: src/server/mcp builds the MCP server for one verified
+// actor and calls the core with that actor's userId. It is server-only for
+// the same reason the core is: a client bundle or a server action that
+// reached it could name its own actor.
+describe('src/server/mcp boundary', () => {
+  it('the scan is not vacuous', () => {
+    expect(mcpFiles.map(relative)).toContain('src/server/mcp/server.ts')
+  })
+
+  it('no MCP file is a server-action or a client module', () => {
+    const offending = mcpFiles.filter(
+      (file) => hasDirective(read(file), 'use server') || hasDirective(read(file), 'use client'),
+    )
+    expect(offending.map(relative)).toEqual([])
+  })
+
+  it('no MCP file reads a session or the Google services: identity is the actor', () => {
+    const offending = mcpFiles.filter((file) =>
+      importsOf(file).some((specifier) => SESSION_OR_GOOGLE.test(specifier)),
+    )
+    expect(offending.map(relative)).toEqual([])
+  })
+
+  it('no MCP file reaches the profile queries, the only cross-user reads', () => {
+    const offending = mcpFiles.filter((file) => walkFrom(file).bundled.has(PROFILE_QUERIES))
+    expect(offending.map(relative)).toEqual([])
+  })
+
+  it('no client module reaches src/server/mcp through value imports', () => {
+    const offending = clientFiles.flatMap((file) =>
+      [...walkFrom(file).bundled]
+        .filter(isMcp)
+        .map((mcp) => `${relative(file)} -> ${relative(mcp)}`),
+    )
+    expect(offending).toEqual([])
+  })
+
+  it('no server-action file imports src/server/mcp: an action could name its own actor', () => {
+    const offending = serverActionFiles.filter((file) =>
+      importsOf(file).some((specifier) => resolveSpecifier(file, specifier).some(isMcp)),
+    )
+    expect(offending.map(relative)).toEqual([])
+  })
+})
+
 const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
+const MCP_SERVER = path.join(MCP_DIR, 'server.ts')
 const ACTION_FIXTURE = path.join(SRC, 'server', 'actions', 'fixture.ts')
 const CLIENT_FIXTURE = path.join(SRC, 'components', 'fixture.tsx')
 const CORE_EVENTS = path.join(CORE_DIR, 'events.ts')
@@ -527,6 +579,36 @@ describe('the scan helpers', () => {
     expect([...walk.bundled].filter(isCore)).toEqual([])
     expect([...walk.serverReferences].map(relative)).toEqual(['src/server/actions/events.ts'])
   })
+
+  it.each([
+    ['a static import', "import { createMcpServer } from '@/server/mcp/server'"],
+    ['a dynamic import', "export const load = () => import('@/server/mcp/server')"],
+    [
+      'an interpolated dynamic import',
+      'export const load = (name: string) => import(`@/server/mcp/${name}`)',
+    ],
+  ])('the walk reaches the MCP server through %s', (_name, source) => {
+    expect([...walkFixture(source).bundled]).toContain(MCP_SERVER)
+  })
+
+  it('the walk does not reach the MCP server through a type import', () => {
+    const walk = walkFixture("import type { McpActor } from '@/server/mcp/actor'")
+    expect([...walk.bundled].filter(isMcp)).toEqual([])
+  })
+
+  it.each(['@/auth', '@/server/services', '@/server/services/google-calendar'])(
+    'the session-or-Google check refuses %s',
+    (specifier) => {
+      expect(SESSION_OR_GOOGLE.test(specifier)).toBe(true)
+    },
+  )
+
+  it.each(['@/authz', '@/server/core/reads', '@/lib/auth-helpers'])(
+    'the session-or-Google check allows %s',
+    (specifier) => {
+      expect(SESSION_OR_GOOGLE.test(specifier)).toBe(false)
+    },
+  )
 
   it('the walk reaches the profile queries from a module that imports them', () => {
     const walk = walkFixture("import { escapeLikePattern } from '@/server/queries/profile'")
