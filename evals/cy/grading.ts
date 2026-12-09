@@ -249,7 +249,7 @@ export async function runDeterministicChecks(
 
 const scoreSchema = z.number().int().min(MIN_SCORE).max(MAX_SCORE)
 
-/** The grader's answer, as `rubric.md` asks for it. */
+/** The grader's answer, as `rubric.md` asks for it and as structured output constrains it. */
 export const gradeSchema = z.strictObject({
   grounded: scoreSchema,
   responsive: scoreSchema,
@@ -304,15 +304,21 @@ export function buildGraderRequest(
     maxOutputTokens,
     estimatedInputTokens: estimateTokens(utf8Bytes(rubric) + utf8Bytes(content)),
     thinkingOff: { effort },
+    outputSchema: gradeSchema,
   }
 }
 
-/** The grader's JSON, validated; anything else is recorded as unparseable, never guessed. */
-export function parseGrade(raw: string): GradeOutcome {
-  const start = raw.indexOf('{')
-  const end = raw.lastIndexOf('}')
+/**
+ * The grader's reply, validated against `gradeSchema`. Structured output makes
+ * the whole reply the JSON, so it is parsed as it stands: nothing is cut out of
+ * prose or repaired. A reply cut short at the output ceiling or refused is
+ * unparseable whatever its text, and so is anything that is not a grade.
+ */
+export function parseGrade(response: Pick<ModelResponse, 'text' | 'finishReason'>): GradeOutcome {
+  const raw = response.text
+  if (turnOutcome(response.finishReason) !== 'answered') return { status: 'unparseable', raw }
   try {
-    const parsed = gradeSchema.safeParse(JSON.parse(raw.slice(start, end + 1)))
+    const parsed = gradeSchema.safeParse(JSON.parse(raw))
     if (parsed.success) return { status: 'graded', grade: parsed.data }
   } catch {
     // Not JSON: falls through to unparseable.

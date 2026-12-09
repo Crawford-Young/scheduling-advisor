@@ -3,6 +3,8 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { openLedger } from '../../../../evals/cy/ledger'
+import { runTasks, type EvalTask } from '../../../../evals/cy/runner'
 import { loadCases } from '../../../../evals/cy/case-schema'
 import {
   EXIT_CAP_REACHED,
@@ -371,12 +373,17 @@ describe('measured reservation', () => {
     })
     expect(file.models['model-a'].requests[0].estimatedInputTokens).toBeGreaterThan(1000)
     const text = m.lines.join('\n')
-    expect(text).toContain(
-      'Prefix on model-b (not measured; minimum cacheable prefix: 512 tokens): expected to cache (cached prefix measured on model-a: 600 tokens)',
-    )
-    expect(text).toContain(
-      'Prefix on model-c (not measured; minimum cacheable prefix: 1024 tokens): not known to cache (cached prefix measured on model-a: 600 tokens)',
-    )
+    // Every sweep model is measured on its own turns, so each reports its own cache result.
+    for (const [model, minimum] of [
+      ['model-a', 512],
+      ['model-b', 512],
+      ['model-c', 1024],
+    ] as const) {
+      expect(text).toContain(
+        `Prefix cached on ${model} (minimum cacheable prefix: ${minimum} tokens): yes (a request after the first read from the cache)`,
+      )
+      expect(file.models[model].requests).toHaveLength(4)
+    }
     expect(text).toContain('Forecast for 30 case(s) x 3 model(s) x 2 repeat(s)')
     expect(text).toContain('model-a: 60 turns x ')
     // Grading is priced from the one measured grader call, once per turn.
@@ -396,10 +403,12 @@ describe('measured reservation', () => {
       expect(code).toBe(EXIT_OK)
       const at = lines.findIndex((line) => line.startsWith('Worst case total:'))
       expect(lines[at + 1]).toMatch(
-        /^Measured turns: \$[\d.]+ \(.*largest measured usage x 1\.5, never above 100 output tokens; with 4 measured requests the p95 is the largest\)/,
+        /^Measured turns: \$[\d.]+ \(.*largest of that model's own measured usage x 1\.5, never above 100 output tokens, one attempt per turn: a retry is paid from free budget or not sent; with 4 measured requests per model the p95 is the largest\)/,
       )
       // The measurement sizes the holds; every request is still reserved at its full worst case.
-      expect(lines[at + 1]).toContain('held per request at the largest measured usage x 1.5')
+      expect(lines[at + 1]).toContain(
+        "held per request at the largest of that model's own measured usage x 1.5",
+      )
       expect(lines[at + 1]).toContain('each request is still reserved at its full worst case')
       expect(lines[at + 2]).toMatch(/^Measured grading reserve: \$/)
       expect(lines[at + 3]).toMatch(/^Measured total: \$/)
@@ -439,6 +448,70 @@ describe('measured reservation', () => {
     expect(
       ledger.entries.filter((entry: { overReservation?: boolean }) => entry.overReservation),
     ).toEqual([])
+  })
+
+  describe('a model is sized only from its own measured requests', () => {
+    /** A measurement as an earlier `measure` wrote it: the one model, no probe field. */
+    const OLD_FORMAT = {
+      version: 1,
+      models: {
+        'model-a': {
+          prefixCachedOnSecondRequest: true,
+          requests: [
+            {
+              estimatedInputTokens: 4000,
+              inputTokens: 100,
+              cacheWriteTokens: 0,
+              cacheReadTokens: 600,
+              outputTokens: 50,
+            },
+          ],
+        },
+      },
+    }
+    const BOTH_MEASURED = {
+      ...OLD_FORMAT,
+      models: { ...OLD_FORMAT.models, 'model-b': OLD_FORMAT.models['model-a'] },
+    }
+
+    function dryWith(file: object): Promise<Run> {
+      const dir = mkdtempSync(path.join(tmpdir(), 'cy-bounds-'))
+      const named = path.join(dir, 'measurement.json')
+      writeFileSync(named, JSON.stringify(file))
+      return run([
+        'sweep',
+        '--cases',
+        casesDir(),
+        '--results',
+        path.join(dir, 'out'),
+        '--measurement',
+        named,
+      ])
+    }
+
+    it('still loads a measurement file written before every model was measured', async () => {
+      const ran = await dryWith(OLD_FORMAT)
+
+      expect(ran.code).toBe(EXIT_OK)
+      expect(dollars(ran.lines, 'Measured total:')).toBeGreaterThan(0)
+    })
+
+    it('holds a model with no measured requests at its full worst case, and says so', async () => {
+      const partial = await dryWith(OLD_FORMAT)
+      const both = await dryWith(BOTH_MEASURED)
+
+      // Two models, one attempt each: half of the worst case is model-b's, at its full reservation.
+      const halfWorst = dollars(partial.lines, 'Worst case: $') / 2
+      const measuredHalf = dollars(both.lines, 'Measured turns:') / 2
+      expect(dollars(partial.lines, 'Measured turns:')).toBeCloseTo(measuredHalf + halfWorst, 3)
+      expect(dollars(partial.lines, 'Measured turns:')).toBeGreaterThan(
+        dollars(both.lines, 'Measured turns:'),
+      )
+      expect(partial.lines.join('\n')).toContain(
+        'Not measured, held at the full worst case (estimated input, 100 output tokens): model-b',
+      )
+      expect(both.lines.join('\n')).not.toContain('Not measured')
+    })
   })
 
   it('refuses a measurement file that is not one', async () => {
@@ -545,7 +618,7 @@ describe('retries', () => {
     expect(dollars(twice, 'Grading reserve:')).toBeCloseTo(dollars(once, 'Grading reserve:'), 3)
   })
 
-  it('holds a case for every attempt and gives back the retry slots its turns did not need', async () => {
+  it('holds one attempt per turn, and a first-attempt bill leaves nothing held for the turns', async () => {
     const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
     const base = ['--cases', casesDir(), '--results', results]
     const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
@@ -556,11 +629,10 @@ describe('retries', () => {
     // No request failed, so none was sent twice.
     expect(swept.sent).toHaveLength(TURNS)
     const ledger = ledgerFile(results)
-    // Each turn was billed one full attempt: half of what was held for its two.
+    // Each turn was billed one full attempt: half of the worst case, which counts every attempt.
     expect(ledger.spentMicroUsd / MICRO).toBeCloseTo(dollars(dry, 'Worst case: $') / 2, 3)
-    // The unused retry slots are back in the budget: nothing is still held for a turn.
+    // Nothing is still held for a turn: only the grading reserve remains.
     expect(ledger.holds!.map((hold) => hold.kind)).toEqual(['grading', 'grading', 'grading'])
-    // The grading reserve covers a retry of every grader call.
     expect(heldMicro(ledger) / MICRO).toBeCloseTo(dollars(dry, 'Grading reserve:'), 3)
 
     const graded = await run(['grade', ...base, '--confirm-spend'], undefined, RETRY)
@@ -568,6 +640,86 @@ describe('retries', () => {
     expect(graded.code).toBe(EXIT_OK)
     expect(graded.sent).toHaveLength(TURNS)
     expect(ledgerFile(results).holds).toBeUndefined()
+  })
+
+  it('the measured turns hold is the same whatever the retry policy: one attempt per turn', async () => {
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
+    const base = ['--cases', casesDir(), '--results', results]
+    expect((await run(['measure', ...base, '--confirm-spend'])).code).toBe(EXIT_OK)
+
+    const once = (await run(['sweep', ...base])).lines
+    const twice = (await run(['sweep', ...base], undefined, RETRY)).lines
+
+    expect(dollars(twice, 'Measured turns:')).toBeCloseTo(dollars(once, 'Measured turns:'), 4)
+    // The worst case still counts every attempt.
+    expect(dollars(twice, 'Worst case: $')).toBeCloseTo(2 * dollars(once, 'Worst case: $'), 3)
+  })
+
+  describe('a retry is paid from free budget only', () => {
+    const ONE_CASE = (): string[] => {
+      const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
+      copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+      return [
+        '--cases',
+        cases,
+        '--results',
+        mkdtempSync(path.join(tmpdir(), 'cy-retry-')),
+        '--concurrency',
+        '1',
+      ]
+    }
+    /** The first request fails; every other is answered at its maximum. */
+    function failsFirst(): EvalClient {
+      let calls = 0
+      return {
+        send: async (request) => {
+          calls += 1
+          if (calls === 1) throw new Error('overloaded')
+          return maximal(request)
+        },
+      }
+    }
+    const resultsOf = (base: string[]): string => base[3]!
+
+    it('does not send a retry that does not fit, and its case is incomplete and dropped whole', async () => {
+      const base = ONE_CASE()
+      const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
+      const perAttempt = dollars(dry, 'Worst case: $') / (2 * TURNS_PER_CASE)
+      // Room for one attempt of every turn and the grading reserve, and less than one more attempt.
+      const capUsd =
+        dollars(dry, 'Worst case total:') - dollars(dry, 'Worst case: $') / 2 + perAttempt / 2
+      const cap = ['--cap-usd', capUsd.toFixed(4)]
+
+      const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'], failsFirst(), RETRY)
+
+      expect(swept.code).toBe(EXIT_CAP_REACHED)
+      // The failed first attempt was sent; its retry was not; the other three turns were.
+      expect(swept.sent).toHaveLength(TURNS_PER_CASE)
+      expect(recorded(resultsOf(base))).toHaveLength(TURNS_PER_CASE - 1)
+      const text = swept.lines.join('\n')
+      expect(text).toContain('1 of them a retry')
+      expect(text).toMatch(/Cases: 0 whole \([^)]*\), 1 incomplete \(dropped/)
+
+      const graded = await run(['grade', ...base, ...cap, '--confirm-spend'], undefined, RETRY)
+
+      expect(graded.sent).toEqual([])
+      expect(graded.lines.join('\n')).toMatch(
+        /Dropped: 1 incomplete case\(s\) \(not every model and repeat recorded\), 3 turn\(s\) left out/,
+      )
+    })
+
+    it('sends a retry that fits, from free budget, and the case is whole', async () => {
+      const base = ONE_CASE()
+      const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
+      const cap = ['--cap-usd', (dollars(dry, 'Worst case total:') + 0.0001).toFixed(4)]
+
+      const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'], failsFirst(), RETRY)
+
+      expect(swept.code).toBe(EXIT_OK)
+      expect(swept.sent).toHaveLength(TURNS_PER_CASE + 1)
+      expect(recorded(resultsOf(base))).toHaveLength(TURNS_PER_CASE)
+      expect(swept.lines.join('\n')).toMatch(/Cases: 1 whole/)
+    })
   })
 
   it('ends inside a cap sized for every attempt when every request fails once', async () => {
@@ -601,27 +753,55 @@ describe('retries', () => {
     const afterGrade = ledgerFile(results)
     expect(afterGrade.spentMicroUsd + heldMicro(afterGrade)).toBeLessThanOrEqual(capMicro)
   })
+})
 
-  it('does not start a case whose every attempt does not fit, where one attempt each would', async () => {
-    const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
-    copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
-    const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
-    const base = ['--cases', cases, '--results', results, '--concurrency', '1']
-    const dry = (await run(['sweep', ...base], undefined, RETRY)).lines
-    // Room for the grading reserve and three of the four attempt pairs: a hold of one attempt
-    // per turn would fit and leave the case half sent; the hold of both does not.
-    const capUsd = dollars(dry, 'Worst case total:') - dollars(dry, 'Worst case: $') / 4
-    const cap = ['--cap-usd', capUsd.toFixed(4)]
-
-    const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
-
-    expect(swept.code).toBe(EXIT_CAP_REACHED)
-    expect(swept.sent).toEqual([])
-    expect(existsSync(path.join(results, 'turns.jsonl'))).toBe(false)
-    expect(swept.lines.join('\n')).toMatch(/0 incomplete \([^)]*\), 1 not started\./)
-    expect(swept.lines.join('\n')).toContain(
-      `Spend cap reached: ${TURNS_PER_CASE} request(s) not sent.`,
-    )
-    expect(ledgerFile(results).spentMicroUsd).toBe(0)
+describe('the one-attempt turn hold, driven through the runner', () => {
+  it('pays only the first attempt of each turn from the hold; a retry draws nothing from it', async () => {
+    const W = 5 * MICRO
+    const ledger = openLedger({
+      capUsd: 1000,
+      prices: { 'model-a': PRICE },
+      filePath: path.join(mkdtempSync(path.join(tmpdir(), 'cy-hold-')), 'ledger.json'),
+    })
+    expect(ledger.holdBlock('case', 3 * W, 0, 0)).toBe(true)
+    const request: ModelRequest = {
+      model: 'model-a',
+      instructions: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: {},
+      maxOutputTokens: 1,
+      estimatedInputTokens: 1,
+    }
+    const tasks: EvalTask[] = [0, 1, 2].map((i) => ({
+      key: `t${i}`,
+      meta: { caseId: 'case', repeat: i },
+      request,
+      block: 'case',
+      draw: {
+        kind: 'turns' as const,
+        label: 'case',
+        plannedMicroUsd: W,
+        firstAttemptOnly: true,
+      },
+    }))
+    const held: number[] = []
+    let sends = 0
+    await runTasks({
+      tasks,
+      ledger,
+      concurrency: 1,
+      maxRetries: 2,
+      startBlock: () => true,
+      client: {
+        // The first turn's first attempt fails, so its retry must come from free budget.
+        send: async () => {
+          sends += 1
+          if (sends === 1) throw new Error('overloaded')
+          return maximal(request)
+        },
+      },
+      onRecord: () => held.push(ledger.heldMicro('turns', 'case')),
+    })
+    expect(held).toEqual([2 * W, W, 0])
   })
 })

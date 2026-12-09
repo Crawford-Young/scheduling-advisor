@@ -38,7 +38,8 @@ import { acquireLock, type LockOwner } from './lock'
  * - The file is checked on open: spent must equal the sum of its entries, a
  *   reservation left open by a dead run is charged in full, a missing ledger
  *   beside earlier results is refused, and the lowest cap the directory has
- *   run under is kept.
+ *   run under is kept. Only `raiseCap` lifts it, to the cap asked for and only
+ *   above the stored one; the raise is recorded in `capRaises`, never as spend.
  *
  * The reservation is only as good as the input estimate handed to `reserve`
  * (see `estimateTokens` in `request.ts`), and the cap covers one results
@@ -52,6 +53,8 @@ const PRICE_UNITS_PER_MICRO = 1000
 /** Decimals kept when a price is scaled, to drop binary float noise before rounding up. */
 const PRICE_SCALE_DECIMALS = 6
 const LEDGER_VERSION = 2
+/** Decimals a dollar amount is printed with in a refusal. */
+const USD_DECIMALS = 4
 const TMP_SUFFIX = '.tmp'
 const LOCK_SUFFIX = '.lock'
 const REASON_NO_USAGE = 'no usage reported'
@@ -115,6 +118,13 @@ const holdSchema = z.object({
 /** Why the directory reserves nothing, and the ledger entry that caused it. */
 const blockSchema = z.object({ reason: z.string(), entryId: z.string() })
 
+/** One raise of the stored cap by `raiseCap`, and when it was made. */
+const capRaiseSchema = z.object({
+  fromMicroUsd: microSchema,
+  toMicroUsd: microSchema,
+  at: z.string(),
+})
+
 const ledgerFileSchema = z.object({
   version: z.literal(LEDGER_VERSION),
   capMicroUsd: microSchema,
@@ -125,6 +135,8 @@ const ledgerFileSchema = z.object({
   blocked: blockSchema.optional(),
   /** Absent in a ledger written before holds existed: it loads as none. */
   holds: z.array(holdSchema).optional(),
+  /** Absent until the cap is first raised: an older file loads with none. */
+  capRaises: z.array(capRaiseSchema).optional(),
 })
 
 type LedgerFile = z.infer<typeof ledgerFileSchema>
@@ -133,6 +145,7 @@ export type Reservation = z.infer<typeof openSchema>
 export type LedgerBlock = z.infer<typeof blockSchema>
 export type Hold = z.infer<typeof holdSchema>
 export type HoldKind = Hold['kind']
+type CapRaise = z.infer<typeof capRaiseSchema>
 
 /** The hold a request is paid from: `plannedMicroUsd` is the share of it this request was planned at. */
 export interface HoldDraw {
@@ -145,6 +158,8 @@ export interface HoldDraw {
 export interface LedgerView {
   /** The cap in force: the lowest of the asked cap and the one stored in the file. */
   readonly capUsd: number
+  /** The stored cap `raiseCap` lifted, or would lift on a dry read; undefined when nothing was raised. */
+  readonly raisedFromUsd: number | undefined
   readonly spentUsd: number
   readonly entries: readonly LedgerEntry[]
   /** Set while the directory reserves nothing: a bill came in above its reservation, in this run or an earlier one. */
@@ -185,8 +200,8 @@ export interface SpendLedger extends LedgerView {
    * alone admits a request, so no hold, granted or refused, lets one past the cap.
    */
   holdBlock(label: string, turnsMicro: number, gradingMicro: number, marginMicro: number): boolean
-  /** Gives back `microUsd` of a hold, or all of it when no amount is named. */
-  releaseHold(kind: HoldKind, label: string, microUsd?: number): void
+  /** Gives back all of a hold. */
+  releaseHold(kind: HoldKind, label: string): void
   /** Replaces a reservation with the billed cost: priced usage, else the worst case. */
   settle(reservation: Reservation, usage: TokenUsage | undefined): LedgerEntry
   /**
@@ -208,6 +223,11 @@ export interface LedgerOptions {
   readonly resultsFiles?: readonly string[]
   /** Written into the lock file; defaults to this process, now. */
   readonly lockOwner?: LockOwner
+  /**
+   * Raise the stored cap to `capUsd`, once: refused (throws) unless a ledger is stored and
+   * `capUsd` is strictly above its cap. A blocked ledger is not raised. Spent and held stay.
+   */
+  readonly raiseCap?: boolean
 }
 
 /** Why a usage cannot be priced, or null when every count is a non-negative integer. */
@@ -281,11 +301,19 @@ function readLedgerFile(options: LedgerOptions): LedgerFile | null {
 
 interface LedgerState {
   readonly capMicro: number
+  /** The stored cap this open raises from, or undefined. */
+  readonly raisedFromMicro: number | undefined
+  readonly capRaises: readonly CapRaise[]
   readonly entries: LedgerEntry[]
   readonly blocked: LedgerBlock | undefined
   readonly holds: readonly Hold[]
   /** True when the state differs from the file and a spending run must write it. */
   readonly dirty: boolean
+}
+
+/** Micro-dollars as dollars, to the cent's hundredth, as the command line prints them. */
+function dollars(micro: number): string {
+  return `$${(micro / MICRO_PER_USD).toFixed(USD_DECIMALS)}`
 }
 
 function loadState(options: LedgerOptions): LedgerState {
@@ -296,8 +324,22 @@ function loadState(options: LedgerOptions): LedgerState {
   // Rounded down: a cap that is not a whole number of micro-dollars is held below itself.
   const asked = Math.floor(capUsd * MICRO_PER_USD)
   const stored = readLedgerFile(options)
-  if (stored === null)
-    return { capMicro: asked, entries: [], blocked: undefined, holds: [], dirty: true }
+  if (stored === null) {
+    if (options.raiseCap) {
+      throw new Error(
+        `There is no ledger at ${options.filePath}, so there is no stored cap: nothing to raise`,
+      )
+    }
+    return {
+      capMicro: asked,
+      raisedFromMicro: undefined,
+      capRaises: [],
+      entries: [],
+      blocked: undefined,
+      holds: [],
+      dirty: true,
+    }
+  }
   // A reservation still open on disk belongs to a run that died mid-request:
   // the provider may have billed it, so it is charged at its worst case.
   const entries = [
@@ -311,12 +353,24 @@ function loadState(options: LedgerOptions): LedgerState {
       reason: REASON_LEFT_OPEN,
     })),
   ]
-  const capMicro = Math.min(asked, stored.capMicroUsd)
+  // A block is never lifted by a raise: the blocked ledger keeps its cap and is refused as before.
+  const raising = options.raiseCap === true && stored.blocked === undefined
+  if (raising && !(asked > stored.capMicroUsd)) {
+    throw new Error(
+      `The cap to raise to, ${dollars(asked)}, is not above the cap of ${dollars(stored.capMicroUsd)} stored in ${options.filePath}: nothing to raise`,
+    )
+  }
+  const capMicro = raising ? asked : Math.min(asked, stored.capMicroUsd)
+  const raised: CapRaise[] = raising
+    ? [{ fromMicroUsd: stored.capMicroUsd, toMicroUsd: asked, at: new Date().toISOString() }]
+    : []
   const stale = stored.holds ?? []
   // A turns hold belongs to the run that made it; the grading reserve outlives it.
   const holds = stale.filter((hold) => hold.kind === 'grading')
   return {
     capMicro,
+    raisedFromMicro: raising ? stored.capMicroUsd : undefined,
+    capRaises: [...(stored.capRaises ?? []), ...raised],
     entries,
     blocked: stored.blocked,
     holds,
@@ -384,6 +438,10 @@ function createPricer(prices: Readonly<Record<string, ModelPrice>>): {
   }
 }
 
+function raisedFromUsd({ raisedFromMicro }: LedgerState): number | undefined {
+  return raisedFromMicro === undefined ? undefined : raisedFromMicro / MICRO_PER_USD
+}
+
 /**
  * The ledger as a dry run sees it: totals and prices, with a reservation left
  * open on disk counted as spent. Takes no lock and writes nothing.
@@ -394,6 +452,7 @@ export function readLedger(options: LedgerOptions): LedgerView {
   const holds = holdBook(state.holds)
   return {
     capUsd: state.capMicro / MICRO_PER_USD,
+    raisedFromUsd: raisedFromUsd(state),
     spentUsd: sum(state.entries.map((entry) => entry.costMicroUsd)) / MICRO_PER_USD,
     entries: state.entries,
     blocked: state.blocked,
@@ -450,7 +509,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
     release()
     throw error
   }
-  const { capMicro, entries } = state
+  const { capMicro, entries, capRaises } = state
   const pricer = createPricer(options.prices)
   let spentMicro = sum(entries.map((entry) => entry.costMicroUsd))
   const open = new Map<string, Reservation>()
@@ -481,6 +540,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       entries,
       ...(blocked ? { blocked } : {}),
       ...(holds.map.size > 0 ? { holds: [...holds.map.values()] } : {}),
+      ...(capRaises.length > 0 ? { capRaises: [...capRaises] } : {}),
     }
     writeDurably(filePath, JSON.stringify(body, null, 2))
     unwritten = false
@@ -513,6 +573,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
 
   return {
     capUsd: capMicro / MICRO_PER_USD,
+    raisedFromUsd: raisedFromUsd(state),
     get spentUsd() {
       return spentMicro / MICRO_PER_USD
     },
@@ -548,8 +609,8 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       persist(`hold:${label}`)
       return true
     },
-    releaseHold(kind, label, microUsd) {
-      holds.set(kind, label, microUsd === undefined ? 0 : holds.held(kind, label) - microUsd)
+    releaseHold(kind, label) {
+      holds.set(kind, label, 0)
       persist(`hold:${label}`)
     },
     reserve(model, label, estimatedInputTokens, maxOutputTokens, draw) {

@@ -138,7 +138,7 @@ export interface ProcessHooks {
 const USAGE = `Usage: just cy-eval <measure|smoke|sweep|grade|${PROBE_MODE}> [flags]
        just cy-eval ${KEY_CHECK_MODE} <dir>
 
-  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix, one probe request on each other sweep model and one grader request: usage, whether each prefix cached, the served model of every arm and of the grader (STOP, exit ${EXIT_SMOKE_STOP}, on a failure), the sweep forecast
+  measure  ${MEASURE_REQUESTS} requests with the same prefix on every sweep model, then one grader request: usage, whether each model's prefix cached, the served model of every arm and of the grader (STOP, exit ${EXIT_SMOKE_STOP}, on a failure), the sweep forecast
   smoke    up to ${SMOKE_CASES} cases graded with an oracle reply and with an empty one, no model turns: PASS, or STOP (exit ${EXIT_SMOKE_STOP})
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
@@ -154,6 +154,8 @@ const USAGE = `Usage: just cy-eval <measure|smoke|sweep|grade|${PROBE_MODE}> [fl
   --repeats <n>        runs per case and model
   --concurrency <n>    requests in flight at once (sweep, grade)
   --cap-usd <n>        a spend cap below the configured one; it can never raise it
+  --raise-cap          raise the cap stored in --results to the configured one, once (owner approval
+                       first); not with --cap-usd; a dry run only says what it would do
   --measurement <file> the measurement a sweep sizes its holds from (default: measurement.json in --results)
   --cases-planned <n>  the number of cases measure forecasts for (default: the cases found)
 
@@ -185,6 +187,7 @@ interface Options {
   readonly repeats: number
   readonly concurrency: number
   readonly capUsd: number
+  readonly raiseCap: boolean
   readonly measurementFile: string | undefined
   readonly casesPlanned: number | undefined
 }
@@ -260,6 +263,9 @@ const gradeLineSchema = z.object({
   graderModel: z.string().optional(),
   /** What the grader's response body named; absent when it named none. */
   graderServedModel: z.string().optional(),
+  /** How the grader's reply ended; absent on a failed call and on lines written before it was recorded. */
+  finishReason: z.string().optional(),
+  rawFinishReason: z.string().optional(),
   grade: rubricScoresSchema.optional(),
 })
 
@@ -412,6 +418,7 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
       repeats: { type: 'string' },
       concurrency: { type: 'string' },
       'cap-usd': { type: 'string' },
+      'raise-cap': { type: 'boolean' },
       measurement: { type: 'string' },
       'cases-planned': { type: 'string' },
     },
@@ -426,6 +433,12 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   if (capUsd > config.capUsd) {
     throw new Error(
       `--cap-usd may only lower the configured cap of ${usd(config.capUsd)}, never raise it`,
+    )
+  }
+  const raiseCap = values['raise-cap'] === true
+  if (raiseCap && values['cap-usd'] !== undefined) {
+    throw new Error(
+      '--raise-cap cannot be given with --cap-usd: it raises the stored cap to the configured one',
     )
   }
   // A model named twice would be swept, and paid for, twice.
@@ -468,6 +481,7 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
       shape.concurrency,
     ),
     capUsd,
+    raiseCap,
     measurementFile: values.measurement,
     casesPlanned:
       values['cases-planned'] === undefined
@@ -491,16 +505,15 @@ function readMeasurement(options: Options): Measurement | null {
  * What a request on `model` is held at once a measurement exists (its
  * reservation stays its full worst case): the
  * largest measured output (the p95 of so few requests is the largest) and the
- * largest measured share of the input estimate. A model that was not measured
- * itself takes the largest across the ones that were.
+ * largest measured share of the input estimate, from that model's own measured
+ * requests only. A model with none (an absent entry; the schema refuses an empty list) is null: it is held at its full worst case.
  */
 function measuredBounds(
   measurement: Measurement,
   model: string,
-): { outputTokens: number; inputShare: number } {
-  const requests =
-    measurement.models[model]?.requests ??
-    Object.values(measurement.models).flatMap((entry) => entry.requests)
+): { outputTokens: number; inputShare: number } | null {
+  const requests = measurement.models[model]?.requests
+  if (requests === undefined) return null
   return {
     outputTokens: Math.ceil(
       Math.max(...requests.map((request) => request.outputTokens)) * MEASURED_MARGIN,
@@ -544,6 +557,17 @@ function recordLine(record: TaskRecord, extra: Record<string, unknown>): Record<
   }
 }
 
+/**
+ * How a grader reply ended: the SDK's finish reason and the provider's own stop
+ * reason (`end_turn`, `max_tokens`, `refusal`). A failed call has neither.
+ */
+function stopReasonOf(record: TaskRecord): Pick<GradeLine, 'finishReason' | 'rawFinishReason'> {
+  return {
+    finishReason: record.response?.finishReason,
+    rawFinishReason: record.response?.rawFinishReason,
+  }
+}
+
 async function turnLine(record: TaskRecord): Promise<Record<string, unknown>> {
   const { response } = record
   if (response === undefined) return recordLine(record, {})
@@ -568,36 +592,30 @@ function outcomeCounts(outcomes: readonly TurnOutcome[], names: readonly TurnOut
     .join(', ')
 }
 
-const PROBE_ROLE = 'probe'
-
-function measureProbeKey(model: string): string {
-  return `measure:${model}:probe`
-}
-
 function measureGraderKey(config: EvalConfig): string {
   return `measure:${config.graderModel}:grader`
+}
+
+/** The models `measure` sends the turns to: every sweep model, and the `--model` one when it is not swept. */
+function measuredModels(options: Options): string[] {
+  return [...new Set([options.measureModel, ...options.sweepModels])]
 }
 
 async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   const { options, config, cases } = ctx
   const tasks: EvalTask[] = []
   let stop = false
-  for (let n = 1; n <= MEASURE_REQUESTS; n += 1) {
-    // Different cases, one prefix: the system prompt and tools never vary by case.
-    const evalCase = cases[(n - 1) % cases.length]!
-    tasks.push({
-      key: `measure:${options.measureModel}:${n}`,
-      meta: { caseId: evalCase.id, request: n },
-      request: await buildEvalRequest(evalCase, options.measureModel, config.maxOutputTokens),
-    })
-  }
-  // One request on every other sweep model: is the model that answers the one that was asked for?
-  for (const model of options.sweepModels.filter((name) => name !== options.measureModel)) {
-    tasks.push({
-      key: measureProbeKey(model),
-      meta: { caseId: cases[0]!.id, request: tasks.length + 1, role: PROBE_ROLE },
-      request: await buildEvalRequest(cases[0]!, model, config.maxOutputTokens),
-    })
+  // The same turns on every model: each model's own answers size its holds and verify its served model.
+  for (const model of measuredModels(options)) {
+    for (let n = 1; n <= MEASURE_REQUESTS; n += 1) {
+      // Different cases, one prefix: the system prompt and tools never vary by case.
+      const evalCase = cases[(n - 1) % cases.length]!
+      tasks.push({
+        key: `measure:${model}:${n}`,
+        meta: { caseId: evalCase.id, request: tasks.length + 1 },
+        request: await buildEvalRequest(evalCase, model, config.maxOutputTokens),
+      })
+    }
   }
   // One grader call on a measured reply, with the real rubric: what the grading reserve is sized from.
   const unwritten = graderRequest(ctx, cases[0]!, EMPTY_REPLY)
@@ -612,7 +630,6 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
     },
     resolveRequest: (records) => {
       for (const { response, meta, model } of records) {
-        if (meta.role === PROBE_ROLE) continue
         if (response !== undefined && responseOutcome(model, response) === 'answered') {
           const evalCase = cases.find((candidate) => candidate.id === meta.caseId)!
           return graderRequest(ctx, evalCase, response)
@@ -623,7 +640,7 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   })
   return {
     tasks,
-    models: [options.measureModel, ...options.sweepModels, config.graderModel],
+    models: [...measuredModels(options), config.graderModel],
     // One at a time, so the first request can write the cache the others read.
     concurrency: 1,
     prepare: () => undefined,
@@ -732,13 +749,21 @@ async function measureReport(
   }
   const graderRecord = records.find((record) => record.key === measureGraderKey(config))
   const turnRecords = records.filter((record) => record.meta.role === undefined)
-  const lines = turnRecords.map((record, index) => usageLine(record, `Request ${index + 1}`))
-  const cached = turnRecords
-    .slice(1)
-    .some((record) => (record.response?.usage?.cacheReadTokens ?? 0) > 0)
-  lines.push(
-    `Prefix cached on ${options.measureModel} (minimum cacheable prefix: ${minimumPrefix(config, options.measureModel)}): ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
+  const lines = turnRecords.map((record, index) =>
+    usageLine(record, `Request ${index + 1} (${record.model})`),
   )
+  const armModels = measuredModels(options)
+  const turnsOf = (model: string): TaskRecord[] =>
+    turnRecords.filter((record) => record.model === model)
+  const cachedOn = (model: string): boolean =>
+    turnsOf(model)
+      .slice(1)
+      .some((record) => (record.response?.usage?.cacheReadTokens ?? 0) > 0)
+  for (const model of armModels) {
+    lines.push(
+      `Prefix cached on ${model} (minimum cacheable prefix: ${minimumPrefix(config, model)}): ${cachedOn(model) ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
+    )
+  }
   const graderUsage = measuredUsageSchema.safeParse(graderRecord?.response?.usage)
   if (graderRecord !== undefined) {
     lines.push(usageLine(graderRecord, `Grader request (${graderModel}, one measured reply)`))
@@ -754,7 +779,6 @@ async function measureReport(
     )
   }
 
-  const armModels = [...new Set([options.measureModel, ...options.sweepModels])]
   const {
     lines: checkLines,
     failures,
@@ -781,31 +805,34 @@ async function measureReport(
     failures: [...ctx.probeFailures.filter(({ model }) => !checked.has(model)), ...failures],
     verified: [...ctx.probeVerified.filter((model) => !checked.has(model)), ...verifiedModels],
   }
-  const measured = turnRecords.flatMap((record) =>
-    record.response?.usage ? [record.response.usage] : [],
-  )
-  const requests = turnRecords.flatMap((record) => {
-    const parsed = measuredRequestSchema.safeParse({
-      ...record.response?.usage,
-      estimatedInputTokens: tasks.find((task) => task.key === record.key)!.request
-        .estimatedInputTokens,
+  const requestsOf = (model: string): z.infer<typeof measuredRequestSchema>[] =>
+    turnsOf(model).flatMap((record) => {
+      const parsed = measuredRequestSchema.safeParse({
+        ...record.response?.usage,
+        estimatedInputTokens: tasks.find((task) => task.key === record.key)!.request
+          .estimatedInputTokens,
+      })
+      return parsed.success ? [parsed.data] : []
     })
-    return parsed.success ? [parsed.data] : []
-  })
+  // Each model is measured on its own turns; one with no usage keeps an earlier entry, if any.
+  const ownRequests = new Map(armModels.map((model) => [model, requestsOf(model)]))
+  const measuredNow = armModels.filter((model) => ownRequests.get(model)!.length > 0)
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
     models: {
       ...ctx.rawMeasurement?.models,
-      ...(requests.length === 0
-        ? {}
-        : {
-            [options.measureModel]: {
-              prefixCachedOnSecondRequest: requests
-                .slice(1, 2)
-                .some((request) => request.cacheReadTokens > 0),
-              requests,
-            },
-          }),
+      ...Object.fromEntries(
+        measuredNow.map((model) => [
+          model,
+          {
+            prefixCachedOnSecondRequest: ownRequests
+              .get(model)!
+              .slice(1, 2)
+              .some((request) => request.cacheReadTokens > 0),
+            requests: ownRequests.get(model)!,
+          },
+        ]),
+      ),
     },
     graders: {
       ...ctx.rawMeasurement?.graders,
@@ -819,26 +846,22 @@ async function measureReport(
     path.join(options.resultsDir, MEASUREMENT_FILE),
     `${JSON.stringify(measurement, null, 2)}\n`,
   )
-  if (requests.length === 0) {
+  if (measuredNow.length === 0) {
     return [...lines, 'No usage was reported, so there is no estimate.', ...stopLines]
-  }
-  const prefixTokens = Math.max(
-    ...requests.map((request) => request.cacheWriteTokens + request.cacheReadTokens),
-  )
-  for (const model of options.sweepModels.filter((name) => name !== options.measureModel)) {
-    const minimum = config.minCacheablePrefixTokens[model]
-    lines.push(
-      `Prefix on ${model} (not measured; minimum cacheable prefix: ${minimum ?? 'not recorded'} tokens): ${minimum !== undefined && prefixTokens >= minimum ? 'expected to cache' : 'not known to cache'} (cached prefix measured on ${options.measureModel}: ${prefixTokens} tokens)`,
-    )
   }
   const casesPlanned = options.casesPlanned ?? cases.length
   const turnsPerModel = casesPlanned * options.repeats
   let measuredTotal = 0
   const perModel: string[] = []
   for (const model of options.sweepModels) {
-    const costs = measured
+    const costs = turnsOf(model)
+      .flatMap((record) => (record.response?.usage ? [record.response.usage] : []))
       .map((usage) => priceUsage(prices[model]!, usage))
       .filter((cost) => cost !== null)
+    if (costs.length === 0) {
+      perModel.push(`  ${model}: not measured, so not in the expected spend`)
+      continue
+    }
     const perTurn = costs.reduce((sum, cost) => sum + cost, 0) / costs.length
     measuredTotal += perTurn * turnsPerModel
     perModel.push(
@@ -915,8 +938,9 @@ function reservationInForce(
   request: ModelRequest,
 ): { inputTokens: number; outputTokens: number } {
   const full = { inputTokens: request.estimatedInputTokens, outputTokens: request.maxOutputTokens }
-  if (ctx.measurement === null) return full
-  const { outputTokens, inputShare } = measuredBounds(ctx.measurement, request.model)
+  const bounds = ctx.measurement === null ? null : measuredBounds(ctx.measurement, request.model)
+  if (bounds === null) return full
+  const { outputTokens, inputShare } = bounds
   return {
     inputTokens: Math.min(full.inputTokens, Math.ceil(full.inputTokens * inputShare)),
     outputTokens: Math.min(full.outputTokens, outputTokens),
@@ -926,9 +950,8 @@ function reservationInForce(
 /** The longest reply, in tokens, a turn of `model` is planned at. */
 function replyBound(ctx: RunContext, model: string): number {
   const { maxOutputTokens } = ctx.config
-  return ctx.measurement === null
-    ? maxOutputTokens
-    : Math.min(maxOutputTokens, measuredBounds(ctx.measurement, model).outputTokens)
+  const bounds = ctx.measurement === null ? null : measuredBounds(ctx.measurement, model)
+  return bounds === null ? maxOutputTokens : Math.min(maxOutputTokens, bounds.outputTokens)
 }
 
 /** The measured grader call at the stated margin, in micro-dollars; null while this grader has not been measured. */
@@ -965,7 +988,6 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
   const { options, config } = ctx
   const models = [...options.sweepModels, config.graderModel]
   const prices = requirePrices(config, models)
-  const attempts = 1 + config.maxRetries
   const progress = caseProgress(ctx)
   const begun = ({ pending, turns }: CaseProgress): boolean => pending.length < turns.length
   // A case a stopped run left incomplete is completed before a new one is started.
@@ -994,13 +1016,19 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
       worstGradingMicro +=
         options.repeats * graderWorstMicro(ctx, evalCase, request.maxOutputTokens)
       for (const turn of pending.filter((candidate) => candidate.model === model)) {
-        turnsMicro += attempts * plannedMicroUsd
+        // One attempt is held per turn: a retry is paid from free budget, or not sent.
+        turnsMicro += plannedMicroUsd
         tasks.push({
           key: turn.key,
           meta: { caseId: evalCase.id, repeat: turn.repeat },
           request,
           block: evalCase.id,
-          draw: { kind: 'turns', label: evalCase.id, plannedMicroUsd, releaseUnused: true },
+          draw: {
+            kind: 'turns',
+            label: evalCase.id,
+            plannedMicroUsd,
+            firstAttemptOnly: true,
+          },
         })
       }
     }
@@ -1145,11 +1173,19 @@ function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerVie
   ]
   if (forecast.measured) {
     lines.push(
-      `Measured turns: ${usd(forecast.measured.turns)} (each request is still reserved at its full worst case when it is sent; held per request at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
+      `Measured turns: ${usd(forecast.measured.turns)} (each request is still reserved at its full worst case when it is sent; held per request at the largest of that model's own measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens, one attempt per turn: a retry is paid from free budget or not sent; with ${MEASURE_REQUESTS} measured requests per model the p95 is the largest)`,
       `Measured grading reserve: ${usd(forecast.measured.grading)} (${measuredGraderMicro(ctx) === null ? `${config.graderModel} was not measured: one worst-case grader call per turn, for a reply up to the measured bound` : `one grader call per turn at the measured grader call x ${MEASURED_MARGIN}, never above its worst case`}; a grader retry is paid from free budget or not sent)`,
       `Measured total: ${usd(forecast.measured.total)} (measured: turns + grading reserve, what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
       `In-flight margin: ${usd(forecast.measured.margin)} (kept beside each case's hold, as the ledger requires before it holds one, what the requests in flight already reserved above their plan counted towards it: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,
     )
+    const unmeasured = ctx.options.sweepModels.filter(
+      (model) => measuredBounds(ctx.measurement!, model) === null,
+    )
+    if (unmeasured.length > 0) {
+      lines.push(
+        `Not measured, held at the full worst case (estimated input, ${config.maxOutputTokens} output tokens): ${unmeasured.join(', ')}`,
+      )
+    }
   }
   return lines
 }
@@ -1359,10 +1395,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   // The last answered line per key wins: a failed turn may have been retried. Only the
   // `--models` arms are checked and graded.
   const turns = new Map<string, TurnLine>()
+  // Every model that answered a case, graded now or not: a case's reserve is given back only
+  // by a grade that covered all of them.
+  const answeredBy = new Map<string, Set<string>>()
   for (const turn of readJsonl(path.join(options.resultsDir, TURNS_FILE), turnLineSchema)) {
-    if (turn.finishReason !== undefined && options.sweepModels.includes(turn.model)) {
-      turns.set(turn.key, turn)
-    }
+    if (turn.finishReason === undefined) continue
+    if (!answeredBy.has(turn.caseId)) answeredBy.set(turn.caseId, new Set())
+    answeredBy.get(turn.caseId)!.add(turn.model)
+    if (options.sweepModels.includes(turn.model)) turns.set(turn.key, turn)
   }
   if (turns.size === 0) {
     throw new Error(`no recorded turn in ${options.resultsDir}; run sweep first`)
@@ -1394,6 +1434,8 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   for (const turn of turns.values()) {
     if (!mismatched.has(turn.model)) mismatched.set(turn.model, 0)
     if (incomplete.has(turn.caseId)) continue
+    // Every whole case is listed, so one whose turns all came from another model frees its reserve.
+    if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
     // A turn another model served is not the asked model's reply: no check, no grade.
     const served = { finishReason: turn.finishReason!, servedModel: turn.servedModel }
     if (responseOutcome(turn.model, served) === 'model-mismatch') {
@@ -1416,7 +1458,6 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     const result = await runDeterministicChecks(evalCase, response)
     if (result.pass) passed += 1
     const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
-    if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
     checkLines.push(checkLine(turn, evalCase, result))
     // A refusal has no reply to grade and a truncated turn only part of one:
     // each stays the outcome it is and is never graded as a normal reply.
@@ -1448,7 +1489,6 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
                 kind: 'grading' as const,
                 label: turn.caseId,
                 plannedMicroUsd: share,
-                releaseUnused: false,
                 firstAttemptOnly: true,
               },
             }),
@@ -1483,15 +1523,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
         `${checkLines.map((line) => JSON.stringify(line)).join('\n')}\n`,
       ),
     onRecord: (record) => {
-      const outcome = record.response
-        ? parseGrade(record.response.text)
-        : { status: 'failed' as const }
+      const outcome = record.response ? parseGrade(record.response) : { status: 'failed' as const }
       counts[outcome.status] += 1
       if (outcome.status !== 'failed') graded.add(record.key.slice('grade:'.length))
       ctx.append(GRADES_FILE, {
         ...recordLine(record, {
           graderModel: record.model,
           graderServedModel: record.response?.servedModel,
+          ...stopReasonOf(record),
           ...outcome,
         }),
         key: record.key.slice('grade:'.length),
@@ -1501,7 +1540,10 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     report: async (_records, ledger) => {
       // A case with nothing left to grade needs no reserve: what it did not use is free again.
       for (const [caseId, keys] of gradable) {
-        if (!ledger.blocked && keys.every((key) => graded.has(key))) {
+        const coveredAll = [...answeredBy.get(caseId)!].every((m) =>
+          options.sweepModels.includes(m),
+        )
+        if (!ledger.blocked && coveredAll && keys.every((key) => graded.has(key))) {
           ledger.releaseHold('grading', caseId)
         }
       }
@@ -1580,15 +1622,14 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
     concurrency: ctx.options.concurrency,
     prepare: () => undefined,
     onRecord: (record) => {
-      const outcome = record.response
-        ? parseGrade(record.response.text)
-        : { status: 'failed' as const }
+      const outcome = record.response ? parseGrade(record.response) : { status: 'failed' as const }
       ctx.append(
         SMOKE_FILE,
         recordLine(record, {
           pass: checked.get(record.key),
           graderModel: record.model,
           graderServedModel: record.response?.servedModel,
+          ...stopReasonOf(record),
           ...outcome,
         }),
       )
@@ -1606,7 +1647,7 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
           ) {
             return []
           }
-          const outcome = parseGrade(response.text)
+          const outcome = parseGrade(response)
           if (outcome.status !== 'graded') return []
           const rubric = Object.values(rubricScoresSchema.parse(outcome.grade))
           return [rubric.reduce((sum, value) => sum + value, 0) / rubric.length]
@@ -1685,7 +1726,11 @@ async function run(
     `Planned requests: ${preview.tasks.length} (at most ${preview.tasks.length * attempts} with retries)`,
   )
 
-  const ledgerOptions = ledgerOptionsFor(options, config, preview.models)
+  // Only here: a ledger read while planning never raises (under the lock it is already raised).
+  const ledgerOptions = {
+    ...ledgerOptionsFor(options, config, preview.models),
+    raiseCap: options.raiseCap,
+  }
   // Read-only: a dry run takes no lock and leaves the ledger file as it found it.
   const view = readLedger(ledgerOptions)
   // A blocked directory spends nothing, so its plan is refused, dry or not.
@@ -1693,6 +1738,9 @@ async function run(
     throw new Error(
       blockedMessage(view.blocked, view.entries, options.resultsDir, ledgerOptions.filePath),
     )
+  }
+  if (view.raisedFromUsd !== undefined && !options.confirmSpend) {
+    out(`Would raise the cap: ${usd(view.raisedFromUsd)} → ${usd(view.capUsd)} (not written)`)
   }
   const worstCase = preview.tasks.reduce(
     (sum, { request }) =>
@@ -1789,6 +1837,9 @@ async function run(
     ...ledgerOptions,
     lockOwner: { pid: deps.proc.pid, startedAt: new Date().toISOString() },
   })
+  if (ledger.raisedFromUsd !== undefined) {
+    out(`Cap raised: ${usd(ledger.raisedFromUsd)} → ${usd(ledger.capUsd)}`)
+  }
   // A request in flight at a signal stays an open reservation: the next run charges it in full.
   const onSignal = (): void => {
     ledger.close()

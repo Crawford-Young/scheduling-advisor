@@ -13,7 +13,7 @@ import { loadCases } from '../../../../evals/cy/case-schema'
 import { createAnthropicEvalClient, createEvalClient } from '../../../../evals/cy/client'
 import { EVAL_CONFIG, type ModelPrice } from '../../../../evals/cy/config'
 import { openLedger } from '../../../../evals/cy/ledger'
-import { buildGraderRequest } from '../../../../evals/cy/grading'
+import { buildGraderRequest, parseGrade } from '../../../../evals/cy/grading'
 import {
   buildEvalRequest,
   renderCaseContext,
@@ -35,6 +35,21 @@ const PRICE: ModelPrice = {
   outputPerMTok: 1,
   cacheWritePerMTok: 2,
   cacheReadPerMTok: 0.1,
+}
+
+/** The grade schema as JSON schema: what the SDK is handed for the grader's reply. */
+const GRADE_JSON_SCHEMA = {
+  $schema: 'http://json-schema.org/draft-07/schema#',
+  type: 'object',
+  properties: {
+    grounded: { type: 'integer', minimum: 1, maximum: 5 },
+    responsive: { type: 'integer', minimum: 1, maximum: 5 },
+    concise: { type: 'integer', minimum: 1, maximum: 5 },
+    protocol: { type: 'integer', minimum: 1, maximum: 5 },
+    rationale: { type: 'string' },
+  },
+  required: ['grounded', 'responsive', 'concise', 'protocol', 'rationale'],
+  additionalProperties: false,
 }
 
 /** Provider usage in the SDK's own shape: `total` is every input class added up. */
@@ -120,6 +135,35 @@ describe('createEvalClient: the request the provider receives', () => {
     expect(call.providerOptions ?? {}).toEqual({})
     expect(call.toolChoice).toEqual({ type: 'auto' })
     expect(JSON.stringify(call)).not.toMatch(/fallback|thinking/i)
+    // A turn asks for plain text: structured output is the grader's alone.
+    expect(call.responseFormat).toBeUndefined()
+  })
+
+  it('asks the SDK for the grader reply as native structured output against the grade schema', async () => {
+    const model = mockModel(generated([{ type: 'text', text: '{}' }]))
+    const turn = { text: 'Sure.', toolCalls: [], finishReason: 'stop', rawFinishReason: undefined }
+    const request = buildGraderRequest(
+      CASE,
+      { ...turn, usage: undefined },
+      'Rubric.',
+      MODEL,
+      9,
+      'high',
+    )
+
+    await createEvalClient(() => model).send(request)
+
+    const call = model.doGenerateCalls[0]!
+    expect(call.responseFormat).toEqual({ type: 'json', schema: GRADE_JSON_SCHEMA })
+    expect(call.providerOptions).toEqual({
+      anthropic: {
+        thinking: { type: 'disabled' },
+        effort: 'high',
+        // Never the forced-tool fallback: the format rides on `output_config`.
+        structuredOutputMode: 'outputFormat',
+      },
+    })
+    expect(call.tools ?? []).toEqual([])
   })
 })
 
@@ -487,8 +531,81 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
     ])
     expect(body.model).toBe('claude-opus-5')
     expect(body.thinking).toEqual({ type: 'disabled' })
-    expect(body.output_config).toEqual({ effort: 'high' })
+    // Native structured output: the schema rides on `output_config.format`, beside the
+    // effort, and no `json` tool is forced (the key list above has no tools or tool_choice).
+    // The provider moves the bounds the decoder does not take into the description.
+    const bounded = { type: 'integer', description: 'minimum: 1; maximum: 5.' }
+    expect(body.output_config).toEqual({
+      effort: 'high',
+      format: {
+        type: 'json_schema',
+        schema: {
+          $schema: 'http://json-schema.org/draft-07/schema#',
+          type: 'object',
+          properties: {
+            grounded: bounded,
+            responsive: bounded,
+            concise: bounded,
+            protocol: bounded,
+            rationale: { type: 'string' },
+          },
+          required: ['grounded', 'responsive', 'concise', 'protocol', 'rationale'],
+          additionalProperties: false,
+        },
+      },
+    })
     expect(body.max_tokens).toBe(MAX_OUTPUT)
+  })
+
+  /** The grader's reply as the provider sends it: `text` under `stop_reason`. */
+  async function graderAnswer(text: string, stopReason: string): Promise<ModelResponse> {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: EVAL_CONFIG.graderModel,
+          content: [{ type: 'text', text }],
+          stop_reason: stopReason,
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    return createAnthropicEvalClient(KEY, fakeFetch).send(graderRequest(EVAL_CONFIG.graderModel))
+  }
+
+  it('reads a structured grade whose rationale holds double quotes', async () => {
+    const grade = {
+      grounded: 5,
+      responsive: 4,
+      concise: 4,
+      protocol: 5,
+      rationale: 'It says "18:00" and calls the class "Pottery".',
+    }
+
+    const response = await graderAnswer(JSON.stringify(grade), 'end_turn')
+
+    expect(response).toMatchObject({ finishReason: 'stop', rawFinishReason: 'end_turn' })
+    expect(parseGrade(response)).toEqual({ status: 'graded', grade })
+  })
+
+  // Neither is thrown as a failed request: each comes back with its stop reason, to be
+  // recorded as an unparseable grade and never sent again.
+  it.each([
+    [
+      'max_tokens',
+      'length',
+      '{"grounded":5,"responsive":4,"concise":4,"protocol":5,"rationale":"It',
+    ],
+    ['refusal', 'content-filter', ''],
+    ['refusal', 'content-filter', 'I will not grade this.'],
+  ])('returns a grade that stopped at %s as %s, unparseable', async (raw, finish, text) => {
+    const response = await graderAnswer(text, raw)
+
+    expect(response).toMatchObject({ text, finishReason: finish, rawFinishReason: raw })
+    expect(parseGrade(response)).toEqual({ status: 'unparseable', raw: text })
   })
 
   /** Sends `request` through the real client with a fake fetch that answers as `served`. */

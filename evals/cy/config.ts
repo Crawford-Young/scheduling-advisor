@@ -122,7 +122,7 @@ function price(
 }
 
 export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
-  capUsd: 100,
+  capUsd: 110,
   maxOutputTokens: 8000,
   graderMaxOutputTokens: 1000,
   graderEffort: 'high',
@@ -153,13 +153,14 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   },
   // verified: 2026-11, same source. A prefix shorter than this is sent and billed
   // as plain input and never cached, so `measure` reports per model whether the
-  // prefix cached. claude-opus-5 has no entry: its minimum was not read off the
-  // published page, so `measure` prints it as not recorded rather than a guess.
+  // prefix cached. claude-opus-5 (the grader) was added at verified: 2026-12, from the
+  // platform docs' prompt-caching minimums for Opus 5.
   minCacheablePrefixTokens: {
     'claude-sonnet-4-6': 1024,
     'claude-opus-4-8': 1024,
     'claude-sonnet-5-5': 512,
     'claude-opus-5-5': 512,
+    'claude-opus-5': 512, // verified: 2026-12
   },
 })
 
