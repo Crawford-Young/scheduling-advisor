@@ -15,6 +15,9 @@ import { getGoals, getMeasureList, type OwnerMeasure } from '@/server/queries/go
 /** At most this many goals are reported, in the goal list's own order. */
 export const MAX_CY_GOALS = 20
 
+/** At most this many entries are reported per measure, newest first. */
+export const MAX_CY_ENTRIES = 3
+
 export interface CyTarget {
   readonly label: string
   readonly status: string
@@ -41,8 +44,8 @@ export interface CyMeasure {
   readonly dimension: MeasureDimension
   /** The unit a logged value is typed in (mass and distance); null when it takes none. */
   readonly unit: EntryUnit | null
-  /** The newest entry, in the owner's units; null when nothing is logged. */
-  readonly latest: { readonly date: string; readonly amount: string } | null
+  /** Up to `MAX_CY_ENTRIES` entries, newest first, in the owner's units; empty when nothing is logged. */
+  readonly recent: readonly { readonly date: string; readonly amount: string }[]
 }
 
 export interface CyGoals {
@@ -70,20 +73,20 @@ function toCyGoal(view: GoalView): CyGoal {
 }
 
 function toCyMeasure(measure: OwnerMeasure, prefs: UnitPrefs): CyMeasure {
-  // Entries arrive oldest first.
-  const newest = measure.entries.at(-1)
+  // Entries arrive oldest first, already owner-bound by `getGoals`: no extra query.
+  const recent = measure.entries
+    .slice(-MAX_CY_ENTRIES)
+    .reverse()
+    .map((entry) => ({
+      date: entry.localDate,
+      amount: formatMeasureValue(measure.dimension, entry.value, prefs, measure.freeUnit),
+    }))
   return {
     id: measure.id,
     name: measure.name,
     dimension: measure.dimension,
     unit: inputUnitOf(measure.dimension, prefs),
-    latest:
-      newest === undefined
-        ? null
-        : {
-            date: newest.localDate,
-            amount: formatMeasureValue(measure.dimension, newest.value, prefs, measure.freeUnit),
-          },
+    recent,
   }
 }
 
