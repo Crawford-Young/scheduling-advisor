@@ -55,6 +55,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { revalidatePath } from 'next/cache'
 import { checkIns, events } from '@/db/schema'
+import { logger } from '@/lib/logger'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import { saveDayCheckInFor } from '@/server/core/check-ins'
 
@@ -145,5 +146,33 @@ describe('saveDayCheckInFor', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/reflections')
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
+  })
+
+  it('logs only the class name of a failure: a driver error carries the note it was writing', async () => {
+    const failure = Object.assign(new Error('Failed query: insert ... params: a private note'), {
+      name: 'DrizzleQueryError',
+      params: [USER_B, EVENT_ID, 'a private note'],
+    })
+    mockReturning.mockRejectedValue(failure)
+
+    expect(await saveDayCheckInFor(USER_B, INPUT)).toEqual({ error: 'Failed to save check-in' })
+
+    expect(logger.error).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'DrizzleQueryError' },
+      'saveDayCheckIn failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('private note')
+  })
+
+  it('logs a thrown value that is no Error as unknown', async () => {
+    mockReturning.mockRejectedValue('a private note')
+
+    await saveDayCheckInFor(USER_B, INPUT)
+
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, errorName: 'unknown' },
+      'saveDayCheckIn failed',
+    )
   })
 })

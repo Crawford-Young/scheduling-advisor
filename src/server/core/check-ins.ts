@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { checkIns, events } from '@/db/schema'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { SESSION_CHECK_IN_ERROR, saveDayCheckInSchema, wholeEventResults } from '@/lib/day-check-in'
 
@@ -111,7 +112,8 @@ export async function saveDayCheckInFor(
     await updateStatus(userId, did, 'completed', now)
     await updateStatus(userId, didnt, 'pending', now)
   } catch (error) {
-    logger.error({ error }, 'saveDayCheckIn failed')
+    // The name only: a driver error holds the statement and its bound values, a note included.
+    logger.error({ userId, errorName: errorName(error) }, 'saveDayCheckIn failed')
     return { error: SAVE_FAILED }
   }
 

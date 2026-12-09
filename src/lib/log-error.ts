@@ -74,3 +74,13 @@ export const LOG_SERIALIZERS = {
   error: serializeLoggedError,
   err: serializeLoggedError,
 } as const
+
+const UNKNOWN_ERROR_NAME = 'unknown'
+
+/**
+ * The class name of what was thrown, and nothing else of it. For a failed
+ * write of the user's own text, where even the allowlist above keeps too much.
+ */
+export function errorName(error: unknown): string {
+  return error instanceof Error ? error.name : UNKNOWN_ERROR_NAME
+}

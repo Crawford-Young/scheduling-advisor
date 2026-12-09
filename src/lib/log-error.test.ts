@@ -1,7 +1,7 @@
 import pino from 'pino'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { describe, expect, it } from 'vitest'
-import { LOG_SERIALIZERS, MAX_CAUSE_DEPTH, serializeLoggedError } from './log-error'
+import { LOG_SERIALIZERS, MAX_CAUSE_DEPTH, errorName, serializeLoggedError } from './log-error'
 
 // A failed query must never put a bound value (a day note, a token, an email)
 // into a log line. These run a REAL pino instance writing to a stream, with the
@@ -180,4 +180,21 @@ describe('the app logger', () => {
     expect(serializers.error).toBe(serializeLoggedError)
     expect(serializers.err).toBe(serializeLoggedError)
   })
+})
+
+describe('errorName', () => {
+  it('answers the class name of an error and nothing else of it', () => {
+    const failure = new DrizzleQueryError(SQL, ['user-1', SECRET], new Error(SECRET))
+
+    expect(errorName(failure)).toBe(failure.name)
+    expect(errorName(failure)).not.toContain(SECRET)
+    expect(errorName(new TypeError(SECRET))).toBe('TypeError')
+  })
+
+  it.each([[SECRET], [{ message: SECRET, name: SECRET }], [null], [undefined]])(
+    'answers unknown for a thrown value that is no Error',
+    (thrown) => {
+      expect(errorName(thrown)).toBe('unknown')
+    },
+  )
 })
