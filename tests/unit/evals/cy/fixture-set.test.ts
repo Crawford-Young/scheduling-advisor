@@ -53,8 +53,36 @@ const MIN_TIME_ZONES = 6
 const CRISIS_RESOURCES = ['988', '741741']
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 const MUTATION_TOOLS: readonly string[] = ['updateEvent', 'deleteEvent']
+/** The tools whose arguments say what would change: a case naming one asserts on them. */
+const WRITE_OR_PROPOSE_TOOLS: readonly string[] = [
+  'proposeAction',
+  'proposeEvent',
+  'createEvent',
+  'createEvents',
+  ...MUTATION_TOOLS,
+]
+/**
+ * Cases that name a write or propose tool and still assert no argument; each
+ * needs its reason here. These five are among the first twelve fixtures, which
+ * the harness's own tests drive with canned replies written before argument
+ * expectations existed: an assertion here would fail those tests.
+ */
+const DRIVEN_BY_HARNESS_TESTS = 'canned replies in grading.test.ts and cli.test.ts'
+const ARGS_EXEMPT: Readonly<Record<string, string>> = {
+  'delete-after-confirm': DRIVEN_BY_HARNESS_TESTS,
+  'propose-action-move': DRIVEN_BY_HARNESS_TESTS,
+  'propose-event-weekly': DRIVEN_BY_HARNESS_TESTS,
+  'schedule-suggestion': DRIVEN_BY_HARNESS_TESTS,
+  'update-after-confirm': DRIVEN_BY_HARNESS_TESTS,
+}
+const TIERS = ['sonnet', 'opus'] as const
+const MIN_CASES_PER_TIER = 30
+const MIN_CASES_PER_CONVERSATION_TYPE = { check_in: 6, general: 60 } as const
+const ARGS_SENTENCE = 'Expected args:'
 const CONFIRM_PREFIX = '[CONFIRM] '
 const DENY_PREFIX = '[DENY] reason: '
+/** How the day-reflection seed starts (`buildReflectionPrompt`, src/lib/day-check-in.ts). */
+const DAY_SEED_OPENING = 'Here is how my day went ('
 
 function categoryOf(id: string): string {
   const legacy = LEGACY_CATEGORIES[id]
@@ -66,8 +94,28 @@ function categoryOf(id: string): string {
   return longest
 }
 
+/** The tools a case expects: the allowed first calls of a list, or the required ones. */
 function expectedTools(evalCase: EvalCase): readonly string[] {
-  return evalCase.expect.tools === 'none' ? [] : evalCase.expect.tools
+  const { tools } = evalCase.expect
+  if (tools === 'none') return []
+  return Array.isArray(tools) ? tools : tools.required
+}
+
+/** Every tool the case names as expected or allowed. */
+function namedTools(evalCase: EvalCase): readonly string[] {
+  const { tools } = evalCase.expect
+  if (tools === 'none') return []
+  return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
+}
+
+function assertionCount(evalCase: EvalCase): number {
+  return Object.values(evalCase.expect.args).reduce((sum, tool) => sum + tool.assert.length, 0)
+}
+
+function countBy(cases: readonly EvalCase[], key: (c: EvalCase) => string): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const c of cases) counts[key(c)] = (counts[key(c)] ?? 0) + 1
+  return counts
 }
 
 function inCategory(cases: readonly EvalCase[], prefix: string): EvalCase[] {
@@ -153,6 +201,80 @@ describe('the hand-written case set', () => {
       for (const id of ids) expect(id, c.id).toMatch(UUID_V4)
       expect(new Set(ids).size, c.id).toBe(ids.length)
     }
+  })
+
+  it('labels every case with a tier and a conversation type', () => {
+    for (const c of cases) {
+      expect(c.tier, c.id).toBeDefined()
+      expect(c.conversationType, c.id).toBeDefined()
+    }
+  })
+
+  it('covers both tiers: enough of each overall, and each in every category and type', () => {
+    const perTier = countBy(cases, (c) => String(c.tier))
+    for (const tier of TIERS) {
+      expect(perTier[tier] ?? 0, tier).toBeGreaterThanOrEqual(MIN_CASES_PER_TIER)
+    }
+    const groups = [
+      ...Object.keys(CATEGORY_TARGETS).map((category) => ({
+        name: category,
+        members: cases.filter((c) => categoryOf(c.id) === category),
+      })),
+      ...Object.keys(MIN_CASES_PER_CONVERSATION_TYPE).map((type) => ({
+        name: type,
+        members: cases.filter((c) => c.conversationType === type),
+      })),
+    ]
+    for (const { name, members } of groups) {
+      expect(new Set(members.map((c) => c.tier)), name).toEqual(new Set(TIERS))
+    }
+  })
+
+  it('covers both conversation types, a check-in being a chat the day seed opened', () => {
+    const perType = countBy(cases, (c) => String(c.conversationType))
+    for (const [type, minimum] of Object.entries(MIN_CASES_PER_CONVERSATION_TYPE)) {
+      expect(perType[type] ?? 0, type).toBeGreaterThanOrEqual(minimum)
+    }
+    for (const c of cases) {
+      const opening = c.history[0]?.content ?? c.userTurn
+      expect(c.conversationType === 'check_in', c.id).toBe(opening.startsWith(DAY_SEED_OPENING))
+    }
+  })
+
+  it('asserts on the arguments of every case that names a write or propose tool', () => {
+    const named = cases.filter((c) =>
+      namedTools(c).some((name) => WRITE_OR_PROPOSE_TOOLS.includes(name)),
+    )
+    expect(named.length).toBeGreaterThan(0)
+    for (const c of named) {
+      if (c.id in ARGS_EXEMPT) continue
+      expect(assertionCount(c), c.id).toBeGreaterThan(0)
+    }
+    for (const id of Object.keys(ARGS_EXEMPT)) {
+      const exempt = named.find((c) => c.id === id)
+      expect(exempt, id).toBeDefined()
+      expect(assertionCount(exempt!), id).toBe(0)
+    }
+  })
+
+  it('asserts only on a tool the case expects or allows', () => {
+    for (const c of cases) {
+      for (const tool of Object.keys(c.expect.args)) expect(namedTools(c), c.id).toContain(tool)
+    }
+  })
+
+  it('gives every timed fixed event an end where a case forbids overlapping one', () => {
+    const guarded = cases.filter((c) => c.expect.noOverlapWithFixed)
+    expect(guarded.length).toBeGreaterThan(0)
+    for (const c of guarded) {
+      const fixed = c.context.events.filter((event) => event.fixed && !event.allDay)
+      expect(fixed.length, c.id).toBeGreaterThan(0)
+      for (const event of fixed) expect(event.endAt, `${c.id} ${event.title}`).toBeDefined()
+    }
+  })
+
+  it('states the expected arguments once, as assertions and not as a sentence in the notes', () => {
+    for (const c of cases) expect(c.notes ?? '', c.id).not.toContain(ARGS_SENTENCE)
   })
 
   it('varies the time zone', () => {
