@@ -93,6 +93,32 @@ export interface ToolSpec<
   ) => Promise<ToolReply<DeepReadonly<z.output<Output>>>>
 }
 
+/** The longest unknown key an `invalid_input` answer names; a longer one is cut. */
+const MAX_ECHOED_KEY_LENGTH = 40
+/** The most unknown keys an `invalid_input` answer names; the rest are counted. */
+const MAX_ECHOED_KEYS = 5
+const CUT = '\u2026'
+
+/** One unknown key as the answer names it: quoted, and cut at `MAX_ECHOED_KEY_LENGTH`. */
+function echoedKey(key: string): string {
+  return JSON.stringify(
+    key.length > MAX_ECHOED_KEY_LENGTH ? key.slice(0, MAX_ECHOED_KEY_LENGTH) + CUT : key,
+  )
+}
+
+/**
+ * Zod's message for unknown keys names every one in full, so a client could
+ * make an answer as long as its request. This names a few, each cut short,
+ * and counts the rest. Any other issue keeps zod's own message.
+ */
+function cappedKeysMessage(issue: z.core.$ZodRawIssue): string | undefined {
+  if (issue.code !== 'unrecognized_keys') return undefined
+  const { keys } = issue
+  const named = keys.slice(0, MAX_ECHOED_KEYS).map(echoedKey).join(', ')
+  const rest = keys.length - MAX_ECHOED_KEYS
+  return `Unrecognized key${keys.length > 1 ? 's' : ''}: ${named}${rest > 0 ? ` and ${rest} more` : ''}`
+}
+
 /**
  * `spec` as a tool: the arguments are parsed with its strict input schema
  * before `call` runs, and what `call` answers is checked against its strict
@@ -105,10 +131,13 @@ export function defineTool<
   Output extends z.ZodType<Record<string, unknown>>,
 >(spec: ToolSpec<Input, Output>): McpTool {
   const { call, ...tool } = spec
-  return {
+  // Frozen, annotations too (read tools share one object): a call cannot
+  // change what a later call, or another server, is told or checks.
+  return Object.freeze({
     ...tool,
-    run: async (actor, args) => {
-      const parsed = spec.inputSchema.safeParse(args)
+    annotations: Object.freeze({ ...tool.annotations }),
+    run: async (actor: McpActor, args: unknown): Promise<ToolAnswer> => {
+      const parsed = spec.inputSchema.safeParse(args, { error: cappedKeysMessage })
       if (!parsed.success) {
         return {
           outcome: 'invalid_input',
@@ -123,7 +152,7 @@ export function defineTool<
       // The schema is strict and changes nothing, so what passed is sent as it was built.
       return { outcome: 'ok', data: { ...reply.data } }
     },
-  }
+  })
 }
 
 interface CoreData<Data> {
@@ -196,12 +225,15 @@ export function dateInput(): z.ZodString {
 /** A zone name starts with a letter. Intl also reads a raw offset (`+23:59`), which is no name. */
 const ZONE_NAME_START = /^[A-Za-z]/
 
-/** A read tool's zone: an IANA name Intl knows, never a raw UTC offset. */
+/**
+ * A read tool's zone: an IANA name Intl knows, never a raw UTC offset. Its
+ * length is checked before the trim, which would otherwise run first.
+ */
 export const timeZoneInput = z
   .string()
+  .max(MAX_TIME_ZONE_LENGTH, { abort: true })
   .trim()
   .min(1)
-  .max(MAX_TIME_ZONE_LENGTH)
   .refine(
     (zone) => ZONE_NAME_START.test(zone) && resolveTimeZone(zone) !== null,
     'Unknown time zone: give an IANA name such as Europe/Paris, not a UTC offset',

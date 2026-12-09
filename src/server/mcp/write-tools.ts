@@ -55,7 +55,7 @@ import {
   type SeriesEditResult,
 } from '@/server/core/series-edit'
 import { getWriteTargetFor, type WriteTarget } from '@/server/core/write-guard'
-import type { McpActor, McpScope } from '@/server/mcp/actor'
+import { identityOf, type McpActor, type McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   TEXT_RULE,
@@ -75,7 +75,7 @@ import {
 
 // The v1 MCP write tools (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
 // module, never 'use server' and never client-reachable. Identity is
-// `actor.userId` and nothing else: no input schema has an identity key, and
+// `identityOf(actor)` and nothing else: no input schema has an identity key, and
 // every schema is strict, so a key it does not name is refused before the
 // core is called. The core's input is built key by key from the parsed
 // arguments, never a spread of them.
@@ -85,7 +85,9 @@ import {
 // update or a delete first reads whether it would touch a fixed row and
 // refuses, and then passes `unlessFixed` so the write itself carries the same
 // condition: an event fixed in the app after the read is still not touched.
-// The same option keeps a delete from removing a goal's done event.
+// The same option keeps a delete from removing a goal's done event. The
+// options and refusals below are frozen: shared by every call, so no code
+// that runs later can switch a guard off for all of them.
 
 /** What an agent is told when its write would touch a fixed event. */
 export const FIXED_EVENT_MESSAGE = 'That event is fixed. Change it in Cybond yourself.'
@@ -98,45 +100,58 @@ export const GOAL_DONE_EVENT_MESSAGE =
 /** What a write answers when it fails for a reason that is not the caller's. */
 export const WRITE_FAILED = 'Could not save that. Read it back before you try again.'
 
-const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
+const UNLESS_FIXED: Readonly<WriteOptions> = Object.freeze({ unlessFixed: true })
 /**
  * No person is at the screen: the save is held to the check-in window (a
  * `didnt` on an old event would hand it to the app's TTL delete) and may not
  * set a fixed event that is not tracked back to pending. See `CheckInOptions`.
  */
-const UNATTENDED: CheckInOptions = { unattended: true }
+const UNATTENDED: Readonly<CheckInOptions> = Object.freeze({ unattended: true })
 /**
  * The same, for a grant that may also change events (`cybond.write`): its
  * `didnt` may set a completed event back to pending, and its check-in may
  * land on a goal's done event, which changes that goal. Any other grant's may
  * do neither.
  */
-const UNATTENDED_WITH_WRITE: CheckInOptions = {
+const UNATTENDED_WITH_WRITE: Readonly<CheckInOptions> = Object.freeze({
   unattended: true,
   reopenCompleted: true,
   goalDoneEvent: true,
-}
-const FIXED_REFUSAL: ToolRefusal = { outcome: 'refused', message: FIXED_EVENT_MESSAGE }
-const GOAL_DONE_REFUSAL: ToolRefusal = { outcome: 'refused', message: GOAL_DONE_EVENT_MESSAGE }
+})
+const FIXED_REFUSAL: Readonly<ToolRefusal> = Object.freeze({
+  outcome: 'refused',
+  message: FIXED_EVENT_MESSAGE,
+})
+const GOAL_DONE_REFUSAL: Readonly<ToolRefusal> = Object.freeze({
+  outcome: 'refused',
+  message: GOAL_DONE_EVENT_MESSAGE,
+})
 /** The scope that lets a grant change events. A check-in must not stand in for it. */
 const WRITE_SCOPE: McpScope = 'cybond.write'
 /** What a grant without `WRITE_SCOPE` hears when its `didnt` would reopen a completed event. */
 export const REOPEN_SCOPE_MESSAGE = `This connection does not have the ${WRITE_SCOPE} permission, which marking an event that is done as not done needs. Reconnect Cybond and allow it, or ask the person to change it in the Cybond app.`
-const REOPEN_REFUSAL: ToolRefusal = { outcome: 'refused', message: REOPEN_SCOPE_MESSAGE }
+const REOPEN_REFUSAL: Readonly<ToolRefusal> = Object.freeze({
+  outcome: 'refused',
+  message: REOPEN_SCOPE_MESSAGE,
+})
 /**
  * What a grant without `WRITE_SCOPE` hears when its check-in, either answer,
  * would land on a goal's done event. It names no goal.
  */
 export const GOAL_CHECK_IN_SCOPE_MESSAGE = `This connection does not have the ${WRITE_SCOPE} permission, which checking in an event that marks a goal as done needs. Reconnect Cybond and allow it, or ask the person to check in in the Cybond app.`
-const GOAL_CHECK_IN_REFUSAL: ToolRefusal = {
+const GOAL_CHECK_IN_REFUSAL: Readonly<ToolRefusal> = Object.freeze({
   outcome: 'refused',
   message: GOAL_CHECK_IN_SCOPE_MESSAGE,
-}
+})
 
 /** The core sentences that mean "a fixed row is in the way". All answer `FIXED_EVENT_MESSAGE`. */
-const FIXED_SENTENCES: readonly string[] = [FIXED_EVENT_ERROR, SERIES_FIXED_ERROR, SERIES_FIXED]
+const FIXED_SENTENCES: readonly string[] = Object.freeze([
+  FIXED_EVENT_ERROR,
+  SERIES_FIXED_ERROR,
+  SERIES_FIXED,
+])
 /** The core sentences a write tool passes on as they are. Any other is a failure. */
-const WRITE_REFUSALS: readonly string[] = [
+const WRITE_REFUSALS: readonly string[] = Object.freeze([
   NOT_FOUND,
   NOT_IN_SERIES,
   NO_TIME,
@@ -148,7 +163,7 @@ const WRITE_REFUSALS: readonly string[] = [
   FIXED_DIDNT_ERROR,
   FUTURE_DATE_ERROR,
   STALE_DATE_ERROR,
-]
+])
 
 type CoreResult<Data> = { data: Data } | { error: unknown }
 type CoreData<Result> = Extract<Result, { data: unknown }>['data']
@@ -176,7 +191,7 @@ async function writeTarget(
   id: string,
   scope: 'this' | 'series',
 ): Promise<ToolReply<WriteTarget>> {
-  const reply = write(await getWriteTargetFor(actor.userId, { id, scope }))
+  const reply = write(await getWriteTargetFor(identityOf(actor), { id, scope }))
   if ('outcome' in reply) return reply
   return reply.data.fixed ? FIXED_REFUSAL : reply
 }
@@ -217,7 +232,7 @@ function instants(input: TimeInput): TimeInput {
   }
 }
 
-const WRITE_TOOL = { kind: 'write', failure: WRITE_FAILED } as const
+const WRITE_TOOL = Object.freeze({ kind: 'write', failure: WRITE_FAILED } as const)
 function annotations(destructiveHint: boolean, idempotentHint: boolean): ToolAnnotations {
   return { readOnlyHint: false, openWorldHint: false, destructiveHint, idempotentHint }
 }
@@ -378,7 +393,7 @@ type RateDayResult = CoreData<SetDayRatingResult> & {
 }
 
 /** The write tools in the order `tools/list` reports them. The order is part of the contract. */
-export const WRITE_TOOLS: readonly McpTool[] = [
+export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
   defineTool({
     ...WRITE_TOOL,
     name: 'create_event',
@@ -404,7 +419,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     }) satisfies z.ZodType<EventWriteResult>,
     call: async (actor, input) => {
       const reply = write(
-        await createEventFor(actor.userId, { ...textFields(input), ...instants(input) }),
+        await createEventFor(identityOf(actor), { ...textFields(input), ...instants(input) }),
       )
       if ('outcome' in reply) return reply
       return { data: writtenEvent(actor, toMcpEvent(reply.data), input) }
@@ -443,7 +458,11 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       const times = instants(input)
       if (input.scope === 'this') {
         const reply = write(
-          await updateEventFor(actor.userId, { id: input.id, ...fields, ...times }, UNLESS_FIXED),
+          await updateEventFor(
+            identityOf(actor),
+            { id: input.id, ...fields, ...times },
+            UNLESS_FIXED,
+          ),
         )
         if ('outcome' in reply) return reply
         return { data: { updated: 1, ...writtenEvent(actor, toMcpEvent(reply.data), input) } }
@@ -451,7 +470,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       if (target.data.seriesId === null) return { outcome: 'refused', message: NOT_IN_SERIES }
       const reply = write(
         await updateSeriesOccurrencesFor(
-          actor.userId,
+          identityOf(actor),
           {
             eventId: input.id,
             ...times,
@@ -488,11 +507,11 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       const reply = write(
         await (target.data.seriesId !== null && input.scope === 'series'
           ? deleteSeriesFor(
-              actor.userId,
+              identityOf(actor),
               { id: target.data.seriesId, mode: 'deleteFuture' },
               UNLESS_FIXED,
             )
-          : deleteEventFor(actor.userId, { id: input.id }, UNLESS_FIXED)),
+          : deleteEventFor(identityOf(actor), { id: input.id }, UNLESS_FIXED)),
       )
       if ('outcome' in reply) return reply
       return { data: { success: reply.data.success, untrustedFields: [] } }
@@ -529,8 +548,8 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       // the second arm alone, and the refusal check below then reads as unrun.
       const reply = write(
         await (actor.scopes.includes(WRITE_SCOPE)
-          ? saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED_WITH_WRITE)
-          : saveDayCheckInFor(actor.userId, { entries: [entry] }, UNATTENDED)),
+          ? saveDayCheckInFor(identityOf(actor), { entries: [entry] }, UNATTENDED_WITH_WRITE)
+          : saveDayCheckInFor(identityOf(actor), { entries: [entry] }, UNATTENDED)),
       )
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
@@ -560,7 +579,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       const timeZone = actorTimeZone(actor)
       const reply = write(
         await setDayRatingFor(
-          actor.userId,
+          identityOf(actor),
           { date: input.date, rating: input.rating },
           localDateKey(new Date(), timeZone),
         ),
@@ -577,4 +596,4 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       }
     },
   }),
-]
+])
