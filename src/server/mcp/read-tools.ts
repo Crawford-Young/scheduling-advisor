@@ -14,13 +14,16 @@ import {
   getHabitsFor,
   getScheduleFor,
   searchEventsFor,
+  type McpCheckIn,
   type McpDayRatings,
+  type McpEvent,
   type McpEventResult,
   type McpHabits,
   type McpSchedule,
   type McpSearchResults,
   type ReadResult,
 } from '@/server/core/reads'
+import type { McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   EVENT_SUMMARY_OUTPUT,
@@ -49,6 +52,26 @@ const READ_REFUSALS: readonly string[] = [NOT_FOUND]
 
 function read<Data>(result: ReadResult<Data>): ToolReply<Data> {
   return coreReply(result, READ_REFUSALS, READ_FAILED)
+}
+
+/**
+ * The scope a check-in's note needs on top of `get_event`'s own. The answer
+ * (did or didn't) is calendar data; the note is the person's own words about
+ * their day, like a rating, so a grant without this scope never gets it.
+ */
+const NOTE_SCOPE: McpScope = 'cybond.checkins'
+const NOTE_FIELD = 'checkIn.note'
+
+interface EventToolCheckIn extends Omit<McpCheckIn, 'note'> {
+  /** Left out, not emptied, for a grant without `NOTE_SCOPE`. */
+  readonly note?: string
+}
+interface EventToolEvent extends McpEvent {
+  readonly checkIn: EventToolCheckIn | null
+}
+/** What `get_event` answers: the core's result, with the note optional. */
+interface EventToolResult extends Omit<McpEventResult, 'event'> {
+  readonly event: EventToolEvent
 }
 
 const UNTRUSTED_REMINDER =
@@ -113,17 +136,32 @@ export const READ_TOOLS: readonly McpTool[] = [
     ...READ_TOOL,
     name: 'get_event',
     title: 'Get event',
-    description: `Reads one of the person's events by id, with its check-in when it has one. An id that is not theirs answers Not found. ${UNTRUSTED_REMINDER}`,
+    description: `Reads one of the person's events by id, with its check-in when it has one (the check-in's note only when the connection also has the cybond.checkins permission). An id that is not theirs answers Not found. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
     inputSchema: z.strictObject({ id: z.guid().describe('The event id.') }),
     outputSchema: z.strictObject({
       event: z.strictObject({
         ...EVENT_OUTPUT,
-        checkIn: z.strictObject({ answer: z.enum(['did', 'didnt']), note: z.string() }).nullable(),
+        checkIn: z
+          .strictObject({ answer: z.enum(['did', 'didnt']), note: z.string().optional() })
+          .nullable(),
       }),
       untrustedFields: untrustedFieldsOutput,
-    }) satisfies z.ZodType<McpEventResult>,
-    call: async (actor, input) => read(await getEventFor(actor.userId, { id: input.id })),
+    }) satisfies z.ZodType<EventToolResult>,
+    call: async (actor, input) => {
+      const reply = read(await getEventFor(actor.userId, { id: input.id }))
+      if ('outcome' in reply || actor.scopes.includes(NOTE_SCOPE)) return reply
+      const { event, untrustedFields } = reply.data
+      return {
+        data: {
+          event: {
+            ...event,
+            checkIn: event.checkIn === null ? null : { answer: event.checkIn.answer },
+          },
+          untrustedFields: untrustedFields.filter((field) => field !== NOTE_FIELD),
+        },
+      }
+    },
   }),
   defineTool({
     ...READ_TOOL,
