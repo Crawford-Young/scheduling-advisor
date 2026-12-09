@@ -61,7 +61,7 @@ export interface ProcessHooks {
 
 const USAGE = `Usage: just cy-eval <measure|sweep|grade> [flags]
 
-  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix: usage, whether the prefix cached, a sweep estimate
+  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix: usage, whether the prefix cached on that model, a sweep estimate
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
 
@@ -313,8 +313,9 @@ function measureReport(
   const cached = records
     .slice(1)
     .some((record) => (record.response?.usage?.cacheReadTokens ?? 0) > 0)
+  const minPrefix = config.minCacheablePrefixTokens[options.measureModel]
   lines.push(
-    `Prefix cached: ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
+    `Prefix cached on ${options.measureModel} (minimum cacheable prefix: ${minPrefix === undefined ? 'not recorded' : `${minPrefix} tokens`}): ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
   )
 
   const measured = records.flatMap((record) =>

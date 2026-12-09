@@ -33,9 +33,29 @@ export const evalConfigSchema = z.strictObject({
   graderModel: z.string().min(1),
   sweepModels: z.array(z.string().min(1)).min(1),
   prices: z.record(z.string(), modelPriceSchema.nullable()),
+  /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
+  minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
 })
 
 export type EvalConfig = z.infer<typeof evalConfigSchema>
+
+/** The month the price table and the cache minimums below were read off the published page. */
+const PRICES_VERIFIED = '2026-11'
+
+function price(
+  inputPerMTok: number,
+  outputPerMTok: number,
+  cacheWritePerMTok: number,
+  cacheReadPerMTok: number,
+): ModelPrice {
+  return {
+    verified: PRICES_VERIFIED,
+    inputPerMTok,
+    outputPerMTok,
+    cacheWritePerMTok,
+    cacheReadPerMTok,
+  }
+}
 
 export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   capUsd: 100,
@@ -48,16 +68,25 @@ export const EVAL_CONFIG: EvalConfig = evalConfigSchema.parse({
   graderModel: 'claude-opus-4-8',
   // The first two are the ids in src/lib/ai.ts (a test holds them to it).
   sweepModels: ['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'],
-  // PRICES MUST BE CHECKED AGAINST THE PROVIDER'S PUBLISHED PRICE PAGE BEFORE A RUN.
-  // Replace each `null` with the four per-million-token prices read from that
-  // page and the month you read them, e.g.
-  //   { verified: 'YYYY-MM', inputPerMTok: 0, outputPerMTok: 0, cacheWritePerMTok: 0, cacheReadPerMTok: 0 }
-  // Never fill these from memory. A run refuses to start for any model left `null`.
+  // verified: 2026-11. Source: Anthropic published model pricing, US dollars per
+  // million tokens; 5-minute cache write = 1.25x input; cache read = 0.1x input,
+  // 0.05x on the two 5.5 models. Re-read the published page and move the month
+  // before a run in a later month; never fill a price from memory. A run refuses
+  // to start for any model whose entry is `null`.
   prices: {
-    'claude-sonnet-4-6': null,
-    'claude-opus-4-8': null,
-    'claude-sonnet-5-5': null,
-    'claude-opus-5-5': null,
+    'claude-sonnet-4-6': price(3, 15, 3.75, 0.3),
+    'claude-opus-4-8': price(5, 25, 6.25, 0.5),
+    'claude-sonnet-5-5': price(2, 10, 2.5, 0.1),
+    'claude-opus-5-5': price(4, 20, 5, 0.2),
+  },
+  // verified: 2026-11, same source. A prefix shorter than this is sent and billed
+  // as plain input and never cached, so `measure` reports per model whether the
+  // prefix cached.
+  minCacheablePrefixTokens: {
+    'claude-sonnet-4-6': 1024,
+    'claude-opus-4-8': 1024,
+    'claude-sonnet-5-5': 512,
+    'claude-opus-5-5': 512,
   },
 })
 

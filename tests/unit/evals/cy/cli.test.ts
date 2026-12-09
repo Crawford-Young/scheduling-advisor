@@ -286,10 +286,14 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(existsSync(path.join(evalDir, 'results'))).toBe(false)
   })
 
-  it('with the shipped config refuses for the unfilled prices and creates nothing', async () => {
+  it('with a config whose prices are unfilled refuses and creates nothing', async () => {
     const results = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-results-')), 'out')
     const lines: string[] = []
     let clients = 0
+    const unpriced: EvalConfig = {
+      ...EVAL_CONFIG,
+      prices: Object.fromEntries(EVAL_CONFIG.sweepModels.map((model) => [model, null])),
+    }
 
     const code = await main({
       argv: ['sweep', '--confirm-spend', '--results', results],
@@ -299,6 +303,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
         clients += 1
         throw new Error('no client may be built')
       },
+      config: unpriced,
       evalDir: EVAL_DIR,
       proc: NO_PROC,
     })
@@ -308,6 +313,32 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(clients).toBe(0)
     expect(existsSync(results)).toBe(false)
   })
+
+  it.each(['measure', 'sweep'])(
+    'with the shipped config, a dry %s is priced and fits under the cap',
+    async (mode) => {
+      const results = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-results-')), 'out')
+      const lines: string[] = []
+
+      const code = await main({
+        argv: [mode, '--results', results],
+        env: {},
+        out: (line) => lines.push(line),
+        createClient: () => {
+          throw new Error('a dry run builds no client')
+        },
+        evalDir: EVAL_DIR,
+        proc: NO_PROC,
+      })
+
+      expect(code).toBe(EXIT_OK)
+      const worst = lines.join('\n').match(/^Worst case: \$(\d+\.\d{4}) /m)
+      expect(worst).not.toBeNull()
+      expect(Number(worst![1])).toBeGreaterThan(0)
+      expect(Number(worst![1])).toBeLessThan(EVAL_CONFIG.capUsd)
+      expect(existsSync(results)).toBe(false)
+    },
+  )
 
   it('reports a failure that is not an Error object as a refusal, with the key redacted', async () => {
     const h = harness()
@@ -358,7 +389,9 @@ describe('cy-eval measure', () => {
     expect(new Set(h.sent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(1)
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
     expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
-    expect(h.output()).toContain('Prefix cached: yes')
+    expect(h.output()).toContain(
+      'Prefix cached on model-b (minimum cacheable prefix: not recorded): yes (a request after the first read from the cache)',
+    )
     // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
     expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
     expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
@@ -393,8 +426,11 @@ describe('cy-eval measure', () => {
 
   it('says so when the prefix did not cache or no usage came back', async () => {
     const cold = harness((request) => turnReply(request, { ...USAGE, cacheReadTokens: 0 }))
-    expect(await cold.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
-    expect(cold.output()).toContain('Prefix cached: no')
+    const config = { ...CONFIG, minCacheablePrefixTokens: { 'model-a': 512 } }
+    expect(await cold.run(['measure', '--confirm-spend'], { config })).toBe(EXIT_OK)
+    expect(cold.output()).toContain(
+      'Prefix cached on model-a (minimum cacheable prefix: 512 tokens): no (no request after the first read from the cache)',
+    )
 
     const silent = harness(silentReply)
     expect(await silent.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
@@ -415,7 +451,7 @@ describe('cy-eval measure', () => {
     expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
 
     expect(h.output()).toContain('Request 1: input 100, cache write 0, cache read 0, output 50')
-    expect(h.output()).toContain('Prefix cached: no')
+    expect(h.output()).toMatch(/^Prefix cached on model-a \(.*\): no /m)
   })
 
   it('says when the estimated sweep does not fit under the cap', async () => {

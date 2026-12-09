@@ -459,9 +459,55 @@ describe('ledger', () => {
 })
 
 describe('config', () => {
-  it('ships with no prices, so a run refuses to start until they are filled in', () => {
-    expect(() => requirePrices(EVAL_CONFIG, EVAL_CONFIG.sweepModels)).toThrow(
-      /claude-sonnet-4-6, claude-opus-4-8, claude-sonnet-5-5, claude-opus-5-5/,
+  it('ships the published per-million-token prices, read in 2026-11', () => {
+    const row = (input: number, output: number, cacheWrite: number, cacheRead: number) => ({
+      verified: '2026-11',
+      inputPerMTok: input,
+      outputPerMTok: output,
+      cacheWritePerMTok: cacheWrite,
+      cacheReadPerMTok: cacheRead,
+    })
+    expect(EVAL_CONFIG.prices).toEqual({
+      'claude-sonnet-4-6': row(3, 15, 3.75, 0.3),
+      'claude-opus-4-8': row(5, 25, 6.25, 0.5),
+      'claude-sonnet-5-5': row(2, 10, 2.5, 0.1),
+      'claude-opus-5-5': row(4, 20, 5, 0.2),
+    })
+    // The grader is one of the priced rows, and every model a run needs has a price.
+    expect(EVAL_CONFIG.graderModel).toBe('claude-opus-4-8')
+    expect(() =>
+      requirePrices(EVAL_CONFIG, [
+        ...EVAL_CONFIG.sweepModels,
+        EVAL_CONFIG.measureModel,
+        EVAL_CONFIG.graderModel,
+      ]),
+    ).not.toThrow()
+  })
+
+  it('holds each price to the published ratios: cache write 1.25x input, cache read 0.1x or 0.05x', () => {
+    for (const [model, price] of Object.entries(EVAL_CONFIG.prices)) {
+      const readRatio = model.endsWith('-5-5') ? 0.05 : 0.1
+      expect(price!.cacheWritePerMTok).toBeCloseTo(price!.inputPerMTok * 1.25)
+      expect(price!.cacheReadPerMTok).toBeCloseTo(price!.inputPerMTok * readRatio)
+    }
+  })
+
+  it('records the smallest prefix each model will cache', () => {
+    expect(EVAL_CONFIG.minCacheablePrefixTokens).toEqual({
+      'claude-sonnet-4-6': 1024,
+      'claude-opus-4-8': 1024,
+      'claude-sonnet-5-5': 512,
+      'claude-opus-5-5': 512,
+    })
+  })
+
+  it('still refuses to start for a model whose price is null', () => {
+    const config = {
+      ...EVAL_CONFIG,
+      prices: { ...EVAL_CONFIG.prices, 'claude-sonnet-5-5': null, 'claude-opus-5-5': null },
+    }
+    expect(() => requirePrices(config, config.sweepModels)).toThrow(
+      /No price entry for: claude-sonnet-5-5, claude-opus-5-5/,
     )
   })
 
