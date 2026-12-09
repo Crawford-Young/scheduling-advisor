@@ -65,6 +65,7 @@ vi.mock('@/db/schema', () => ({
     kind: 'goals.kind',
     startedOn: 'goals.startedOn',
     targetDate: 'goals.targetDate',
+    shareLevel: 'goals.shareLevel',
   },
   goalTargets: {
     id: 'goalTargets.id',
@@ -92,7 +93,14 @@ import { revalidatePath } from 'next/cache'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { replaceGoal, resolveKeyedMeasures, writeNewGoal } from '@/server/goal-writes'
 import { MAX_ACTIVE_GOALS, MAX_BACKFILL_DAYS, MAX_MEASURES } from '@/lib/schemas/goals'
-import { archiveGoal, createGoal, deleteGoal, setGoalDoneEvent, updateGoal } from './goals'
+import {
+  archiveGoal,
+  createGoal,
+  deleteGoal,
+  setGoalDoneEvent,
+  setGoalShareLevel,
+  updateGoal,
+} from './goals'
 
 const USER = 'user-1'
 const NOW = new Date('2026-12-08T03:00:00Z')
@@ -700,6 +708,43 @@ describe('deleteGoal', () => {
     expect(await deleteGoal({ id: GOAL_ID })).toEqual({ error: 'Unauthorized' })
     m.returning.mockRejectedValueOnce(new Error('db down'))
     expect(await deleteGoal({ id: GOAL_ID })).toEqual({ error: 'Failed to delete goal' })
+  })
+})
+
+describe('setGoalShareLevel', () => {
+  const ownGoalWhere = { and: [{ eq: ['goals.id', GOAL_ID] }, { eq: ['goals.userId', USER] }] }
+
+  it.each(['private', 'progress'] as const)(
+    'stores %s on the goal by id AND user',
+    async (shareLevel) => {
+      expect(await setGoalShareLevel({ id: GOAL_ID, shareLevel })).toEqual({
+        data: { id: GOAL_ID, shareLevel },
+      })
+      expect(m.updateSet).toHaveBeenCalledWith({ shareLevel, updatedAt: NOW })
+      expect(m.updateWhere).toHaveBeenCalledWith(ownGoalWhere)
+      expect(revalidatePath).toHaveBeenCalledWith('/goals', 'layout')
+    },
+  )
+
+  it.each([
+    ['the values level (unused in v1)', { id: GOAL_ID, shareLevel: 'values' }],
+    ['an unknown level', { id: GOAL_ID, shareLevel: 'public' }],
+    ['a user id', { id: GOAL_ID, shareLevel: 'progress', userId: USER }],
+    ['a bad id', { id: 'nope', shareLevel: 'progress' }],
+  ])('refuses %s and writes nothing', async (_name, input) => {
+    expect(await setGoalShareLevel(input)).toHaveProperty('error')
+    expect(m.updateSet).not.toHaveBeenCalled()
+  })
+
+  it('refuses an unknown goal, a signed-out caller and a failed write', async () => {
+    const input = { id: GOAL_ID, shareLevel: 'progress' }
+    m.returning.mockResolvedValueOnce([])
+    expect(await setGoalShareLevel(input)).toEqual({ error: 'Goal not found' })
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+    expect(await setGoalShareLevel(input)).toEqual({ error: 'Unauthorized' })
+    m.returning.mockRejectedValueOnce(new Error('db down'))
+    expect(await setGoalShareLevel(input)).toEqual({ error: 'Failed to save goal' })
+    expect(logger.error).toHaveBeenCalledWith(expect.anything(), 'setGoalShareLevel failed')
   })
 })
 

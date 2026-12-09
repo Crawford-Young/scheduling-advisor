@@ -4,15 +4,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // for its table, and each chain's predicate is kept for the owner assertions.
 const state = vi.hoisted(() => ({
   rows: new Map<string, unknown[][]>(),
-  chains: [] as { table: string; where: unknown; joins: unknown[]; limit?: number }[],
+  chains: [] as {
+    table: string
+    columns: unknown
+    where: unknown
+    joins: unknown[]
+    limit?: number
+  }[],
 }))
 
 vi.mock('@/db', () => ({
   db: {
-    select: () => ({
+    select: (columns?: unknown) => ({
       from: (table: { _: string }) => {
-        const chain: { table: string; where: unknown; joins: unknown[]; limit?: number } = {
+        const chain: {
+          table: string
+          columns: unknown
+          where: unknown
+          joins: unknown[]
+          limit?: number
+        } = {
           table: table._,
+          columns,
           where: undefined,
           joins: [],
         }
@@ -47,6 +60,7 @@ vi.mock('@/db/schema', () => {
       'createdAt',
       'kind',
       'doneEventId',
+      'shareLevel',
     ]),
     goalTargets: table('goalTargets', ['userId', 'goalId', 'position']),
     measures: table('measures', ['id', 'userId', 'name', 'dimension', 'freeUnit']),
@@ -105,6 +119,7 @@ const GOAL = {
   archivedAt: null,
   kind: 'ongoing',
   doneEventId: null,
+  shareLevel: 'private',
 }
 /** What the query returns for GOAL: the done event resolved, its raw id dropped. */
 const OWNED = {
@@ -114,6 +129,7 @@ const OWNED = {
   targetDate: null,
   archivedAt: null,
   kind: 'ongoing',
+  shareLevel: 'private',
   doneEvent: null,
 }
 const EVENT_ID = '44444444-4444-4444-8444-444444444444'
@@ -293,6 +309,14 @@ describe('getGoal', () => {
     const where = JSON.stringify(state.chains.find((c) => c.table === 'goals')?.where)
     expect(where).toContain(GOAL_ID)
     expect(where).not.toContain('isNull')
+  })
+
+  it('reads what friends see of the goal (its share level) for the owner', async () => {
+    queue('goals', [{ ...GOAL, shareLevel: 'progress' }])
+    const result = await getGoal(GOAL_ID)
+    expect(result?.goal.shareLevel).toBe('progress')
+    const goalsChain = state.chains.find((c) => c.table === 'goals')
+    expect(goalsChain?.columns).toMatchObject({ shareLevel: 'goals.shareLevel' })
   })
 })
 

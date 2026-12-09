@@ -8,10 +8,12 @@ import {
   getProfileWeekEvents,
 } from '@/server/queries/profile'
 import { getFriendshipBetween, type FriendshipRow } from '@/server/queries/friends'
+import { getFriendGoalPreview, getFriendGoalProgress } from '@/server/queries/friend-goals'
 import { ProfileHeader } from '@/components/profile/profile-header'
 import { ProfileWeekView } from '@/components/profile/profile-week-view'
 import { FriendButton, type FriendshipView } from '@/components/profile/friend-button'
 import { FriendPreviewBanner } from '@/components/profile/friend-preview-banner'
+import { FriendGoals } from '@/components/profile/friend-goals'
 import { isFriendPreview } from '@/lib/profile-preview'
 import { StaggerReveal } from '@/lib/ui'
 import { getViewerTimeZone } from '@/server/viewer-zone'
@@ -41,7 +43,9 @@ function deriveFriendshipView(
 /**
  * Identity (A8, activity-model wave) plus a viewer-scoped, server-sanitized
  * read-only week view (visibility-w1 wave — see `getProfileWeekEvents`), plus
- * a friend-request control for non-owner viewers (cybond-friends wave).
+ * a friend-request control for non-owner viewers (cybond-friends wave), plus
+ * the goals the owner shares as progress, to accepted friends only (FriendGoals
+ * renders nothing without any, so the page never says whether they exist).
  * `WeekCalendarView` must never render inside `StaggerReveal` (it renders
  * exclusively from internal `localEvents`), so only the header section is
  * staggered; the week view is a plain sibling. Header to week: 24px on
@@ -67,6 +71,12 @@ export default async function ProfilePage({
   const events = preview
     ? await getFriendPreviewWeekEvents(session.user.id, weekStart, timeZone)
     : await getProfileWeekEvents(session.user.id, identity.id, weekStart, timeZone)
+  // Shared goals (cybond-specs#39 slice 5): the friendship check is bound in
+  // the query's own WHERE, and the session is the only viewer. The owner's
+  // plain view and every non-friend read nothing.
+  const sharedGoals = preview
+    ? await getFriendGoalPreview()
+    : await getFriendGoalProgress(identity.id)
 
   const friendship = identity.isOwner
     ? null
@@ -87,6 +97,7 @@ export default async function ProfilePage({
             }
           />
         </StaggerReveal>
+        <FriendGoals goals={sharedGoals} />
         <ProfileWeekView events={events} weekStart={weekStart} timeZone={timeZone} />
       </div>
     </ViewTransition>

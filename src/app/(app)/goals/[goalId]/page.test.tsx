@@ -42,6 +42,7 @@ vi.mock('@/server/actions/goals', () => ({
   archiveGoal: vi.fn(),
   deleteGoal: vi.fn(),
   setGoalDoneEvent: vi.fn(),
+  setGoalShareLevel: vi.fn(),
 }))
 vi.mock('@/server/actions/measures', () => ({
   logMeasureEntry: vi.fn(),
@@ -76,6 +77,7 @@ function detail(archivedAt: Date | null = null): OwnerGoalDetail {
       startedOn: '2027-02-14',
       targetDate: null,
       kind: 'ongoing',
+      shareLevel: 'private',
       doneEvent: null,
       archivedAt,
       links: [],
@@ -311,6 +313,24 @@ describe('GoalPage', () => {
         .getAllByRole('option')
         .map((o) => o.textContent),
     ).toEqual(['None', 'Distance'])
+  })
+
+  it('offers "Friends see" on an active goal, reading its stored level', async () => {
+    getGoalMock.mockResolvedValue({
+      ...detail(),
+      goal: { ...detail().goal, shareLevel: 'progress' },
+    })
+    await renderPage()
+    const sharing = screen.getByRole('region', { name: 'Sharing' })
+    expect(within(sharing).getByRole('combobox', { name: 'Friends see' })).toHaveTextContent(
+      'Progress',
+    )
+  })
+
+  it('has no sharing control on an archived goal, which friends never see', async () => {
+    getGoalMock.mockResolvedValue(detail(new Date('2027-02-17T00:00:00Z')))
+    await renderPage()
+    expect(screen.queryByRole('region', { name: 'Sharing' })).not.toBeInTheDocument()
   })
 
   it('marks an archived goal and offers to restore it', async () => {
