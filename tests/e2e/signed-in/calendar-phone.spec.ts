@@ -334,10 +334,14 @@ test.describe('at 375px', () => {
         await expectNoSidewaysOverflow(page)
         const noun = STEP_NOUNS[view]
         // The steps are 44 px tall but 36 px wide, leaving the title its room.
-        const previous = page.getByRole('button', { name: `Previous ${noun}` })
+        const previous = page.getByRole('button', { name: `Previous ${noun}`, exact: true })
         await expectTapTarget(previous, 'Previous', true)
-        await expectTapTarget(page.getByRole('button', { name: 'Today' }), 'Today')
-        await expectTapTarget(page.getByRole('button', { name: `Next ${noun}` }), 'Next', true)
+        await expectTapTarget(page.getByRole('button', { name: 'Today', exact: true }), 'Today')
+        await expectTapTarget(
+          page.getByRole('button', { name: `Next ${noun}`, exact: true }),
+          'Next',
+          true,
+        )
         await expectTapTarget(titleButton(page), 'the title')
         await expectTapTarget(viewMenu(page), 'the view menu')
         await expect(viewMenu(page)).toHaveAccessibleName(`Calendar view, ${VIEW_LABELS[view]}`)
@@ -472,7 +476,7 @@ test.describe('at 375px', () => {
     const date = await openView(page, '3day')
     const before = await titleButton(page).textContent()
 
-    await page.getByRole('button', { name: 'Next 3 days' }).click()
+    await page.getByRole('button', { name: 'Next 3 days', exact: true }).click()
 
     await expectUrlAt(page, '3day', addDays(date, DAY_COUNTS['3day']))
     await expect(titleButton(page)).not.toHaveText(before ?? '')
@@ -588,16 +592,16 @@ test.describe('the phone default at 375px', () => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     const today = await openDefault(page)
 
-    await page.getByRole('button', { name: 'Next 3 days' }).click()
+    await page.getByRole('button', { name: 'Next 3 days', exact: true }).click()
     await expectUrlAt(page, '3day', addDays(today, 3))
     await expect(dayHeaders(page, '3day')).toHaveText(
       headerDays(addDays(today, 2), addDays(today, 3), addDays(today, 4)),
     )
-    await page.getByRole('button', { name: 'Previous 3 days' }).click()
-    await page.getByRole('button', { name: 'Previous 3 days' }).click()
+    await page.getByRole('button', { name: 'Previous 3 days', exact: true }).click()
+    await page.getByRole('button', { name: 'Previous 3 days', exact: true }).click()
     await expectUrlAt(page, '3day', addDays(today, -3))
 
-    await page.getByRole('button', { name: 'Today' }).click()
+    await page.getByRole('button', { name: 'Today', exact: true }).click()
     await expectUrlAt(page, '3day', today)
     await expect(dayHeaders(page, '3day')).toHaveText(
       headerDays(addDays(today, -1), today, addDays(today, 1)),
@@ -632,7 +636,7 @@ test.describe('the phone default at 375px', () => {
     await expect(viewRegion(page, '3day')).toBeVisible()
     const backToDefault = async (): Promise<void> => {
       await chooseView(page, '3day')
-      await page.getByRole('button', { name: 'Today' }).click()
+      await page.getByRole('button', { name: 'Today', exact: true }).click()
       await expectUrlAt(page, '3day', today)
     }
 
@@ -703,13 +707,28 @@ test.describe('the remembered view', () => {
       )
 
       await switchTo(page, 'day')
-      await page.reload()
-      await expect(viewRegion(page, 'day')).toBeVisible()
       await openPlain(page, 'day')
 
       await page.setViewportSize(PHONE_VIEWPORT)
       await openPlain(page, '3day')
       await expect(viewMenu(page)).toHaveAccessibleName('Calendar view, 3 days')
+    })
+
+    // Owner ruling (#246), "No, keep Month": only the view menu, the keys or
+    // the switcher change the remembered view; opening a day from Month does not.
+    test('drilling into a day from Month keeps Month remembered', async ({ page }) => {
+      test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+      const today = await seededDay()
+      await openPlain(page, 'week')
+      await switchTo(page, 'month')
+
+      await viewRegion(page, 'month')
+        .getByRole('button', { name: monthDayName(today), exact: true })
+        .click()
+      await expect(viewRegion(page, 'day')).toBeVisible()
+      await expectUrlAt(page, 'day', today)
+
+      await openPlain(page, 'month')
     })
   })
 
