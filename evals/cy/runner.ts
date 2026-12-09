@@ -70,15 +70,10 @@ export interface EvalTask {
   /** The block (a sweep: the case) the task belongs to: none of a block is sent before all of it is held. */
   readonly block?: string
   /**
-   * The hold each attempt is paid from; `releaseUnused` gives back the attempts
-   * a finished task did not need, or did not send because a retry was refused.
-   * With `firstAttemptOnly` the hold covers one attempt: a retry draws nothing
-   * from it and must fit in free budget.
+   * The hold each attempt is paid from. With `firstAttemptOnly` the hold covers one attempt: a
+   * retry draws nothing from it and must fit in free budget.
    */
-  readonly draw?: HoldDraw & {
-    readonly releaseUnused: boolean
-    readonly firstAttemptOnly?: boolean
-  }
+  readonly draw?: HoldDraw & { readonly firstAttemptOnly?: boolean }
   /**
    * Builds the request when the task is reached, from what the run has
    * recorded so far; `request` is then only what a dry run prices. Null: the
@@ -239,13 +234,6 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     }
   }
 
-  /** Gives back the share of the attempts a finished task did not send; never a sibling's share. */
-  function releaseUnused({ draw }: EvalTask, attemptsSent: number): void {
-    if (!draw?.releaseUnused) return
-    const unused = maxRetries + 1 - attemptsSent
-    ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
-  }
-
   async function worker(): Promise<void> {
     try {
       while (!tripped && !overrun && !failure) {
@@ -267,12 +255,9 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
         if ('refusedAttempt' in record) {
           // A refused first attempt is back on the queue: this worker has no room and stops.
           if (record.refusedAttempt === 1) return
-          // A refused retry is final for its task: its own unused attempts go back, and the
-          // next task may have a hold of its own.
-          releaseUnused(task, record.refusedAttempt - 1)
+          // A refused retry is final for its task; the next task may have a hold of its own.
           continue
         }
-        releaseUnused(task, record.attempts)
         records.push(record)
         await onRecord?.(record)
       }
