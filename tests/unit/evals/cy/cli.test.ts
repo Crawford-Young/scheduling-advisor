@@ -187,7 +187,9 @@ function harness(
           h.maxInFlight = Math.max(h.maxInFlight, inFlight)
           await Promise.resolve()
           inFlight -= 1
-          return reply(request, call)
+          const response = reply(request, call)
+          // A reply names the model that served it unless a test says it named none.
+          return 'servedModel' in response ? response : { ...response, servedModel: request.model }
         },
       }
       return main({
@@ -721,6 +723,7 @@ describe('cy-eval sweep', () => {
       finishReason: 'tool-calls',
       outcome: 'answered',
       usage: USAGE,
+      servedModel: 'model-b',
     })
     expect(h.maxInFlight).toBeLessThanOrEqual(CONFIG.concurrency)
     expect(h.ledger().spentUsd).toBeCloseTo(SWEEP_TURNS * TURN_COST)
@@ -1988,6 +1991,94 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
     expect(await never.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
     expect(never.output()).toMatch(/^Served model check: grader: .*\(not measured\)$/m)
     expect(never.output()).toMatch(/^STOP: .*grader.*not measured/m)
+  })
+
+  it('stops on a response that names no served model: it was not verified', async () => {
+    const h = harness((request) =>
+      request.model === 'model-b'
+        ? { ...turnReply(request), servedModel: undefined }
+        : { ...(isGrader(request) ? graderReply(GOOD_GRADE) : turnReply(request)) },
+    )
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+
+    expect(h.output()).toMatch(
+      /^Served model check: model-b: requested model-b, served none \(no served model named\)$/m,
+    )
+    expect(measurementOf(h).probe!.failures).toEqual([
+      { model: 'model-b', reason: 'no served model named' },
+    ])
+  })
+
+  describe('the probe result is always recorded', () => {
+    const CLEAN = {
+      version: 1,
+      models: {
+        'model-a': {
+          prefixCachedOnSecondRequest: false,
+          requests: [{ estimatedInputTokens: 4000, inputTokens: 400, outputTokens: 20 }],
+        },
+      },
+      probe: { failures: [] },
+    }
+    /** No usage anywhere, and model-b served by another model. */
+    const silentSwap = (request: ModelRequest): ModelResponse => ({
+      ...silentReply(request),
+      servedModel: request.model === 'model-b' ? NOT_ASKED : request.model,
+    })
+
+    it.each(['smoke', 'sweep'])(
+      'records a failure when no usage came back, over an older clean probe, and %s refuses',
+      async (mode) => {
+        const h = harness(silentSwap)
+        mkdirSync(h.results, { recursive: true })
+        writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(CLEAN))
+
+        expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+        expect(measurementOf(h).probe!.failures.map((failure) => failure.model)).toEqual([
+          'model-b',
+        ])
+
+        const sentBefore = h.sent.length
+        expect(await h.run([mode, '--confirm-spend'], ROOMY)).toBe(EXIT_STOP)
+        expect(h.output()).toContain('Refused: the measurement names model-b')
+        expect(h.sent).toHaveLength(sentBefore)
+      },
+    )
+
+    it('records it with no earlier measurement too, and the sweep is still planned from full reservations', async () => {
+      const h = harness(silentSwap)
+
+      expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+
+      expect(measurementOf(h).probe!.failures.map((failure) => failure.model)).toEqual(['model-b'])
+      expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_STOP)
+    })
+
+    it('keeps a recorded failure for a model this run did not check', async () => {
+      const h = harness(answeredBy({}))
+      mkdirSync(h.results, { recursive: true })
+      writeFileSync(
+        path.join(h.results, 'measurement.json'),
+        JSON.stringify({
+          ...CLEAN,
+          probe: {
+            failures: [
+              { model: 'model-b', reason: 'model mismatch (served x)' },
+              { model: 'model-a', reason: 'old failure' },
+            ],
+          },
+        }),
+      )
+
+      expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+      // model-a (and the grader) were checked and passed; model-b was not checked.
+      expect(measurementOf(h).probe).toEqual({
+        failures: [{ model: 'model-b', reason: 'model mismatch (served x)' }],
+      })
+      expect(await h.run(['sweep'], ROOMY)).toBe(EXIT_STOP)
+    })
   })
 
   describe('a recorded failure stops smoke and sweep before anything else', () => {

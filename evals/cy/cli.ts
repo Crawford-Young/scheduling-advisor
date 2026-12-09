@@ -207,16 +207,14 @@ const measuredRequestSchema = measuredUsageSchema.extend({
 /** What `measure` saw, per model: the file a later sweep sizes its holds from. */
 const measurementSchema = z.object({
   version: z.literal(MEASUREMENT_VERSION),
-  models: z
-    .record(
-      z.string(),
-      z.object({
-        /** Whether the second request read the stable prefix from the cache. */
-        prefixCachedOnSecondRequest: z.boolean(),
-        requests: z.array(measuredRequestSchema).min(1),
-      }),
-    )
-    .refine((models) => Object.keys(models).length > 0),
+  models: z.record(
+    z.string(),
+    z.object({
+      /** Whether the second request read the stable prefix from the cache. */
+      prefixCachedOnSecondRequest: z.boolean(),
+      requests: z.array(measuredRequestSchema).min(1),
+    }),
+  ),
   /** Per grader model, the one grader call `measure` sent: what the grading reserve is sized from. */
   graders: z.record(z.string(), measuredUsageSchema).optional(),
   /** What the served-model check of the run that wrote this file found; absent in older files. */
@@ -296,8 +294,10 @@ interface RunContext {
   readonly config: EvalConfig
   readonly cases: readonly EvalCase[]
   readonly rubric: string
-  /** Null until `measure` has run in the results directory, or a file is named. */
+  /** Null until `measure` has run in the results directory, or a file is named, and while that file measured no model. */
   readonly measurement: Measurement | null
+  /** The served-model failures the measurement file records, measured model or not. */
+  readonly probeFailures: readonly ServedModelFailure[]
   readonly out: (line: string) => void
   /** Appends one JSON line to a file in the results directory. */
   readonly append: (file: string, value: unknown) => void
@@ -628,6 +628,17 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   }
 }
 
+/** A file that only records a probe (no usage came back) sizes nothing. */
+function measurementContext(
+  measurement: Measurement | null,
+): Pick<RunContext, 'measurement' | 'probeFailures'> {
+  return {
+    measurement:
+      measurement !== null && Object.keys(measurement.models).length > 0 ? measurement : null,
+    probeFailures: measurement?.probe?.failures ?? [],
+  }
+}
+
 function minimumPrefix(config: EvalConfig, model: string): string {
   const minimum = config.minCacheablePrefixTokens[model]
   return minimum === undefined ? 'not recorded' : `${minimum} tokens`
@@ -659,19 +670,25 @@ function servedModelChecks(
           ],
     )
     const mismatch = outcomes.find(({ outcome }) => outcome === 'model-mismatch')
-    const answered = outcomes.find(({ outcome }) => outcome === 'answered')
-    const text = (served: string | undefined): string => served ?? 'no model named'
+    const verified = outcomes.find(
+      ({ outcome, served }) => outcome === 'answered' && served !== undefined,
+    )
     let verdict: string
     let served: string
     if (mismatch !== undefined) {
       verdict = 'MISMATCH'
-      served = text(mismatch.served)
+      served = mismatch.served!
       failures.push({ model, reason: `model mismatch (served ${served})` })
-    } else if (answered !== undefined) {
+    } else if (verified !== undefined) {
       verdict = 'ok'
-      served = text(answered.served)
+      served = verified.served!
     } else {
-      verdict = records.length === 0 ? 'not measured' : 'no answered response'
+      // An answer that named no model was not verified, so it cannot pass.
+      verdict = outcomes.some(({ outcome }) => outcome === 'answered')
+        ? 'no served model named'
+        : records.length === 0
+          ? 'not measured'
+          : 'no answered response'
       served = 'none'
       failures.push({ model, reason: verdict })
     }
@@ -739,6 +756,11 @@ async function measureReport(
     )
   }
 
+  // This run's result for the models it checked; a failure recorded for another model stays.
+  const checked = new Set([...armModels, graderModel])
+  const probe = {
+    failures: [...ctx.probeFailures.filter(({ model }) => !checked.has(model)), ...failures],
+  }
   const measured = turnRecords.flatMap((record) =>
     record.response?.usage ? [record.response.usage] : [],
   )
@@ -750,31 +772,36 @@ async function measureReport(
     })
     return parsed.success ? [parsed.data] : []
   })
-  if (requests.length === 0) {
-    return [...lines, 'No usage was reported, so there is no estimate.', ...stopLines]
-  }
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
     models: {
       ...ctx.measurement?.models,
-      [options.measureModel]: {
-        prefixCachedOnSecondRequest: requests
-          .slice(1, 2)
-          .some((request) => request.cacheReadTokens > 0),
-        requests,
-      },
+      ...(requests.length === 0
+        ? {}
+        : {
+            [options.measureModel]: {
+              prefixCachedOnSecondRequest: requests
+                .slice(1, 2)
+                .some((request) => request.cacheReadTokens > 0),
+              requests,
+            },
+          }),
     },
     graders: {
       ...ctx.measurement?.graders,
       ...(graderUsage.success ? { [graderModel]: graderUsage.data } : {}),
     },
-    // This run's own result: an earlier run's is never carried over.
-    probe: { failures },
+    probe,
   }
+  // Written even with no usage, so the probe result always stands over an older one: a file with
+  // no measured model sizes nothing (`readMeasurement`), it only records the probe.
   writeFileSync(
     path.join(options.resultsDir, MEASUREMENT_FILE),
     `${JSON.stringify(measurement, null, 2)}\n`,
   )
+  if (requests.length === 0) {
+    return [...lines, 'No usage was reported, so there is no estimate.', ...stopLines]
+  }
   const prefixTokens = Math.max(
     ...requests.map((request) => request.cacheWriteTokens + request.cacheReadTokens),
   )
@@ -1619,7 +1646,7 @@ async function run(
     config,
     cases,
     rubric: readFileSync(path.join(deps.evalDir, 'rubric.md'), 'utf8'),
-    measurement: readMeasurement(options),
+    ...measurementContext(readMeasurement(options)),
     out,
     append: (file, value) => {
       const target = path.join(options.resultsDir, file)
@@ -1692,7 +1719,7 @@ async function run(
     )
     return EXIT_CAP_REACHED
   }
-  const failedProbes = ctx.measurement?.probe?.failures ?? []
+  const failedProbes = ctx.probeFailures
   if ((options.mode === 'smoke' || options.mode === 'sweep') && failedProbes.length > 0) {
     out(
       `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,

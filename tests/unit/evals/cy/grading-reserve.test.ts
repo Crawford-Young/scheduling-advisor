@@ -78,6 +78,7 @@ function maximal(request: ModelRequest): ModelResponse {
     toolCalls: [],
     finishReason: 'stop',
     rawFinishReason: undefined,
+    servedModel: request.model,
     usage: {
       inputTokens: request.estimatedInputTokens,
       outputTokens: request.maxOutputTokens,

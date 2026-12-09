@@ -72,6 +72,7 @@ function maximal(request: ModelRequest): ModelResponse {
     toolCalls: [],
     finishReason: 'stop',
     rawFinishReason: undefined,
+    servedModel: request.model,
     usage: {
       inputTokens: request.estimatedInputTokens,
       outputTokens: request.maxOutputTokens,
@@ -441,7 +442,7 @@ describe('measured reservation', () => {
 
   it('refuses a measurement file that is not one', async () => {
     const m = await measured()
-    writeFileSync(path.join(m.results, 'measurement.json'), '{"version":1,"models":{}}')
+    writeFileSync(path.join(m.results, 'measurement.json'), '{"version":1}')
     const bad = await run(['sweep', ...m.base])
     expect(bad.code).toBe(EXIT_REFUSED)
     expect(bad.lines.at(-1)).toContain('is not a measurement file')
