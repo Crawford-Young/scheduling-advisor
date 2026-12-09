@@ -645,15 +645,21 @@ describe('rate_day', () => {
     })
   })
 
-  it('uses a given zone first, in the spelling Intl resolves', async () => {
-    const answer = await run('rate_day', { date: '2026-12-08', rating: 4, timeZone: 'asia/tokyo' })
+  // A zone the caller picks would move "today": a far-east zone, or an offset
+  // such as +23:59, reaches the person's tomorrow.
+  it.each(['Asia/Tokyo', 'Pacific/Kiritimati', '+23:59', '-23:59', 'UTC'])(
+    'takes no zone of its own, so a caller cannot move today: %s',
+    async (timeZone) => {
+      const answer = await run('rate_day', { date: '2026-12-09', rating: 4, timeZone })
 
-    expect(cores.setDayRatingFor).toHaveBeenCalledWith(
-      USER_A,
-      { date: '2026-12-08', rating: 4 },
-      '2026-12-09',
-    )
-    expect(answer).toMatchObject({ data: { timeZone: 'Asia/Tokyo' } })
+      expect(answer.outcome).toBe('invalid_input')
+      expectNoWrite()
+    },
+  )
+
+  it('has no timeZone key in its input schema', () => {
+    const { shape } = tool('rate_day').inputSchema as unknown as { shape: Record<string, unknown> }
+    expect(Object.keys(shape).sort()).toEqual(['date', 'rating'])
   })
 
   it('falls back to UTC when the actor’s stored zone names none', async () => {
@@ -683,7 +689,6 @@ describe('rate_day', () => {
     ['a rating above the scale', { date: '2026-12-08', rating: 6 }],
     ['a rating that is no whole number', { date: '2026-12-08', rating: 3.5 }],
     ['a date that is no date', { date: '2026-02-30', rating: 3 }],
-    ['a zone Intl does not know', { date: '2026-12-08', rating: 3, timeZone: 'Mars/Phobos' }],
     ['a today of its own', { date: '2026-12-08', rating: 3, today: '2026-12-08' }],
     ['a note', { date: '2026-12-08', rating: 3, note: 'x' }],
   ])('refuses %s', async (_what, args) => {

@@ -16,7 +16,6 @@ import {
   SERIES_UPDATE_ERROR,
 } from '@/lib/schemas/event-bulk'
 import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
-import { resolveTimeZone } from '@/lib/viewer-time-zone'
 import {
   EVENT_HAS_NO_TIME,
   EVENT_NOT_FOUND,
@@ -45,11 +44,9 @@ import type { McpActor } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   UNTRUSTED_REMINDER,
-  ZONE_RULE,
   actorTimeZone,
   coreReply,
   defineTool,
-  timeZoneInput,
   untrustedFieldsOutput,
   type McpTool,
   type ToolAnnotations,
@@ -355,13 +352,12 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'rate_day',
     title: 'Rate day',
-    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again replaces the rating. Today is read in ${ZONE_RULE}.`,
+    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again replaces the rating. Today is read in the person's stored time zone, otherwise in UTC, never in a zone the caller names; the answer's timeZone says which.`,
     scope: 'cybond.checkins',
     annotations: annotations(false, true),
     inputSchema: z.strictObject({
       date: z.iso.date().describe('The local date, YYYY-MM-DD.'),
       rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING).describe('The rating.'),
-      timeZone: timeZoneInput,
     }),
     outputSchema: z.strictObject({
       date: z.string(),
@@ -370,9 +366,9 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       untrustedFields: noFieldsOutput,
     }) satisfies z.ZodType<RateDayResult>,
     call: async (actor, input) => {
-      // The argument, then the actor's stored zone, then UTC. Today is worked
-      // out here on the server and is never a value the caller sends.
-      const timeZone = resolveTimeZone(input.timeZone) ?? actorTimeZone(actor)
+      // The actor's stored zone, then UTC. The tool takes no zone: one the
+      // caller picked would move today, and with it the rating window.
+      const timeZone = actorTimeZone(actor)
       const reply = write(
         await setDayRatingFor(
           actor.userId,
