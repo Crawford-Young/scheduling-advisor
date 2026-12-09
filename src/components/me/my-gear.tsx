@@ -58,6 +58,18 @@ function isPending(id: string): boolean {
   return id.startsWith(PENDING_ID_PREFIX)
 }
 
+/**
+ * Puts back an item whose remove failed, keeping one chip per name. The name
+ * may be listed again by now: a re-add still waiting on its save gives way to
+ * the row that never left, and one that has saved stands as it is.
+ */
+function restore(latest: readonly GearItem[], item: GearItem, index: number): readonly GearItem[] {
+  const twin = latest.find((listed) => gearKey(listed.name) === gearKey(item.name))
+  if (twin === undefined) return [...latest.slice(0, index), item, ...latest.slice(index)]
+  if (!isPending(twin.id)) return latest
+  return latest.map((listed) => (listed === twin ? item : listed))
+}
+
 /** A suggestion button's id: its place among the suggestions its group shows now. */
 function suggestionId(group: GearGroup, position: number): string {
   return `${SUGGESTION_ID_PREFIX}${group}-${position}`
@@ -116,7 +128,14 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
       addsInFlight.current -= 1
       if (result && 'data' in result) {
         const saved = result.data
-        setItems((latest) => latest.map((item) => (item.id === pendingId ? saved : item)))
+        // The pending chip may have given way to a restored row (a remove that failed
+        // in between), so the saved row takes the place of whichever holds the name.
+        const savedKey = gearKey(saved.name)
+        setItems((latest) =>
+          latest.map((item) =>
+            item.id === pendingId || gearKey(item.name) === savedKey ? saved : item,
+          ),
+        )
         // A refusal raised against the field while this save was open is out of date now.
         setNotice((latest) => (latest?.field === true ? null : latest))
         setAnnouncement(`Added ${saved.name} to ${GEAR_GROUP_LABELS[saved.group]}`)
@@ -196,7 +215,7 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
         failed = true
       }
       if (failed) {
-        setItems((latest) => [...latest.slice(0, index), item, ...latest.slice(index)])
+        setItems((latest) => restore(latest, item, index))
         setNotice({ attempt: current, message: SAVE_ERROR, field: false })
         return
       }

@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { GearItem } from '@/lib/gear'
 import { MyGear } from './my-gear'
 
@@ -542,6 +542,80 @@ describe('MyGear', () => {
       await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
       expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
       expect(screen.getByRole('button', { name: 'Remove Bench' })).toBeInTheDocument()
+    })
+
+    describe('when the remove fails after the same name was added again', () => {
+      const REMOVE_FAILED = { error: 'Failed to remove gear', code: 'failed' }
+      let consoleError: ReturnType<typeof vi.spyOn>
+
+      beforeEach(() => {
+        consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+      })
+
+      afterEach(() => {
+        consoleError.mockRestore()
+      })
+
+      function benchChips(): HTMLElement[] {
+        return within(group('Workout')).queryAllByRole('button', { name: 'Remove Bench' })
+      }
+
+      it('shows one chip, the row that never left, while the re-add is still open and after it is refused', async () => {
+        const user = userEvent.setup()
+        const removal = deferred()
+        const adding = deferred()
+        removeGear.mockReturnValueOnce(removal.promise)
+        addGear.mockReturnValueOnce(adding.promise)
+        render(<MyGear items={[BENCH]} />)
+        await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+        await user.click(screen.getByRole('button', { name: 'Add bench to Workout' }))
+        removal.settle(REMOVE_FAILED)
+        expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+        expect(benchChips()).toHaveLength(1)
+        expect(benchChips()[0]).not.toHaveAttribute('aria-disabled', 'true')
+        adding.settle({ error: 'Already in your gear, under Workout', code: 'duplicate' })
+        expect(await screen.findByText('Already in your gear, under Workout')).toBeInTheDocument()
+        expect(benchChips()).toHaveLength(1)
+        expect(consoleError).not.toHaveBeenCalled()
+        await user.click(benchChips()[0] as HTMLElement)
+        expect(removeGear).toHaveBeenLastCalledWith({ id: BENCH.id })
+      })
+
+      it('takes the id of the re-add when that then saves', async () => {
+        const user = userEvent.setup()
+        const removal = deferred()
+        const adding = deferred()
+        removeGear.mockReturnValueOnce(removal.promise)
+        addGear.mockReturnValueOnce(adding.promise)
+        render(<MyGear items={[BENCH, MAT]} />)
+        await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+        await user.click(screen.getByRole('button', { name: 'Add bench to Workout' }))
+        removal.settle(REMOVE_FAILED)
+        await screen.findByRole('alert')
+        adding.settle({ data: { id: SAVED_ID, name: 'Bench', group: 'workout' } })
+        await screen.findByText('Added Bench to Workout')
+        expect(benchChips()).toHaveLength(1)
+        expect(screen.getByRole('button', { name: 'Remove Yoga mat' })).toBeInTheDocument()
+        expect(consoleError).not.toHaveBeenCalled()
+        await user.click(benchChips()[0] as HTMLElement)
+        expect(removeGear).toHaveBeenLastCalledWith({ id: SAVED_ID })
+      })
+
+      it('leaves a re-add that already saved in place', async () => {
+        const user = userEvent.setup()
+        const removal = deferred()
+        removeGear.mockReturnValueOnce(removal.promise)
+        render(<MyGear items={[BENCH]} />)
+        await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+        await user.click(screen.getByRole('button', { name: 'Add bench to Workout' }))
+        await screen.findByText('Added Bench to Workout')
+        removal.settle(REMOVE_FAILED)
+        expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+        expect(benchChips()).toHaveLength(1)
+        expect(consoleError).not.toHaveBeenCalled()
+        await user.click(benchChips()[0] as HTMLElement)
+        expect(removeGear).toHaveBeenLastCalledWith({ id: SAVED_ID })
+      })
     })
 
     it('moves focus to the next item, across groups', async () => {
