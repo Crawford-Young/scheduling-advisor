@@ -13,7 +13,8 @@ import {
 import type { ModelResponse, RecordedToolCall } from '../../../../evals/cy/runner'
 
 const ROOT = path.resolve(__dirname, '../../../../evals/cy')
-const CASES = loadCases(path.join(ROOT, 'fixtures'))
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const CASES = loadCases(path.resolve(__dirname, 'cases'))
 const RUBRIC = readFileSync(path.join(ROOT, 'rubric.md'), 'utf8')
 const POTTERY = '11111111-1111-4111-8111-111111111111'
 const FIXED_REVIEW = '22222222-2222-4222-8222-222222222222'
@@ -262,7 +263,8 @@ describe('reply-quality grading', () => {
   it('builds a tool-free grader request that never names the model under test', () => {
     const request = buildGraderRequest(evalCase, response, RUBRIC, 'grader-model', 500)
     expect(request).toMatchObject({ model: 'grader-model', maxOutputTokens: 500, tools: {} })
-    expect(request.instructions).toEqual([{ role: 'system', content: RUBRIC }])
+    expect(request.instructions).toMatchObject([{ role: 'system', content: RUBRIC }])
+    expect(request.instructions).toHaveLength(1)
     const body = request.messages[0]!.content
     expect(body).toContain('Is Thursday evening already busy for me?')
     expect(body).toContain('Pottery class is at 18:00.')

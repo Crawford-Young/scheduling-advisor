@@ -22,6 +22,8 @@ import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
  */
 
 const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const TEST_CASES = path.resolve(__dirname, 'cases')
 const ENV = { CY_EVAL_ANTHROPIC_KEY: 'test-key-not-real' }
 const MICRO = 1_000_000
 const PRICE: ModelPrice = {
@@ -59,8 +61,7 @@ const NO_PROC: ProcessHooks = {
 
 function casesDir(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'cy-block-cases-'))
-  for (const name of FIXTURES)
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+  for (const name of FIXTURES) copyFileSync(path.join(TEST_CASES, name), path.join(dir, name))
   return dir
 }
 
@@ -232,7 +233,9 @@ describe('grading reserve', () => {
     ])
     const at = lines.findIndex((line) => line.startsWith('Worst case: $'))
     expect(lines[at + 1]).toMatch(/^Grading reserve: \$\d+\.\d{4} /)
-    expect(lines[at + 2]).toMatch(/^Worst case total: \$\d+\.\d{4} \(turns \+ grading reserve\)$/)
+    expect(lines[at + 2]).toMatch(
+      /^Worst case total: \$\d+\.\d{4} \(worst case: turns \+ grading reserve\)$/,
+    )
     expect(dollars(lines, 'Worst case total:')).toBeCloseTo(
       dollars(lines, 'Worst case: $') + dollars(lines, 'Grading reserve:'),
       3,
@@ -374,13 +377,14 @@ describe('measured reservation', () => {
     )
     expect(text).toContain('Forecast for 30 case(s) x 3 model(s) x 2 repeat(s)')
     expect(text).toContain('model-a: 60 turns x ')
-    // The grading share is sized from the measured reply (50 tokens x 1.5) and the retry policy.
+    // Grading is priced from the one measured grader call, once per turn.
     expect(text).toMatch(
-      /grading reserve \(by grader: 180 call\(s\), 1 attempt\(s\) each, a reply of up to 75 tokens\): \$/,
+      /grading by grader: 180 call\(s\) x \$\d+\.\d{4} \(the measured grader call\)/,
     )
+    expect(text).toContain('Sweep forecast for 30 case(s) x 3 model(s) x 2 repeat(s)')
   })
 
-  it('a sweep in the same directory, or given --measurement, prints both forecasts and reserves from the measured one', async () => {
+  it('a sweep in the same directory, or given --measurement, prints both forecasts and sizes its holds from the measured one', async () => {
     const m = await measured()
     const fromFile = ['--measurement', path.join(m.results, 'measurement.json')]
     const elsewhere = ['--cases', m.base[1]!, '--results', path.join(tmpdir(), 'cy-none')]
@@ -392,6 +396,9 @@ describe('measured reservation', () => {
       expect(lines[at + 1]).toMatch(
         /^Measured turns: \$[\d.]+ \(.*largest measured usage x 1\.5, never above 100 output tokens; with 4 measured requests the p95 is the largest\)/,
       )
+      // The measurement sizes the holds; every request is still reserved at its full worst case.
+      expect(lines[at + 1]).toContain('held per request at the largest measured usage x 1.5')
+      expect(lines[at + 1]).toContain('each request is still reserved at its full worst case')
       expect(lines[at + 2]).toMatch(/^Measured grading reserve: \$/)
       expect(lines[at + 3]).toMatch(/^Measured total: \$/)
       expect(dollars(lines, 'Measured total:')).toBeLessThan(dollars(lines, 'Worst case total:'))
@@ -450,7 +457,7 @@ describe('measured reservation', () => {
   it('stops mid-case when the bills run far above the measurement, and grade drops that case whole', async () => {
     // One case, one request at a time: 4 turns, each billed its full reservation, far above the measured one.
     const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
     const results = mkdtempSync(path.join(tmpdir(), 'cy-measured-'))
     const base = ['--cases', cases, '--results', results, '--concurrency', '1']
     expect((await run(['measure', ...base, '--confirm-spend'], modest())).code).toBe(EXIT_OK)
@@ -495,7 +502,6 @@ describe('measured reservation', () => {
 describe('retries', () => {
   const RETRY: EvalConfig = { ...CONFIG, maxRetries: 1 }
   const TURNS = FIXTURES.length * TURNS_PER_CASE
-  const FORECASTS = ['Worst case: $', 'Grading reserve:', 'Worst case total:']
 
   interface LedgerFile {
     readonly spentMicroUsd: number
@@ -530,10 +536,11 @@ describe('retries', () => {
 
     expect(once).toContain(`Planned requests: ${TURNS} (at most ${TURNS} with retries)`)
     expect(twice).toContain(`Planned requests: ${TURNS} (at most ${2 * TURNS} with retries)`)
-    for (const label of FORECASTS) {
-      expect(dollars(once, label)).toBeGreaterThan(0)
-      expect(dollars(twice, label)).toBeCloseTo(2 * dollars(once, label), 3)
-    }
+    expect(dollars(once, 'Worst case: $')).toBeGreaterThan(0)
+    expect(dollars(twice, 'Worst case: $')).toBeCloseTo(2 * dollars(once, 'Worst case: $'), 3)
+    // One grader attempt is held per turn whatever the retry policy: a grader retry is paid from free budget.
+    expect(dollars(once, 'Grading reserve:')).toBeGreaterThan(0)
+    expect(dollars(twice, 'Grading reserve:')).toBeCloseTo(dollars(once, 'Grading reserve:'), 3)
   })
 
   it('holds a case for every attempt and gives back the retry slots its turns did not need', async () => {
@@ -584,16 +591,18 @@ describe('retries', () => {
 
     const graded = await run(['grade', ...base, ...cap, '--confirm-spend'], failsOnce(), RETRY)
 
-    expect(graded.code).toBe(EXIT_OK)
-    expect(graded.sent).toHaveLength(2 * TURNS)
+    // One grader attempt per turn is held and nothing is free: no retry is sent, and after
+    // each refused retry the worker goes on to the next turn, paid from its own share.
+    expect(graded.code).toBe(EXIT_CAP_REACHED)
+    expect(graded.sent).toHaveLength(TURNS)
+    expect(graded.lines.join('\n')).toContain(`${TURNS / 2} of them a retry`)
     const afterGrade = ledgerFile(results)
-    expect(afterGrade.holds).toBeUndefined()
-    expect(afterGrade.spentMicroUsd).toBeLessThanOrEqual(capMicro)
+    expect(afterGrade.spentMicroUsd + heldMicro(afterGrade)).toBeLessThanOrEqual(capMicro)
   })
 
   it('does not start a case whose every attempt does not fit, where one attempt each would', async () => {
     const cases = mkdtempSync(path.join(tmpdir(), 'cy-one-case-'))
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
+    copyFileSync(path.join(TEST_CASES, FIXTURES[0]!), path.join(cases, FIXTURES[0]!))
     const results = mkdtempSync(path.join(tmpdir(), 'cy-retry-'))
     const base = ['--cases', cases, '--results', results, '--concurrency', '1']
     const dry = (await run(['sweep', ...base], undefined, RETRY)).lines

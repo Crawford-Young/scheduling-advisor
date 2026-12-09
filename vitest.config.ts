@@ -17,6 +17,7 @@ export default defineConfig({
         'evals/cy/run.mjs',
         'evals/cy/export-chats.mjs',
         'evals/cy/fixtures/**',
+        'evals/cy/rubric.md',
         'src/app/**',
         'src/components/providers/**',
         'src/auth.ts',

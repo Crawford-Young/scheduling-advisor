@@ -1,5 +1,15 @@
+import { getTableName } from 'drizzle-orm'
+import { getTableConfig } from 'drizzle-orm/pg-core'
 import * as schema from '@/db/schema'
-import { events, conversations, eventSeries, calendarPrefs, friendships, users } from '@/db/schema'
+import {
+  events,
+  conversations,
+  eventSeries,
+  calendarPrefs,
+  friendships,
+  userGear,
+  users,
+} from '@/db/schema'
 
 it('no longer exports the retired activities table (habits slice 2, migration 0028)', () => {
   expect('activities' in schema).toBe(false)
@@ -107,4 +117,36 @@ it('friendships carries the pair, status, and timestamps', () => {
 it('users carries the nullable rename-limit stamp column', () => {
   expect(users.lastUsernameChangeAt).toBeDefined()
   expect(users.lastUsernameChangeAt.notNull).toBe(false)
+})
+
+it('userGear carries the owner, both name forms, the group enum and a timestamptz stamp', () => {
+  expect(getTableName(userGear)).toBe('user_gear')
+  expect(userGear.id.primary).toBe(true)
+  expect(userGear.id.hasDefault).toBe(true)
+  expect(userGear.userId.notNull).toBe(true)
+  expect(userGear.name.notNull).toBe(true)
+  expect(userGear.nameKey.notNull).toBe(true)
+  expect(userGear.nameKey.name).toBe('name_key')
+  expect(userGear.activityGroup.notNull).toBe(true)
+  expect(userGear.activityGroup.name).toBe('activity_group')
+  expect(userGear.activityGroup.enumValues).toEqual(['workout', 'stretch', 'read', 'code', 'other'])
+  expect(userGear.createdAt.notNull).toBe(true)
+  expect(userGear.createdAt.hasDefault).toBe(true)
+  expect(userGear.createdAt.getSQLType()).toBe('timestamp with time zone')
+})
+
+it('userGear is unique per user and name key, checks its bounds and cascades with the user', () => {
+  const config = getTableConfig(userGear)
+  expect(
+    config.uniqueConstraints.map((u) => [u.name, u.columns.map((column) => column.name)]),
+  ).toEqual([['user_gear_user_name_key_unique', ['user_id', 'name_key']]])
+  expect(config.checks.map((c) => c.name).sort()).toEqual([
+    'user_gear_activity_group_valid',
+    'user_gear_name_key_length',
+    'user_gear_name_length',
+  ])
+  expect(config.foreignKeys).toHaveLength(1)
+  const [foreignKey] = config.foreignKeys
+  expect(foreignKey?.onDelete).toBe('cascade')
+  expect(foreignKey?.reference().foreignTable).toBe(users)
 })

@@ -29,7 +29,7 @@ vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
 }))
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
-vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
@@ -80,6 +80,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { revalidatePath } from 'next/cache'
+import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
 import {
   SERIES_DAYS_ERROR,
@@ -465,7 +466,12 @@ describe('updateSeriesOccurrences — the series rule', () => {
       )
       .mockImplementationOnce(() => Promise.reject(failure))
     expect(await updateSeriesOccurrences(MOVE)).toEqual({ error: SERIES_UPDATE_ERROR })
-    expect(reportError).toHaveBeenCalledWith(failure)
+    // The class name only, never the error: its message can carry the title.
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: expect.any(String), seriesId: expect.any(String), errorName: 'Error' },
+      'Series row update failed after its occurrences changed',
+    )
+    expect(reportError).not.toHaveBeenCalled()
     // The occurrences did move: the calendar still refreshes.
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')

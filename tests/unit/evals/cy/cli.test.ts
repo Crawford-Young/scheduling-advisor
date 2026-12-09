@@ -6,6 +6,8 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -44,9 +46,11 @@ const PRICE: ModelPrice = {
   cacheWritePerMTok: 200,
   cacheReadPerMTok: 100,
 }
+/** Roomy enough for the worst case of the shipped request shape (every tool, the full prompt) at the test prices. */
+const CAP_USD = 300
 const CONFIG: EvalConfig = {
   ...EVAL_CONFIG,
-  capUsd: 100,
+  capUsd: CAP_USD,
   maxOutputTokens: 100,
   graderMaxOutputTokens: 100,
   concurrency: 2,
@@ -62,7 +66,8 @@ const SWEEP_TURNS = 8
 /** The cases `twoCases` copies. */
 const TWO_CASES = 2
 /** What `measure` sends, whatever the case set. */
-const MEASURE_REQUESTS = 4
+/** Four turn requests and the one grader request. */
+const MEASURE_REQUESTS = 5
 /** One try and every retry of a request under the shipped config. */
 const SHIPPED_ATTEMPTS = 1 + EVAL_CONFIG.maxRetries
 /** The case files that ship, counted from the directory: the tests below hold for any number. */
@@ -101,10 +106,13 @@ const NO_PROC: ProcessHooks = {
 const GOOD_GRADE = '{"grounded":5,"responsive":4,"concise":4,"protocol":5,"rationale":"Fine."}'
 const YOGA = { title: 'Yoga', date: '2031-03-17', start: '07:00', end: '08:00' }
 
+/** Test-only copies of cases: a change to the shipped fixtures moves nothing pinned here. */
+const TEST_CASES = path.resolve(__dirname, 'cases')
+
 function twoCases(): string {
   const dir = mkdtempSync(path.join(tmpdir(), 'cy-cli-cases-'))
   for (const name of ['plain-advice-no-tool.json', 'propose-event-weekly.json']) {
-    copyFileSync(path.join(EVAL_DIR, 'fixtures', name), path.join(dir, name))
+    copyFileSync(path.join(TEST_CASES, name), path.join(dir, name))
   }
   return dir
 }
@@ -239,8 +247,10 @@ describe('cy-eval: nothing is sent without clearance', () => {
       expect(h.sent).toEqual([])
       expect(h.keysGiven).toEqual([])
       expect(existsSync(h.results)).toBe(false)
-      expect(h.output()).toContain(`Planned requests: ${mode === 'measure' ? 4 : SWEEP_TURNS}`)
-      expect(h.output()).toContain('Cap: $100.0000')
+      expect(h.output()).toContain(
+        `Planned requests: ${mode === 'measure' ? MEASURE_REQUESTS : SWEEP_TURNS}`,
+      )
+      expect(h.output()).toContain('Cap: $300.0000')
       expect(h.output()).toMatch(/Worst case: \$\d+\.\d{4}/)
       expect(h.output()).toContain('Dry run')
     },
@@ -271,7 +281,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
   it('lets --cap-usd lower the configured cap but never raise it', async () => {
     const h = harness()
 
-    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '100.01'])).toBe(EXIT_REFUSED)
+    expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '300.01'])).toBe(EXIT_REFUSED)
     expect(h.output()).toContain('may only lower')
     expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', 'lots'])).toBe(EXIT_REFUSED)
     expect(await h.run(['sweep', '--confirm-spend', '--cap-usd', '0'])).toBe(EXIT_REFUSED)
@@ -307,6 +317,152 @@ describe('cy-eval: nothing is sent without clearance', () => {
     expect(lines).toContain(`Cases: 1 from ${path.join(evalDir, 'fixtures')}`)
     expect(lines.join('\n')).toContain(`spent so far in ${path.join(evalDir, 'results')}`)
     expect(existsSync(path.join(evalDir, 'results'))).toBe(false)
+  })
+
+  describe('a spending run keeps its results outside the repository', () => {
+    const REPO_ROOT = path.resolve(EVAL_DIR, '..', '..')
+
+    async function confirmed(
+      mode: (typeof SPENDING_MODES)[number],
+      results: readonly string[],
+    ): Promise<{ code: number; lines: string[]; clients: number }> {
+      const lines: string[] = []
+      let clients = 0
+      const code = await main({
+        argv: [mode, '--confirm-spend', '--cases', twoCases(), ...results],
+        env: ENV,
+        out: (line) => lines.push(line),
+        createClient: () => {
+          clients += 1
+          throw new Error('no client may be built')
+        },
+        config: CONFIG,
+        evalDir: EVAL_DIR,
+        proc: NO_PROC,
+      })
+      return { code, lines, clients }
+    }
+
+    it.each(SPENDING_MODES)(
+      '%s refuses the default, a directory in the repository and a link into it',
+      async (mode) => {
+        const inside = path.join(REPO_ROOT, `cy-results-${mode}-never-created`)
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(EVAL_DIR, link)
+
+        for (const results of [[], ['--results', inside], ['--results', path.join(link, 'out')]]) {
+          const { code, lines, clients } = await confirmed(mode, results)
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toMatch(
+            /^Refused: --results .* is inside the repository at .*: a spending run keeps its ledger and records outside it/,
+          )
+          expect(clients).toBe(0)
+        }
+        expect(existsSync(inside)).toBe(false)
+        expect(existsSync(path.join(EVAL_DIR, 'results'))).toBe(false)
+        expect(existsSync(path.join(EVAL_DIR, 'out'))).toBe(false)
+      },
+    )
+
+    it.each(SPENDING_MODES)(
+      '%s refuses a directory in any checkout above a nested worktree, links resolved',
+      async (mode) => {
+        // <main>/.git, and a worktree at <main>/.claude/worktrees/wt with its own .git file.
+        const main_ = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-main-')))
+        mkdirSync(path.join(main_, '.git'))
+        const worktree = path.join(main_, '.claude', 'worktrees', 'wt')
+        const evalDir = path.join(worktree, 'evals', 'cy')
+        mkdirSync(evalDir, { recursive: true })
+        copyFileSync(path.join(EVAL_DIR, 'rubric.md'), path.join(evalDir, 'rubric.md'))
+        writeFileSync(path.join(worktree, '.git'), `gitdir: ${main_}/.git/worktrees/wt\n`)
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(main_, link)
+
+        for (const results of [path.join(main_, 'cy-out'), path.join(link, 'cy-out')]) {
+          const lines: string[] = []
+          let clients = 0
+          const code = await main({
+            argv: [mode, '--confirm-spend', '--cases', twoCases(), '--results', results],
+            env: ENV,
+            out: (line) => lines.push(line),
+            createClient: () => {
+              clients += 1
+              throw new Error('no client may be built')
+            },
+            config: CONFIG,
+            evalDir,
+            proc: NO_PROC,
+          })
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toBe(
+            `Refused: --results ${results} is inside the repository at ${main_}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+          )
+          expect(clients).toBe(0)
+          expect(existsSync(results)).toBe(false)
+        }
+      },
+    )
+
+    it.each(SPENDING_MODES)(
+      '%s refuses a directory in or at any checkout above the results target, links resolved',
+      async (mode) => {
+        // A checkout unrelated to this one: a sibling, not above evals/cy.
+        const sibling = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-sibling-')))
+        mkdirSync(path.join(sibling, '.git'))
+        // A results directory that is itself a linked worktree (a `.git` file).
+        const worktree = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-self-')))
+        writeFileSync(path.join(worktree, '.git'), 'gitdir: /not/a/real/path\n')
+        const link = path.join(mkdtempSync(path.join(tmpdir(), 'cy-cli-link-')), 'link')
+        symlinkSync(sibling, link)
+
+        for (const [results, root] of [
+          [path.join(sibling, 'a', 'b', 'cy-out'), sibling],
+          [path.join(link, 'cy-out'), sibling],
+          [worktree, worktree],
+        ] as const) {
+          const { code, lines, clients } = await confirmed(mode, ['--results', results])
+
+          expect(code).toBe(EXIT_REFUSED)
+          expect(lines.at(-1)).toBe(
+            `Refused: --results ${results} is inside the repository at ${root}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+          )
+          expect(clients).toBe(0)
+        }
+        expect(existsSync(path.join(sibling, 'a'))).toBe(false)
+        expect(existsSync(path.join(sibling, 'cy-out'))).toBe(false)
+      },
+    )
+
+    it('a spending run may write under a home directory that holds no checkout', async () => {
+      const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'cy-cli-home-')))
+      const results = path.join(home, 'cy-eval-results', 'run-1')
+
+      const { lines, clients } = await confirmed('sweep', ['--results', results])
+
+      expect(lines.join('\n')).not.toMatch(/is inside the repository/)
+      expect(clients).toBe(1)
+    })
+
+    it('a dry run may still read a directory in the repository', async () => {
+      const lines: string[] = []
+
+      const code = await main({
+        argv: ['sweep', '--cases', twoCases(), '--results', path.join(REPO_ROOT, 'cy-dry-never')],
+        env: {},
+        out: (line) => lines.push(line),
+        createClient: () => {
+          throw new Error('a dry run builds no client')
+        },
+        config: CONFIG,
+        evalDir: EVAL_DIR,
+        proc: NO_PROC,
+      })
+
+      expect(code).toBe(EXIT_OK)
+      expect(lines.at(-1)).toMatch(/^Dry run: /)
+    })
   })
 
   it('with a config whose prices are unfilled refuses and creates nothing', async () => {
@@ -444,10 +600,16 @@ describe('cy-eval measure', () => {
     expect(await h.run(['measure', '--confirm-spend', '--model', 'model-b'])).toBe(EXIT_OK)
 
     expect(h.keysGiven).toEqual([KEY])
-    expect(h.sent).toHaveLength(4)
+    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(4)
+    expect(h.sent.filter(isGrader)).toHaveLength(1)
     expect(h.maxInFlight).toBe(1)
-    expect(new Set(h.sent.map((request) => request.model))).toEqual(new Set(['model-b']))
-    expect(new Set(h.sent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(1)
+    const turnsSent = h.sent.filter((request) => !isGrader(request))
+    expect(new Set(turnsSent.map((request) => request.model))).toEqual(new Set(['model-b']))
+    expect(new Set(turnsSent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(
+      1,
+    )
+    // The grader request comes last, after the replies it can grade exist.
+    expect(h.sent.findIndex(isGrader)).toBe(4)
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
     expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
     expect(h.output()).toContain(
@@ -456,8 +618,9 @@ describe('cy-eval measure', () => {
     // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
     expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
     expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
-    expect(h.jsonl('measure.jsonl')).toHaveLength(4)
-    expect(h.ledger().entries).toHaveLength(4)
+    // One line per request sent: the four turns and the grader request.
+    expect(h.jsonl('measure.jsonl')).toHaveLength(MEASURE_REQUESTS)
+    expect(h.ledger().entries).toHaveLength(MEASURE_REQUESTS)
   })
 
   it('labels which part of the estimate is measured and which is a worst-case ceiling', async () => {
@@ -470,7 +633,7 @@ describe('cy-eval measure', () => {
     const grading = h
       .output()
       .match(
-        /^ {2}grading reserve \(by grader: 8 call\(s\), 1 attempt\(s\) each, a reply of up to 75 tokens\): \$(\d+\.\d{4})$/m,
+        /^ {2}grading by grader: 8 call\(s\) x \$\d+\.\d{4} \(the measured grader call\) = \$(\d+\.\d{4})$/m,
       )
     expect(grading).not.toBeNull()
     const ceiling = Number(grading![1])
@@ -478,11 +641,14 @@ describe('cy-eval measure', () => {
     const total = h
       .output()
       .match(
-        /^Estimated total: \$(\d+\.\d{4}) = \$5\.2800 measured \+ \$(\d+\.\d{4}) grading reserve, against the cap of \$100\.0000 \(\$2\.6400 spent so far\): fits$/m,
+        /^Expected spend: \$(\d+\.\d{4}) \(measured: the mean measured usage, every request sent once; /m,
       )
     expect(total).not.toBeNull()
-    expect(Number(total![2])).toBe(ceiling)
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
+    expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
+    expect(h.output()).toMatch(
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
+    )
   })
 
   it('says so when the prefix did not cache or no usage came back', async () => {
@@ -522,7 +688,9 @@ describe('cy-eval measure', () => {
 
     // 1000 turns per model at $0.66 is far past the cap on its own.
     expect(h.output()).toContain('model-a: 1000 turns x $0.6600 = $660.0000')
-    expect(h.output()).toMatch(/against the cap of \$100\.0000 .*: does NOT fit$/m)
+    expect(h.output()).toMatch(
+      /^Sweep fit: measured total \$\d+\.\d{4} .* against the cap of \$300\.0000: does NOT fit$/m,
+    )
   })
 })
 
@@ -747,7 +915,7 @@ describe('cy-eval: consecutive failures stop the run', () => {
     })
     expect(await down.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
     expect(down.sent).toHaveLength(3)
-    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 1 request')
+    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 2 request')
 
     const h = harness((request) => {
       if (isGrader(request)) throw new Error('grader gone')

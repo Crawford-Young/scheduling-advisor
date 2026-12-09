@@ -647,8 +647,28 @@ describe('scrub rules', () => {
 describe('scrub time', () => {
   /** One unbroken line of this many characters per case. */
   const HOSTILE_LENGTH = 1_048_576
-  /** Well under a second: a rule that rescans the line from every position takes minutes here. */
-  const BUDGET_MS = 500
+  /**
+   * Twice the input may take this many times as long: linear work doubles, a
+   * rule that rescans the line from every position quadruples (and takes
+   * minutes at this length). A ratio holds on a loaded machine, where a fixed
+   * number of milliseconds does not.
+   */
+  const MAX_GROWTH = 3
+  /** Timer noise allowed on top, so a half that runs in a few milliseconds cannot fail the ratio. */
+  const SLACK_MS = 50
+  const RUNS = 2
+
+  /** The fastest of a few runs: the one least disturbed by whatever else the machine is doing. */
+  function fastest(line: string): number {
+    let best = Number.POSITIVE_INFINITY
+    for (let run = 0; run < RUNS; run += 1) {
+      const scrubber = createScrubber(IDENTITY)
+      const started = performance.now()
+      scrubber.scrub(line, FIXED_SHIFT_DAYS)
+      best = Math.min(best, performance.now() - started)
+    }
+    return best
+  }
 
   function repeated(unit: string): string {
     return unit.repeat(Math.ceil(HOSTILE_LENGTH / unit.length))
@@ -676,13 +696,11 @@ describe('scrub time', () => {
     ['name parts and joiners', repeated('robin-quill,')],
     ['words of marks', repeated('é.-_')],
   ])('scrubs a long hostile line of %s in linear time', (_label, line) => {
-    const scrubber = createScrubber(IDENTITY)
-    const started = performance.now()
-    const scrubbed = scrubber.scrub(line, FIXED_SHIFT_DAYS)
-    const elapsed = performance.now() - started
+    const half = fastest(line.slice(0, line.length / 2))
+    const whole = fastest(line)
 
-    expect(scrubbed.length).toBeGreaterThan(0)
-    expect(elapsed).toBeLessThan(BUDGET_MS)
+    expect(createScrubber(IDENTITY).scrub(line, FIXED_SHIFT_DAYS).length).toBeGreaterThan(0)
+    expect(whole).toBeLessThan(half * MAX_GROWTH + SLACK_MS)
   })
 })
 

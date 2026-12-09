@@ -64,8 +64,22 @@ export interface EvalTask {
   readonly request: ModelRequest
   /** The block (a sweep: the case) the task belongs to: none of a block is sent before all of it is held. */
   readonly block?: string
-  /** The hold each attempt is paid from; `releaseUnused` gives back the attempts a finished task did not need. */
-  readonly draw?: HoldDraw & { readonly releaseUnused: boolean }
+  /**
+   * The hold each attempt is paid from; `releaseUnused` gives back the attempts
+   * a finished task did not need, or did not send because a retry was refused.
+   * With `firstAttemptOnly` the hold covers one attempt: a retry draws nothing
+   * from it and must fit in free budget.
+   */
+  readonly draw?: HoldDraw & {
+    readonly releaseUnused: boolean
+    readonly firstAttemptOnly?: boolean
+  }
+  /**
+   * Builds the request when the task is reached, from what the run has
+   * recorded so far; `request` is then only what a dry run prices. Null: the
+   * task is not sent and leaves no record.
+   */
+  readonly resolveRequest?: (records: readonly TaskRecord[]) => ModelRequest | null
 }
 
 export interface TaskRecord {
@@ -103,8 +117,13 @@ export interface RunOutcome {
   readonly records: readonly TaskRecord[]
   /** Requests actually sent, retries included. */
   readonly sent: number
-  /** True when tasks were left unsent because the spend cap was reached. */
+  /** True when tasks were left unsent, or a retry was not sent, because the spend cap was reached. */
   readonly stoppedByCap: boolean
+  /**
+   * Of the tasks left unsent at the cap, the ones whose first attempt had failed:
+   * a retry that did not fit. Each such task is left for a later run, never re-sent in this one.
+   */
+  readonly retriesNotSent: number
   /** True when the circuit breaker ended the run: tasks may be unsent, and no retry was owed. */
   readonly stoppedByFailures: boolean
   /** The consecutive-failure limit this run used. */
@@ -123,14 +142,22 @@ export interface RunOutcome {
   readonly aborted?: string
 }
 
+/** A task whose reservation was refused at `refusedAttempt`: that attempt was not sent. */
+interface Refused {
+  readonly refusedAttempt: number
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
 /**
  * Runs the tasks through the client, at most `concurrency` at once. Every
- * request, retries included, is reserved in the ledger first; a worker whose
- * reservation is refused sends nothing, puts its task back and stops. The run
+ * request, retries included, is reserved in the ledger first; a refused
+ * reservation sends nothing. A task refused at its first attempt goes back on
+ * the queue and its worker stops; one refused at a retry is final for the run,
+ * so it is never started again at attempt 1 from another task's share, and its
+ * worker goes on to the next task, which may have a hold of its own. The run
  * ends when the queue is empty, every worker has been refused, or the circuit
  * breaker trips: after `maxConsecutiveFailures` failed requests in a row no
  * task is started and no retry is sent; requests already in flight are still
@@ -155,6 +182,7 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   let failure: { readonly error: unknown } | undefined
   const started = new Set<string>()
   let blockRefused = false
+  let retriesNotSent = 0
 
   /** Settles a request; a bill above its reservation is kept as the reason the run ends. */
   function settle(reservation: Reservation, usage: TokenUsage | undefined): void {
@@ -164,17 +192,23 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     if (reservedMicroUsd !== undefined) overrun ??= { ...entry, reservedMicroUsd }
   }
 
-  async function runTask(task: EvalTask): Promise<TaskRecord | null> {
-    const { request } = task
+  /** A record, or the attempt whose reservation was refused: nothing was sent for it. */
+  async function runTask(task: EvalTask, request: ModelRequest): Promise<TaskRecord | Refused> {
     for (let attempt = 1; ; attempt += 1) {
       const reservation = ledger.reserve(
         request.model,
         task.key,
         request.estimatedInputTokens,
         request.maxOutputTokens,
-        task.draw,
+        attempt > 1 && task.draw?.firstAttemptOnly ? undefined : task.draw,
       )
-      if (reservation === null) return null
+      if (reservation === null) {
+        // A refused first attempt goes back for a worker that finds room; a refused
+        // retry is final for this run, so no worker restarts the task at attempt 1.
+        if (attempt > 1) retriesNotSent += 1
+        else queue.unshift(task)
+        return { refusedAttempt: attempt }
+      }
       sent += 1
       const base = { key: task.key, meta: task.meta, model: request.model, attempts: attempt }
       const startedAt = Date.now()
@@ -200,12 +234,19 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
     }
   }
 
+  /** Gives back the share of the attempts a finished task did not send; never a sibling's share. */
+  function releaseUnused({ draw }: EvalTask, attemptsSent: number): void {
+    if (!draw?.releaseUnused) return
+    const unused = maxRetries + 1 - attemptsSent
+    ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
+  }
+
   async function worker(): Promise<void> {
     try {
       while (!tripped && !overrun && !failure) {
         const task = queue.shift()
         if (task === undefined) return
-        const { block, draw } = task
+        const { block } = task
         if (block !== undefined && !started.has(block)) {
           // Blocks are queued in order, so nothing behind a refused block has started either.
           blockRefused ||= !options.startBlock!(block)
@@ -215,15 +256,18 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
           }
           started.add(block)
         }
-        const record = await runTask(task)
-        if (record === null) {
-          queue.unshift(task)
-          return
+        const request = task.resolveRequest ? task.resolveRequest(records) : task.request
+        if (request === null) continue
+        const record = await runTask(task, request)
+        if ('refusedAttempt' in record) {
+          // A refused first attempt is back on the queue: this worker has no room and stops.
+          if (record.refusedAttempt === 1) return
+          // A refused retry is final for its task: its own unused attempts go back, and the
+          // next task may have a hold of its own.
+          releaseUnused(task, record.refusedAttempt - 1)
+          continue
         }
-        if (draw?.releaseUnused) {
-          const unused = maxRetries + 1 - record.attempts
-          ledger.releaseHold(draw.kind, draw.label, unused * draw.plannedMicroUsd)
-        }
+        releaseUnused(task, record.attempts)
         records.push(record)
         await onRecord?.(record)
       }
@@ -236,7 +280,8 @@ export async function runTasks(options: RunOptions): Promise<RunOutcome> {
   return {
     records,
     sent,
-    stoppedByCap: queue.length > 0 && !tripped && !overrun && !failure,
+    stoppedByCap: queue.length + retriesNotSent > 0 && !tripped && !overrun && !failure,
+    retriesNotSent,
     stoppedByFailures: tripped,
     failureLimit,
     ...(overrun ? { overrun } : {}),

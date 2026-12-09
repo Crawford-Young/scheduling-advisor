@@ -152,7 +152,7 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
         <Row
           label="Auto-delete events"
           htmlFor="ttl-enabled"
-          description="Pending one-off events are deleted this many days after they end. Completed events are kept."
+          description="A pending event with an end time is deleted this many days after it ends, unless it is tracked, fixed or a goal's done event."
           trailing={
             <Switch
               id="ttl-enabled"

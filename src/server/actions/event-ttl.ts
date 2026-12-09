@@ -14,7 +14,8 @@ type DeleteExpiredEventsResult = { data: { deleted: number } } | { error: unknow
  * Deletes the current user's still-pending, UNTRACKED events (`tracked =
  * false`) whose endAt is more than calendarPrefs.ttlDays days in the past.
  * Completed events and every habit occurrence (`tracked = true`) are never
- * touched, and neither is an event a goal names as its done event. An
+ * touched, and neither is a fixed event (`fixed = true`) or an event a goal
+ * names as its done event. An
  * untracked series' occurrences are eligible like any other untracked event.
  */
 export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> {
@@ -36,6 +37,9 @@ export async function deleteExpiredEvents(): Promise<DeleteExpiredEventsResult> 
       and(
         eq(events.userId, session.user.id),
         eq(events.tracked, false),
+        // A fixed event changes only on the person's own confirmation, so no
+        // automatic path deletes one.
+        eq(events.fixed, false),
         ne(events.status, 'completed'),
         isNotNull(events.endAt),
         lt(events.endAt, cutoff),

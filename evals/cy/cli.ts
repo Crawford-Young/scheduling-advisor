@@ -1,4 +1,12 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  appendFileSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
@@ -31,6 +39,7 @@ import {
   type SpendLedger,
   worstCaseMicroUsd,
 } from './ledger'
+import { KEY_CHECK_MODE, runKeyCheck } from './key-check'
 import { PROBE_MODE, runProbe } from './probe'
 import { checkLine, checkSummaryLines, type CheckLine } from './check-summary'
 import { buildEvalRequest, type ModelRequest } from './request'
@@ -43,10 +52,11 @@ import {
 } from './runner'
 
 /**
- * The command line of the Cy eval: `measure`, `sweep` and `grade`. `main`
- * takes everything it touches as arguments (argv, environment, output, the
- * client factory), so tests drive it with a fake client; `run.mjs` is the only
- * place that wires the real ones.
+ * The command line of the Cy eval: `measure`, `sweep` and `grade`, and the way
+ * in to `probe` and `key-check`, which live in their own modules. `main` takes
+ * everything it touches as arguments (argv, environment, output, the client
+ * factory), so tests drive it with a fake client; `run.mjs` is the only place
+ * that wires the real ones.
  */
 
 export const EXIT_OK = 0
@@ -68,17 +78,22 @@ const PLAIN_DECIMAL = /^\d+(\.\d+)?$/
 const USD_DECIMALS = 4
 const MICRO_PER_USD = 1_000_000
 const LEDGER_FILE = 'ledger.json'
+/** A git checkout's marker: a directory in a main checkout, a file in a worktree. */
+const GIT_ENTRY = '.git'
 const MEASURE_FILE = 'measure.jsonl'
 const TURNS_FILE = 'turns.jsonl'
 const CHECKS_FILE = 'checks.jsonl'
 const GRADES_FILE = 'grades.jsonl'
 const MEASUREMENT_FILE = 'measurement.json'
 const MEASUREMENT_VERSION = 1
-/** The stated margin over the measured p95 that a request is reserved at once a measurement exists. */
+/** The stated margin over the measured p95 that a case's hold is sized at; a request is always reserved at its full worst case. */
 const MEASURED_MARGIN = 1.5
 /** Files only a spending run writes: with one present, a missing ledger is refused. */
 const SPEND_RECORD_FILES = [TURNS_FILE, MEASURE_FILE, GRADES_FILE] as const
 const STOP_SIGNALS = ['SIGINT', 'SIGTERM'] as const
+/** A fit verdict carries what it assumes: the margin covers bills at their plan, not every failure. */
+const FITS_VERDICT =
+  'fits (assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap)'
 /** Bytes one reply token is taken to cover when the grading of a reply not yet written is reserved. */
 const REPLY_BYTES_PER_TOKEN = 4
 /** A turn before its reply exists: what the grading reserve is sized from. */
@@ -99,24 +114,27 @@ export interface ProcessHooks {
 }
 
 const USAGE = `Usage: just cy-eval <measure|sweep|grade|${PROBE_MODE}> [flags]
+       just cy-eval ${KEY_CHECK_MODE} <dir>
 
-  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix: usage, whether the prefix cached on that model, a sweep estimate
+  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix and one grader request: usage, whether each prefix cached, the sweep forecast
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
   ${PROBE_MODE}    one request with a credential that is not a key: does the harness reach the API from here? No flags, no spend
+  ${KEY_CHECK_MODE} <dir>  is the key, or its first characters, in any file under <dir>? File names and a count only; sends nothing
 
   --confirm-spend      send requests; without it the run is a dry run that prints the plan
   --cases <dir>        case files (default: the synthetic fixtures)
-  --results <dir>      ledger and records (default: evals/cy/results, git-ignored)
+  --results <dir>      ledger and records; with --confirm-spend it must be outside the repository
+                       (default: evals/cy/results, so a dry run only)
   --model <id>         the model measured by measure
   --models <a,b>       the models swept by sweep and estimated by measure
   --repeats <n>        runs per case and model
   --concurrency <n>    requests in flight at once (sweep, grade)
   --cap-usd <n>        a spend cap below the configured one; it can never raise it
-  --measurement <file> the measurement a sweep reserves from (default: measurement.json in --results)
+  --measurement <file> the measurement a sweep sizes its holds from (default: measurement.json in --results)
   --cases-planned <n>  the number of cases measure forecasts for (default: the cases found)
 
-The API key is read from ${API_KEY_ENV} in the environment, and from no other variable, only with --confirm-spend.`
+The API key is read from ${API_KEY_ENV} in the environment, and from no other variable: with --confirm-spend to send, and by ${KEY_CHECK_MODE} to search for it.`
 
 export interface CliDeps {
   /** Arguments after the script name. */
@@ -150,7 +168,20 @@ interface Options {
 
 const tokenCount = z.number().int().nonnegative()
 
-/** What `measure` saw, per model: the file a later sweep reserves from. */
+/** The token counts one measured request reported. */
+const measuredUsageSchema = z.object({
+  inputTokens: tokenCount,
+  cacheWriteTokens: tokenCount.default(0),
+  cacheReadTokens: tokenCount.default(0),
+  outputTokens: tokenCount,
+})
+
+/** A measured turn request: its usage beside the byte-based estimate it was reserved at. */
+const measuredRequestSchema = measuredUsageSchema.extend({
+  estimatedInputTokens: z.number().int().positive(),
+})
+
+/** What `measure` saw, per model: the file a later sweep sizes its holds from. */
 const measurementSchema = z.object({
   version: z.literal(MEASUREMENT_VERSION),
   models: z
@@ -159,21 +190,12 @@ const measurementSchema = z.object({
       z.object({
         /** Whether the second request read the stable prefix from the cache. */
         prefixCachedOnSecondRequest: z.boolean(),
-        requests: z
-          .array(
-            z.object({
-              /** The byte-based estimate the request was reserved at: the measured input is read against it. */
-              estimatedInputTokens: z.number().int().positive(),
-              inputTokens: tokenCount,
-              cacheWriteTokens: tokenCount.default(0),
-              cacheReadTokens: tokenCount.default(0),
-              outputTokens: tokenCount,
-            }),
-          )
-          .min(1),
+        requests: z.array(measuredRequestSchema).min(1),
       }),
     )
     .refine((models) => Object.keys(models).length > 0),
+  /** Per grader model, the one grader call `measure` sent: what the grading reserve is sized from. */
+  graders: z.record(z.string(), measuredUsageSchema).optional(),
 })
 
 type Measurement = z.infer<typeof measurementSchema>
@@ -202,7 +224,7 @@ const gradeLineSchema = z.object({
 interface BlockPlan {
   /** Every unsent request of the case with its retries, at the reservation in force. */
   readonly turnsMicro: number
-  /** Grading every turn of the case, retries included, for replies as long as the reservation in force. */
+  /** Grading every turn of the case once, at the grading reservation in force. */
   readonly gradingMicro: number
   /** The same for replies that run to the full output ceiling: printed, never held. */
   readonly worstGradingMicro: number
@@ -286,6 +308,43 @@ function numberFlag(
   return value
 }
 
+/** Where a write under `dir` would land: links resolved along the part of it that exists. */
+function realTarget(dir: string): string {
+  const resolved = path.resolve(dir)
+  // The filesystem root always exists, so the walk up ends.
+  return existsSync(resolved)
+    ? realpathSync(resolved)
+    : path.join(realTarget(path.dirname(resolved)), path.basename(resolved))
+}
+
+/** True when `dir` is `root` or lies under it, links followed. */
+function isInside(dir: string, root: string): boolean {
+  const relative = path.relative(realTarget(root), realTarget(dir))
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
+}
+
+/** Every directory from `dir` up to the root, links resolved, that holds a `.git` entry (a directory, or a worktree's file). */
+function checkoutsAbove(dir: string): string[] {
+  const found: string[] = []
+  for (let at = realTarget(dir); ; at = path.dirname(at)) {
+    if (lstatSync(path.join(at, GIT_ENTRY), { throwIfNoEntry: false })) found.push(at)
+    if (path.dirname(at) === at) return found
+  }
+}
+
+/**
+ * Every checkout a spending run must keep out of: the repository two levels above
+ * `evalDir`, every checkout above `evalDir`, and every checkout at or above the results
+ * target itself, so no checkout of any repository can receive the ledger or records.
+ */
+function checkoutRoots(evalDir: string, resultsDir: string): string[] {
+  return [
+    path.resolve(evalDir, '..', '..'),
+    ...checkoutsAbove(evalDir),
+    ...checkoutsAbove(resultsDir),
+  ]
+}
+
 function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
   const { values, positionals } = parseArgs({
     args: [...deps.argv],
@@ -328,11 +387,24 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
     ),
   ]
   if (sweepModels.length === 0) throw new Error('--models names no model')
+  const confirmSpend = values['confirm-spend'] === true
+  const resultsDir = values.results ?? path.join(deps.evalDir, 'results')
+  // The repository is public: a spending run never writes its ledger or records into it, into
+  // a checkout that holds this one (a worktree nested inside the main checkout), or into any
+  // other checkout, where a record could be committed by accident.
+  const repoRoot = confirmSpend
+    ? checkoutRoots(deps.evalDir, resultsDir).find((root) => isInside(resultsDir, root))
+    : undefined
+  if (repoRoot !== undefined) {
+    throw new Error(
+      `--results ${resultsDir} is inside the repository at ${repoRoot}: a spending run keeps its ledger and records outside it. Name a directory outside the repository with --results.`,
+    )
+  }
   return {
     mode,
-    confirmSpend: values['confirm-spend'] === true,
+    confirmSpend,
     casesDir: values.cases ?? path.join(deps.evalDir, 'fixtures'),
-    resultsDir: values.results ?? path.join(deps.evalDir, 'results'),
+    resultsDir,
     measureModel: values.model ?? config.measureModel,
     sweepModels,
     repeats: numberFlag('repeats', values.repeats, config.repeats, shape.repeats),
@@ -363,7 +435,8 @@ function readMeasurement(options: Options): Measurement | null {
 }
 
 /**
- * What a request on `model` is reserved at once a measurement exists: the
+ * What a request on `model` is held at once a measurement exists (its
+ * reservation stays its full worst case): the
  * largest measured output (the p95 of so few requests is the largest) and the
  * largest measured share of the input estimate. A model that was not measured
  * itself takes the largest across the ones that were.
@@ -441,6 +514,10 @@ function outcomeCounts(outcomes: readonly TurnOutcome[], names: readonly TurnOut
     .join(', ')
 }
 
+function measureGraderKey(config: EvalConfig): string {
+  return `measure:${config.graderModel}:grader`
+}
+
 async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   const { options, config, cases } = ctx
   const tasks: EvalTask[] = []
@@ -453,6 +530,27 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
       request: await buildEvalRequest(evalCase, options.measureModel, config.maxOutputTokens),
     })
   }
+  // One grader call on a measured reply, with the real rubric: what the grading reserve is sized from.
+  const unwritten = graderRequest(ctx, cases[0]!, EMPTY_REPLY)
+  tasks.push({
+    key: measureGraderKey(config),
+    meta: { request: MEASURE_REQUESTS + 1, role: 'grader' },
+    // What a dry run prices: a reply that runs to the output ceiling.
+    request: {
+      ...unwritten,
+      estimatedInputTokens:
+        unwritten.estimatedInputTokens + config.maxOutputTokens * REPLY_BYTES_PER_TOKEN,
+    },
+    resolveRequest: (records) => {
+      for (const { response, meta } of records) {
+        if (response !== undefined && turnOutcome(response.finishReason) === 'answered') {
+          const evalCase = cases.find((candidate) => candidate.id === meta.caseId)!
+          return graderRequest(ctx, evalCase, response)
+        }
+      }
+      return null
+    },
+  })
   return {
     tasks,
     models: [options.measureModel, ...options.sweepModels, config.graderModel],
@@ -464,35 +562,57 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   }
 }
 
-function measureReport(
+function minimumPrefix(config: EvalConfig, model: string): string {
+  const minimum = config.minCacheablePrefixTokens[model]
+  return minimum === undefined ? 'not recorded' : `${minimum} tokens`
+}
+
+async function measureReport(
   ctx: RunContext,
   tasks: readonly EvalTask[],
   records: readonly TaskRecord[],
   ledger: LedgerView,
-): string[] {
+): Promise<string[]> {
   const { options, config, cases } = ctx
-  const prices = requirePrices(config, [...options.sweepModels, options.measureModel])
-  const lines = records.map((record, index) => {
+  const { graderModel } = config
+  const prices = requirePrices(config, [...options.sweepModels, options.measureModel, graderModel])
+  const usageLine = (record: TaskRecord, name: string): string => {
     const usage = record.response?.usage
-    const cost = usage ? priceUsage(prices[options.measureModel]!, usage) : null
+    const cost = usage ? priceUsage(prices[record.model]!, usage) : null
     if (usage === undefined || cost === null) {
-      return `Request ${index + 1}: no usage reported (${record.error ?? 'charged its full reservation'})`
+      return `${name}: no usage reported (${record.error ?? 'charged its full reservation'})`
     }
-    return `Request ${index + 1}: input ${usage.inputTokens}, cache write ${usage.cacheWriteTokens ?? 0}, cache read ${usage.cacheReadTokens ?? 0}, output ${usage.outputTokens}, finish ${record.response?.finishReason}, ${usd(cost)}, ${record.latencyMs} ms`
-  })
-  const cached = records
+    return `${name}: input ${usage.inputTokens}, cache write ${usage.cacheWriteTokens ?? 0}, cache read ${usage.cacheReadTokens ?? 0}, output ${usage.outputTokens}, finish ${record.response?.finishReason}, ${usd(cost)}, ${record.latencyMs} ms`
+  }
+  const graderRecord = records.find((record) => record.key === measureGraderKey(config))
+  const turnRecords = records.filter((record) => record !== graderRecord)
+  const lines = turnRecords.map((record, index) => usageLine(record, `Request ${index + 1}`))
+  const cached = turnRecords
     .slice(1)
     .some((record) => (record.response?.usage?.cacheReadTokens ?? 0) > 0)
-  const minPrefix = config.minCacheablePrefixTokens[options.measureModel]
   lines.push(
-    `Prefix cached on ${options.measureModel} (minimum cacheable prefix: ${minPrefix === undefined ? 'not recorded' : `${minPrefix} tokens`}): ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
+    `Prefix cached on ${options.measureModel} (minimum cacheable prefix: ${minimumPrefix(config, options.measureModel)}): ${cached ? 'yes (a request after the first read from the cache)' : 'no (no request after the first read from the cache)'}`,
   )
+  const graderUsage = measuredUsageSchema.safeParse(graderRecord?.response?.usage)
+  if (graderRecord !== undefined) {
+    lines.push(usageLine(graderRecord, `Grader request (${graderModel}, one measured reply)`))
+  }
+  if (graderUsage.success) {
+    const cachedTokens = graderUsage.data.cacheWriteTokens + graderUsage.data.cacheReadTokens
+    lines.push(
+      `Rubric prefix cached on ${graderModel} (minimum cacheable prefix: ${minimumPrefix(config, graderModel)}): ${cachedTokens > 0 ? `yes (${cachedTokens} tokens written to or read from the cache)` : 'no (no cache write or read reported: a prefix below the minimum is billed as plain input on every grader call)'}`,
+    )
+  } else {
+    lines.push(
+      `Grader not measured (${graderRecord === undefined ? 'no measured turn was answered' : 'its request reported no usage'}): the grading reserve stays at its worst case.`,
+    )
+  }
 
-  const measured = records.flatMap((record) =>
+  const measured = turnRecords.flatMap((record) =>
     record.response?.usage ? [record.response.usage] : [],
   )
-  const requests = records.flatMap((record) => {
-    const parsed = measurementSchema.shape.models.valueType.shape.requests.element.safeParse({
+  const requests = turnRecords.flatMap((record) => {
+    const parsed = measuredRequestSchema.safeParse({
       ...record.response?.usage,
       estimatedInputTokens: tasks.find((task) => task.key === record.key)!.request
         .estimatedInputTokens,
@@ -510,6 +630,10 @@ function measureReport(
           .some((request) => request.cacheReadTokens > 0),
         requests,
       },
+    },
+    graders: {
+      ...ctx.measurement?.graders,
+      ...(graderUsage.success ? { [graderModel]: graderUsage.data } : {}),
     },
   }
   writeFileSync(
@@ -539,29 +663,24 @@ function measureReport(
       `  ${model}: ${turnsPerModel} turns x ${usd(perTurn)} = ${usd(perTurn * turnsPerModel)}`,
     )
   }
-  // The grader is not measured: each call is reserved for a reply as long as the
-  // measured reservation of the model that wrote it, once per attempt of the retry policy.
-  const attempts = 1 + config.maxRetries
-  const replyTokens = Math.max(
-    ...options.sweepModels.map((model) =>
-      Math.min(config.maxOutputTokens, measuredBounds(measurement, model).outputTokens),
-    ),
-  )
-  const gradingPerCase =
-    cases.reduce((sum, evalCase) => sum + graderWorstMicro(ctx, evalCase, replyTokens), 0) /
-    cases.length /
-    MICRO_PER_USD
-  const gradingCalls = turnsPerModel * options.sweepModels.length
-  const grading = gradingPerCase * gradingCalls * attempts
-  const total = measuredTotal + grading
-  const fits = ledger.spentUsd + total <= ledger.capUsd
+  const calls = turnsPerModel * options.sweepModels.length
+  let grading = 0
+  if (graderUsage.success) {
+    const perCall = priceUsage(prices[graderModel]!, graderUsage.data)!
+    grading = perCall * calls
+    perModel.push(
+      `  grading by ${graderModel}: ${calls} call(s) x ${usd(perCall)} (the measured grader call) = ${usd(grading)}`,
+    )
+  } else {
+    perModel.push(`  grading by ${graderModel}: not measured, so not in the expected spend`)
+  }
   return [
     ...lines,
     `Forecast for ${casesPlanned} case(s) x ${options.sweepModels.length} model(s) x ${options.repeats} repeat(s) (the measured tokens at each model’s price; tokenizers and reply lengths differ by model):`,
-    ...perModel,
     `  measured (model turns, from the usage above): ${usd(measuredTotal)}`,
-    `  grading reserve (by ${config.graderModel}: ${gradingCalls} call(s), ${attempts} attempt(s) each, a reply of up to ${replyTokens} tokens): ${usd(grading)}`,
-    `Estimated total: ${usd(total)} = ${usd(measuredTotal)} measured + ${usd(grading)} grading reserve, against the cap of ${usd(ledger.capUsd)} (${usd(ledger.spentUsd)} spent so far): ${fits ? 'fits' : 'does NOT fit'}`,
+    ...perModel,
+    `Expected spend: ${usd(measuredTotal + grading)} (measured: the mean measured usage, every request sent once; the cap is checked against the measured total below, which is larger, not against this)`,
+    ...(await sweepFitLines({ ...ctx, measurement }, ledger)),
   ]
 }
 
@@ -621,6 +740,34 @@ function reservationInForce(
   }
 }
 
+/** The longest reply, in tokens, a turn of `model` is planned at. */
+function replyBound(ctx: RunContext, model: string): number {
+  const { maxOutputTokens } = ctx.config
+  return ctx.measurement === null
+    ? maxOutputTokens
+    : Math.min(maxOutputTokens, measuredBounds(ctx.measurement, model).outputTokens)
+}
+
+/** The measured grader call at the stated margin, in micro-dollars; null while this grader has not been measured. */
+function measuredGraderMicro(ctx: RunContext): number | null {
+  const { graderModel } = ctx.config
+  const usage = ctx.measurement?.graders?.[graderModel]
+  if (usage === undefined) return null
+  const price = requirePrices(ctx.config, [graderModel])[graderModel]!
+  return Math.ceil(Math.round(priceUsage(price, usage)! * MICRO_PER_USD) * MEASURED_MARGIN)
+}
+
+/**
+ * What is held to grade one turn of this case, once: the measured grader call
+ * x the margin when there is one, and never above the worst case of a grader
+ * call for this case's prompt and a reply of `replyTokens`.
+ */
+function gradingHoldMicro(ctx: RunContext, evalCase: EvalCase, replyTokens: number): number {
+  const worst = graderWorstMicro(ctx, evalCase, replyTokens)
+  const measured = measuredGraderMicro(ctx)
+  return measured === null ? worst : Math.min(worst, measured)
+}
+
 /** Worst case of one grader call for a turn of this case whose reply runs to `replyTokens`. */
 function graderWorstMicro(ctx: RunContext, evalCase: EvalCase, replyTokens: number): number {
   const request = graderRequest(ctx, evalCase, EMPTY_REPLY)
@@ -659,10 +806,10 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
         request.maxOutputTokens,
       )
       excessMicro = Math.max(excessMicro, hardMicro - plannedMicroUsd)
-      gradingMicro +=
-        options.repeats * attempts * graderWorstMicro(ctx, evalCase, inForce.outputTokens)
+      // One grader attempt per turn: a grader retry is paid from free budget, or not sent.
+      gradingMicro += options.repeats * gradingHoldMicro(ctx, evalCase, inForce.outputTokens)
       worstGradingMicro +=
-        options.repeats * attempts * graderWorstMicro(ctx, evalCase, request.maxOutputTokens)
+        options.repeats * graderWorstMicro(ctx, evalCase, request.maxOutputTokens)
       for (const turn of pending.filter((candidate) => candidate.model === model)) {
         turnsMicro += attempts * plannedMicroUsd
         tasks.push({
@@ -701,6 +848,145 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
   }
 }
 
+/** The ledger of the results directory, as both the read-only view and a spending run open it. */
+function ledgerOptionsFor(
+  options: Options,
+  config: EvalConfig,
+  models: readonly string[],
+): LedgerOptions {
+  return {
+    capUsd: options.capUsd,
+    prices: requirePrices(config, models),
+    filePath: path.join(options.resultsDir, LEDGER_FILE),
+    resultsFiles: SPEND_RECORD_FILES,
+  }
+}
+
+/** The measured figures of a sweep forecast, in dollars. */
+interface MeasuredForecast {
+  readonly turns: number
+  readonly grading: number
+  /** Turns + grading: what the sweep sets aside. */
+  readonly total: number
+  /** The largest `marginMicro` of a case: what `holdBlock` wants beside the case's hold, in-flight excess included. */
+  readonly margin: number
+}
+
+/** What a sweep of the shape asked for sets aside, in dollars, and whether that fits under the cap. */
+interface SweepForecast {
+  readonly worstTurns: number
+  readonly worstGrading: number
+  readonly worstTotal: number
+  /** Undefined without a measurement. */
+  readonly measured: MeasuredForecast | undefined
+  /** The one verdict: `measure` prints it and a sweep is refused on it. Undefined without a measurement. */
+  readonly fits: boolean | undefined
+}
+
+/**
+ * The forecast of a planned sweep against a ledger. `measure` and `sweep` both
+ * get their figures and the verdict here, so the two cannot disagree. Written
+ * like the ledger's own check: anything but a proven fit does not fit.
+ */
+function sweepForecast(
+  ctx: RunContext,
+  plan: ModePlan,
+  view: LedgerView,
+  scale: number,
+): SweepForecast {
+  const attempts = 1 + ctx.config.maxRetries
+  const blocks = [...plan.blocks!]
+  /** What is not held for a case yet, summed, in whole micro-dollars (a scaled figure rounds up). */
+  const unheldMicro = (pick: (block: BlockPlan) => number): number =>
+    Math.ceil(
+      blocks.reduce(
+        (sum, [label, block]) => sum + Math.max(0, pick(block) - view.heldMicro('grading', label)),
+        0,
+      ) * scale,
+    )
+  const unheld = (pick: (block: BlockPlan) => number): number => unheldMicro(pick) / MICRO_PER_USD
+  const worstTurns =
+    plan.tasks.reduce(
+      (sum, { request }) =>
+        sum +
+        attempts *
+          view.worstCaseUsd(request.model, request.estimatedInputTokens, request.maxOutputTokens),
+      0,
+    ) * scale
+  const worstGrading = unheld((block) => block.worstGradingMicro)
+  let measured: SweepForecast['measured']
+  let fits: boolean | undefined
+  if (ctx.measurement) {
+    const turnsMicro = Math.ceil(
+      blocks.reduce((sum, [, block]) => sum + block.turnsMicro, 0) * scale,
+    )
+    const gradingMicro = unheldMicro((block) => block.gradingMicro)
+    // Not scaled: it is sized by the requests in flight, not by the number of cases.
+    const marginMicro = Math.max(0, ...blocks.map(([, block]) => block.marginMicro))
+    measured = {
+      turns: turnsMicro / MICRO_PER_USD,
+      grading: gradingMicro / MICRO_PER_USD,
+      total: (turnsMicro + gradingMicro) / MICRO_PER_USD,
+      margin: marginMicro / MICRO_PER_USD,
+    }
+    // In whole micro-dollars, the ledger's own units. `holdBlock` asks for the margin less what the
+    // requests in flight already reserved above their planned share, and at most `--concurrency`
+    // requests are in flight, so with bills at or under plan every hold and every reservation of a
+    // sweep that fits here fits under the cap. `reserve` alone sends, so no verdict lets one past it.
+    fits =
+      Math.round(view.spentUsd * MICRO_PER_USD) +
+        Math.round(view.heldUsd * MICRO_PER_USD) +
+        turnsMicro +
+        gradingMicro +
+        marginMicro <=
+      Math.round(view.capUsd * MICRO_PER_USD)
+  }
+  return {
+    worstTurns,
+    worstGrading,
+    worstTotal: worstTurns + worstGrading,
+    measured,
+    fits,
+  }
+}
+
+/** The forecast as printed: each line says whether it is a worst case or a measured figure. */
+function forecastLines(ctx: RunContext, forecast: SweepForecast, view: LedgerView): string[] {
+  const { config } = ctx
+  const lines = [
+    `Grading reserve: ${usd(forecast.worstGrading)} (worst case: one grader call per turn for a reply that runs to the output ceiling, held back case by case so every recorded turn can be graded under the same cap; ${usd(view.heldUsd)} already held)`,
+    `Worst case total: ${usd(forecast.worstTotal)} (worst case: turns + grading reserve)`,
+  ]
+  if (forecast.measured) {
+    lines.push(
+      `Measured turns: ${usd(forecast.measured.turns)} (each request is still reserved at its full worst case when it is sent; held per request at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
+      `Measured grading reserve: ${usd(forecast.measured.grading)} (${measuredGraderMicro(ctx) === null ? `${config.graderModel} was not measured: one worst-case grader call per turn, for a reply up to the measured bound` : `one grader call per turn at the measured grader call x ${MEASURED_MARGIN}, never above its worst case`}; a grader retry is paid from free budget or not sent)`,
+      `Measured total: ${usd(forecast.measured.total)} (measured: turns + grading reserve, what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
+      `In-flight margin: ${usd(forecast.measured.margin)} (kept beside each case's hold, as the ledger requires before it holds one, what the requests in flight already reserved above their plan counted towards it: ${ctx.options.concurrency} request(s) in flight x the largest gap between a request's full reservation and its measured plan)`,
+    )
+  }
+  return lines
+}
+
+/** The sweep forecast as `measure` prints it: the figures and the verdict a dry sweep of the same shape gives. */
+async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[]> {
+  const { options, cases } = ctx
+  const planned = options.casesPlanned ?? cases.length
+  const forecast = sweepForecast(ctx, await planSweep(ctx), view, planned / cases.length)
+  const scaled =
+    planned === cases.length
+      ? ''
+      : `; scaled from the ${cases.length} case(s) found to ${planned} planned`
+  return [
+    `Sweep forecast for ${planned} case(s) x ${options.sweepModels.length} model(s) x ${options.repeats} repeat(s) (what a dry sweep prints${scaled}):`,
+    `  Sweep turns: ${usd(forecast.worstTurns)} (worst case: every request and retry charged its full reservation)`,
+    ...forecastLines(ctx, forecast, view).map((line) => `  ${line}`),
+    forecast.measured === undefined
+      ? 'Sweep fit: not measured yet, so there is no verdict: the worst case total above is not what a sweep is refused on.'
+      : `Sweep fit: measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held against the cap of ${usd(view.capUsd)}: ${forecast.fits ? FITS_VERDICT : 'does NOT fit'}`,
+  ]
+}
+
 function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelResponse): ModelRequest {
   const { graderModel, graderMaxOutputTokens } = ctx.config
   return buildGraderRequest(evalCase, response, ctx.rubric, graderModel, graderMaxOutputTokens)
@@ -733,6 +1019,12 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   )
   const dropped = [...turns.values()].filter((turn) => incomplete.has(turn.caseId))
   const graderPrice = requirePrices(config, [config.graderModel])[config.graderModel]!
+  // A grader request the ledger already holds for a turn has used that turn's share of the hold.
+  const paid = new Set(
+    readLedger(ledgerOptionsFor(options, config, [config.graderModel])).entries.map(
+      (entry) => entry.label,
+    ),
+  )
   /** Per whole case, the turns the grader owes an answer for. */
   const gradable = new Map<string, string[]>()
   for (const turn of turns.values()) {
@@ -765,23 +1057,30 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     // An already graded turn is not paid for twice.
     if (!graded.has(turn.key)) {
       const request = graderRequest(ctx, evalCase, response)
+      const key = `grade:${turn.key}`
+      const share = Math.min(
+        worstCaseMicroUsd(graderPrice, request.estimatedInputTokens, request.maxOutputTokens),
+        gradingHoldMicro(ctx, evalCase, replyBound(ctx, turn.model)),
+      )
       // The task carries the turn's model for the record only: the grader never sees it.
       tasks.push({
-        key: `grade:${turn.key}`,
+        key,
         meta,
         request,
-        // Paid from the reserve the sweep held back for this case; a call the
-        // reserve does not cover needs free budget, or it is not sent.
-        draw: {
-          kind: 'grading',
-          label: turn.caseId,
-          plannedMicroUsd: worstCaseMicroUsd(
-            graderPrice,
-            request.estimatedInputTokens,
-            request.maxOutputTokens,
-          ),
-          releaseUnused: false,
-        },
+        // The first attempt is paid from the one attempt the sweep held back for this
+        // turn; what that does not cover, every retry, and a turn whose share an earlier
+        // run used up, need free budget, or the call is not sent.
+        ...(paid.has(key)
+          ? {}
+          : {
+              draw: {
+                kind: 'grading' as const,
+                label: turn.caseId,
+                plannedMicroUsd: share,
+                releaseUnused: false,
+                firstAttemptOnly: true,
+              },
+            }),
       })
     }
   }
@@ -856,6 +1155,10 @@ async function run(
       model: config.measureModel,
     })
   }
+  if (deps.argv[0] === KEY_CHECK_MODE) {
+    // The key is read to be searched for, never sent: no client is built and no file is written.
+    return runKeyCheck({ env: deps.env, out, args: deps.argv.slice(1) })
+  }
   const options = parseOptions(deps, config)
   if (options === null) {
     out(USAGE)
@@ -886,12 +1189,7 @@ async function run(
     `Planned requests: ${preview.tasks.length} (at most ${preview.tasks.length * attempts} with retries)`,
   )
 
-  const ledgerOptions: LedgerOptions = {
-    capUsd: options.capUsd,
-    prices: requirePrices(config, preview.models),
-    filePath: path.join(options.resultsDir, LEDGER_FILE),
-    resultsFiles: SPEND_RECORD_FILES,
-  }
+  const ledgerOptions = ledgerOptionsFor(options, config, preview.models)
   // Read-only: a dry run takes no lock and leaves the ledger file as it found it.
   const view = readLedger(ledgerOptions)
   // A blocked directory spends nothing, so its plan is refused, dry or not.
@@ -910,33 +1208,16 @@ async function run(
   out(`Cap: ${usd(view.capUsd)} (${usd(view.spentUsd)} spent so far in ${options.resultsDir})`)
   out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
   let total = worstCase
-  let measuredTotal: number | undefined
-  if (preview.blocks) {
-    const blocks = [...preview.blocks]
-    /** What is not held for a case yet, summed, in dollars. */
-    const unheld = (pick: (block: BlockPlan) => number): number =>
-      blocks.reduce(
-        (sum, [label, block]) => sum + Math.max(0, pick(block) - view.heldMicro('grading', label)),
-        0,
-      ) / MICRO_PER_USD
-    const reserve = unheld((block) => block.worstGradingMicro)
-    total += reserve
-    out(
-      `Grading reserve: ${usd(reserve)} (held back case by case, so every recorded turn can be graded under the same cap; ${usd(view.heldUsd)} already held)`,
-    )
-    out(`Worst case total: ${usd(total)} (turns + grading reserve)`)
-    if (ctx.measurement) {
-      const turns = blocks.reduce((sum, [, block]) => sum + block.turnsMicro, 0) / MICRO_PER_USD
-      const grading = unheld((block) => block.gradingMicro)
-      measuredTotal = turns + grading
-      out(
-        `Measured turns: ${usd(turns)} (each request reserved at the largest measured usage x ${MEASURED_MARGIN}, never above ${config.maxOutputTokens} output tokens; with ${MEASURE_REQUESTS} measured requests the p95 is the largest)`,
-      )
-      out(`Measured grading reserve: ${usd(grading)}`)
-      out(
-        `Measured total: ${usd(measuredTotal)} (turns + grading reserve: what the sweep sets aside; a request may still be billed up to its worst case, and the cap on what is spent holds either way)`,
-      )
-    }
+  let forecast: SweepForecast | undefined
+  if (options.mode === 'sweep') {
+    forecast = sweepForecast(ctx, preview, view, 1)
+    total = forecast.worstTotal
+    for (const line of forecastLines(ctx, forecast, view)) out(line)
+  }
+  // A confirmed measure prints the forecast once, after it has measured: a preview here would be a
+  // second verdict, from the measurement before this one.
+  if (options.mode === 'measure' && !options.confirmSpend) {
+    for (const line of await sweepFitLines(ctx, view)) out(line)
   }
   // Said, never refused: the cap is held request by request, by `reserve`. Written
   // like the ledger's own check, so anything but a proven fit is reported.
@@ -947,12 +1228,9 @@ async function run(
   }
   // The one plan that is refused: the forecast for the shape asked for does not
   // fit, and which cases to leave out is not the harness's call.
-  if (
-    measuredTotal !== undefined &&
-    !(view.spentUsd + view.heldUsd + measuredTotal <= view.capUsd)
-  ) {
+  if (forecast?.measured && !forecast.fits) {
     out(
-      `Measured forecast exceeds the cap (${usd(measuredTotal)} + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
+      `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
     )
     return EXIT_CAP_REACHED
   }
@@ -1038,7 +1316,11 @@ async function run(
       return EXIT_REFUSED
     }
     if (outcome.stoppedByCap) {
-      out(`Spend cap reached: ${unsent} request(s) not sent. ${kept}`)
+      const retries =
+        outcome.retriesNotSent === 0
+          ? ''
+          : ` (${outcome.retriesNotSent} of them a retry: a retry is paid from free budget only where one attempt was held, and one that does not fit is not sent)`
+      out(`Spend cap reached: ${unsent} request(s) not sent${retries}. ${kept}`)
       return EXIT_CAP_REACHED
     }
     return EXIT_OK

@@ -190,6 +190,19 @@ describe('cap arithmetic', () => {
 
     expect(ledger.worstCaseUsd('m', 1, 0)).toBe(9)
   })
+
+  it('stops counting a settled request towards the in-flight margin of a later hold', () => {
+    const ledger = ledgerAt(path.join(dir(), 'ledger.json'))
+    // No draw, so the whole worst case (5) is reserved above any planned share.
+    const reservation = ledger.reserve('m', 't1', 1, 3)!
+    ledger.settle(reservation, usage(1))
+    // 4 spent: a margin of 6 fills the cap exactly, one of 7 is a dollar over it.
+    const SPENT = 4
+
+    expect(ledger.spentUsd).toBe(SPENT)
+    expect(ledger.holdBlock('c1', 0, 0, (CAP - SPENT + 1) * MICRO)).toBe(false)
+    expect(ledger.holdBlock('c1', 0, 0, (CAP - SPENT) * MICRO)).toBe(true)
+  })
 })
 
 describe('a bill above its reservation stops the run', () => {
@@ -492,6 +505,107 @@ describe('ledger file integrity', () => {
       reason: 'left open by an earlier run',
     })
     expect(stored(file)).toMatchObject({ spentMicroUsd: WORST * MICRO, open: [] })
+  })
+})
+
+describe('a retry refused for budget is final for the run', () => {
+  const IN_FLIGHT_MS = 20
+
+  it('is not started again by another worker from a sibling share of the hold', async () => {
+    const ledger = ledgerAt(path.join(dir(), 'ledger.json'), 3 * WORST)
+    // One attempt held per task, and no free budget beside the hold.
+    expect(ledger.holdBlock('c1', 0, 3 * WORST * MICRO, 0)).toBe(true)
+    const draw = {
+      kind: 'grading' as const,
+      label: 'c1',
+      plannedMicroUsd: WORST * MICRO,
+      releaseUnused: false,
+      firstAttemptOnly: true,
+    }
+    let calls = 0
+    // The first request fails at once; the second is still in flight when the
+    // first one's retry is refused, so the other worker is free to take more.
+    const client: EvalClient = {
+      send: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('overloaded')
+        if (calls === 2) await new Promise((resolve) => setTimeout(resolve, IN_FLIGHT_MS))
+        return {
+          text: 'ok',
+          toolCalls: [],
+          finishReason: 'stop',
+          rawFinishReason: undefined,
+          usage: usage(1),
+        }
+      },
+    }
+
+    const outcome = await runTasks({
+      tasks: ['t1', 't2', 't3'].map((key) => ({ key, meta: {}, request: REQUEST, draw })),
+      client,
+      ledger,
+      concurrency: 2,
+      maxRetries: 1,
+    })
+
+    // t1 was sent once and its retry not at all; t2 and t3 were each paid from their own share.
+    expect(ledger.entries.map((entry) => entry.label).sort()).toEqual(['t1', 't2', 't3'])
+    expect(outcome.sent).toBe(3)
+    expect(outcome.retriesNotSent).toBe(1)
+    expect(outcome.stoppedByCap).toBe(true)
+    // The worker refused t1's retry goes on to t3 while t2 is still in flight.
+    expect(outcome.records.map(({ key, attempts }) => [key, attempts])).toEqual([
+      ['t3', 1],
+      ['t2', 1],
+    ])
+    expect(ledger.spentUsd).toBeLessThanOrEqual(ledger.capUsd)
+  })
+
+  it('gives back the refused task its own unused turns share, and no sibling loses its share', async () => {
+    const PLANNED = 4
+    const ATTEMPTS = 2
+    const TASKS = 2
+    const filePath = path.join(dir(), 'ledger.json')
+    // Every attempt of both turns held, and one dollar free: a retry needs the gap of
+    // its worst case (5) over its plan (4), which t1's failed first attempt used up.
+    const ledger = ledgerAt(filePath, TASKS * ATTEMPTS * PLANNED + 1)
+    expect(ledger.holdBlock('c1', TASKS * ATTEMPTS * PLANNED * MICRO, 0, 0)).toBe(true)
+    const draw = { kind: 'turns' as const, label: 'c1', plannedMicroUsd: PLANNED * MICRO }
+    let heldAtSecond: unknown
+    let calls = 0
+    const client: EvalClient = {
+      send: async () => {
+        calls += 1
+        if (calls === 1) throw new Error('overloaded')
+        heldAtSecond = stored(filePath).holds
+        return {
+          text: 'ok',
+          toolCalls: [],
+          finishReason: 'stop',
+          rawFinishReason: undefined,
+          usage: usage(1),
+        }
+      },
+    }
+
+    const outcome = await runTasks({
+      tasks: ['t1', 't2'].map((key) => ({
+        key,
+        meta: {},
+        request: REQUEST,
+        draw: { ...draw, releaseUnused: true },
+      })),
+      client,
+      ledger,
+      concurrency: 1,
+      maxRetries: ATTEMPTS - 1,
+    })
+
+    expect(outcome.retriesNotSent).toBe(1)
+    expect(outcome.records.map(({ key }) => key)).toEqual(['t2'])
+    // While t2 was out: t1 had given back its one unused attempt, t2 had drawn one and kept its retry.
+    expect(heldAtSecond).toEqual([{ kind: 'turns', label: 'c1', microUsd: PLANNED * MICRO }])
+    expect(stored(filePath).holds).toBeUndefined()
   })
 })
 

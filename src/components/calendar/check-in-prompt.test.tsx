@@ -375,6 +375,17 @@ describe('CheckInPrompt', () => {
       expect(noteBox()).toHaveValue('')
     })
 
+    // The card saves a tap at once, so its note needs no second step: the field
+    // and "Save note" are there as soon as the tap is, carrying the tapped rating.
+    it('offers "Save note" right after a tap, and it carries the tapped rating', async () => {
+      renderPrompt()
+      await tapRating(3)
+      fireEvent.change(noteBox(), { target: { value: NOTE } })
+      await pressSaveNote()
+      expect(setRatingMock).toHaveBeenCalledTimes(2)
+      expect(setRatingMock).toHaveBeenLastCalledWith({ date: DATE, rating: 3, note: NOTE })
+    })
+
     it('saves the note with the shown rating and says so politely', async () => {
       render(prompt(false, 4))
       fireEvent.change(noteBox(), { target: { value: NOTE } })

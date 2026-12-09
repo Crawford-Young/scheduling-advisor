@@ -43,8 +43,31 @@ const BIDI_CONTROLS = /\p{Bidi_Control}/gu
 const INVISIBLE_CHARACTERS =
   /[\u{AD}\u{115F}\u{1160}\u{180E}\u{200B}\u{2060}-\u{2064}\u{206A}-\u{206F}\u{3164}\u{FEFF}\u{FFF9}-\u{FFFB}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu
 
+// Characters the reads KEEP, because real text needs them, that still draw
+// nothing when they are all a text holds: every format character (category
+// Cf, which adds the joiners 200C and 200D to what is removed above), the
+// combining grapheme joiner (34F), the blank braille pattern (2800), the
+// variation selectors (FE00 to FE0F) and the object replacement character
+// (FFFC), a placeholder for an embedded object plain text never has.
+const BLANK_ALONE = /[\p{Cf}\u{34F}\u{2800}\u{FE00}-\u{FE0F}\u{FFFC}]/gu
+
 /** The shortest cap that can hold anything: one character. */
 const MIN_CAP = 1
+
+/**
+ * `text` as the reads hand it on, before the cut: breaks flattened to spaces,
+ * control characters, bidi controls and invisible characters removed, trimmed.
+ * The one definition of what is stripped: `sanitizeUntrusted` and
+ * `showsSomething` both start here, so the two cannot drift.
+ */
+function stripped(text: string): string {
+  return text
+    .replace(LINE_BREAKS, ' ')
+    .replace(CONTROL_CHARACTERS, '')
+    .replace(BIDI_CONTROLS, '')
+    .replace(INVISIBLE_CHARACTERS, '')
+    .trim()
+}
 
 /**
  * `text` made safe to hand to an MCP client: breaks flattened to spaces,
@@ -58,15 +81,20 @@ export function sanitizeUntrusted(text: string, max: number): string {
   const cap = Math.floor(max)
   // Written as a negated `>=` so NaN lands here too.
   if (!(cap >= MIN_CAP)) return ''
-  const clean = text
-    .replace(LINE_BREAKS, ' ')
-    .replace(CONTROL_CHARACTERS, '')
-    .replace(BIDI_CONTROLS, '')
-    .replace(INVISIBLE_CHARACTERS, '')
-    .trim()
+  const clean = stripped(text)
   const characters = Array.from(clean)
   if (characters.length <= cap) return clean
   return characters.slice(0, cap - ELLIPSIS.length).join('') + ELLIPSIS
+}
+
+/**
+ * Whether `text` shows anything: what is left once everything the reads strip
+ * is gone, and then the characters that are blank on their own (`BLANK_ALONE`)
+ * and outer spaces. The write tools' blank-text test. It is a test only: text
+ * that passes is stored as sent, and the reads treat it as they always did.
+ */
+export function showsSomething(text: string): boolean {
+  return stripped(text).replace(BLANK_ALONE, '').trim().length > 0
 }
 
 /** `sanitizeUntrusted` for a nullable column: null stays null. */
