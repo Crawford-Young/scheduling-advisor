@@ -389,6 +389,75 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
     })
   })
 
+  describe('the order of the writes', () => {
+    const firstCall = (mock: { mock: { invocationCallOrder: number[] } }): number =>
+      mock.mock.invocationCallOrder[0]!
+
+    it('unattended: the status UPDATE runs first, and the answer is saved after it', async () => {
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toHaveProperty('data')
+      expect(firstCall(mockUpdate)).toBeLessThan(firstCall(mockInsert))
+    })
+
+    it.each([
+      ['did', INPUT],
+      ['didnt', DIDNT],
+    ])('unattended: a %s the UPDATE refused saves no answer', async (_answer, input) => {
+      mockUpdateReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, input, WINDOW)).toEqual({
+        error: CHECK_IN_WINDOW_ERROR,
+      })
+      expect(mockInsert).not.toHaveBeenCalled()
+    })
+
+    it('unattended: a refused did stops the save before the didnt UPDATE', async () => {
+      const OTHER = '8e2f1d3f-5c9b-4f8b-8d4c-3a7e6f5b2c1d'
+      mockEventWhere.mockResolvedValue([
+        { id: EVENT_ID, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+        { id: OTHER, seriesId: null, startAt: START, endAt: END, ...PLAIN },
+      ])
+      mockUpdateReturning.mockResolvedValue([])
+      const result = await saveDayCheckInFor(
+        USER_B,
+        {
+          entries: [
+            { eventId: EVENT_ID, answer: 'did' },
+            { eventId: OTHER, answer: 'didnt' },
+          ],
+        },
+        WINDOW,
+      )
+      expect(result).toEqual({ error: CHECK_IN_WINDOW_ERROR })
+      expect(mockUpdateSet).toHaveBeenCalledTimes(1)
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
+      expect(mockInsert).not.toHaveBeenCalled()
+      // Part of a save of several may have been written, so the pages are refreshed.
+      expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('unattended: an answer that was not saved after its status was is a failure', async () => {
+      // A session check-in landed after the read: the upsert skips it.
+      mockReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, DIDNT, WINDOW)).toEqual({
+        error: 'Failed to save check-in',
+      })
+      expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
+      expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it('the app’s save keeps its order: the answer first, then the status', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
+      expect(firstCall(mockInsert)).toBeLessThan(firstCall(mockUpdate))
+    })
+
+    it('the app’s save writes no status when the answer was not saved', async () => {
+      mockReturning.mockResolvedValue([])
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toEqual({ error: 'Failed to save check-in' })
+      expect(mockUpdate).not.toHaveBeenCalled()
+      expect(revalidatePath).not.toHaveBeenCalled()
+    })
+  })
+
   describe('a didnt on a fixed event the TTL sweep could delete', () => {
     const FIXED_UNTRACKED: Flags = { fixed: true, tracked: false }
 

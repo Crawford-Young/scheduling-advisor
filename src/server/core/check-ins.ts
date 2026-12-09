@@ -5,7 +5,12 @@ import { db } from '@/db'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
-import { SESSION_CHECK_IN_ERROR, saveDayCheckInSchema, wholeEventResults } from '@/lib/day-check-in'
+import {
+  SESSION_CHECK_IN_ERROR,
+  saveDayCheckInSchema,
+  wholeEventResults,
+  type SaveDayCheckInInput,
+} from '@/lib/day-check-in'
 import { RATING_EDIT_DAYS_BACK } from '@/lib/day-rating'
 
 // The day check-in core (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN
@@ -148,6 +153,54 @@ async function updateStatus(
   return written.length === ids.length
 }
 
+interface CheckedInEvent {
+  readonly seriesId: string | null
+  readonly startAt: Date | null
+}
+
+/**
+ * Upserts one route-less `check_ins` row per entry and answers whether every
+ * one was written. Each entry's event must be in `byId`, with a start time.
+ */
+async function saveAnswers(
+  userId: string,
+  entries: SaveDayCheckInInput['entries'],
+  byId: ReadonlyMap<string, CheckedInEvent>,
+  now: Date,
+): Promise<boolean> {
+  const written = await db
+    .insert(checkIns)
+    .values(
+      entries.map((entry) => {
+        const event = byId.get(entry.eventId)!
+        return {
+          userId,
+          eventId: entry.eventId,
+          seriesId: event.seriesId,
+          routeId: null,
+          occurredAt: event.startAt!,
+          results: wholeEventResults(entry.answer, entry.note),
+          createdAt: now,
+          updatedAt: now,
+        }
+      }),
+    )
+    .onConflictDoUpdate({
+      target: checkIns.eventId,
+      set: {
+        seriesId: sql.raw('excluded.series_id'),
+        occurredAt: sql.raw('excluded.occurred_at'),
+        results: sql.raw('excluded.results'),
+        updatedAt: now,
+      },
+      // Only the caller's own day rows: a session check-in (with a route)
+      // that landed after the caller's read is skipped, and the count catches it.
+      setWhere: and(eq(checkIns.userId, userId), isNull(checkIns.routeId)),
+    })
+    .returning({ id: checkIns.id })
+  return written.length === entries.length
+}
+
 function revalidateCheckIns(): void {
   revalidatePath('/reflections')
   revalidatePath('/calendar')
@@ -212,46 +265,31 @@ export async function saveDayCheckInFor(
       )
     if (sessionRows.length > 0) return { error: SESSION_CHECK_IN_ERROR }
 
-    const written = await db
-      .insert(checkIns)
-      .values(
-        entries.map((entry) => {
-          const event = byId.get(entry.eventId)!
-          return {
-            userId,
-            eventId: entry.eventId,
-            seriesId: event.seriesId,
-            routeId: null,
-            occurredAt: event.startAt!,
-            results: wholeEventResults(entry.answer, entry.note),
-            createdAt: now,
-            updatedAt: now,
-          }
-        }),
-      )
-      .onConflictDoUpdate({
-        target: checkIns.eventId,
-        set: {
-          seriesId: sql.raw('excluded.series_id'),
-          occurredAt: sql.raw('excluded.occurred_at'),
-          results: sql.raw('excluded.results'),
-          updatedAt: now,
-        },
-        // Only the caller's own day rows: a session check-in (with a route)
-        // that landed after the read above is skipped, and the count catches it.
-        setWhere: and(eq(checkIns.userId, userId), isNull(checkIns.routeId)),
-      })
-      .returning({ id: checkIns.id })
-    if (written.length !== entries.length) return { error: SAVE_FAILED }
-
-    // Same rule as saveCheckIn: did → completed, didn't → pending. neon-http has
-    // no transactions; a re-save repairs a status update that failed here.
-    const completed = await updateStatus(userId, did, 'completed', now, window)
-    const reopened = await updateStatus(userId, didnt, 'pending', now, window)
-    if (!completed || !reopened) {
-      // An event left the window, or was fixed, after the read. Its answer is saved; its status is not.
-      revalidateCheckIns()
-      return { error: CHECK_IN_WINDOW_ERROR }
+    if (window === null) {
+      // The app's order: the answer, then the status. Same rule as saveCheckIn:
+      // did → completed, didn't → pending. neon-http has no transactions; a
+      // re-save repairs a status update that failed here.
+      if (!(await saveAnswers(userId, entries, byId, now))) return { error: SAVE_FAILED }
+      await updateStatus(userId, did, 'completed', now, null)
+      await updateStatus(userId, didnt, 'pending', now, null)
+    } else {
+      // Unattended, the status goes first: its UPDATE carries the rules, so an
+      // event that left the window or was fixed after the read stops the save
+      // before any answer is written. With one entry nothing at all is written
+      // then; with several, an earlier row's status may already be.
+      const allowed =
+        (await updateStatus(userId, did, 'completed', now, window)) &&
+        (await updateStatus(userId, didnt, 'pending', now, window))
+      if (!allowed) {
+        revalidateCheckIns()
+        return { error: CHECK_IN_WINDOW_ERROR }
+      }
+      // The status is written by now. An answer that is not (a session check-in
+      // landed since the read) is a failure, and a re-save repairs it.
+      if (!(await saveAnswers(userId, entries, byId, now))) {
+        revalidateCheckIns()
+        return { error: SAVE_FAILED }
+      }
     }
   } catch (error) {
     // The name only: a driver error holds the statement and its bound values, a note included.

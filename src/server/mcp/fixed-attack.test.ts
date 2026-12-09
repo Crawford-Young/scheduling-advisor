@@ -336,7 +336,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     ])
   })
 
-  it('an event that left the window after the read: the UPDATE writes no row, and it is refused', async () => {
+  it('an event that left the window after the read: its UPDATE writes no row, and no answer is saved', async () => {
     const reads = checkInReads(
       fromNow(-MS_PER_DAY),
       fromNow(-MS_PER_DAY + MS_PER_HOUR),
@@ -346,5 +346,8 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     proxy.respond = (call) => (call.sql.startsWith('update "events"') ? [] : reads(call))
 
     expect(await logDidnt()).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    // The UPDATE ran first and matched no row, so the answer was never saved.
+    expect(statements('insert')).toEqual([])
+    expect(statements('update')).toHaveLength(1)
   })
 })
