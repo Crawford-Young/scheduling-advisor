@@ -132,6 +132,19 @@ describe('shiftSeriesRule — until', () => {
     ).toMatchObject({ weekdays: [0], until: new Date('2027-03-11T23:59:59.999Z') })
   })
 
+  it('keeps a moved end of day on its own day when a spring-forward gap ends that day', () => {
+    // Nuuk skips Saturday 2027-03-27 23:00-24:00 (UTC-2 → UTC-1 at 01:00Z).
+    // Friday 23:59:59.999 moved a day names no instant; it must stay on
+    // Saturday (22:59:59.999 UTC-2), never admit Sunday 00:00 (01:00Z).
+    const until = new Date('2027-03-27T01:59:59.999Z')
+    expect(
+      shiftSeriesRule(rule({ weekdays: [5], timeZone: 'America/Nuuk', until }), {
+        shiftSeconds: DAY_S,
+        lengthSeconds: HOUR_S,
+      }),
+    ).toMatchObject({ weekdays: [6], until: new Date('2027-03-28T00:59:59.999Z') })
+  })
+
   it('keeps the end date on a move within the day', () => {
     const until = new Date('2027-03-14T04:59:59.999Z')
     expect(
