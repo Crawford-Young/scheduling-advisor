@@ -15,7 +15,7 @@ import {
   type SQL,
 } from 'drizzle-orm'
 import { db } from '@/db'
-import { calendarPrefs, checkIns, events } from '@/db/schema'
+import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
@@ -55,6 +55,14 @@ export const FIXED_DIDNT_ERROR =
  */
 export const COMPLETED_DIDNT_ERROR =
   'This event is marked as done, so it cannot be marked as not done from here.'
+/**
+ * What an unattended caller hears for a check-in, either answer, on an event
+ * one of the person's goals names as its done event, unless it was told it
+ * may change a goal's state. It names no goal and no scope: the caller that
+ * knows why it may not (the MCP tool) says so in its own words.
+ */
+export const GOAL_DONE_CHECK_IN_ERROR =
+  'This event marks a goal as done, so it cannot be checked in from here.'
 const COMPLETED = 'completed'
 /** The status of a whole-event result that stands for a `didnt` (`wholeEventResults`). */
 const SKIPPED = 'skipped'
@@ -97,6 +105,14 @@ export interface CheckInOptions {
    *   status half is in the status UPDATE's WHERE, the answer half in the
    *   upsert's own.
    *
+   * And a fourth, unless `goalDoneEvent` lifts it:
+   *
+   * - The done-event rule (`GOAL_DONE_CHECK_IN_ERROR`), for either answer:
+   *   refuse an event one of the person's goals names as its done event. The
+   *   event's status is that goal's state (completed is the goal done), so a
+   *   check-in on it changes the goal. The rule is in the status UPDATE's
+   *   WHERE alone; a read after a refused UPDATE names the reason.
+   *
    * A third argument, never a key of `input`: no `'use server'` wrapper
    * passes it, so the app's save is exactly what it was.
    */
@@ -109,12 +125,21 @@ export interface CheckInOptions {
    * may change events (`cybond.write`).
    */
   readonly reopenCompleted?: boolean
+  /**
+   * Read only beside `unattended`: let a check-in, `did` or `didnt`, be saved
+   * on an event a goal names as its done event. Only exactly `true` lifts the
+   * done-event rule. The MCP tool passes it only for a grant that may change
+   * events (`cybond.write`).
+   */
+  readonly goalDoneEvent?: boolean
 }
 
 /** What an unattended save is held to: the window, and whether a completed event may be reopened. */
 interface UnattendedRules {
   readonly window: CheckInWindow
   readonly keepCompleted: boolean
+  /** Whether a goal's done event must be left as it is. */
+  readonly keepGoalState: boolean
 }
 
 /** The window at one instant: an event must have started by `now` and ended no earlier than `earliestEnd`. */
@@ -191,6 +216,34 @@ function noSessionCheckIn(userId: string): SQL {
 }
 
 /**
+ * "No goal of the caller's names this event as its done event", as a
+ * condition inside the status UPDATE: the done-event guard of a delete
+ * (`notGoalDoneEvent` in src/server/core/events.ts), bound to the owner as
+ * every statement here is.
+ */
+function notGoalDoneEvent(userId: string): SQL {
+  return notExists(
+    db
+      .select({ id: goals.id })
+      .from(goals)
+      .where(and(eq(goals.doneEventId, events.id), eq(goals.userId, userId))),
+  )
+}
+
+/**
+ * Whether a goal of the caller's names one of `ids` as its done event. Read
+ * only after a status UPDATE wrote fewer rows than it was given, to name the
+ * reason: never the guard, which is the UPDATE's own WHERE.
+ */
+async function anyGoalDoneEvent(userId: string, ids: readonly string[]): Promise<boolean> {
+  const naming = await db
+    .select({ eventId: goals.doneEventId })
+    .from(goals)
+    .where(and(eq(goals.userId, userId), inArray(goals.doneEventId, [...ids])))
+  return naming.length > 0
+}
+
+/**
  * Whether this fixed event is of the kind the TTL sweep deletes once pending:
  * not tracked. The sweep skips a fixed event itself, so this is what would be
  * left to it were the event unfixed, or the sweep's own skip lost. The end
@@ -257,8 +310,9 @@ function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
 
 /**
  * Sets the status of `ids`. With rules the UPDATE is conditional on the
- * window and on the event holding no session check-in, and on the fixed and
- * completed rules when it sets `pending`, and answers whether every row was
+ * window, on the event holding no session check-in and (unless lifted) on no
+ * goal naming it as its done event, and on the fixed and completed rules
+ * when it sets `pending`, and answers whether every row was
  * written; without them it always answers true.
  */
 async function updateStatus(
@@ -277,8 +331,18 @@ async function updateStatus(
     return true
   }
   const reopens = status === 'pending' ? reopenConditions(rules) : []
+  const goalRule = rules.keepGoalState ? [notGoalDoneEvent(userId)] : []
   const written = await write
-    .where(and(owner, named, insideWindow(rules.window), noSessionCheckIn(userId), ...reopens))
+    .where(
+      and(
+        owner,
+        named,
+        insideWindow(rules.window),
+        noSessionCheckIn(userId),
+        ...reopens,
+        ...goalRule,
+      ),
+    )
     .returning({ id: events.id })
   return written.length === ids.length
 }
@@ -351,7 +415,8 @@ function revalidateCheckIns(): void {
  * a throw. With `unattended` (`CheckInOptions`) an event outside the
  * check-in window refuses the whole save too, and so does a `didnt` on a
  * fixed event that is not tracked, or on an event that is completed or holds
- * a saved `did` unless `reopenCompleted` allows it.
+ * a saved `did` unless `reopenCompleted` allows it, and either answer on a
+ * goal's done event unless `goalDoneEvent` allows it.
  */
 export async function saveDayCheckInFor(
   userId: string,
@@ -390,6 +455,7 @@ export async function saveDayCheckInFor(
         ? {
             window: await checkInWindowFor(userId, now),
             keepCompleted: rules.reopenCompleted !== true,
+            keepGoalState: rules.goalDoneEvent !== true,
           }
         : null
     if (held !== null) {
@@ -422,8 +488,9 @@ export async function saveDayCheckInFor(
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
       // Unattended, the status goes first: its UPDATE carries the rules, so an
-      // event that left the window, was fixed, was completed or was checked in
-      // on its session page after the read stops the save before any answer
+      // event that left the window, was fixed, was completed, was checked in
+      // on its session page after the read, or is a goal's done event the
+      // caller may not change, stops the save before any answer
       // is written. With one entry nothing at all is written
       // then; with several, an earlier row's status may already be.
       const allowed =
@@ -431,7 +498,10 @@ export async function saveDayCheckInFor(
         (await updateStatus(userId, didnt, 'pending', now, held))
       if (!allowed) {
         revalidateCheckIns()
-        return { error: CHECK_IN_WINDOW_ERROR }
+        // One read, after the refusal and never as its guard, tells a goal's
+        // done event from every other reason the UPDATE had.
+        const goalDone = held.keepGoalState && (await anyGoalDoneEvent(userId, ids))
+        return { error: goalDone ? GOAL_DONE_CHECK_IN_ERROR : CHECK_IN_WINDOW_ERROR }
       }
       // The status is written by now. An answer that is not (a session
       // check-in landed since the read, or a `did` this save may not replace)

@@ -9,11 +9,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const mockEventWhere = vi.hoisted(() => vi.fn())
 const mockCheckInWhere = vi.hoisted(() => vi.fn())
 const mockPrefsWhere = vi.hoisted(() => vi.fn())
+const mockGoalWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() => vi.fn())
 const mockSelect = vi.hoisted(() => vi.fn())
 /** The WHERE of a subquery on check_ins: built, never awaited, so it answers what it was given. */
 const mockSubqueryWhere = vi.hoisted(() =>
   vi.fn((where: unknown) => ({ subquery: 'checkIns', where })),
+)
+/** The same for a subquery on goals. */
+const mockGoalSubqueryWhere = vi.hoisted(() =>
+  vi.fn((where: unknown) => ({ subquery: 'goals', where })),
 )
 
 const mockReturning = vi.hoisted(() => vi.fn())
@@ -54,6 +59,7 @@ vi.mock('@/db/schema', () => ({
     eventId: 'checkIns.eventId',
     routeId: 'checkIns.routeId',
   },
+  goals: { id: 'goals.id', userId: 'goals.userId', doneEventId: 'goals.doneEventId' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -71,7 +77,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { notExists } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
-import { calendarPrefs, checkIns, events } from '@/db/schema'
+import { calendarPrefs, checkIns, events, goals } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
@@ -79,6 +85,7 @@ import {
   CHECK_IN_WINDOW_ERROR,
   COMPLETED_DIDNT_ERROR,
   FIXED_DIDNT_ERROR,
+  GOAL_DONE_CHECK_IN_ERROR,
   saveDayCheckInFor,
 } from '@/server/core/check-ins'
 
@@ -105,19 +112,41 @@ const NO_SESSION_CHECK_IN = {
     },
   },
 }
+/**
+ * "No goal of this user's names this event as its done event", as it must
+ * read inside an unattended status UPDATE that may not change a goal's state:
+ * tied to the row being updated, bound to the user.
+ */
+const NOT_GOAL_DONE_EVENT = {
+  op: 'notExists',
+  query: {
+    subquery: 'goals',
+    where: {
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'goals.doneEventId', val: 'events.id' },
+        { op: 'eq', col: 'goals.userId', val: USER_B },
+      ],
+    },
+  },
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
-  // A select of the check-in's id alone is the subquery of a NOT EXISTS; every other is a read.
-  mockSelect.mockImplementation((fields: Record<string, unknown>) =>
-    Object.keys(fields).join() === 'id' && fields.id === 'checkIns.id'
-      ? { from: () => ({ where: mockSubqueryWhere }) }
-      : { from: mockFrom },
-  )
+  // A select of an id alone is the subquery of a NOT EXISTS; every other is a read.
+  mockSelect.mockImplementation((fields: Record<string, unknown>) => {
+    if (Object.keys(fields).join() !== 'id') return { from: mockFrom }
+    if (fields.id === 'checkIns.id') return { from: () => ({ where: mockSubqueryWhere }) }
+    return fields.id === 'goals.id'
+      ? { from: () => ({ where: mockGoalSubqueryWhere }) }
+      : { from: mockFrom }
+  })
   mockFrom.mockImplementation((table: unknown) => {
     if (table === events) return { where: mockEventWhere }
+    if (table === goals) return { where: mockGoalWhere }
     return table === calendarPrefs ? { where: mockPrefsWhere } : { where: mockCheckInWhere }
   })
+  mockGoalWhere.mockResolvedValue([])
   mockEventWhere.mockResolvedValue([{ id: EVENT_ID, seriesId: null, startAt: START, endAt: END }])
   mockPrefsWhere.mockResolvedValue([])
   mockCheckInWhere.mockResolvedValue([])
@@ -340,6 +369,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         NO_SESSION_CHECK_IN,
         KEEPS_FIXED,
         { op: 'ne', col: 'events.status', val: 'completed' },
+        NOT_GOAL_DONE_EVENT,
       ],
     })
   })
@@ -406,6 +436,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         NO_SESSION_CHECK_IN,
         KEEPS_FIXED,
         { op: 'ne', col: 'events.status', val: 'completed' },
+        NOT_GOAL_DONE_EVENT,
       ],
     })
     expect(mockUpdateReturning).toHaveBeenCalledTimes(1)
@@ -424,6 +455,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
         NO_SESSION_CHECK_IN,
+        NOT_GOAL_DONE_EVENT,
       ],
     })
   })
@@ -669,7 +701,9 @@ describe('saveDayCheckInFor with unattended: a didnt on a completed event', () =
   function extraConditions(): unknown[] {
     const where = mockUpdateWhere.mock.calls.at(-1)![0] as { args: unknown[] }
     expect(where.args[3]).toEqual(NO_SESSION_CHECK_IN)
-    return where.args.slice(4)
+    // The last one keeps a goal's done event as it is: neither rule here lifts it.
+    expect(where.args.at(-1)).toEqual(NOT_GOAL_DONE_EVENT)
+    return where.args.slice(4, -1)
   }
   function expectNothingWritten(): void {
     expect(mockUpdate).not.toHaveBeenCalled()
@@ -1027,4 +1061,150 @@ describe('saveDayCheckInFor with unattended: a didnt over a saved did answer', (
       )
     },
   )
+})
+
+// A check-in on the event a goal names as its done event changes that goal
+// (docs/agents/goals.md: a done event that is completed is the goal done). An
+// unattended caller may not, unless it was told it may (`goalDoneEvent`, which
+// the MCP tool passes only for a grant that holds cybond.write). The rule is
+// in the status UPDATE's own WHERE, bound to the user; a read after a refused
+// UPDATE only names the reason.
+describe('saveDayCheckInFor with unattended: a goal’s done event', () => {
+  const UNATTENDED = { unattended: true }
+  const MAY_REOPEN = { unattended: true, reopenCompleted: true }
+  const MAY_CHANGE_GOAL = { unattended: true, goalDoneEvent: true }
+  const DID = { entries: [{ eventId: EVENT_ID, answer: 'did' }] }
+  const DIDNT = { entries: [{ eventId: EVENT_ID, answer: 'didnt' }] }
+  /** The read after a refused UPDATE: the user's goals that name one of the ids. */
+  const GOALS_NAMING = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'goals.userId', val: USER_B },
+      { op: 'inArray', col: 'goals.doneEventId', val: [EVENT_ID] },
+    ],
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'))
+    mockEventWhere.mockResolvedValue([
+      {
+        id: EVENT_ID,
+        seriesId: null,
+        startAt: START,
+        endAt: END,
+        fixed: false,
+        tracked: false,
+        status: 'pending',
+      },
+    ])
+    mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
+    mockUpdateReturning.mockResolvedValue([{ id: EVENT_ID }])
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  function lastConditions(): unknown[] {
+    return (mockUpdateWhere.mock.calls.at(-1)![0] as { args: unknown[] }).args
+  }
+
+  it.each([
+    ['did', DID, UNATTENDED],
+    ['didnt', DIDNT, UNATTENDED],
+    ['did that may reopen', DID, MAY_REOPEN],
+    ['didnt that may reopen', DIDNT, MAY_REOPEN],
+  ])(
+    'the status UPDATE of a %s carries the rule itself, bound to the user',
+    async (_, input, rules) => {
+      expect(await saveDayCheckInFor(USER_B, input, rules)).toHaveProperty('data')
+
+      expect(lastConditions()).toContainEqual(NOT_GOAL_DONE_EVENT)
+      // The happy path reads no goal: the UPDATE alone decides.
+      expect(mockGoalWhere).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each([
+    ['did', DID, 'completed'],
+    ['didnt', DIDNT, 'pending'],
+  ])(
+    'a %s on a done event: the UPDATE writes no row, no answer is saved, and the reason is named',
+    async (_, input, status) => {
+      mockUpdateReturning.mockResolvedValue([])
+      mockGoalWhere.mockResolvedValue([{ eventId: EVENT_ID }])
+
+      expect(await saveDayCheckInFor(USER_B, input, UNATTENDED)).toEqual({
+        error: GOAL_DONE_CHECK_IN_ERROR,
+      })
+
+      expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ status }))
+      expect(mockInsert).not.toHaveBeenCalled()
+      expect(mockGoalWhere).toHaveBeenCalledTimes(1)
+      expect(mockGoalWhere).toHaveBeenCalledWith(GOALS_NAMING)
+      expect(revalidatePath).toHaveBeenCalledWith('/calendar')
+    },
+  )
+
+  it('a refused UPDATE on an event no goal names is still the window answer', async () => {
+    mockUpdateReturning.mockResolvedValue([])
+
+    expect(await saveDayCheckInFor(USER_B, DID, UNATTENDED)).toEqual({
+      error: CHECK_IN_WINDOW_ERROR,
+    })
+    expect(mockGoalWhere).toHaveBeenCalledWith(GOALS_NAMING)
+    expect(mockInsert).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { unattended: true, goalDoneEvent: false },
+    { unattended: true, goalDoneEvent: 1 },
+    { unattended: true, goalDoneEvent: 'true' },
+  ])('only exactly goalDoneEvent: true lifts it (%o)', async (rules) => {
+    await saveDayCheckInFor(USER_B, DID, rules as never)
+
+    expect(lastConditions()).toContainEqual(NOT_GOAL_DONE_EVENT)
+  })
+
+  it.each([
+    ['did', DID],
+    ['didnt', DIDNT],
+  ])(
+    'with goalDoneEvent a %s is saved: no rule in the UPDATE and no goal read',
+    async (_, input) => {
+      expect(await saveDayCheckInFor(USER_B, input, MAY_CHANGE_GOAL)).toHaveProperty('data')
+
+      expect(lastConditions()).not.toContainEqual(NOT_GOAL_DONE_EVENT)
+      expect(mockGoalSubqueryWhere).not.toHaveBeenCalled()
+      expect(mockInsert).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('with goalDoneEvent a refused UPDATE reads no goal and answers the window', async () => {
+    mockUpdateReturning.mockResolvedValue([])
+
+    expect(await saveDayCheckInFor(USER_B, DID, MAY_CHANGE_GOAL)).toEqual({
+      error: CHECK_IN_WINDOW_ERROR,
+    })
+    expect(mockGoalWhere).not.toHaveBeenCalled()
+  })
+
+  it('without unattended the option is not read: the app’s UPDATE is the owner and the ids', async () => {
+    mockUpdateWhere.mockResolvedValue(undefined)
+
+    expect(await saveDayCheckInFor(USER_B, DID, { goalDoneEvent: true })).toHaveProperty('data')
+    expect(await saveDayCheckInFor(USER_B, DID)).toHaveProperty('data')
+
+    for (const [where] of mockUpdateWhere.mock.calls) {
+      expect(where).toEqual({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
+    }
+    expect(mockGoalSubqueryWhere).not.toHaveBeenCalled()
+    expect(mockGoalWhere).not.toHaveBeenCalled()
+  })
 })

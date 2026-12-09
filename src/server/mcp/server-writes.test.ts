@@ -223,7 +223,7 @@ const WRITES: readonly WriteCase[] = [
     core: cores.saveDayCheckInFor,
     coreArgs: [
       { entries: [{ eventId: A_EVENT, answer: 'did' }] },
-      { unattended: true, reopenCompleted: true },
+      { unattended: true, reopenCompleted: true, goalDoneEvent: true },
     ],
     data: { savedAt: SAVED_AT, untrustedFields: [] },
   },

@@ -44,6 +44,7 @@ import type { McpActor } from '@/server/mcp/actor'
 import type { McpTool } from '@/server/mcp/tool'
 import {
   FIXED_EVENT_MESSAGE,
+  GOAL_CHECK_IN_SCOPE_MESSAGE,
   GOAL_DONE_EVENT_MESSAGE,
   REOPEN_SCOPE_MESSAGE,
   WRITE_FAILED,
@@ -569,4 +570,97 @@ describe('a didnt from a grant without cybond.write does not replace a saved did
     const [upsert] = statements('insert')
     expect(upsert).toContain(` where (${OWN_DAY_ROW}) returning "id"`)
   })
+})
+
+describe('a check-in from a grant without cybond.write does not change a goal’s done event', () => {
+  const CHECKINS_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.checkins'] }
+  const DONE_EVENT = '44444444-4444-4444-8444-444444444444'
+  /** What that grant's status UPDATE carries: never an event a goal of the actor's names. */
+  const NOT_GOAL_DONE_EVENT = [
+    'not exists (select "id" from "goals" where ("goals"."done_event_id" = "events"."id"',
+    ' and "goals"."user_id" = ?))',
+  ].join('')
+  const GOALS_NAMING =
+    'select "done_event_id" from "goals" where ("goals"."user_id" = ? and "goals"."done_event_id" in (?))'
+
+  /** A pending event that ended yesterday; `written` is what the status UPDATE answers. */
+  function doneEvent(written: boolean, named: boolean) {
+    return ({ sql }: Call): unknown[][] => {
+      if (sql.startsWith('select "id", "series_id", "start_at", "end_at", "fixed", "tracked"')) {
+        const start = fromNow(-MS_PER_DAY)
+        const end = fromNow(-MS_PER_DAY + MS_PER_HOUR)
+        return [[DONE_EVENT, null, start, end, false, false, 'pending']]
+      }
+      if (sql.startsWith('select "ttl_days" from "calendar_prefs"')) return [[null]]
+      if (sql.startsWith('select "done_event_id" from "goals"')) return named ? [[DONE_EVENT]] : []
+      if (sql.startsWith('insert into "check_ins"')) return [['check-in-1']]
+      return sql.startsWith('update "events"') && written ? [[DONE_EVENT]] : []
+    }
+  }
+
+  async function log(actor: McpActor, answer: 'did' | 'didnt'): Promise<unknown> {
+    return tool('log_check_in').run(actor, { eventId: DONE_EVENT, answer })
+  }
+
+  it.each(['did', 'didnt'] as const)(
+    'a %s: the UPDATE carries the rule itself, bound to the actor, and no goal is read first',
+    async (answer) => {
+      proxy.respond = doneEvent(true, false)
+
+      expect(await log(CHECKINS_ONLY, answer)).toMatchObject({ outcome: 'ok' })
+
+      const [update] = proxy.calls.filter((call) => call.sql.startsWith('update "events"'))
+      expect(shape(update!.sql)).toContain(` and ${NOT_GOAL_DONE_EVENT}) returning "id"`)
+      // The subquery's user is the actor: the last value the statement binds.
+      expect(update!.params.at(-1)).toBe(USER)
+      expect(
+        proxy.calls.some((call) => call.sql.includes('from "goals" where ("goals"."user_id"')),
+      ).toBe(false)
+    },
+  )
+
+  it.each(['did', 'didnt'] as const)(
+    'a goal names the event: a %s writes no row, no answer is saved, and the refusal names the scope',
+    async (answer) => {
+      proxy.respond = doneEvent(false, true)
+
+      expect(await log(CHECKINS_ONLY, answer)).toEqual({
+        outcome: 'refused',
+        message: GOAL_CHECK_IN_SCOPE_MESSAGE,
+      })
+
+      expect(statements('insert')).toEqual([])
+      expect(statements('delete')).toEqual([])
+      expect(statements('update')).toHaveLength(1)
+      // The read that names the reason comes after the UPDATE, for the actor's own goals.
+      const read = proxy.calls.findIndex((call) => call.sql.startsWith('select "done_event_id"'))
+      const update = proxy.calls.findIndex((call) => call.sql.startsWith('update "events"'))
+      expect(read).toBeGreaterThan(update)
+      expect(shape(proxy.calls[read]!.sql)).toBe(GOALS_NAMING)
+      expect(proxy.calls[read]!.params).toEqual([USER, DONE_EVENT])
+      expect(GOAL_CHECK_IN_SCOPE_MESSAGE).toContain('cybond.write')
+    },
+  )
+
+  it('a refused UPDATE on an event no goal names answers the window, as before', async () => {
+    proxy.respond = doneEvent(false, false)
+
+    expect(await log(CHECKINS_ONLY, 'did')).toEqual({
+      outcome: 'refused',
+      message: CHECK_IN_WINDOW_ERROR,
+    })
+    expect(statements('insert')).toEqual([])
+  })
+
+  it.each(['did', 'didnt'] as const)(
+    'a grant with cybond.write may: its %s carries no goal condition and reads no goal',
+    async (answer) => {
+      proxy.respond = doneEvent(true, true)
+
+      expect(await log(ACTOR, answer)).toMatchObject({ outcome: 'ok' })
+
+      expect(proxy.calls.some((call) => call.sql.includes('"goals"'))).toBe(false)
+      expect(statements('insert')).toHaveLength(1)
+    },
+  )
 })

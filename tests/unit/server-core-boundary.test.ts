@@ -690,12 +690,16 @@ const WRITE_OPTIONS_TYPE = 'WriteOptions'
 const UNATTENDED_KEY = 'unattended'
 /** The option that lets a `didnt` set a completed event back to pending. Pinned to one place, below. */
 const REOPEN_KEY = 'reopenCompleted'
+/** The option that lets a check-in be saved on a goal's done event. Pinned to the same place. */
+const GOAL_KEY = 'goalDoneEvent'
+/** The check-in options only a grant that holds `cybond.write` may be given. */
+const WRITE_SCOPE_KEYS: readonly string[] = [REOPEN_KEY, GOAL_KEY]
 /** The keys no MCP file may write to an object once it is built. */
 const FLAG_KEYS: ReadonlySet<string> = new Set([
   ...FIXED_KEYS,
   GUARD_KEY,
   UNATTENDED_KEY,
-  REOPEN_KEY,
+  ...WRITE_SCOPE_KEYS,
 ])
 const CHECK_IN_OPTIONS_TYPE = 'CheckInOptions'
 const OPTIONS_PARAMETER = 'options'
@@ -1622,6 +1626,10 @@ function reopenConstant(tree: ts.SourceFile, mention: ts.Node): string | null {
  * the options of the check-in save, on the branch that checked the scope.
  */
 function reopenViolations(file: string, source: string): string[] {
+  return WRITE_SCOPE_KEYS.flatMap((key) => writeScopeOptionViolations(file, source, key))
+}
+/** `reopenViolations` for one of the two options: `key` is pinned as `reopenCompleted` is. */
+function writeScopeOptionViolations(file: string, source: string, key: string): string[] {
   const tree = parse(file, source)
   const where = relative(file)
   const nodes = descendants(tree)
@@ -1631,15 +1639,13 @@ function reopenViolations(file: string, source: string): string[] {
   const constants: string[] = []
   for (const mention of nodes) {
     if (!(ts.isIdentifier(mention) || ts.isStringLiteralLike(mention))) continue
-    if (mention.text !== REOPEN_KEY) continue
+    if (mention.text !== key) continue
     const constant = file === MCP_WRITE_TOOLS ? reopenConstant(tree, mention) : null
     if (constant === null) {
-      found.push(
-        `${where} names ${REOPEN_KEY} outside the one constant: ${mention.parent.getText()}`,
-      )
+      found.push(`${where} names ${key} outside the one constant: ${mention.parent.getText()}`)
     } else constants.push(constant)
   }
-  if (constants.length > 1) found.push(`${where} sets ${REOPEN_KEY} in ${constants.length} places`)
+  if (constants.length > 1) found.push(`${where} sets ${key} in ${constants.length} places`)
   for (const constant of constants) {
     const uses = nodes.filter(
       (node): node is ts.Identifier =>
@@ -1812,6 +1818,77 @@ describe('the reopenCompleted pin in src/server/mcp and src/lib/mcp', () => {
   it('says what it refuses', () => {
     expect(reopens('UNATTENDED.reopenCompleted = true')).toEqual([
       'src/server/mcp/write-tools.ts names reopenCompleted outside the one constant: UNATTENDED.reopenCompleted',
+    ])
+  })
+})
+
+// The done-event rule (docs/agents/mcp-core.md): `goalDoneEvent` lets a
+// check-in land on the event a goal names as its done event, which changes
+// that goal, so it is pinned exactly as `reopenCompleted` is, by the same scan.
+describe('the goalDoneEvent pin in src/server/mcp and src/lib/mcp', () => {
+  const GOAL_ALLOWED = REOPEN_ALLOWED.replace(
+    'reopenCompleted: true }',
+    'reopenCompleted: true, goalDoneEvent: true }',
+  )
+  function goalWith(from: string, to: string): string {
+    expect(GOAL_ALLOWED).toContain(from)
+    return GOAL_ALLOWED.replace(from, to)
+  }
+
+  it('the scan is not vacuous: write-tools.ts names the option once', () => {
+    const named = descendants(parse(MCP_WRITE_TOOLS, read(MCP_WRITE_TOOLS))).filter(
+      (node) => ts.isIdentifier(node) && node.text === 'goalDoneEvent',
+    )
+    expect(named).toHaveLength(1)
+  })
+
+  it('allows it beside reopenCompleted in the one constant on the cybond.write branch', () => {
+    expect(GOAL_ALLOWED).not.toBe(REOPEN_ALLOWED)
+    expect(reopens(GOAL_ALLOWED)).toEqual([])
+  })
+
+  it('reads text in comments and strings as text', () => {
+    expect(reopens('const text = "the goalDoneEvent option" // goalDoneEvent')).toEqual([])
+  })
+
+  it('refuses it in any file but write-tools.ts', () => {
+    const file = path.join(path.dirname(MCP_WRITE_TOOLS), 'read-tools.ts')
+    expect(reopens(GOAL_ALLOWED, file)).not.toEqual([])
+  })
+
+  it.each([
+    ['the option switched off', goalWith('goalDoneEvent: true', 'goalDoneEvent: false')],
+    ['the option set from a value', goalWith('goalDoneEvent: true', 'goalDoneEvent: on')],
+    ['a quoted key', goalWith('goalDoneEvent: true', "'goalDoneEvent': true")],
+    ['a computed key', goalWith('goalDoneEvent: true', "['goalDoneEvent']: true")],
+    [
+      'the option on the constant every grant gets',
+      goalWith('{ unattended: true }', '{ unattended: true, goalDoneEvent: true }'),
+    ],
+    [
+      'the constant on the else branch',
+      goalWith(
+        'MAY_REOPEN)\n      : await saveDayCheckInFor(actor.userId, { entries }, UNATTENDED)',
+        'UNATTENDED)\n      : await saveDayCheckInFor(actor.userId, { entries }, MAY_REOPEN)',
+      ),
+    ],
+    ['another scope', goalWith("'cybond.write'", "'cybond.checkins'")],
+    ['a negated check', goalWith('actor.scopes.includes', '!actor.scopes.includes')],
+    [
+      'a second constant',
+      `${GOAL_ALLOWED}\nconst OTHER = { unattended: true, goalDoneEvent: true }`,
+    ],
+    ['an assignment to the option', `${GOAL_ALLOWED}\nUNATTENDED.goalDoneEvent = true`],
+    ['an assignment by a quoted name', `${GOAL_ALLOWED}\nUNATTENDED['goalDoneEvent'] = true`],
+    ['the option in a type', `${GOAL_ALLOWED}\ntype Rule = CheckInOptions['goalDoneEvent']`],
+    ['the option in a pattern', `${GOAL_ALLOWED}\nconst { goalDoneEvent } = rules`],
+  ])('refuses %s', (_name, source) => {
+    expect(reopens(source)).not.toEqual([])
+  })
+
+  it('says what it refuses', () => {
+    expect(reopens('UNATTENDED.goalDoneEvent = true')).toEqual([
+      'src/server/mcp/write-tools.ts names goalDoneEvent outside the one constant: UNATTENDED.goalDoneEvent',
     ])
   })
 })

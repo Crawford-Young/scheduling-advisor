@@ -8,7 +8,8 @@ export default defineConfig({
     environment: 'happy-dom',
     globals: true,
     setupFiles: ['./tests/setup.ts'],
-    exclude: ['**/node_modules/**', '**/tests/e2e/**'],
+    // tests/integration needs a real Postgres: `just integration` (vitest.integration.config.ts).
+    exclude: ['**/node_modules/**', '**/tests/e2e/**', '**/tests/integration/**'],
     coverage: {
       provider: 'v8',
       include: ['src/**'],
