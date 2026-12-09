@@ -158,6 +158,28 @@ export function actorTimeZone(actor: McpActor): string {
   return resolveViewerTimeZone(actor.timeZone)
 }
 
+/** The length of a UUID as text. */
+const ID_LENGTH = 36
+/** An event id. Its length is checked first: a longer string is refused before it is read as an id. */
+export const idInput = z
+  .string()
+  .max(ID_LENGTH, { abort: true })
+  .check(z.guid())
+  .describe('The event id.')
+
+/** The length of `YYYY-MM-DD`. */
+const DATE_LENGTH = 10
+/**
+ * A local date, `YYYY-MM-DD`. Its length is checked first, and a check added
+ * after this one runs only on a string that reads as a date.
+ */
+export function dateInput(): z.ZodString {
+  return z
+    .string()
+    .max(DATE_LENGTH, { abort: true })
+    .check(z.iso.date({ abort: true }))
+}
+
 /** A zone name starts with a letter. Intl also reads a raw offset (`+23:59`), which is no name. */
 const ZONE_NAME_START = /^[A-Za-z]/
 

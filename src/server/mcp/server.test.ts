@@ -1074,4 +1074,54 @@ describe('malformed input', () => {
       'MCP tool call',
     )
   })
+
+  const LONG = 100_000
+
+  it.each([
+    ['get_event', 'id', {}, A_EVENT, /uuid|guid/i],
+    ['get_schedule', 'from', { to: RANGE.to }, RANGE.from, /ISO|date/i],
+    ['get_schedule', 'to', { from: RANGE.from }, RANGE.to, /ISO|date/i],
+    ['get_day_ratings', 'from', { to: RANGE.to }, RANGE.from, /ISO|date/i],
+    ['get_day_ratings', 'to', { from: RANGE.from }, RANGE.to, /ISO|date/i],
+  ] as const)(
+    '%s checks the length of %s before it reads it: a long one is only called long',
+    async (name, key, rest, value, format) => {
+      const reply = await callTool(name, { ...rest, [key]: `${value}${'0'.repeat(LONG)}` })
+      expect(reply.isError).toBe(true)
+      expect(textOf(reply)).toMatch(/^Invalid input/)
+      expect(textOf(reply)).toMatch(/too big/i)
+      // Nothing read the value as an id or a date.
+      expect(textOf(reply)).not.toMatch(format)
+      expectNoCoreCall()
+    },
+  )
+
+  it.each([
+    ['get_event', { id: 'not-a-guid' }, /uuid|guid/i],
+    ['get_schedule', { from: '2026-13-45', to: RANGE.to }, /date/i],
+    ['get_day_ratings', { from: RANGE.from, to: '26-12-08' }, /date/i],
+  ] as const)(
+    '%s still calls a short value of the wrong form what it is: %j',
+    async (name, args, format) => {
+      const reply = await callTool(name, args)
+      expect(textOf(reply)).toMatch(/^Invalid input/)
+      expect(textOf(reply)).toMatch(format)
+      expect(textOf(reply)).not.toMatch(/too big/i)
+      expectNoCoreCall()
+    },
+  )
+
+  it('lists the cap on an id and on each date, so a client can see it', async () => {
+    const tools = await listTools()
+    const listed = (name: string): Record<string, { maxLength?: number }> =>
+      tools.find((tool) => tool.name === name)?.inputSchema.properties as Record<
+        string,
+        { maxLength?: number }
+      >
+    expect(listed('get_event').id?.maxLength).toBe(36)
+    expect(listed('get_schedule').from?.maxLength).toBe(10)
+    expect(listed('get_schedule').to?.maxLength).toBe(10)
+    expect(listed('get_day_ratings').from?.maxLength).toBe(10)
+    expect(listed('get_day_ratings').to?.maxLength).toBe(10)
+  })
 })

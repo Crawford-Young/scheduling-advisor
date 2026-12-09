@@ -31,7 +31,9 @@ import {
   ZONE_RULE,
   actorTimeZone,
   coreReply,
+  dateInput,
   defineTool,
+  idInput,
   timeZoneInput,
   untrustedFieldsOutput,
   type McpTool,
@@ -76,8 +78,8 @@ interface EventToolResult extends Omit<McpEventResult, 'event'> {
   readonly event: EventToolEvent
 }
 
-const firstDateInput = z.iso.date().describe('The first local date, YYYY-MM-DD.')
-const lastDateInput = z.iso.date().describe('The last local date, YYYY-MM-DD, included.')
+const firstDateInput = dateInput().describe('The first local date, YYYY-MM-DD.')
+const lastDateInput = dateInput().describe('The last local date, YYYY-MM-DD, included.')
 
 /** The read tools in the order `tools/list` reports them. The order is part of the contract. */
 export const READ_TOOLS: readonly McpTool[] = [
@@ -135,7 +137,7 @@ export const READ_TOOLS: readonly McpTool[] = [
     title: 'Get event',
     description: `Reads one of the person's events by id, with its check-in when it has one (the check-in's note only when the connection also has the cybond.checkins permission). An id that is not theirs answers Not found. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
-    inputSchema: z.strictObject({ id: z.guid().describe('The event id.') }),
+    inputSchema: z.strictObject({ id: idInput }),
     outputSchema: z.strictObject({
       event: z.strictObject({
         ...EVENT_OUTPUT,
