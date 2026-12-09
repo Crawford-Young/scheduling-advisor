@@ -1,0 +1,123 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// §9 rate-limit seams for the authorization server, and §11 "Limiter
+// outage": credential minting, registration and CIMD fetches fail CLOSED;
+// revocation and the per-client MCP limit fail OPEN. Each limiter here throws
+// or answers as a stub; the real windows live in src/lib/redis.ts.
+
+const limiters = vi.hoisted(() => ({
+  oauthTokenRatelimit: { limit: vi.fn() },
+  oauthRevokeRatelimit: { limit: vi.fn() },
+  oauthRegisterRatelimit: { limit: vi.fn() },
+  cimdFetchRatelimit: { limit: vi.fn() },
+  mcpClientRatelimit: { limit: vi.fn() },
+  ratelimit: { limit: vi.fn() },
+}))
+const reportError = vi.hoisted(() => vi.fn())
+
+vi.mock('@/lib/redis', () => limiters)
+vi.mock('@/lib/report-error', () => ({ reportError }))
+
+import {
+  cimdFetchLimit,
+  mcpClientLimit,
+  registerLimit,
+  revokeLimit,
+  tokenMintLimit,
+} from './limits'
+
+const OK = { success: true }
+const OVER = { success: false }
+const outage = (): Promise<never> => Promise.reject(new Error('upstash down'))
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  for (const limiter of Object.values(limiters)) limiter.limit.mockResolvedValue(OK)
+})
+
+describe('tokenMintLimit', () => {
+  it('checks the caller IP, then the client, on the token limiter', async () => {
+    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('ok')
+    expect(limiters.oauthTokenRatelimit.limit.mock.calls).toEqual([
+      ['oauth-tok:ip:203.0.113.9'],
+      ['oauth-tok:c:dcr_abc'],
+    ])
+    expect(limiters.ratelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('checks only the IP when the request names no client', async () => {
+    expect(await tokenMintLimit('203.0.113.9', null)).toBe('ok')
+    expect(limiters.oauthTokenRatelimit.limit).toHaveBeenCalledOnce()
+  })
+
+  it('stops at an IP over its limit without counting the client', async () => {
+    limiters.oauthTokenRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('limited')
+    expect(limiters.oauthTokenRatelimit.limit).toHaveBeenCalledOnce()
+  })
+
+  it('answers limited for a client over its limit', async () => {
+    limiters.oauthTokenRatelimit.limit.mockResolvedValueOnce(OK).mockResolvedValueOnce(OVER)
+    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('limited')
+  })
+
+  it('fails CLOSED when the limiter is down: no token is minted unbounded', async () => {
+    limiters.oauthTokenRatelimit.limit.mockImplementation(outage)
+    expect(await tokenMintLimit('203.0.113.9', 'dcr_abc')).toBe('unavailable')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('registerLimit', () => {
+  it('keys DCR by IP on its own limiter', async () => {
+    expect(await registerLimit('203.0.113.9')).toBe('ok')
+    expect(limiters.oauthRegisterRatelimit.limit).toHaveBeenCalledWith('dcr:ip:203.0.113.9')
+  })
+
+  it('fails CLOSED when the limiter is down', async () => {
+    limiters.oauthRegisterRatelimit.limit.mockImplementation(outage)
+    expect(await registerLimit('203.0.113.9')).toBe('unavailable')
+  })
+})
+
+describe('cimdFetchLimit', () => {
+  it('keys outbound metadata fetches by host on its own limiter', async () => {
+    expect(await cimdFetchLimit('client.example')).toBe('ok')
+    expect(limiters.cimdFetchRatelimit.limit).toHaveBeenCalledWith('cimd:host:client.example')
+  })
+
+  it('fails CLOSED when the limiter is down: no unbounded outbound requests', async () => {
+    limiters.cimdFetchRatelimit.limit.mockImplementation(outage)
+    expect(await cimdFetchLimit('client.example')).toBe('unavailable')
+  })
+})
+
+describe('revokeLimit', () => {
+  it('keys revocation by IP on its own limiter', async () => {
+    limiters.oauthRevokeRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await revokeLimit('203.0.113.9')).toBe('limited')
+    expect(limiters.oauthRevokeRatelimit.limit).toHaveBeenCalledWith('oauth-rv:ip:203.0.113.9')
+  })
+
+  it('fails OPEN when the limiter is down: revoking must still work', async () => {
+    limiters.oauthRevokeRatelimit.limit.mockImplementation(outage)
+    expect(await revokeLimit('203.0.113.9')).toBe('ok')
+    expect(reportError).toHaveBeenCalled()
+  })
+})
+
+describe('mcpClientLimit', () => {
+  it('keys every user of one client together on its own limiter', async () => {
+    limiters.mcpClientRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpClientLimit('https://client.example/meta.json')).toBe('limited')
+    expect(limiters.mcpClientRatelimit.limit).toHaveBeenCalledWith(
+      'mcp:c:https://client.example/meta.json',
+    )
+  })
+
+  it('fails OPEN when the limiter is down (ruling: per-client 600/min fails open)', async () => {
+    limiters.mcpClientRatelimit.limit.mockImplementation(outage)
+    expect(await mcpClientLimit('dcr_abc')).toBe('ok')
+  })
+})

@@ -1,15 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // The two seams the browser half of the AS calls through (cybond-specs#37):
-// the client lookup (CIMD fetch plugs in here) and the authorize limiter.
+// the CIMD-aware client lookup and the dedicated authorize limiter.
 
-const { mockFindClient, mockCheck } = vi.hoisted(() => ({
-  mockFindClient: vi.fn(),
+const { mockResolveClient, mockCheck, authorizeLimiter } = vi.hoisted(() => ({
+  mockResolveClient: vi.fn(),
   mockCheck: vi.fn(),
+  authorizeLimiter: { limit: vi.fn() },
 }))
 
-vi.mock('./store', () => ({ findClient: mockFindClient }))
+vi.mock('./clients', () => ({ resolveClient: mockResolveClient }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheck }))
+vi.mock('@/lib/redis', () => ({ oauthAuthorizeRatelimit: authorizeLimiter }))
 
 import { limitAuthorize, resolveAuthorizeClient } from './authorize-seams'
 
@@ -18,23 +20,26 @@ beforeEach(() => {
 })
 
 describe('resolveAuthorizeClient', () => {
-  it('answers the stored client', async () => {
-    const client = { id: 'dcr_abc' }
-    mockFindClient.mockResolvedValue(client)
-    expect(await resolveAuthorizeClient('dcr_abc')).toBe(client)
-    expect(mockFindClient).toHaveBeenCalledWith('dcr_abc')
+  it('answers the CIMD-aware lookup', async () => {
+    const client = { id: 'https://client.example/meta.json' }
+    mockResolveClient.mockResolvedValue(client)
+    expect(await resolveAuthorizeClient('https://client.example/meta.json')).toBe(client)
+    expect(mockResolveClient).toHaveBeenCalledWith('https://client.example/meta.json')
   })
 
   it('answers null for an unknown client', async () => {
-    mockFindClient.mockResolvedValue(null)
+    mockResolveClient.mockResolvedValue(null)
     expect(await resolveAuthorizeClient('dcr_none')).toBeNull()
   })
 })
 
 describe('limitAuthorize', () => {
-  it('limits per user under the oauth-az key and fails closed (§9)', async () => {
+  it('limits per user on its own limiter under the oauth-az key and fails closed (§9)', async () => {
     mockCheck.mockResolvedValue('unavailable')
     expect(await limitAuthorize('user-1')).toBe('unavailable')
-    expect(mockCheck).toHaveBeenCalledWith('oauth-az:u:user-1', { failClosed: true })
+    expect(mockCheck).toHaveBeenCalledWith('oauth-az:u:user-1', {
+      failClosed: true,
+      limiter: authorizeLimiter,
+    })
   })
 })

@@ -1,0 +1,331 @@
+// @vitest-environment node
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// POST /api/oauth/token (design §2.4). The REAL token service (tokens.ts)
+// runs over a fake store, so PKCE, rotation and reuse are exercised through
+// the endpoint; tests/integration/oauth-store.pg.test.ts runs the store's SQL.
+
+const store = vi.hoisted(() => ({
+  findCode: vi.fn(),
+  spendCode: vi.fn(),
+  redeemCode: vi.fn(),
+  revokeCodeFamily: vi.fn(),
+  findRefreshToken: vi.fn(),
+  rotateRefreshToken: vi.fn(),
+  revokeReusedFamily: vi.fn(),
+}))
+const limits = vi.hoisted(() => ({ tokenMintLimit: vi.fn() }))
+const log = vi.hoisted(() => ({ warn: vi.fn() }))
+const reportError = vi.hoisted(() => vi.fn())
+
+vi.mock('./store', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./store')>()),
+  ...store,
+}))
+vi.mock('@/db', () => ({ db: {} }))
+vi.mock('./limits', () => limits)
+vi.mock('@/lib/logger', () => ({ logger: log }))
+vi.mock('@/lib/report-error', () => ({ reportError }))
+
+import { SITE_URL } from '@/lib/site-routes'
+import { MCP_RESOURCE } from './config'
+import { REFRESH_TOKEN_PREFIX, hashSecret, pkceChallengeOf, randomToken } from './crypto'
+import { OAUTH_BODY_MAX_BYTES } from './http'
+import type { CodeRecord, RefreshRecord } from './store'
+import { handleToken } from './token-endpoint'
+
+const USER = '0d000000-0000-4000-8000-00000000000d'
+const GRANT = '1a000000-0000-4000-8000-00000000001a'
+const CLIENT = 'dcr_service-client'
+const REDIRECT = 'https://client.example.test/cb'
+const VERIFIER = randomToken()
+const CODE_VALUE = 'the-code'
+const OLD_REFRESH = `${REFRESH_TOKEN_PREFIX}old`
+
+const CODE: CodeRecord = {
+  grantId: GRANT,
+  userId: USER,
+  clientId: CLIENT,
+  redirectUri: REDIRECT,
+  codeChallenge: pkceChallengeOf(VERIFIER),
+  resource: MCP_RESOURCE,
+  scopes: ['cybond.read', 'cybond.write'],
+  used: false,
+  expired: false,
+  grantLive: true,
+  plan: 'pro',
+}
+
+const REFRESH: RefreshRecord = {
+  userId: USER,
+  grantId: GRANT,
+  clientId: CLIENT,
+  scopes: ['cybond.read', 'cybond.write'],
+  resource: MCP_RESOURCE,
+  revokedReason: null,
+  live: true,
+  grantLive: true,
+  plan: 'pro',
+}
+
+const CODE_GRANT = {
+  grant_type: 'authorization_code',
+  code: CODE_VALUE,
+  code_verifier: VERIFIER,
+  client_id: CLIENT,
+  redirect_uri: REDIRECT,
+}
+
+const REFRESH_GRANT = { grant_type: 'refresh_token', refresh_token: OLD_REFRESH, client_id: CLIENT }
+
+const FORM = { 'content-type': 'application/x-www-form-urlencoded' }
+const ENDPOINT = `${SITE_URL}/api/oauth/token`
+
+function token(
+  params: Record<string, string> | string,
+  headers: Record<string, string> = FORM,
+  url = ENDPOINT,
+): Promise<Response> {
+  const body = typeof params === 'string' ? params : new URLSearchParams(params).toString()
+  return handleToken(
+    new Request(url, {
+      method: 'POST',
+      body,
+      headers: { 'x-forwarded-for': '198.51.100.7', ...headers },
+    }),
+  )
+}
+
+async function expectError(res: Response, error: string, status = 400): Promise<void> {
+  expect(res.status).toBe(status)
+  expect(res.headers.get('cache-control')).toBe('no-store')
+  expect(res.headers.get('pragma')).toBe('no-cache')
+  expect(await res.json()).toMatchObject({ error })
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  limits.tokenMintLimit.mockResolvedValue('ok')
+  store.findCode.mockResolvedValue(CODE)
+  store.spendCode.mockResolvedValue(true)
+  store.redeemCode.mockResolvedValue({ spent: true, issued: true })
+  store.revokeCodeFamily.mockResolvedValue(2)
+  store.findRefreshToken.mockResolvedValue(REFRESH)
+  store.rotateRefreshToken.mockResolvedValue(true)
+  store.revokeReusedFamily.mockResolvedValue({ userId: USER, grantId: GRANT })
+})
+
+describe('POST /api/oauth/token: authorization_code (PKCE through exchange)', () => {
+  it('issues a Bearer pair for the right verifier, never cached', async () => {
+    const res = await token(CODE_GRANT)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('cache-control')).toBe('no-store')
+    expect(res.headers.get('pragma')).toBe('no-cache')
+    expect(await res.json()).toEqual({
+      access_token: expect.stringMatching(/^cyb_at_/),
+      token_type: 'Bearer',
+      expires_in: 1800,
+      refresh_token: expect.stringMatching(/^cyb_rt_/),
+      scope: 'cybond.read cybond.write',
+    })
+    expect(store.findCode).toHaveBeenCalledWith(hashSecret(CODE_VALUE))
+    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7', CLIENT)
+  })
+
+  it('accepts the resource in any scheme/host case (normalised before compare)', async () => {
+    const res = await token({ ...CODE_GRANT, resource: 'HTTPS://Cybond.CrawfordYoung.dev/api/mcp' })
+    expect(res.status).toBe(200)
+  })
+
+  it('answers invalid_grant for a wrong verifier, and the code is spent (code interception, §11)', async () => {
+    await expectError(await token({ ...CODE_GRANT, code_verifier: randomToken() }), 'invalid_grant')
+    expect(store.spendCode).toHaveBeenCalledWith(hashSecret(CODE_VALUE))
+    expect(store.redeemCode).not.toHaveBeenCalled()
+  })
+
+  it('answers invalid_grant for a verifier outside the RFC 7636 alphabet', async () => {
+    await expectError(await token({ ...CODE_GRANT, code_verifier: 'short' }), 'invalid_grant')
+  })
+
+  it('answers invalid_grant for another client or redirect URI', async () => {
+    await expectError(await token({ ...CODE_GRANT, client_id: 'dcr_other' }), 'invalid_grant')
+    await expectError(
+      await token({ ...CODE_GRANT, redirect_uri: `${REDIRECT}/x` }),
+      'invalid_grant',
+    )
+  })
+
+  it('answers invalid_grant for an unknown or expired code', async () => {
+    store.findCode.mockResolvedValueOnce(null)
+    await expectError(await token(CODE_GRANT), 'invalid_grant')
+    store.findCode.mockResolvedValueOnce({ ...CODE, expired: true })
+    await expectError(await token(CODE_GRANT), 'invalid_grant')
+  })
+
+  it('revokes the family on a replayed code (code replay, §11)', async () => {
+    store.findCode.mockResolvedValueOnce({ ...CODE, used: true })
+    await expectError(await token(CODE_GRANT), 'invalid_grant')
+    expect(store.revokeCodeFamily).toHaveBeenCalledWith(hashSecret(CODE_VALUE))
+  })
+
+  it('answers invalid_grant naming the plan when it is not active', async () => {
+    store.findCode.mockResolvedValueOnce({ ...CODE, plan: null })
+    const res = await token(CODE_GRANT)
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'Cybond plan not active',
+    })
+  })
+
+  it('answers invalid_target for another resource, before touching the code', async () => {
+    await expectError(
+      await token({ ...CODE_GRANT, resource: 'https://other.example/api/mcp' }),
+      'invalid_target',
+    )
+    await expectError(
+      await token({ ...CODE_GRANT, resource: `${MCP_RESOURCE}#f` }),
+      'invalid_target',
+    )
+    expect(store.findCode).not.toHaveBeenCalled()
+  })
+
+  it.each(['code', 'code_verifier', 'redirect_uri', 'client_id'])(
+    'answers invalid_request without %s',
+    async (missing) => {
+      const params: Record<string, string> = { ...CODE_GRANT }
+      delete params[missing]
+      await expectError(await token(params), 'invalid_request')
+      expect(store.findCode).not.toHaveBeenCalled()
+    },
+  )
+})
+
+describe('POST /api/oauth/token: refresh_token', () => {
+  it('rotates and issues a pair with the same scopes', async () => {
+    const res = await token(REFRESH_GRANT)
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({
+      token_type: 'Bearer',
+      scope: 'cybond.read cybond.write',
+    })
+    expect(store.rotateRefreshToken).toHaveBeenCalledWith(
+      expect.objectContaining({ tokenHash: hashSecret(OLD_REFRESH), clientId: CLIENT }),
+    )
+  })
+
+  it('narrows to a requested subset of scopes', async () => {
+    const res = await token({ ...REFRESH_GRANT, scope: 'cybond.read' })
+    expect(await res.json()).toMatchObject({ scope: 'cybond.read' })
+  })
+
+  it('answers invalid_scope for an unknown scope, and for a widened one', async () => {
+    await expectError(await token({ ...REFRESH_GRANT, scope: 'admin' }), 'invalid_scope')
+    await expectError(await token({ ...REFRESH_GRANT, scope: 'cybond.checkins' }), 'invalid_scope')
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('kills the family on reuse, and both sides get invalid_grant (stolen refresh token, §11)', async () => {
+    store.findRefreshToken.mockResolvedValue({ ...REFRESH, revokedReason: 'rotated', live: false })
+    await expectError(await token(REFRESH_GRANT), 'invalid_grant')
+    expect(store.revokeReusedFamily).toHaveBeenCalledWith(hashSecret(OLD_REFRESH))
+    store.findRefreshToken.mockResolvedValue({
+      ...REFRESH,
+      revokedReason: 'code_replay',
+      live: false,
+    })
+    await expectError(
+      await token({ ...REFRESH_GRANT, refresh_token: `${REFRESH_TOKEN_PREFIX}new` }),
+      'invalid_grant',
+    )
+  })
+
+  it('answers invalid_grant for another client', async () => {
+    await expectError(await token({ ...REFRESH_GRANT, client_id: 'dcr_other' }), 'invalid_grant')
+  })
+
+  it('answers invalid_target for another resource', async () => {
+    await expectError(
+      await token({ ...REFRESH_GRANT, resource: 'https://other.example/api/mcp' }),
+      'invalid_target',
+    )
+  })
+
+  it('answers invalid_grant naming the plan when it lapsed; the token is not spent', async () => {
+    store.findRefreshToken.mockResolvedValueOnce({ ...REFRESH, plan: null })
+    expect(await (await token(REFRESH_GRANT)).json()).toEqual({
+      error: 'invalid_grant',
+      error_description: 'Cybond plan not active',
+    })
+    expect(store.rotateRefreshToken).not.toHaveBeenCalled()
+  })
+
+  it('answers invalid_request without refresh_token', async () => {
+    await expectError(
+      await token({ grant_type: 'refresh_token', client_id: CLIENT }),
+      'invalid_request',
+    )
+  })
+})
+
+describe('POST /api/oauth/token: request shape', () => {
+  it('refuses any query string with 400 invalid_request, before reading the body (query token)', async () => {
+    const res = await token(CODE_GRANT, FORM, `${ENDPOINT}?code=${CODE_VALUE}`)
+    await expectError(res, 'invalid_request')
+    expect(limits.tokenMintLimit).not.toHaveBeenCalled()
+    expect(store.findCode).not.toHaveBeenCalled()
+  })
+
+  it('refuses a JSON body: form-encoded only', async () => {
+    const res = await token(JSON.stringify(CODE_GRANT), { 'content-type': 'application/json' })
+    await expectError(res, 'invalid_request')
+  })
+
+  it('refuses a body over 8 KiB with 413 (large bodies, §11)', async () => {
+    const res = await token({ ...CODE_GRANT, pad: 'x'.repeat(OAUTH_BODY_MAX_BYTES) })
+    await expectError(res, 'invalid_request', 413)
+    expect(store.findCode).not.toHaveBeenCalled()
+  })
+
+  it('refuses a parameter sent twice', async () => {
+    const res = await token(`${new URLSearchParams(CODE_GRANT).toString()}&code=other`)
+    await expectError(res, 'invalid_request')
+  })
+
+  it('answers invalid_request without grant_type, unsupported_grant_type for another', async () => {
+    await expectError(await token({ client_id: CLIENT }), 'invalid_request')
+    await expectError(
+      await token({ grant_type: 'client_credentials', client_id: CLIENT }),
+      'unsupported_grant_type',
+    )
+    await expectError(
+      await token({ ...CODE_GRANT, grant_type: 'password' }),
+      'unsupported_grant_type',
+    )
+  })
+
+  it('counts a request with no client by IP only', async () => {
+    await token({ grant_type: 'refresh_token' })
+    expect(limits.tokenMintLimit).toHaveBeenCalledWith('198.51.100.7', null)
+  })
+
+  it('answers 429 slow_down when over the limit, minting nothing', async () => {
+    limits.tokenMintLimit.mockResolvedValueOnce('limited')
+    await expectError(await token(CODE_GRANT), 'slow_down', 429)
+    expect(store.findCode).not.toHaveBeenCalled()
+  })
+
+  it('fails CLOSED with 503 when the limiter is down (limiter outage, §11)', async () => {
+    limits.tokenMintLimit.mockResolvedValueOnce('unavailable')
+    await expectError(await token(CODE_GRANT), 'temporarily_unavailable', 503)
+    expect(store.findCode).not.toHaveBeenCalled()
+    expect(store.redeemCode).not.toHaveBeenCalled()
+  })
+
+  it('answers 500 server_error when the store fails, issuing nothing (minting fails closed)', async () => {
+    store.redeemCode.mockRejectedValueOnce(new Error('db down'))
+    const res = await token(CODE_GRANT)
+    await expectError(res, 'server_error', 500)
+    expect(reportError).toHaveBeenCalled()
+  })
+})

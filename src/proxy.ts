@@ -45,10 +45,11 @@ export const config = {
     // callbackUrl back to the request (cybond-specs#37).
     '/oauth/consent',
     // Every API route except the public browser-error sink, which signed-out
-    // visitors post to, the MCP route (a bearer client must get its 401
-    // challenge, not a /login redirect) and the OAuth endpoints, which serve
-    // clients that have no session. Excluded here rather than exempted in the
-    // handler, so Auth.js never does a session lookup for them.
+    // visitors post to, and the MCP route and OAuth endpoints, whose machine
+    // clients have no session and must get an OAuth answer, not a /login
+    // redirect. Excluded here rather than exempted in the handler, so Auth.js
+    // never does a session lookup for them. `/.well-known/*` and
+    // `/oauth/authorize` are not listed above, so they stay out too.
     '/api/((?!client-errors$|mcp$|oauth/).*)',
   ],
 }

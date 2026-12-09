@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { SITE_URL } from '@/lib/site-routes'
 import { MCP_SCOPES } from '@/server/mcp/actor'
-import { ISSUER, MCP_RESOURCE, OAUTH_SCOPES, parseScopeParam, scopeString } from './config'
+import {
+  ISSUER,
+  MCP_RESOURCE,
+  OAUTH_SCOPES,
+  isMcpResource,
+  normaliseResource,
+  parseScopeParam,
+  scopeString,
+} from './config'
 
 describe('oauth config', () => {
   it('is its own issuer on the canonical origin, and the resource is /api/mcp there', () => {
@@ -38,5 +46,31 @@ describe('parseScopeParam', () => {
 
   it('writes scopes space-delimited', () => {
     expect(scopeString(['cybond.read', 'cybond.write'])).toBe('cybond.read cybond.write')
+  })
+})
+
+describe('normaliseResource', () => {
+  it.each([
+    [MCP_RESOURCE, MCP_RESOURCE],
+    ['HTTPS://CYBOND.CRAWFORDYOUNG.DEV/api/mcp', MCP_RESOURCE],
+    ['https://cybond.crawfordyoung.dev:443/api/mcp', MCP_RESOURCE],
+    ['https://cybond.crawfordyoung.dev/API/MCP', 'https://cybond.crawfordyoung.dev/API/MCP'],
+    ['https://cybond.crawfordyoung.dev/api/mcp#x', null],
+    ['not a url', null],
+  ])('%j → %j', (raw, normalised) => {
+    expect(normaliseResource(raw)).toBe(normalised)
+  })
+})
+
+describe('isMcpResource', () => {
+  it.each([
+    [MCP_RESOURCE, true],
+    ['HTTPS://CYBOND.CRAWFORDYOUNG.DEV:443/api/mcp', true],
+    [`${MCP_RESOURCE}#x`, false],
+    [`${MCP_RESOURCE}/`, false],
+    ['https://evil.example/api/mcp', false],
+    ['not a url', false],
+  ])('%j → %s', (raw, expected) => {
+    expect(isMcpResource(raw)).toBe(expected)
   })
 })

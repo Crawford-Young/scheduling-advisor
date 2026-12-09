@@ -43,3 +43,23 @@ export function parseScopeParam(value: string | null): McpScope[] | null {
 export function scopeString(scopes: readonly McpScope[]): string {
   return scopes.join(' ')
 }
+
+/**
+ * A `resource` as compared: scheme and host lowercased and a default port
+ * dropped (the URL parser's own normalisation); the path is kept as sent.
+ * Null for a value that is not an absolute URL or carries a fragment (RFC
+ * 8707 §2).
+ */
+export function normaliseResource(raw: string): string | null {
+  if (raw.includes('#')) return null
+  try {
+    return new URL(raw).href
+  } catch {
+    return null
+  }
+}
+
+/** Whether a `resource` parameter names /api/mcp, as normalised (both endpoints check it). */
+export function isMcpResource(raw: string): boolean {
+  return normaliseResource(raw) === MCP_RESOURCE
+}

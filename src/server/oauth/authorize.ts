@@ -1,6 +1,6 @@
 import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
 import type { McpScope } from '@/server/mcp/actor'
-import { ISSUER, MCP_RESOURCE, parseScopeParam } from './config'
+import { ISSUER, MCP_RESOURCE, isMcpResource, parseScopeParam } from './config'
 import {
   consentCookieHeader,
   newConsentTicket,
@@ -111,10 +111,6 @@ function isRepeated(query: URLSearchParams): boolean {
 }
 
 /** MCP_RESOURCE, with scheme and host in any case (URL lowercases them). */
-function isMcpResource(value: string): boolean {
-  return URL.canParse(value) && new URL(value).href === MCP_RESOURCE
-}
-
 function validState(value: string | null): string | null {
   if (value === null || value.length > MAX_STATE_LENGTH || !STATE_CHARS.test(value)) return null
   return value
