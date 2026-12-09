@@ -143,12 +143,10 @@ describe('MyGear', () => {
 
     it('says what the list is for only while it is empty', () => {
       const { unmount } = render(<MyGear items={[]} />)
-      expect(
-        screen.getByText('Add what you have and plans will only ask for it.'),
-      ).toBeInTheDocument()
+      expect(screen.getByText('Add the equipment you have.')).toBeInTheDocument()
       unmount()
       render(<MyGear items={[BENCH]} />)
-      expect(screen.queryByText('Add what you have and plans will only ask for it.')).toBeNull()
+      expect(screen.queryByText('Add the equipment you have.')).toBeNull()
     })
 
     it('has an add form: a 40-character name field, a group select and Add', () => {

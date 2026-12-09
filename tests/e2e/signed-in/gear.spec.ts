@@ -123,9 +123,7 @@ test.describe('at 375px', () => {
   }) => {
     test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
     await openMe(page)
-    await expect(
-      gear(page).getByText('Add what you have and plans will only ask for it.'),
-    ).toBeVisible()
+    await expect(gear(page).getByText('Add the equipment you have.')).toBeVisible()
 
     await addTyped(page, '  Pull-Up   Bar ')
     await expect(group(page, 'Workout').getByText('Pull-Up Bar', { exact: true })).toBeVisible()

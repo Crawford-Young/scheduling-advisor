@@ -230,9 +230,7 @@ export function MyGear({ items: savedItems }: MyGearProps): React.JSX.Element {
           My gear
         </h2>
         <p className={HELP_CLASS}>Private. Friends never see this.</p>
-        {items.length === 0 && (
-          <p className={HELP_CLASS}>Add what you have and plans will only ask for it.</p>
-        )}
+        {items.length === 0 && <p className={HELP_CLASS}>Add the equipment you have.</p>}
       </div>
       <div className="space-y-3">
         {views.map((view) => {
