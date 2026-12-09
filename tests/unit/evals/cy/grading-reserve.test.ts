@@ -668,6 +668,66 @@ describe('one fit figure', () => {
     )
   })
 
+  describe('smoke is gated on the same measured sweep fit', () => {
+    it('refuses with the sweep message and exit code when the measured sweep plus the smoke grading does not fit, sending nothing', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const open = await run(['sweep', ...shape, '--results', resultsDir()])
+      const smoke = (await smokeMicro(shape)) / MICRO
+
+      for (const confirm of [[], ['--confirm-spend']]) {
+        const refused = await run(
+          ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', '0.0001', ...confirm],
+          small(),
+        )
+
+        expect(refused.code).toBe(EXIT_CAP_REACHED)
+        expect(refused.sent).toHaveLength(0)
+        expect(refused.lines.join('\n')).toContain(
+          `Measured forecast exceeds the cap (measured total $${dollars(open.lines, 'Measured total:').toFixed(4)} + $${dollars(open.lines, 'In-flight margin:').toFixed(4)} in-flight margin + $${smoke.toFixed(4)} smoke grading + $0.0000 spent + $0.0000 held is above $0.0001; worst case total $${dollars(open.lines, 'Worst case total:').toFixed(4)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
+        )
+      }
+    })
+
+    it('goes ahead at the cap the measure verdict calls a fit, and is refused a micro-dollar below it', async () => {
+      const shape = ['--cases', casesDir(), '--measurement', measurementFile()]
+      const open = await run(['sweep', ...shape, '--results', resultsDir()])
+      const smoke = await smokeMicro(shape)
+      const figure =
+        Math.round(
+          (dollars(open.lines, 'Measured total:') + dollars(open.lines, 'In-flight margin:')) *
+            MICRO,
+        ) + smoke
+      const capAt = (micro: number): string => ((micro + 0.5) / MICRO).toFixed(7)
+
+      const fits = await run(
+        ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', capAt(figure)],
+        small(),
+      )
+      const below = await run(
+        ['smoke', ...shape, '--results', resultsDir(), '--cap-usd', capAt(figure - 1)],
+        small(),
+      )
+
+      expect(fits.code).toBe(EXIT_OK)
+      expect(below.code).toBe(EXIT_CAP_REACHED)
+    })
+
+    it('without a measurement says nothing more than a sweep does: the worst case is stated, not refused', async () => {
+      const refused = await run([
+        'smoke',
+        '--cases',
+        casesDir(),
+        '--results',
+        resultsDir(),
+        '--cap-usd',
+        '0.0001',
+      ])
+
+      expect(refused.code).toBe(EXIT_OK)
+      expect(refused.lines.join('\n')).not.toContain('Measured forecast exceeds the cap')
+    })
+  })
+
   it('scales the figure to --cases-planned and says so', async () => {
     const shape = ['--cases', casesDir(), '--measurement', measurementFile(), '--results']
     const sweep = await run(['sweep', ...shape, resultsDir()])

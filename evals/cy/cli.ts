@@ -1419,7 +1419,8 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
   let stop = false
   return {
     tasks,
-    models: [config.graderModel],
+    // The sweep models too: the gate on the sweep's fit prices them.
+    models: [config.graderModel, ...ctx.options.sweepModels],
     concurrency: ctx.options.concurrency,
     prepare: () => undefined,
     onRecord: (record) => {
@@ -1548,10 +1549,19 @@ async function run(
   out(`Worst case: ${usd(worstCase)} (every request and retry charged its full reservation)`)
   let total = worstCase
   let forecast: SweepForecast | undefined
+  let smokeMicro = 0
   if (options.mode === 'sweep') {
     forecast = sweepForecast(ctx, preview, view, 1)
     total = forecast.worstTotal
     for (const line of forecastLines(ctx, forecast, view)) out(line)
+  }
+  if (options.mode === 'smoke') {
+    // The smoke runs before the sweep under the same cap: it is gated on the fit of the sweep
+    // that follows it, the forecast smoke grading counted, as `measure` reports it. Nothing is
+    // printed of it here; with no measurement there is no verdict, as for a sweep.
+    smokeMicro = (await smokeForecast(ctx)).micro
+    const planned = options.casesPlanned ?? cases.length
+    forecast = sweepForecast(ctx, await planSweep(ctx), view, planned / cases.length, smokeMicro)
   }
   // A confirmed measure prints the forecast once, after it has measured: a preview here would be a
   // second verdict, from the measurement before this one.
@@ -1569,7 +1579,7 @@ async function run(
   // fit, and which cases to leave out is not the harness's call.
   if (forecast?.measured && !forecast.fits) {
     out(
-      `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
+      `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin${options.mode === 'smoke' ? ` + ${microUsd(smokeMicro)} smoke grading` : ''} + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
     )
     return EXIT_CAP_REACHED
   }
