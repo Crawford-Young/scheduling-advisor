@@ -36,6 +36,7 @@ import {
 import { getHabitsFor, getScheduleFor } from '@/server/core/reads'
 import { SERIES_FIXED, createSeriesFor, deleteSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { getWriteTargetFor } from '@/server/core/write-guard'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 import {
@@ -65,6 +66,8 @@ const EVENT_NOT_FOUND = 'Event not found'
 const UNLESS_FIXED: WriteOptions = { unlessFixed: true }
 // How the statements a race is played in front of begin, as drizzle writes them.
 const STATUS_UPDATE = 'update "events"'
+/** `updateEventFor`'s one UPDATE: the same table as the status UPDATE. */
+const EVENT_UPDATE = STATUS_UPDATE
 const ANSWER_UPSERT = 'insert into "check_ins"'
 const SERIES_ROW_UPDATE = 'update "event_series"'
 const SERIES_ROW_DELETE = 'delete from "event_series"'
@@ -1271,6 +1274,14 @@ const RACED_CHECK_INS: readonly RacedCheckIn[] = [
     change: (event) => seedCheckIn(event, 'done', 'main'),
     answers: [['done', 'kept note']],
   },
+  {
+    what: 'handed to another user (the owner)',
+    seed: {},
+    scopes: EVERY_SCOPE,
+    answer: 'did',
+    change: (event) => changeEvent(event.id, { userId: OTHER }),
+    answers: [],
+  },
 ]
 
 describe('log_check_in: an event changed after the core’s reads', () => {
@@ -1324,5 +1335,129 @@ describe('log_check_in: an event changed after the core’s reads', () => {
     expect(raced()).toBe(true)
     expect(await answersOf(event.id)).toEqual([[SKIPPED, 'Raced']])
     expect(await eventRow(event.id)).toMatchObject({ status: 'pending' })
+  })
+})
+
+describe('another user’s rows, refused by the statement’s own user_id (the core, the owner’s id)', () => {
+  // The tool case "another user's event" is answered by a read in front. Here
+  // each statement's own owner condition is the last thing that can refuse:
+  // the core is called with the other user's ids where it reads nothing
+  // first, a row of the other user's is planted where only the statement
+  // reaches it, and where a read stands in front the row is handed to the
+  // other user just before the statement. The planted rows and the hand-over
+  // are not app races; they put the statement alone in front of a row it must
+  // not touch.
+  const OPTIONS: readonly [string, WriteOptions][] = [
+    ['with unlessFixed', UNLESS_FIXED],
+    ['without it', {}],
+  ]
+
+  async function checkInOwnersOf(eventId: string): Promise<string[]> {
+    const rows = await db
+      .select({ userId: checkIns.userId })
+      .from(checkIns)
+      .where(eq(checkIns.eventId, eventId))
+    return rows.map((row) => row.userId)
+  }
+
+  it.each(['this', 'series'] as const)(
+    'getWriteTargetFor answers Not found for their fixed event (scope %s)',
+    async (scope) => {
+      const seriesId = await seedSeries({}, OTHER)
+      const theirs = await seedEvent({ seriesId, fixed: true }, OTHER)
+
+      expect(await getWriteTargetFor(OWNER, { id: theirs.id, scope })).toEqual({ error: NOT_FOUND })
+    },
+  )
+
+  it.each(OPTIONS)(
+    'updateEventFor and deleteEventFor %s refuse their event as not found',
+    async (_what, options) => {
+      const theirs = await seedEvent({ location: 'Theirs' }, OTHER)
+
+      expect(await updateEventFor(OWNER, { id: theirs.id, title: 'Taken' }, options)).toEqual({
+        error: NOT_FOUND,
+      })
+      expect(await deleteEventFor(OWNER, { id: theirs.id }, options)).toEqual({ error: NOT_FOUND })
+
+      expect(await eventRow(theirs.id)).toEqual(theirs)
+    },
+  )
+
+  it.each(OPTIONS)(
+    'updateEventFor %s: the UPDATE writes nothing to a row handed over after its read',
+    async (_what, options) => {
+      const event = await seedEvent()
+      let handed: EventRow | undefined
+      const raced = justBefore(EVENT_UPDATE, async () => {
+        await changeEvent(event.id, { userId: OTHER })
+        handed = await eventRow(event.id)
+      })
+
+      const result = await updateEventFor(OWNER, { id: event.id, title: 'Taken' }, options)
+
+      expect(raced()).toBe(true)
+      expect(result).toEqual({ error: NOT_FOUND })
+      expect(handed).toMatchObject({ userId: OTHER, title: 'Seeded' })
+      expect(await eventRow(event.id)).toEqual(handed)
+    },
+  )
+
+  it.each(OPTIONS)(
+    'deleteSeriesFor %s refuses their series as not found, and keeps its occurrence',
+    async (_what, options) => {
+      const seriesId = await seedSeries({}, OTHER)
+      const upcoming = await seedEvent(
+        { seriesId, startAt: hoursFromNow(24), endAt: hoursFromNow(25) },
+        OTHER,
+      )
+      const before = await seriesRowOf(seriesId)
+
+      expect(await deleteSeriesFor(OWNER, { id: seriesId, mode: 'deleteFuture' }, options)).toEqual(
+        {
+          error: NOT_FOUND,
+        },
+      )
+
+      expect(await seriesRowOf(seriesId)).toEqual(before)
+      expect(await eventRow(upcoming.id)).toEqual(upcoming)
+    },
+  )
+
+  it.each(OPTIONS)(
+    'updateSeriesOccurrencesFor %s leaves their occurrence planted in the series',
+    async (_what, options) => {
+      const seriesId = await seedSeries()
+      const next = { seriesId, startAt: hoursFromNow(24), endAt: hoursFromNow(25) }
+      const named = await seedEvent(next)
+      const theirs = await seedEvent(
+        { ...next, startAt: hoursFromNow(48), endAt: hoursFromNow(49) },
+        OTHER,
+      )
+
+      expect(
+        await updateSeriesOccurrencesFor(
+          OWNER,
+          { eventId: named.id, fields: { title: 'Changed' } },
+          options,
+        ),
+      ).toEqual({ data: { count: 1 } })
+
+      expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+      expect(await eventRow(theirs.id)).toEqual(theirs)
+    },
+  )
+
+  it('log_check_in: the upsert does not replace their answer planted on the event', async () => {
+    const event = await seedEvent()
+    await seedCheckIn({ ...event, userId: OTHER }, SKIPPED)
+
+    const reply = await call('log_check_in', { eventId: event.id, answer: 'did', note: 'Taken' })
+
+    expectRefused(reply, WRITE_FAILED)
+    expect(await answersOf(event.id)).toEqual([[SKIPPED, 'kept note']])
+    expect(await checkInOwnersOf(event.id)).toEqual([OTHER])
+    // The status UPDATE had run: the event is the owner's.
+    expect(await eventRow(event.id)).toMatchObject({ status: 'completed' })
   })
 })
