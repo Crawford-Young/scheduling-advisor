@@ -22,3 +22,47 @@ export const redeemRatelimit = new Ratelimit({
   prefix: 'ratelimit:promo-redeem',
   analytics: true,
 })
+
+// The MCP authorization server (cybond-specs#37, design §9). Each has its own
+// prefix, so its windows stay apart from every other limiter's. The fail-open
+// or fail-closed posture of each lives with its caller (src/server/oauth/limits.ts).
+
+/** Token endpoint, per IP and per client: credential minting stays slow. */
+export const oauthTokenRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  prefix: 'ratelimit:oauth-token',
+  analytics: true,
+})
+
+/** Revocation endpoint, per IP. */
+export const oauthRevokeRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  prefix: 'ratelimit:oauth-revoke',
+  analytics: true,
+})
+
+/** Dynamic client registration, per IP. */
+export const oauthRegisterRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(10, '1 h'),
+  prefix: 'ratelimit:oauth-register',
+  analytics: true,
+})
+
+/** Outbound client metadata document fetches, per host. */
+export const cimdFetchRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 h'),
+  prefix: 'ratelimit:cimd-fetch',
+  analytics: true,
+})
+
+/** `/api/mcp`, every user of one client together. */
+export const mcpClientRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(600, '1 m'),
+  prefix: 'ratelimit:mcp-client',
+  analytics: true,
+})
