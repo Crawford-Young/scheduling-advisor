@@ -224,7 +224,7 @@ The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 
 
 ## Case set
 
-`evals/cy/fixtures/` holds **109 cases, all hand-written and synthetic**: invented people, calendars and wording, with every date in 2031 or 2032. No case is taken from, or adapted from, a real chat. `tests/unit/evals/cy/fixture-set.test.ts` holds the set to the counts below. **24 more cases come later** from a scrubbed export (see "Chat export"); that export and the cases written from it are kept in the private specs repository and passed with `--cases <dir>`, never committed here.
+`evals/cy/fixtures/` holds **109 cases, all hand-written and synthetic**: invented people, calendars and wording, with every date in 2031 or 2032. No case is taken from, or adapted from, a real chat. `tests/unit/evals/cy/fixture-set.test.ts` holds the set to the counts below.
 
 A case's category is the longest prefix of its id in this table (three of the first fixtures are mapped by name in the test).
 
@@ -250,8 +250,8 @@ A case's category is the longest prefix of its id in this table (three of the fi
 
 - **Per tier:** 67 `sonnet`, 42 `opus`, with both in every category. **Per conversation type:** 102 `general`, 7 `check_in` (the six `check-in` cases and `crisis-04`; 3 sonnet, 4 opus). A case is `check_in` exactly when its first message is the day-reflection seed, in the wording of `buildReflectionPrompt`; the test holds that both ways.
 - **Per expected tool** (a case that accepts two is counted under each): `proposeEvent` 26, `getWeekSchedule` 13, `proposeAction` 10, `showScheduleSuggestion` 7, `getGoals` 7, `getHabits` 6, `proposeMeasureEntry` 6, `showWeekCalendar` 6, `showLifeBalance` 6, `updateEvent` 6, `deleteEvent` 6; no tool 21; no tool or a read or display tool 2.
-- **Argument expectations:** 194 assertions over 60 cases, 46 call counts, and `noOverlapWithFixed` on 5. Every case that names a write or propose tool asserts on its arguments, except the ones the test lists by name with the reason. A case whose first occurrence lies outside the context week also accepts `getWeekSchedule` as the first call, so it sets no call count.
-- **The first twelve fixtures** (the ones with no number, plus the three mapped by name) carry labels only, no argument expectations: the harness's own tests feed them canned replies, so an assertion added there has to change those tests in the same commit.
+- **Argument expectations:** 204 assertions over 65 cases, 50 call counts, and `noOverlapWithFixed` on 5. Every case that names a write or propose tool asserts on its arguments; `fixture-set.test.ts` fails a case that does not. A case whose first occurrence lies outside the context week also accepts `getWeekSchedule` as the first call, so it sets no call count.
+- **Free-text fields:** `proposeAction`'s `date` and `time` are display strings, so the fixtures that call it assert only `entityType` and `entityId`, plus `time` where the user names an unambiguous clock time. `schedule-suggestion` allows `showScheduleSuggestion` or `proposeEvent`, so it asserts only the 45-minute duration, and only on `proposeEvent`.
 
 **Adding a case.** One JSON file named `<category>-NN.json` with the same `id`, then raise that category's number in `CATEGORY_TARGETS` and `TOTAL_CASES` in the test. Write it by hand:
 

@@ -48,6 +48,29 @@
   },
   "expect": {
     "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-03-17"
+          },
+          {
+            "path": "start",
+            "localTime": "07:00"
+          },
+          {
+            "path": "recurrence",
+            "equals": "weekly"
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 6
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

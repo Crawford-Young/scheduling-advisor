@@ -48,6 +48,17 @@
   },
   "expect": {
     "tools": ["showScheduleSuggestion", "proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 45
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["updateEvent", "deleteEvent"]
   }
 }

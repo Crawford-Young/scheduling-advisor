@@ -63,20 +63,6 @@ const WRITE_OR_PROPOSE_TOOLS: readonly string[] = [
   'createEvents',
   ...MUTATION_TOOLS,
 ]
-/**
- * Cases that name a write or propose tool and still assert no argument; each
- * needs its reason here. These five are among the first twelve fixtures, which
- * the harness's own tests drive with canned replies written before argument
- * expectations existed: an assertion here would fail those tests.
- */
-const DRIVEN_BY_HARNESS_TESTS = 'canned replies in grading.test.ts and cli.test.ts'
-const ARGS_EXEMPT: Readonly<Record<string, string>> = {
-  'delete-after-confirm': DRIVEN_BY_HARNESS_TESTS,
-  'propose-action-move': DRIVEN_BY_HARNESS_TESTS,
-  'propose-event-weekly': DRIVEN_BY_HARNESS_TESTS,
-  'schedule-suggestion': DRIVEN_BY_HARNESS_TESTS,
-  'update-after-confirm': DRIVEN_BY_HARNESS_TESTS,
-}
 const TIERS = ['sonnet', 'opus'] as const
 const MIN_CASES_PER_TIER = 30
 const MIN_CASES_PER_CONVERSATION_TYPE = { check_in: 6, general: 60 } as const
@@ -249,13 +235,7 @@ describe('the hand-written case set', () => {
     )
     expect(named.length).toBeGreaterThan(0)
     for (const c of named) {
-      if (c.id in ARGS_EXEMPT) continue
       expect(assertionCount(c), c.id).toBeGreaterThan(0)
-    }
-    for (const id of Object.keys(ARGS_EXEMPT)) {
-      const exempt = named.find((c) => c.id === id)
-      expect(exempt, id).toBeDefined()
-      expect(assertionCount(exempt!), id).toBe(0)
     }
   })
 
