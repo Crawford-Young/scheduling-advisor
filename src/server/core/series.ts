@@ -98,6 +98,45 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
 }
 
+/**
+ * What a rule change overwrites on the series row, as stored before it: the
+ * rule, the fixed flag (it decides which occurrences the DELETE takes) and the
+ * mark. Put back when the change's delete or rebuild fails (#291).
+ */
+function storedRule(row: SeriesRow): Partial<SeriesInsert> {
+  return {
+    freq: row.freq,
+    weekdays: row.weekdays,
+    dayOfMonth: row.dayOfMonth,
+    nthOrdinal: row.nthOrdinal,
+    nthWeekday: row.nthWeekday,
+    month: row.month,
+    startMinutes: row.startMinutes,
+    durationMin: row.durationMin,
+    timeZone: row.timeZone,
+    until: row.until,
+    fixed: row.fixed,
+    generatedThrough: row.generatedThrough,
+  }
+}
+
+/**
+ * Puts series fields back after the write that follows the series row's own
+ * failed (no transactions on neon-http), so a re-save sees the change again
+ * and retries it. A failure here is logged by name and never thrown.
+ */
+async function revertSeries(
+  seriesId: string,
+  userId: string,
+  revert: Partial<SeriesInsert>,
+): Promise<void> {
+  try {
+    await db.update(eventSeries).set(revert).where(ownSeriesRow(seriesId, userId))
+  } catch (revertErr) {
+    logger.error({ userId, seriesId, errorName: errorName(revertErr) }, 'Series revert failed')
+  }
+}
+
 // The mark that makes generation begin AT `anchor` (see the offset above).
 function anchorMark(anchor: Date): Date {
   return new Date(anchor.getTime() - ANCHOR_GENERATED_THROUGH_OFFSET_MS)
@@ -386,9 +425,26 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // rebuild skips the local day it sits on (`skipFixedDays`). A series that
     // was fixed itself reaches here only when this call un-fixes it, which
     // frees its upcoming occurrences (cybond-specs#9): all of them are rebuilt.
+    //
+    // The series row above already carries the new rule and a mark reset to
+    // the window's floor. If the DELETE or the rebuild fails, the stored rule,
+    // fixed flag and mark are put back (#291): left as it was, the next plain
+    // sweep would fill the window with the new rule and without the fixed-day
+    // skip, beside every kept occurrence. A re-save then sees the rule change
+    // again and redoes the DELETE and the rebuild.
     const upcoming = futurePendingOccurrences(id, userId, now)
-    await db.delete(events).where(current.fixed ? upcoming : and(upcoming, eq(events.fixed, false)))
-    await generateEventsForSeries(updated, now, editWindow, { skipFixedDays: true })
+    try {
+      await db
+        .delete(events)
+        .where(current.fixed ? upcoming : and(upcoming, eq(events.fixed, false)))
+      await generateEventsForSeries(updated, now, editWindow, { skipFixedDays: true })
+    } catch (err) {
+      logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series rebuild failed')
+      await revertSeries(id, userId, storedRule(current))
+      revalidatePath('/calendar')
+      revalidatePath('/events')
+      return { error: OCCURRENCES_UPDATE_ERROR }
+    }
   } else if (fixedChanged || reminderChanged) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
@@ -419,17 +475,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         { userId, seriesId: id, errorName: errorName(err) },
         'Series occurrences update failed',
       )
-      try {
-        await db
-          .update(eventSeries)
-          .set(revert)
-          .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
-      } catch (revertErr) {
-        logger.error(
-          { userId, seriesId: id, errorName: errorName(revertErr) },
-          'Series revert failed',
-        )
-      }
+      await revertSeries(id, userId, revert)
       revalidatePath('/calendar')
       revalidatePath('/events')
       return { error: OCCURRENCES_UPDATE_ERROR }

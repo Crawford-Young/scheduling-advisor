@@ -323,6 +323,81 @@ describe('updateSeriesFor when the occurrences’ write fails', () => {
   })
 })
 
+describe('updateSeriesFor when a rule change’s delete or rebuild fails (#291)', () => {
+  // The series row is written first, with the new rule and its mark reset to
+  // the edit window's floor. Left like that, the next plain sweep would fill
+  // the window without the rule edit's fixed-day skip, and put a new
+  // occurrence beside each kept one (tests/unit/server/generation.test.ts,
+  // "without skipFixedDays"). So a failure puts the stored rule and mark back.
+  const STORED_MARK = new Date('2026-03-01T00:00:00.000Z')
+  const stored = seriesRow({ generatedThrough: STORED_MARK })
+  const failure = Object.assign(new Error('Failed query: insert ... params: a secret value'), {
+    name: 'DrizzleQueryError',
+  })
+  const STORED_RULE = {
+    freq: 'weekly',
+    weekdays: [1, 3, 5],
+    dayOfMonth: null,
+    nthOrdinal: null,
+    nthWeekday: null,
+    month: null,
+    startMinutes: 540,
+    durationMin: 30,
+    timeZone: null,
+    until: null,
+    fixed: false,
+    generatedThrough: STORED_MARK,
+  }
+
+  function ruleEdit(): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([stored])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    return updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+  }
+
+  it('puts the stored rule and mark back when the rebuild fails, and answers a retry error', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockUpdateSet).toHaveBeenCalledTimes(2)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, STORED_RULE)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series rebuild failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+
+  it('puts them back when the DELETE fails, before anything is rebuilt', async () => {
+    mockDeleteWhere.mockRejectedValueOnce(failure)
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, STORED_RULE)
+  })
+
+  it('still answers the retry error when putting them back fails too, and logs both by name', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+    mockUpdateWhere
+      .mockReturnValueOnce({ returning: mockUpdateReturning })
+      .mockRejectedValueOnce('another secret value')
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(logger.error).toHaveBeenLastCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series revert failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+})
+
 describe('deleteSeriesFor', () => {
   it('deletes only the given user’s series and future pending occurrences', async () => {
     mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
