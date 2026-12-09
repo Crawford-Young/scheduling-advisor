@@ -51,6 +51,8 @@ const PHONE = { width: 375, height: PHONE_HEIGHT } as const
 const PHONE_WIDTHS = [320, 375, 414] as const
 const DESKTOP = { width: 1280, height: 800 } as const
 const MIN_TAP_PX = 44
+// A 44px box can measure 43.9999 after fractional layout; that is not a smaller target.
+const LAYOUT_ROUNDING_PX = 0.01
 const THEMES = ['light', 'dark'] as const
 const PAGE_SIZE = 20
 const TOTAL_ROWS = EVENTS_TABLE_ONE_OFFS + Object.keys(EVENTS_TABLE_TITLES).length
@@ -121,8 +123,8 @@ async function expectTapTargetInView(page: Page, target: Locator): Promise<void>
   expect(box).not.toBeNull()
   expect(box!.x).toBeGreaterThanOrEqual(0)
   expect(box!.x + box!.width).toBeLessThanOrEqual(width)
-  expect(box!.width).toBeGreaterThanOrEqual(MIN_TAP_PX)
-  expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX)
+  expect(box!.width).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
+  expect(box!.height).toBeGreaterThanOrEqual(MIN_TAP_PX - LAYOUT_ROUNDING_PX)
 }
 
 /** Overflowing px of the document and of the `main` scroller (0 when none). */
