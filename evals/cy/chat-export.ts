@@ -31,7 +31,7 @@ export interface ExportDeps {
   readonly out: (line: string) => void
   /** Called once with `DATABASE_URL`, and only after every refusal check has passed. */
   readonly connect: (databaseUrl: string) => QueryFn
-  /** This repository's working tree: an output file inside it is refused. */
+  /** This repository's working tree: an output file inside it, or inside any git work tree, is refused. */
   readonly repoRoot: string
   readonly cwd: string
   readonly randomKey?: () => string
@@ -78,8 +78,10 @@ const FLAG_PREFIX = '-'
 const URL_SCHEME_MARK = '://'
 const EMAIL_MARK = '@'
 const EXPECTED_ARGS = 2
-/** The one file name allowed inside the working tree; `.gitignore` ignores the same pattern. */
-const IN_REPO_ALLOWED_NAME = /^cy-chats-export.*\.json$/
+/** What marks a git work tree: a directory in a main checkout, a file in a linked worktree. */
+const GIT_ENTRY = '.git'
+/** How a relative path that leaves its base begins; "..cache/x" is a child, not a way out. */
+const LEAVES_BASE = `..${path.sep}`
 const EXCLUSIVE_CREATE = 'wx'
 const OWNER_ONLY_MODE = 0o600
 const JSON_INDENT = 2
@@ -100,7 +102,8 @@ const USAGE = `Usage: just cy-eval-export <email> <out-file>
 
   Reads the Cy conversations of the one account with that exact email (SELECT only),
   applies the rule-based scrub and writes one JSON file. It never overwrites a file and
-  refuses a path inside this repository unless the file is named cy-chats-export*.json.
+  refuses a path inside this repository or any other git work tree: give an absolute path
+  outside every repository.
 
   ${DATABASE_URL_ENV} is read from the environment only; it is never an argument and never printed.
   Only counts are printed. The rules cannot find names of people or places: read every kept
@@ -540,18 +543,30 @@ function parseArguments(argv: readonly string[]): { email: string; outArg: strin
   return { email, outArg }
 }
 
-/** The file to create, or a refusal: no directory, inside this repository, or already there. */
+/** Whether `target` is `base` or somewhere under it; both are real paths. */
+function isUnder(base: string, target: string): boolean {
+  const fromBase = path.relative(base, target)
+  return !fromBase.startsWith(LEAVES_BASE) && !path.isAbsolute(fromBase)
+}
+
+/** Whether `directory`, or any directory above it, is the top of a git work tree. */
+function inGitWorkTree(directory: string): boolean {
+  const parent = path.dirname(directory)
+  if (existsSync(path.join(directory, GIT_ENTRY))) return true
+  return parent === directory ? false : inGitWorkTree(parent)
+}
+
+/** The file to create, or a refusal: no directory, inside a repository, or already there. */
 function resolveTarget(outArg: string, cwd: string, repoRoot: string): string {
   const requested = path.resolve(cwd, outArg)
   const directory = path.dirname(requested)
   if (!existsSync(directory)) throw new Refusal('the output directory does not exist.')
-  // Real paths on both sides, so a symlink into the working tree is still inside it.
-  const target = path.join(realpathSync(directory), path.basename(requested))
-  const fromRepo = path.relative(realpathSync(repoRoot), target)
-  const inside = !fromRepo.startsWith('..') && !path.isAbsolute(fromRepo)
-  if (inside && !IN_REPO_ALLOWED_NAME.test(path.basename(target))) {
+  // Real paths on both sides, so a symlink into a working tree is still inside it.
+  const realDirectory = realpathSync(directory)
+  const target = path.join(realDirectory, path.basename(requested))
+  if (isUnder(realpathSync(repoRoot), target) || inGitWorkTree(realDirectory)) {
     throw new Refusal(
-      'the output path is inside this repository, which is public. Write it outside, or name the file cy-chats-export*.json (git-ignored).',
+      'the output path is inside a git repository (this one is public). Write the file outside every repository.',
     )
   }
   if (existsSync(target)) {

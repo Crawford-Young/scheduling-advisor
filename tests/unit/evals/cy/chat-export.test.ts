@@ -827,6 +827,8 @@ describe('exportChats', () => {
       path.join(repoRoot, 'evals', 'cy', 'chats.json'),
       path.join(repoRoot, 'evals', 'cy', 'cy-chats-export.txt'),
       path.join(repoRoot, 'my-cy-chats-export.json'),
+      // No file name is let through inside the repository, a git-ignored one included.
+      path.join(repoRoot, 'cy-chats-export-2026.json'),
     ]) {
       const h = harness({ repoRoot, argv: [EMAIL, target] })
       expect(await exportChats(h.deps)).toBe(EXIT_FAILED)
@@ -858,15 +860,57 @@ describe('exportChats', () => {
     expect(viaLink.lines[0]).toMatch(/^Refused: .*repository/)
   })
 
-  it('allows a path inside the repository only under the git-ignored export name', async () => {
+  it('refuses a path inside any git work tree: another checkout, or a linked worktree', async () => {
+    const checkout = tempDir('cy-export-checkout-')
+    mkdirSync(path.join(checkout, '.git'))
+    mkdirSync(path.join(checkout, 'a', 'b'), { recursive: true })
+    const worktree = tempDir('cy-export-worktree-')
+    // A linked worktree has a `.git` file that points at the main checkout.
+    writeFileSync(path.join(worktree, '.git'), 'gitdir: /not/a/real/path\n')
+    const link = path.join(tempDir(), 'link')
+    symlinkSync(path.join(checkout, 'a'), link)
+    for (const target of [
+      path.join(checkout, 'export.json'),
+      path.join(checkout, 'a', 'b', 'cy-chats-export.json'),
+      path.join(worktree, 'export.json'),
+      path.join(link, 'b', 'export.json'),
+    ]) {
+      // `repoRoot` is somewhere else: the path is refused for the `.git` above it alone.
+      const h = harness({ repoRoot: tempDir('cy-export-repo-'), argv: [EMAIL, target] })
+      expect(await exportChats(h.deps)).toBe(EXIT_FAILED)
+      expect(existsSync(target)).toBe(false)
+      expect(h.urls).toEqual([])
+      expect(h.lines).toHaveLength(1)
+      expect(h.lines[0]).toMatch(/^Refused: .*repository/)
+    }
+  })
+
+  it('does not take a directory whose name starts with two dots for the outside', async () => {
     const repoRoot = tempDir('cy-export-repo-')
-    const target = path.join(repoRoot, 'cy-chats-export-2026.json')
+    mkdirSync(path.join(repoRoot, '..cache'))
+    const target = path.join(repoRoot, '..cache', 'export.json')
+    const h = harness({ repoRoot, argv: [EMAIL, target] })
+    expect(await exportChats(h.deps)).toBe(EXIT_FAILED)
+    expect(existsSync(target)).toBe(false)
+    expect(h.lines[0]).toMatch(/^Refused: .*repository/)
+  })
+
+  it('writes beside a repository whose name the directory only starts with', async () => {
+    const repoRoot = tempDir('cy-export-repo-')
+    const beside = `${repoRoot}-exports`
+    mkdirSync(beside)
+    const target = path.join(beside, 'export.json')
     const h = harness({ repoRoot, argv: [EMAIL, target] })
     expect(await exportChats(h.deps)).toBe(EXIT_OK)
     expect(readExport(target).manualPassRequired).toBe(true)
-    // The name the script allows is one this repository's .gitignore really ignores.
-    const ignored = readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8').split(/\r?\n/)
-    expect(ignored).toContain('cy-chats-export*.json')
+  })
+
+  it('says in its usage that the file goes outside every repository', async () => {
+    const h = harness({ argv: ['--help'] })
+    await exportChats(h.deps)
+    const usage = h.lines.join('\n')
+    expect(usage).toMatch(/outside/)
+    expect(usage).not.toMatch(/cy-chats-export/)
   })
 
   it('refuses when the output directory does not exist', async () => {
