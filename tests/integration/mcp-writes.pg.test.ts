@@ -433,6 +433,33 @@ describe('a fixed event', () => {
     expect(await eventRow(past.id)).toMatchObject({ seriesId: null, status: 'completed' })
   })
 
+  it('a series delete removes only the series’ upcoming pending occurrences', async () => {
+    const seriesId = await seedSeries()
+    const otherSeriesId = await seedSeries()
+    const upcoming = { startAt: hoursFromNow(24), endAt: hoursFromNow(25) }
+    const named = await seedEvent({ ...upcoming, seriesId })
+    const later = await seedEvent({ startAt: hoursFromNow(48), endAt: hoursFromNow(49), seriesId })
+    const pastPending = await seedEvent({ seriesId })
+    const futureCompleted = await seedEvent({ ...upcoming, seriesId, status: 'completed' })
+    const oneOff = await seedEvent(upcoming)
+    const ofOtherSeries = await seedEvent({ ...upcoming, seriesId: otherSeriesId })
+    const theirs = await seedEvent({ ...upcoming, seriesId }, OTHER)
+
+    expectSaved(await call('delete_event', { id: named.id, scope: 'series' }))
+
+    expect(await seriesExists(seriesId)).toBe(false)
+    expect(await eventRow(named.id)).toBeUndefined()
+    expect(await eventRow(later.id)).toBeUndefined()
+    // Not the series' upcoming pending: each leaves the series row, none is deleted.
+    expect(await eventRow(pastPending.id)).toEqual({ ...pastPending, seriesId: null })
+    expect(await eventRow(futureCompleted.id)).toEqual({ ...futureCompleted, seriesId: null })
+    // Not the series' at all.
+    expect(await eventRow(oneOff.id)).toEqual(oneOff)
+    expect(await eventRow(ofOtherSeries.id)).toEqual(ofOtherSeries)
+    expect(await seriesExists(otherSeriesId)).toBe(true)
+    expect(await eventRow(theirs.id)).toMatchObject({ userId: OTHER, title: 'Seeded' })
+  })
+
   it('log_check_in did on a fixed event is allowed and sets only the status', async () => {
     const event = await seedEvent({ fixed: true, location: 'Home' })
 
@@ -699,6 +726,21 @@ describe('log_check_in: the fixed rule, the window and an event with no time', (
 
     expect(await eventRow(event.id)).toMatchObject({ status: 'completed', endAt: null })
     expect(await answersOf(event.id)).toEqual([['done', undefined]])
+  })
+
+  it('another user’s auto-delete setting does not shorten the person’s window', async () => {
+    // OWNER has no calendar_prefs row: without the user_id condition the one
+    // row in the table (OTHER's, one day) would be read for them.
+    await db.insert(calendarPrefs).values({ userId: OTHER, ttlDays: 1 })
+    try {
+      const event = await seedEvent({ startAt: daysAgo(5), endAt: daysAgo(5) })
+
+      expectSaved(await call('log_check_in', { eventId: event.id, answer: 'did' }))
+
+      expect(await eventRow(event.id)).toMatchObject({ status: 'completed' })
+    } finally {
+      await db.delete(calendarPrefs).where(eq(calendarPrefs.userId, OTHER))
+    }
   })
 
   it('the person’s own auto-delete setting shortens the window', async () => {
