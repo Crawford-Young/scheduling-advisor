@@ -19,6 +19,7 @@ import {
 } from '@/lib/ui'
 import {
   calendarViewStorageKey,
+  RETIRED_CALENDAR_VIEW_STORAGE_KEY,
   fromSwitcherValue,
   initialView,
   isTypingTarget,
@@ -98,6 +99,8 @@ const VIEW_ORDER: readonly CalendarView[] = ['day', '3day', 'week', 'month']
  */
 const STEP_PHONE_WIDTH = 'w-9'
 
+// The switcher option that is showing now.
+const CHECKED_OPTION_SELECTOR = '[role="radio"][aria-checked="true"]'
 const SHORTCUT_GUARD = '[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"]'
 
 /**
@@ -112,11 +115,26 @@ function readStoredView(phone: boolean): string | null {
   }
 }
 
+/**
+ * Stores a deliberately picked view (the view menu, a view key, the switcher)
+ * for the width the window has at the pick, which may not be the one it
+ * mounted at. Never called for a move that is not a pick: a step, Today, a
+ * swipe, a picked date or a drill into a day from Month (owner ruling, #246).
+ */
 function rememberView(view: CalendarView): void {
   try {
     window.localStorage.setItem(calendarViewStorageKey(isPhoneWidth()), view)
   } catch {
     // Unwritable storage: the view still holds for this page load.
+  }
+}
+
+/** Drops the shared key every width used before the per-width split; it is never read. */
+function forgetRetiredView(): void {
+  try {
+    window.localStorage.removeItem(RETIRED_CALENDAR_VIEW_STORAGE_KEY)
+  } catch {
+    // Blocked storage holds nothing to drop.
   }
 }
 
@@ -142,8 +160,8 @@ function openGlobalSearch(): void {
  * header (step, Today, a title that opens a mini-month, the view switcher), a
  * desktop sidebar mini-month, the keyboard shortcuts and the URL. The view and
  * anchor are app state, written to `?view=&date=` (dropping a legacy `?week=`)
- * and a picked view to localStorage, per width (phone or desktop), so this
- * device opens on it next time at that width. It must
+ * and a deliberately picked view (never a drill into a day) to localStorage,
+ * per width (phone or desktop), so this device opens on it next time at that width. It must
  * mount on the client only (its first state reads localStorage and the width).
  *
  * resyncToken interaction: none. It only moves the range the grid draws (the
@@ -181,15 +199,14 @@ export function CalendarNavigator({
     if (titleFocusRequest > 0) titleRef.current?.focus()
   }, [titleFocusRequest])
 
+  React.useEffect(forgetRetiredView, [])
+
   // Every move clears the picked day except a mini-month pick, which marks it.
   function navigate(
     nextView: CalendarView,
     nextAnchor: Date,
     nextPicked: Date | null = null,
   ): void {
-    // Only a view change is a pick worth remembering: a window that crossed
-    // the breakpoint keeps its view, and stepping it there stores nothing.
-    if (nextView !== view) rememberView(nextView)
     setView(nextView)
     setAnchor(nextAnchor)
     setPicked(nextPicked)
@@ -212,8 +229,20 @@ export function CalendarNavigator({
     navigate(view, date, date)
   }
 
+  // A deliberate pick (view menu, view keys, switcher). It remembers the view,
+  // as does rememberRepick below; nothing else does.
   function switchView(nextView: CalendarView): void {
+    rememberView(nextView)
     navigate(nextView, anchor)
+  }
+
+  // The switcher reports nothing when its checked option is clicked again, so
+  // that pick is caught here. A click on another option is not yet checked when
+  // it bubbles up, so it stays with switchView.
+  function rememberRepick(event: React.MouseEvent<HTMLElement>): void {
+    // A click's target is always an element.
+    const target = event.target as Element
+    if (target.closest(CHECKED_OPTION_SELECTOR)) rememberView(view)
   }
 
   const runShortcut = React.useEffectEvent((action: ShortcutAction): void => {
@@ -374,6 +403,7 @@ export function CalendarNavigator({
             <CalendarViewSwitcher
               value={toSwitcherValue(view)}
               onValueChange={(next) => switchView(fromSwitcherValue(next))}
+              onClick={rememberRepick}
               labels={SWITCHER_LABELS}
               size="lg"
               className="@max-[600px]:w-full @min-[600px]:ml-auto [&>button]:px-3 @max-[600px]:[&>button]:flex-1"
