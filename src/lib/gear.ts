@@ -52,7 +52,8 @@ export interface NormalisedGearName {
 // Phone keyboards type these for an apostrophe; NFKC leaves them alone.
 const TYPOGRAPHIC_APOSTROPHES = /[‘’]/g
 const SPACE_RUNS = / +/g
-// Letters and digits of any script, the plain space and - ' & + . / ( ). Checked
+// Letters and digits (no combining marks: a name passes only when NFKC composes
+// every mark into its letter), the plain space and - ' & + . / ( ). Checked
 // BEFORE trimming, so a line break, tab or other control character is refused
 // wherever it sits; so are angle brackets, quote marks and emoji. This also
 // bounds what an item name can carry anywhere it is later read.

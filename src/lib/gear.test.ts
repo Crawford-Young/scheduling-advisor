@@ -61,12 +61,32 @@ describe('normaliseGearName', () => {
     expect(normaliseGearName('Rower‘s strap')?.nameKey).toBe("rower's strap")
   })
 
-  it("allows letters of any script, digits and - ' & + . / ( )", () => {
+  it("allows letters and digits that need no combining mark, and - ' & + . / ( )", () => {
     expect(normaliseGearName("2 kg plates (pair) - A&B + C. 1/2 O'Neil")?.name).toBe(
       "2 kg plates (pair) - A&B + C. 1/2 O'Neil",
     )
     expect(normaliseGearName('Vélo')).toEqual({ name: 'Vélo', nameKey: 'vélo' })
     expect(normaliseGearName('ダンベル')?.name).toBe('ダンベル')
+  })
+
+  // Pins what the allowlist does today: it has \p{L} and \p{N} but no \p{M}.
+  // Widening it is a decision for every reader of a name, not a tidy-up.
+  it.each([
+    ['Devanagari vowel signs', 'योगा मैट'],
+    ['Thai vowel and tone marks', 'เสื่อโยคะ'],
+    ['Arabic with harakat', 'كِتاب'],
+    ['a Latin letter with no precomposed form', 'ẹ̀kọ'],
+  ])('refuses a name that keeps a combining mark after NFKC: %s', (_label, raw) => {
+    expect(raw.normalize('NFKC')).toMatch(/\p{M}/u)
+    expect(normaliseGearName(raw)).toBeNull()
+    expect(addGearSchema.safeParse({ name: raw, group: 'other' }).error?.issues[0]?.message).toBe(
+      GEAR_NAME_CHARACTERS_ERROR,
+    )
+  })
+
+  it('allows a mark that NFKC composes into its letter', () => {
+    expect('Café'.normalize('NFKC')).not.toMatch(/\p{M}/u)
+    expect(normaliseGearName('Café')).toEqual({ name: 'Café', nameKey: 'café' })
   })
 
   it.each([
