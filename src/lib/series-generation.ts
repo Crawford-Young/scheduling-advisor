@@ -21,6 +21,8 @@ const MS_PER_WEEK: number =
 
 // Sentinel nth-ordinal that selects the LAST occurrence of a weekday in a month.
 const LAST_ORDINAL = -1
+// Divisor that takes the midpoint of a span in a binary search.
+const BISECT = 2
 
 // Sliding-window horizon: how far past `now` a generation sweep fans a series
 // out.
@@ -226,10 +228,34 @@ function zoneOffsetMs(timeZone: string, instant: Date): number {
   return asUtc - instantSec
 }
 
+// First instant in (`before`, `after`] at which `timeZone`'s offset is no
+// longer the one in force at `before`. The caller guarantees the offset at
+// `after` already differs and changes once in between (a spring-forward gap).
+// Offsets change on a whole second, so halving the span down to one
+// millisecond lands exactly on it.
+function offsetChangeInstant(timeZone: string, before: number, after: number): number {
+  const offsetBefore = zoneOffsetMs(timeZone, new Date(before))
+  let lo = before
+  let hi = after
+  while (hi - lo > 1) {
+    const mid = Math.floor((lo + hi) / BISECT)
+    if (zoneOffsetMs(timeZone, new Date(mid)) === offsetBefore) lo = mid
+    else hi = mid
+  }
+  return hi
+}
+
 // UTC instant whose LOCAL wall-clock in `timeZone` equals the given components.
 // Two-pass guess-and-correct: guess by treating the wall-clock as UTC, resolve
 // the offset at that guess, correct, then re-resolve once (handles a DST offset
-// change straddling the guess).
+// change straddling the guess). A wall-clock that a spring-forward skips names
+// no instant at all (#150): neither offset maps back to it. It resolves to the
+// first instant after the gap when that is still on the requested local date
+// (a skipped local midnight is the day's first instant, 01:00, not 23:00 the
+// evening before). When the gap ends the day (Nuuk: Saturday 23:00 → Sunday
+// 00:00) it moves back by the gap's length instead (23:15 → 22:15), so a slot
+// keeps its own day and week. A gap a whole day long (Apia 2011-12-30) leaves
+// neither on the date and keeps the first instant after the gap.
 export function wallClockToUtc(
   timeZone: string,
   year: number,
@@ -244,7 +270,20 @@ export function wallClockToUtc(
   const offset1 = zoneOffsetMs(timeZone, new Date(guess))
   const corrected = guess - offset1
   const offset2 = zoneOffsetMs(timeZone, new Date(corrected))
-  return new Date(offset2 === offset1 ? corrected : guess - offset2)
+  if (offset2 === offset1) return new Date(corrected)
+  const recorrected = guess - offset2
+  if (zoneOffsetMs(timeZone, new Date(recorrected)) === offset2) return new Date(recorrected)
+  // In a gap the offset grows, so the new (larger) one gives the instant before
+  // the change — the wall time moved back by the gap's length, read on the old
+  // offset — and the old (smaller) one an instant at or after it.
+  const oldOffset = Math.min(offset1, offset2)
+  const newOffset = Math.max(offset1, offset2)
+  const movedBack = guess - newOffset
+  const gapEnd = offsetChangeInstant(timeZone, movedBack, guess - oldOffset)
+  // Both readings as wall-clock-as-UTC, compared with the requested date.
+  if (gapEnd + newOffset < Date.UTC(year, month, day + 1)) return new Date(gapEnd)
+  if (movedBack + oldOffset >= Date.UTC(year, month, day)) return new Date(movedBack)
+  return new Date(gapEnd)
 }
 
 // Weekday (0 = Sunday) of a local calendar date — Date.UTC as a pure calendar proxy.

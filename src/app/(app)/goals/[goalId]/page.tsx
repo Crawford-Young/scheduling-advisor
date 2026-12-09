@@ -44,7 +44,7 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
   return (
     <ViewTransition enter="reveal-enter" default="none">
       <StaggerReveal className="mx-auto max-w-5xl space-y-6">
-        <section className="space-y-3">
+        <section className="space-y-4">
           <Link
             href="/goals"
             className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-sm"
@@ -53,9 +53,9 @@ export default async function GoalPage({ params }: GoalPageProps): Promise<React
             Goals
           </Link>
           {/* The basis lets the actions wrap under the title on a phone, not crush it. */}
-          <div className="flex flex-wrap items-start gap-x-4 gap-y-3">
-            <div className="min-w-0 flex-1 basis-64 space-y-1">
-              <h1 className="text-lg font-semibold break-words">{goal.title}</h1>
+          <div className="flex flex-wrap items-start gap-x-4 gap-y-4">
+            <div className="min-w-0 flex-1 basis-64 space-y-2">
+              <h1 className="text-lg leading-snug font-semibold break-words">{goal.title}</h1>
               {goal.archived && <p className="text-muted-foreground text-sm">Archived</p>}
               <GoalStatusLine
                 status={goal.status}
