@@ -31,7 +31,14 @@ import {
   type DeleteEventResult,
   type WriteOptions,
 } from '@/server/core/events'
-import { EVENT_UNTRUSTED_FIELDS, NOT_FOUND, toMcpEvent, type McpEvent } from '@/server/core/reads'
+import {
+  EVENT_UNTRUSTED_FIELDS,
+  MAX_DATE_YEAR,
+  MIN_DATE_YEAR,
+  NOT_FOUND,
+  toMcpEvent,
+  type McpEvent,
+} from '@/server/core/reads'
 import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
 import {
   NOT_IN_SERIES,
@@ -162,16 +169,52 @@ const idInput = z.guid().describe('The event id.')
 const scopeInput = z
   .enum(['this', 'series'])
   .describe('this: the one event. series: the event and its series.')
-const titleInput = z.string().trim().min(1).max(MAX_TITLE_LENGTH).describe('The title.')
-const locationInput = z.string().trim().min(1).max(MAX_LOCATION_LENGTH).describe('The place.')
-const descriptionInput = z
-  .string()
-  .trim()
-  .min(1)
-  .max(MAX_DESCRIPTION_LENGTH)
-  .describe('A description.')
-const startInput = z.iso.datetime({ offset: true }).describe(`The start: ${INSTANT_RULE}.`)
-const endInput = z.iso.datetime({ offset: true }).describe(`The end: ${INSTANT_RULE}.`)
+/** Postgres text cannot hold U+0000. */
+const NUL = '\u0000'
+/** The longest `startAt` or `endAt` read at all. An instant with nanoseconds and an offset is 35. */
+export const MAX_INSTANT_LENGTH = 64
+const TEXT_RULE = 'No U+0000 and no unpaired surrogate'
+const YEAR_RULE = `The year must be from ${MIN_DATE_YEAR} to ${MAX_DATE_YEAR}`
+
+/** Text Postgres and JSON can both carry: no U+0000, and every surrogate in a pair. */
+function storable(text: string): boolean {
+  return !text.includes(NUL) && text.isWellFormed()
+}
+
+/** Whether a date or an instant, read in UTC as the core stores it, is in the years allowed. */
+function yearAllowed(value: string): boolean {
+  const year = new Date(value).getUTCFullYear()
+  return year >= MIN_DATE_YEAR && year <= MAX_DATE_YEAR
+}
+
+/**
+ * Text a write tool stores. The limit is on what was sent, before any trim,
+ * and stops the checks after it: a megabyte of spaces is refused, not scanned
+ * and trimmed to nothing. A bad character is refused, never removed.
+ */
+function textInput(max: number): z.ZodString {
+  return z.string().max(max, { abort: true }).refine(storable, TEXT_RULE).trim()
+}
+
+/** A time. Its length is checked first, so nothing long is ever read as one. */
+function instantInput(): z.ZodString {
+  return z
+    .string()
+    .max(MAX_INSTANT_LENGTH, { abort: true })
+    .check(z.iso.datetime({ offset: true, abort: true }))
+    .refine(yearAllowed, YEAR_RULE)
+}
+
+const titleInput = textInput(MAX_TITLE_LENGTH).min(1).describe('The title.')
+const locationInput = textInput(MAX_LOCATION_LENGTH).min(1).describe('The place.')
+const descriptionInput = textInput(MAX_DESCRIPTION_LENGTH).min(1).describe('A description.')
+const noteInput = textInput(MAX_NOTE_LENGTH).describe('A short private note.')
+const startInput = instantInput().describe(`The start: ${INSTANT_RULE}.`)
+const endInput = instantInput().describe(`The end: ${INSTANT_RULE}.`)
+const dateInput = z.iso
+  .date()
+  .refine(yearAllowed, { abort: true, message: YEAR_RULE })
+  .describe('The local date, YYYY-MM-DD.')
 
 const noFieldsOutput = z.tuple([])
 
@@ -331,7 +374,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     inputSchema: z.strictObject({
       eventId: idInput,
       answer: z.enum(['did', 'didnt']).describe('Whether the person did it.'),
-      note: z.string().trim().max(MAX_NOTE_LENGTH).optional().describe('A short private note.'),
+      note: noteInput.optional(),
     }),
     outputSchema: z.strictObject({
       savedAt: z.string(),
@@ -356,7 +399,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     scope: 'cybond.checkins',
     annotations: annotations(false, true),
     inputSchema: z.strictObject({
-      date: z.iso.date().describe('The local date, YYYY-MM-DD.'),
+      date: dateInput,
       rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING).describe('The rating.'),
     }),
     outputSchema: z.strictObject({

@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 
 // The MCP write tools (cybond-specs#37), called the way the server calls them:
 // `tool.run(actor, args)`. The write core is mocked at the module boundary, so
@@ -703,4 +704,179 @@ describe('rate_day', () => {
 
     expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
   })
+})
+
+// Every input is the client model's, and so hostile. What a write tool stores
+// is refused, never repaired, when it holds a character Postgres text or JSON
+// cannot carry, and its size is checked as it was sent, before any trim.
+describe('hostile text and times', () => {
+  const NUL = String.fromCharCode(0)
+  const LONE_HIGH = String.fromCharCode(0xd83d)
+  const LONE_LOW = String.fromCharCode(0xde00)
+  const START = '2026-12-10T15:00:00Z'
+  const END = '2026-12-10T16:00:00Z'
+  const CHECK_IN = { eventId: A_EVENT, answer: 'did' }
+  const UPDATE = { id: A_EVENT, scope: 'this' }
+
+  /** Each text key a write tool stores, with the arguments that go around it. */
+  const TEXT_KEYS: readonly (readonly [string, string, Record<string, unknown>, number])[] = [
+    ['create_event', 'title', {}, 200],
+    ['create_event', 'location', { title: 'Dentist' }, 200],
+    ['create_event', 'description', { title: 'Dentist' }, 2000],
+    ['update_event', 'title', UPDATE, 200],
+    ['update_event', 'location', UPDATE, 200],
+    ['update_event', 'description', UPDATE, 2000],
+    ['log_check_in', 'note', CHECK_IN, 500],
+  ]
+  const BAD_TEXT: readonly (readonly [string, string])[] = [
+    ['U+0000', `a${NUL}b`],
+    ['a lone high surrogate', `a${LONE_HIGH}b`],
+    ['a lone low surrogate', `a${LONE_LOW}b`],
+    ['a pair the wrong way round', `a${LONE_LOW}${LONE_HIGH}b`],
+  ]
+
+  it('covers every string key a write tool takes, bar ids and times', () => {
+    const SKIPPED = ['id', 'eventId', 'scope', 'answer', 'startAt', 'endAt', 'date', 'rating']
+    const listed = WRITE_TOOLS.flatMap(({ name, inputSchema }) =>
+      Object.keys((inputSchema as unknown as { shape: Record<string, unknown> }).shape)
+        .filter((key) => !SKIPPED.includes(key))
+        .map((key) => `${name}.${key}`),
+    )
+    expect(listed).toEqual(TEXT_KEYS.map(([name, key]) => `${name}.${key}`))
+  })
+
+  it.each(
+    TEXT_KEYS.flatMap(([name, key, rest]) =>
+      BAD_TEXT.map(([what, text]) => [name, key, what, { ...rest, [key]: text }] as const),
+    ),
+  )('%s refuses a %s holding %s', async (name, _key, _what, args) => {
+    expect((await run(name, args)).outcome).toBe('invalid_input')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it.each(TEXT_KEYS)(
+    '%s refuses a %s that is all whitespace past its limit, not trimmed to nothing',
+    async (name, key, rest, max) => {
+      const answer = await run(name, { ...rest, [key]: ' '.repeat(max + 1) })
+
+      expect(answer.outcome).toBe('invalid_input')
+      expect(guard).not.toHaveBeenCalled()
+      expectNoWrite()
+    },
+  )
+
+  it.each(TEXT_KEYS)(
+    '%s refuses a %s that fits only once trimmed',
+    async (name, key, rest, max) => {
+      const answer = await run(name, { ...rest, [key]: ` ${'x'.repeat(max)}` })
+
+      expect(answer.outcome).toBe('invalid_input')
+      expectNoWrite()
+    },
+  )
+
+  it('refuses a megabyte of whitespace as a title', async () => {
+    const answer = await run('create_event', { title: ' '.repeat(1024 * 1024) })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expectNoWrite()
+  })
+
+  it('still trims text that fits, and keeps a whole surrogate pair', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('create_event', { title: '  Run \u{1F600}  ', location: ' Park ' })
+
+    expect(cores.createEventFor).toHaveBeenCalledWith(USER_A, {
+      title: 'Run \u{1F600}',
+      location: 'Park',
+    })
+  })
+
+  it('still takes a title of exactly the limit', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+
+    expect((await run('create_event', { title: 'x'.repeat(200) })).outcome).toBe('ok')
+  })
+
+  it.each(['startAt', 'endAt'])(
+    'refuses a %s longer than any instant is, even one that reads as a time',
+    async (key) => {
+      // A valid instant made long by its fraction: only the length is wrong.
+      const long = `2026-12-10T15:00:00.${'0'.repeat(64)}Z`
+      const times = { startAt: START, endAt: END, [key]: long }
+
+      const created = await run('create_event', { title: 'Dentist', ...times })
+      const updated = await run('update_event', { ...UPDATE, ...times })
+
+      expect(created.outcome).toBe('invalid_input')
+      expect(updated.outcome).toBe('invalid_input')
+      expect(guard).not.toHaveBeenCalled()
+      expectNoWrite()
+    },
+  )
+
+  it('checks the length of a time before it reads it: a long one is only called long', async () => {
+    const answer = await run('create_event', {
+      title: 'Dentist',
+      startAt: 'x'.repeat(65),
+      endAt: END,
+    })
+
+    expect(answer.outcome).toBe('invalid_input')
+    expect('message' in answer && answer.message).toMatch(/too big/i)
+    expect('message' in answer && answer.message).not.toMatch(/ISO|datetime/i)
+  })
+
+  it('lists the cap on a time, so a client can see it', () => {
+    for (const name of ['create_event', 'update_event']) {
+      const { properties } = z.toJSONSchema(tool(name).inputSchema) as {
+        properties: Record<string, { maxLength?: number }>
+      }
+      expect(properties.startAt?.maxLength).toBe(64)
+      expect(properties.endAt?.maxLength).toBe(64)
+    }
+  })
+
+  it.each([
+    ['before 2000', '1999-12-31T23:59:59Z'],
+    ['after 2100', '2101-01-01T00:00:00Z'],
+    ['the year 0000', '0000-01-01T00:00:00Z'],
+    ['the year 9999', '9999-12-31T23:59:59Z'],
+    ['2100 written with an offset that lands in 2101', '2100-12-31T23:00:00-05:00'],
+    ['2000 written with an offset that lands in 1999', '2000-01-01T00:00:00+05:00'],
+  ])('refuses a time %s', async (_what, instant) => {
+    const created = await run('create_event', { title: 'x', startAt: instant, endAt: instant })
+    const started = await run('update_event', { ...UPDATE, startAt: instant })
+    const ended = await run('update_event', { ...UPDATE, endAt: instant })
+
+    expect([created.outcome, started.outcome, ended.outcome]).toEqual([
+      'invalid_input',
+      'invalid_input',
+      'invalid_input',
+    ])
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it('takes the first and the last instant of the years it allows', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+
+    const answer = await run('create_event', {
+      title: 'x',
+      startAt: '2000-01-01T00:00:00Z',
+      endAt: '2100-12-31T23:59:59Z',
+    })
+
+    expect(answer.outcome).toBe('ok')
+  })
+
+  it.each(['1999-12-31', '2101-01-01', '0000-01-01', '9999-12-31'])(
+    'rate_day refuses the date %s',
+    async (date) => {
+      expect((await run('rate_day', { date, rating: 3 })).outcome).toBe('invalid_input')
+      expectNoWrite()
+    },
+  )
 })
