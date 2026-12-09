@@ -83,7 +83,7 @@ export const EXIT_OK = 0
 export const EXIT_REFUSED = 1
 /** The spend cap was reached, or a request was billed above its reservation. */
 export const EXIT_CAP_REACHED = 2
-/** The smoke run's verdict is STOP: the runner stops here and reports. */
+/** The smoke run's verdict is STOP, or `measure` found a served-model failure: the runner stops here and reports. */
 export const EXIT_SMOKE_STOP = 3
 /** Ended by SIGINT or SIGTERM while requests were in flight. */
 export const EXIT_INTERRUPTED = 130
@@ -138,7 +138,7 @@ export interface ProcessHooks {
 const USAGE = `Usage: just cy-eval <measure|smoke|sweep|grade|${PROBE_MODE}> [flags]
        just cy-eval ${KEY_CHECK_MODE} <dir>
 
-  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix and one grader request: usage, whether each prefix cached, the sweep forecast
+  measure  ${MEASURE_REQUESTS} requests on one model with the same prefix, one probe request on each other sweep model and one grader request: usage, whether each prefix cached, the served model of every arm and of the grader (STOP, exit ${EXIT_SMOKE_STOP}, on a failure), the sweep forecast
   smoke    up to ${SMOKE_CASES} cases graded with an oracle reply and with an empty one, no model turns: PASS, or STOP (exit ${EXIT_SMOKE_STOP})
   sweep    every case x repeat x model, one JSONL record per turn; a re-run resumes
   grade    deterministic checks on the recorded turns (no model), then the rubric grader
@@ -219,6 +219,10 @@ const measurementSchema = z.object({
     .refine((models) => Object.keys(models).length > 0),
   /** Per grader model, the one grader call `measure` sent: what the grading reserve is sized from. */
   graders: z.record(z.string(), measuredUsageSchema).optional(),
+  /** What the served-model check of the run that wrote this file found; absent in older files. */
+  probe: z
+    .object({ failures: z.array(z.object({ model: z.string(), reason: z.string() })) })
+    .optional(),
 })
 
 type Measurement = z.infer<typeof measurementSchema>
@@ -556,6 +560,12 @@ function outcomeCounts(outcomes: readonly TurnOutcome[], names: readonly TurnOut
     .join(', ')
 }
 
+const PROBE_ROLE = 'probe'
+
+function measureProbeKey(model: string): string {
+  return `measure:${model}:probe`
+}
+
 function measureGraderKey(config: EvalConfig): string {
   return `measure:${config.graderModel}:grader`
 }
@@ -563,6 +573,7 @@ function measureGraderKey(config: EvalConfig): string {
 async function planMeasure(ctx: RunContext): Promise<ModePlan> {
   const { options, config, cases } = ctx
   const tasks: EvalTask[] = []
+  let stop = false
   for (let n = 1; n <= MEASURE_REQUESTS; n += 1) {
     // Different cases, one prefix: the system prompt and tools never vary by case.
     const evalCase = cases[(n - 1) % cases.length]!
@@ -572,11 +583,19 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
       request: await buildEvalRequest(evalCase, options.measureModel, config.maxOutputTokens),
     })
   }
+  // One request on every other sweep model: is the model that answers the one that was asked for?
+  for (const model of options.sweepModels.filter((name) => name !== options.measureModel)) {
+    tasks.push({
+      key: measureProbeKey(model),
+      meta: { caseId: cases[0]!.id, request: tasks.length + 1, role: PROBE_ROLE },
+      request: await buildEvalRequest(cases[0]!, model, config.maxOutputTokens),
+    })
+  }
   // One grader call on a measured reply, with the real rubric: what the grading reserve is sized from.
   const unwritten = graderRequest(ctx, cases[0]!, EMPTY_REPLY)
   tasks.push({
     key: measureGraderKey(config),
-    meta: { request: MEASURE_REQUESTS + 1, role: 'grader' },
+    meta: { request: tasks.length + 1, role: 'grader' },
     // What a dry run prices: a reply that runs to the output ceiling.
     request: {
       ...unwritten,
@@ -585,6 +604,7 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
     },
     resolveRequest: (records) => {
       for (const { response, meta, model } of records) {
+        if (meta.role === PROBE_ROLE) continue
         if (response !== undefined && responseOutcome(model, response) === 'answered') {
           const evalCase = cases.find((candidate) => candidate.id === meta.caseId)!
           return graderRequest(ctx, evalCase, response)
@@ -600,7 +620,11 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
     concurrency: 1,
     prepare: () => undefined,
     onRecord: async (record) => ctx.append(MEASURE_FILE, await turnLine(record)),
-    report: async (records, ledger) => measureReport(ctx, tasks, records, ledger),
+    report: async (records, ledger) =>
+      measureReport(ctx, tasks, records, ledger, () => {
+        stop = true
+      }),
+    exitCode: () => (stop ? EXIT_SMOKE_STOP : EXIT_OK),
   }
 }
 
@@ -609,11 +633,59 @@ function minimumPrefix(config: EvalConfig, model: string): string {
   return minimum === undefined ? 'not recorded' : `${minimum} tokens`
 }
 
+interface ServedModelFailure {
+  readonly model: string
+  readonly reason: string
+}
+
+/**
+ * Whether the model that answered is the one asked for: one line per model, and a failure for
+ * each that has a mismatching record, or no answered response (a model never sent is not measured).
+ */
+function servedModelChecks(
+  checks: readonly { readonly model: string; readonly records: readonly TaskRecord[] }[],
+): { lines: string[]; failures: ServedModelFailure[] } {
+  const lines: string[] = []
+  const failures: ServedModelFailure[] = []
+  for (const { model, records } of checks) {
+    const outcomes = records.flatMap((record) =>
+      record.response === undefined
+        ? []
+        : [
+            {
+              outcome: responseOutcome(model, record.response),
+              served: record.response.servedModel,
+            },
+          ],
+    )
+    const mismatch = outcomes.find(({ outcome }) => outcome === 'model-mismatch')
+    const answered = outcomes.find(({ outcome }) => outcome === 'answered')
+    const text = (served: string | undefined): string => served ?? 'no model named'
+    let verdict: string
+    let served: string
+    if (mismatch !== undefined) {
+      verdict = 'MISMATCH'
+      served = text(mismatch.served)
+      failures.push({ model, reason: `model mismatch (served ${served})` })
+    } else if (answered !== undefined) {
+      verdict = 'ok'
+      served = text(answered.served)
+    } else {
+      verdict = records.length === 0 ? 'not measured' : 'no answered response'
+      served = 'none'
+      failures.push({ model, reason: verdict })
+    }
+    lines.push(`Served model check: ${model}: requested ${model}, served ${served} (${verdict})`)
+  }
+  return { lines, failures }
+}
+
 async function measureReport(
   ctx: RunContext,
   tasks: readonly EvalTask[],
   records: readonly TaskRecord[],
   ledger: LedgerView,
+  stopRun: () => void,
 ): Promise<string[]> {
   const { options, config, cases } = ctx
   const { graderModel } = config
@@ -627,7 +699,7 @@ async function measureReport(
     return `${name}: input ${usage.inputTokens}, cache write ${usage.cacheWriteTokens ?? 0}, cache read ${usage.cacheReadTokens ?? 0}, output ${usage.outputTokens}, finish ${record.response?.finishReason}, ${usd(cost)}, ${record.latencyMs} ms`
   }
   const graderRecord = records.find((record) => record.key === measureGraderKey(config))
-  const turnRecords = records.filter((record) => record !== graderRecord)
+  const turnRecords = records.filter((record) => record.meta.role === undefined)
   const lines = turnRecords.map((record, index) => usageLine(record, `Request ${index + 1}`))
   const cached = turnRecords
     .slice(1)
@@ -650,6 +722,23 @@ async function measureReport(
     )
   }
 
+  const armModels = [...new Set([options.measureModel, ...options.sweepModels])]
+  const { lines: checkLines, failures } = servedModelChecks([
+    ...armModels.map((model) => ({
+      model,
+      records: records.filter((record) => record.model === model && record.meta.role !== 'grader'),
+    })),
+    { model: graderModel, records: graderRecord === undefined ? [] : [graderRecord] },
+  ])
+  lines.push(...checkLines)
+  const stopLines: string[] = []
+  if (failures.length > 0) {
+    stopRun()
+    stopLines.push(
+      `STOP: ${failures.map(({ model, reason }) => `${model}: ${reason}`).join('; ')}. Stop and report: run no smoke and no sweep; the owner decides.`,
+    )
+  }
+
   const measured = turnRecords.flatMap((record) =>
     record.response?.usage ? [record.response.usage] : [],
   )
@@ -661,7 +750,9 @@ async function measureReport(
     })
     return parsed.success ? [parsed.data] : []
   })
-  if (requests.length === 0) return [...lines, 'No usage was reported, so there is no estimate.']
+  if (requests.length === 0) {
+    return [...lines, 'No usage was reported, so there is no estimate.', ...stopLines]
+  }
   const measurement: Measurement = {
     version: MEASUREMENT_VERSION,
     models: {
@@ -677,6 +768,8 @@ async function measureReport(
       ...ctx.measurement?.graders,
       ...(graderUsage.success ? { [graderModel]: graderUsage.data } : {}),
     },
+    // This run's own result: an earlier run's is never carried over.
+    probe: { failures },
   }
   writeFileSync(
     path.join(options.resultsDir, MEASUREMENT_FILE),
@@ -723,6 +816,7 @@ async function measureReport(
     ...perModel,
     `Expected spend: ${usd(measuredTotal + grading)} (measured: the mean measured usage, every request sent once; the cap is checked against the measured total below, which is larger, not against this)`,
     ...(await sweepFitLines({ ...ctx, measurement }, ledger)),
+    ...stopLines,
   ]
 }
 
@@ -1597,6 +1691,13 @@ async function run(
       `Measured forecast exceeds the cap (measured total ${usd(forecast.measured.total)} + ${usd(forecast.measured.margin)} in-flight margin${options.mode === 'smoke' ? ` + ${microUsd(smokeMicro)} smoke grading` : ''} + ${usd(view.spentUsd)} spent + ${usd(view.heldUsd)} held is above ${usd(view.capUsd)}; worst case total ${usd(forecast.worstTotal)}): nothing is sent. Stop and report the forecasts above; the sweep does not trim cases on its own.`,
     )
     return EXIT_CAP_REACHED
+  }
+  const failedProbes = ctx.measurement?.probe?.failures ?? []
+  if ((options.mode === 'smoke' || options.mode === 'sweep') && failedProbes.length > 0) {
+    out(
+      `Refused: the measurement names ${failedProbes.map(({ model, reason }) => `${model} (${reason})`).join(', ')} as failing the served-model check: nothing is sent. Stop and report; the owner decides. Run measure again once it is settled.`,
+    )
+    return EXIT_SMOKE_STOP
   }
   if (!options.confirmSpend) {
     out(

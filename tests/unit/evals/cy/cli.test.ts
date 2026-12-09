@@ -66,8 +66,13 @@ const SWEEP_TURNS = 8
 /** The cases `twoCases` copies. */
 const TWO_CASES = 2
 /** What `measure` sends, whatever the case set. */
-/** Four turn requests and the one grader request. */
-const MEASURE_REQUESTS = 5
+/** Four turn requests, one probe for the other sweep model, and the one grader request. */
+const MEASURE_REQUESTS = 6
+/** The shipped sweep models: the four turns and the grader, and a probe for each model but one. */
+const SHIPPED_MEASURE_REQUESTS =
+  4 + EVAL_CONFIG.sweepModels.filter((model) => model !== EVAL_CONFIG.measureModel).length + 1
+/** The exit code of a measure STOP, a smoke STOP, or a smoke or sweep refused for one. */
+const EXIT_STOP = 3
 /** One try and every retry of a request under the shipped config. */
 const SHIPPED_ATTEMPTS = 1 + EVAL_CONFIG.maxRetries
 /** The case files that ship, counted from the directory: the tests below hold for any number. */
@@ -528,7 +533,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
       const lines = await shippedDry(['measure', '--cases', twoCases()])
 
       expect(lines).toContain(
-        `Planned requests: ${MEASURE_REQUESTS} (at most ${MEASURE_REQUESTS * SHIPPED_ATTEMPTS} with retries)`,
+        `Planned requests: ${SHIPPED_MEASURE_REQUESTS} (at most ${SHIPPED_MEASURE_REQUESTS * SHIPPED_ATTEMPTS} with retries)`,
       )
       expect(forecast(lines, 'Worst case: $')).toBeGreaterThan(0)
     })
@@ -600,16 +605,17 @@ describe('cy-eval measure', () => {
     expect(await h.run(['measure', '--confirm-spend', '--model', 'model-b'])).toBe(EXIT_OK)
 
     expect(h.keysGiven).toEqual([KEY])
-    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(4)
+    expect(h.sent.filter((request) => !isGrader(request))).toHaveLength(5)
     expect(h.sent.filter(isGrader)).toHaveLength(1)
     expect(h.maxInFlight).toBe(1)
-    const turnsSent = h.sent.filter((request) => !isGrader(request))
+    const turnsSent = h.sent.slice(0, 4)
     expect(new Set(turnsSent.map((request) => request.model))).toEqual(new Set(['model-b']))
     expect(new Set(turnsSent.map((request) => JSON.stringify(request.instructions[0]))).size).toBe(
       1,
     )
-    // The grader request comes last, after the replies it can grade exist.
-    expect(h.sent.findIndex(isGrader)).toBe(4)
+    // The probe of the other sweep model follows the turns; the grader request comes last.
+    expect(h.sent[4]!.model).toBe('model-a')
+    expect(h.sent.findIndex(isGrader)).toBe(5)
     expect(h.output()).toContain('Request 1: input 100, cache write 600, cache read 0, output 50')
     expect(h.output()).toContain('Request 4: input 100, cache write 0, cache read 600, output 50')
     expect(h.output()).toContain(
@@ -618,7 +624,7 @@ describe('cy-eval measure', () => {
     // Mean measured turn: (3 x 0.66 + 1 x (0.1 + 0.12 + 0.5)) / 4 = 0.675; 4 turns per model.
     expect(h.output()).toContain('model-a: 4 turns x $0.6750 = $2.7000')
     expect(h.output()).toContain('model-b: 4 turns x $0.6750 = $2.7000')
-    // One line per request sent: the four turns and the grader request.
+    // One line per request sent: the four turns, the probe and the grader request.
     expect(h.jsonl('measure.jsonl')).toHaveLength(MEASURE_REQUESTS)
     expect(h.ledger().entries).toHaveLength(MEASURE_REQUESTS)
   })
@@ -915,7 +921,7 @@ describe('cy-eval: consecutive failures stop the run', () => {
     })
     expect(await down.run(['measure', '--confirm-spend'])).toBe(EXIT_REFUSED)
     expect(down.sent).toHaveLength(3)
-    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 2 request')
+    expect(down.output()).toContain('Stopped after 3 consecutive failures (last: 503): 3 request')
 
     const h = harness((request) => {
       if (isGrader(request)) throw new Error('grader gone')
@@ -1486,10 +1492,11 @@ describe('cy-eval: a truncated or refused turn is its own outcome', () => {
   it('records the outcome of a measure request too', async () => {
     const h = harness((request) => ({ ...turnReply(request), finishReason: 'length' }))
 
-    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+    // Nothing answered, so every arm fails the served-model check.
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
 
     expect(h.jsonl('measure.jsonl').map((line) => line.outcome)).toEqual(
-      Array.from({ length: 4 }, () => 'truncated'),
+      Array.from({ length: 5 }, () => 'truncated'),
     )
   })
 })
@@ -1821,9 +1828,10 @@ describe('cy-eval: the key comes from CY_EVAL_ANTHROPIC_KEY and from nowhere els
       return turnReply(request)
     })
 
-    await h.run(['measure', '--confirm-spend'])
+    // Measure last: its failed probe is recorded, and a recorded failure refuses a later sweep.
     await h.run(['sweep', '--confirm-spend'])
     expect(await h.run(['grade', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_REFUSED)
+    await h.run(['measure', '--confirm-spend'])
 
     const files = snapshot(h.results)
     expect(Object.keys(files)).toEqual([
@@ -1860,5 +1868,185 @@ describe('cy-eval: the provider host is not an environment knob', () => {
     const h = harness()
 
     expect(await h.run(['sweep'], { env: REDIRECTED })).toBe(EXIT_OK)
+  })
+})
+
+describe('cy-eval measure: the served model of every arm and of the grader', () => {
+  const NOT_ASKED = 'some-other-model'
+  /** A reply naming the model that served it. */
+  function served(response: ModelResponse, servedModel: string): ModelResponse {
+    return { ...response, servedModel }
+  }
+  /** The model each request is answered by: its own, unless `by` names another for it. */
+  function answeredBy(by: Record<string, string>): (request: ModelRequest) => ModelResponse {
+    return (request) =>
+      served(
+        isGrader(request) ? graderReply(GOOD_GRADE) : turnReply(request),
+        by[request.model] ?? request.model,
+      )
+  }
+  function measurementOf(h: Harness): {
+    probe?: { failures: { model: string; reason: string }[] }
+  } {
+    return JSON.parse(readFileSync(path.join(h.results, 'measurement.json'), 'utf8')) as {
+      probe?: { failures: { model: string; reason: string }[] }
+    }
+  }
+
+  it('sends one probe per other sweep model after the turns and before the grader', async () => {
+    const h = harness(answeredBy({}))
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent.map((request) => request.model)).toEqual([
+      'model-a',
+      'model-a',
+      'model-a',
+      'model-a',
+      'model-b',
+      'grader',
+    ])
+    const lines = h.jsonl('measure.jsonl')
+    expect(lines[4]).toMatchObject({ key: 'measure:model-b:probe', role: 'probe', request: 5 })
+    expect(lines[4]!.caseId).toBe(lines[0]!.caseId)
+    expect(lines[5]).toMatchObject({ role: 'grader', request: 6 })
+    // The cache estimate and the numbering are over the four turns only.
+    expect(h.output()).toContain('Request 4:')
+    expect(h.output()).not.toContain('Request 5:')
+    expect(h.output()).toContain('model-a: 4 turns x $0.6600 = $2.6400')
+    expect(measurementOf(h).probe).toEqual({ failures: [] })
+  })
+
+  it('prints one check line per sweep model and the grader, and passes a dated snapshot', async () => {
+    const h = harness(answeredBy({ 'model-b': 'model-b-20261101' }))
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.lines).toContain('Served model check: model-a: requested model-a, served model-a (ok)')
+    expect(h.lines).toContain(
+      'Served model check: model-b: requested model-b, served model-b-20261101 (ok)',
+    )
+    expect(h.lines).toContain('Served model check: grader: requested grader, served grader (ok)')
+    expect(h.output()).not.toContain('STOP:')
+  })
+
+  it('stops with exit 3, the measurement written and the failure recorded, on a mismatch', async () => {
+    const h = harness(answeredBy({ 'model-b': 'model-b-2' }))
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+
+    expect(h.lines).toContain(
+      'Served model check: model-b: requested model-b, served model-b-2 (MISMATCH)',
+    )
+    expect(h.lines.filter((line) => line.startsWith('STOP:'))).toHaveLength(1)
+    expect(h.output()).toMatch(/STOP: .*model-b/)
+    expect(measurementOf(h).probe).toEqual({
+      failures: [{ model: 'model-b', reason: expect.stringContaining('mismatch') }],
+    })
+  })
+
+  it('stops on a near-miss of the dated suffix, and on a mismatch of the measured model', async () => {
+    const near = harness(answeredBy({ 'model-b': 'model-b-2026110' }))
+    expect(await near.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+    expect(near.output()).toContain('served model-b-2026110 (MISMATCH)')
+
+    const measured = harness(answeredBy({ 'model-a': NOT_ASKED }))
+    expect(await measured.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+    expect(measured.output()).toContain(`requested model-a, served ${NOT_ASKED} (MISMATCH)`)
+    // No turn was answered by the model asked for, so no grader request was sent either.
+    expect(measurementOf(measured).probe!.failures.map((failure) => failure.model)).toEqual([
+      'model-a',
+      'grader',
+    ])
+  })
+
+  it('stops when an arm has no answered response', async () => {
+    const h = harness((request) => {
+      if (request.model === 'model-b') return { ...turnReply(request), finishReason: 'length' }
+      return isGrader(request) ? graderReply(GOOD_GRADE) : turnReply(request)
+    })
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+
+    expect(h.output()).toMatch(
+      /^Served model check: model-b: requested model-b, served .* \(no answered response\)$/m,
+    )
+    expect(h.lines.at(-2)).toMatch(/^STOP: .*model-b.*no answered response/)
+    expect(measurementOf(h).probe!.failures).toEqual([
+      { model: 'model-b', reason: expect.stringContaining('no answered response') },
+    ])
+  })
+
+  it('stops when the grader is served by another model, or never sent', async () => {
+    const other = harness(answeredBy({ grader: NOT_ASKED }))
+    expect(await other.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+    expect(other.output()).toContain(`requested grader, served ${NOT_ASKED} (MISMATCH)`)
+    expect(measurementOf(other).probe!.failures.map((failure) => failure.model)).toEqual(['grader'])
+
+    // No turn answered, so no grader request is sent: it was not measured.
+    const never = harness((request) => ({ ...turnReply(request), finishReason: 'length' }))
+    expect(await never.run(['measure', '--confirm-spend'])).toBe(EXIT_STOP)
+    expect(never.output()).toMatch(/^Served model check: grader: .*\(not measured\)$/m)
+    expect(never.output()).toMatch(/^STOP: .*grader.*not measured/m)
+  })
+
+  describe('a recorded failure stops smoke and sweep before anything else', () => {
+    function withFailure(h: Harness, failures: { model: string; reason: string }[]): void {
+      mkdirSync(h.results, { recursive: true })
+      writeFileSync(
+        path.join(h.results, 'measurement.json'),
+        JSON.stringify({
+          version: 1,
+          models: {
+            'model-a': {
+              prefixCachedOnSecondRequest: false,
+              requests: [{ estimatedInputTokens: 4000, inputTokens: 400, outputTokens: 20 }],
+            },
+          },
+          probe: { failures },
+        }),
+      )
+    }
+
+    it.each(['smoke', 'sweep'])('%s is refused with exit 3, dry or confirmed', async (mode) => {
+      const h = harness()
+      withFailure(h, [{ model: 'model-b', reason: 'model mismatch' }])
+
+      expect(await h.run([mode], ROOMY)).toBe(EXIT_STOP)
+      expect(await h.run([mode, '--confirm-spend'], ROOMY)).toBe(EXIT_STOP)
+
+      expect(h.output()).toContain('model-b')
+      expect(h.sent).toEqual([])
+      expect(h.keysGiven).toEqual([])
+    })
+
+    it('applies to a named --measurement file', async () => {
+      const h = harness()
+      withFailure(h, [{ model: 'model-b', reason: 'model mismatch' }])
+      const file = path.join(h.results, 'measurement.json')
+      const other = harness()
+
+      expect(await other.run(['sweep', '--measurement', file], ROOMY)).toBe(EXIT_STOP)
+    })
+
+    it.each(['smoke', 'sweep'])(
+      '%s is not refused without a measurement or on a pass',
+      async (mode) => {
+        const none = harness()
+        expect(await none.run([mode], ROOMY)).toBe(EXIT_OK)
+
+        const passed = harness()
+        withFailure(passed, [])
+        expect(await passed.run([mode], ROOMY)).toBe(EXIT_OK)
+
+        const old = harness()
+        withFailure(old, [])
+        const file = path.join(old.results, 'measurement.json')
+        const body = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+        delete body.probe
+        writeFileSync(file, JSON.stringify(body))
+        expect(await old.run([mode], ROOMY)).toBe(EXIT_OK)
+      },
+    )
   })
 })

@@ -46,6 +46,8 @@ const CONFIG: EvalConfig = {
 }
 const TURNS_PER_CASE = 4
 const TURN_REQUESTS = 4
+/** The four turns, one probe for model-b and the grader request. */
+const PLANNED_REQUESTS = TURN_REQUESTS + 2
 const FIXTURES = [
   'plain-advice-no-tool.json',
   'propose-event-weekly.json',
@@ -336,11 +338,12 @@ describe('measured grader call', () => {
     const measured = await run([...argv, '--confirm-spend'], small(1200))
 
     expect(dry.lines).toContain(
-      `Planned requests: ${TURN_REQUESTS + 1} (at most ${(TURN_REQUESTS + 1) * 2} with retries)`,
+      `Planned requests: ${PLANNED_REQUESTS} (at most ${PLANNED_REQUESTS * 2} with retries)`,
     )
     expect(measured.code).toBe(EXIT_OK)
     expect(measured.sent.map((request) => request.model)).toEqual([
       ...Array.from({ length: TURN_REQUESTS }, () => 'model-a'),
+      'model-b',
       'grader',
     ])
     // The grader request grades a measured reply with the real rubric.
@@ -383,7 +386,7 @@ describe('measured grader call', () => {
     expect(graderDown.lines.join('\n')).toContain(
       'Grader not measured (its request reported no usage): the grading reserve stays at its worst case.',
     )
-    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS)
+    expect(refusedTurns.sent).toHaveLength(TURN_REQUESTS + 1)
     expect(refusedTurns.lines.join('\n')).toContain(
       'Grader not measured (no measured turn was answered): the grading reserve stays at its worst case.',
     )
