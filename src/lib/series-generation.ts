@@ -102,6 +102,13 @@ export interface GenerateSeriesSeedsArgs {
    * already has one. Omit for the plain first-generation path.
    */
   readonly existingStartAtMs?: ReadonlySet<number>
+  /**
+   * Starts of the series' occurrences a rule edit kept because each is fixed
+   * on its own (#285). A slot on the same local calendar day as one (in the
+   * series' time zone) is skipped whatever its time, so the rebuilt rule never
+   * puts a second occurrence on a day that still holds a kept one.
+   */
+  readonly keptStartAts?: readonly Date[]
 }
 
 /** window.from = now, window.to = now + HORIZON_WEEKS weeks. */
@@ -265,6 +272,11 @@ function nthWeekdayDate(year: number, month: number, ordinal: number, weekday: n
   return firstDate + (ordinal - 1) * DAYS_PER_WEEK
 }
 
+// One local calendar day as a set key.
+function localDayKey(day: { year: number; month: number; day: number }): string {
+  return `${day.year}-${day.month}-${day.day}`
+}
+
 // Whether a local calendar day satisfies the series' recurrence rule.
 function matchesRule(series: GenerationSeries, year: number, month: number, day: number): boolean {
   switch (series.freq) {
@@ -293,6 +305,9 @@ function matchesRule(series: GenerationSeries, year: number, month: number, day:
 export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEventSeed[] {
   const { series, window, existingStartAtMs } = args
   const timeZone = series.timeZone ?? DEFAULT_TIME_ZONE
+  const keptDays = new Set(
+    (args.keptStartAts ?? []).map((startAt) => localDayKey(zonedWallClock(timeZone, startAt))),
+  )
   const highWaterMark = series.generatedThrough ?? EPOCH
   const hour = Math.floor(series.startMinutes / MINUTES_PER_HOUR)
   const minute = series.startMinutes % MINUTES_PER_HOUR
@@ -320,7 +335,8 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
         t >= window.from.getTime() &&
         t < window.to.getTime() &&
         (series.until === null || t <= series.until.getTime()) &&
-        !existingStartAtMs?.has(t)
+        !existingStartAtMs?.has(t) &&
+        !keptDays.has(localDayKey(cursor))
       ) {
         seeds.push({
           title: series.title,

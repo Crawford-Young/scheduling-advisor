@@ -51,10 +51,12 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    fixed: 'events.fixed',
   },
   eventSeries: {
     id: 'eventSeries.id',
     userId: 'eventSeries.userId',
+    fixed: 'eventSeries.fixed',
   },
   calendarPrefs: {
     userId: 'calendarPrefs.userId',
@@ -66,18 +68,28 @@ vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  or: vi.fn((...args: unknown[]) => ({ op: 'or', args })),
+  exists: vi.fn((query: unknown) => ({ op: 'exists', query })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
+  count: vi.fn(() => ({ op: 'count' })),
 }))
 
 vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
 }))
 
-import { createDaySeries, createSeries, updateSeries, deleteSeries } from '@/server/actions/series'
+import {
+  countKeptFixedOccurrences,
+  createDaySeries,
+  createSeries,
+  updateSeries,
+  deleteSeries,
+} from '@/server/actions/series'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
-import { eq, gt } from 'drizzle-orm'
+import { eq, exists, gt, or } from 'drizzle-orm'
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -126,6 +138,9 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
     ...overrides,
   }
 }
+
+/** A rule edit's rebuild leaves a day that holds a kept fixed occurrence alone (#285). */
+const REBUILD = { skipFixedDays: true }
 
 describe('module export shape', () => {
   it('every export from series is a function (use server contract)', async () => {
@@ -714,6 +729,7 @@ describe('updateSeries', () => {
         updatedRow,
         expect.any(Date),
         SLIDING_WINDOW,
+        REBUILD,
       )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
@@ -866,6 +882,7 @@ describe('updateSeries', () => {
         updatedRow,
         expect.any(Date),
         SLIDING_WINDOW,
+        REBUILD,
       )
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
@@ -1193,6 +1210,7 @@ describe('updateSeries', () => {
       updatedRow,
       expect.any(Date),
       SLIDING_WINDOW,
+      REBUILD,
     )
     expect(result).toEqual({ data: updatedRow })
   })
@@ -1215,6 +1233,7 @@ describe('updateSeries', () => {
       updatedRow,
       expect.any(Date),
       SLIDING_WINDOW,
+      REBUILD,
     )
   })
 
@@ -1238,6 +1257,7 @@ describe('updateSeries', () => {
       updatedRow,
       expect.any(Date),
       SLIDING_WINDOW,
+      REBUILD,
     )
     expect(result).toEqual({ data: updatedRow })
   })
@@ -1355,10 +1375,12 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, startMinutes: 480 })
 
       const firstDay = new Date('2026-01-05T05:00:00.000Z') // Mon 00:00 New York
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, NOW, {
-        from: firstDay,
-        to: new Date(firstDay.getTime() + EIGHT_WEEKS_MS),
-      })
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        NOW,
+        { from: firstDay, to: new Date(firstDay.getTime() + EIGHT_WEEKS_MS) },
+        REBUILD,
+      )
       // The edit never moves the stored start.
       expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('startsAt')
       // The stored mark carries the floor too, so a failed regeneration cannot
@@ -1374,10 +1396,12 @@ describe('updateSeries', () => {
 
       await updateSeries({ id: VALID_ID, startMinutes: 600 })
 
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(updatedRow, NOW, {
-        from: NOW,
-        to: new Date(NOW.getTime() + EIGHT_WEEKS_MS),
-      })
+      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+        updatedRow,
+        NOW,
+        { from: NOW, to: new Date(NOW.getTime() + EIGHT_WEEKS_MS) },
+        REBUILD,
+      )
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
         expect.objectContaining({ generatedThrough: NOW }),
       )
@@ -1446,13 +1470,23 @@ describe('deleteSeries', () => {
     expect(result).toEqual({ data: { success: true } })
   })
 
-  it('mode "deleteFuture": fixed occurrences go too — the dialog is the confirmation (#256)', async () => {
+  it('mode "deleteFuture": a fixed SERIES’ occurrences go too, the dialog is the confirmation (#256); one fixed on its own stays (#285)', async () => {
     await deleteSeries({ id: VALID_ID, mode: 'deleteFuture' })
 
+    // The occurrences' DELETE takes a row that is not fixed itself, OR any
+    // upcoming row once the series row is fixed.
+    const notFixedItself = { op: 'eq', col: events.fixed, val: false }
+    expect(or).toHaveBeenCalledWith(notFixedItself, { op: 'exists', query: expect.anything() })
+    expect(exists).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(eq).mock.calls).toContainEqual([eventSeries.fixed, true])
+    const [occurrencesWhere] = mockDeleteWhere.mock.calls[0]!
+    expect(occurrencesWhere).toEqual({
+      op: 'and',
+      args: [expect.objectContaining({ op: 'and' }), expect.objectContaining({ op: 'or' })],
+    })
     const filteredColumns = [...vi.mocked(eq).mock.calls, ...vi.mocked(gt).mock.calls].map(
       ([column]) => column,
     )
-    expect(filteredColumns).not.toContain(events.fixed)
     expect(filteredColumns).toEqual(
       expect.arrayContaining([events.seriesId, events.userId, events.status, events.startAt]),
     )
@@ -1464,5 +1498,43 @@ describe('deleteSeries', () => {
     const result = await deleteSeries({ id: VALID_ID, mode: 'keep' })
 
     expect(result).toEqual({ error: 'Not found' })
+  })
+})
+
+describe('countKeptFixedOccurrences', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('returns Unauthorized when no session, and reads nothing', async () => {
+    const { auth } = await import('@/auth')
+    vi.mocked(auth).mockResolvedValueOnce(null as never)
+
+    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({ error: 'Unauthorized' })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('returns Too many requests when rate-limited', async () => {
+    const { ratelimit } = await import('@/lib/redis')
+    vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+
+    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({
+      error: 'Too many requests',
+    })
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('counts for the session user only: a userId in the input is refused', async () => {
+    const result = await countKeptFixedOccurrences({ id: VALID_ID, userId: 'someone-else' })
+
+    expect(result).toHaveProperty('error')
+    expect(mockSelect).not.toHaveBeenCalled()
+  })
+
+  it('answers the core’s count for the session user’s series', async () => {
+    mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 3 }])
+
+    expect(await countKeptFixedOccurrences({ id: VALID_ID })).toEqual({ data: { count: 3 } })
+    expect(vi.mocked(eq).mock.calls).toContainEqual([events.userId, 'user-123'])
   })
 })

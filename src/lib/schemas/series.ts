@@ -194,3 +194,6 @@ export const deleteSeriesSchema = z.object({
   mode: z.enum(['keep', 'deleteFuture']),
 })
 export type DeleteSeries = z.infer<typeof deleteSeriesSchema>
+
+/** Input of the kept-fixed-occurrences count the series dialogs read (#285). */
+export const keptFixedOccurrencesSchema = z.strictObject({ id: z.uuid() })
