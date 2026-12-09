@@ -29,7 +29,7 @@ export interface PassCount {
 }
 
 /** What the decision rule says of a candidate against its baseline. */
-export type Verdict = 'worse' | 'within-noise' | 'not-enough-data'
+export type Verdict = 'worse' | 'better' | 'within-noise' | 'not-enough-data'
 
 /** Wilson score interval for a pass rate; null for no trials. */
 export function wilsonInterval({ passed, total }: PassCount): Interval | null {
@@ -99,15 +99,21 @@ function whollyBelowZero(interval: Interval | null): boolean {
   return interval !== null && interval.high < 0
 }
 
+function whollyAboveZero(interval: Interval | null): boolean {
+  return interval !== null && interval.low > 0
+}
+
 /**
  * The decision rule, on candidate-minus-baseline intervals for the
  * deterministic pass rate and the judge score: worse when either lies wholly
- * below 0; otherwise within noise (cost and refusals decide), or not enough
- * data when either interval is missing. An interval wholly above 0 is not a
- * ranking: it is within noise like one that holds 0.
+ * below 0; not enough data when either interval is missing; better when either
+ * lies wholly above 0 (and none below); within noise only when the intervals
+ * span 0. Better and within noise decide the same way: the candidate is not
+ * worse, so cost and refusals decide whether it replaces its baseline.
  */
 export function verdict(pass: Interval | null, score: Interval | null): Verdict {
   if (whollyBelowZero(pass) || whollyBelowZero(score)) return 'worse'
   if (pass === null || score === null) return 'not-enough-data'
+  if (whollyAboveZero(pass) || whollyAboveZero(score)) return 'better'
   return 'within-noise'
 }

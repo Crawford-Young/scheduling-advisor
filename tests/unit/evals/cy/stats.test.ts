@@ -130,10 +130,16 @@ describe('stats: the 95% intervals the grade summary prints', () => {
       expect(verdict(null, below)).toBe('worse')
     })
 
-    it('is within noise when neither excludes 0 on the worse side, better side included', () => {
+    it('is within noise only when no interval lies wholly on either side of 0', () => {
       expect(verdict(straddles, straddles)).toBe('within-noise')
-      expect(verdict(above, straddles)).toBe('within-noise')
       expect(verdict(touches, touches)).toBe('within-noise')
+      expect(verdict({ estimate: 0.1, low: 0, high: 0.2 }, straddles)).toBe('within-noise')
+    })
+
+    it('is better when an interval lies wholly above 0 and none lies below', () => {
+      expect(verdict(above, straddles)).toBe('better')
+      expect(verdict(straddles, above)).toBe('better')
+      expect(verdict(above, above)).toBe('better')
     })
 
     it('has no verdict when an interval is missing and the other does not show worse', () => {

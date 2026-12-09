@@ -17,7 +17,12 @@ import {
   type EvalTask,
   type ModelResponse,
 } from '../../../../evals/cy/runner'
-import { EVAL_CONFIG, requirePrices, type ModelPrice } from '../../../../evals/cy/config'
+import {
+  EVAL_CONFIG,
+  evalConfigSchema,
+  requirePrices,
+  type ModelPrice,
+} from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 
 // One US dollar per token in every class but cache reads, so costs read as token counts.
@@ -487,6 +492,23 @@ describe('config', () => {
 
   it('grades with a model that is never one of the swept candidates', () => {
     expect(EVAL_CONFIG.sweepModels).not.toContain(EVAL_CONFIG.graderModel)
+  })
+
+  it('refuses a config whose grader is a sweep model, or whose baseline is not swept', () => {
+    expect(() => evalConfigSchema.parse(EVAL_CONFIG)).not.toThrow()
+
+    const graderSwept = {
+      ...EVAL_CONFIG,
+      sweepModels: [...EVAL_CONFIG.sweepModels, EVAL_CONFIG.graderModel],
+    }
+    expect(() => evalConfigSchema.parse(graderSwept)).toThrow(
+      `graderModel ${EVAL_CONFIG.graderModel} must not be one of sweepModels`,
+    )
+
+    const unswept = { ...EVAL_CONFIG, baselines: { 'claude-opus-5-5': 'claude-haiku-9' } }
+    expect(() => evalConfigSchema.parse(unswept)).toThrow(
+      'baseline claude-haiku-9 (for claude-opus-5-5) must be one of sweepModels',
+    )
   })
 
   it('turns thinking off for the grader at an effort the provider accepts it at', () => {

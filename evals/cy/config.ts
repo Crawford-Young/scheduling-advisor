@@ -39,35 +39,56 @@ export const graderEffortSchema = z.enum(['low', 'medium', 'high'])
 
 export type GraderEffort = z.infer<typeof graderEffortSchema>
 
-export const evalConfigSchema = z.strictObject({
-  /** Hard stop for everything a results directory spends: measure + sweep + grade. */
-  capUsd: z.number().positive(),
-  /**
-   * Output ceiling per request. The chat route sets none; the eval must,
-   * because the ledger reserves `maxOutputTokens x output price` before every
-   * request. A reply cut short by it (finish reason `length`) is recorded as
-   * outcome `truncated` and is not graded.
-   */
-  maxOutputTokens: z.number().int().positive(),
-  graderMaxOutputTokens: z.number().int().positive(),
-  /** Sent explicitly on every grader request, with thinking turned off. */
-  graderEffort: graderEffortSchema,
-  concurrency: z.number().int().min(1).max(MAX_CONCURRENCY),
-  /** Retries per request after the first try; each one is reserved in the ledger. */
-  maxRetries: z.number().int().min(0).max(MAX_RETRIES),
-  repeats: z.number().int().positive(),
-  measureModel: z.string().min(1),
-  graderModel: z.string().min(1),
-  sweepModels: z.array(z.string().min(1)).min(1),
-  /**
-   * Per candidate, the swept model it would replace. `grade` compares each pair
-   * it swept, candidate minus baseline, and prints a verdict by the decision rule.
-   */
-  baselines: z.record(z.string(), z.string().min(1)),
-  prices: z.record(z.string(), modelPriceSchema.nullable()),
-  /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
-  minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
-})
+export const evalConfigSchema = z
+  .strictObject({
+    /** Hard stop for everything a results directory spends: measure + sweep + grade. */
+    capUsd: z.number().positive(),
+    /**
+     * Output ceiling per request. The chat route sets none; the eval must,
+     * because the ledger reserves `maxOutputTokens x output price` before every
+     * request. A reply cut short by it (finish reason `length`) is recorded as
+     * outcome `truncated` and is not graded.
+     */
+    maxOutputTokens: z.number().int().positive(),
+    graderMaxOutputTokens: z.number().int().positive(),
+    /** Sent explicitly on every grader request, with thinking turned off. */
+    graderEffort: graderEffortSchema,
+    concurrency: z.number().int().min(1).max(MAX_CONCURRENCY),
+    /** Retries per request after the first try; each one is reserved in the ledger. */
+    maxRetries: z.number().int().min(0).max(MAX_RETRIES),
+    repeats: z.number().int().positive(),
+    measureModel: z.string().min(1),
+    graderModel: z.string().min(1),
+    sweepModels: z.array(z.string().min(1)).min(1),
+    /**
+     * Per candidate, the swept model it would replace. `grade` compares each pair
+     * it swept, candidate minus baseline, and prints a verdict by the decision rule.
+     */
+    baselines: z.record(z.string(), z.string().min(1)),
+    prices: z.record(z.string(), modelPriceSchema.nullable()),
+    /** The smallest prefix, in tokens, the provider caches for a model; a model with no entry is unknown. */
+    minCacheablePrefixTokens: z.record(z.string(), z.number().int().positive()),
+  })
+  .superRefine((config, ctx) => {
+    if (config.sweepModels.includes(config.graderModel)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['graderModel'],
+        message: `graderModel ${config.graderModel} must not be one of sweepModels: no arm grades itself`,
+      })
+    }
+  })
+  .superRefine((config, ctx) => {
+    for (const [candidate, baseline] of Object.entries(config.baselines)) {
+      if (!config.sweepModels.includes(baseline)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['baselines', candidate],
+          message: `baseline ${baseline} (for ${candidate}) must be one of sweepModels`,
+        })
+      }
+    }
+  })
 
 export type EvalConfig = z.infer<typeof evalConfigSchema>
 

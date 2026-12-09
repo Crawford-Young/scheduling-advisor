@@ -19,6 +19,7 @@ import {
   main,
   type ProcessHooks,
 } from '../../../../evals/cy/cli'
+import { withVerifiedMeasurement } from './verified'
 import { EVAL_CONFIG, SMOKE_CASES, type EvalConfig } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 import type { ModelResponse } from '../../../../evals/cy/runner'
@@ -124,7 +125,10 @@ function smoke(cases: string, results: string) {
     const lines: string[] = []
     const sent: ModelRequest[] = []
     const code = await main({
-      argv: ['smoke', ...flags, '--cases', cases, '--results', results],
+      argv: withVerifiedMeasurement(
+        ['smoke', ...flags, '--cases', cases, '--results', results],
+        CONFIG,
+      ),
       env: ENV,
       out: (line) => lines.push(line),
       createClient: () => ({
@@ -269,6 +273,15 @@ describe('cy-eval smoke: the verdict', () => {
     expect(empty.output).toContain(
       'Smoke verdict: STOP: oracle: no smoke reply; null: no smoke reply',
     )
+  })
+
+  it('PASS: a grade served as a dated snapshot of the grader counts as the grader', async () => {
+    const run = await smoke(casesDir(ORACLE_CASES), resultsDir())(['--confirm-spend'], (request) =>
+      reply(isNull(request) ? LOW_GRADE : HIGH_GRADE, `${CONFIG.graderModel}-20261101`),
+    )
+
+    expect(run.code).toBe(EXIT_OK)
+    expect(run.output).toContain('Smoke verdict: PASS')
   })
 
   it('a re-run sends all of it again and judges on its own calls only', async () => {
