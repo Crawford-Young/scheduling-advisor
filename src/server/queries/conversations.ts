@@ -1,7 +1,7 @@
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { conversations, messages } from '@/db/schema'
-import { eq, and, isNull, gt, desc, asc } from 'drizzle-orm'
+import { eq, and, isNull, gt, desc, asc, sql } from 'drizzle-orm'
 import type { ModelTier } from '@/lib/chat/model-tiers'
 
 export interface ConversationMessage {
@@ -47,34 +47,6 @@ export interface ConversationRow {
   readonly lastMessagePreview: string
 }
 
-export interface RecentConversation {
-  readonly id: string
-  readonly type: ConversationRow['type']
-  readonly title: string | null
-}
-
-/**
- * The caller's `limit` most recently active live conversations, for the Cy
- * tab's general page: one query, ids and titles only (no message previews).
- */
-export async function listRecentConversations(limit: number): Promise<RecentConversation[]> {
-  const session = await auth()
-  if (!session?.user?.id) throw new Error('Unauthorized')
-
-  return db
-    .select({ id: conversations.id, type: conversations.type, title: conversations.title })
-    .from(conversations)
-    .where(
-      and(
-        eq(conversations.userId, session.user.id),
-        isNull(conversations.deletedAt),
-        gt(conversations.expiresAt, new Date()),
-      ),
-    )
-    .orderBy(desc(conversations.updatedAt))
-    .limit(limit)
-}
-
 export async function listConversations(): Promise<ConversationRow[]> {
   const session = await auth()
   if (!session?.user?.id) throw new Error('Unauthorized')
@@ -87,6 +59,8 @@ export async function listConversations(): Promise<ConversationRow[]> {
         eq(conversations.userId, session.user.id),
         isNull(conversations.deletedAt),
         gt(conversations.expiresAt, new Date()),
+        // A chat opened and never used has no row here; its own URL still opens it.
+        sql`exists (select 1 from ${messages} where ${messages.conversationId} = ${conversations.id})`,
       ),
     )
     .orderBy(desc(conversations.updatedAt))

@@ -3,6 +3,7 @@ import { events, users } from '@/db/schema'
 import { getFriendshipBetween } from '@/server/queries/friends'
 import { and, eq, gte, ilike, isNotNull, lt, ne, or } from 'drizzle-orm'
 import { reportMessage } from '@/lib/report-error'
+import { escapeLikePattern } from '@/lib/sql-like'
 import { parseStoredDetails, type DetailBlock } from '@/lib/schemas/detail-blocks'
 import { zonedWeekBoundsForDay } from '@/lib/weekly-fit'
 import { dropInvalidDiagrams } from '@/lib/schemas/exercise-diagram'
@@ -84,21 +85,8 @@ export interface UserSearchResult {
 
 export const SEARCH_RESULT_LIMIT = 20
 
-const LIKE_BACKSLASH_PATTERN = /\\/g
-const LIKE_PERCENT_PATTERN = /%/g
-const LIKE_UNDERSCORE_PATTERN = /_/g
-
-/**
- * Escapes SQL LIKE wildcards (`\`, `%`, `_`) so raw user input can be safely
- * embedded in an `ilike` pattern. Backslash must be escaped first, otherwise
- * the backslashes introduced by escaping `%`/`_` would themselves be escaped.
- */
-export function escapeLikePattern(input: string): string {
-  return input
-    .replace(LIKE_BACKSLASH_PATTERN, '\\\\')
-    .replace(LIKE_PERCENT_PATTERN, '\\%')
-    .replace(LIKE_UNDERSCORE_PATTERN, '\\_')
-}
+// Kept as an export here for the search action, which reads both from this file.
+export { escapeLikePattern }
 
 export async function searchUsers(
   viewerId: string,

@@ -19,6 +19,7 @@ import {
   type EventFormValues,
 } from '@/components/forms/event-form-dialog'
 import { editTimeFields } from '@/components/forms/event-form-submit'
+import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -160,7 +161,12 @@ export interface UseEventActionsResult {
   readonly dialogs: React.ReactNode
 }
 
-/** Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent) wiring for a one-off event. */
+/**
+ * Complete-toggle + edit (EventFormDialog → updateEvent) + delete (deleteEvent)
+ * wiring for a one-off event. A fixed event is deleted only after the calendar's
+ * own "This is a fixed event" question (`useFixedConfirm`), which stands in for
+ * the plain delete confirm, so the person is asked once.
+ */
 export function useEventActions({
   event,
   use24h,
@@ -170,6 +176,7 @@ export function useEventActions({
   const [editOpen, setEditOpen] = useState(false)
   const [deleteOpen, setDeleteOpen] = useState(false)
   const [isPending, startTransition] = useTransition()
+  const fixedConfirm = useFixedConfirm()
 
   const isComplete = event.status === 'completed'
   const completeLabel = isComplete ? 'Mark pending' : 'Mark complete'
@@ -225,6 +232,24 @@ export function useEventActions({
     })
   }
 
+  function openDelete(): void {
+    if (!event.fixed) {
+      setDeleteOpen(true)
+      return
+    }
+    // The question names the event by title; a row with no time has no span.
+    const asked = {
+      id: event.id,
+      title: event.title,
+      start: event.startAt ?? '',
+      end: event.endAt ?? '',
+      locked: true,
+    }
+    void fixedConfirm.confirm({ action: 'delete', events: [asked] }).then((ok) => {
+      if (ok) handleConfirmDelete()
+    })
+  }
+
   const dialogs = (
     <>
       {editOpen && (
@@ -261,6 +286,7 @@ export function useEventActions({
         description={DELETE_EVENT_DESCRIPTION}
         onConfirm={handleConfirmDelete}
       />
+      {fixedConfirm.dialog}
     </>
   )
 
@@ -270,7 +296,7 @@ export function useEventActions({
     completeLabel,
     handleComplete,
     openEdit: () => setEditOpen(true),
-    openDelete: () => setDeleteOpen(true),
+    openDelete,
     dialogs,
   }
 }
@@ -279,6 +305,7 @@ export function useEventActions({
 
 const DELETE_SERIES_TITLE = 'Delete this series?'
 const DELETE_SERIES_DESCRIPTION = 'Past and completed events are always kept.'
+const DELETE_SERIES_FIXED_LINE = 'This series is fixed.'
 const SERIES_REQUIRES_RECURRENCE_MESSAGE = 'A series must repeat — choose a repeat option'
 
 const MINUTES_PER_HOUR = 60
@@ -436,21 +463,36 @@ interface ConfirmDeleteSeriesDialogProps {
   readonly onOpenChange: (open: boolean) => void
   readonly onKeep: () => void
   readonly onDeleteFuture: () => void
+  readonly fixed: boolean
 }
 
-/** Series delete confirm — offers both `deleteSeries` modes side by side. */
+/**
+ * Series delete confirm — offers both `deleteSeries` modes side by side. This
+ * dialog is also the say-so a FIXED series needs: it adds one line saying so,
+ * inside the description so a screen reader hears it, and asks nothing more.
+ */
 function ConfirmDeleteSeriesDialog({
   open,
   onOpenChange,
   onKeep,
   onDeleteFuture,
+  fixed,
 }: ConfirmDeleteSeriesDialogProps): React.JSX.Element {
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{DELETE_SERIES_TITLE}</AlertDialogTitle>
-          <AlertDialogDescription>{DELETE_SERIES_DESCRIPTION}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {fixed && (
+              <>
+                <span className="text-foreground block font-medium">
+                  {DELETE_SERIES_FIXED_LINE}
+                </span>{' '}
+              </>
+            )}
+            {DELETE_SERIES_DESCRIPTION}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -577,6 +619,7 @@ export function useSeriesActions({
         onOpenChange={setDeleteOpen}
         onKeep={() => handleConfirmDelete('keep')}
         onDeleteFuture={() => handleConfirmDelete('deleteFuture')}
+        fixed={series.fixed}
       />
     </>
   )

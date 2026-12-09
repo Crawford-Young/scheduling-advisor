@@ -26,6 +26,12 @@ export function calendarViewStorageKey(phone: boolean): string {
   return `cybond:calendar-view:${phone ? 'phone' : 'desktop'}`
 }
 
+/**
+ * The key every width shared before that split. Never read; the calendar
+ * removes it on load so no device keeps the stale value.
+ */
+export const RETIRED_CALENDAR_VIEW_STORAGE_KEY = 'cybond:calendar-view'
+
 /** The retired 4-day view (old links, bookmarks, a stored view), read as 3 days. */
 const LEGACY_FOUR_DAY = '4day'
 

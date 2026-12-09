@@ -339,6 +339,8 @@ export const A11Y_FIXTURE_IDS = {
   completedEvent: '00000000-0000-4000-8000-00000000a003',
   checkIn: '00000000-0000-4000-8000-00000000a004',
   general: '00000000-0000-4000-8000-00000000a005',
+  checkInMessage: '00000000-0000-4000-8000-00000000a006',
+  generalMessage: '00000000-0000-4000-8000-00000000a007',
 } as const
 const GRANT_CREDITS = 100
 const USAGE_CREDITS = -5
@@ -347,7 +349,8 @@ const USAGE_CREDITS = -5
  * The tinted states the light/dark contrast sweep must see: a credit and a
  * debit in the token ledger, a completed one-off event (tomorrow, so the
  * seeded day the calendar specs read is untouched), and a check-in and a
- * general conversation for the reflections badges. Idempotent.
+ * general conversation for the reflections badges, each with one message
+ * (Reflections lists no conversation without one). Idempotent.
  */
 export async function seedAccessibilityFixtures(): Promise<void> {
   const noon = seededNoon()
@@ -388,6 +391,23 @@ export async function seedAccessibilityFixtures(): Promise<void> {
         userId: SEEDED_USER.id,
         type: 'general',
         title: 'Planning the week',
+      },
+    ])
+    .onConflictDoNothing()
+  await db
+    .insert(schema.messages)
+    .values([
+      {
+        id: A11Y_FIXTURE_IDS.checkInMessage,
+        conversationId: A11Y_FIXTURE_IDS.checkIn,
+        role: 'user',
+        content: 'Today went well.',
+      },
+      {
+        id: A11Y_FIXTURE_IDS.generalMessage,
+        conversationId: A11Y_FIXTURE_IDS.general,
+        role: 'user',
+        content: 'Help me plan the week.',
       },
     ])
     .onConflictDoNothing()
@@ -571,14 +591,19 @@ export async function seedChatFixtures(): Promise<void> {
 }
 
 /**
- * Makes a conversation the seeded user's most recently active one, so a spec
- * reading a "most recent N" list finds it whatever other specs created first.
+ * Stores one exchange the way `/api/chat` does (the user's text, then the
+ * reply), for a spec that answers that route itself and so never reaches it.
  */
-export async function touchConversation(id: string): Promise<void> {
-  await db
-    .update(schema.conversations)
-    .set({ updatedAt: new Date() })
-    .where(eq(schema.conversations.id, id))
+export async function recordChatExchange(
+  conversationId: string,
+  userText: string,
+  replyText: string,
+): Promise<void> {
+  const now = Date.now()
+  await db.insert(schema.messages).values([
+    { conversationId, role: 'user', content: userText, createdAt: new Date(now) },
+    { conversationId, role: 'assistant', content: replyText, createdAt: new Date(now + 1) },
+  ])
 }
 
 /** Title of the chip seeded on weekday `index` (0 = Sunday) by `seedCalendarWeekChips`. */

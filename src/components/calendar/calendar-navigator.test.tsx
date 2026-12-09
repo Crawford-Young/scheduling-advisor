@@ -151,6 +151,17 @@ describe('CalendarNavigator — first view and date', () => {
     expect(grid()).toHaveAttribute('data-view', 'week')
   })
 
+  it('removes the retired shared key on load, leaving the per-width keys alone', () => {
+    stubPhone(false)
+    window.localStorage.setItem(RETIRED_SHARED_KEY, 'day')
+    window.localStorage.setItem(DESKTOP_KEY, 'month')
+    window.localStorage.setItem(PHONE_KEY, 'day')
+    renderNavigator()
+    expect(window.localStorage.getItem(RETIRED_SHARED_KEY)).toBeNull()
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('month')
+    expect(window.localStorage.getItem(PHONE_KEY)).toBe('day')
+  })
+
   it('ignores a remembered value that names no view', () => {
     stubPhone(false)
     window.localStorage.setItem(DESKTOP_KEY, 'agenda')
@@ -249,14 +260,27 @@ describe('CalendarNavigator — blocked storage', () => {
     stubPhone(false)
     try {
       renderNavigator({ view: 'week', date: '2026-12-09' })
-      // Called directly, so a throw from navigate fails this test rather than a listener.
-      act(() => lastNav!.openDay(new Date(2026, 11, 16)))
+      press('d')
+      // The write comes before the move, so a throw that escaped would leave Week showing.
       expect(setItem).toHaveBeenCalledWith(DESKTOP_KEY, 'day')
       expect(grid()).toHaveAttribute('data-view', 'day')
-      expect(grid()).toHaveAttribute('data-anchor', '2026-12-16')
-      expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-16', { scroll: false })
+      expect(replaceMock).toHaveBeenLastCalledWith('?view=day&date=2026-12-09', { scroll: false })
     } finally {
       setItem.mockRestore()
+    }
+  })
+
+  it('still opens when removing the retired shared key throws', () => {
+    const removeItem = vi.spyOn(window.localStorage, 'removeItem').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    stubPhone(false)
+    try {
+      renderNavigator()
+      expect(removeItem).toHaveBeenCalledWith(RETIRED_SHARED_KEY)
+      expect(grid()).toHaveAttribute('data-view', 'week')
+    } finally {
+      removeItem.mockRestore()
     }
   })
 })
@@ -298,18 +322,55 @@ describe('CalendarNavigator — header', () => {
     expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('week')
   })
 
-  // Only a pick is remembered: a window that crossed the breakpoint keeps its
-  // view, and stepping it there must not store that view for the new width.
-  it('remembers nothing for a move that keeps the view', async () => {
+  // Only a deliberate pick is remembered (owner ruling, #246): a window that
+  // crossed the breakpoint keeps its view, and moving it there by a step,
+  // Today, a swipe or a picked date must not store that view for the new width.
+  it('remembers nothing for a step, Today, a swipe or a picked date', async () => {
     stubPhone(true)
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     renderNavigator({ view: 'week', date: '2026-12-09' })
     await user.click(screen.getByRole('button', { name: 'Next week' }))
     await user.click(screen.getByRole('button', { name: 'Today' }))
-    press('w')
-    expect(grid()).toHaveAttribute('data-anchor', '2026-12-9')
+    press('j')
+    press('t')
+    act(() => lastNav!.goTo(new Date(2026, 11, 16)))
+    await user.click(screen.getByRole('button', { name: /^Choose date/ }))
+    await user.click(
+      within(await screen.findByRole('dialog')).getByRole('button', { name: /December 23/ }),
+    )
+    expect(grid()).toHaveAttribute('data-anchor', '2026-12-23')
+    expect(grid()).toHaveAttribute('data-view', 'week')
     expect(window.localStorage.getItem(PHONE_KEY)).toBeNull()
     expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+  })
+
+  // The width is read when the pick happens, not when the navigator mounted:
+  // a window opened wide and since narrowed stores its pick for the phone.
+  it('remembers a pick of the view already showing, for the width at the pick', () => {
+    stubPhone(false)
+    renderNavigator({ view: 'week', date: '2026-12-09' })
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+    stubPhone(true)
+    press('w')
+    expect(grid()).toHaveAttribute('data-view', 'week')
+    expect(window.localStorage.getItem(PHONE_KEY)).toBe('week')
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+  })
+
+  it('remembers a click on the switcher option already showing, and only then', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    stubPhone(false)
+    renderNavigator({ view: 'day', date: '2026-12-09' })
+    const group = screen.getByRole('radiogroup', { name: 'Calendar view' })
+    await user.click(group)
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBeNull()
+    const day = within(group).getByRole('radio', { name: 'Day' })
+    expect(day).toHaveAttribute('aria-checked', 'true')
+    await user.click(day)
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('day')
+    await user.click(within(group).getByRole('radio', { name: 'Month' }))
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('month')
   })
 
   it('offers 44px view, step and Today controls', () => {
@@ -460,6 +521,7 @@ describe('CalendarNavigator — phone header', () => {
     )
     await user.click(within(menu).getByRole('menuitemradio', { name: 'Month' }))
     expect(grid()).toHaveAttribute('data-view', 'month')
+    expect(window.localStorage.getItem(PHONE_KEY)).toBe('month')
     // Leaving 3 days keeps their middle day.
     expect(replaceMock).toHaveBeenLastCalledWith('?view=month&date=2026-12-09', { scroll: false })
     expect(viewMenuButton()).toHaveAccessibleName('Calendar view, Month')
@@ -680,6 +742,32 @@ describe('CalendarNavigator — grid callbacks', () => {
     act(() => lastNav!.openDay(new Date(2026, 11, 3)))
     expect(grid()).toHaveAttribute('data-view', 'day')
     expect(grid()).toHaveAttribute('data-anchor', '2026-12-3')
+  })
+
+  // Owner ruling (#246), "No, keep Month": drilling into a day from Month is
+  // not a pick, so a calendar opened fresh afterwards is still on Month.
+  it('openDay stores no view: a fresh calendar still opens on the remembered Month', () => {
+    stubPhone(false)
+    window.localStorage.setItem(DESKTOP_KEY, 'month')
+    const { unmount } = render(
+      <CalendarNavigator
+        eventStarts={[]}
+        onCreate={vi.fn()}
+        showSleep={false}
+        onShowSleepChange={vi.fn()}
+        addMenu={ADD_MENU}
+      >
+        {renderGrid}
+      </CalendarNavigator>,
+    )
+    expect(grid()).toHaveAttribute('data-view', 'month')
+    act(() => lastNav!.openDay(new Date(2026, 11, 3)))
+    expect(grid()).toHaveAttribute('data-view', 'day')
+    expect(window.localStorage.getItem(DESKTOP_KEY)).toBe('month')
+    expect(window.localStorage.getItem(PHONE_KEY)).toBeNull()
+    unmount()
+    renderNavigator()
+    expect(grid()).toHaveAttribute('data-view', 'month')
   })
 })
 

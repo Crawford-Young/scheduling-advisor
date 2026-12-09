@@ -28,7 +28,7 @@ async function openProfile(page: Page, path: string, heading: string): Promise<v
   await expect(page.getByRole('heading', { level: 1, name: heading })).toBeVisible()
   // The calendar mounts on the client only (ClientWeekCalendar); its nav bar
   // means hydration is done and the real grid is laid out.
-  await expect(page.getByRole('button', { name: 'Today' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Today', exact: true })).toBeVisible()
 }
 
 test.describe('at 375px', () => {
