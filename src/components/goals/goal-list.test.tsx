@@ -24,7 +24,12 @@ const GOALS: GoalView[] = [
     id: '11111111-1111-4111-8111-111111111111',
     title: 'Run more',
     archived: false,
+    kind: 'ongoing',
+    targetDate: null,
+    doneEvent: null,
     status: 'on_track',
+    statusLabel: 'On track',
+    targetDateLine: null,
     progressPercent: 60,
     targets: [TARGET],
     habits: ['Run'],
@@ -33,7 +38,12 @@ const GOALS: GoalView[] = [
     id: '22222222-2222-4222-8222-222222222222',
     title: 'Sleep well',
     archived: false,
+    kind: 'ongoing',
+    targetDate: null,
+    doneEvent: null,
     status: 'breached',
+    statusLabel: 'Breached',
+    targetDateLine: null,
     progressPercent: 30,
     targets: [],
     habits: [],
@@ -86,5 +96,17 @@ describe('GoalList', () => {
     document.documentElement.className = theme
     const { container } = render(<GoalList goals={GOALS} />)
     expect(await axe(container)).toHaveNoViolations()
+  })
+})
+
+describe('GoalList: a milestone', () => {
+  it('shows the goal’s own headline word, "Achieved", for a met milestone', () => {
+    render(
+      <GoalList
+        goals={[{ ...GOALS[0]!, kind: 'milestone', status: 'met', statusLabel: 'Achieved' }]}
+      />,
+    )
+    expect(screen.getByText('Achieved')).toBeInTheDocument()
+    expect(screen.queryByText('Met')).not.toBeInTheDocument()
   })
 })
