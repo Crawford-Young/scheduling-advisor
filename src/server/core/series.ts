@@ -46,10 +46,24 @@ export const SERIES_FIXED = 'This series is fixed'
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
+const MISSING_CONDITION = 'A series write needs its whole condition'
+
+/**
+ * Every condition at once, and never fewer (#291). drizzle's `and` answers
+ * `undefined` for an empty list and drops an `undefined` member (`or` answers
+ * one the same way), and `.where(undefined)` is a statement with no WHERE:
+ * every row of the table. A write's condition is built here, so a missing part
+ * throws before the statement exists instead of widening it.
+ */
+function allOf(...conditions: readonly (SQL | undefined)[]): SQL {
+  const condition = conditions.includes(undefined) ? undefined : and(...conditions)
+  if (condition === undefined) throw new Error(MISSING_CONDITION)
+  return condition
+}
 
 /** This series' occurrences that have not happened yet and are not completed. */
-function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL | undefined {
-  return and(
+function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL {
+  return allOf(
     eq(events.seriesId, seriesId),
     eq(events.userId, userId),
     eq(events.status, 'pending'),
@@ -58,13 +72,13 @@ function futurePendingOccurrences(seriesId: string, userId: string, now: Date): 
 }
 
 /** This series' fixed occurrences, whatever their status or time. */
-function fixedOccurrences(seriesId: string, userId: string): SQL | undefined {
-  return and(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.fixed, true))
+function fixedOccurrences(seriesId: string, userId: string): SQL {
+  return allOf(eq(events.seriesId, seriesId), eq(events.userId, userId), eq(events.fixed, true))
 }
 
 /** This series' own row. */
-function ownSeriesRow(seriesId: string, userId: string): SQL | undefined {
-  return and(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
+function ownSeriesRow(seriesId: string, userId: string): SQL {
+  return allOf(eq(eventSeries.id, seriesId), eq(eventSeries.userId, userId))
 }
 
 /** This series' row when it is fixed itself: the subquery of an EXISTS or NOT EXISTS. */
@@ -72,7 +86,7 @@ function fixedSeriesRow(seriesId: string, userId: string) {
   return db
     .select({ id: eventSeries.id })
     .from(eventSeries)
-    .where(and(ownSeriesRow(seriesId, userId), eq(eventSeries.fixed, true)))
+    .where(allOf(ownSeriesRow(seriesId, userId), eq(eventSeries.fixed, true)))
 }
 
 function numOrNull(value: number | null | undefined): number | null {
@@ -247,11 +261,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 
   const { id, ...fields } = parsed.data
 
-  const [current] = await db
-    .select()
-    .from(eventSeries)
-    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
-    .limit(1)
+  const [current] = await db.select().from(eventSeries).where(ownSeriesRow(id, userId)).limit(1)
 
   if (!current) return { error: 'Not found' }
 
@@ -408,7 +418,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   const [updated] = await db
     .update(eventSeries)
     .set(updateValues)
-    .where(and(eq(eventSeries.id, id), eq(eventSeries.userId, userId)))
+    .where(ownSeriesRow(id, userId))
     .returning()
 
   if (!updated) return { error: 'Not found' }
@@ -434,11 +444,11 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     // sweep would fill the window with the new rule and without the fixed-day
     // skip, beside every kept occurrence. A re-save then sees the rule change
     // again and redoes the DELETE and the rebuild.
-    const upcoming = futurePendingOccurrences(id, userId, now)
     try {
+      const upcoming = futurePendingOccurrences(id, userId, now)
       await db
         .delete(events)
-        .where(current.fixed ? upcoming : and(upcoming, eq(events.fixed, false)))
+        .where(current.fixed ? upcoming : allOf(upcoming, eq(events.fixed, false)))
       await generateEventsForSeries(updated, now, editWindow, {
         skipFixedDays: true,
         skipStartedDay: true,
@@ -514,7 +524,7 @@ export async function countKeptFixedOccurrencesFor(
     .select({ count: count() })
     .from(events)
     .where(
-      and(
+      allOf(
         futurePendingOccurrences(id, userId, new Date()),
         eq(events.fixed, true),
         notExists(fixedSeriesRow(id, userId)),
@@ -552,7 +562,7 @@ export async function deleteSeriesFor(
   const guarded = options.unlessFixed === true
   const seriesRow = ownSeriesRow(id, userId)
   const upcoming = futurePendingOccurrences(id, userId, now)
-  let occurrences: SQL | undefined
+  let occurrences: SQL
   let series = seriesRow
   if (guarded) {
     const noFixedOccurrence = notExists(
@@ -561,10 +571,10 @@ export async function deleteSeriesFor(
     const noFixedSeries = notExists(fixedSeriesRow(id, userId))
     // Each row's own `fixed = false` is what a concurrent fix is re-checked
     // against; the subqueries make each statement all or nothing.
-    occurrences = and(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
-    series = and(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
-  } else if (mode === 'deleteFuture') {
-    occurrences = and(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
+    occurrences = allOf(upcoming, eq(events.fixed, false), noFixedSeries, noFixedOccurrence)
+    series = allOf(seriesRow, eq(eventSeries.fixed, false), noFixedOccurrence)
+  } else {
+    occurrences = allOf(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
   }
 
   // Sequential deletes (no db.transaction — the neon-http driver used here

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // The userId-parameter series core (cybond-specs#37): identity is the caller's
 // argument, never a session read, and every statement is scoped to it. The
@@ -72,6 +72,7 @@ vi.mock('drizzle-orm', () => ({
   count: vi.fn(() => ({ op: 'count' })),
 }))
 
+import { and, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import {
   SERIES_FIXED,
@@ -598,5 +599,74 @@ describe('countKeptFixedOccurrencesFor', () => {
       expect(result).toHaveProperty('error')
     }
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+})
+
+// #291 case 4. drizzle's `and` answers `undefined` for an empty list and drops
+// an `undefined` member, and `.where(undefined)` is a statement with no WHERE:
+// every row of the table. These cases take a condition away and expect the
+// write not to run at all.
+describe('a series write never runs without its whole condition (#291)', () => {
+  const realAnd = vi.mocked(and).getMockImplementation()!
+
+  /** `and` loses the upcoming-occurrences condition (the one with the time bound). */
+  function loseUpcomingCondition(): void {
+    vi.mocked(and).mockImplementation((...args: unknown[]) =>
+      args.some((arg) => (arg as { op?: string } | undefined)?.op === 'gt')
+        ? undefined
+        : realAnd(...(args as Parameters<typeof and>)),
+    )
+  }
+
+  afterEach(() => {
+    vi.mocked(and).mockImplementation(realAnd)
+  })
+
+  it('deleteSeriesFor: no DELETE when the series-row condition is missing', async () => {
+    vi.mocked(and).mockReturnValue(undefined)
+
+    await expect(deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })).rejects.toThrow(
+      'A series write needs its whole condition',
+    )
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('deleteSeriesFor: no DELETE when the occurrences’ fixed condition is missing', async () => {
+    // Dropped silently, it would leave "every upcoming pending occurrence", fixed ones too.
+    vi.mocked(or).mockReturnValueOnce(undefined)
+
+    await expect(deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })).rejects.toThrow(
+      'A series write needs its whole condition',
+    )
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('updateSeriesFor: a rule change deletes nothing, puts the rule back and asks for a retry', async () => {
+    loseUpcomingCondition()
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+    // The series row's own write, then the revert: both bound to the owner.
+    expect(mockUpdateWhere).toHaveBeenCalledTimes(2)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+  })
+
+  it('updateSeriesFor: a fixed change updates no occurrence and asks for a retry', async () => {
+    loseUpcomingCondition()
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    // Only the series row's own write and its revert reached a WHERE.
+    expect(mockUpdateWhere).toHaveBeenCalledTimes(2)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, SERIES_OWNED_BY_B)
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
   })
 })
