@@ -1336,6 +1336,23 @@ describe('log_check_in: an event changed after the core’s reads', () => {
     expect(await answersOf(event.id)).toEqual([[SKIPPED, 'Raced']])
     expect(await eventRow(event.id)).toMatchObject({ status: 'pending' })
   })
+
+  it('a session check-in saved since is not replaced (the upsert’s route_id IS NULL)', async () => {
+    const event = await seedEvent()
+    const raced = justBefore(ANSWER_UPSERT, () => seedCheckIn(event, 'done', 'main'))
+
+    const reply = await call(
+      'log_check_in',
+      { eventId: event.id, answer: 'did', note: 'Raced' },
+      actor(CHECKINS_ONLY),
+    )
+
+    expect(raced()).toBe(true)
+    expectRefused(reply, WRITE_FAILED)
+    expect(await answersOf(event.id)).toEqual([['done', 'kept note']])
+    // The status UPDATE had run before the session's save landed.
+    expect(await eventRow(event.id)).toMatchObject({ status: 'completed' })
+  })
 })
 
 describe('another user’s rows, refused by the statement’s own user_id (the core, the owner’s id)', () => {
