@@ -58,17 +58,20 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    fixed: 'events.fixed',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
+  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
 }))
 
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
 import {
+  SERIES_FIXED,
   createDaySeriesFor,
   createSeriesFor,
   deleteSeriesFor,
@@ -244,5 +247,122 @@ describe('deleteSeriesFor', () => {
     const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })
 
     expect(result).toEqual({ error: 'Not found' })
+  })
+})
+
+describe('deleteSeriesFor with unlessFixed', () => {
+  // A subquery is what the mocked `where` answers: tag each one with its predicate.
+  function tagSubqueries(): void {
+    mockSelectWhere.mockImplementation((predicate: unknown) => ({
+      subquery: predicate,
+      limit: mockSelectLimit,
+    }))
+  }
+  const NO_FIXED_SERIES_ROW = {
+    op: 'notExists',
+    query: expect.objectContaining({
+      subquery: {
+        op: 'and',
+        args: [SERIES_OWNED_BY_B, { op: 'eq', col: 'eventSeries.fixed', val: true }],
+      },
+    }),
+  }
+  const NO_FIXED_UPCOMING_OCCURRENCE = {
+    op: 'notExists',
+    query: expect.objectContaining({
+      subquery: {
+        op: 'and',
+        args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: true }],
+      },
+    }),
+  }
+
+  it('makes both DELETEs conditional on nothing they reach being fixed', async () => {
+    tagSubqueries()
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    const result = await deleteSeriesFor(
+      USER_B,
+      { id: SERIES_ID, mode: 'deleteFuture' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, {
+      op: 'and',
+      args: [
+        FUTURE_PENDING_OF_B,
+        { op: 'eq', col: 'events.fixed', val: false },
+        NO_FIXED_SERIES_ROW,
+        NO_FIXED_UPCOMING_OCCURRENCE,
+      ],
+    })
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [
+        SERIES_OWNED_BY_B,
+        { op: 'eq', col: 'eventSeries.fixed', val: false },
+        NO_FIXED_UPCOMING_OCCURRENCE,
+      ],
+    })
+    // The conditions are subqueries of the DELETEs: no statement of their own is awaited.
+    expect(mockSelectLimit).not.toHaveBeenCalled()
+  })
+
+  it('reports the refusal when the series row is still there: something was fixed', async () => {
+    tagSubqueries()
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    const result = await deleteSeriesFor(
+      USER_B,
+      { id: SERIES_ID, mode: 'deleteFuture' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: SERIES_FIXED })
+    expect(mockSelectWhere).toHaveBeenLastCalledWith(SERIES_OWNED_BY_B)
+  })
+
+  it('answers Not found when the user owns no such series', async () => {
+    tagSubqueries()
+    mockDeleteReturning.mockResolvedValueOnce([])
+    mockSelectLimit.mockResolvedValueOnce([])
+
+    const result = await deleteSeriesFor(
+      USER_B,
+      { id: SERIES_ID, mode: 'deleteFuture' },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: 'Not found' })
+  })
+
+  it('keeps the condition on the series row when the occurrences stay', async () => {
+    tagSubqueries()
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' }, { unlessFixed: true })
+
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [
+        SERIES_OWNED_BY_B,
+        { op: 'eq', col: 'eventSeries.fixed', val: false },
+        NO_FIXED_UPCOMING_OCCURRENCE,
+      ],
+    })
+  })
+
+  it('without it, both DELETEs are unconditional and nothing is read: the app’s delete', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' }, {})
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, FUTURE_PENDING_OF_B)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockSelect).not.toHaveBeenCalled()
   })
 })

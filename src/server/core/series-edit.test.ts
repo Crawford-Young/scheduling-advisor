@@ -38,8 +38,9 @@ vi.mock('@/db/schema', () => ({
     seriesId: 'events.seriesId',
     status: 'events.status',
     startAt: 'events.startAt',
+    fixed: 'events.fixed',
   },
-  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId' },
+  eventSeries: { id: 'eventSeries.id', userId: 'eventSeries.userId', fixed: 'eventSeries.fixed' },
 }))
 vi.mock('drizzle-orm', () => ({
   and: vi.fn((...args: unknown[]) => ({ op: 'and', args })),
@@ -47,9 +48,10 @@ vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   gt: vi.fn((col: unknown, val: unknown) => ({ op: 'gt', col, val })),
   sql: vi.fn(() => ({ op: 'sql' })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
 }))
 
-import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
+import { FIXED_EVENT_ERROR, updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 
 const USER_B = 'user-b'
 const EVENT_ID = '550e8400-e29b-41d4-a716-446655440000'
@@ -117,5 +119,131 @@ describe('updateSeriesOccurrencesFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockSelect).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesOccurrencesFor and fixed rows', () => {
+  const EDITED = {
+    seriesId: SERIES_ID,
+    startAt: new Date('2026-01-05T14:00:00.000Z'),
+    endAt: new Date('2026-01-05T15:00:00.000Z'),
+    allDay: false,
+    fixed: false,
+  }
+  const SERIES_OWNED_BY_B = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'eventSeries.id', val: SERIES_ID },
+      { op: 'eq', col: 'eventSeries.userId', val: USER_B },
+    ],
+  }
+  /** The edited row and its series' upcoming pending rows: what the write reaches. */
+  const TARGETS = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.userId', val: USER_B },
+      { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+      {
+        op: 'or',
+        args: [
+          { op: 'eq', col: 'events.id', val: EVENT_ID },
+          {
+            op: 'and',
+            args: [
+              { op: 'eq', col: 'events.status', val: 'pending' },
+              { op: 'gt', col: 'events.startAt', val: expect.any(Date) },
+            ],
+          },
+        ],
+      },
+    ],
+  }
+
+  function readEditedAndSeries(edited: Record<string, unknown> = EDITED): void {
+    mockSelectWhere.mockImplementation((predicate: unknown) => ({
+      subquery: predicate,
+      limit: mockSelectLimit,
+    }))
+    mockSelectLimit
+      .mockResolvedValueOnce([edited])
+      .mockResolvedValueOnce([{ freq: 'weekly', weekdays: [1], timeZone: 'UTC', until: null }])
+  }
+
+  it('refuses to move a fixed occurrence without allowFixed', async () => {
+    readEditedAndSeries({ ...EDITED, fixed: true })
+
+    const result = await updateSeriesOccurrencesFor(USER_B, {
+      eventId: EVENT_ID,
+      startAt: '2026-01-05T16:00:00.000Z',
+      endAt: '2026-01-05T17:00:00.000Z',
+    })
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('with unlessFixed, makes the UPDATE conditional on nothing it reaches being fixed', async () => {
+    readEditedAndSeries()
+    mockUpdateReturning.mockResolvedValueOnce([{ id: EVENT_ID }])
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ data: { count: 1 } })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, {
+      op: 'and',
+      args: [
+        TARGETS,
+        { op: 'eq', col: 'events.fixed', val: false },
+        {
+          op: 'notExists',
+          query: expect.objectContaining({
+            subquery: {
+              op: 'and',
+              args: [SERIES_OWNED_BY_B, { op: 'eq', col: 'eventSeries.fixed', val: true }],
+            },
+          }),
+        },
+        {
+          op: 'notExists',
+          query: expect.objectContaining({
+            subquery: { op: 'and', args: [TARGETS, { op: 'eq', col: 'events.fixed', val: true }] },
+          }),
+        },
+      ],
+    })
+  })
+
+  it('with unlessFixed, refuses a change that is not a move and leaves the series row alone', async () => {
+    // Nothing was fixed when the tool looked; a row was fixed before the UPDATE ran.
+    readEditedAndSeries()
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      { unlessFixed: true },
+    )
+
+    expect(result).toEqual({ error: FIXED_EVENT_ERROR })
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('without it, a fixed series’ title still changes: the app’s behaviour', async () => {
+    readEditedAndSeries({ ...EDITED, fixed: true })
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateSeriesOccurrencesFor(
+      USER_B,
+      { eventId: EVENT_ID, fields: { title: 'Renamed' } },
+      {},
+    )
+
+    expect(result).toEqual({ data: { count: 0 } })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
   })
 })

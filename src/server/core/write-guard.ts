@@ -9,9 +9,12 @@ import { NOT_FOUND, READ_FAILED, type ReadResult } from '@/server/core/reads'
 // (cybond-specs#37, docs/agents/mcp-core.md). A PLAIN module, never
 // 'use server' and never client-reachable: it takes the caller's `userId` as
 // an argument, so it must only be called with an id already derived from a
-// verified identity. An agent never changes or deletes a fixed event, and the
-// core's deletes have no fixed guard of their own, so the tool asks here
-// first. tests/unit/server-core-boundary.test.ts enforces the boundary.
+// verified identity. An agent never changes or deletes a fixed event, so the
+// tool asks here first and answers its refusal before anything is tried. This
+// read is not the guard: an event can be fixed in the app right after it, so
+// the tool also passes `unlessFixed` to the write, which carries the same
+// rule in its own WHERE. tests/unit/server-core-boundary.test.ts enforces the
+// boundary.
 
 const SINGLE_ROW_LIMIT = 1
 

@@ -1,6 +1,6 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gt, or, sql, type Column, type SQL } from 'drizzle-orm'
+import { and, eq, gt, notExists, or, sql, type Column, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -13,6 +13,7 @@ import {
 } from '@/lib/schemas/event-bulk'
 import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
+import type { WriteOptions } from '@/server/core/events'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -24,10 +25,10 @@ import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 
 export type SeriesEditResult = { data: { count: number } } | { error: unknown }
 
-const NOT_FOUND = 'Not found'
-const FIXED_EVENT_ERROR = 'This event is fixed'
-const NOT_IN_SERIES = 'This event is not in a series'
-const NO_TIME = 'This event has no time'
+export const NOT_FOUND = 'Not found'
+export const FIXED_EVENT_ERROR = 'This event is fixed'
+export const NOT_IN_SERIES = 'This event is not in a series'
+export const NO_TIME = 'This event has no time'
 const MS_PER_SECOND = 1000
 
 // A timestamptz column moved by `shift` seconds on the wall clock in `zone`:
@@ -62,10 +63,17 @@ function revalidateCalendar(): void {
  * Moving a fixed row needs `allowFixed` (a person confirmed it) or
  * `fields.fixed: false`, like `updateEvent`; a fixed occurrence other than the
  * edited one gets its own message. Cy never reaches this path.
+ * That guard is a read before the write and only covers a move. With
+ * `unlessFixed` the occurrences' UPDATE itself is conditional on nothing it
+ * reaches being fixed (the edited row, the series row, an upcoming pending
+ * occurrence), whatever the change, and a refusal writes nothing. The series
+ * row's own write then follows as it always does: the first statement is the
+ * one that decides, so the series never disagrees with its occurrences.
  */
 export async function updateSeriesOccurrencesFor(
   userId: string,
   input: unknown,
+  options: WriteOptions = {},
 ): Promise<SeriesEditResult> {
   const parsed = updateSeriesOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
@@ -167,11 +175,35 @@ export async function updateSeriesOccurrencesFor(
   }
   const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
 
+  const guarded = options.unlessFixed === true
+  // The row's own `fixed = false` is what a concurrent fix is re-checked
+  // against; the subqueries make the statement all or nothing.
+  const writable = guarded
+    ? and(
+        targets,
+        eq(events.fixed, false),
+        notExists(
+          db
+            .select({ id: eventSeries.id })
+            .from(eventSeries)
+            .where(and(seriesWhere, eq(eventSeries.fixed, true))),
+        ),
+        notExists(
+          db
+            .select({ id: events.id })
+            .from(events)
+            .where(and(targets, eq(events.fixed, true))),
+        ),
+      )
+    : targets
   const updated = await db
     .update(events)
     .set({ ...fields, ...time, ...rearm, updatedAt: now })
-    .where(targets)
+    .where(writable)
     .returning({ id: events.id })
+  // The edited row was read above and is always a target, so with the
+  // condition on, nothing written means the condition refused.
+  if (guarded && updated.length === 0) return { error: FIXED_EVENT_ERROR }
 
   const seriesValues = { ...fields, ...rule }
   if (Object.keys(seriesValues).length > 0) {
