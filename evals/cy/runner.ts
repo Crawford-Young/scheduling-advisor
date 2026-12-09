@@ -1,0 +1,131 @@
+import type { SpendLedger, TokenUsage } from './ledger'
+import type { ModelRequest } from './request'
+
+/** A tool call as the model wrote it: recorded, never executed. */
+export interface RecordedToolCall {
+  readonly name: string
+  readonly args: unknown
+}
+
+export interface ModelResponse {
+  readonly text: string
+  readonly toolCalls: readonly RecordedToolCall[]
+  /** The SDK's unified finish reason; `content-filter` is a refusal. */
+  readonly finishReason: string
+  readonly rawFinishReason: string | undefined
+  readonly usage: TokenUsage | undefined
+}
+
+/** The one seam to a model. Tests use a fake; nothing else sends a request. */
+export interface EvalClient {
+  send(request: ModelRequest): Promise<ModelResponse>
+}
+
+/** A failed request that still knows what the provider billed for it. */
+export class EvalRequestError extends Error {
+  readonly usage: TokenUsage | undefined
+
+  constructor(message: string, usage?: TokenUsage) {
+    super(message)
+    this.name = 'EvalRequestError'
+    this.usage = usage
+  }
+}
+
+export interface EvalTask {
+  /** Stable across runs, so a resumed run can skip what is already recorded. */
+  readonly key: string
+  readonly meta: Readonly<Record<string, string | number>>
+  readonly request: ModelRequest
+}
+
+export interface TaskRecord {
+  readonly key: string
+  readonly meta: Readonly<Record<string, string | number>>
+  readonly model: string
+  /** Requests sent for this task, the first try included. */
+  readonly attempts: number
+  /** Wall-clock time of the last attempt. */
+  readonly latencyMs: number
+  readonly response?: ModelResponse
+  /** Set when every attempt failed. */
+  readonly error?: string
+}
+
+export interface RunOptions {
+  readonly tasks: readonly EvalTask[]
+  readonly client: EvalClient
+  readonly ledger: SpendLedger
+  readonly concurrency: number
+  readonly maxRetries: number
+  /** Called once per finished task, e.g. to append it to the results file. */
+  readonly onRecord?: (record: TaskRecord) => void
+}
+
+export interface RunOutcome {
+  readonly records: readonly TaskRecord[]
+  /** Requests actually sent, retries included. */
+  readonly sent: number
+  /** True when tasks were left unsent because the spend cap was reached. */
+  readonly stoppedByCap: boolean
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Runs the tasks through the client, at most `concurrency` at once. Every
+ * request, retries included, is reserved in the ledger first; a worker whose
+ * reservation is refused sends nothing, puts its task back and stops. The run
+ * ends when the queue is empty or every worker has been refused.
+ */
+export async function runTasks(options: RunOptions): Promise<RunOutcome> {
+  const { client, ledger, maxRetries, onRecord } = options
+  const queue = [...options.tasks]
+  const records: TaskRecord[] = []
+  let sent = 0
+
+  async function runTask(task: EvalTask): Promise<TaskRecord | null> {
+    const { request } = task
+    for (let attempt = 1; ; attempt += 1) {
+      const reservation = ledger.reserve(
+        request.model,
+        task.key,
+        request.estimatedInputTokens,
+        request.maxOutputTokens,
+      )
+      if (reservation === null) return null
+      sent += 1
+      const base = { key: task.key, meta: task.meta, model: request.model, attempts: attempt }
+      const startedAt = Date.now()
+      try {
+        const response = await client.send(request)
+        ledger.settle(reservation, response.usage)
+        return { ...base, latencyMs: Date.now() - startedAt, response }
+      } catch (error) {
+        // The provider may have billed a failed request: the reservation is
+        // charged in full unless the error carries usage that proves less.
+        ledger.settle(reservation, error instanceof EvalRequestError ? error.usage : undefined)
+        if (attempt > maxRetries) {
+          return { ...base, latencyMs: Date.now() - startedAt, error: errorMessage(error) }
+        }
+      }
+    }
+  }
+
+  async function worker(): Promise<void> {
+    for (let task = queue.shift(); task !== undefined; task = queue.shift()) {
+      const record = await runTask(task)
+      if (record === null) {
+        queue.unshift(task)
+        return
+      }
+      records.push(record)
+      onRecord?.(record)
+    }
+  }
+
+  await Promise.all(Array.from({ length: options.concurrency }, () => worker()))
+  return { records, sent, stoppedByCap: queue.length > 0 }
+}
