@@ -1,0 +1,459 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { GearItem } from '@/lib/gear'
+import { MyGear } from './my-gear'
+
+const addGear = vi.fn()
+const removeGear = vi.fn()
+
+vi.mock('@/server/actions/gear', () => ({
+  addGear: (...args: unknown[]) => addGear(...args),
+  removeGear: (...args: unknown[]) => removeGear(...args),
+}))
+
+const BENCH: GearItem = {
+  id: '11111111-1111-4111-8111-111111111111',
+  name: 'Bench',
+  group: 'workout',
+}
+const BIKE: GearItem = {
+  id: '22222222-2222-4222-8222-222222222222',
+  name: 'Bike',
+  group: 'workout',
+}
+const MAT: GearItem = {
+  id: '33333333-3333-4333-8333-333333333333',
+  name: 'Yoga mat',
+  group: 'stretch',
+}
+const SAVED_ID = '44444444-4444-4444-8444-444444444444'
+const SAVE_ERROR = 'Could not save. Try again.'
+const TARGET_CLASSES = ['h-11', 'min-h-11']
+
+type User = ReturnType<typeof userEvent.setup>
+
+function section(): HTMLElement {
+  return screen.getByRole('region', { name: 'My gear' })
+}
+
+function group(name: string): HTMLElement {
+  return screen.getByRole('list', { name })
+}
+
+function nameInput(): HTMLElement {
+  return screen.getByRole('textbox', { name: 'Add gear' })
+}
+
+async function chooseGroup(user: User, option: string): Promise<void> {
+  await user.click(screen.getByRole('combobox', { name: 'Group' }))
+  const listbox = await screen.findByRole('listbox')
+  await user.click(within(listbox).getByText(option))
+}
+
+async function typeAndAdd(user: User, text: string): Promise<void> {
+  await user.type(nameInput(), text)
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+}
+
+/** An action call left open until the test settles it. */
+function deferred(): {
+  readonly settle: (value: unknown) => void
+  readonly promise: Promise<unknown>
+} {
+  let settle: (value: unknown) => void = () => {}
+  const promise = new Promise<unknown>((resolve) => {
+    settle = resolve
+  })
+  return { settle, promise }
+}
+
+beforeEach(() => {
+  addGear.mockReset().mockImplementation(async (input: { name: string; group: string }) => ({
+    data: { id: SAVED_ID, name: input.name, group: input.group },
+  }))
+  removeGear.mockReset().mockImplementation(async (input: { id: string }) => ({
+    data: { id: input.id },
+  }))
+})
+
+describe('MyGear', () => {
+  describe('layout', () => {
+    it('is a section labelled by its h2, with the privacy line', () => {
+      render(<MyGear items={[BENCH]} />)
+      expect(within(section()).getByRole('heading', { level: 2, name: 'My gear' })).toBeVisible()
+      expect(within(section()).getByText('Private. Friends never see this.')).toBeInTheDocument()
+    })
+
+    it('shows the five groups as h3s in order, each list labelled by its heading', () => {
+      render(<MyGear items={[]} />)
+      const headings = within(section()).getAllByRole('heading', { level: 3 })
+      expect(headings.map((heading) => heading.textContent)).toEqual([
+        'Workout',
+        'Stretch',
+        'Read',
+        'Code',
+        'Other',
+      ])
+      for (const name of ['Workout', 'Stretch', 'Read', 'Code']) {
+        expect(group(name)).toBeInTheDocument()
+      }
+    })
+
+    it('puts each owned item in its group with a "Remove <name>" button', () => {
+      render(<MyGear items={[BENCH, MAT]} />)
+      expect(within(group('Workout')).getByText('Bench')).toBeInTheDocument()
+      expect(within(group('Workout')).getByRole('button', { name: 'Remove Bench' })).toBeEnabled()
+      expect(within(group('Stretch')).getByText('Yoga mat')).toBeInTheDocument()
+      expect(
+        within(group('Stretch')).getByRole('button', { name: 'Remove Yoga mat' }),
+      ).toBeInTheDocument()
+      expect(within(group('Workout')).queryByText('Yoga mat')).not.toBeInTheDocument()
+    })
+
+    it('offers the suggestions not owned yet, named "Add <name> to <group>"', () => {
+      render(<MyGear items={[BENCH, MAT]} />)
+      const workout = within(group('Workout'))
+      expect(workout.getByRole('button', { name: 'Add dumbbells to Workout' })).toHaveTextContent(
+        'Dumbbells',
+      )
+      expect(workout.getByRole('button', { name: 'Add pull-up bar to Workout' })).toBeEnabled()
+      expect(workout.queryByRole('button', { name: 'Add bench to Workout' })).toBeNull()
+      expect(screen.queryByRole('button', { name: 'Add yoga mat to Stretch' })).toBeNull()
+      expect(
+        within(group('Stretch')).getByRole('button', { name: 'Add foam roller to Stretch' }),
+      ).toBeInTheDocument()
+    })
+
+    it('does not offer a suggestion the person lists under another group', () => {
+      render(<MyGear items={[{ ...BENCH, group: 'other' }]} />)
+      expect(screen.queryByRole('button', { name: 'Add bench to Workout' })).toBeNull()
+      expect(within(group('Other')).getByText('Bench')).toBeInTheDocument()
+    })
+
+    it('says "Nothing yet" under a group with no items and no suggestions, in place of an empty list', () => {
+      const { unmount } = render(<MyGear items={[BENCH]} />)
+      expect(screen.getByText('Nothing yet')).toBeInTheDocument()
+      expect(screen.queryByRole('list', { name: 'Other' })).toBeNull()
+      unmount()
+      render(<MyGear items={[{ ...BENCH, group: 'other' }]} />)
+      expect(screen.queryByText('Nothing yet')).toBeNull()
+    })
+
+    it('says what the list is for only while it is empty', () => {
+      const { unmount } = render(<MyGear items={[]} />)
+      expect(
+        screen.getByText('Add what you have and plans will only ask for it.'),
+      ).toBeInTheDocument()
+      unmount()
+      render(<MyGear items={[BENCH]} />)
+      expect(screen.queryByText('Add what you have and plans will only ask for it.')).toBeNull()
+    })
+
+    it('has an add form: a 40-character name field, a group select and Add', () => {
+      render(<MyGear items={[]} />)
+      expect(nameInput()).toHaveAttribute('maxLength', '40')
+      expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('Workout')
+      expect(screen.getByRole('button', { name: 'Add' })).toHaveAttribute('type', 'submit')
+    })
+
+    it('starts the group select on the group last added to', () => {
+      render(<MyGear items={[BENCH, MAT]} />)
+      expect(screen.getByRole('combobox', { name: 'Group' })).toHaveTextContent('Stretch')
+    })
+
+    it('makes every control at least 44px', () => {
+      render(<MyGear items={[BENCH, MAT]} />)
+      const controls = [
+        ...within(section()).getAllByRole('button'),
+        screen.getByRole('combobox', { name: 'Group' }),
+        nameInput(),
+      ]
+      expect(controls.length).toBeGreaterThan(10)
+      for (const control of controls) {
+        const classes = control.className.split(/\s+/)
+        expect(TARGET_CLASSES.some((name) => classes.includes(name))).toBe(true)
+      }
+    })
+
+    it('uses no text-opacity modifier for hierarchy', () => {
+      const { container } = render(<MyGear items={[BENCH, MAT]} />)
+      expect(container.innerHTML).not.toMatch(/text-[a-z-]+\/\d/)
+    })
+
+    it('keeps an always-present polite status region, empty until something is saved', () => {
+      render(<MyGear items={[BENCH]} />)
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      expect(screen.queryByRole('alert')).toBeNull()
+    })
+  })
+
+  describe('adding', () => {
+    it('adds a suggestion in one tap: the chip shows at once and the offer goes', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add dumbbells to Workout' }))
+      expect(addGear).toHaveBeenCalledWith({ name: 'Dumbbells', group: 'workout' })
+      expect(within(group('Workout')).getByText('Dumbbells')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Add dumbbells to Workout' })).toBeNull()
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      call.settle({ data: { id: SAVED_ID, name: 'Dumbbells', group: 'workout' } })
+      expect(await screen.findByText('Added Dumbbells to Workout')).toBe(screen.getByRole('status'))
+    })
+
+    it('adds what was typed, cleaned, to the chosen group and clears the field', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await chooseGroup(user, 'Stretch')
+      await typeAndAdd(user, '  Pull-Up   Bar ')
+      expect(addGear).toHaveBeenCalledWith({ name: 'Pull-Up Bar', group: 'stretch' })
+      expect(within(group('Stretch')).getByText('Pull-Up Bar')).toBeInTheDocument()
+      expect(nameInput()).toHaveValue('')
+      expect(await screen.findByText('Added Pull-Up Bar to Stretch')).toBeInTheDocument()
+    })
+
+    it('submits on Enter', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await user.type(nameInput(), 'Rowing machine{Enter}')
+      expect(addGear).toHaveBeenCalledWith({ name: 'Rowing machine', group: 'workout' })
+    })
+
+    it('removes a just-added item by the id the save returned', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, 'Rope')
+      await screen.findByText('Added Rope to Workout')
+      await user.click(screen.getByRole('button', { name: 'Remove Rope' }))
+      expect(removeGear).toHaveBeenCalledWith({ id: SAVED_ID })
+    })
+
+    it('does not let an item be removed while its save is still open', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, 'Rope')
+      const remove = screen.getByRole('button', { name: 'Remove Rope' })
+      expect(remove).toHaveAttribute('aria-disabled', 'true')
+      await user.click(remove)
+      expect(removeGear).not.toHaveBeenCalled()
+      expect(within(group('Workout')).getByText('Rope')).toBeInTheDocument()
+      call.settle({ data: { id: SAVED_ID, name: 'Rope', group: 'workout' } })
+      await screen.findByText('Added Rope to Workout')
+      expect(screen.getByRole('button', { name: 'Remove Rope' })).not.toHaveAttribute(
+        'aria-disabled',
+        'true',
+      )
+    })
+
+    it.each([
+      ['an empty name', '   ', 'Enter a name'],
+      [
+        'an angle bracket',
+        '<b>',
+        "Use letters, numbers, spaces and - ' & + . / ( ), starting with a letter or number",
+      ],
+    ])('refuses %s with its reason, without a save', async (_label, text, message) => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, text)
+      expect(screen.getByRole('alert')).toHaveTextContent(message)
+      expect(addGear).not.toHaveBeenCalled()
+      expect(nameInput()).toHaveValue(text)
+      expect(nameInput()).toHaveAttribute('aria-invalid', 'true')
+      expect(nameInput()).toHaveAccessibleDescription(message)
+    })
+
+    it('refuses a name already listed, whatever its case, spacing or group, naming where it is', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[BENCH]} />)
+      await chooseGroup(user, 'Other')
+      await typeAndAdd(user, '  BENCH ')
+      expect(screen.getByRole('alert')).toHaveTextContent('Already in your gear, under Workout')
+      expect(addGear).not.toHaveBeenCalled()
+      expect(within(section()).queryByText('BENCH')).toBeNull()
+      expect(screen.getAllByRole('button', { name: /^Remove / })).toHaveLength(1)
+    })
+
+    it('drops the field error once a later add goes through', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, '<')
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+      await user.clear(nameInput())
+      await typeAndAdd(user, 'Rope')
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(nameInput()).not.toHaveAttribute('aria-invalid')
+    })
+
+    it.each([
+      ['duplicate', 'Already in your gear, under Stretch'],
+      ['cap', 'You can list up to 50 items'],
+      ['invalid', 'Enter a name'],
+    ])(
+      "shows the action's own message for a %s refusal, takes the chip back and returns the text",
+      async (code, error) => {
+        const user = userEvent.setup()
+        addGear.mockResolvedValueOnce({ error, code })
+        render(<MyGear items={[]} />)
+        await typeAndAdd(user, 'Rope')
+        expect(await screen.findByRole('alert')).toHaveTextContent(error)
+        expect(screen.getByRole('alert')).not.toHaveTextContent(SAVE_ERROR)
+        expect(within(group('Workout')).queryByText('Rope')).toBeNull()
+        expect(nameInput()).toHaveValue('Rope')
+        expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      },
+    )
+
+    it.each([
+      ['unauthorized', 'Unauthorized'],
+      ['rate_limited', 'Too many requests'],
+      ['failed', 'Failed to save gear'],
+    ])('says only "Could not save" for a %s failure', async (code, error) => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce({ error, code })
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, 'Rope')
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.getByRole('alert')).not.toHaveTextContent(error)
+      expect(within(group('Workout')).queryByText('Rope')).toBeNull()
+    })
+
+    it('takes a suggestion chip back and offers it again when the save throws', async () => {
+      const user = userEvent.setup()
+      addGear.mockRejectedValueOnce(new Error('network'))
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add kettlebell to Workout' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.queryByRole('button', { name: 'Remove Kettlebell' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Add kettlebell to Workout' })).toBeInTheDocument()
+    })
+
+    it('leaves newer text alone when an earlier typed add fails', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      addGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[]} />)
+      await typeAndAdd(user, 'Rope')
+      await user.type(nameInput(), 'Sled')
+      call.settle({ error: 'Failed to save gear', code: 'failed' })
+      await screen.findByRole('alert')
+      expect(nameInput()).toHaveValue('Sled')
+    })
+
+    it('takes back only its own chip when an earlier add fails after a later one saved', async () => {
+      const user = userEvent.setup()
+      const first = deferred()
+      addGear.mockReturnValueOnce(first.promise)
+      render(<MyGear items={[BENCH]} />)
+      await user.click(screen.getByRole('button', { name: 'Add kettlebell to Workout' }))
+      await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
+      await screen.findByText('Added Desk to Code')
+      first.settle({ error: 'Failed to save gear', code: 'failed' })
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.queryByRole('button', { name: 'Remove Kettlebell' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Remove Desk' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Remove Bench' })).toBeInTheDocument()
+    })
+
+    it('clears the alert once a later save starts', async () => {
+      const user = userEvent.setup()
+      addGear.mockResolvedValueOnce({ error: 'Failed to save gear', code: 'failed' })
+      render(<MyGear items={[]} />)
+      await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
+      await screen.findByRole('alert')
+      await user.click(screen.getByRole('button', { name: 'Add desk to Code' }))
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(await screen.findByText('Added Desk to Code')).toBeInTheDocument()
+    })
+  })
+
+  describe('removing', () => {
+    it('removes at once, saves by id and announces it', async () => {
+      const user = userEvent.setup()
+      const call = deferred()
+      removeGear.mockReturnValueOnce(call.promise)
+      render(<MyGear items={[BENCH, MAT]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(removeGear).toHaveBeenCalledWith({ id: BENCH.id })
+      expect(screen.queryByRole('button', { name: 'Remove Bench' })).toBeNull()
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      call.settle({ data: { id: BENCH.id } })
+      expect(await screen.findByText('Removed Bench')).toBe(screen.getByRole('status'))
+      expect(screen.getByRole('button', { name: 'Add bench to Workout' })).toBeInTheDocument()
+    })
+
+    it('puts the item back where it was and alerts when the save returns an error', async () => {
+      const user = userEvent.setup()
+      removeGear.mockResolvedValueOnce({ error: 'Failed to remove gear', code: 'failed' })
+      const rope: GearItem = { ...BIKE, id: SAVED_ID, name: 'Rope' }
+      render(<MyGear items={[BENCH, BIKE, rope]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      const names = within(group('Workout'))
+        .getAllByRole('button', { name: /^Remove / })
+        .map((button) => button.getAttribute('aria-label'))
+      expect(names).toEqual(['Remove Bench', 'Remove Bike', 'Remove Rope'])
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+    })
+
+    it('puts the item back and alerts when the save throws', async () => {
+      const user = userEvent.setup()
+      removeGear.mockRejectedValueOnce(new Error('network'))
+      render(<MyGear items={[BENCH]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(SAVE_ERROR)
+      expect(screen.getByRole('button', { name: 'Remove Bench' })).toBeInTheDocument()
+    })
+
+    it('moves focus to the next item, across groups', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[MAT, BENCH, BIKE]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(screen.getByRole('button', { name: 'Remove Bike' })).toHaveFocus()
+      await user.click(screen.getByRole('button', { name: 'Remove Bike' }))
+      expect(screen.getByRole('button', { name: 'Remove Yoga mat' })).toHaveFocus()
+    })
+
+    it('moves focus to the item before when the last one goes', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[BENCH, MAT]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Yoga mat' }))
+      expect(screen.getByRole('button', { name: 'Remove Bench' })).toHaveFocus()
+    })
+
+    it('moves focus to the name field when nothing is left', async () => {
+      const user = userEvent.setup()
+      render(<MyGear items={[BENCH]} />)
+      await user.click(screen.getByRole('button', { name: 'Remove Bench' }))
+      expect(nameInput()).toHaveFocus()
+    })
+  })
+
+  describe('accessibility', () => {
+    it('passes axe when empty', async () => {
+      render(
+        <main>
+          <MyGear items={[]} />
+        </main>,
+      )
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
+
+    it('passes axe with items and an alert showing', async () => {
+      const user = userEvent.setup()
+      render(
+        <main>
+          <MyGear items={[BENCH, MAT]} />
+        </main>,
+      )
+      await typeAndAdd(user, '<')
+      expect(screen.getByRole('alert')).toBeInTheDocument()
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
+  })
+})
