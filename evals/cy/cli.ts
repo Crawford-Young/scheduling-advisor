@@ -1000,7 +1000,7 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
             kind: 'turns',
             label: evalCase.id,
             plannedMicroUsd,
-            releaseUnused: true,
+            releaseUnused: false,
             firstAttemptOnly: true,
           },
         })

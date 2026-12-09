@@ -73,7 +73,9 @@ export interface EvalTask {
    * The hold each attempt is paid from; `releaseUnused` gives back the attempts
    * a finished task did not need, or did not send because a retry was refused.
    * With `firstAttemptOnly` the hold covers one attempt: a retry draws nothing
-   * from it and must fit in free budget.
+   * from it and must fit in free budget. No production caller sets `releaseUnused` today (the
+   * one-attempt holds of the sweep and grading never have an unused attempt to give back), so it
+   * stays a tested guard for a multi-attempt hold, not a live path.
    */
   readonly draw?: HoldDraw & {
     readonly releaseUnused: boolean

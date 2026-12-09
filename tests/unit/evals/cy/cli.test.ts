@@ -2200,6 +2200,89 @@ describe('cy-eval measure: the served model of every arm and of the grader', () 
     })
   })
 
+  describe('the re-measure merge and the per-model cache line', () => {
+    const entry = (estimatedInputTokens: number): unknown => ({
+      prefixCachedOnSecondRequest: false,
+      requests: [{ estimatedInputTokens, inputTokens: 400, outputTokens: 20 }],
+    })
+    const EARLIER = {
+      version: 1,
+      models: { 'model-a': entry(1111), 'model-b': entry(2222) },
+      probe: { failures: [], verified: ['model-a', 'model-b', 'grader'] },
+    }
+    function earlier(h: Harness, body: unknown = EARLIER): void {
+      mkdirSync(h.results, { recursive: true })
+      writeFileSync(path.join(h.results, 'measurement.json'), JSON.stringify(body))
+    }
+    function modelsOf(
+      h: Harness,
+    ): Record<string, { requests: { estimatedInputTokens: number }[] }> {
+      return (
+        JSON.parse(readFileSync(path.join(h.results, 'measurement.json'), 'utf8')) as {
+          models: Record<string, { requests: { estimatedInputTokens: number }[] }>
+        }
+      ).models
+    }
+
+    it('keeps the earlier entry of a model left out of this run', async () => {
+      const h = harness(answeredBy({}))
+      earlier(h)
+
+      expect(await h.run(['measure', '--confirm-spend', '--models', 'model-a'])).toBe(EXIT_OK)
+
+      const models = modelsOf(h)
+      expect(models['model-b']!.requests.map((r) => r.estimatedInputTokens)).toEqual([2222])
+      expect(models['model-a']!.requests).toHaveLength(TURNS_PER_MODEL)
+    })
+
+    it('keeps the earlier entry of a model whose turns reported no usage', async () => {
+      const h = harness((request) =>
+        request.model === 'model-b'
+          ? { ...served(turnReply(request), request.model), usage: undefined }
+          : answeredBy({})(request),
+      )
+      earlier(h)
+
+      await h.run(['measure', '--confirm-spend'])
+
+      const models = modelsOf(h)
+      expect(models['model-b']!.requests.map((r) => r.estimatedInputTokens)).toEqual([2222])
+      expect(models['model-a']!.requests).toHaveLength(TURNS_PER_MODEL)
+    })
+
+    it("says each model's cache result from its own turns", async () => {
+      // model-a reads the cache after its first turn; model-b never does.
+      const h = harness((request) =>
+        isGrader(request)
+          ? graderReply(GOOD_GRADE)
+          : turnReply(request, {
+              ...USAGE,
+              cacheReadTokens: request.model === 'model-a' ? 600 : 0,
+            }),
+      )
+
+      expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+      expect(h.output()).toMatch(/^Prefix cached on model-a \(.*\): yes /m)
+      expect(h.output()).toMatch(/^Prefix cached on model-b \(.*\): no /m)
+    })
+
+    it('lifts a recorded failure of a sweep model that is not the measured one', async () => {
+      const h = harness(answeredBy({}))
+      earlier(h, {
+        ...EARLIER,
+        probe: { failures: [{ model: 'model-b', reason: 'old failure' }], verified: ['model-a'] },
+      })
+
+      expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+      expect(measurementOf(h).probe).toEqual({
+        failures: [],
+        verified: ['model-a', 'model-b', 'grader'],
+      })
+    })
+  })
+
   describe('a recorded failure stops smoke and sweep before anything else', () => {
     function withFailure(
       h: Harness,

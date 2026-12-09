@@ -3,6 +3,8 @@ import { copyFileSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileS
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
+import { openLedger } from '../../../../evals/cy/ledger'
+import { runTasks, type EvalTask } from '../../../../evals/cy/runner'
 import { loadCases } from '../../../../evals/cy/case-schema'
 import {
   EXIT_CAP_REACHED,
@@ -750,5 +752,49 @@ describe('retries', () => {
     expect(graded.lines.join('\n')).toContain(`${TURNS / 2} of them a retry`)
     const afterGrade = ledgerFile(results)
     expect(afterGrade.spentMicroUsd + heldMicro(afterGrade)).toBeLessThanOrEqual(capMicro)
+  })
+})
+
+describe('the one-attempt turn hold, driven through the runner', () => {
+  it('gives a finished turn back only its own attempt, never a sibling share', async () => {
+    const W = 5 * MICRO
+    const ledger = openLedger({
+      capUsd: 1000,
+      prices: { 'model-a': PRICE },
+      filePath: path.join(mkdtempSync(path.join(tmpdir(), 'cy-hold-')), 'ledger.json'),
+    })
+    expect(ledger.holdBlock('case', 3 * W, 0, 0)).toBe(true)
+    const request: ModelRequest = {
+      model: 'model-a',
+      instructions: [],
+      messages: [{ role: 'user', content: 'hi' }],
+      tools: {},
+      maxOutputTokens: 1,
+      estimatedInputTokens: 1,
+    }
+    const tasks: EvalTask[] = [0, 1, 2].map((i) => ({
+      key: `t${i}`,
+      meta: { caseId: 'case', repeat: i },
+      request,
+      block: 'case',
+      draw: {
+        kind: 'turns' as const,
+        label: 'case',
+        plannedMicroUsd: W,
+        releaseUnused: true,
+        firstAttemptOnly: true,
+      },
+    }))
+    const held: number[] = []
+    await runTasks({
+      tasks,
+      ledger,
+      concurrency: 1,
+      maxRetries: 2,
+      startBlock: () => true,
+      client: { send: async () => maximal(request) },
+      onRecord: () => held.push(ledger.heldMicro('turns', 'case')),
+    })
+    expect(held).toEqual([2 * W, W, 0])
   })
 })
