@@ -786,6 +786,43 @@ describe('hostile text and times', () => {
     },
   )
 
+  // Characters that show nothing (Unicode category Cf): a title made of them reads as blank.
+  const ZWSP = String.fromCodePoint(0x200b)
+  const INVISIBLE: readonly (readonly [string, string])[] = [
+    ['a zero-width space', ZWSP],
+    ['a byte-order mark, a word joiner and a soft hyphen', '\uFEFF\u2060\u00AD'],
+    ['a zero-width joiner and non-joiner', '\u200D\u200C'],
+    ['a bidi override', '\u202E'],
+    ['tag characters', String.fromCodePoint(0xe0001, 0xe0041)],
+    ['zero-width spaces around a space', `${ZWSP} ${ZWSP}`],
+  ]
+  const REQUIRED_TEXT = TEXT_KEYS.filter(([, key]) => key !== 'note')
+
+  it.each(
+    REQUIRED_TEXT.flatMap(([name, key, rest]) =>
+      INVISIBLE.map(([what, text]) => [name, key, what, { ...rest, [key]: text }] as const),
+    ),
+  )('%s refuses a %s made only of %s, as empty', async (name, _key, _what, args) => {
+    expect((await run(name, args)).outcome).toBe('invalid_input')
+    expect(guard).not.toHaveBeenCalled()
+    expectNoWrite()
+  })
+
+  it('stores text that shows something exactly as sent, its format characters included', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+    const title = `Run${ZWSP}club`
+    const location = '\u200Dx'
+
+    expect((await run('create_event', { title, location })).outcome).toBe('ok')
+    expect(cores.createEventFor).toHaveBeenCalledWith(USER_A, { title, location })
+  })
+
+  it('a note is not required text: one that shows nothing is still taken', async () => {
+    cores.saveDayCheckInFor.mockResolvedValue({ data: { savedAt: '2026-12-09T02:00:00.000Z' } })
+
+    expect((await run('log_check_in', { ...CHECK_IN, note: ZWSP })).outcome).toBe('ok')
+  })
+
   it('refuses a megabyte of whitespace as a title', async () => {
     const answer = await run('create_event', { title: ' '.repeat(1024 * 1024) })
 

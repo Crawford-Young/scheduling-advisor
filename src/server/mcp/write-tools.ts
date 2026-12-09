@@ -213,9 +213,26 @@ function instantInput(): z.ZodString {
     .refine(yearAllowed, YEAR_RULE)
 }
 
-const titleInput = textInput(MAX_TITLE_LENGTH).min(1).describe('The title.')
-const locationInput = textInput(MAX_LOCATION_LENGTH).min(1).describe('The place.')
-const descriptionInput = textInput(MAX_DESCRIPTION_LENGTH).min(1).describe('A description.')
+/** Unicode format characters (category Cf): zero-width, bidi and tag characters. They show nothing. */
+const FORMAT_CHARACTERS = /\p{Cf}/gu
+const BLANK_RULE = 'Text that shows nothing is empty'
+
+/** Whether text shows anything once its format characters and outer spaces are set aside. */
+function showsSomething(text: string): boolean {
+  return text.replaceAll(FORMAT_CHARACTERS, '').trim().length > 0
+}
+
+/**
+ * Text that must say something. Format characters are set aside for this one
+ * test only: what is stored is the text as sent.
+ */
+function requiredText(max: number): z.ZodString {
+  return textInput(max).min(1).refine(showsSomething, BLANK_RULE)
+}
+
+const titleInput = requiredText(MAX_TITLE_LENGTH).describe('The title.')
+const locationInput = requiredText(MAX_LOCATION_LENGTH).describe('The place.')
+const descriptionInput = requiredText(MAX_DESCRIPTION_LENGTH).describe('A description.')
 const noteInput = textInput(MAX_NOTE_LENGTH).describe('A short private note.')
 const startInput = instantInput().describe(`The start: ${INSTANT_RULE}.`)
 const endInput = instantInput().describe(`The end: ${INSTANT_RULE}.`)
