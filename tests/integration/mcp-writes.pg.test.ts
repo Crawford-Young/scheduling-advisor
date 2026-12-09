@@ -14,7 +14,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, eq } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
@@ -33,7 +33,8 @@ import {
   updateEventFor,
   type WriteOptions,
 } from '@/server/core/events'
-import { SERIES_FIXED, deleteSeriesFor } from '@/server/core/series'
+import { getHabitsFor, getScheduleFor } from '@/server/core/reads'
+import { SERIES_FIXED, createSeriesFor, deleteSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import type { McpActor, McpScope } from '@/server/mcp/actor'
 import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
@@ -49,6 +50,8 @@ import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '0a000000-0000-4000-8000-00000000000a'
 const OTHER = '0b000000-0000-4000-8000-00000000000b'
+/** The user whose stored zone the time zone cases change. */
+const ZONED = '0c000000-0000-4000-8000-00000000000c'
 const EVERY_SCOPE: readonly McpScope[] = ['cybond.read', 'cybond.write', 'cybond.checkins']
 const CHECKINS_ONLY: readonly McpScope[] = ['cybond.checkins']
 const MS_PER_HOUR = 3_600_000
@@ -151,6 +154,16 @@ function justBefore(statement: string, change: () => Promise<unknown>): () => bo
     return send(input, init)
   }
   return () => ran
+}
+
+/** Records the SQL of every statement sent from now on; the list fills as they go. */
+function recordSql(): string[] {
+  const sent: string[] = []
+  globalThis.fetch = async (input, init) => {
+    sent.push(sqlOf(init))
+    return send(input, init)
+  }
+  return sent
 }
 
 afterEach(() => {
@@ -279,6 +292,7 @@ beforeAll(async () => {
   await db.insert(users).values([
     { id: OWNER, email: 'pg-owner@example.test', name: 'Owner', username: 'pg_owner' },
     { id: OTHER, email: 'pg-other@example.test', name: 'Other', username: 'pg_other' },
+    { id: ZONED, email: 'pg-zoned@example.test', name: 'Zoned', username: 'pg_zoned' },
   ])
 })
 
@@ -823,6 +837,173 @@ describe('update_event with scope series', () => {
     }
     expect(await eventRow(past.id)).toEqual(past)
     expect(await seriesRowOf(id)).toMatchObject({ startMinutes: 660, durationMin: 90 })
+  })
+})
+
+interface StoredZone {
+  readonly stored: string
+  /** The zone the answer names. */
+  readonly used: string
+  /** Which of `ZONE_INSTANTS` start on `ZONE_DAY` read in that zone. */
+  readonly onDay: readonly number[]
+}
+
+const ZONE_DAY = '2027-08-11'
+// Late on the 10th in UTC, early on the 11th, early on the 12th.
+const ZONE_INSTANTS = ['2027-08-10T23:00:00Z', '2027-08-11T03:00:00Z', '2027-08-12T02:00:00Z']
+const READ_AS_UTC = [1]
+const STORED_ZONES: readonly StoredZone[] = [
+  { stored: '+02:00', used: '+02:00', onDay: [0, 1] },
+  { stored: '-0500', used: '-05:00', onDay: [2] },
+  { stored: 'Etc/GMT-2', used: 'Etc/GMT-2', onDay: [0, 1] },
+  { stored: 'UTC+2', used: 'UTC', onDay: READ_AS_UTC },
+  { stored: 'Not/AZone', used: 'UTC', onDay: READ_AS_UTC },
+  { stored: '', used: 'UTC', onDay: READ_AS_UTC },
+]
+
+describe('a stored zone that is a raw offset or no zone (users.timezone)', () => {
+  // Nothing writes users.timezone yet (#264). Intl reads a raw offset with
+  // the ISO sign and refuses the rest, which fall back to UTC; no read
+  // crashes, and the stored value never reaches SQL.
+  const ids: string[] = []
+
+  beforeAll(async () => {
+    for (const instant of ZONE_INSTANTS) {
+      const start = new Date(instant)
+      const end = new Date(start.getTime() + MS_PER_HOUR)
+      ids.push((await seedEvent({ startAt: start, endAt: end }, ZONED)).id)
+    }
+  })
+
+  afterEach(async () => {
+    await db.update(users).set({ timezone: 'UTC' }).where(eq(users.id, ZONED))
+  })
+
+  function idsOf(list: readonly { readonly id: string }[]): string[] {
+    return list.map((event) => event.id)
+  }
+
+  it.each(STORED_ZONES)(
+    'the core reads a stored "$stored" as $used',
+    async ({ stored, used, onDay }) => {
+      await db.update(users).set({ timezone: stored }).where(eq(users.id, ZONED))
+      const sent = recordSql()
+
+      const schedule = await getScheduleFor(ZONED, { from: ZONE_DAY, to: ZONE_DAY })
+      const habits = await getHabitsFor(ZONED)
+
+      expect(schedule).toMatchObject({ data: { timeZone: used } })
+      expect(habits).toMatchObject({ data: { timeZone: used } })
+      const found = 'data' in schedule ? idsOf(schedule.data.events) : []
+      expect(found).toEqual(onDay.map((index) => ids[index]))
+      expect(sent.length).toBeGreaterThan(0)
+      for (const statement of sent) expect(statement.toLowerCase()).not.toContain('time zone')
+    },
+  )
+
+  it.each(STORED_ZONES)(
+    'the tools read an actor zone "$stored" as $used',
+    async ({ stored, used, onDay }) => {
+      const as = { ...actor(EVERY_SCOPE, ZONED), timeZone: stored }
+
+      const schedule = await call('get_schedule', { from: ZONE_DAY, to: ZONE_DAY }, as)
+      const habits = await call('get_habits', {}, as)
+      const rated = await call('rate_day', { date: dateDaysAgo(1), rating: 3 }, as)
+
+      expect(schedule.structuredContent).toMatchObject({ timeZone: used })
+      const events = schedule.structuredContent!.events as { id: string }[]
+      expect(idsOf(events)).toEqual(onDay.map((index) => ids[index]))
+      expect(habits.structuredContent).toMatchObject({ timeZone: used })
+      expect(rated.structuredContent).toMatchObject({ timeZone: used })
+    },
+  )
+})
+
+describe('a series whose zone is a raw offset (event_series.time_zone)', () => {
+  // The series schema takes any zone Intl accepts, raw offsets included, and
+  // stores it as sent. The scope series move hands it to AT TIME ZONE, where
+  // Postgres reads a bare offset with the POSIX sign (west of UTC positive).
+  const HOURS_AHEAD = 48
+
+  async function createZonedSeries(timeZone: string): Promise<string> {
+    const anchor = new Date(`${dateDaysAgo(-HOURS_AHEAD / HOURS_PER_DAY)}T00:00:00Z`)
+    const result = await createSeriesFor(ZONED, {
+      title: 'Offset series',
+      freq: 'daily',
+      startMinutes: 600,
+      durationMin: 60,
+      timeZone,
+      anchorStartAt: anchor,
+      until: new Date(anchor.getTime() + 2 * HOURS_PER_DAY * MS_PER_HOUR),
+    })
+    expect(result).toMatchObject({ data: { timeZone } })
+    return 'data' in result ? result.data.id : ''
+  }
+
+  async function occurrencesOf(seriesId: string): Promise<EventRow[]> {
+    return db.select().from(events).where(eq(events.seriesId, seriesId)).orderBy(events.startAt)
+  }
+
+  async function postgresWallClock(instant: string, zone: string): Promise<string> {
+    const result = await db.execute<{ wall: string }>(
+      sql`select (${instant}::timestamptz at time zone ${zone})::text as wall`,
+    )
+    return result.rows[0]!.wall
+  }
+
+  it('Postgres reads "+02:00" as two hours behind UTC, where Intl reads it as ahead', async () => {
+    expect(await postgresWallClock('2027-08-11T12:00:00Z', '+02:00')).toBe('2027-08-11 10:00:00')
+    expect(await postgresWallClock('2027-08-11T12:00:00Z', 'Etc/GMT-2')).toBe('2027-08-11 14:00:00')
+  })
+
+  it('"+02:00": generated at 10:00 UTC+2, and a move shifts each upcoming one by its amount', async () => {
+    const id = await createZonedSeries('+02:00')
+    const before = await occurrencesOf(id)
+    expect(before.length).toBeGreaterThan(1)
+    for (const row of before) expect(row.startAt!.getUTCHours()).toBe(8)
+    const [named] = before
+    const later = (from: Date): Date => new Date(from.getTime() + MS_PER_HOUR)
+
+    const reply = await call(
+      'update_event',
+      {
+        id: named!.id,
+        scope: 'series',
+        startAt: later(named!.startAt!).toISOString(),
+        endAt: later(named!.endAt!).toISOString(),
+      },
+      actor(EVERY_SCOPE, ZONED),
+    )
+
+    // The POSIX reading is used both ways, so for a fixed offset it cancels.
+    expectSaved(reply)
+    const after = await occurrencesOf(id)
+    expect(after.map((row) => row.startAt)).toEqual(before.map((row) => later(row.startAt!)))
+    expect(await seriesRowOf(id)).toMatchObject({ timeZone: '+02:00', startMinutes: 660 })
+  })
+
+  it('"-0500": stored as sent, and a move fails in Postgres with every row as it was', async () => {
+    const id = await createZonedSeries('-0500')
+    const before = await occurrencesOf(id)
+    expect(before.length).toBeGreaterThan(1)
+    for (const row of before) expect(row.startAt!.getUTCHours()).toBe(15)
+    const series = await seriesRowOf(id)
+    const [named] = before
+
+    const reply = await call(
+      'update_event',
+      {
+        id: named!.id,
+        scope: 'series',
+        startAt: new Date(named!.startAt!.getTime() + MS_PER_HOUR).toISOString(),
+        endAt: new Date(named!.endAt!.getTime() + MS_PER_HOUR).toISOString(),
+      },
+      actor(EVERY_SCOPE, ZONED),
+    )
+
+    expectRefused(reply, WRITE_FAILED)
+    expect(await occurrencesOf(id)).toEqual(before)
+    expect(await seriesRowOf(id)).toEqual(series)
   })
 })
 
