@@ -28,7 +28,19 @@ async function waitForShim(shim: ChildProcess): Promise<void> {
   throw new Error(`neon-shim did not answer ${HEALTH_URL}`)
 }
 
-export default async function setup(): Promise<() => void> {
+/**
+ * Stops the shim and answers once its process has gone, so the port is free:
+ * the e2e run starts its own shim on the same port right after this suite.
+ */
+function stopped(shim: ChildProcess): Promise<void> {
+  if (shim.exitCode !== null || shim.signalCode !== null) return Promise.resolve()
+  return new Promise((resolve) => {
+    shim.once('exit', () => resolve())
+    shim.kill()
+  })
+}
+
+export default async function setup(): Promise<() => Promise<void>> {
   assertDisposableDatabaseUrl(E2E_PG_URL)
   if (await healthy()) throw new Error(`port ${NEON_SHIM_PORT} is taken: set E2E_NEON_SHIM_PORT`)
   const shim = spawn(process.execPath, [SHIM], {
@@ -38,10 +50,8 @@ export default async function setup(): Promise<() => void> {
   try {
     await waitForShim(shim)
   } catch (error) {
-    shim.kill()
+    await stopped(shim)
     throw error
   }
-  return () => {
-    shim.kill()
-  }
+  return () => stopped(shim)
 }

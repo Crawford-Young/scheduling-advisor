@@ -1,11 +1,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 // The MCP write tools against a real Postgres (docs/agents/testing-and-qa.md,
-// "Postgres integration tests"): every guard, conditional delete and
-// no-downgrade statement of src/server/core runs here as the SQL the app
-// sends, through the in-process MCP server (so scope checks run too) and the
-// app's own neon-http client pointed at the e2e Neon shim. Each case reads
-// the rows back after the call: a refusal must leave them as they were.
+// "Postgres integration tests"), through the app's own neon-http client
+// pointed at the e2e Neon shim. Two kinds of case, and each reads the rows
+// back: a refusal must leave them as they were.
+// - Through the in-process MCP server (so the scope check, the schema and the
+//   tool's own read run too): what each tool stores, and what it refuses.
+//   There a read in front of the write answers most refusals.
+// - The write statement as the one that refuses (from "Everything above goes
+//   through the tools" down): the core called with the tools' own option, or
+//   the row changed between the reads and the write (`justBefore`).
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -13,9 +17,10 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
-import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
+import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
+import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
   CHECK_IN_WINDOW_DAYS,
   CHECK_IN_WINDOW_ERROR,
@@ -176,10 +181,18 @@ async function changeEvent(id: string, values: NewEvent): Promise<void> {
   await db.update(events).set(values).where(eq(events.id, id))
 }
 
+/** A goal as the app links a done event: a milestone, which has a target date. */
 async function seedGoal(doneEventId: string, userId: string = OWNER): Promise<string> {
   const [row] = await db
     .insert(goals)
-    .values({ userId, title: 'Seeded goal', startedOn: '2026-01-01', doneEventId })
+    .values({
+      userId,
+      title: 'Seeded goal',
+      kind: 'milestone',
+      startedOn: '2026-01-01',
+      targetDate: '2027-01-01',
+      doneEventId,
+    })
     .returning({ id: goals.id })
   return row!.id
 }
@@ -197,12 +210,13 @@ async function seedCheckIn(
   status: 'done' | typeof SKIPPED,
   routeId: string | null = null,
 ): Promise<void> {
+  const results: CheckInResults = [{ itemId: WHOLE_EVENT_ITEM_ID, status, note: 'kept note' }]
   await db.insert(checkIns).values({
     userId: event.userId,
     eventId: event.id,
     routeId,
     occurredAt: event.startAt!,
-    results: [{ itemId: '__event__', status, note: 'kept note' }] as never,
+    results,
   })
 }
 
@@ -215,7 +229,7 @@ async function answersOf(eventId: string): Promise<SavedAnswer[]> {
     .from(checkIns)
     .where(eq(checkIns.eventId, eventId))
   return rows.map((row) => {
-    const [first] = row.results as unknown as { status: string; note?: string }[]
+    const [first] = row.results
     return [first?.status, first?.note] satisfies SavedAnswer
   })
 }

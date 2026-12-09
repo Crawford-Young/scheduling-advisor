@@ -6,6 +6,10 @@ import {
   NEON_SHIM_SQL_URL,
 } from './tests/e2e/support/e2e-config'
 
+const TEST_TIMEOUT_MS = 20_000
+/** The first hook wipes the database and applies every migration. */
+const HOOK_TIMEOUT_MS = 60_000
+
 // The Postgres integration suite (`just integration`, docs/agents/testing-and-qa.md):
 // the MCP write tools against a real Postgres, through the e2e suite's own
 // Neon shim. Kept out of `just test` and its coverage thresholds: it needs
@@ -20,8 +24,8 @@ export default defineConfig({
     setupFiles: ['./tests/e2e/support/neon-fetch-redirect.mjs'],
     // One database, wiped at the start: never two files at once.
     fileParallelism: false,
-    testTimeout: 20000,
-    hookTimeout: 60000,
+    testTimeout: TEST_TIMEOUT_MS,
+    hookTimeout: HOOK_TIMEOUT_MS,
     env: {
       DATABASE_URL: E2E_DATABASE_URL,
       E2E_NEON_ENDPOINT: NEON_E2E_ENDPOINT,
