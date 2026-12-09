@@ -3,7 +3,14 @@ import path from 'node:path'
 import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { loadCases, type EvalCase } from './case-schema'
-import { EVAL_CONFIG, evalConfigSchema, requirePrices, type EvalConfig } from './config'
+import {
+  API_KEY_ENV,
+  EVAL_CONFIG,
+  evalConfigSchema,
+  redactKey,
+  requirePrices,
+  type EvalConfig,
+} from './config'
 import {
   buildGraderRequest,
   parseGrade,
@@ -50,11 +57,9 @@ type Mode = (typeof MODES)[number]
 
 /** Enough to see one cache write and whether the requests after it read the cache. */
 const MEASURE_REQUESTS = 4
-const API_KEY_ENV = 'ANTHROPIC_API_KEY'
 /** The provider SDK sends every request, key included, to this host when it is set. */
 const BASE_URL_ENV = 'ANTHROPIC_BASE_URL'
 const PLAIN_DECIMAL = /^\d+(\.\d+)?$/
-const REDACTED = '[redacted]'
 const USD_DECIMALS = 4
 const MICRO_PER_USD = 1_000_000
 const LEDGER_FILE = 'ledger.json'
@@ -89,14 +94,14 @@ const USAGE = `Usage: just cy-eval <measure|sweep|grade> [flags]
   --concurrency <n>    requests in flight at once (sweep, grade)
   --cap-usd <n>        a spend cap below the configured one; it can never raise it
 
-The API key is read from ${API_KEY_ENV} in the environment, only with --confirm-spend.`
+The API key is read from ${API_KEY_ENV} in the environment, and from no other variable, only with --confirm-spend.`
 
 export interface CliDeps {
   /** Arguments after the script name. */
   readonly argv: readonly string[]
   readonly env: Readonly<Record<string, string | undefined>>
   readonly out: (line: string) => void
-  /** Called once, and only after every refusal check has passed. */
+  /** Called once, with the key read from `API_KEY_ENV`, and only after every refusal check has passed. */
   readonly createClient: (apiKey: string) => EvalClient
   /** The `evals/cy` directory: fixtures, rubric and the default results directory. */
   readonly evalDir: string
@@ -615,8 +620,13 @@ async function run(
       `${BASE_URL_ENV} is set: the provider client would send the key and every request to that host. Unset it to spend.`,
     )
   }
-  const apiKey = deps.env[API_KEY_ENV]
-  if (!apiKey) throw new Error(`${API_KEY_ENV} is not set in the environment`)
+  // The only read of a key: no other variable is looked at, so one set for other tooling is never spent on.
+  const apiKey = deps.env[API_KEY_ENV]?.trim()
+  if (!apiKey) {
+    throw new Error(
+      `${API_KEY_ENV} is not set or is blank: a --confirm-spend run reads its key from that variable only.`,
+    )
+  }
   setSecret(apiKey)
   mkdirSync(options.resultsDir, { recursive: true })
   // Takes the directory's lock, then reads the ledger again under it.
@@ -673,8 +683,7 @@ async function run(
 export async function main(deps: CliDeps): Promise<number> {
   let secret: string | undefined
   // The key is never an output: anything that would print or record it gets a marker instead.
-  const redact = (text: string): string =>
-    secret === undefined ? text : text.replaceAll(secret, REDACTED)
+  const redact = (text: string): string => (secret === undefined ? text : redactKey(text, secret))
   try {
     return await run(deps, redact, (key) => {
       secret = key

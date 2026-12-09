@@ -1,6 +1,7 @@
 import { createAnthropic } from '@ai-sdk/anthropic'
 import { generateText, isStepCount, type LanguageModel, type Tool } from 'ai'
 import { z } from 'zod'
+import { API_KEY_ENV, redactKey } from './config'
 import type { TokenUsage } from './ledger'
 import type { ModelRequest } from './request'
 import { EvalRequestError, type EvalClient, type ModelResponse } from './runner'
@@ -64,8 +65,12 @@ function withoutExecutors(tools: Record<string, Tool>): Record<string, Tool> {
 /**
  * The `EvalClient` over the AI SDK. `resolveModel` turns a model id into the
  * SDK model to call: the provider's in a real run, the SDK's mock in tests.
+ * `scrub` is applied to the text of every error before it is thrown.
  */
-export function createEvalClient(resolveModel: (modelId: string) => LanguageModel): EvalClient {
+export function createEvalClient(
+  resolveModel: (modelId: string) => LanguageModel,
+  scrub: (text: string) => string = (text) => text,
+): EvalClient {
   return {
     async send(request: ModelRequest): Promise<ModelResponse> {
       try {
@@ -86,8 +91,10 @@ export function createEvalClient(resolveModel: (modelId: string) => LanguageMode
           usage: usageOf(result),
         }
       } catch (error) {
+        // Only the scrubbed message and the usage leave here: never the error
+        // object, whose request and response fields are not ours to vouch for.
         throw new EvalRequestError(
-          error instanceof Error ? error.message : String(error),
+          scrub(error instanceof Error ? error.message : String(error)),
           usageOf(error),
         )
       }
@@ -97,10 +104,25 @@ export function createEvalClient(resolveModel: (modelId: string) => LanguageMode
 
 /**
  * The client for a real run. The key is handed in by the caller, who reads it
- * from the environment; the provider sends it in a request header. `fetch` is
- * replaceable so tests can inspect the wire request without a network.
+ * from `API_KEY_ENV`, and is given to the provider explicitly; the provider
+ * sends it in a request header. Given no key the provider factory would read
+ * its own default variable from the process environment, so a missing or blank
+ * key is refused here, before a provider exists. The key is replaced in the
+ * text of every error this client throws. `fetch` is replaceable so tests can
+ * inspect the wire request without a network.
  */
-export function createAnthropicEvalClient(apiKey: string, fetchImpl?: typeof fetch): EvalClient {
+export function createAnthropicEvalClient(
+  apiKey: string | undefined,
+  fetchImpl?: typeof fetch,
+): EvalClient {
+  if (!apiKey?.trim()) {
+    throw new Error(
+      `${API_KEY_ENV} is not set or is blank: no provider client is built without it.`,
+    )
+  }
   const provider = createAnthropic({ apiKey, ...(fetchImpl ? { fetch: fetchImpl } : {}) })
-  return createEvalClient((modelId) => provider(modelId))
+  return createEvalClient(
+    (modelId) => provider(modelId),
+    (text) => redactKey(text, apiKey),
+  )
 }

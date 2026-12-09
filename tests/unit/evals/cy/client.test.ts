@@ -2,7 +2,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { APICallError, NoObjectGeneratedError, tool } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import { z } from 'zod'
@@ -478,6 +478,75 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
 
     expect(Object.keys(body).sort()).toEqual(['max_tokens', 'messages', 'model', 'system'])
     expect(body.max_tokens).toBe(MAX_OUTPUT)
+  })
+
+  describe('with the ambient key and token variables set', () => {
+    const AMBIENT_KEY = 'ambient-test-key'
+    const AMBIENT_TOKEN = 'ambient-test-token'
+
+    beforeEach(() => {
+      vi.stubEnv('ANTHROPIC_API_KEY', AMBIENT_KEY)
+      vi.stubEnv('ANTHROPIC_AUTH_TOKEN', AMBIENT_TOKEN)
+    })
+    afterEach(() => {
+      vi.unstubAllEnvs()
+    })
+
+    it('authenticates with the key handed in and sends neither ambient value', async () => {
+      const { headers, body } = await wireOf(await caseRequest())
+
+      expect(headers.get('x-api-key')).toBe(KEY)
+      expect(headers.has('authorization')).toBe(false)
+      const sent = `${JSON.stringify([...headers.entries()])}${JSON.stringify(body)}`
+      expect(sent).not.toContain(AMBIENT_KEY)
+      expect(sent).not.toContain(AMBIENT_TOKEN)
+    })
+
+    // Given no key the provider factory would read the ambient variable itself.
+    it.each([undefined, '', ' \t\n'])(
+      'builds no client for the key %j, so the provider never falls back to the ambient one',
+      async (missing) => {
+        const fakeFetch = vi.fn<typeof fetch>()
+
+        expect(() => createAnthropicEvalClient(missing, fakeFetch)).toThrow(
+          'CY_EVAL_ANTHROPIC_KEY is not set or is blank',
+        )
+        expect(fakeFetch).not.toHaveBeenCalled()
+      },
+    )
+  })
+
+  it.each([
+    [
+      'a transport error',
+      async (): Promise<Response> => {
+        throw new Error(`connect failed, headers were x-api-key: ${KEY}`)
+      },
+    ],
+    [
+      'a provider error body',
+      async (): Promise<Response> =>
+        new Response(
+          JSON.stringify({
+            type: 'error',
+            error: { type: 'authentication_error', message: `invalid x-api-key ${KEY}` },
+          }),
+          { status: 401, headers: { 'content-type': 'application/json' } },
+        ),
+    ],
+  ])('throws no text holding the key when %s repeats it', async (_label, respond) => {
+    const thrown: unknown = await createAnthropicEvalClient(KEY, respond)
+      .send(await caseRequest())
+      .catch((error: unknown) => error)
+
+    expect(thrown).toBeInstanceOf(EvalRequestError)
+    const error = thrown as EvalRequestError
+    expect(error.message).toContain('x-api-key')
+    expect(error.message).toContain('[redacted]')
+    // Everything a caller could print or record of the error.
+    const surfaces = [error.message, String(error), error.stack, JSON.stringify(error)]
+    for (const text of surfaces) expect(text).not.toContain(KEY)
+    expect(error.cause).toBeUndefined()
   })
 
   it('uses the global fetch when none is handed in', async () => {

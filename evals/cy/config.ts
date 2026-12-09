@@ -3,6 +3,22 @@ import { z } from 'zod'
 const MAX_CONCURRENCY = 8
 const MAX_RETRIES = 2
 
+/**
+ * The one environment variable the harness reads its provider key from, and
+ * only for a spending run. It is deliberately not the name the provider SDK
+ * and other tooling read by default: setting that one would also steer
+ * everything else in the same shell or session. No other variable is a
+ * fallback, and this is the only place the name is spelled.
+ */
+export const API_KEY_ENV = 'CY_EVAL_ANTHROPIC_KEY'
+
+const REDACTED = '[redacted]'
+
+/** `text` with the key replaced by a marker: the key is never printed, recorded or thrown. */
+export function redactKey(text: string, apiKey: string): string {
+  return text.replaceAll(apiKey, REDACTED)
+}
+
 export const modelPriceSchema = z.strictObject({
   /** The month these four numbers were read off the provider's price page. */
   verified: z.string().regex(/^\d{4}-\d{2}$/),

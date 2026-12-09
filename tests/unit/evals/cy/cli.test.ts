@@ -28,7 +28,14 @@ const EVAL_DIR = path.resolve(__dirname, '../../../../evals/cy')
 const KEY = 'test-key-not-real'
 const PID = 4242
 const MICRO = 1_000_000
-const ENV = { ANTHROPIC_API_KEY: KEY }
+const KEY_ENV = 'CY_EVAL_ANTHROPIC_KEY'
+const ENV = { [KEY_ENV]: KEY }
+/** The names other tooling reads its own credentials from: the harness must never look at them. */
+const AMBIENT_ENV = {
+  ANTHROPIC_API_KEY: 'ambient-test-key',
+  ANTHROPIC_AUTH_TOKEN: 'ambient-test-token',
+}
+const SPENDING_MODES = ['measure', 'sweep', 'grade'] as const
 // Per million tokens, sized so one turn costs a readable amount.
 const PRICE: ModelPrice = {
   verified: '2031-01',
@@ -225,14 +232,13 @@ describe('cy-eval: nothing is sent without clearance', () => {
     },
   )
 
-  it('refuses to send when the key is not in the environment', async () => {
+  it('names the one variable the key is read from in --help, and no ambient one', async () => {
     const h = harness()
 
-    expect(await h.run(['sweep', '--confirm-spend'], { env: {} })).toBe(EXIT_REFUSED)
+    await h.run(['--help'])
 
-    expect(h.output()).toContain('ANTHROPIC_API_KEY')
-    expect(h.keysGiven).toEqual([])
-    expect(h.sent).toEqual([])
+    expect(h.output()).toContain(`read from ${KEY_ENV} `)
+    expect(h.output()).not.toMatch(/ANTHROPIC_API_KEY|ANTHROPIC_AUTH_TOKEN/)
   })
 
   it('refuses to start when a model in the run has no price entry', async () => {
@@ -1110,6 +1116,129 @@ describe('cy-eval: flags are read strictly', () => {
 
     expect(h.output()).toContain('Cap: $40.5000')
     expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS / 2}`)
+  })
+})
+
+describe('cy-eval: the key comes from CY_EVAL_ANTHROPIC_KEY and from nowhere else', () => {
+  /** Every file under the results directory, by name, with its content. */
+  function snapshot(dir: string): Record<string, string> {
+    return Object.fromEntries(
+      readdirSync(dir)
+        .sort()
+        .map((name) => [name, readFileSync(path.join(dir, name), 'utf8')]),
+    )
+  }
+
+  /** A harness whose results directory already holds what `mode` needs to plan a spending run. */
+  async function readyFor(mode: (typeof SPENDING_MODES)[number]): Promise<Harness> {
+    const h = harness()
+    if (mode === 'grade') await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+    h.keysGiven.length = 0
+    h.lines.length = 0
+    return h
+  }
+
+  const NO_KEY: readonly (readonly [string, Record<string, string>])[] = [
+    ['unset', {}],
+    ['empty', { [KEY_ENV]: '' }],
+    ['blank', { [KEY_ENV]: ' \t\n' }],
+    ['unset beside the ambient key and token', AMBIENT_ENV],
+    ['blank beside the ambient key and token', { ...AMBIENT_ENV, [KEY_ENV]: ' ' }],
+  ]
+
+  describe.each(SPENDING_MODES)('a confirmed %s', (mode) => {
+    it.each(NO_KEY)(
+      'refuses with one line naming the variable when it is %s, and reserves and writes nothing',
+      async (_label, env) => {
+        const h = await readyFor(mode)
+        const before = existsSync(h.results) ? snapshot(h.results) : null
+
+        expect(await h.run([mode, '--confirm-spend'], { env })).toBe(EXIT_REFUSED)
+
+        expect(h.lines.at(-1)).toBe(
+          `Refused: ${KEY_ENV} is not set or is blank: a --confirm-spend run reads its key from that variable only.`,
+        )
+        expect(h.lines.filter((line) => line.startsWith('Refused'))).toHaveLength(1)
+        expect(h.keysGiven).toEqual([])
+        expect(h.sent).toEqual([])
+        // No directory, lock, reservation, ledger write or checks file.
+        expect(existsSync(h.results) ? snapshot(h.results) : null).toEqual(before)
+      },
+    )
+
+    it('with only the ambient key and token set, refuses line for line as with no key at all', async () => {
+      const bare = await readyFor(mode)
+      const ambient = await readyFor(mode)
+
+      expect(await bare.run([mode, '--confirm-spend'], { env: {} })).toBe(EXIT_REFUSED)
+      expect(await ambient.run([mode, '--confirm-spend'], { env: AMBIENT_ENV })).toBe(EXIT_REFUSED)
+
+      const withoutPaths = (h: Harness): string[] =>
+        h.lines.map((line) => line.replaceAll(path.dirname(h.results), '<results>'))
+      expect(withoutPaths(ambient).filter((line) => !line.startsWith('Cases: '))).toEqual(
+        withoutPaths(bare).filter((line) => !line.startsWith('Cases: ')),
+      )
+      expect(ambient.output()).not.toMatch(/ambient-test/)
+    })
+
+    it('hands the client its own key, never an ambient one, when both are set', async () => {
+      const h = await readyFor(mode)
+
+      expect(await h.run([mode, '--confirm-spend'], { env: { ...AMBIENT_ENV, ...ENV } })).toBe(
+        EXIT_OK,
+      )
+
+      expect(h.keysGiven).toEqual([KEY])
+    })
+
+    it('still plans a dry run with no key variable at all', async () => {
+      const h = await readyFor(mode)
+
+      expect(await h.run([mode], { env: {} })).toBe(EXIT_OK)
+
+      expect(h.output()).toContain('Dry run')
+      expect(h.keysGiven).toEqual([])
+    })
+  })
+
+  it('hands the client the key without the whitespace around it', async () => {
+    const h = harness()
+
+    expect(await h.run(['measure', '--confirm-spend'], { env: { [KEY_ENV]: ` ${KEY}\n` } })).toBe(
+      EXIT_OK,
+    )
+
+    expect(h.keysGiven).toEqual([KEY])
+  })
+
+  it('keeps the key out of the output and of every file when a request fails with it in the error', async () => {
+    const h = harness((request) => {
+      if (isGrader(request)) throw new Error(`401 invalid x-api-key ${KEY} (grader)`)
+      // One turn fails, under the circuit breaker; the rest answer so there is something to grade.
+      if (request.model === 'model-b' && request.messages.at(-1)!.content.includes('yoga')) {
+        throw new Error(`401 invalid x-api-key ${KEY} (turn)`)
+      }
+      return turnReply(request)
+    })
+
+    await h.run(['measure', '--confirm-spend'])
+    await h.run(['sweep', '--confirm-spend'])
+    expect(await h.run(['grade', '--confirm-spend', '--concurrency', '1'])).toBe(EXIT_REFUSED)
+
+    const files = snapshot(h.results)
+    expect(Object.keys(files)).toEqual([
+      'checks.jsonl',
+      'grades.jsonl',
+      'ledger.json',
+      'measure.jsonl',
+      'turns.jsonl',
+    ])
+    for (const content of Object.values(files)) expect(content).not.toContain(KEY)
+    expect(h.output()).not.toContain(KEY)
+    // The failures were recorded and reported, with the marker where the key stood.
+    expect(files['turns.jsonl']).toContain('401 invalid x-api-key [redacted] (turn)')
+    expect(h.output()).toContain('(last: 401 invalid x-api-key [redacted] (grader))')
   })
 })
 
