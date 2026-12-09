@@ -32,6 +32,7 @@ import {
   worstCaseMicroUsd,
 } from './ledger'
 import { PROBE_MODE, runProbe } from './probe'
+import { checkLine, checkSummaryLines, type CheckLine } from './check-summary'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
   runTasks,
@@ -720,7 +721,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       .filter((grade) => grade.status !== 'failed')
       .map((grade) => grade.key),
   )
-  const checkLines: string[] = []
+  const checkLines: CheckLine[] = []
   const tasks: EvalTask[] = []
   const ungraded: TurnOutcome[] = []
   let passed = 0
@@ -753,7 +754,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     if (result.pass) passed += 1
     const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
     if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
-    checkLines.push(JSON.stringify({ key: turn.key, ...meta, ...result }))
+    checkLines.push(checkLine(turn, evalCase, result))
     // A refusal has no reply to grade and a truncated turn only part of one:
     // each stays the outcome it is and is never graded as a normal reply.
     if (result.outcome !== 'answered') {
@@ -790,6 +791,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   ctx.out(
     `Deterministic checks: ${passed} of ${turns.size - dropped.length} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
   )
+  for (const line of checkSummaryLines(checkLines)) ctx.out(line)
   ctx.out(`Not sent to the grader: ${outcomeCounts(ungraded, ['truncated', 'refused'])}.`)
 
   const counts = { graded: 0, unparseable: 0, failed: 0 }
@@ -799,7 +801,10 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     concurrency: options.concurrency,
     // Deterministic, so the whole file is rewritten on every spending grade run.
     prepare: () =>
-      writeFileSync(path.join(options.resultsDir, CHECKS_FILE), `${checkLines.join('\n')}\n`),
+      writeFileSync(
+        path.join(options.resultsDir, CHECKS_FILE),
+        `${checkLines.map((line) => JSON.stringify(line)).join('\n')}\n`,
+      ),
     onRecord: (record) => {
       const outcome = record.response
         ? parseGrade(record.response.text)
