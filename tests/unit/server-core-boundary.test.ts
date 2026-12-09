@@ -1892,3 +1892,291 @@ describe('the goalDoneEvent pin in src/server/mcp and src/lib/mcp', () => {
     ])
   })
 })
+
+// Identity (docs/agents/mcp-core.md, "The identity rule"): every core call in
+// an MCP file acts for the actor the server was built for, so its first
+// argument is `actor.userId`, written exactly so, and `actor` is never
+// anything but a parameter. A core value that takes no identity is pinned by
+// name.
+const NOT_IDENTITY_CALLS: ReadonlySet<string> = new Set(['toMcpEvent'])
+const ACTOR_TYPE = 'McpActor'
+const USER_ID_KEY = 'userId'
+/** The core calls the MCP files make today that take an identity: a new one is counted here. */
+const CORE_IDENTITY_CALL_SITES = 14
+
+/** True for exactly `actor.userId`: no `?.`, no `!`, no brackets, no parentheses. */
+function isActorUserId(argument: ts.Expression | undefined): boolean {
+  return (
+    argument !== undefined &&
+    ts.isPropertyAccessExpression(argument) &&
+    argument.questionDotToken === undefined &&
+    ts.isIdentifier(argument.expression) &&
+    argument.expression.text === ACTOR &&
+    ts.isIdentifier(argument.name) &&
+    argument.name.text === USER_ID_KEY
+  )
+}
+
+/** Why `actor` in this file could be something other than the server's actor; empty when it cannot. */
+function actorBindingViolations(tree: ts.SourceFile): string[] {
+  const where = relative(tree.fileName)
+  const found = bindingSites(tree, ACTOR).flatMap((site) => {
+    if (!ts.isParameter(site)) return [`${where} declares actor other than as a parameter`]
+    if (site.initializer !== undefined || site.dotDotDotToken !== undefined) {
+      return [`${where} gives the actor parameter a default or a rest: ${site.getText()}`]
+    }
+    const type = site.type
+    if (type === undefined) return []
+    const named = ts.isTypeReferenceNode(type) && type.typeName.getText() === ACTOR_TYPE
+    return named
+      ? []
+      : [`${where} types an actor parameter other than ${ACTOR_TYPE}: ${site.getText()}`]
+  })
+  // `actor = ...`, and `actor.userId = ...` or any other key written through it.
+  const writes = descendants(tree).flatMap((node) => {
+    if (!ts.isIdentifier(node) || node.text !== ACTOR || isMemberName(node)) return []
+    const parent = node.parent
+    const member =
+      (ts.isPropertyAccessExpression(parent) || ts.isElementAccessExpression(parent)) &&
+      parent.expression === node
+    const write = writeOf(node) ?? (member ? writeOf(parent) : null)
+    return write === null ? [] : [`${where} writes to actor: ${write.getText()}`]
+  })
+  return [...found, ...writes]
+}
+
+/**
+ * The core calls in an MCP source whose first argument is not exactly
+ * `actor.userId`, and any way `actor` could stand for another identity there;
+ * empty when every core call acts for the actor. A core function in
+ * `NOT_IDENTITY_CALLS` takes no identity and is not read.
+ */
+function identityViolations(file: string, source: string): string[] {
+  const tree = parse(file, source)
+  const { names } = coreNames(tree)
+  const calls = descendants(tree).filter(
+    (node): node is ts.CallExpression =>
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      names.has(node.expression.text) &&
+      !NOT_IDENTITY_CALLS.has(names.get(node.expression.text) ?? ''),
+  )
+  if (calls.length === 0) return []
+  const wrong = calls
+    .filter((call) => !isActorUserId(call.arguments[0]))
+    .map(
+      (call) =>
+        `${relative(file)} calls the core as someone other than actor.userId: ${call.getText()}`,
+    )
+  return [...wrong, ...actorBindingViolations(tree)]
+}
+
+describe('the identity rule in src/server/mcp and src/lib/mcp', () => {
+  const READS_IMPORT = "import { getEventFor, toMcpEvent } from '@/server/core/reads'"
+  function identity(source: string): string[] {
+    return identityViolations(MCP_FIXTURE, `${READS_IMPORT}\n${source}`)
+  }
+
+  it('the scan is not vacuous: it reads every core call the tools make', () => {
+    const calls = scannedFiles.flatMap((file) => coreCalls(file, read(file)))
+    // Five reads, the guard read and eight write calls (the check-in save twice).
+    expect(calls.filter((name) => !NOT_IDENTITY_CALLS.has(name))).toHaveLength(
+      CORE_IDENTITY_CALL_SITES,
+    )
+  })
+
+  it('every core call in an MCP file acts as actor.userId', () => {
+    expect(scannedFiles.flatMap((file) => identityViolations(file, read(file)))).toEqual([])
+  })
+
+  it.each([
+    ['actor.userId', 'const f = (actor: McpActor) => getEventFor(actor.userId, { id })'],
+    [
+      'a contextually typed actor',
+      'const tool = { call: async (actor, input) => getEventFor(actor.userId, input) }',
+    ],
+    ['a core value that takes no identity', 'const f = (row: Row) => toMcpEvent(row)'],
+    ['no core call at all', 'const userId = other.userId'],
+  ])('allows %s', (_name, source) => {
+    expect(identity(source)).toEqual([])
+  })
+
+  it.each([
+    [
+      'a literal id',
+      "const f = (actor: McpActor) => getEventFor('0a000000-0000-4000-8000-00000000000a', { id })",
+    ],
+    [
+      'an input key',
+      'const f = (actor: McpActor, input: Input) => getEventFor(input.userId, { id })',
+    ],
+    [
+      'another object’s userId',
+      'const f = (actor: McpActor, other: McpActor) => getEventFor(other.userId, { id })',
+    ],
+    [
+      'a local that holds the id',
+      'const f = (actor: McpActor) => { const id = actor.userId; return getEventFor(id, {}) }',
+    ],
+    ['optional chaining', 'const f = (actor: McpActor) => getEventFor(actor?.userId, { id })'],
+    ['a non-null assertion', 'const f = (actor: McpActor) => getEventFor(actor!.userId, { id })'],
+    ['brackets', "const f = (actor: McpActor) => getEventFor(actor['userId'], { id })"],
+    ['parentheses', 'const f = (actor: McpActor) => getEventFor((actor).userId, { id })'],
+    [
+      'another key of the actor',
+      'const f = (actor: McpActor) => getEventFor(actor.grantId, { id })',
+    ],
+    ['spread arguments', 'const f = (actor: McpActor, args: Args) => getEventFor(...args)'],
+    ['no argument', 'const f = (actor: McpActor) => getEventFor()'],
+    [
+      'a renamed import',
+      "import { getEventFor as read } from '@/server/core/reads'\nconst f = (actor: McpActor) => read(other.userId, {})",
+    ],
+    [
+      'an actor declared as a constant',
+      'const actor = { userId: input.id }\nconst f = () => getEventFor(actor.userId, {})',
+    ],
+    [
+      'an actor parameter with a default',
+      'const f = (actor = forged) => getEventFor(actor.userId, {})',
+    ],
+    [
+      'an actor parameter of another type',
+      'const f = (actor: { userId: string }) => getEventFor(actor.userId, {})',
+    ],
+    ['a rest actor parameter', 'const f = (...actor: McpActor[]) => getEventFor(actor.userId, {})'],
+    [
+      'an actor taken out of a pattern',
+      'const f = ({ actor }: Ctx) => getEventFor(actor.userId, {})',
+    ],
+    [
+      'an assignment to actor',
+      'const f = (actor: McpActor) => { actor = forged; return getEventFor(actor.userId, {}) }',
+    ],
+    [
+      'an assignment to actor.userId',
+      "const f = (actor: McpActor) => { actor.userId = 'x'; return getEventFor(actor.userId, {}) }",
+    ],
+  ])('refuses %s', (_name, source) => {
+    expect(identity(source)).not.toEqual([])
+  })
+
+  it('says what it refuses', () => {
+    expect(
+      identity('const f = (actor: McpActor, input: Input) => getEventFor(input.userId, {})'),
+    ).toEqual([
+      'src/server/mcp/fixture.ts calls the core as someone other than actor.userId: getEventFor(input.userId, {})',
+    ])
+  })
+})
+
+// The import allow-list (docs/agents/mcp-core.md, "The import allow-list"):
+// each MCP file may load only the modules named for it here, type-only loads
+// included, and a new file in either directory has no entry until someone
+// adds one. A new import, above all a new query module, fails until it has
+// been read: the walks above follow imports down, this names what is allowed
+// at the top.
+const MCP_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+  'src/lib/mcp/untrusted-content.ts': [],
+  'src/server/mcp/actor.ts': ['zod'],
+  'src/server/mcp/read-tools.ts': [
+    '@/lib/schemas/search',
+    '@/server/core/reads',
+    '@/server/mcp/actor',
+    '@/server/mcp/tool',
+    'zod',
+  ],
+  'src/server/mcp/server.ts': [
+    '@/lib/logger',
+    '@/lib/mcp/untrusted-content',
+    '@/lib/site-routes',
+    '@modelcontextprotocol/server',
+    '@/server/mcp/actor',
+    '@/server/mcp/read-tools',
+    '@/server/mcp/tool',
+    '@/server/mcp/write-tools',
+    'zod',
+  ],
+  'src/server/mcp/tool.ts': ['@/lib/viewer-time-zone', '@/server/mcp/actor', 'zod'],
+  'src/server/mcp/write-tools.ts': [
+    '@/lib/check-in-prompt',
+    '@/lib/day-check-in',
+    '@/lib/day-rating',
+    '@/lib/mcp/untrusted-content',
+    '@/lib/schemas/event',
+    '@/lib/schemas/event-bulk',
+    '@/lib/schemas/session-plan',
+    '@/server/core/check-ins',
+    '@/server/core/day-ratings',
+    '@/server/core/events',
+    '@/server/core/reads',
+    '@/server/core/series',
+    '@/server/core/series-edit',
+    '@/server/core/write-guard',
+    '@/server/mcp/actor',
+    '@/server/mcp/tool',
+    'zod',
+  ],
+}
+
+/** Every module a source loads, sorted and once each: imports of any kind, re-exports, `import()`, `require()`. */
+function loadedModules(file: string, source: string): string[] {
+  const loaded = descendants(parse(file, source)).flatMap((node) => {
+    const specifier = loadedSpecifier(node)
+    return specifier === null ? [] : [specifier]
+  })
+  return [...new Set(loaded)].sort()
+}
+
+/** What a scanned file loads beyond its allow-list entry; a file with no entry is refused whole. */
+function importViolations(file: string, source: string): string[] {
+  const allowed = MCP_IMPORTS[relative(file)]
+  if (allowed === undefined) return [`${relative(file)} has no entry in MCP_IMPORTS`]
+  return loadedModules(file, source)
+    .filter((specifier) => !allowed.includes(specifier))
+    .map((specifier) => `${relative(file)} loads ${specifier}, which MCP_IMPORTS does not allow it`)
+}
+
+describe('the import allow-list in src/server/mcp and src/lib/mcp', () => {
+  it('names exactly the files in both directories', () => {
+    expect(scannedFiles.map(relative).sort()).toEqual(Object.keys(MCP_IMPORTS).sort())
+  })
+
+  it('every MCP file loads only the modules its entry allows', () => {
+    expect(scannedFiles.flatMap((file) => importViolations(file, read(file)))).toEqual([])
+  })
+
+  it('every entry is used: an allowed module no file loads any more is taken out', () => {
+    const unused = scannedFiles.flatMap((file) => {
+      const loaded = loadedModules(file, read(file))
+      return (MCP_IMPORTS[relative(file)] ?? [])
+        .filter((specifier) => !loaded.includes(specifier))
+        .map((specifier) => `${relative(file)}: ${specifier}`)
+    })
+    expect(unused).toEqual([])
+  })
+
+  it.each([
+    ['the profile queries', "import { getProfileWeekEvents } from '@/server/queries/profile'"],
+    ['another query module', "import { getSeriesForUser } from '@/server/queries/series'"],
+    [
+      'a core module the file did not use',
+      "import { setDayRatingFor } from '@/server/core/day-ratings'",
+    ],
+    ['a type-only import', "import type { Session } from 'next-auth'"],
+    ['a relative path to an allowed module', "import { z } from '../../../node_modules/zod'"],
+    ['a re-export', "export * from '@/server/queries/profile'"],
+    ['a dynamic import', "const loaded = await import('@/server/queries/profile')"],
+    ['a require', "const loaded = require('@/server/queries/profile')"],
+    ['a dynamic import the scan cannot read', 'const loaded = await import(name)'],
+  ])('refuses %s in read-tools.ts', (_name, source) => {
+    const file = path.join(MCP_DIR, 'read-tools.ts')
+    expect(importViolations(file, `${read(file)}\n${source}`)).not.toEqual([])
+  })
+
+  it('refuses a new file with no entry', () => {
+    expect(importViolations(MCP_FIXTURE, "import { z } from 'zod'")).toEqual([
+      'src/server/mcp/fixture.ts has no entry in MCP_IMPORTS',
+    ])
+  })
+})
