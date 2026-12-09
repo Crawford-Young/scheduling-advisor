@@ -3,11 +3,15 @@ import { expect, test } from '@playwright/test'
 import type { GoalTargetRow } from '@/server/goal-writes'
 import {
   addMeasureEntry,
+  archiveGoalRow,
   deleteMeasure,
   deleteUser,
   goalRowCounts,
+  goalTargetRows,
   measureEntryCount,
+  replaceGoalBatch,
   seedNewUser,
+  storedGoalEdit,
   writeGoalBatch,
 } from '../support/database'
 import { SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON } from '../support/e2e-config'
@@ -79,6 +83,99 @@ test.describe('goal create batch (real Postgres)', () => {
       ]),
     )
     expect(await goalRowCounts(userId)).toEqual({ goals: 1, measures: 1, targets: 2 })
+  })
+
+  test('an edit keeps a named target’s row in any order, and drops and adds the rest', async () => {
+    const created = plan((measureId) =>
+      ['First', 'Second', 'Third'].map((label) => ({ ...WEEKLY, measureId, label })),
+    )
+    await writeGoalBatch({ ...created, now: new Date('2026-12-01T12:00:00Z') })
+    const [first, second, third] = await goalTargetRows(created.goalId)
+    const measureId = created.measures[0]!.id
+
+    // The kept targets swap ends (each lands on the other's old position), the
+    // middle one is dropped and a new one takes its place.
+    await replaceGoalBatch({
+      ...created,
+      measures: [],
+      targets: [
+        { ...WEEKLY, measureId, id: third!.id, label: 'Third, renamed' },
+        { ...WEEKLY, measureId, label: 'New' },
+        { ...WEEKLY, measureId, id: first!.id, label: 'First' },
+      ],
+      now: new Date(),
+    })
+    const after = await goalTargetRows(created.goalId)
+    expect(after.map((t) => t.label)).toEqual(['Third, renamed', 'New', 'First'])
+    expect([after[0]!.id, after[2]!.id]).toEqual([third!.id, first!.id])
+    expect(after[0]!.createdAt).toEqual(third!.createdAt)
+    expect(after.map((t) => t.id)).not.toContain(second!.id)
+    expect(after[1]!.createdAt).not.toEqual(first!.createdAt)
+  })
+
+  test('an edit naming another user’s target id leaves that target alone', async () => {
+    const mine = plan((measureId) => [{ ...WEEKLY, measureId }])
+    await writeGoalBatch(mine)
+    const other = await seedNewUser()
+    try {
+      const theirMeasure = randomUUID()
+      const theirs = {
+        ...mine,
+        userId: other.id,
+        goalId: randomUUID(),
+        measures: [{ ...mine.measures[0]!, id: theirMeasure }],
+        targets: [{ ...WEEKLY, measureId: theirMeasure, label: 'Theirs' }],
+      }
+      await writeGoalBatch(theirs)
+      const [target] = await goalTargetRows(theirs.goalId)
+      await replaceGoalBatch({
+        ...mine,
+        measures: [],
+        targets: [{ ...WEEKLY, measureId: mine.measures[0]!.id, id: target!.id, label: 'Taken' }],
+        now: new Date(),
+      })
+      // The update binds my goal and my user id, so it matched no row of theirs.
+      expect((await goalTargetRows(theirs.goalId)).map((t) => t.label)).toEqual(['Theirs'])
+      expect(await goalTargetRows(mine.goalId)).toEqual([])
+    } finally {
+      await deleteUser(other.id)
+    }
+  })
+
+  test('an edit of an archived goal changes nothing: no title, target or measure', async () => {
+    const created = plan((measureId) =>
+      ['First', 'Second'].map((label) => ({ ...WEEKLY, measureId, label })),
+    )
+    await writeGoalBatch(created)
+    const [first] = await goalTargetRows(created.goalId)
+    const measureId = created.measures[0]!.id
+    const edit = {
+      ...created,
+      title: 'Renamed',
+      measures: [{ ...created.measures[0]!, id: randomUUID(), name: 'Another measure' }],
+      targets: [
+        { ...WEEKLY, measureId, id: first!.id, label: 'First, renamed' },
+        { ...WEEKLY, measureId, label: 'New' },
+      ],
+      now: new Date(),
+    }
+    await archiveGoalRow(created.goalId, true)
+    // The goal update matched no row, so the batch was rolled back as a whole.
+    expect(await replaceGoalBatch(edit)).toBe(false)
+    expect(await storedGoalEdit(created.goalId)).toMatchObject({
+      title: 'Run every week',
+      targets: [{ label: 'First' }, { label: 'Second' }],
+    })
+    expect(await goalRowCounts(userId)).toEqual({ goals: 1, measures: 1, targets: 2 })
+
+    // Restored, the same edit applies.
+    await archiveGoalRow(created.goalId, false)
+    expect(await replaceGoalBatch(edit)).toBe(true)
+    expect(await storedGoalEdit(created.goalId)).toMatchObject({
+      title: 'Renamed',
+      targets: [{ label: 'First, renamed' }, { label: 'New' }],
+    })
+    expect(await goalRowCounts(userId)).toEqual({ goals: 1, measures: 2, targets: 2 })
   })
 
   test('a target violating a CHECK rolls back the goal and the measure', async () => {

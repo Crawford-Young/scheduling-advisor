@@ -10,7 +10,9 @@ import {
   newTargetDraft,
   readsEachEntry,
   takesDueDate,
+  templateMeasureOption,
   type ExistingMeasure,
+  type GoalTargetDraft,
   type TargetDraft,
 } from './builder'
 
@@ -23,6 +25,13 @@ const RUNS: ExistingMeasure = {
 }
 const NEW_ID = '44444444-4444-4444-8444-444444444444'
 const newId = (): string => NEW_ID
+const ID_1 = '00000000-0000-4000-8000-000000000001'
+const ID_2 = '00000000-0000-4000-8000-000000000002'
+
+function ids(): () => string {
+  let n = 0
+  return () => `00000000-0000-4000-8000-${String(++n).padStart(12, '0')}`
+}
 
 function draft(overrides: Partial<TargetDraft>): TargetDraft {
   return { ...newTargetDraft('a'), ...overrides }
@@ -223,6 +232,147 @@ describe('buildGoalInput', () => {
         'e.valueHi': 'Enter a number',
       },
     })
+  })
+})
+
+describe('template measures, checkpoints and milestones', () => {
+  const RUN_OPTION = templateMeasureOption('run_distance')
+  const checkpoint = (overrides: Partial<GoalTargetDraft>): GoalTargetDraft => ({
+    ...newTargetDraft('c', RUN_OPTION),
+    kind: 'checkpoint',
+    aggregation: 'max',
+    value: '10',
+    dueOn: '2027-01-31',
+    ...overrides,
+  })
+
+  it('a template measure is offered as template:<key> and read from the template spec', () => {
+    expect(RUN_OPTION).toBe('template:run_distance')
+    expect(draftMeasure(draft({ measure: RUN_OPTION }), [])).toEqual({
+      id: RUN_OPTION,
+      name: 'Run distance',
+      dimension: 'distance',
+      freeUnit: null,
+    })
+    expect(draftMeasure(draft({ measure: templateMeasureOption('pages_read') }), [])).toMatchObject(
+      { dimension: 'free', freeUnit: 'pages' },
+    )
+    expect(draftMeasure(draft({ measure: 'template:nope' }), [])).toBeNull()
+    expect(draftUnit(draft({ measure: RUN_OPTION }), [], IMPERIAL)).toBe('mi')
+  })
+
+  it('a checkpoint takes a due date', () => {
+    expect(takesDueDate('checkpoint')).toBe(true)
+  })
+
+  it('drafts sharing a template measure send it once, keyed, under one id', () => {
+    const result = buildGoalInput(
+      'Run',
+      [
+        draft({
+          measure: RUN_OPTION,
+          kind: 'above',
+          window: 'week',
+          aggregation: 'sum',
+          value: '20',
+        }),
+        draft({ key: 'b', measure: RUN_OPTION, label: 'Long', aggregation: 'max', value: '30' }),
+        draft({
+          key: 'c',
+          measure: templateMeasureOption('pages_read'),
+          kind: 'above',
+          value: '5',
+        }),
+      ],
+      [],
+      DEFAULT_UNIT_PREFS,
+      ids(),
+    )
+    expect(result).toMatchObject({
+      input: {
+        kind: 'ongoing',
+        measures: [
+          { id: ID_1, name: 'Run distance', dimension: 'distance', key: 'run_distance' },
+          { id: ID_2, name: 'Pages read', dimension: 'free', freeUnit: 'pages', key: 'pages_read' },
+        ],
+        targets: [
+          { measureId: ID_1, label: 'Run distance' },
+          { measureId: ID_1, label: 'Long' },
+          { measureId: ID_2 },
+        ],
+      },
+    })
+    const input = (result as { input: Record<string, unknown> }).input
+    expect(createGoalSchema.safeParse(input).success).toBe(true)
+    expect('templateKeys' in input || 'targetDate' in input).toBe(false)
+  })
+
+  it('a milestone carries its target date, template keys and a dated checkpoint', () => {
+    const result = buildGoalInput('Race', [checkpoint({})], [], DEFAULT_UNIT_PREFS, ids(), {
+      kind: 'milestone',
+      targetDate: '2027-04-11',
+      templateKeys: ['marathon'],
+    })
+    expect(result).toMatchObject({
+      input: {
+        kind: 'milestone',
+        targetDate: '2027-04-11',
+        templateKeys: ['marathon'],
+        targets: [{ kind: 'checkpoint', comparator: 'gte', value: 10, dueOn: '2027-01-31' }],
+      },
+    })
+    expect(createGoalSchema.safeParse((result as { input: unknown }).input).success).toBe(true)
+  })
+
+  it('a milestone needs its target date and a checkpoint its due date', () => {
+    const fields = { kind: 'milestone', targetDate: '' } as const
+    expect(
+      buildGoalInput('Race', [checkpoint({ dueOn: '' })], [], DEFAULT_UNIT_PREFS, ids(), fields),
+    ).toEqual({ errors: { targetDate: 'Choose a target date', 'c.dueOn': 'Enter a due date' } })
+    expect(
+      buildGoalInput('Race', [checkpoint({})], [], DEFAULT_UNIT_PREFS, ids(), {
+        kind: 'milestone',
+      }),
+    ).toEqual({ errors: { targetDate: 'Choose a target date' } })
+  })
+
+  it('a checkpoint falls within the goal: from its start to its target date', () => {
+    const fields = { kind: 'milestone', targetDate: '2027-04-04', startedOn: '2027-01-15' } as const
+    const built = (dueOn: string): unknown =>
+      buildGoalInput('Race', [checkpoint({ dueOn })], [], DEFAULT_UNIT_PREFS, ids(), fields)
+    expect(built('2027-01-14')).toEqual({
+      errors: { 'c.dueOn': 'A checkpoint cannot be before the goal starts' },
+    })
+    expect(built('2027-04-05')).toEqual({
+      errors: { 'c.dueOn': 'A checkpoint cannot be after the target date' },
+    })
+    expect(built('2027-01-15')).toHaveProperty('input')
+    expect(built('2027-04-04')).toHaveProperty('input')
+    // Another kind of dated target is not a checkpoint.
+    expect(
+      buildGoalInput(
+        'Race',
+        [checkpoint({ kind: 'reach', dueOn: '2027-04-05' })],
+        [],
+        DEFAULT_UNIT_PREFS,
+        ids(),
+        fields,
+      ),
+    ).toHaveProperty('input')
+  })
+
+  it('an ongoing goal sends no target date, and no template keys when there are none', () => {
+    const result = buildGoalInput(
+      'Run',
+      [draft({ measure: RUN_OPTION, value: '5' })],
+      [],
+      DEFAULT_UNIT_PREFS,
+      ids(),
+      { kind: 'ongoing', targetDate: '2027-04-11', templateKeys: [] },
+    )
+    const input = (result as { input: Record<string, unknown> }).input
+    expect(input.kind).toBe('ongoing')
+    expect('templateKeys' in input || 'targetDate' in input).toBe(false)
   })
 })
 

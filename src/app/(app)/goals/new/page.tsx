@@ -10,7 +10,7 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 import { Button } from '@/lib/ui'
 import { GoalBuilder } from '@/components/goals/goal-builder'
 
-/** The goal builder (cybond-specs#39 slice 1): an ongoing goal with numeric targets. */
+/** The goal builder (cybond-specs#39): an ongoing goal or a milestone, by hand or from templates. */
 export default async function NewGoalPage(): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
