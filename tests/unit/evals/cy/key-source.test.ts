@@ -55,6 +55,23 @@ describe('cy-eval: where the key may come from, read off the source', () => {
     expect(justfile).not.toContain(API_KEY_ENV)
     expect(justfile).not.toMatch(AMBIENT_NAMES)
     expect(justfile).not.toMatch(/dotenv/)
-    expect(justfile).toContain('cy-eval *args:\n    node evals/cy/run.mjs {{args}}\n')
+    // The whole recipe: plain `node` on the entry shim, with no variable set, no env file and no echo.
+    expect(justfile).toContain(
+      '\n[positional-arguments]\ncy-eval *args:\n    node evals/cy/run.mjs "$@"\n\n',
+    )
+  })
+})
+
+describe('cy-eval recipes: an argument reaches the script as it was typed', () => {
+  const justfile = readFileSync(path.join(REPO_ROOT, 'justfile'), 'utf8')
+
+  it('pastes no argument into a shell line: a space, a quote or a `$(...)` in one is never run', () => {
+    expect(justfile).not.toContain('{{')
+  })
+
+  it('hands the export its two arguments as two positional parameters, each quoted', () => {
+    expect(justfile).toContain(
+      '\n[positional-arguments]\ncy-eval-export email out:\n    @node evals/cy/export-chats.mjs "$1" "$2"\n\n',
+    )
   })
 })
