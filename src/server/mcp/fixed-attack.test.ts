@@ -268,6 +268,12 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     ' or ("events"."end_at" is null and "events"."start_at" >= ?)))',
   ].join('')
 
+  /** What every status UPDATE here carries: never an event that holds a session check-in. */
+  const NO_SESSION_CHECK_IN = [
+    'not exists (select "id" from "check_ins" where ("check_ins"."event_id" = "events"."id"',
+    ' and "check_ins"."user_id" = ? and "check_ins"."route_id" is not null))',
+  ].join('')
+
   /** What a `didnt` adds to its UPDATE: never a fixed event that is not tracked. */
   const NOT_FIXED_UNTRACKED = '("events"."fixed" = ? or "events"."tracked" = ?)'
 
@@ -316,7 +322,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
 
     expect(await logDidnt()).toMatchObject({ outcome: 'ok' })
     expect(statements('update')).toEqual([
-      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NOT_FIXED_UNTRACKED}) returning "id"`,
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NO_SESSION_CHECK_IN} and ${NOT_FIXED_UNTRACKED}) returning "id"`,
     ])
   })
 
@@ -337,7 +343,7 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
 
     expect(answer).toMatchObject({ outcome: 'ok' })
     expect(statements('update')).toEqual([
-      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW}) returning "id"`,
+      `update "events" set "status" = ?, "updated_at" = ? where ("events"."user_id" = ? and "events"."id" in (?) and ${WINDOW} and ${NO_SESSION_CHECK_IN}) returning "id"`,
     ])
   })
 
@@ -354,6 +360,28 @@ describe('a didnt on an old event does not hand it to the TTL sweep', () => {
     // The UPDATE ran first and matched no row, so the answer was never saved.
     expect(statements('insert')).toEqual([])
     expect(statements('update')).toHaveLength(1)
+  })
+
+  it('a session check-in saved after the read: the UPDATE looks for it itself, for the actor', async () => {
+    // The guard's read finds no session check-in. The session page's save then
+    // lands, answer and status, and the UPDATE here must not write over it.
+    const reads = checkInReads(fromNow(-MS_PER_HOUR), null, null, NOT_FIXED)
+    proxy.respond = (call) => (call.sql.startsWith('update "events"') ? [] : reads(call))
+
+    const answer = await tool('log_check_in').run(ACTOR, {
+      eventId: FIXED_OCCURRENCE,
+      answer: 'did',
+    })
+
+    expect(answer).toEqual({ outcome: 'refused', message: CHECK_IN_WINDOW_ERROR })
+    expect(statements('insert')).toEqual([])
+    const update = proxy.calls.find((call) => call.sql.startsWith('update "events"'))
+    expect(shape(update!.sql)).toContain(` and ${NO_SESSION_CHECK_IN}) returning "id"`)
+    // status, updated_at, the owner, the id, three window bounds, then the subquery's owner.
+    expect(update!.params).toHaveLength(8)
+    expect(update!.params[2]).toBe(USER)
+    expect(update!.params[3]).toBe(FIXED_OCCURRENCE)
+    expect(update!.params.at(-1)).toBe(USER)
   })
 })
 

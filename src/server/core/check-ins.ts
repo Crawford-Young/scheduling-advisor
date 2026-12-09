@@ -1,6 +1,19 @@
 import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
-import { and, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
 import { errorName } from '@/lib/log-error'
@@ -57,7 +70,8 @@ export interface CheckInOptions {
   /**
    * Hold the save to two rules, each checked before anything is written and
    * again in the status UPDATE's own WHERE (neon-http has no transactions, so
-   * the read alone could be raced). Both are there because a `didnt` sets an
+   * the read alone could be raced; the session check-in guard is in that
+   * WHERE too, for the same reason). Both are there because a `didnt` sets an
    * event back to `pending`, and the app's TTL sweep
    * (src/server/actions/event-ttl.ts) hard-deletes a pending event with
    * `tracked = false` once it ended before the person's cutoff. The sweep
@@ -156,6 +170,27 @@ function insideWindow(window: CheckInWindow): SQL | undefined {
 }
 
 /**
+ * "This event holds no session check-in", as a condition inside the status
+ * UPDATE: the session check-in guard, read again by the write itself. A
+ * session page's save that lands after the guard's read (its answer, then its
+ * status) is then not written over.
+ */
+function noSessionCheckIn(userId: string): SQL {
+  return notExists(
+    db
+      .select({ id: checkIns.id })
+      .from(checkIns)
+      .where(
+        and(
+          eq(checkIns.eventId, events.id),
+          eq(checkIns.userId, userId),
+          isNotNull(checkIns.routeId),
+        ),
+      ),
+  )
+}
+
+/**
  * Whether this fixed event is of the kind the TTL sweep deletes once pending:
  * not tracked. The sweep skips a fixed event itself, so this is what would be
  * left to it were the event unfixed, or the sweep's own skip lost. The end
@@ -222,8 +257,9 @@ function reopenConditions(rules: UnattendedRules): (SQL | undefined)[] {
 
 /**
  * Sets the status of `ids`. With rules the UPDATE is conditional on the
- * window, and on the fixed and completed rules when it sets `pending`, and
- * answers whether every row was written; without them it always answers true.
+ * window and on the event holding no session check-in, and on the fixed and
+ * completed rules when it sets `pending`, and answers whether every row was
+ * written; without them it always answers true.
  */
 async function updateStatus(
   userId: string,
@@ -242,7 +278,7 @@ async function updateStatus(
   }
   const reopens = status === 'pending' ? reopenConditions(rules) : []
   const written = await write
-    .where(and(owner, named, insideWindow(rules.window), ...reopens))
+    .where(and(owner, named, insideWindow(rules.window), noSessionCheckIn(userId), ...reopens))
     .returning({ id: events.id })
   return written.length === ids.length
 }
@@ -386,8 +422,9 @@ export async function saveDayCheckInFor(
       await updateStatus(userId, didnt, 'pending', now, null)
     } else {
       // Unattended, the status goes first: its UPDATE carries the rules, so an
-      // event that left the window, was fixed or was completed after the read stops the save
-      // before any answer is written. With one entry nothing at all is written
+      // event that left the window, was fixed, was completed or was checked in
+      // on its session page after the read stops the save before any answer
+      // is written. With one entry nothing at all is written
       // then; with several, an earlier row's status may already be.
       const allowed =
         (await updateStatus(userId, did, COMPLETED, now, held)) &&

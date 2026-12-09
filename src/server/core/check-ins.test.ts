@@ -10,7 +10,11 @@ const mockEventWhere = vi.hoisted(() => vi.fn())
 const mockCheckInWhere = vi.hoisted(() => vi.fn())
 const mockPrefsWhere = vi.hoisted(() => vi.fn())
 const mockFrom = vi.hoisted(() => vi.fn())
-const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockFrom }))
+const mockSelect = vi.hoisted(() => vi.fn())
+/** The WHERE of a subquery on check_ins: built, never awaited, so it answers what it was given. */
+const mockSubqueryWhere = vi.hoisted(() =>
+  vi.fn((where: unknown) => ({ subquery: 'checkIns', where })),
+)
 
 const mockReturning = vi.hoisted(() => vi.fn())
 const mockOnConflict = vi.hoisted(() => vi.fn().mockReturnValue({ returning: mockReturning }))
@@ -61,9 +65,11 @@ vi.mock('drizzle-orm', () => ({
   inArray: vi.fn((col: unknown, val: unknown) => ({ op: 'inArray', col, val })),
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
+  notExists: vi.fn((query: unknown) => ({ op: 'notExists', query })),
   sql: { raw: vi.fn((text: string) => ({ op: 'raw', text })) },
 }))
 
+import { notExists } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
 import { logger } from '@/lib/logger'
@@ -81,9 +87,33 @@ const EVENT_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
 const START = new Date('2026-12-07T14:00:00Z')
 const END = new Date('2026-12-07T15:00:00Z')
 const INPUT = { entries: [{ eventId: EVENT_ID, answer: 'did' }] }
+/**
+ * "This event holds no session check-in", as it must read inside every
+ * unattended status UPDATE: tied to the row being updated, bound to the user.
+ */
+const NO_SESSION_CHECK_IN = {
+  op: 'notExists',
+  query: {
+    subquery: 'checkIns',
+    where: {
+      op: 'and',
+      args: [
+        { op: 'eq', col: 'checkIns.eventId', val: 'events.id' },
+        { op: 'eq', col: 'checkIns.userId', val: USER_B },
+        { op: 'isNotNull', col: 'checkIns.routeId' },
+      ],
+    },
+  },
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A select of the check-in's id alone is the subquery of a NOT EXISTS; every other is a read.
+  mockSelect.mockImplementation((fields: Record<string, unknown>) =>
+    Object.keys(fields).join() === 'id' && fields.id === 'checkIns.id'
+      ? { from: () => ({ where: mockSubqueryWhere }) }
+      : { from: mockFrom },
+  )
   mockFrom.mockImplementation((table: unknown) => {
     if (table === events) return { where: mockEventWhere }
     return table === calendarPrefs ? { where: mockPrefsWhere } : { where: mockCheckInWhere }
@@ -307,6 +337,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         { op: 'eq', col: 'events.userId', val: USER_B },
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(7)),
+        NO_SESSION_CHECK_IN,
         KEEPS_FIXED,
         { op: 'ne', col: 'events.status', val: 'completed' },
       ],
@@ -372,6 +403,7 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
         { op: 'eq', col: 'events.userId', val: USER_B },
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+        NO_SESSION_CHECK_IN,
         KEEPS_FIXED,
         { op: 'ne', col: 'events.status', val: 'completed' },
       ],
@@ -383,13 +415,15 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
     mockUpdateReturning.mockResolvedValue([])
     expect(await saveDayCheckInFor(USER_B, INPUT, WINDOW)).toEqual({ error: CHECK_IN_WINDOW_ERROR })
     expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'completed', updatedAt: NOW })
-    // A did never hands an event to the sweep, so it carries the window and nothing else.
+    // A did never hands an event to the sweep, so it carries the window and
+    // the session check-in condition, and nothing else.
     expect(mockUpdateWhere).toHaveBeenCalledWith({
       op: 'and',
       args: [
         { op: 'eq', col: 'events.userId', val: USER_B },
         { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
         insideWindow(daysAgo(CHECK_IN_WINDOW_DAYS)),
+        NO_SESSION_CHECK_IN,
       ],
     })
   })
@@ -447,6 +481,39 @@ describe('saveDayCheckInFor with unattended (the MCP path)', () => {
       })
       expect(mockUpdateSet).toHaveBeenCalledWith({ status: 'pending', updatedAt: NOW })
       expect(revalidatePath).toHaveBeenCalled()
+    })
+
+    it.each([
+      ['did', INPUT, { unattended: true }],
+      ['didnt', DIDNT, { unattended: true }],
+      ['didnt that may reopen', DIDNT, { unattended: true, reopenCompleted: true }],
+    ])(
+      'unattended: a session check-in saved after the read stops a %s in the UPDATE',
+      async (_answer, input, rules) => {
+        // The guard's read saw no session check-in; by the UPDATE one was there.
+        mockUpdateReturning.mockResolvedValue([])
+        expect(await saveDayCheckInFor(USER_B, input, rules)).toEqual({
+          error: CHECK_IN_WINDOW_ERROR,
+        })
+        const where = mockUpdateWhere.mock.calls[0]![0] as { args: unknown[] }
+        expect(where.args).toContainEqual(NO_SESSION_CHECK_IN)
+        expect(mockUpdateWhere).toHaveBeenCalledTimes(1)
+        expect(mockInsert).not.toHaveBeenCalled()
+      },
+    )
+
+    it('the app’s save builds no such condition: its status UPDATE is what it was', async () => {
+      mockUpdateWhere.mockResolvedValue(undefined)
+      expect(await saveDayCheckInFor(USER_B, DIDNT)).toHaveProperty('data')
+      expect(notExists).not.toHaveBeenCalled()
+      expect(mockSubqueryWhere).not.toHaveBeenCalled()
+      expect(mockUpdateWhere).toHaveBeenCalledWith({
+        op: 'and',
+        args: [
+          { op: 'eq', col: 'events.userId', val: USER_B },
+          { op: 'inArray', col: 'events.id', val: [EVENT_ID] },
+        ],
+      })
     })
 
     it('the app’s save keeps its order: the answer first, then the status', async () => {
@@ -595,10 +662,14 @@ describe('saveDayCheckInFor with unattended: a didnt on a completed event', () =
       },
     ])
   }
-  /** The conditions of the last status UPDATE, after the owner, the ids and the window. */
+  /**
+   * The conditions of the last status UPDATE, after the owner, the ids, the
+   * window and the session check-in condition, which is checked to be there.
+   */
   function extraConditions(): unknown[] {
     const where = mockUpdateWhere.mock.calls.at(-1)![0] as { args: unknown[] }
-    return where.args.slice(3)
+    expect(where.args[3]).toEqual(NO_SESSION_CHECK_IN)
+    return where.args.slice(4)
   }
   function expectNothingWritten(): void {
     expect(mockUpdate).not.toHaveBeenCalled()
