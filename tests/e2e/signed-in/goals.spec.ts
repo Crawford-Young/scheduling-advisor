@@ -156,6 +156,26 @@ async function logEntry(page: Page, measure: string, km: number, count: number):
   await expect(entries(page, measure)).toHaveCount(count)
 }
 
+/**
+ * Resolves once the target's own reveal is over. The page's staggered reveal
+ * renders each block transparent and 8px low, and only starts it rising at
+ * hydration, so `settle` can pass before any animation exists. At rest no
+ * ancestor carries an opacity or a transform.
+ */
+async function revealed(target: Locator): Promise<void> {
+  await expect
+    .poll(() =>
+      target.evaluate((el) => {
+        for (let node = el.parentElement; node !== null; node = node.parentElement) {
+          const style = getComputedStyle(node)
+          if (style.opacity !== '1' || style.transform !== 'none') return false
+        }
+        return true
+      }),
+    )
+    .toBe(true)
+}
+
 interface DotExtent {
   readonly painted: boolean
   readonly width: number
@@ -169,6 +189,9 @@ interface DotExtent {
  */
 async function dotExtents(page: Page, chart: Locator): Promise<DotExtent[]> {
   await chart.scrollIntoViewIfNeeded()
+  // A chart still rising moves between the centres being read and the shot,
+  // so a dot is measured across a chord instead of its diameter.
+  await revealed(chart)
   await chart.evaluate((svg) => {
     for (const child of svg.querySelectorAll(':scope > :not([data-point])')) {
       ;(child as SVGElement).style.display = 'none'
