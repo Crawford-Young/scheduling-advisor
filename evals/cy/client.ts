@@ -48,6 +48,33 @@ function usageOf(source: unknown): TokenUsage | undefined {
   return parsed.success ? toTokenUsage(parsed.data.usage) : undefined
 }
 
+/**
+ * The model the raw response body names. The SDK's `response.modelId` is
+ * filled in from the requested id when the body names none, so it cannot
+ * tell a swapped or missing model from the one asked for; the body can.
+ */
+function servedModelOf(result: unknown): string | undefined {
+  const parsed = z
+    .object({ response: z.object({ body: z.object({ model: z.string() }) }) })
+    .safeParse(result)
+  return parsed.success ? parsed.data.response.body.model : undefined
+}
+
+/**
+ * The provider options of a request: thinking off at an explicit effort for a
+ * grader request, and none at all for a turn, which goes out as the route sends it.
+ */
+function providerOptionsOf(request: ModelRequest): {
+  providerOptions?: { anthropic: { thinking: { type: 'disabled' }; effort: string } }
+} {
+  if (request.thinkingOff === undefined) return {}
+  return {
+    providerOptions: {
+      anthropic: { thinking: { type: 'disabled' }, effort: request.thinkingOff.effort },
+    },
+  }
+}
+
 /** The HTTP status a thrown provider error carries, when the failure was an answer. */
 function statusOf(source: unknown): number | undefined {
   const parsed = z.object({ statusCode: z.number().int() }).safeParse(source)
@@ -104,13 +131,18 @@ export function createEvalClient(
           maxOutputTokens: request.maxOutputTokens,
           maxRetries: NO_SDK_RETRIES,
           stopWhen: isStepCount(SINGLE_STEP),
+          // Kept on the result only, for the served model; nothing on the wire changes.
+          include: { responseBody: true },
+          ...providerOptionsOf(request),
         })
+        const servedModel = servedModelOf(result)
         return {
           text: result.text,
           toolCalls: result.toolCalls.map((call) => ({ name: call.toolName, args: call.input })),
           finishReason: result.finishReason,
           rawFinishReason: result.rawFinishReason,
           usage: usageOf(result),
+          ...(servedModel === undefined ? {} : { servedModel }),
         }
       } catch (error) {
         // Only the scrubbed message, the usage, the status and the class names

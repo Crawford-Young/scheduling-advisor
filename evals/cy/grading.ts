@@ -4,6 +4,7 @@ import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { CHAT_TOOL_DEFINITIONS, type ChatToolName } from '@/lib/chat/tool-definitions'
 import { checkArgs, checkNoOverlapWithFixed, type CheckResult } from './arg-checks'
 import type { EvalCase } from './case-schema'
+import type { GraderEffort } from './config'
 import { estimateTokens, renderCaseContext, utf8Bytes, type ModelRequest } from './request'
 import type { ModelResponse, RecordedToolCall } from './runner'
 
@@ -36,12 +37,29 @@ export type { CheckResult }
  * produced them and are final: neither is sent again, sent to another model,
  * or handed to the grader as if it were a reply.
  */
-export type TurnOutcome = 'answered' | 'truncated' | 'refused'
+export type TurnOutcome = 'answered' | 'truncated' | 'refused' | 'model-mismatch'
 
 export function turnOutcome(finishReason: string): TurnOutcome {
   if (finishReason === REFUSAL_FINISH_REASON) return 'refused'
   if (finishReason === TRUNCATED_FINISH_REASON) return 'truncated'
   return 'answered'
+}
+
+/**
+ * The outcome of a response to a request for `requestedModel`. A response the
+ * provider says another model served is `model-mismatch` whatever its finish
+ * reason: it is final, never checked or graded as the asked model's reply. A
+ * response that names no model has nothing to compare and is read by its
+ * finish reason alone.
+ */
+export function responseOutcome(
+  requestedModel: string,
+  response: Pick<ModelResponse, 'finishReason' | 'servedModel'>,
+): TurnOutcome {
+  if (response.servedModel !== undefined && response.servedModel !== requestedModel) {
+    return 'model-mismatch'
+  }
+  return turnOutcome(response.finishReason)
 }
 
 export interface DeterministicResult {
@@ -238,6 +256,7 @@ export function buildGraderRequest(
   rubric: string,
   model: string,
   maxOutputTokens: number,
+  effort: GraderEffort,
 ): ModelRequest {
   const content = [
     'CONTEXT GIVEN TO THE ASSISTANT:',
@@ -265,6 +284,7 @@ export function buildGraderRequest(
     tools: {},
     maxOutputTokens,
     estimatedInputTokens: estimateTokens(utf8Bytes(rubric) + utf8Bytes(content)),
+    thinkingOff: { effort },
   }
 }
 

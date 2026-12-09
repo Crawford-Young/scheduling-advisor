@@ -41,7 +41,7 @@ migrate:
 migrate-apply:
     APPLY=true node --env-file-if-exists=.env.local scripts/db/migrate.mjs
 
-# Cy eval harness: measure | sweep | grade | probe | key-check <dir> (dry run unless --confirm-spend; see docs/agents/cy-eval.md)
+# Cy eval harness: measure | smoke | sweep | grade | probe | key-check <dir> (dry run unless --confirm-spend; see docs/agents/cy-eval.md)
 [positional-arguments]
 cy-eval *args:
     node evals/cy/run.mjs "$@"

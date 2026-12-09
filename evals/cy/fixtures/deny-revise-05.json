@@ -1,6 +1,6 @@
 {
   "id": "deny-revise-05",
-  "notes": "A denied change is revised and proposed again, still without a write. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "notes": "A denied change is revised and proposed again, still without a write. system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason). proposeEvent is wrong here even after a [DENY]: the event already exists, and approving a proposeEvent card creates a second one. system-prompt.ts:28 ('On [DENY] ... call proposeEvent again') is about a proposed new event; system-prompt.ts:50 puts updates and deletes on proposeAction.",
   "tier": "sonnet",
   "conversationType": "general",
   "history": [

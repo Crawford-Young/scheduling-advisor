@@ -225,7 +225,7 @@ describe('cy-eval: nothing is sent without clearance', () => {
   it('prints the usage for --help and for no mode', async () => {
     const h = harness()
     expect(await h.run(['--help'])).toBe(EXIT_OK)
-    expect(h.output()).toContain('just cy-eval <measure|sweep|grade|probe>')
+    expect(h.output()).toContain('just cy-eval <measure|smoke|sweep|grade|probe>')
     expect(await h.run([])).toBe(EXIT_REFUSED)
     expect(h.keysGiven).toEqual([])
   })
@@ -647,7 +647,7 @@ describe('cy-eval measure', () => {
     expect(Number(total![1])).toBeCloseTo(5.28 + ceiling, 3)
     expect(h.output()).toContain('  measured (model turns, from the usage above): $5.2800')
     expect(h.output()).toMatch(
-      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
+      /^Sweep fit: measured total \$\d+\.\d{4} \+ \$\d+\.\d{4} in-flight margin \+ \$\d+\.\d{4} smoke grading \+ \$\d+\.\d{4} spent \+ \$0\.0000 held against the cap of \$300\.0000: fits \(assumes every bill at or under its plan; a provider failure is charged its full worst case and can stop a case early, never past the cap\)$/m,
     )
   })
 
@@ -1055,6 +1055,334 @@ describe('cy-eval grade', () => {
     expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
   })
+
+  it('sends the shipped grader no candidate model id, with thinking off at high effort', async () => {
+    const { sweepModels, graderModel } = EVAL_CONFIG
+    const shipped: EvalConfig = {
+      ...CONFIG,
+      capUsd: ROOMY_CAP_USD,
+      measureModel: sweepModels[0]!,
+      graderModel,
+      sweepModels,
+      prices: Object.fromEntries([...sweepModels, graderModel].map((model) => [model, PRICE])),
+    }
+    const h = harness((request) =>
+      request.model === graderModel ? graderReply(GOOD_GRADE) : turnReply(request),
+    )
+    const shape = ['--repeats', '1']
+    await h.run(['sweep', '--confirm-spend', ...shape], { config: shipped })
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend', ...shape], { config: shipped })).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(TWO_CASES * sweepModels.length)
+    for (const request of h.sent) {
+      expect(request.model).toBe('claude-opus-5')
+      expect(request.thinkingOff).toEqual({ effort: 'high' })
+      const wire = JSON.stringify(request)
+      for (const candidate of sweepModels) expect(wire).not.toContain(candidate)
+    }
+  })
+})
+
+describe('cy-eval: the served model is recorded, and a turn another model served is set apart', () => {
+  // model-a's turns name their own model; model-b's come back from model-z.
+  function swapped(): Harness {
+    return harness((request) => {
+      if (isGrader(request)) return { ...graderReply(GOOD_GRADE), servedModel: 'grader-served' }
+      const served = request.model === 'model-b' ? 'model-z' : request.model
+      return { ...turnReply(request), servedModel: served }
+    })
+  }
+
+  function servedAndOutcome(h: Harness, model: string): unknown[] {
+    return h
+      .jsonl('turns.jsonl')
+      .filter((line) => line.model === model)
+      .map((line) => [line.servedModel, line.outcome])
+  }
+
+  it('records the served model on every turn and names a swapped one a model mismatch', async () => {
+    const h = swapped()
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    const perArm = SWEEP_TURNS / 2
+    expect(servedAndOutcome(h, 'model-a')).toEqual(
+      Array.from({ length: perArm }, () => ['model-a', 'answered']),
+    )
+    expect(servedAndOutcome(h, 'model-b')).toEqual(
+      Array.from({ length: perArm }, () => ['model-z', 'model-mismatch']),
+    )
+    expect(h.output()).toContain('Outcomes: 4 answered, 0 truncated, 0 refused, 4 model-mismatch.')
+    // A mismatch is final, like a refusal: it is not sent again.
+    h.sent.length = 0
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
+  it('neither checks nor grades a mismatch turn, counts them per arm, and records the grader served model', async () => {
+    const h = swapped()
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(SWEEP_TURNS / 2)
+    expect(h.sent.every(isGrader)).toBe(true)
+    expect(JSON.stringify(h.sent)).not.toMatch(/model-b|model-z/)
+    expect(h.jsonl('checks.jsonl').map((line) => line.turnModel)).toEqual(
+      Array.from({ length: SWEEP_TURNS / 2 }, () => 'model-a'),
+    )
+    expect(h.output()).toContain('Deterministic checks: 4 of 4 turns pass')
+    expect(h.output()).toContain('Model mismatch, not checked or graded: model-a 0, model-b 4.')
+    const grades = h.jsonl('grades.jsonl')
+    expect(grades).toHaveLength(SWEEP_TURNS / 2)
+    for (const grade of grades) {
+      expect(grade).toMatchObject({ graderModel: 'grader', graderServedModel: 'grader-served' })
+    }
+    // A grade another model served is not the grader's: it is counted apart, never scored.
+    expect(h.output()).toContain('Grader model mismatch, not counted: 4.')
+    expect(h.output()).toContain('judge score n/a (0 grade(s))')
+  })
+})
+
+describe('cy-eval grade: per-arm intervals and the verdict of each candidate against its baseline', () => {
+  /** model-b is the candidate, model-a the baseline it would replace. */
+  const COMPARED: EvalConfig = { ...CONFIG, baselines: { 'model-b': 'model-a' } }
+  const REPEATS = 5
+  const SHAPE = ['--models', 'model-a,model-b', '--repeats', String(REPEATS)]
+  const PLAIN = 'plain-advice-no-tool'
+  const PROPOSE = 'propose-event-weekly'
+  type Turn = 'pass' | 'fail' | 'refused'
+  const ALL_PASS: readonly Turn[] = ['pass', 'pass', 'pass', 'pass', 'pass']
+
+  /** What a turn recorded, by what its deterministic checks should make of it. */
+  function reply(caseId: string, turn: Turn): Record<string, unknown> {
+    if (turn === 'refused') return { text: '', toolCalls: [], finishReason: 'content-filter' }
+    if (turn === 'fail') return { text: '', toolCalls: [], finishReason: 'stop' }
+    return caseId === PLAIN
+      ? { text: 'Pottery class is at 18:00 on Thursday.', toolCalls: [], finishReason: 'stop' }
+      : { text: '', toolCalls: [{ name: 'proposeEvent', args: YOGA }], finishReason: 'tool-calls' }
+  }
+
+  function grade(score: number, extra: Record<string, unknown> = {}): Record<string, unknown> {
+    return {
+      status: 'graded',
+      graderModel: 'grader',
+      grade: {
+        grounded: score,
+        responsive: score,
+        concise: score,
+        protocol: score,
+        rationale: '.',
+      },
+      ...extra,
+    }
+  }
+
+  function jsonl(values: readonly Record<string, unknown>[]): string {
+    return `${values.map((value) => JSON.stringify(value)).join('\n')}\n`
+  }
+
+  /**
+   * Records as a sweep and a grade would leave them: per arm, the plain-advice
+   * turns then the proposal turns, repeats 1 to 5; grades by turn key.
+   */
+  function recorded(
+    h: Harness,
+    arms: Record<'model-a' | 'model-b', Record<string, readonly Turn[]>>,
+    grades: Record<string, Record<string, unknown>[]>,
+  ): void {
+    mkdirSync(h.results, { recursive: true })
+    const turns = Object.entries(arms).flatMap(([model, byCase]) =>
+      Object.entries(byCase).flatMap(([caseId, outcomes]) =>
+        outcomes.map((turn, index) => ({
+          key: `turn:${model}:${caseId}:${index + 1}`,
+          model,
+          caseId,
+          repeat: index + 1,
+          ...reply(caseId, turn),
+        })),
+      ),
+    )
+    writeFileSync(path.join(h.results, 'turns.jsonl'), jsonl(turns))
+    const gradeLines = Object.entries(grades).flatMap(([key, lines]) =>
+      lines.map((line) => ({ key, turnModel: key.split(':')[1], ...line })),
+    )
+    if (gradeLines.length > 0)
+      writeFileSync(path.join(h.results, 'grades.jsonl'), jsonl(gradeLines))
+    // The arms' turn spend; the grader's spend is no arm's.
+    const entries = [
+      { id: 'r1', model: 'model-a', label: `turn:model-a:${PLAIN}:1`, costMicroUsd: 1.5 * MICRO },
+      { id: 'r2', model: 'model-b', label: `turn:model-b:${PLAIN}:1`, costMicroUsd: 0.75 * MICRO },
+      {
+        id: 'r3',
+        model: 'grader',
+        label: `grade:turn:model-a:${PLAIN}:1`,
+        costMicroUsd: 0.1 * MICRO,
+      },
+    ].map((entry) => ({ ...entry, basis: 'usage' }))
+    writeFileSync(
+      path.join(h.results, 'ledger.json'),
+      JSON.stringify({
+        version: 2,
+        capMicroUsd: 100 * MICRO,
+        spentMicroUsd: entries.reduce((sum, entry) => sum + entry.costMicroUsd, 0),
+        open: [],
+        entries,
+      }),
+    )
+  }
+
+  /** Baseline 8 of 10, candidate 7 of 10 with one refusal; every answered turn graded. */
+  const NOISY = {
+    'model-a': { [PLAIN]: ['pass', 'pass', 'pass', 'fail', 'fail'], [PROPOSE]: ALL_PASS },
+    'model-b': { [PLAIN]: ['pass', 'pass', 'fail', 'fail', 'refused'], [PROPOSE]: ALL_PASS },
+  } as const
+
+  function noisyGrades(): Record<string, Record<string, unknown>[]> {
+    const key = (model: string, caseId: string, repeat: number): string =>
+      `turn:${model}:${caseId}:${repeat}`
+    const grades: Record<string, Record<string, unknown>[]> = {}
+    // model-a: 4, 5, 4, 5, ... over nine turns; its tenth grade is unparseable.
+    const aKeys = [1, 2, 3, 4, 5].flatMap((repeat) =>
+      [PLAIN, PROPOSE].map((c) => key('model-a', c, repeat)),
+    )
+    aKeys.forEach((turnKey, index) => {
+      grades[turnKey] = [grade(index % 2 === 0 ? 4 : 5)]
+    })
+    // A failed call, then the grade that answered it: the grade counts.
+    grades[aKeys[0]!] = [{ status: 'failed' }, grade(4, { graderServedModel: 'grader' })]
+    grades[aKeys[9]!] = [{ status: 'unparseable', raw: 'four' }]
+    // model-b: nine answered turns; one grade another model served, at 1, is not counted.
+    const bKeys = [
+      ...[1, 2, 3, 4].map((repeat) => key('model-b', PLAIN, repeat)),
+      ...[1, 2, 3, 4, 5].map((repeat) => key('model-b', PROPOSE, repeat)),
+    ]
+    const bScores = [5, 4, 5, 4, 4, 5, 4, 5]
+    bKeys.forEach((turnKey, index) => {
+      grades[turnKey] = [
+        index < bScores.length ? grade(bScores[index]!) : grade(1, { graderServedModel: 'other' }),
+      ]
+    })
+    return grades
+  }
+
+  it('prints each arm with its intervals, and within noise lets cost and refusals decide', async () => {
+    const h = harness()
+    recorded(h, NOISY, noisyGrades())
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.lines).toContain(
+      'Arm model-a: pass 0.80 [0.49, 0.94] (8 of 10 turns), judge score 4.44 [4.10, 4.79] (9 grade(s)), refusals 0, cost $1.5000.',
+    )
+    expect(h.lines).toContain(
+      'Arm model-b: pass 0.70 [0.40, 0.89] (7 of 10 turns), judge score 4.50 [4.13, 4.87] (8 grade(s)), refusals 1, cost $0.7500.',
+    )
+    expect(h.lines).toContain(
+      'model-b vs model-a: pass -0.10 [-0.44, +0.26], score +0.06 [-0.45, +0.56] -> within noise; cost and refusals decide (cost $0.7500 vs $1.5000, refusals 1 vs 0).',
+    )
+    expect(h.lines).toContain('Grader model mismatch, not counted: 1.')
+    expect(h.sent).toEqual([])
+  })
+
+  it('calls a candidate worse when its pass-rate interval lies wholly below 0', async () => {
+    const h = harness()
+    const worse = {
+      'model-a': { [PLAIN]: ALL_PASS, [PROPOSE]: ALL_PASS },
+      'model-b': { [PLAIN]: ['fail', 'fail', 'fail', 'fail', 'fail'], [PROPOSE]: ALL_PASS },
+    } as const
+    recorded(h, worse, {})
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.lines).toContain(
+      'Arm model-a: pass 1.00 [0.72, 1.00] (10 of 10 turns), judge score n/a (0 grade(s)), refusals 0, cost $1.5000.',
+    )
+    expect(h.lines).toContain(
+      'model-b vs model-a: pass -0.50 [-0.76, -0.12], score n/a -> worse; model-a stays.',
+    )
+  })
+
+  it('gives no verdict while a difference has no interval and the other does not show worse', async () => {
+    const h = harness()
+    recorded(h, NOISY, {})
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.lines).toContain(
+      'model-b vs model-a: pass -0.10 [-0.44, +0.26], score n/a -> not enough data for a verdict.',
+    )
+    expect(h.lines).toContain('Grader model mismatch, not counted: 0.')
+  })
+
+  it('compares only a pair the run swept, and prints an arm with no turn as n/a', async () => {
+    const h = harness()
+    recorded(h, NOISY, {})
+
+    const onlyBaseline = ['--models', 'model-a', '--repeats', String(REPEATS)]
+    expect(await h.run(['grade', ...onlyBaseline], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.output()).not.toContain(' vs model-a')
+    expect(h.output()).toContain('Arm model-a: pass 0.80')
+
+    const unswept = ['--models', 'model-a,model-c', '--repeats', String(REPEATS)]
+    const priced = { ...COMPARED, prices: { ...COMPARED.prices, 'model-c': PRICE } }
+    expect(await h.run(['grade', ...unswept], { config: priced })).toBe(EXIT_OK)
+    expect(h.lines).toContain(
+      'Arm model-c: pass n/a (0 of 0 turns), judge score n/a (0 grade(s)), refusals 0, cost $0.0000.',
+    )
+  })
+
+  it('prints the summary once after a spending grade, with the grades it just made', async () => {
+    const h = harness()
+    await h.run(['sweep', '--confirm-spend'], { config: COMPARED })
+
+    expect(await h.run(['grade', '--confirm-spend'], { config: COMPARED })).toBe(EXIT_OK)
+
+    // Four turns an arm, each graded 5, 4, 4, 5: a judge score of 4.5 on every turn.
+    const armA = h.lines.filter((line) => line.startsWith('Arm model-a:'))
+    expect(armA).toEqual([
+      `Arm model-a: pass 1.00 [0.51, 1.00] (4 of 4 turns), judge score 4.50 [4.50, 4.50] (4 grade(s)), refusals 0, cost $${(4 * TURN_COST).toFixed(4)}.`,
+    ])
+    expect(h.lines).toContain(
+      `model-b vs model-a: pass +0.00 [-0.49, +0.49], score +0.00 [+0.00, +0.00] -> within noise; cost and refusals decide (cost $${(4 * TURN_COST).toFixed(4)} vs $${(4 * TURN_COST).toFixed(4)}, refusals 0 vs 0).`,
+    )
+    expect(h.lines.filter((line) => line.startsWith('Grader model mismatch'))).toEqual([
+      'Grader model mismatch, not counted: 0.',
+    ])
+  })
+
+  it('counts apart, and never grades again, a grade an earlier grader model made', async () => {
+    const h = harness()
+    const grades = noisyGrades()
+    // Two of model-a's nine scored turns were graded by a grader the config no longer names.
+    for (const repeat of [2, 3]) {
+      grades[`turn:model-a:${PLAIN}:${repeat}`] = [grade(1, { graderModel: 'old-grader' })]
+    }
+    recorded(h, NOISY, grades)
+
+    expect(await h.run(['grade', ...SHAPE], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.lines).toContain('Planned requests: 0 (at most 0 with retries)')
+    expect(h.lines).toContain('Stale grader, not counted: 2.')
+    expect(h.output()).toMatch(/Arm model-a: .* \(7 grade\(s\)\)/)
+    expect(h.lines).toContain('Grader model mismatch, not counted: 1.')
+  })
+
+  it('checks and grades only the turns of the --models arms', async () => {
+    const h = harness()
+    recorded(h, NOISY, {})
+
+    const onlyBaseline = ['--models', 'model-a', '--repeats', String(REPEATS)]
+    expect(await h.run(['grade', ...onlyBaseline], { config: COMPARED })).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Deterministic checks: 8 of 10 turns pass')
+    expect(h.lines).toContain('Planned requests: 10 (at most 10 with retries)')
+    expect(h.lines).toContain('Model mismatch, not checked or graded: model-a 0.')
+  })
 })
 
 describe('cy-eval: a truncated or refused turn is its own outcome', () => {
@@ -1096,7 +1424,7 @@ describe('cy-eval: a truncated or refused turn is its own outcome', () => {
       'refused',
     ])
     expect(h.output()).toContain('Sweep: 8 turn(s) recorded, 0 failed.')
-    expect(h.output()).toContain('Outcomes: 4 answered, 2 truncated, 2 refused.')
+    expect(h.output()).toContain('Outcomes: 4 answered, 2 truncated, 2 refused, 0 model-mismatch.')
     // One request per turn: a refusal or a cut reply is not sent again, here or to another model.
     expect(h.sent).toHaveLength(SWEEP_TURNS)
     h.sent.length = 0

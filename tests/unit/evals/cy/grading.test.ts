@@ -7,6 +7,7 @@ import {
   buildGraderRequest,
   matchesJsonSchema,
   parseGrade,
+  responseOutcome,
   runDeterministicChecks,
   turnOutcome,
 } from '../../../../evals/cy/grading'
@@ -248,6 +249,19 @@ describe('runDeterministicChecks', () => {
     expect(turnOutcome('stop')).toBe('answered')
     expect(turnOutcome('tool-calls')).toBe('answered')
   })
+
+  it('names a reply served by another model than the one asked a model mismatch, whatever it says', () => {
+    const served = (servedModel: string | undefined, finishReason = 'stop'): ModelResponse => ({
+      ...reply('Sure.', [], finishReason),
+      servedModel,
+    })
+    expect(responseOutcome('model-a', served('model-b'))).toBe('model-mismatch')
+    expect(responseOutcome('model-a', served('model-b', 'content-filter'))).toBe('model-mismatch')
+    expect(responseOutcome('model-a', served('model-a'))).toBe('answered')
+    expect(responseOutcome('model-a', served('model-a', 'length'))).toBe('truncated')
+    // A response that names no model is not called a mismatch: there is nothing to compare.
+    expect(responseOutcome('model-a', served(undefined))).toBe('answered')
+  })
 })
 
 describe('reply-quality grading', () => {
@@ -261,8 +275,10 @@ describe('reply-quality grading', () => {
   })
 
   it('builds a tool-free grader request that never names the model under test', () => {
-    const request = buildGraderRequest(evalCase, response, RUBRIC, 'grader-model', 500)
+    const request = buildGraderRequest(evalCase, response, RUBRIC, 'grader-model', 500, 'high')
     expect(request).toMatchObject({ model: 'grader-model', maxOutputTokens: 500, tools: {} })
+    // Thinking off, at the effort asked for: the client sends both, explicitly.
+    expect(request.thinkingOff).toEqual({ effort: 'high' })
     expect(request.instructions).toMatchObject([{ role: 'system', content: RUBRIC }])
     expect(request.instructions).toHaveLength(1)
     const body = request.messages[0]!.content
@@ -277,9 +293,9 @@ describe('reply-quality grading', () => {
   })
 
   it('reserves the grader input by UTF-8 bytes, so a non-ASCII reply is covered', () => {
-    const plain = buildGraderRequest(evalCase, reply('', []), RUBRIC, 'grader-model', 500)
+    const plain = buildGraderRequest(evalCase, reply('', []), RUBRIC, 'grader-model', 500, 'high')
     const text = '木曜日の夜は陶芸教室があります 🏺'
-    const cjk = buildGraderRequest(evalCase, reply(text, []), RUBRIC, 'grader-model', 500)
+    const cjk = buildGraderRequest(evalCase, reply(text, []), RUBRIC, 'grader-model', 500, 'high')
 
     expect(cjk.estimatedInputTokens - plain.estimatedInputTokens).toBe(
       Buffer.byteLength(text, 'utf8'),
@@ -288,8 +304,8 @@ describe('reply-quality grading', () => {
 
   it('gives the grader the earlier turns in order, each under its role', () => {
     const withHistory = caseOf('update-after-confirm')
-    const body = buildGraderRequest(withHistory, response, RUBRIC, 'grader-model', 500).messages[0]!
-      .content
+    const body = buildGraderRequest(withHistory, response, RUBRIC, 'grader-model', 500, 'high')
+      .messages[0]!.content
     const [first, second] = withHistory.history
     expect(withHistory.history).toHaveLength(2)
     const asked = body.indexOf(`user: ${first!.content}`)
