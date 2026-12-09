@@ -1267,6 +1267,14 @@ const RACED_CHECK_INS: readonly RacedCheckIn[] = [
     answers: [],
   },
   {
+    what: 'with no end, moved to start before the window (the window)',
+    seed: { endAt: null },
+    scopes: EVERY_SCOPE,
+    answer: 'did',
+    change: (event) => changeEvent(event.id, { startAt: daysAgo(CHECK_IN_WINDOW_DAYS + 1) }),
+    answers: [],
+  },
+  {
     what: 'checked in on its session page (no session check-in)',
     seed: {},
     scopes: CHECKINS_ONLY,
