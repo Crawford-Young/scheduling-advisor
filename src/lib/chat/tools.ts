@@ -1,4 +1,4 @@
-import { tool, jsonSchema, type Tool } from 'ai'
+import { tool, type Tool } from 'ai'
 import { z } from 'zod'
 import { and, asc, eq, gte, lt } from 'drizzle-orm'
 import { db } from '@/db'
@@ -17,22 +17,13 @@ import {
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
+import {
+  CHAT_TOOL_DEFINITIONS,
+  CHAT_TOOL_NAMES,
+  type ChatToolName,
+} from '@/lib/chat/tool-definitions'
 
-export const CHAT_TOOL_NAMES = [
-  'getWeekSchedule',
-  'getHabits',
-  'createEvent',
-  'createEvents',
-  'updateEvent',
-  'deleteEvent',
-  'proposeAction',
-  'proposeEvent',
-  'showWeekCalendar',
-  'showScheduleSuggestion',
-  'showLifeBalance',
-] as const
-
-export type ChatToolName = (typeof CHAT_TOOL_NAMES)[number]
+export { CHAT_TOOL_NAMES, type ChatToolName }
 export type ChatToolSet = Record<ChatToolName, Tool>
 
 type EventRow = (typeof events)['$inferSelect']
@@ -78,34 +69,6 @@ function toWeekScheduleEvent(row: EventRow): WeekScheduleEvent {
     details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT),
   }
 }
-
-// Loose on purpose: the tool layer hands the list to cleanModelDetails, which
-// drops bad diagrams before the strict parse. A strict schema here would fail
-// the whole call on one bad diagram before that pass could run.
-const detailsInputSchema = z
-  .array(
-    z.looseObject({
-      id: z.string(),
-      kind: z.enum(['note', 'checklist', 'link', 'exercise']),
-    }),
-  )
-  .describe(
-    "Ordered detail blocks, each with an id unique in the event: note {id, kind, text}; checklist {id, kind, label, items: [{id, text, done}]}; link {id, kind, label, url} (https only); exercise {id, kind, plan} (at most one). Every block may also carry `shared` (boolean: whether people who can see the event see this block); leave it out to follow the user's setting. No other keys.",
-  )
-
-const DETAILS_RULE =
-  ' `details` is validated as a whole: an invalid list fails the call and nothing is written.'
-
-const eventInputSchema = z.object({
-  title: z.string(),
-  startAt: z.string().optional().describe('ISO 8601 start instant'),
-  endAt: z.string().optional().describe('ISO 8601 end instant'),
-  allDay: z.boolean().optional(),
-  color: z.string().optional(),
-  location: z.string().optional(),
-  description: z.string().optional(),
-  details: detailsInputSchema.optional(),
-})
 
 interface ToolError {
   readonly error: string
@@ -232,11 +195,7 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
   return {
     // ── Data tools ──────────────────────────────────────────────────────────
     getWeekSchedule: tool({
-      description:
-        "Get this user's events for the week containing the given date. Prefer the context block for the current week; call this only for other weeks.",
-      inputSchema: z.object({
-        weekStart: z.string().describe('ISO date of any day inside the desired week'),
-      }),
+      ...CHAT_TOOL_DEFINITIONS.getWeekSchedule,
       execute: async ({ weekStart }) => {
         const week = weekOf(weekStart, timeZone)
         if (week === null) return BAD_WEEK_START
@@ -252,9 +211,7 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       },
     }),
     getHabits: tool({
-      description:
-        "Get this user's habits — each is a tracked repeating series — with its pattern, weekly target, sessions completed this week and next session. There is no tool to create a habit; propose the sessions with proposeEvent.",
-      inputSchema: z.object({}),
+      ...CHAT_TOOL_DEFINITIONS.getHabits,
       execute: async () => {
         const [series, allEvents] = await Promise.all([getSeriesForUser(userId), getUserEvents()])
         return listHabits(series, allEvents, new Date(), timeZone).map(toHabitToolSummary)
@@ -262,114 +219,29 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
     }),
     // ── Display tools ───────────────────────────────────────────────────────
     showWeekCalendar: tool({
-      description: 'Display a week calendar view',
-      inputSchema: jsonSchema({
-        type: 'object',
-        properties: {
-          weekStart: { type: 'string' },
-          events: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                id: { type: 'string' },
-                title: { type: 'string' },
-                start: { type: 'string' },
-                end: { type: 'string' },
-                type: { type: 'string', enum: ['calendar', 'event', 'habit'] },
-              },
-              required: ['id', 'title', 'start', 'end', 'type'],
-            },
-          },
-        },
-        required: ['weekStart', 'events'],
-      }),
+      ...CHAT_TOOL_DEFINITIONS.showWeekCalendar,
       execute: async (props) => props,
     }),
     showScheduleSuggestion: tool({
-      description: 'Display scheduling time slot suggestions',
-      inputSchema: jsonSchema({
-        type: 'object',
-        properties: {
-          taskId: { type: 'string' },
-          taskTitle: { type: 'string' },
-          slots: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                start: { type: 'string' },
-                end: { type: 'string' },
-                label: { type: 'string' },
-              },
-              required: ['start', 'end', 'label'],
-            },
-          },
-        },
-        required: ['taskId', 'taskTitle', 'slots'],
-      }),
+      ...CHAT_TOOL_DEFINITIONS.showScheduleSuggestion,
       execute: async (props) => props,
     }),
     showLifeBalance: tool({
-      description:
-        'Display a life balance pie chart. Populate categories from the minutes spent across this week’s events and habits.',
-      inputSchema: jsonSchema({
-        type: 'object',
-        properties: {
-          categories: {
-            type: 'array',
-            items: {
-              type: 'object',
-              properties: {
-                label: { type: 'string' },
-                minutes: { type: 'number' },
-                color: { type: 'string' },
-              },
-              required: ['label', 'minutes', 'color'],
-            },
-          },
-        },
-        required: ['categories'],
-      }),
+      ...CHAT_TOOL_DEFINITIONS.showLifeBalance,
       execute: async (props) => props,
     }),
     // ── Propose tool ────────────────────────────────────────────────────────
     proposeAction: tool({
-      description:
-        'Propose an action for user confirmation before executing. ALWAYS call this before any mutation. Renders an ActionConfirmCard in the UI.',
-      inputSchema: z.object({
-        action: z.string(),
-        entityType: z.enum(['event']),
-        entityId: z.string().optional(),
-        date: z.string().optional(),
-        time: z.string().optional(),
-        detail: z.string().optional(),
-      }),
+      ...CHAT_TOOL_DEFINITIONS.proposeAction,
       execute: async (props) => props,
     }),
     proposeEvent: tool({
-      description:
-        'Propose a calendar event for user approval. ALWAYS use this for calendar events instead of proposeAction/createEvent. Renders an approval card with a day preview. The event is created only after the user approves. For a repeated/recurring request ("every weekday", "daily for a month"), make ONE call with the recurrence fields — NEVER multiple proposeEvent calls for individual occurrences. Set `recurrence` to daily/weekly/monthly. recurrenceCount: for weekly = number of WEEKS the pattern repeats; for daily = number of days; for monthly = number of months. Use recurrenceDays only for weekly. `date` is the first occurrence.',
-      inputSchema: z
-        .object({
-          title: z.string().min(1),
-          date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-          start: z.string().regex(/^\d{2}:\d{2}$/),
-          end: z.string().regex(/^\d{2}:\d{2}$/),
-          description: z.string().optional(),
-          recurrence: z.enum(['daily', 'weekly', 'monthly']).optional(),
-          recurrenceDays: z
-            .array(z.enum(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']))
-            .optional(),
-          recurrenceCount: z.number().int().min(2).max(52).optional(),
-        })
-        .refine((v) => v.end > v.start, { message: 'end must be after start' }),
+      ...CHAT_TOOL_DEFINITIONS.proposeEvent,
       execute: async (props) => props,
     }),
     // ── Mutation tools (only after [CONFIRM]) ───────────────────────────────
     createEvent: tool({
-      description: `Create a single standalone event on the calendar.${DETAILS_RULE}`,
-      inputSchema: eventInputSchema,
+      ...CHAT_TOOL_DEFINITIONS.createEvent,
       execute: async (props) => {
         const sharedDefault = await sharedDefaultFor(userId, props.details !== undefined)
         const input = withCleanDetails(props, sharedDefault)
@@ -377,8 +249,7 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       },
     }),
     createEvents: tool({
-      description: `Create several independent events in one call (e.g. a workout on Mon/Wed/Fri). Each event is its own standalone row — there is no recurrence linkage between them.${DETAILS_RULE} One invalid list fails the whole batch.`,
-      inputSchema: z.object({ events: z.array(eventInputSchema).min(1) }),
+      ...CHAT_TOOL_DEFINITIONS.createEvents,
       execute: async (props) => {
         const sharedDefault = await sharedDefaultFor(
           userId,
@@ -395,20 +266,7 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       },
     }),
     updateEvent: tool({
-      description:
-        "Edit a single event. Only the provided fields change; siblings are never touched. A fixed event is refused: tell the user they can change it themselves. `addDetails` appends blocks after the event's current list; this tool never removes or replaces a stored block. The whole list after appending is validated: an invalid result fails the call and nothing is written.",
-      inputSchema: eventInputSchema
-        .omit({ details: true })
-        .partial()
-        .extend({
-          id: z.string(),
-          status: z.enum(['pending', 'completed']).optional(),
-          addDetails: detailsInputSchema
-            .optional()
-            .describe(
-              "Blocks to append after the event's current detail blocks; same block shapes as `details` on createEvent.",
-            ),
-        }),
+      ...CHAT_TOOL_DEFINITIONS.updateEvent,
       execute: async ({ addDetails, ...fields }) => {
         // An invalid addition fails before any read of the event.
         const cleaned =
@@ -427,9 +285,7 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       },
     }),
     deleteEvent: tool({
-      description:
-        'Delete a single event. A fixed event is refused: tell the user they can delete it themselves.',
-      inputSchema: z.object({ id: z.string() }),
+      ...CHAT_TOOL_DEFINITIONS.deleteEvent,
       execute: async (props) => {
         const refused = await refuseFixed(userId, props.id)
         return refused ?? deleteEvent(props)

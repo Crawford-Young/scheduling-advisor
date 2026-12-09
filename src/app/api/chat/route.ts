@@ -11,17 +11,13 @@ import { computeWeightedTokens } from '@/lib/chat/token-weights'
 import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/model-tiers'
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
+import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 const MIN_CREDITS = 1
-
-interface Turn {
-  readonly role: 'user' | 'assistant'
-  readonly content: string
-}
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -91,36 +87,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     .orderBy(desc(messages.createdAt))
     .limit(mode.historyLimit)
 
-  // Normalize every stored row through extractText: new rows are plain
-  // strings, but legacy rows may carry structured content with dangling
-  // proposeEvent tool-call blocks — replaying those verbatim makes the
-  // Anthropic API reject the request (tool_use without tool_result). This
-  // recovers already-broken conversations.
-  const extracted = history
-    .reverse()
-    .map((m) => ({ role: m.role as 'user' | 'assistant', content: extractText(m.content) }))
-    // A legacy row that is 100% tool blocks extracts to '' — dropping it keeps
-    // an empty-content turn out of the Anthropic-bound messages array.
-    .filter((t) => t.content !== '')
-
-  // Coalesce adjacent same-role turns (an empty turn dropped from between two
-  // same-role turns would otherwise leave them adjacent, which the API rejects).
-  const turns: Turn[] = extracted.reduce<Turn[]>((acc, t) => {
-    const last = acc[acc.length - 1]
-    if (last && last.role === t.role) {
-      acc[acc.length - 1] = { role: last.role, content: `${last.content}\n${t.content}` }
-    } else {
-      acc.push(t)
-    }
-    return acc
-  }, [])
-
-  // Anthropic requires the first non-system message to be a user turn; a
-  // truncated history window (or an empty-drop promoting an assistant turn
-  // to index 0) can start on assistant, which 400s the request.
-  while (turns.length > 0 && turns[0]!.role === 'assistant') {
-    turns.shift()
-  }
+  // Text only, empty rows dropped, same-role turns joined, user turn first.
+  const turns = toModelTurns(history.reverse())
 
   // The viewer's zone (tz cookie, UTC fallback) dates the context block and
   // sets the week getHabits/getWeekSchedule count in (#85).
@@ -132,17 +100,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
     stopWhen: isStepCount(mode.maxSteps),
     tools: pickTools(buildChatTools(userId, timeZone), mode.toolNames),
-    // Stable prefix (cached) + volatile context block as two system messages.
-    // Keeping the volatile block OUT of the cached prefix preserves the cache
-    // key across turns; the prefix carries the ephemeral cacheControl flag.
-    instructions: [
-      {
-        role: 'system',
-        content: stableSystem,
-        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
-      },
-      { role: 'system', content: contextBlock },
-    ],
+    // Stable cached prefix, then the volatile context block.
+    instructions: buildChatInstructions(stableSystem, contextBlock),
     messages: turns,
     onError: ({ error }) => {
       logger.error({ error }, 'streamText error')

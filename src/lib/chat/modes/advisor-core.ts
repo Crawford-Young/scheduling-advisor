@@ -1,0 +1,26 @@
+import type { ChatToolName } from '@/lib/chat/tool-definitions'
+
+/**
+ * The advisor mode's plain settings, kept apart from `advisor.ts` (which
+ * value-imports the model instances and so the server-only API key) so code
+ * that only describes the request can read them.
+ */
+export const ADVISOR_HISTORY_LIMIT = 50
+export const ADVISOR_MAX_STEPS = 5
+
+// Explicit literal allowlist — NOT an alias of CHAT_TOOL_NAMES. Advisor drops
+// the direct event-creation tools (createEvent/createEvents): calendar events
+// go through proposeEvent for user approval, whose card creates them. It keeps
+// updateEvent/deleteEvent (proposeAction-gated) and proposeEvent. There is no
+// habit create tool: habits arrive through proposeEvent (habits slice 8).
+export const ADVISOR_TOOL_NAMES: readonly ChatToolName[] = [
+  'getWeekSchedule',
+  'getHabits',
+  'showWeekCalendar',
+  'showScheduleSuggestion',
+  'showLifeBalance',
+  'proposeAction',
+  'proposeEvent',
+  'updateEvent',
+  'deleteEvent',
+] as const

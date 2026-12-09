@@ -2,8 +2,7 @@ import { auth } from '@/auth'
 import { getUserEvents } from '@/server/queries/events'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getSeriesForUser, type SeriesRowDb } from '@/server/queries/series'
-import { zonedWeekBounds } from '@/lib/weekly-fit'
-import { listHabits, type Habit } from '@/lib/habits'
+import { listHabits } from '@/lib/habits'
 import { formatSeriesLabel } from '@/lib/pattern-label'
 import {
   MAX_DETAIL_LINES,
@@ -11,6 +10,14 @@ import {
   summarizeDetailBlocks,
 } from '@/lib/chat/detail-summary'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import {
+  contextClock,
+  formatContextDetailLine,
+  formatContextEventLine,
+  formatContextHabitLine,
+  formatContextSeriesLine,
+  renderContextBlock,
+} from '@/lib/chat/context-format'
 
 // `formatSeriesLabel`'s time rendering — the context block is a fixed
 // convention (not user-preference-threaded), 24h keeps it compact/unambiguous
@@ -29,19 +36,14 @@ function repeatingSeriesLines(seriesList: readonly SeriesRowDb[]): string {
   return seriesList
     .filter((series) => !series.tracked)
     .slice(0, MAX_STANDALONE_SERIES_LINES)
-    .map(
-      (series) =>
-        `  [${series.id}] ${series.title} — ${formatSeriesLabel(series, SERIES_LABEL_USE_24H)}`,
+    .map((series) =>
+      formatContextSeriesLine({
+        id: series.id,
+        title: series.title,
+        label: formatSeriesLabel(series, SERIES_LABEL_USE_24H),
+      }),
     )
     .join('\n')
-}
-
-/** "target N/wk · this week c/N", or a bare count when the habit has no target. */
-function fitLabel(habit: Habit<SeriesRowDb>): string {
-  const { completed, target } = habit.fit
-  return target === null
-    ? `no weekly target · this week ${completed}`
-    : `target ${target}/wk · this week ${completed}/${target}`
 }
 
 /**
@@ -59,29 +61,19 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     getSeriesForUser(userId),
   ])
 
-  const dateFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: timezone })
-  const todayStr = dateFormatter.format(now)
-
-  const timeFormatter = new Intl.DateTimeFormat('en-GB', {
-    timeZone: timezone,
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  })
-
-  // The week header, this-week fit and event window all use the viewer's
-  // Sunday–Saturday week in `timezone` (the route passes the tz cookie's
-  // zone, #85), the same bounds the Events page uses (computeWeeklyFit), so
-  // the numbers Cy sees match what the user sees.
-  const { start: weekStart, end: weekEnd } = zonedWeekBounds(now, timezone)
-  const lastDayOfWeek = new Date(weekEnd.getTime() - 1)
-  const weekRange = `${dateFormatter.format(weekStart)} – ${dateFormatter.format(lastDayOfWeek)}`
+  const clock = contextClock(now, timezone)
+  const { weekStart, weekEnd } = clock
 
   const habitLines = listHabits(seriesList, events, now, timezone)
     .slice(0, MAX_HABIT_LINES)
-    .map(
-      (habit) =>
-        `  [${habit.id}] ${habit.title} — ${formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H)} · ${fitLabel(habit)}`,
+    .map((habit) =>
+      formatContextHabitLine({
+        id: habit.id,
+        title: habit.title,
+        label: formatSeriesLabel(habit.series, SERIES_LABEL_USE_24H),
+        completed: habit.fit.completed,
+        target: habit.fit.target,
+      }),
     )
     .join('\n')
 
@@ -98,36 +90,33 @@ export async function buildContextBlock(timezone: string, now: Date = new Date()
     )
     .sort((a, b) => a.startAt!.getTime() - b.startAt!.getTime())
     .flatMap((event) => {
-      const dateStr = dateFormatter.format(event.startAt!)
-      const timeStr = event.allDay ? 'all day' : timeFormatter.format(event.startAt!)
-      const status = event.status === 'completed' ? 'done' : 'pending'
-      // cybond-specs#9: Cy plans around fixed events (stable-prefix rule).
-      const fixed = event.fixed ? ' [fixed]' : ''
       const blocks = parseStoredDetails(event.details, 'event')
       const shown = Math.min(MAX_DETAIL_LINES_PER_EVENT, detailBudget)
       detailBudget -= Math.min(blocks.length, shown)
       return [
-        `  [${event.id}] ${event.title} · ${dateStr} ${timeStr} — ${status}${fixed}`,
-        ...summarizeDetailBlocks(blocks, shown).map((line) => `    · ${line}`),
+        formatContextEventLine(
+          {
+            id: event.id,
+            title: event.title,
+            startAt: event.startAt!,
+            allDay: event.allDay,
+            completed: event.status === 'completed',
+            fixed: event.fixed,
+          },
+          clock,
+        ),
+        ...summarizeDetailBlocks(blocks, shown).map(formatContextDetailLine),
       ]
     })
     .join('\n')
 
-  const seriesLines = repeatingSeriesLines(seriesList)
-
-  return `--- Current Context ---
-Date: ${todayStr}
-Week: ${weekRange}
-Timezone: ${timezone}
-Credits remaining: ${balance}
-
-Habits (tracked series, with this week's progress):
-${habitLines || '  (none)'}
-
-This week's events:
-${eventLines || '  (none)'}
-
-Repeating series (not tracked as habits):
-${seriesLines || '  (none)'}
---- End Context ---`
+  return renderContextBlock({
+    todayStr: clock.todayStr,
+    weekRange: clock.weekRange,
+    timezone,
+    balance,
+    habitLines,
+    eventLines,
+    seriesLines: repeatingSeriesLines(seriesList),
+  })
 }

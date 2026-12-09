@@ -1,0 +1,91 @@
+import { describe, it, expect, vi } from 'vitest'
+import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
+import {
+  ADVISOR_HISTORY_LIMIT,
+  ADVISOR_MAX_STEPS,
+  ADVISOR_TOOL_NAMES,
+} from '@/lib/chat/modes/advisor-core'
+import { advisorMode } from '@/lib/chat/modes/advisor'
+import { CHAT_TOOL_DEFINITIONS, CHAT_TOOL_NAMES } from '@/lib/chat/tool-definitions'
+
+vi.mock('@/lib/ai', () => ({ tierModels: { sonnet: 'sonnet-model', opus: 'opus-model' } }))
+vi.mock('@/lib/chat/context-builder', () => ({ buildContextBlock: vi.fn() }))
+
+describe('toModelTurns', () => {
+  it('keeps alternating text turns in order', () => {
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'hi there' },
+        { role: 'user', content: 'plan my week' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'hello' },
+      { role: 'assistant', content: 'hi there' },
+      { role: 'user', content: 'plan my week' },
+    ])
+  })
+
+  it('extracts text from structured rows and drops rows with no text', () => {
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'first' },
+        { role: 'assistant', content: [{ type: 'tool-call', toolName: 'proposeEvent' }] },
+        { role: 'user', content: 'second' },
+        { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'first\nsecond' },
+      { role: 'assistant', content: 'done' },
+    ])
+  })
+
+  it('drops leading assistant turns so the first turn is the user', () => {
+    expect(
+      toModelTurns([
+        { role: 'assistant', content: 'orphan' },
+        { role: 'user', content: 'question' },
+      ]),
+    ).toEqual([{ role: 'user', content: 'question' }])
+  })
+
+  it('returns no turns for an empty history', () => {
+    expect(toModelTurns([])).toEqual([])
+  })
+})
+
+describe('buildChatInstructions', () => {
+  it('puts the cache breakpoint on the stable prefix only', () => {
+    expect(buildChatInstructions('STABLE', 'VOLATILE')).toEqual([
+      {
+        role: 'system',
+        content: 'STABLE',
+        providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+      },
+      { role: 'system', content: 'VOLATILE' },
+    ])
+  })
+})
+
+describe('advisor core', () => {
+  it('is what the advisor mode runs with', () => {
+    expect(advisorMode.toolNames).toBe(ADVISOR_TOOL_NAMES)
+    expect(advisorMode.maxSteps).toBe(ADVISOR_MAX_STEPS)
+    expect(advisorMode.historyLimit).toBe(ADVISOR_HISTORY_LIMIT)
+  })
+
+  it('never sends the direct creation tools', () => {
+    expect(ADVISOR_TOOL_NAMES).not.toContain('createEvent')
+    expect(ADVISOR_TOOL_NAMES).not.toContain('createEvents')
+  })
+})
+
+describe('CHAT_TOOL_DEFINITIONS', () => {
+  it('defines every registered tool with a description and an input schema, and no executor', () => {
+    expect(Object.keys(CHAT_TOOL_DEFINITIONS).sort()).toEqual([...CHAT_TOOL_NAMES].sort())
+    for (const name of CHAT_TOOL_NAMES) {
+      const definition: object = CHAT_TOOL_DEFINITIONS[name]
+      expect(Object.keys(definition).sort()).toEqual(['description', 'inputSchema'])
+    }
+  })
+})
