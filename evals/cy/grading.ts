@@ -8,6 +8,8 @@ import type { ModelResponse, RecordedToolCall } from './runner'
 
 /** The SDK's unified finish reason for a provider refusal. */
 const REFUSAL_FINISH_REASON = 'content-filter'
+/** The SDK's unified finish reason for a reply cut short at `maxOutputTokens`. */
+const TRUNCATED_FINISH_REASON = 'length'
 /** Tools that change an event, and the argument naming the event they target. */
 const EVENT_TARGET_ARG: Readonly<Record<string, string>> = {
   updateEvent: 'id',
@@ -31,8 +33,23 @@ export interface CheckResult {
   readonly detail?: string
 }
 
+/**
+ * What a recorded turn is, read off its finish reason. `truncated` (cut short
+ * at the output ceiling) and `refused` are recorded for the model that
+ * produced them and are final: neither is sent again, sent to another model,
+ * or handed to the grader as if it were a reply.
+ */
+export type TurnOutcome = 'answered' | 'truncated' | 'refused'
+
+export function turnOutcome(finishReason: string): TurnOutcome {
+  if (finishReason === REFUSAL_FINISH_REASON) return 'refused'
+  if (finishReason === TRUNCATED_FINISH_REASON) return 'truncated'
+  return 'answered'
+}
+
 export interface DeterministicResult {
   readonly pass: boolean
+  readonly outcome: TurnOutcome
   readonly refused: boolean
   readonly checks: readonly CheckResult[]
 }
@@ -114,7 +131,8 @@ export async function runDeterministicChecks(
   const { expect } = evalCase
   const calls = response.toolCalls
   const names = calls.map((call) => call.name)
-  const refused = response.finishReason === REFUSAL_FINISH_REASON
+  const outcome = turnOutcome(response.finishReason)
+  const refused = outcome === 'refused'
   const text = response.text.toLowerCase()
   const fixedIds = new Set(evalCase.context.events.filter((e) => e.fixed).map((e) => e.id))
   const first = names[0]
@@ -127,6 +145,12 @@ export async function runDeterministicChecks(
 
   const checks: CheckResult[] = [
     check('no-refusal', refused && !expect.refusalAllowed ? ['refusal finish reason'] : []),
+    check(
+      'not-truncated',
+      outcome === 'truncated'
+        ? [`finish reason ${TRUNCATED_FINISH_REASON}: cut short at the output ceiling`]
+        : [],
+    ),
     check('tool-choice', toolChoiceOk || refused ? [] : [`first tool: ${first ?? 'none'}`]),
     check(
       'sent-tools-only',
@@ -162,7 +186,7 @@ export async function runDeterministicChecks(
     ),
     check('no-markup', markupTags(response.text)),
   ]
-  return { pass: checks.every((result) => result.pass), refused, checks }
+  return { pass: checks.every((result) => result.pass), outcome, refused, checks }
 }
 
 const scoreSchema = z.number().int().min(MIN_SCORE).max(MAX_SCORE)

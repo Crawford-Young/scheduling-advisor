@@ -21,7 +21,8 @@ export const evalConfigSchema = z.strictObject({
   /**
    * Output ceiling per request. The chat route sets none; the eval must,
    * because the ledger reserves `maxOutputTokens x output price` before every
-   * request. A reply cut short by it is recorded with finish reason `length`.
+   * request. A reply cut short by it (finish reason `length`) is recorded as
+   * outcome `truncated` and is not graded.
    */
   maxOutputTokens: z.number().int().positive(),
   graderMaxOutputTokens: z.number().int().positive(),

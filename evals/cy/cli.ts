@@ -4,7 +4,14 @@ import { parseArgs } from 'node:util'
 import { z } from 'zod'
 import { loadCases, type EvalCase } from './case-schema'
 import { EVAL_CONFIG, evalConfigSchema, requirePrices, type EvalConfig } from './config'
-import { buildGraderRequest, parseGrade, runDeterministicChecks, toolArgsValid } from './grading'
+import {
+  buildGraderRequest,
+  parseGrade,
+  runDeterministicChecks,
+  toolArgsValid,
+  turnOutcome,
+  type TurnOutcome,
+} from './grading'
 import { openLedger, priceUsage, readLedger, type LedgerOptions, type LedgerView } from './ledger'
 import { buildEvalRequest, type ModelRequest } from './request'
 import {
@@ -269,7 +276,15 @@ async function turnLine(record: TaskRecord): Promise<Record<string, unknown>> {
     toolCalls,
     finishReason: response.finishReason,
     rawFinishReason: response.rawFinishReason,
+    outcome: turnOutcome(response.finishReason),
   })
+}
+
+/** How many turns ended in each outcome, e.g. `4 answered, 2 truncated, 2 refused`. */
+function outcomeCounts(outcomes: readonly TurnOutcome[], names: readonly TurnOutcome[]): string {
+  return names
+    .map((name) => `${outcomes.filter((outcome) => outcome === name).length} ${name}`)
+    .join(', ')
 }
 
 async function planMeasure(ctx: RunContext): Promise<ModePlan> {
@@ -389,8 +404,13 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
     prepare: () => undefined,
     onRecord: async (record) => ctx.append(TURNS_FILE, await turnLine(record)),
     report: async (records) => {
-      const failed = records.filter((record) => record.response === undefined).length
-      return [`Sweep: ${records.length - failed} turn(s) recorded, ${failed} failed.`]
+      const outcomes = records.flatMap((record) =>
+        record.response ? [turnOutcome(record.response.finishReason)] : [],
+      )
+      return [
+        `Sweep: ${outcomes.length} turn(s) recorded, ${records.length - outcomes.length} failed.`,
+        `Outcomes: ${outcomeCounts(outcomes, ['answered', 'truncated', 'refused'])}.`,
+      ]
     },
   }
 }
@@ -417,6 +437,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   )
   const checkLines: string[] = []
   const tasks: EvalTask[] = []
+  const ungraded: TurnOutcome[] = []
   let passed = 0
   for (const turn of turns.values()) {
     const evalCase = cases.find((candidate) => candidate.id === turn.caseId)
@@ -436,8 +457,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     if (result.pass) passed += 1
     const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
     checkLines.push(JSON.stringify({ key: turn.key, ...meta, ...result }))
-    // A refusal has no reply to grade; an already graded turn is not paid for twice.
-    if (!result.refused && !graded.has(turn.key)) {
+    // A refusal has no reply to grade and a truncated turn only part of one:
+    // each stays the outcome it is and is never graded as a normal reply.
+    if (result.outcome !== 'answered') {
+      ungraded.push(result.outcome)
+      continue
+    }
+    // An already graded turn is not paid for twice.
+    if (!graded.has(turn.key)) {
       // The task carries the turn's model for the record only: the grader never sees it.
       tasks.push({
         key: `grade:${turn.key}`,
@@ -449,6 +476,7 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   ctx.out(
     `Deterministic checks: ${passed} of ${turns.size} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
   )
+  ctx.out(`Not sent to the grader: ${outcomeCounts(ungraded, ['truncated', 'refused'])}.`)
 
   const counts = { graded: 0, unparseable: 0, failed: 0 }
   return {

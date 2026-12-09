@@ -525,4 +525,9 @@ describe('config', () => {
     expect(EVAL_CONFIG.capUsd).toBe(100)
     expect(EVAL_CONFIG.repeats).toBe(3)
   })
+
+  it('caps output at 8000 tokens per turn and 1000 per grade', () => {
+    expect(EVAL_CONFIG.maxOutputTokens).toBe(8000)
+    expect(EVAL_CONFIG.graderMaxOutputTokens).toBe(1000)
+  })
 })

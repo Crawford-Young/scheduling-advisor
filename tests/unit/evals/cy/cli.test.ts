@@ -484,6 +484,7 @@ describe('cy-eval sweep', () => {
       text: '',
       toolCalls: [{ name: 'proposeEvent', args: YOGA, valid: true }],
       finishReason: 'tool-calls',
+      outcome: 'answered',
       usage: USAGE,
     })
     expect(h.maxInFlight).toBeLessThanOrEqual(CONFIG.concurrency)
@@ -747,6 +748,85 @@ describe('cy-eval grade', () => {
     h.sent.length = 0
     expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
+  })
+})
+
+describe('cy-eval: a truncated or refused turn is its own outcome', () => {
+  // The plain-advice turns are cut short on model-a and refused on model-b; the tool-call turns answer.
+  function cutAndRefused(): Harness {
+    return harness((request) => {
+      if (isGrader(request)) return graderReply(GOOD_GRADE)
+      const reply = turnReply(request)
+      if (reply.toolCalls.length > 0) return reply
+      return request.model === 'model-a'
+        ? { ...reply, text: 'Pottery class is at', finishReason: 'length' }
+        : { ...reply, text: '', finishReason: 'content-filter' }
+    })
+  }
+
+  function outcomes(h: Harness, file: string, model: string): unknown[] {
+    return h
+      .jsonl(file)
+      .filter((line) => (line.model ?? line.turnModel) === model)
+      .map((line) => line.outcome)
+      .sort()
+  }
+
+  it('records the outcome per turn, for the model that produced it, and sends nothing again', async () => {
+    const h = cutAndRefused()
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(outcomes(h, 'turns.jsonl', 'model-a')).toEqual([
+      'answered',
+      'answered',
+      'truncated',
+      'truncated',
+    ])
+    expect(outcomes(h, 'turns.jsonl', 'model-b')).toEqual([
+      'answered',
+      'answered',
+      'refused',
+      'refused',
+    ])
+    expect(h.output()).toContain('Sweep: 8 turn(s) recorded, 0 failed.')
+    expect(h.output()).toContain('Outcomes: 4 answered, 2 truncated, 2 refused.')
+    // One request per turn: a refusal or a cut reply is not sent again, here or to another model.
+    expect(h.sent).toHaveLength(SWEEP_TURNS)
+    h.sent.length = 0
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
+  it('checks a truncated turn but never sends it to the grader', async () => {
+    const h = cutAndRefused()
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(4)
+    expect(JSON.stringify(h.sent)).not.toContain('Pottery class is at')
+    expect(outcomes(h, 'checks.jsonl', 'model-a')).toEqual([
+      'answered',
+      'answered',
+      'truncated',
+      'truncated',
+    ])
+    const cut = h.jsonl('checks.jsonl').filter((line) => line.outcome === 'truncated')
+    expect(cut.every((line) => line.pass === false)).toBe(true)
+    expect(h.jsonl('grades.jsonl')).toHaveLength(4)
+    expect(h.output()).toContain('Not sent to the grader: 2 truncated, 2 refused.')
+  })
+
+  it('records the outcome of a measure request too', async () => {
+    const h = harness((request) => ({ ...turnReply(request), finishReason: 'length' }))
+
+    expect(await h.run(['measure', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.jsonl('measure.jsonl').map((line) => line.outcome)).toEqual(
+      Array.from({ length: 4 }, () => 'truncated'),
+    )
   })
 })
 

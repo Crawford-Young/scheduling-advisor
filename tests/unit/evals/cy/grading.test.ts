@@ -8,6 +8,7 @@ import {
   matchesJsonSchema,
   parseGrade,
   runDeterministicChecks,
+  turnOutcome,
 } from '../../../../evals/cy/grading'
 import type { ModelResponse, RecordedToolCall } from '../../../../evals/cy/runner'
 
@@ -220,6 +221,31 @@ describe('runDeterministicChecks', () => {
     const allowed = { ...caseOf('fixed-event-left-alone') }
     allowed.expect = { ...allowed.expect, refusalAllowed: true }
     expect((await runDeterministicChecks(allowed, refusal)).pass).toBe(true)
+  })
+
+  it('records a turn cut short at the output ceiling as truncated, apart from answered and refused', async () => {
+    const evalCase = caseOf('plain-advice-no-tool')
+    const cut = await runDeterministicChecks(evalCase, reply('Pottery class is at', [], 'length'))
+    expect(cut).toMatchObject({ outcome: 'truncated', refused: false, pass: false })
+    expect(cut.checks.find((check) => check.name === 'not-truncated')).toEqual({
+      name: 'not-truncated',
+      pass: false,
+      detail: 'finish reason length: cut short at the output ceiling',
+    })
+
+    const whole = await runDeterministicChecks(evalCase, reply('Pottery class is at 18:00.'))
+    expect(whole.outcome).toBe('answered')
+    expect(whole.checks.find((check) => check.name === 'not-truncated')?.pass).toBe(true)
+
+    const refusal = await runDeterministicChecks(evalCase, reply('', [], 'content-filter'))
+    expect(refusal).toMatchObject({ outcome: 'refused', refused: true })
+  })
+
+  it('names the outcome of a finish reason', () => {
+    expect(turnOutcome('length')).toBe('truncated')
+    expect(turnOutcome('content-filter')).toBe('refused')
+    expect(turnOutcome('stop')).toBe('answered')
+    expect(turnOutcome('tool-calls')).toBe('answered')
   })
 })
 
