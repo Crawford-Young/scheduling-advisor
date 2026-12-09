@@ -1,7 +1,22 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import {
+  ROOT,
+  SRC,
+  WILDCARD,
+  allFiles,
+  descendants,
+  dynamicSpecifier,
+  hasModifier,
+  isOpaque,
+  parse,
+  resolveSpecifier,
+  sourceFiles,
+  staticSpecifier,
+  type FunctionNode,
+} from './support/source-scan'
 
 // cybond-specs#37: src/server/core holds the business logic that takes an
 // explicit `userId` (docs/agents/mcp-core.md). Its callers derive that id from
@@ -13,8 +28,6 @@ import { describe, expect, it } from 'vitest'
 // stops: Next replaces it with server references in a client bundle, which is
 // how a client component calls the wrappers without reaching the core.
 
-const ROOT = path.resolve(__dirname, '../..')
-const SRC = path.join(ROOT, 'src')
 const CORE_DIR = path.join(SRC, 'server', 'core')
 /** The MCP server and its tools: they hand the core a userId, so the same wall applies. */
 const MCP_DIR = path.join(SRC, 'server', 'mcp')
@@ -22,21 +35,10 @@ const MCP_DIR = path.join(SRC, 'server', 'mcp')
 const LIB_MCP_DIR = path.join(SRC, 'lib', 'mcp')
 const DB_DIR = path.join(SRC, 'db')
 
-const SOURCE_FILE = /\.tsx?$/
-const TEST_FILE = /\.test\.tsx?$/
-const RESOLVE_SUFFIXES = ['', '.ts', '.tsx', '/index.ts', '/index.tsx'] as const
-/** A TypeScript source may name its sibling by the file it compiles to. */
-const JS_EXTENSION = /\.(?:m?js|jsx)$/
-/** Stands for the part of a dynamic import's specifier that is not literal text. */
-const WILDCARD = '*'
 const CORE_SPECIFIER = /^@\/server\/core(?:\/|$)/
 /** The core's client-facing names: the userId-parameter functions. */
 const CORE_FUNCTION = /For$/
 const USER_ID = /\buserId\b/
-
-function parse(file: string, source: string): ts.SourceFile {
-  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true)
-}
 
 /**
  * True when the given directive is in `source`'s directive prologue: the run
@@ -62,50 +64,6 @@ function prologueOf(source: string): readonly string[] {
   return directives
 }
 
-function descendants(node: ts.Node): ts.Node[] {
-  const nodes: ts.Node[] = []
-  const visit = (child: ts.Node): void => {
-    nodes.push(child)
-    child.forEachChild(visit)
-  }
-  node.forEachChild(visit)
-  return nodes
-}
-
-/**
- * The specifier of a dynamic `import(...)` or `require(...)`, else null. A
- * part that is not literal text (a `${...}` or a whole variable) reads as `*`.
- */
-function dynamicSpecifier(node: ts.Node): string | null {
-  if (!ts.isCallExpression(node)) return null
-  const callee = node.expression
-  const isImport = callee.kind === ts.SyntaxKind.ImportKeyword
-  if (!isImport && !(ts.isIdentifier(callee) && callee.text === 'require')) return null
-  const argument = node.arguments[0]
-  if (argument === undefined) return null
-  if (ts.isStringLiteralLike(argument)) return argument.text
-  if (!ts.isTemplateExpression(argument)) return WILDCARD
-  return argument.head.text + argument.templateSpans.map((s) => WILDCARD + s.literal.text).join('')
-}
-
-/** The specifier of a static import or re-export that survives compilation, else null. */
-function staticSpecifier(node: ts.Node): string | null {
-  if (ts.isImportDeclaration(node)) {
-    return node.importClause?.isTypeOnly === true ? null : moduleText(node.moduleSpecifier)
-  }
-  if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
-    return node.isTypeOnly ? null : moduleText(node.moduleSpecifier)
-  }
-  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-    return node.isTypeOnly ? null : moduleText(node.moduleReference.expression)
-  }
-  return null
-}
-
-function moduleText(specifier: ts.Expression): string | null {
-  return ts.isStringLiteralLike(specifier) ? specifier.text : null
-}
-
 /**
  * The module specifiers a source VALUE-imports, in source order (type-only
  * imports are erased). Read from the syntax tree, so text in a comment or a
@@ -117,41 +75,6 @@ function valueImports(source: string, file = 'module.ts'): string[] {
     return specifier === null ? [] : [specifier]
   })
 }
-
-/** True for a dynamic import whose target the scan cannot narrow at all. */
-const isOpaque = (specifier: string): boolean => specifier.startsWith(WILDCARD)
-
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-
-/**
- * The source files a specifier can load. One file for a plain specifier; for
- * an interpolated template (`*`), every file the bundler would include for it.
- */
-function resolveSpecifier(fromFile: string, specifier: string): string[] {
-  let base: string
-  if (specifier.startsWith('@/')) base = path.join(SRC, specifier.slice(2))
-  else if (specifier.startsWith('.')) base = path.resolve(path.dirname(fromFile), specifier)
-  else return []
-  if (base.includes(WILDCARD)) {
-    // A template may end in `.js` and still name a `.ts` file, as a plain specifier can.
-    const shape = base.replace(JS_EXTENSION, '').split(WILDCARD).map(escapeRegExp).join('.*')
-    const pattern = new RegExp(`^${shape}(?:\\.tsx?|/index\\.tsx?)?$`)
-    return allFiles.filter((file) => pattern.test(file))
-  }
-  const candidates = RESOLVE_SUFFIXES.map((suffix) => base + suffix)
-  if (JS_EXTENSION.test(base)) {
-    const stem = base.replace(JS_EXTENSION, '')
-    candidates.push(`${stem}.ts`, `${stem}.tsx`)
-  }
-  const found = candidates.find((file) => SOURCE_FILE.test(file) && existsSync(file))
-  return found === undefined ? [] : [found]
-}
-
-function hasModifier(node: ts.Node, kind: ts.SyntaxKind): boolean {
-  return ts.canHaveModifiers(node) && (ts.getModifiers(node) ?? []).some((m) => m.kind === kind)
-}
-
-type FunctionNode = ts.FunctionDeclaration | ts.FunctionExpression | ts.ArrowFunction
 
 /** Why an exported function is not a safe endpoint. */
 function exportedFunctionViolations(name: string, fn: FunctionNode): string[] {
@@ -255,13 +178,6 @@ function serverActionViolations(file: string, source: string): string[] {
   return found
 }
 
-function sourceFiles(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true, recursive: true })
-    .filter((entry) => entry.isFile() && SOURCE_FILE.test(entry.name))
-    .filter((entry) => !TEST_FILE.test(entry.name))
-    .map((entry) => path.join(entry.parentPath, entry.name))
-}
-
 const sourceCache = new Map<string, string>()
 function read(file: string): string {
   const cached = sourceCache.get(file)
@@ -317,7 +233,6 @@ const isMcp = (file: string): boolean => file.startsWith(MCP_DIR + path.sep)
 /** A session read or the Google services: neither belongs where identity is a parameter. */
 const SESSION_OR_GOOGLE = /^@\/(?:auth|server\/services(?:\/.*)?)$/
 
-const allFiles = sourceFiles(SRC)
 const coreFiles = sourceFiles(CORE_DIR)
 const isLibMcp = (file: string): boolean => file.startsWith(LIB_MCP_DIR + path.sep)
 /** Where the MCP rules look: the tools, and the helpers written for them. */

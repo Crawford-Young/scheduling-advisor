@@ -9,7 +9,7 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // that rates a day shares (the Your days sheet, the yesterday card, the Today
 // card, the calendar's evening card). The note lives on the rating's row, so a
 // day with no rating shows no field and writes nothing; "Save note" sends the
-// text with the rating shown. Unsaved text survives leaving inside the app: when
+// text with the day's rating. Unsaved text survives leaving inside the app: when
 // the field unmounts (its sheet closes, an in-app navigation changes the page)
 // a note that differs from the saved one is saved. A hard reload or a closed
 // tab unmounts nothing, so text typed and not saved is lost there.
@@ -23,7 +23,20 @@ import { setDayRating } from '@/server/actions/day-ratings'
 // A host with a save of its own (the Today card's "Save check-in") does not
 // keep a second copy of the text: the field owns the draft, tells the host
 // whether it is unsaved (`onDirtyChange`), and the host's save sends it through
-// the field (`ref.flush`), the same write "Save note" makes.
+// the field (`ref.flush`), the same write "Save note" makes. That host shows a
+// rating as soon as it is picked, so it passes the pick as `rating` (the field
+// shows, and a first note goes out with its rating in the host's one write) and
+// what the server holds as `stored`: "Save note" and the save made on going
+// away carry only a stored rating, so neither saves a pick nobody pressed Save
+// for, and "Save note" is not offered until a rating is stored. It is told of
+// every rating write the host makes alone, a clear included (`ref.carry`). The
+// save made on going away waits for a write in flight that changes the rating
+// and goes out with the rating that write leaves the server holding; a write
+// that has landed counts from the moment it lands, whether or not the field
+// has rendered since, and a clear that landed is followed by nothing. A clear
+// the host carried takes with it the text the field held when it was sent: once
+// it lands that text is emptied, and only text changed since stays, unsaved,
+// beside a rating picked since. A refused clear changes nothing.
 
 /** The line a host announces once a note save landed. */
 export const NOTE_SAVED = 'Note saved.'
@@ -39,10 +52,29 @@ interface SentNote {
   readonly note: string | null
 }
 
+/** A write of the day's rating in flight: this field's own, or its host's. */
+interface Flight {
+  /** The rating it writes; null when it clears the day, and the note with it. */
+  readonly rating: DayRating | null
+  /** Whether it changes the rating the server holds; "Save note" never does. */
+  readonly moves: boolean
+  /** The note it carries when the schema takes it; null when it carries none. */
+  readonly note: SentNote | null
+  /** Whether the server took it. */
+  readonly landed: Promise<boolean>
+}
+
+/** A rating write that landed and that the host has not yet shown as `stored`. */
+interface Settled {
+  /** The rating the server holds since; null when the write cleared the day. */
+  readonly rating: DayRating | null
+}
+
 /** What the field holds at its last render, for the save made as it goes away. */
 interface Latest {
   readonly date: string
   readonly rating: DayRating | null
+  readonly stored: DayRating | null
   readonly draft: string
   /** The note the server holds, as far as this field knows. */
   readonly saved: string | null
@@ -70,6 +102,13 @@ export interface DayNoteFieldHandle {
    * when it saved, else the message to show. `onSaving` / `onSaved` stay quiet.
    */
   readonly flush: (rating: DayRating) => Promise<string | null>
+  /**
+   * The host's own write of `rating` alone (null clears the day) is in flight
+   * until `write` settles (null when it saved; a rejection reads as refused),
+   * so the save made on going away never puts the older rating back over it.
+   * A clear that lands empties the text the field held when this was called.
+   */
+  readonly carry: (rating: DayRating | null, write: Promise<string | null>) => void
 }
 
 export interface DayNoteFieldProps {
@@ -78,6 +117,11 @@ export interface DayNoteFieldProps {
   readonly date: string
   /** The day's rating as its host shows it; null hides the field and writes nothing. */
   readonly rating: DayRating | null
+  /**
+   * The rating the server holds, from a host that shows a pick before saving it;
+   * `rating` when left out. "Save note" and the save made on going away carry it.
+   */
+  readonly stored?: DayRating | null
   /** The day's saved private note, if any. */
   readonly note: string | null
   /** The day the label names: "Note for <subject> (optional)". */
@@ -98,6 +142,7 @@ export function DayNoteField({
   ref,
   date,
   rating,
+  stored = rating,
   note,
   subject,
   busy = false,
@@ -117,28 +162,43 @@ export function DayNoteField({
   // This field's own saved note, until the server's note moves: its echo must
   // not replace what has been typed since.
   const [ownNote, setOwnNote] = React.useState<SentNote | null>(null)
-  // The note went with its rating's row: the field empties, and the server's
-  // echo of that removal is this field's own.
+  // The host cleared the day: the note went with its rating's row, and the
+  // server's echo of that removal is this field's own. The field empties, except
+  // beside a rating picked since (one the server does not hold): there the text
+  // is settled where the clear lands (`carry`), which empties what the field
+  // held when the clear was sent and leaves only text changed since.
   const [seenCleared, setSeenCleared] = React.useState(cleared)
+  // The own note as this render leaves it: the cleared count and the server's
+  // emptied note can arrive together, and the second block judges the first's.
+  let own = ownNote
   if (cleared !== seenCleared) {
     setSeenCleared(cleared)
-    setDraft('')
-    setOwnNote({ note: null })
+    if (rating === null || rating === stored) setDraft('')
+    own = { note: null }
+    setOwnNote(own)
   }
   const waiting = saving || busy
   // Held while a write is in flight; judged when it lands.
   if (!waiting && note !== seenNote) {
     setSeenNote(note)
-    if (ownNote?.note !== note) setDraft(note ?? '')
+    if (own?.note !== note) setDraft(note ?? '')
+    own = null
     setOwnNote(null)
   }
-  // The note text of a save in flight, so going away mid-save does not send it twice.
-  const sending = React.useRef<SentNote | null>(null)
+  // The write in flight, so going away mid-save neither sends its text twice
+  // nor writes the rating it is replacing.
+  const flying = React.useRef<Flight | null>(null)
+  // The last write that changed the rating and landed, kept from the moment it
+  // lands until the host's `stored` moves: going away in between must not
+  // depend on a render that has not happened yet.
+  const settled = React.useRef<Settled | null>(null)
   // The note the server holds, as far as this field knows.
-  const saved = ownNote !== null ? ownNote.note : note
-  const latest = React.useRef<Latest>({ date, rating, draft, saved: note })
+  const saved = own !== null ? own.note : note
+  const latest = React.useRef<Latest>({ date, rating, stored, draft, saved: note })
   React.useEffect(() => {
-    latest.current = { date, rating, draft, saved }
+    // The host's `stored` moved: it is the newer word on what the server holds.
+    if (stored !== latest.current.stored) settled.current = null
+    latest.current = { date, rating, stored, draft, saved }
   })
   // Text the schema refuses counts as unsaved: sending it shows the server's reason.
   const typed = dayNoteSchema.safeParse(draft)
@@ -146,19 +206,34 @@ export function DayNoteField({
   React.useEffect(() => {
     onDirtyChange?.(dirty)
   }, [dirty, onDirtyChange])
-  // Going away (the sheet closes, the page changes) with unsaved text saves it.
+  // Going away (the sheet closes, the page changes) with unsaved text saves it,
+  // with the rating the server holds: never a pick that was not saved.
   React.useEffect(() => {
     const held = latest
-    const inFlight = sending
+    const inFlight = flying
+    const lastLanded = settled
     return () => {
       const last = held.current
       const parsed = dayNoteSchema.safeParse(last.draft)
       if (last.rating === null || !parsed.success) return
-      const known = inFlight.current !== null ? inFlight.current.note : last.saved
+      const flight = inFlight.current
+      const known = flight !== null && flight.note !== null ? flight.note.note : last.saved
       if (parsed.data === known) return
-      const request = setDayRating({ date: last.date, rating: last.rating, note: last.draft })
-      // Nothing is left to show a failure in; it must not surface as an unhandled rejection.
-      void request.catch(() => null)
+      const leave = (withRating: DayRating | null): void => {
+        if (withRating === null) return
+        const request = setDayRating({ date: last.date, rating: withRating, note: last.draft })
+        // Nothing is left to show a failure in; it must not surface as an unhandled rejection.
+        void request.catch(() => null)
+      }
+      // A rating write that landed since the last render, else the host's
+      // `stored`. A clear that landed took the note with it: nothing follows it.
+      const serverRating = (): DayRating | null =>
+        lastLanded.current !== null ? lastLanded.current.rating : last.stored
+      // "Save note" in flight changes no rating, so this write need not wait.
+      if (flight === null || !flight.moves) return leave(serverRating())
+      // A write in flight is changing the rating: which one the server holds is
+      // known once it lands, and this write goes after it.
+      void flight.landed.then((landed) => leave(landed ? flight.rating : serverRating()))
     }
   }, [])
 
@@ -166,19 +241,59 @@ export function DayNoteField({
   // (aria-disabled), so a second press arrives and must find the first one.
   const writing = React.useRef(false)
 
+  /**
+   * Holds a write of `carried` as in flight until it settles (null when it
+   * saved); resolves to whether the server took it.
+   */
+  function track(
+    carried: DayRating | null,
+    sent: SentNote | null,
+    write: Promise<string | null>,
+  ): Promise<boolean> {
+    const before = settled.current !== null ? settled.current.rating : stored
+    const moves = carried !== before
+    const landed = write.then(
+      (failure) => {
+        const took = failure === null
+        // Recorded first of all, ahead of the host's own handling of the write.
+        if (took && moves) settled.current = { rating: carried }
+        return took
+      },
+      // A write that throws was not taken.
+      () => false,
+    )
+    const flight: Flight = { rating: carried, moves, note: sent, landed }
+    flying.current = flight
+    // A later write may have taken its place by the time this one settles.
+    void landed.then(() => {
+      if (flying.current === flight) flying.current = null
+    })
+    return landed
+  }
+
+  /** The host's own write of `current` alone; null clears the day. */
+  function carry(current: DayRating | null, write: Promise<string | null>): void {
+    const landed = track(current, null, write)
+    if (current !== null) return
+    // A clear takes the note and with it the text the field holds now. Text
+    // changed by the time it lands was typed beside a rating picked since.
+    const taken = draft
+    void landed.then((took) => {
+      if (took) setDraft((text) => (text === taken ? '' : text))
+    })
+  }
+
   /** The one note write: null when it saved, else the message to show. */
   function send(current: DayRating): Promise<string | null> {
     // The typed text stays in the field whether or not the save lands. Text the
     // schema refuses still goes to the server, whose reason is then shown.
     const sent = typed.success ? { note: typed.data } : null
-    sending.current = sent
     writing.current = true
     setSaving(true)
     // A thrown action (network) reads as a failed write, never a crash.
-    return setDayRating({ date, rating: current, note: draft })
+    const write = setDayRating({ date, rating: current, note: draft })
       .catch(() => null)
       .then((result: { data: unknown } | { error: unknown } | null) => {
-        sending.current = null
         writing.current = false
         setSaving(false)
         if (result === null) return NOTE_FAILED
@@ -186,6 +301,8 @@ export function DayNoteField({
         setOwnNote(sent)
         return null
       })
+    void track(current, sent, write)
+    return write
   }
 
   function save(current: DayRating): void {
@@ -194,7 +311,7 @@ export function DayNoteField({
     void send(current).then(onSaved)
   }
 
-  React.useImperativeHandle(ref, () => ({ flush: send }))
+  React.useImperativeHandle(ref, () => ({ flush: send, carry }))
 
   if (rating === null) return null
   return (
@@ -221,19 +338,22 @@ export function DayNoteField({
       >
         {charactersLeft(draft)}
       </p>
-      {/* aria-disabled, not disabled: a natively disabled button drops its focus
+      {/* Offered once the server holds a rating to send the note with.
+          aria-disabled, not disabled: a natively disabled button drops its focus
           to <body>. `save` is a no-op while a write runs. */}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
-        aria-busy={waiting}
-        aria-disabled={waiting}
-        onClick={() => save(rating)}
-      >
-        Save note
-      </Button>
+      {stored !== null && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          className="min-h-11 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 aria-disabled:hover:bg-transparent"
+          aria-busy={waiting}
+          aria-disabled={waiting}
+          onClick={() => save(stored)}
+        >
+          Save note
+        </Button>
+      )}
     </div>
   )
 }

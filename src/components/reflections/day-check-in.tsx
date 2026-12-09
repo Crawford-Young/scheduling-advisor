@@ -48,13 +48,20 @@ import { logCheckInMeasures } from '@/server/actions/check-in-measures'
 // linked to a goal asks for that goal's values (cybond-specs#39), written
 // after the answers save, one write per event.
 //
-// Once today's rating is saved, its optional private note sits beside it
-// (DayNoteField, its own "Save note"): the note is the owner's alone and is
-// never part of the hand-off to Cy, which starts a chat with no arguments. A
-// note save and the card's own save wait for each other. The field owns the
+// As soon as a rating is picked, its optional private note sits beside it
+// (DayNoteField): the note is the owner's alone and is never part of the
+// hand-off to Cy, which starts a chat with no arguments. The field owns the
 // typed text; text not yet saved counts as a change here, and "Save check-in"
-// sends it through the field in the rating's one write. A cleared rating,
-// saved or not, hides the field, so no note write can bring the day back.
+// sends it through the field in the rating's one write, so a first note and
+// its rating are one press and one write. The field's own "Save note" is
+// offered once a rating is stored and carries that stored rating; it and the
+// card's own save wait for each other. A cleared rating, saved or not, hides
+// the field, and the field is told of a clear being saved like any other rating
+// write, so the save it makes on going away waits for that clear and writes
+// nothing once it landed, whatever was picked or typed since. While the card
+// stays, a clear that lands takes the text the field held when the clear was
+// saved (the note, edited or not), so a rating picked before its answer came
+// back is saved alone; only text changed since stays beside that pick.
 
 const SAVE_FAILED = 'Failed to save check-in'
 const MEASURES_FAILED = 'Checked in, but the goal values did not save. Try again.'
@@ -63,7 +70,6 @@ const NOTHING_ANSWERED = "Rate today, or choose Did or Didn't for an event."
 const NOTHING_RATED = 'Choose a rating for today.'
 const NOTHING_NEW = 'Nothing new to save.'
 const RATING_LABEL = 'How was today?'
-const NOTE_NEEDS_SAVE = 'Save the check-in to add a note for today.'
 const START_FAILED = 'Could not start the chat. Try again.'
 const NO_TOKENS_MESSAGE = 'You are out of tokens, so Cy cannot chat right now.'
 
@@ -315,9 +321,6 @@ export function DayCheckIn({
   const rating = ratingOf(ratingDraft)
   const storedRating = ratingOf(ratingSaved)
   const ratingDirty = rating !== storedRating
-  // The note's write carries a rating, so the field is told the rating is gone
-  // as soon as it is cleared here, before that clear is saved.
-  const noteRating = rating === null ? null : storedRating
 
   function fieldsOf(event: DayReflectionEvent): readonly CheckInMeasureField[] {
     return measureFields[event.id] ?? NO_FIELDS
@@ -408,7 +411,14 @@ export function DayCheckIn({
     if (noteDirty && rating !== null && noteField.current !== null) {
       return noteField.current.flush(rating)
     }
-    return ratingDirty ? writeRating(date, rating) : null
+    if (!ratingDirty) return null
+    const write = writeRating(date, rating)
+    // The field is told, so text typed while this is in flight and saved on
+    // going away goes with the new rating, not the one being replaced, and
+    // with nothing after a clear; a clear that lands also empties the text the
+    // field holds now.
+    noteField.current?.carry(rating, write)
+    return write
   }
 
   /** Saves the answered drafts, a changed rating and typed note text; true on success, else the error is shown. */
@@ -580,14 +590,17 @@ export function DayCheckIn({
           onChange={(value) => setRatingDraft({ date, value })}
           onClear={() => setRatingDraft({ date, value: null })}
         />
-        {/* The note hangs off the saved rating's row, so the field follows the
-            saved rating; keyed by day, and mounted around a cleared rating
-            (saved or not) so going away never brings the day back. */}
+        {/* The field shows for the rating picked, so a first note is saved with
+            it by "Save check-in"; the note's own writes carry the stored rating.
+            Keyed by day, and mounted around a cleared rating (told as soon as
+            it is cleared here, saved or not) and told of each rating write, so
+            going away never brings a cleared day back. */}
         <DayNoteField
           key={date}
           ref={noteField}
           date={date}
-          rating={noteRating}
+          rating={rating}
+          stored={storedRating}
           note={note}
           subject="today"
           busy={pending}
@@ -596,9 +609,6 @@ export function DayCheckIn({
           onSaved={noteSaveLanded}
           onDirtyChange={setNoteDirty}
         />
-        {storedRating === null && rating !== null && (
-          <p className="text-muted-foreground text-sm">{NOTE_NEEDS_SAVE}</p>
-        )}
         <p aria-live="polite" className="text-muted-foreground text-sm empty:hidden">
           {storedRating !== null && noteStatus}
         </p>
