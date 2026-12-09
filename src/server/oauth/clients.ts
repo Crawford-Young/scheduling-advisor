@@ -1,0 +1,49 @@
+import type { RateLimitOutcome } from '@/lib/rate-limit-guard'
+import { fetchClientMetadata, isCimdClientId } from './cimd'
+import { cimdFetchLimit } from './limits'
+import { findClient, upsertCimdClient, type CimdClientInput, type OAuthClient } from './store'
+
+// The one way to turn a `client_id` into a client (design §2.2,
+// docs/agents/mcp-oauth.md). A plain server-only module. A DCR client is a
+// stored row. A CIMD client is a stored row while its metadata is fresh;
+// otherwise its document is fetched again behind the per-host limiter (fails
+// closed) and the SSRF guard (cimd.ts), and upserted. A stale row is never
+// answered after a refused refetch: the client is unknown until a fetch works.
+
+export interface ResolveClientDeps {
+  readonly findClient: (id: string) => Promise<OAuthClient | null>
+  readonly upsertCimdClient: (input: CimdClientInput) => Promise<OAuthClient>
+  readonly fetchClientMetadata: (clientId: string) => Promise<CimdClientInput | null>
+  readonly cimdFetchLimit: (host: string) => Promise<RateLimitOutcome>
+  readonly now: () => Date
+}
+
+export const DEFAULT_RESOLVE_CLIENT_DEPS: ResolveClientDeps = Object.freeze({
+  findClient,
+  upsertCimdClient,
+  fetchClientMetadata,
+  cimdFetchLimit,
+  now: () => new Date(),
+})
+
+function isUsable(client: OAuthClient, now: Date): boolean {
+  if (client.kind === 'dcr') return true
+  return client.metadataExpiresAt !== null && client.metadataExpiresAt > now
+}
+
+/**
+ * The client `clientId` names, or null when it is unknown, its metadata cannot
+ * be fetched, or the fetch is limited. A store failure throws to the caller.
+ */
+export async function resolveClient(
+  clientId: string,
+  deps: ResolveClientDeps = DEFAULT_RESOLVE_CLIENT_DEPS,
+): Promise<OAuthClient | null> {
+  const stored = await deps.findClient(clientId)
+  if (stored !== null && isUsable(stored, deps.now())) return stored
+  if (!isCimdClientId(clientId)) return null
+  if ((await deps.cimdFetchLimit(new URL(clientId).hostname)) !== 'ok') return null
+  const metadata = await deps.fetchClientMetadata(clientId)
+  if (metadata === null) return null
+  return deps.upsertCimdClient(metadata)
+}

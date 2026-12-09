@@ -53,6 +53,18 @@ const PUBLIC_PATHS = [
   '/icons/icon-192.png',
   '/icons/maskable-512.png',
   '/apple-icon.png',
+  // The MCP authorization server (cybond-specs#37): machine clients with no
+  // session. Discovery, the token, revoke and register endpoints, and the MCP
+  // route answer for themselves (a bearer client needs a 401 challenge, not a
+  // redirect to /login); the authorize page calls auth() itself.
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-protected-resource/api/mcp',
+  '/.well-known/oauth-authorization-server',
+  '/oauth/authorize',
+  '/api/oauth/token',
+  '/api/oauth/revoke',
+  '/api/oauth/register',
+  '/api/mcp',
 ]
 
 const PROTECTED_PATHS = [
@@ -78,6 +90,11 @@ const PROTECTED_PATHS = [
   '/api/feedback',
   '/api/client-errors/extra',
   '/api/client-errors-not',
+  // Only the exact MCP route and the oauth/ subtree are let through.
+  '/api/mcp/extra',
+  '/api/mcpx',
+  '/api/oauth',
+  '/api/oauthx/token',
 ]
 
 function matches(pathname: string): boolean {

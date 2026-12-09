@@ -40,8 +40,11 @@ export const config = {
   matcher: [
     '/(calendar|chat|events|friends|goals|me|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
     // Every API route except the public browser-error sink, which signed-out
-    // visitors post to. Excluded here rather than exempted in the handler, so
-    // Auth.js never does a session lookup for it.
-    '/api/((?!client-errors$).*)',
+    // visitors post to, and the MCP route and OAuth endpoints, whose machine
+    // clients have no session and must get an OAuth answer, not a /login
+    // redirect. Excluded here rather than exempted in the handler, so Auth.js
+    // never does a session lookup for them. `/.well-known/*` and
+    // `/oauth/authorize` are not listed above, so they stay out too.
+    '/api/((?!client-errors$|mcp$|oauth/).*)',
   ],
 }

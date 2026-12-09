@@ -57,7 +57,12 @@ function isAllowedClientUri(uri: string): boolean {
  */
 export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMetadata {
   const uris = raw.redirect_uris
-  if (uris.length === 0 || uris.length > MAX_REDIRECT_URIS || !uris.every(isAllowedRedirectUri)) {
+  const [firstUri] = uris
+  if (
+    firstUri === undefined ||
+    uris.length > MAX_REDIRECT_URIS ||
+    !uris.every(isAllowedRedirectUri)
+  ) {
     return { ok: false, error: 'invalid_redirect_uri' }
   }
   const name = sanitizeClientName(raw.client_name ?? '')
@@ -70,7 +75,7 @@ export function checkedClientMetadata(raw: RawClientMetadata): CheckedClientMeta
   return {
     ok: true,
     metadata: {
-      clientName: name === '' ? redirectHostOf(uris[0]) : name,
+      clientName: name === '' ? redirectHostOf(firstUri) : name,
       redirectUris: [...uris],
       clientUri,
     },

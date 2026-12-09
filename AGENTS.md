@@ -25,6 +25,7 @@ Next.js App Router (Server Components first), TypeScript strict, Tailwind with t
 - `src/server/core/*` takes the caller's `userId` as an argument: plain modules, never `'use server'`, never client-reachable, and no `'use server'` export takes a `userId`. Full rule: `docs/agents/mcp-core.md`.
 - No model-written markup ever reaches the DOM (exercise diagrams): `docs/agents/sessions-and-check-ins.md`.
 - OAuth tokens are encrypted at rest; secrets go in POST bodies, never URLs: `docs/agents/auth-and-google.md`.
+- MCP access and refresh tokens and authorization codes are stored only as SHA-256 hashes, and `src/server/oauth/*` is plain server-only, never `'use server'`: `docs/agents/mcp-oauth.md`.
 - This repo is public: no strategy, pricing or market reasoning in code, docs, commits or PRs.
 
 ## Topic index — read the file before touching its area
@@ -46,4 +47,5 @@ Each file holds the original bullets for its area, word for word. Read the one t
 - Before touching token deals: the `promotions`/`promotion_grants` tables, signup grants and the sign-in heal, the redeem action and form, the deal note in the first run or chat, or `scripts/db/promotions.mjs`: read `docs/agents/promotions.md`.
 - Before touching Stripe redirects, error reporting, `/api/client-errors`, or hosting and the GCP move: read `docs/agents/hosting-and-errors.md`.
 - Before touching `src/server/core` (the userId-parameter create/update/delete logic behind the events, series and "All in series" actions, and the day check-in and day rating writes), `src/server/session-user.ts`, or the MCP server: read `docs/agents/mcp-core.md`.
+- Before touching the MCP OAuth authorization server (`src/server/oauth`: tokens and their hashes, codes and PKCE, the token, revoke and register endpoints, CIMD fetches and `resolveClient`, DCR, the OAuth limiters, discovery under `src/app/.well-known`, `src/app/api/oauth`, log redaction in `src/lib/log-redact.ts`) or the proxy matcher's OAuth exemptions: read `docs/agents/mcp-oauth.md`.
 - Before touching the Cy eval harness (`evals/cy/` and `just cy-eval`: case format, request builder, model client, command line, spend ledger, cap, lock and block, circuit breaker, runner, grading, rubric), the owner-run chat export (`just cy-eval-export`, `chat-export.ts`: what it reads, the scrub rules, the manual pass) or the pure chat request modules it reuses (`tool-definitions.ts`, `request-parts.ts`, `context-format.ts`, `modes/advisor-core.ts`): read `docs/agents/cy-eval.md`.

@@ -186,10 +186,11 @@ async function fetchDocument(clientId: string, deps: CimdDeps): Promise<CimdClie
   const url = new URL(clientId)
   const response = await withDeadline(async (signal) => {
     const addresses = await deps.resolve(url.hostname)
-    if (addresses.length === 0 || addresses.some(isBlockedAddress)) {
+    const [address] = addresses
+    if (address === undefined || addresses.some(isBlockedAddress)) {
       refuse('host resolves to a blocked address')
     }
-    return deps.transport({ url, address: addresses[0], maxBytes: CIMD_MAX_BYTES, signal })
+    return deps.transport({ url, address, maxBytes: CIMD_MAX_BYTES, signal })
   })
   const parsed = documentSchema.safeParse(documentOf(response))
   if (!parsed.success) refuse('document does not match the schema')
