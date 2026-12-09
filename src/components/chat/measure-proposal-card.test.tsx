@@ -1,0 +1,217 @@
+import * as React from 'react'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { axe } from 'jest-axe'
+import { MeasureProposalCard } from './measure-proposal-card'
+import { logMeasureEntry } from '@/server/actions/measures'
+import type { MeasureEntryProposal } from '@/lib/chat/measure-proposal'
+
+vi.mock('@/lib/ui', () => ({
+  Card: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  CardContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  Badge: ({ children, className }: { children: React.ReactNode; className?: string }) => (
+    <span className={className}>{children}</span>
+  ),
+  Button: ({ children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+    <button {...rest}>{children}</button>
+  ),
+  Input: (props: React.InputHTMLAttributes<HTMLInputElement>) => <input {...props} />,
+}))
+
+vi.mock('@/server/actions/measures', () => ({ logMeasureEntry: vi.fn() }))
+
+const logMeasureEntryMock = vi.mocked(logMeasureEntry)
+
+const MEASURE_ID = '3b9f1c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const THEMES = ['light', 'dark'] as const
+
+function proposal(overrides: Partial<MeasureEntryProposal> = {}): MeasureEntryProposal {
+  return {
+    measureId: MEASURE_ID,
+    measureName: 'Body weight',
+    value: 79.4,
+    unit: 'kg',
+    date: '2027-02-14',
+    amount: '79.4 kg',
+    ...overrides,
+  }
+}
+
+describe('MeasureProposalCard', () => {
+  beforeEach(() => {
+    logMeasureEntryMock.mockReset()
+    logMeasureEntryMock.mockResolvedValue({ data: { id: 'entry-1' } })
+  })
+
+  afterEach(() => {
+    document.documentElement.classList.remove('dark')
+  })
+
+  it('shows the measure name, the value with its unit and the day', () => {
+    render(<MeasureProposalCard proposal={proposal()} />)
+    expect(screen.getByText('Body weight')).toBeInTheDocument()
+    expect(screen.getByText('79.4 kg')).toBeInTheDocument()
+    expect(screen.getByText('Feb 14, 2027')).toBeInTheDocument()
+  })
+
+  it('writes nothing by being shown', () => {
+    render(<MeasureProposalCard proposal={proposal()} append={vi.fn()} />)
+    expect(logMeasureEntryMock).not.toHaveBeenCalled()
+  })
+
+  it('renders every field as text, never as markup', () => {
+    const { container } = render(
+      <MeasureProposalCard
+        proposal={proposal({
+          measureName: '<img src=x onerror=alert(1)>',
+          amount: '<b>79.4</b> kg',
+        })}
+      />,
+    )
+    expect(screen.getByText('<img src=x onerror=alert(1)>')).toBeInTheDocument()
+    expect(screen.getByText('<b>79.4</b> kg')).toBeInTheDocument()
+    expect(container.querySelector('img')).toBeNull()
+    expect(container.querySelector('b')).toBeNull()
+  })
+
+  it('Confirm logs the entry through the server action as a Cy entry, with no user id', async () => {
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm: Log 79.4 kg for Body weight' }))
+    await screen.findByText('Logged')
+    expect(logMeasureEntryMock).toHaveBeenCalledTimes(1)
+    expect(logMeasureEntryMock).toHaveBeenCalledWith({
+      measureId: MEASURE_ID,
+      value: 79.4,
+      unit: 'kg',
+      date: '2027-02-14',
+      source: 'cy',
+    })
+    expect(append).toHaveBeenCalledWith({
+      role: 'user',
+      content: '[CONFIRMED] Logged 79.4 kg for Body weight on 2027-02-14',
+    })
+    expect(screen.queryByRole('button', { name: /confirm/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /deny/i })).toBeNull()
+  })
+
+  it('sends no unit for a measure that takes none', async () => {
+    render(
+      <MeasureProposalCard
+        proposal={proposal({
+          measureName: 'Push-ups',
+          value: 12,
+          unit: undefined,
+          amount: '12 reps',
+        })}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await screen.findByText('Logged')
+    expect(logMeasureEntryMock).toHaveBeenCalledWith({
+      measureId: MEASURE_ID,
+      value: 12,
+      date: '2027-02-14',
+      source: 'cy',
+    })
+  })
+
+  it('cannot be confirmed twice while the first write is in flight', async () => {
+    let resolve: (value: { data: { id: string } }) => void = () => undefined
+    logMeasureEntryMock.mockReturnValue(new Promise((done) => (resolve = done)))
+    render(<MeasureProposalCard proposal={proposal()} />)
+    const confirm = screen.getByRole('button', { name: /confirm/i })
+    fireEvent.click(confirm)
+    await waitFor(() => expect(confirm).toBeDisabled())
+    expect(screen.getByRole('button', { name: /deny/i })).toBeDisabled()
+    fireEvent.click(confirm)
+    resolve({ data: { id: 'entry-1' } })
+    await screen.findByText('Logged')
+    expect(logMeasureEntryMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('Deny writes nothing and sends the reason', () => {
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Deny: Log 79.4 kg for Body weight' }))
+    fireEvent.change(screen.getByPlaceholderText('Why not? (optional)'), {
+      target: { value: 'it was 80.1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(screen.getByText('Declined')).toBeInTheDocument()
+    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY] reason: it was 80.1' })
+    expect(logMeasureEntryMock).not.toHaveBeenCalled()
+  })
+
+  it('Deny with no reason sends a bare [DENY]', () => {
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(append).toHaveBeenCalledWith({ role: 'user', content: '[DENY]' })
+    expect(logMeasureEntryMock).not.toHaveBeenCalled()
+  })
+
+  it('Cancel returns to the pending card with the reason cleared', () => {
+    render(<MeasureProposalCard proposal={proposal()} />)
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    fireEvent.change(screen.getByPlaceholderText('Why not? (optional)'), {
+      target: { value: 'typo' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: /confirm/i })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+    expect(screen.getByPlaceholderText('Why not? (optional)')).toHaveValue('')
+  })
+
+  it("shows the action's refusal, appends nothing and offers a retry", async () => {
+    logMeasureEntryMock.mockResolvedValueOnce({ error: 'Measure not found' })
+    const append = vi.fn()
+    render(<MeasureProposalCard proposal={proposal()} append={append} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Measure not found')
+    expect(append).not.toHaveBeenCalled()
+    expect(screen.queryByText('Logged')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await screen.findByText('Logged')
+    expect(logMeasureEntryMock).toHaveBeenCalledTimes(2)
+    expect(append).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a plain line when the refusal is not a sentence (a field error map)', async () => {
+    logMeasureEntryMock.mockResolvedValueOnce({ error: { fieldErrors: { value: ['Too big'] } } })
+    render(<MeasureProposalCard proposal={proposal()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
+  })
+
+  it('works with no append handler', async () => {
+    render(<MeasureProposalCard proposal={proposal()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByText('Logged')).toBeInTheDocument()
+  })
+
+  it.each(THEMES)(
+    'has no axe violations while pending, while denying, on an error and once logged (%s)',
+    async (theme) => {
+      document.documentElement.classList.toggle('dark', theme === 'dark')
+      logMeasureEntryMock.mockResolvedValueOnce({ error: 'Too many requests' })
+      render(
+        <main>
+          <MeasureProposalCard proposal={proposal()} />
+        </main>,
+      )
+      expect(await axe(document.body)).toHaveNoViolations()
+      fireEvent.click(screen.getByRole('button', { name: /deny/i }))
+      expect(await axe(document.body)).toHaveNoViolations()
+      fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+      await screen.findByRole('alert')
+      expect(await axe(document.body)).toHaveNoViolations()
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      await screen.findByText('Logged')
+      expect(await axe(document.body)).toHaveNoViolations()
+    },
+  )
+})

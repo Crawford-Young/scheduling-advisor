@@ -1113,6 +1113,23 @@ export async function seedLongConversation(userId: string): Promise<string> {
   return id
 }
 
+/** Title of the conversation `seedShortConversation` inserts. */
+export const SHORT_CONVERSATION_TITLE = 'Logging my numbers'
+
+/**
+ * A general conversation for `userId` with one exchange, short enough that a
+ * card Cy draws next stays on screen. Returns the conversation id;
+ * `deleteUser` removes it with the user.
+ */
+export async function seedShortConversation(userId: string): Promise<string> {
+  const id = randomUUID()
+  await db
+    .insert(schema.conversations)
+    .values({ id, userId, type: 'general', title: SHORT_CONVERSATION_TITLE })
+  await recordChatExchange(id, 'Can you keep my log up to date?', 'Yes. Tell me a number.')
+  return id
+}
+
 /** Titles of the events `seedReflectionUser` puts on today, in time order. */
 export const REFLECTION_EVENT_TITLES = {
   walk: 'Reflection morning walk',
@@ -1467,6 +1484,28 @@ export async function deleteMeasure(userId: string, measureId: string): Promise<
 /** How many measure entries a user has. */
 export async function measureEntryCount(userId: string): Promise<number> {
   return db.$count(schema.measureEntries, eq(schema.measureEntries.userId, userId))
+}
+
+/** One `measure_entries` row as a spec reads it back. */
+export interface StoredMeasureEntry {
+  readonly measureId: string
+  readonly value: number
+  readonly localDate: string
+  readonly source: string
+}
+
+/** A user's measure entries, oldest first. */
+export async function measureEntriesOf(userId: string): Promise<StoredMeasureEntry[]> {
+  return db
+    .select({
+      measureId: schema.measureEntries.measureId,
+      value: schema.measureEntries.value,
+      localDate: schema.measureEntries.localDate,
+      source: schema.measureEntries.source,
+    })
+    .from(schema.measureEntries)
+    .where(eq(schema.measureEntries.userId, userId))
+    .orderBy(asc(schema.measureEntries.createdAt))
 }
 
 /** How many goal, measure and target rows a user has. */

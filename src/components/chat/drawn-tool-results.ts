@@ -1,8 +1,11 @@
+import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
+
 /**
  * The tool outputs `ToolResultRenderer` draws. Every other tool output (the
  * read tools `getWeekSchedule`/`getHabits` and the write tools
  * `createEvent(s)`/`updateEvent`/`deleteEvent`) only feeds the model and
- * renders as nothing. A plain module, so the message list can ask without
+ * renders as nothing; a `proposeMeasureEntry` output is drawn only when it is
+ * a proposal, never when the tool refused. A plain module, so the message list can ask without
  * pulling in the renderer's card and server-action imports; the renderer gates
  * on the same predicate, so the two cannot drift.
  */
@@ -25,7 +28,10 @@ const DRAWN_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...DRAWN_CARD_TOOL_NAMES,
 ])
 
-/** Whether `ToolResultRenderer` draws anything for an output of this tool. */
-export function rendersToolResult(toolName: string): boolean {
+export const MEASURE_PROPOSAL_TOOL_NAME = 'proposeMeasureEntry'
+
+/** Whether `ToolResultRenderer` draws anything for this output of this tool. */
+export function rendersToolResult(toolName: string, result?: unknown): boolean {
+  if (toolName === MEASURE_PROPOSAL_TOOL_NAME) return parseMeasureProposal(result) !== null
   return DRAWN_TOOL_NAMES.has(toolName)
 }

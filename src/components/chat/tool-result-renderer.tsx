@@ -11,7 +11,13 @@ import {
 } from '@/components/chat/event-proposal-card'
 import { DayProposalPreview } from '@/components/chat/day-proposal-preview'
 import { useDayEvents } from '@/components/chat/use-day-events'
-import { rendersToolResult, type DrawnCardToolName } from '@/components/chat/drawn-tool-results'
+import { MeasureProposalCard } from '@/components/chat/measure-proposal-card'
+import {
+  MEASURE_PROPOSAL_TOOL_NAME,
+  rendersToolResult,
+  type DrawnCardToolName,
+} from '@/components/chat/drawn-tool-results'
+import { parseMeasureProposal } from '@/lib/chat/measure-proposal'
 import type { DayOfWeek } from '@/lib/chat/weekdays'
 import { ActivityCard, type CalendarEvent as LibraryCalendarEvent } from '@/lib/ui'
 import { ClientWeekCalendar } from '@/components/calendar/client-week-calendar'
@@ -302,6 +308,13 @@ export function ToolResultRenderer({
   onEventResolved,
   inlineDayPreview,
 }: ToolResultRendererProps): React.JSX.Element | null {
+  if (toolInvocation.toolName === MEASURE_PROPOSAL_TOOL_NAME) {
+    // Parsed, never cast: a tool error or any other shape draws nothing (the
+    // predicate below reads the same parse), and the fields render as text.
+    const proposal = parseMeasureProposal(toolInvocation.result)
+    return proposal === null ? null : <MeasureProposalCard proposal={proposal} append={append} />
+  }
+
   // The message list hides a row by the same predicate, so it gates here too.
   if (!rendersToolResult(toolInvocation.toolName)) return null
 
