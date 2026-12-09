@@ -1,4 +1,12 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
 import path from 'node:path'
 import { z } from 'zod'
 import type { ModelPrice } from './config'
@@ -309,6 +317,34 @@ export function readLedger(options: LedgerOptions): LedgerView {
   }
 }
 
+/** Writes `text`, if any, through an open file or directory, syncs it to the disk and closes it. */
+function syncAndClose(handle: number, text?: string): void {
+  try {
+    if (text !== undefined) writeFileSync(handle, text)
+    fsyncSync(handle)
+  } finally {
+    closeSync(handle)
+  }
+}
+
+/**
+ * Replaces `filePath` with `text` so that a crash or power loss leaves either
+ * the old file or the new one, never a short one: the temp file is synced to
+ * disk before the rename, and the directory after it so the rename itself is
+ * on disk. A temp file that cannot be synced is not renamed.
+ */
+function writeDurably(filePath: string, text: string): void {
+  const tmpPath = `${filePath}${TMP_SUFFIX}`
+  syncAndClose(openSync(tmpPath, 'w'), text)
+  renameSync(tmpPath, filePath)
+  try {
+    syncAndClose(openSync(path.dirname(filePath), 'r'))
+  } catch {
+    // Not every platform lets a directory be opened or synced (Windows
+    // refuses): the rename has happened either way, so this is best effort.
+  }
+}
+
 /**
  * The ledger of a spending run. Takes the directory's lock first and holds it
  * until `close`; throws if another run holds it or the file fails its checks.
@@ -353,9 +389,7 @@ export function openLedger(options: LedgerOptions): SpendLedger {
       entries,
       ...(blocked ? { blocked } : {}),
     }
-    const tmpPath = `${filePath}${TMP_SUFFIX}`
-    writeFileSync(tmpPath, JSON.stringify(body, null, 2))
-    renameSync(tmpPath, filePath)
+    writeDurably(filePath, JSON.stringify(body, null, 2))
     unwritten = false
   }
 

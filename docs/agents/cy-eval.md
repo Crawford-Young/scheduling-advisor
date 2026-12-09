@@ -40,7 +40,7 @@ Exit codes:
 
 One directory is one budget: the ledger in it counts everything `measure`, `sweep` and `grade` spent there, and the cap, the lock and the block are all per directory. A second directory is a second budget.
 
-- `ledger.json` (version 2; money in whole micro-dollars; written to `ledger.json.tmp` and renamed after every reserve and settle):
+- `ledger.json` (version 2; money in whole micro-dollars; written to `ledger.json.tmp`, synced to disk, renamed, and the directory synced where the platform allows, after every reserve and settle):
   - `version`: `2`. `capMicroUsd`: the cap in force. `spentMicroUsd`: must equal the sum of the entries, or the file is refused.
   - `open`: reservations not yet settled, each `id`, `model`, `label` (the task key), `worstCaseMicroUsd`.
   - `entries`: one per settled request: `id`, `model`, `label`, `costMicroUsd`, `basis` (`usage`: priced from reported tokens; `worst-case`: the reservation was charged), and where they apply `reason` (why the worst case was charged), `usage` (`inputTokens`, `outputTokens`, `cacheReadTokens`, `cacheWriteTokens`), `overReservation: true` with `reservedMicroUsd`.

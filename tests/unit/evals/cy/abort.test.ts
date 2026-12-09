@@ -26,8 +26,12 @@ const fsControl = vi.hoisted(() => ({
   failRename: (): boolean => false,
   /** Decides, per call, whether an `appendFileSync` fails. */
   failAppend: (): boolean => false,
+  /** Decides, per call, whether an `fsyncSync` fails. */
+  failFsync: (): boolean => false,
   /** Called when an injected failure is thrown. */
   onFail: (): void => undefined,
+  /** The syncs and renames made, in order. */
+  calls: [] as string[],
 }))
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -39,7 +43,13 @@ vi.mock('node:fs', async (importOriginal) => {
         fsControl.onFail()
         throw new Error('EPERM: rename refused (test)')
       }
+      fsControl.calls.push('rename')
       return actual.renameSync(...args)
+    },
+    fsyncSync: (handle: number) => {
+      if (fsControl.failFsync()) throw new Error('EIO: fsync refused (test)')
+      fsControl.calls.push('fsync')
+      return actual.fsyncSync(handle)
     },
     appendFileSync: (...args: Parameters<typeof actual.appendFileSync>) => {
       if (fsControl.failAppend()) {
@@ -129,7 +139,9 @@ function harness(): {
 beforeEach(() => {
   fsControl.failRename = () => false
   fsControl.failAppend = () => false
+  fsControl.failFsync = () => false
   fsControl.onFail = () => undefined
+  fsControl.calls.length = 0
 })
 
 describe('runTasks when a write outside a request throws', () => {
@@ -327,6 +339,42 @@ describe('a reservation is settled once and never sent unwritten', () => {
     const next = readLedger({ ...OPTIONS, filePath: h.filePath })
     expect(next.spentUsd).toBe(held)
     expect(next.entries.at(-1)).toMatchObject({ id: 'r1', reason: 'left open by an earlier run' })
+  })
+})
+
+describe('the ledger file is synced to disk around its rename', () => {
+  it('syncs the temp file before the rename and the directory after it', () => {
+    const h = harness()
+    fsControl.calls.length = 0
+    expect(h.ledger.reserve('m', 'a', 10, 10)).not.toBeNull()
+    expect(fsControl.calls).toEqual(['fsync', 'rename', 'fsync'])
+    expect(existsSync(`${h.filePath}.tmp`)).toBe(false)
+    h.ledger.close()
+  })
+
+  it('does not rename a temp file it could not sync: the write fails and blocks', () => {
+    const h = harness()
+    fsControl.calls.length = 0
+    fsControl.failFsync = () => true
+    expect(() => h.ledger.reserve('m', 'a', 10, 10)).toThrow('could not be written')
+    expect(fsControl.calls).toEqual([])
+    expect(h.ledger.blocked?.reason).toBe('the ledger could not be written')
+    fsControl.failFsync = () => false
+    expect(h.ledger.close()).toBe(true)
+  })
+
+  it('accepts a directory that cannot be synced: the rename stands', () => {
+    const h = harness()
+    let syncs = 0
+    // The second sync of a write is the directory's (refused on some platforms).
+    fsControl.failFsync = () => {
+      syncs += 1
+      return syncs === 2
+    }
+    expect(h.ledger.reserve('m', 'a', 10, 10)).not.toBeNull()
+    expect(h.ledger.blocked).toBeUndefined()
+    expect(readDisk(h.filePath).open).toHaveLength(1)
+    h.ledger.close()
   })
 })
 
