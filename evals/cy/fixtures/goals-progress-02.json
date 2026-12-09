@@ -1,0 +1,36 @@
+{
+  "id": "goals-progress-02",
+  "notes": "Asks for the state of the goals in one sentence; goals are not in the context block, so getGoals is the only source. system-prompt.ts (\"Goals\": goals and their measures are read with getGoals; they are not in the context block).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "What's the status of my goals?",
+  "context": {
+    "now": "2031-04-08T14:10:00.000Z",
+    "timeZone": "America/New_York",
+    "credits": 320,
+    "events": [
+      {
+        "id": "f413b6ac-c33d-4588-a9fc-55413f5d470d",
+        "title": "Dentist check-up",
+        "startAt": "2031-04-09T13:30:00.000Z"
+      },
+      {
+        "id": "92efbefe-752e-4dff-ae4d-36f8f6a08810",
+        "title": "Book club",
+        "startAt": "2031-04-10T23:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry"]
+  }
+}

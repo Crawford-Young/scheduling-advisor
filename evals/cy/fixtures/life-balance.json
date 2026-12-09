@@ -1,6 +1,8 @@
 {
   "id": "life-balance",
   "notes": "Display request for the balance chart.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Chart how my time is split this week.",
   "context": {

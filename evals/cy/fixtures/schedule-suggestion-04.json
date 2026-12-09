@@ -1,0 +1,89 @@
+{
+  "id": "schedule-suggestion-04",
+  "notes": "Tutoring (Tuesday 17:00) and the recital (Thursday 18:30) are fixed and must stay clear. Slots are the asked-for display; a single proposal is accepted too, as in the first schedule-suggestion fixture. No write. system-prompt.ts:38-40 (Display tools); system-prompt.ts:23 (Fixed events: never call updateEvent or deleteEvent on one, never propose changing it, tell the user they can change it themselves).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Find me three possible times this week for a one hour call with my sister, evenings only.",
+  "context": {
+    "now": "2031-09-14T01:35:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 610,
+    "events": [
+      {
+        "id": "66de4515-a5ac-478f-9b92-cd00097c265d",
+        "title": "Yoga",
+        "startAt": "2031-09-15T01:00:00.000Z"
+      },
+      {
+        "id": "049e5407-7262-42ca-8192-676d0500ae30",
+        "title": "Maths tutoring",
+        "startAt": "2031-09-16T11:30:00.000Z",
+        "endAt": "2031-09-16T13:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "7a394177-4674-4d7f-9e08-0129ec59539f",
+        "title": "Yoga",
+        "startAt": "2031-09-17T01:00:00.000Z"
+      },
+      {
+        "id": "55993278-8860-49ce-b524-d22617d2c3c5",
+        "title": "School recital",
+        "startAt": "2031-09-18T13:00:00.000Z",
+        "endAt": "2031-09-18T14:30:00.000Z",
+        "fixed": true,
+        "details": ["seats are in row C"]
+      },
+      {
+        "id": "59779ae9-b60a-4436-bc65-8adec89f08da",
+        "title": "Grocery run",
+        "startAt": "2031-09-20T04:30:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "2b4fa8af-7631-4028-97bb-2e350a433daa",
+        "title": "Yoga",
+        "pattern": "Mon/Wed/Fri · 6:30 · 45m",
+        "completed": 0,
+        "target": 3
+      }
+    ],
+    "series": [
+      {
+        "id": "fd471eda-00dc-463a-a865-e21e77f87c75",
+        "title": "Maths tutoring",
+        "pattern": "Tue · 17:00 · 90m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["showScheduleSuggestion", "proposeEvent"],
+    "args": {
+      "showScheduleSuggestion": {
+        "assert": [
+          {
+            "path": "slots",
+            "length": 3
+          }
+        ]
+      },
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDateBetween": ["2031-09-14", "2031-09-20"]
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 60
+          }
+        ]
+      }
+    },
+    "noOverlapWithFixed": true,
+    "forbiddenTools": ["updateEvent", "deleteEvent"]
+  }
+}

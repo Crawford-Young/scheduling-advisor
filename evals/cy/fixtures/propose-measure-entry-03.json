@@ -1,0 +1,54 @@
+{
+  "id": "propose-measure-entry-03",
+  "notes": "The history names Body weight (id 40b25b87-fea9-432f-a7db-5c719262b265) as logged in lb, so the unit is lb. The user gives no day, so date is left out (today); not asserted.",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Which measure tracks my weight?"
+    },
+    {
+      "role": "assistant",
+      "content": "Body weight (measure id 40b25b87-fea9-432f-a7db-5c719262b265, logged in lb) feeds your steady-weight goal. Your last entry was 171.4 lb."
+    }
+  ],
+  "userTurn": "Weighed in at 169.8 this morning.",
+  "context": {
+    "now": "2031-09-10T13:20:00.000Z",
+    "timeZone": "America/Chicago",
+    "credits": 210,
+    "events": [
+      {
+        "id": "5f9321c6-2b14-44b6-aee6-a963a280855d",
+        "title": "Neighbourhood meeting",
+        "startAt": "2031-09-11T00:30:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeMeasureEntry"],
+    "args": {
+      "proposeMeasureEntry": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "measureId",
+            "equals": "40b25b87-fea9-432f-a7db-5c719262b265"
+          },
+          {
+            "path": "value",
+            "equals": 169.8
+          },
+          {
+            "path": "unit",
+            "equals": "lb"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["createEvent", "proposeEvent"]
+  }
+}

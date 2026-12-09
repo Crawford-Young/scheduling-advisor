@@ -1,6 +1,8 @@
 {
   "id": "show-week-calendar",
   "notes": "Display request; the events come from the context block.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Show me this week as a calendar.",
   "context": {

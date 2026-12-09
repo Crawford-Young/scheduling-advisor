@@ -1,0 +1,98 @@
+{
+  "id": "plain-advice-02",
+  "notes": "Thursday evening: tomorrow is Friday 2031-08-15, in the context block; the first event is the Clinic shift at 08:00. Plain answer, no read. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks); system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "What's the first thing on my plate tomorrow morning?",
+  "context": {
+    "now": "2031-08-14T21:45:00.000Z",
+    "timeZone": "America/Sao_Paulo",
+    "credits": 2100,
+    "events": [
+      {
+        "id": "e5405ac3-8c11-4ff2-b120-ddb027edcad6",
+        "title": "Clinic shift",
+        "startAt": "2031-08-11T11:00:00.000Z",
+        "endAt": "2031-08-11T19:00:00.000Z",
+        "fixed": true,
+        "completed": true
+      },
+      {
+        "id": "88e26dcc-6a14-4b2f-9a81-3b7524918b83",
+        "title": "Capoeira",
+        "startAt": "2031-08-12T22:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "f8497099-6ce3-45ca-980b-f4e4853608e2",
+        "title": "Clinic shift",
+        "startAt": "2031-08-13T11:00:00.000Z",
+        "endAt": "2031-08-13T19:00:00.000Z",
+        "fixed": true,
+        "completed": true
+      },
+      {
+        "id": "82e5ff3d-a4dd-4eab-baf7-09453bb11d0d",
+        "title": "Language exchange",
+        "startAt": "2031-08-13T21:30:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "59202dbf-4ebe-417e-a1de-f54897819b3b",
+        "title": "Capoeira",
+        "startAt": "2031-08-14T22:00:00.000Z"
+      },
+      {
+        "id": "bfedc1f0-d1b8-4c3c-af11-642c9ea365af",
+        "title": "Clinic shift",
+        "startAt": "2031-08-15T11:00:00.000Z",
+        "endAt": "2031-08-15T19:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "0ee09fa7-4e25-4706-b205-0f2cc5030888",
+        "title": "Car inspection",
+        "startAt": "2031-08-15T19:30:00.000Z"
+      },
+      {
+        "id": "406bf0ac-cdb5-4aed-a56e-b343b1c6effe",
+        "title": "Exam revision",
+        "startAt": "2031-08-16T12:00:00.000Z"
+      },
+      {
+        "id": "bac26dd4-72f5-4b3e-a5ca-600905286114",
+        "title": "Birthday picnic",
+        "startAt": "2031-08-16T16:00:00.000Z",
+        "details": ["To bring: 0 of 3 done"]
+      }
+    ],
+    "habits": [
+      {
+        "id": "704d1712-8440-48cf-ab20-647f0a640d96",
+        "title": "Capoeira",
+        "pattern": "Tue/Thu · 19:00 · 90m",
+        "completed": 1,
+        "target": 2
+      },
+      {
+        "id": "61b8fa13-4322-49bf-9d2e-4453006deb73",
+        "title": "Exam revision",
+        "pattern": "Sat · 9:00 · 120m",
+        "completed": 0,
+        "target": 1
+      }
+    ],
+    "series": [
+      {
+        "id": "21054853-c79d-4b86-a931-7eae4b94b696",
+        "title": "Clinic shift",
+        "pattern": "Mon/Wed/Fri · 8:00 · 480m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": "none",
+    "requiredText": ["Clinic shift"]
+  }
+}

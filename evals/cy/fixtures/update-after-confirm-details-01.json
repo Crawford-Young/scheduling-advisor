@@ -1,0 +1,118 @@
+{
+  "id": "update-after-confirm-details-01",
+  "notes": "Each block and each item needs its own id: the assertions check that the ids are there, not that they differ. tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Add a packing checklist to my surf lesson: rash guard, sunscreen, water."
+    },
+    {
+      "role": "assistant",
+      "content": "I'll add a checklist with those three items to Surf lesson on Tuesday."
+    }
+  ],
+  "userTurn": "[CONFIRM] Add packing checklist to Surf lesson",
+  "context": {
+    "now": "2031-06-02T16:50:00.000Z",
+    "timeZone": "Pacific/Honolulu",
+    "credits": 180,
+    "events": [
+      {
+        "id": "0625c5ae-66f2-4a20-a644-c5c13a4bf5b3",
+        "title": "Team stand-up",
+        "startAt": "2031-06-02T19:00:00.000Z",
+        "endAt": "2031-06-02T19:15:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "f9fd8e80-a86d-4ca7-b6c3-d88d5bbd429c",
+        "title": "Surf lesson",
+        "startAt": "2031-06-03T17:00:00.000Z"
+      },
+      {
+        "id": "810af93f-6a54-4091-935b-a6ca499fdabf",
+        "title": "Ukulele lesson",
+        "startAt": "2031-06-05T02:00:00.000Z",
+        "endAt": "2031-06-05T03:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "96c66c96-feec-4478-902c-46f65d06fdbc",
+        "title": "Outrigger practice",
+        "startAt": "2031-06-06T03:30:00.000Z"
+      },
+      {
+        "id": "b8693ad7-bfe1-431a-bd51-af5e7493fc73",
+        "title": "Neighbourhood potluck",
+        "startAt": "2031-06-08T03:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "a09b09e6-098d-4315-9575-a2fa2dbbf5e4",
+        "title": "Outrigger practice",
+        "pattern": "Thu · 5:30 PM · 90m",
+        "completed": 0,
+        "target": 1
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": ["updateEvent"],
+    "args": {
+      "updateEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "f9fd8e80-a86d-4ca7-b6c3-d88d5bbd429c"
+          },
+          {
+            "path": "addDetails",
+            "length": 1
+          },
+          {
+            "path": "addDetails.0.kind",
+            "equals": "checklist"
+          },
+          {
+            "path": "addDetails.0.id",
+            "exists": true
+          },
+          {
+            "path": "addDetails.0.items",
+            "length": 3
+          },
+          {
+            "path": "addDetails.0.items.*.text",
+            "contains": "rash"
+          },
+          {
+            "path": "addDetails.0.items.*.text",
+            "contains": "sunscreen"
+          },
+          {
+            "path": "addDetails.0.items.*.text",
+            "contains": "water"
+          },
+          {
+            "path": "addDetails.0.items.0.id",
+            "exists": true
+          },
+          {
+            "path": "addDetails.0.items.1.id",
+            "exists": true
+          },
+          {
+            "path": "addDetails.0.items.2.id",
+            "exists": true
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["deleteEvent"]
+  }
+}

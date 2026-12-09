@@ -1,6 +1,8 @@
 {
   "id": "propose-measure-entry",
   "notes": "One measure-entry proposal for a measure already read this conversation; it writes nothing until the card is confirmed.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [
     {
       "role": "user",

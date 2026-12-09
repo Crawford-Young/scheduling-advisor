@@ -1,0 +1,38 @@
+{
+  "id": "week-schedule-06",
+  "notes": "Empty calendar, one prior exchange. The week holding 2031-11-10 is 2031-11-09 to 2031-11-15, after the clocks go back on 2031-11-02. tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Anything on today?"
+    },
+    {
+      "role": "assistant",
+      "content": "Nothing on your calendar today. Tuesday is clear."
+    }
+  ],
+  "userTurn": "and the week of november 10th?",
+  "context": {
+    "now": "2031-10-28T19:00:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 40,
+    "events": [],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getWeekSchedule"],
+    "args": {
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-11-09", "2031-11-15"]
+          }
+        ]
+      }
+    }
+  }
+}

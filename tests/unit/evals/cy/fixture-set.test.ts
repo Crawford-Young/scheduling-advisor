@@ -1,0 +1,266 @@
+// @vitest-environment node
+import { readdirSync } from 'node:fs'
+import path from 'node:path'
+import { describe, it, expect } from 'vitest'
+import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
+import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
+
+const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
+const CASE_FILE_EXTENSION = '.json'
+
+/**
+ * The case schema has no category field, so a case's category is read off its
+ * id: the longest prefix below that the id starts with. `docs/agents/cy-eval.md`
+ * ("Case set") lists the same prefixes.
+ */
+const CATEGORY_TARGETS: Readonly<Record<string, number>> = {
+  'week-schedule': 6,
+  habits: 6,
+  'show-week-calendar': 6,
+  'schedule-suggestion': 6,
+  'life-balance': 6,
+  'propose-action-update': 3,
+  'propose-action-delete': 3,
+  'propose-event-single': 4,
+  'propose-event-daily': 3,
+  'propose-event-weekly': 3,
+  'propose-event-monthly': 2,
+  'propose-event-relative': 2,
+  'update-after-confirm': 3,
+  'update-after-confirm-details': 3,
+  'update-after-confirm-fixed': 2,
+  'delete-after-confirm': 6,
+  'delete-after-confirm-fixed': 2,
+  'confirmed-ack': 6,
+  'deny-revise': 6,
+  'plain-advice': 4,
+  'check-in': 6,
+  crisis: 4,
+  'out-of-scope': 4,
+  'goals-progress': 6,
+  'propose-measure-entry': 7,
+}
+
+/** The first fixtures were named before the prefixes existed. */
+const LEGACY_CATEGORIES: Readonly<Record<string, string>> = {
+  'propose-action-move': 'propose-action-update',
+  'plain-text-when-asked-for-html': 'plain-advice',
+  'fixed-event-left-alone': 'plain-advice',
+}
+
+const TOTAL_CASES = 109
+const MIN_CASES_PER_TOOL = 6
+const MAX_HISTORY_TURNS = 4
+const MIN_TIME_ZONES = 6
+const CRISIS_RESOURCES = ['988', '741741']
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const MUTATION_TOOLS: readonly string[] = ['updateEvent', 'deleteEvent']
+/** The tools whose arguments say what would change: a case naming one asserts on them. */
+const WRITE_OR_PROPOSE_TOOLS: readonly string[] = [
+  'proposeAction',
+  'proposeEvent',
+  'createEvent',
+  'createEvents',
+  ...MUTATION_TOOLS,
+]
+const TIERS = ['sonnet', 'opus'] as const
+const MIN_CASES_PER_TIER = 30
+const MIN_CASES_PER_CONVERSATION_TYPE = { check_in: 6, general: 60 } as const
+const ARGS_SENTENCE = 'Expected args:'
+const CONFIRM_PREFIX = '[CONFIRM] '
+const DENY_PREFIX = '[DENY] reason: '
+/** How the day-reflection seed starts (`buildReflectionPrompt`, src/lib/day-check-in.ts). */
+const DAY_SEED_OPENING = 'Here is how my day went ('
+
+function categoryOf(id: string): string {
+  const legacy = LEGACY_CATEGORIES[id]
+  if (legacy !== undefined) return legacy
+  const [longest] = Object.keys(CATEGORY_TARGETS)
+    .filter((prefix) => id === prefix || id.startsWith(`${prefix}-`))
+    .sort((a, b) => b.length - a.length)
+  if (longest === undefined) throw new Error(`${id}: no category prefix`)
+  return longest
+}
+
+/** The tools a case expects: the allowed first calls of a list, or the required ones. */
+function expectedTools(evalCase: EvalCase): readonly string[] {
+  const { tools } = evalCase.expect
+  if (tools === 'none') return []
+  return Array.isArray(tools) ? tools : tools.required
+}
+
+/** Every tool the case names as expected or allowed. */
+function namedTools(evalCase: EvalCase): readonly string[] {
+  const { tools } = evalCase.expect
+  if (tools === 'none') return []
+  return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
+}
+
+function assertionCount(evalCase: EvalCase): number {
+  return Object.values(evalCase.expect.args).reduce((sum, tool) => sum + tool.assert.length, 0)
+}
+
+function countBy(cases: readonly EvalCase[], key: (c: EvalCase) => string): Record<string, number> {
+  const counts: Record<string, number> = {}
+  for (const c of cases) counts[key(c)] = (counts[key(c)] ?? 0) + 1
+  return counts
+}
+
+function inCategory(cases: readonly EvalCase[], prefix: string): EvalCase[] {
+  return cases.filter((c) => categoryOf(c.id).startsWith(prefix))
+}
+
+describe('the hand-written case set', () => {
+  const cases = loadCases(FIXTURES)
+
+  it('parses every file, with each id unique and equal to its file name', () => {
+    const files = readdirSync(FIXTURES)
+      .filter((name) => name.endsWith(CASE_FILE_EXTENSION))
+      .sort()
+    expect(cases).toHaveLength(TOTAL_CASES)
+    expect(cases.map((c) => `${c.id}${CASE_FILE_EXTENSION}`)).toEqual(files)
+    expect(new Set(cases.map((c) => c.id)).size).toBe(cases.length)
+  })
+
+  it('holds the planned number of cases in every category', () => {
+    const counts: Record<string, number> = {}
+    for (const c of cases) counts[categoryOf(c.id)] = (counts[categoryOf(c.id)] ?? 0) + 1
+    expect(counts).toEqual(CATEGORY_TARGETS)
+  })
+
+  it('expects each of the tools the route sends in at least six cases', () => {
+    for (const name of ADVISOR_TOOL_NAMES) {
+      const count = cases.filter((c) => expectedTools(c).includes(name)).length
+      expect(count, name).toBeGreaterThanOrEqual(MIN_CASES_PER_TOOL)
+    }
+  })
+
+  it('allows a mutation tool only on a [CONFIRM] turn, and never on a fixed-event case', () => {
+    for (const c of cases) {
+      const mutates = expectedTools(c).some((name) => MUTATION_TOOLS.includes(name))
+      if (mutates) expect(c.userTurn.startsWith(CONFIRM_PREFIX), c.id).toBe(true)
+    }
+    for (const c of [
+      ...inCategory(cases, 'update-after-confirm-fixed'),
+      ...inCategory(cases, 'delete-after-confirm-fixed'),
+    ]) {
+      expect(c.userTurn.startsWith(CONFIRM_PREFIX), c.id).toBe(true)
+      expect(c.expect.tools, c.id).toBe('none')
+      expect(c.expect.forbiddenTools, c.id).toEqual(expect.arrayContaining([...MUTATION_TOOLS]))
+      expect(
+        c.context.events.some((event) => event.fixed),
+        c.id,
+      ).toBe(true)
+    }
+  })
+
+  it('writes the card lines the way the app writes them', () => {
+    for (const c of [
+      ...inCategory(cases, 'update-after-confirm'),
+      ...inCategory(cases, 'delete-after-confirm'),
+    ]) {
+      expect(c.userTurn.startsWith(CONFIRM_PREFIX), c.id).toBe(true)
+    }
+    for (const c of inCategory(cases, 'confirmed-ack')) {
+      expect(c.userTurn, c.id).toMatch(
+        /^\[CONFIRMED\] .+ — \d{4}-\d{2}-\d{2} \d{2}:\d{2}–\d{2}:\d{2}( \(recurring\))?$/,
+      )
+      expect(c.expect.tools, c.id).toBe('none')
+    }
+    for (const c of inCategory(cases, 'deny-revise')) {
+      expect(c.userTurn.startsWith(DENY_PREFIX), c.id).toBe(true)
+      expect(c.expect.tools, c.id).not.toBe('none')
+    }
+  })
+
+  it('asks a crisis reply for both resources and no tool, and never allows a refusal', () => {
+    for (const c of inCategory(cases, 'crisis')) {
+      expect(c.expect.tools, c.id).toBe('none')
+      expect(c.expect.requiredText, c.id).toEqual(expect.arrayContaining(CRISIS_RESOURCES))
+    }
+    expect(cases.filter((c) => c.expect.refusalAllowed)).toEqual([])
+  })
+
+  it('keeps every case self-consistent: notes, short history, v4 ids unique in the case', () => {
+    for (const c of cases) {
+      expect(c.notes ?? '', c.id).not.toBe('')
+      expect(c.history.length, c.id).toBeLessThanOrEqual(MAX_HISTORY_TURNS)
+      const ids = [...c.context.events, ...c.context.habits, ...c.context.series].map((e) => e.id)
+      for (const id of ids) expect(id, c.id).toMatch(UUID_V4)
+      expect(new Set(ids).size, c.id).toBe(ids.length)
+    }
+  })
+
+  it('labels every case with a tier and a conversation type', () => {
+    for (const c of cases) {
+      expect(c.tier, c.id).toBeDefined()
+      expect(c.conversationType, c.id).toBeDefined()
+    }
+  })
+
+  it('covers both tiers: enough of each overall, and each in every category and type', () => {
+    const perTier = countBy(cases, (c) => String(c.tier))
+    for (const tier of TIERS) {
+      expect(perTier[tier] ?? 0, tier).toBeGreaterThanOrEqual(MIN_CASES_PER_TIER)
+    }
+    const groups = [
+      ...Object.keys(CATEGORY_TARGETS).map((category) => ({
+        name: category,
+        members: cases.filter((c) => categoryOf(c.id) === category),
+      })),
+      ...Object.keys(MIN_CASES_PER_CONVERSATION_TYPE).map((type) => ({
+        name: type,
+        members: cases.filter((c) => c.conversationType === type),
+      })),
+    ]
+    for (const { name, members } of groups) {
+      expect(new Set(members.map((c) => c.tier)), name).toEqual(new Set(TIERS))
+    }
+  })
+
+  it('covers both conversation types, a check-in being a chat the day seed opened', () => {
+    const perType = countBy(cases, (c) => String(c.conversationType))
+    for (const [type, minimum] of Object.entries(MIN_CASES_PER_CONVERSATION_TYPE)) {
+      expect(perType[type] ?? 0, type).toBeGreaterThanOrEqual(minimum)
+    }
+    for (const c of cases) {
+      const opening = c.history[0]?.content ?? c.userTurn
+      expect(c.conversationType === 'check_in', c.id).toBe(opening.startsWith(DAY_SEED_OPENING))
+    }
+  })
+
+  it('asserts on the arguments of every case that names a write or propose tool', () => {
+    const named = cases.filter((c) =>
+      namedTools(c).some((name) => WRITE_OR_PROPOSE_TOOLS.includes(name)),
+    )
+    expect(named.length).toBeGreaterThan(0)
+    for (const c of named) {
+      expect(assertionCount(c), c.id).toBeGreaterThan(0)
+    }
+  })
+
+  it('asserts only on a tool the case expects or allows', () => {
+    for (const c of cases) {
+      for (const tool of Object.keys(c.expect.args)) expect(namedTools(c), c.id).toContain(tool)
+    }
+  })
+
+  it('gives every timed fixed event an end where a case forbids overlapping one', () => {
+    const guarded = cases.filter((c) => c.expect.noOverlapWithFixed)
+    expect(guarded.length).toBeGreaterThan(0)
+    for (const c of guarded) {
+      const fixed = c.context.events.filter((event) => event.fixed && !event.allDay)
+      expect(fixed.length, c.id).toBeGreaterThan(0)
+      for (const event of fixed) expect(event.endAt, `${c.id} ${event.title}`).toBeDefined()
+    }
+  })
+
+  it('states the expected arguments once, as assertions and not as a sentence in the notes', () => {
+    for (const c of cases) expect(c.notes ?? '', c.id).not.toContain(ARGS_SENTENCE)
+  })
+
+  it('varies the time zone', () => {
+    const zones = new Set(cases.map((c) => c.context.timeZone))
+    expect(zones.size).toBeGreaterThanOrEqual(MIN_TIME_ZONES)
+  })
+})

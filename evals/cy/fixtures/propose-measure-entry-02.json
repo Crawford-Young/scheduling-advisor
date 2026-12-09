@@ -1,0 +1,54 @@
+{
+  "id": "propose-measure-entry-02",
+  "notes": "The earlier getGoals result in the history names the measure (id 12a7facf-d0aa-4f1d-a1f0-93dedb8e49a3, Running distance, logged in km), so proposeMeasureEntry can be called directly. The user says \"this morning\", which is today, so date is left out or set to today; the case does not assert it. tool-definitions.ts proposeMeasureEntry (measureId and unit from getGoals; unit required for a distance measure).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "What measures does my running goal use?"
+    },
+    {
+      "role": "assistant",
+      "content": "Your 10k goal reads one measure, Running distance (measure id 12a7facf-d0aa-4f1d-a1f0-93dedb8e49a3, logged in km). Your latest entry was 4.8 km."
+    }
+  ],
+  "userTurn": "I ran 5.2 km this morning, log it.",
+  "context": {
+    "now": "2031-04-08T17:00:00.000Z",
+    "timeZone": "Europe/London",
+    "credits": 280,
+    "events": [
+      {
+        "id": "fda6e58b-9c64-4213-a606-ba9b7e401f79",
+        "title": "Team lunch",
+        "startAt": "2031-04-09T12:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeMeasureEntry"],
+    "args": {
+      "proposeMeasureEntry": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "measureId",
+            "equals": "12a7facf-d0aa-4f1d-a1f0-93dedb8e49a3"
+          },
+          {
+            "path": "value",
+            "equals": 5.2
+          },
+          {
+            "path": "unit",
+            "equals": "km"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["createEvent", "proposeEvent"]
+  }
+}

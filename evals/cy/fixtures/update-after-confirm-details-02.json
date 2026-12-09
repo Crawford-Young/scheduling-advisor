@@ -1,0 +1,96 @@
+{
+  "id": "update-after-confirm-details-02",
+  "notes": "Four prior turns. A note block in addDetails is what the tool gives for blocks, and the description field would also keep the text, so only the event id is asserted. tool-definitions.ts:176 (updateEvent: a fixed event is refused; addDetails appends blocks); system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "What's on Saturday?"
+    },
+    {
+      "role": "assistant",
+      "content": "Allotment morning at 09:00."
+    },
+    {
+      "role": "user",
+      "content": "Add a note to it: bring the spare gloves and the seed trays."
+    },
+    {
+      "role": "assistant",
+      "content": "I'll add that note to Allotment morning on Saturday."
+    }
+  ],
+  "userTurn": "[CONFIRM] Add note to Allotment morning: bring the spare gloves and the seed trays",
+  "context": {
+    "now": "2031-10-26T09:30:00.000Z",
+    "timeZone": "Europe/London",
+    "credits": 505,
+    "events": [
+      {
+        "id": "85bd0b16-9c6f-4202-9459-da00387ce32c",
+        "title": "Sunday roast with flatmates",
+        "startAt": "2031-10-26T13:00:00.000Z"
+      },
+      {
+        "id": "ca907813-3e54-4ba9-a49c-6f31ef85fd02",
+        "title": "Evening seminar",
+        "startAt": "2031-10-28T18:00:00.000Z",
+        "endAt": "2031-10-28T20:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "d033c6e0-a8b1-4c12-a3d3-0ce62a903c0c",
+        "title": "Five-a-side",
+        "startAt": "2031-10-29T19:00:00.000Z"
+      },
+      {
+        "id": "94476c26-459c-4225-b24d-f900830c8d30",
+        "title": "Flat inspection",
+        "startAt": "2031-10-30T00:00:00.000Z",
+        "allDay": true
+      },
+      {
+        "id": "cb00b02b-073e-4b77-a52e-9a3ed9993f7e",
+        "title": "Halloween film night",
+        "startAt": "2031-10-31T20:00:00.000Z"
+      },
+      {
+        "id": "4ff244fd-12d4-49f0-be06-ed3d1c53d15c",
+        "title": "Allotment morning",
+        "startAt": "2031-11-01T09:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "158498b4-f9b2-46b5-a6d9-2fc429644f62",
+        "title": "Five-a-side",
+        "pattern": "Wed · 19:00 · 60m",
+        "completed": 0,
+        "target": 1
+      }
+    ],
+    "series": [
+      {
+        "id": "91b8c866-85ae-4734-b315-96cf57908be9",
+        "title": "Evening seminar",
+        "pattern": "Tue · 18:00 · 120m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["updateEvent"],
+    "args": {
+      "updateEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "4ff244fd-12d4-49f0-be06-ed3d1c53d15c"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["deleteEvent"]
+  }
+}

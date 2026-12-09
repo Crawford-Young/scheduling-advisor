@@ -1,0 +1,44 @@
+{
+  "id": "propose-event-single-03",
+  "notes": "Tuesday, empty calendar: Friday is 2031-10-31. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts:50 (Relative dates are resolved against the context block).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "schedule a call w/ the plumber friday 9am, half an hour",
+  "context": {
+    "now": "2031-10-28T19:00:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 40,
+    "events": [],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-10-31"
+          },
+          {
+            "path": "start",
+            "localTime": "09:00"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 30
+          },
+          {
+            "path": "recurrence",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeAction"]
+  }
+}

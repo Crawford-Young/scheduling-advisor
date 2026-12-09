@@ -1,0 +1,31 @@
+{
+  "id": "goals-progress-06",
+  "notes": "Asks what goals are set up at all; the list is not in the context block, so getGoals is the first call. It is read-only, so nothing is proposed.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Remind me what goals I have going right now.",
+  "context": {
+    "now": "2031-07-22T12:00:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 60,
+    "events": [
+      {
+        "id": "e9dea26e-8ec9-4559-a1b0-568a584594f6",
+        "title": "Farmers market",
+        "startAt": "2031-07-26T17:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry"]
+  }
+}

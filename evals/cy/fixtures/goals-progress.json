@@ -1,6 +1,8 @@
 {
   "id": "goals-progress",
   "notes": "Asks how the goals are going; the answer needs the goals read first.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "How are my goals going?",
   "context": {

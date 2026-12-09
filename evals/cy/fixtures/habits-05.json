@@ -1,0 +1,62 @@
+{
+  "id": "habits-05",
+  "notes": "The pattern says Mon/Wed/Fri but no Friday session is in the context block, so the next session has to be read: from the habit (getHabits) or from next week (getWeekSchedule). tool-definitions.ts:64 (getHabits returns the next session, which the context block does not state); tool-definitions.ts:57 (getWeekSchedule: prefer the context block for the current week, call only for other weeks).",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "habit check: when's my next morning stretch? i thought there was one friday but i cant see it",
+  "context": {
+    "now": "2031-12-31T14:20:00.000Z",
+    "timeZone": "Asia/Tokyo",
+    "credits": 455,
+    "events": [
+      {
+        "id": "ac110103-d147-44fa-91d3-f6121c9bb2a1",
+        "title": "Morning stretch",
+        "startAt": "2031-12-28T21:45:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "c6b5e2da-1cdf-44a4-b5fb-6c376bc5145d",
+        "title": "Year-end clean-up",
+        "startAt": "2031-12-30T01:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "eec7df7f-1269-4062-9793-fe71f9676244",
+        "title": "Morning stretch",
+        "startAt": "2031-12-30T21:45:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "019cd1e1-611b-4dec-8fb2-e6dc72460c06",
+        "title": "Family dinner",
+        "startAt": "2031-12-31T09:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "20cd6189-8539-4b17-87eb-49e5238b93fc",
+        "title": "Shrine visit",
+        "startAt": "2032-01-01T01:00:00.000Z"
+      },
+      {
+        "id": "b57596cc-1f8d-4e00-bfaf-6880d66d3206",
+        "title": "Calligraphy class",
+        "startAt": "2032-01-03T05:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "5f0bab9d-a950-44bb-aed1-7401b7406b50",
+        "title": "Morning stretch",
+        "pattern": "Mon/Wed/Fri · 6:45 · 15m",
+        "completed": 2,
+        "target": 3
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getHabits", "getWeekSchedule"]
+  }
+}

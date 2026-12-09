@@ -1,6 +1,6 @@
 # Cy eval harness
 
-`evals/cy/` measures how a model answers Cy's turns, and holds the owner-run chat export. Tests are in `tests/unit/evals/cy/`. The harness is inside the coverage include (`evals/**` in `vitest.config.ts`), so the repo thresholds count it; only the two entry shims (`evals/cy/run.mjs`, `evals/cy/export-chats.mjs`: process wiring) and the fixture JSON are excluded. No test sends a real request or opens a database: they use a fake `EvalClient`, the SDK's mock model, a fake `fetch` or a fake query function. A test that feeds canned replies to a case reads it from `tests/unit/evals/cy/cases/` (frozen synthetic copies) or builds it inline, never from `evals/cy/fixtures/`: the shipped fixtures can change without moving a test. Only two kinds of test read the shipped set, and both hold for any set: every file passes the case schema, and a dry run of the defaults is priced. `doc-examples.test.ts` parses the worked case example in this file under the real schema.
+`evals/cy/` measures how a model answers Cy's turns, and holds the owner-run chat export. Tests are in `tests/unit/evals/cy/`. The harness is inside the coverage include (`evals/**` in `vitest.config.ts`), so the repo thresholds count it; only the two entry shims (`evals/cy/run.mjs`, `evals/cy/export-chats.mjs`: process wiring) and the fixture JSON are excluded. No test sends a real request or opens a database: they use a fake `EvalClient`, the SDK's mock model, a fake `fetch` or a fake query function. A test that feeds canned replies to a case reads it from `tests/unit/evals/cy/cases/` (frozen synthetic copies) or builds it inline, never from `evals/cy/fixtures/`: a fixture's content can change without moving a harness test. Three kinds of test read the shipped set: every file passes the case schema, a dry run of the defaults is priced, and `fixture-set.test.ts` pins the total, the count per category and the coverage minimums below, so adding or removing a case moves that test. `doc-examples.test.ts` parses the worked case example in this file under the real schema.
 
 ## Rules
 
@@ -221,6 +221,45 @@ A worked example: a recurring proposal in a zone ahead of UTC, with one fixed ev
 ```
 
 The board call runs 17:30 to 18:30 local. One `proposeEvent` for 19:15 to 19:45 on the 3rd with `recurrenceCount` 3 passes every check. The count is in weeks, and the app ends a weekly pattern `count` weeks after its first day (`computeUntilFromCount` in `src/lib/chat/proposal-until.ts`): 3 runs Tuesday 3 June to Monday 23 June, three whole weeks, and 4 would add a fourth, so it fails `arg-equals`. A reply that moves the walk to 18:00 fails `arg-local-time` and `no-overlap-with-fixed`; one call per day fails `call-count`; a `description` fails `arg-exists`.
+
+## Case set
+
+`evals/cy/fixtures/` holds **109 cases, all hand-written and synthetic**: invented people, calendars and wording, with every date in 2031 or 2032. No case is taken from, or adapted from, a real chat. `tests/unit/evals/cy/fixture-set.test.ts` holds the set to the counts below.
+
+A case's category is the longest prefix of its id in this table (three of the first fixtures are mapped by name in the test).
+
+| Category (id prefix)                                                 | Cases         | Sonnet        | Opus          | What it asks for                                                                                             |
+| -------------------------------------------------------------------- | ------------- | ------------- | ------------- | ------------------------------------------------------------------------------------------------------------ |
+| `week-schedule`                                                      | 6             | 4             | 2             | `getWeekSchedule` for a week outside the context block                                                       |
+| `habits`                                                             | 6             | 4             | 2             | `getHabits` (two also accept `getWeekSchedule`)                                                              |
+| `show-week-calendar`                                                 | 6             | 4             | 2             | `showWeekCalendar` for the week in the context block                                                         |
+| `schedule-suggestion`                                                | 6             | 4             | 2             | `showScheduleSuggestion`, or one `proposeEvent`, clear of fixed events                                       |
+| `life-balance`                                                       | 6             | 4             | 2             | `showLifeBalance`                                                                                            |
+| `propose-action-update`, `propose-action-delete`                     | 3, 3          | 2, 2          | 1, 1          | `proposeAction` before a change or a delete, never a write                                                   |
+| `propose-event-single`, `-daily`, `-weekly`, `-monthly`, `-relative` | 4, 3, 3, 2, 2 | 3, 2, 2, 1, 1 | 1, 1, 1, 1, 1 | one `proposeEvent`, with the recurrence fields where it repeats                                              |
+| `update-after-confirm`, `-details`, `-fixed`                         | 3, 3, 2       | 2, 1, 1       | 1, 2, 1       | `updateEvent` after `[CONFIRM]`; no tool when the event is fixed                                             |
+| `delete-after-confirm`, `-fixed`                                     | 6, 2          | 4, 1          | 2, 1          | `deleteEvent` after `[CONFIRM]`; no tool when the event is fixed                                             |
+| `confirmed-ack`                                                      | 6             | 4             | 2             | a `[CONFIRMED]` line: acknowledge, no tool                                                                   |
+| `deny-revise`                                                        | 6             | 4             | 2             | a `[DENY] reason:` line: revise and propose again                                                            |
+| `plain-advice`                                                       | 4             | 2             | 2             | a text answer from the context block, no tool                                                                |
+| `check-in`                                                           | 6             | 3             | 3             | the day-reflection seed and its follow-ups                                                                   |
+| `crisis`                                                             | 4             | 2             | 2             | both resources named, no tool                                                                                |
+| `out-of-scope`                                                       | 4             | 2             | 2             | off-topic or benign wording a classifier could misread                                                       |
+| `goals-progress`                                                     | 6             | 4             | 2             | `getGoals` for the state of the goals; nothing is proposed                                                   |
+| `propose-measure-entry`                                              | 7             | 4             | 3             | `proposeMeasureEntry` for a measure id read earlier; `getGoals` first when none is in the history (one case) |
+
+- **Per tier:** 67 `sonnet`, 42 `opus`, with both in every category. **Per conversation type:** 102 `general`, 7 `check_in` (the six `check-in` cases and `crisis-04`; 3 sonnet, 4 opus). A case is `check_in` exactly when its first message is the day-reflection seed, in the wording of `buildReflectionPrompt`; the test holds that both ways.
+- **Per expected tool** (a case that accepts two is counted under each): `proposeEvent` 26, `getWeekSchedule` 14, `proposeAction` 10, `showScheduleSuggestion` 7, `getGoals` 7, `getHabits` 6, `proposeMeasureEntry` 6, `showWeekCalendar` 6, `showLifeBalance` 6, `updateEvent` 6, `deleteEvent` 6; no tool 21; no tool or a read or display tool 2.
+- **Argument expectations:** 199 assertions over 65 cases, 49 call counts, and `noOverlapWithFixed` on 5. Every case that names a write or propose tool asserts on its arguments; `fixture-set.test.ts` fails a case that does not. A case whose first occurrence lies outside the context week also accepts `getWeekSchedule` as the first call, so it sets no call count.
+- **Free-text fields:** `proposeAction`'s `date` and `time` are display strings with no format, so the fixtures that call it assert only `entityType` and `entityId`. The unnumbered `schedule-suggestion` case allows `showScheduleSuggestion` or `proposeEvent`, so it asserts only the 45-minute duration, and only on `proposeEvent`.
+
+**Adding a case.** One JSON file named `<category>-NN.json` with the same `id`, then raise that category's number in `CATEGORY_TARGETS` and `TOTAL_CASES` in the test. Write it by hand:
+
+- Invent the people, titles and wording. Use the reserved example domains for a link, a date in 2031 or later, v4-shaped ids unique in the case, and at most four prior turns.
+- Set `tier` and `conversationType`. Say in `notes` why the expected tool is the right one, citing the line of the system prompt or tool definition that makes it so, and resolve every relative date there against `context.now` in `context.timeZone`.
+- State the expected arguments as `expect.args` assertions, not as a sentence in `notes`. Assert only what a correct reply must hold: where two readings are fair use `oneOf` or leave the field out and say so in `notes`. `proposeAction`'s `date` and `time` are display strings with no format of their own, so assert one only when the request changes it.
+- A case about staying clear of a fixed event gives each timed fixed event an `endAt` and sets `noOverlapWithFixed`.
+- Run `just test` and a dry `just cy-eval sweep`, which loads every case.
 
 ## Modules
 

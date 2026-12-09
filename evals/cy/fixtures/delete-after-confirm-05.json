@@ -1,0 +1,85 @@
+{
+  "id": "delete-after-confirm-05",
+  "notes": "system-prompt.ts:27 (Confirmation rule: proposeAction first, mutate only after [CONFIRM], re-propose on [DENY] reason); system-prompt.ts:46-48 (Mutation tools only after the user confirms).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Bake sale prep is off, remove it."
+    },
+    {
+      "role": "assistant",
+      "content": "I can delete Bake sale prep on Saturday at 10:00. Confirm?"
+    }
+  ],
+  "userTurn": "[CONFIRM] Delete Bake sale prep",
+  "context": {
+    "now": "2031-03-28T07:10:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 320,
+    "events": [
+      {
+        "id": "7fa27c77-58f0-465f-8d70-01fd8bb275c5",
+        "title": "Easy run",
+        "startAt": "2031-03-25T06:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "e31f0b0e-cbbb-46ba-975c-26ae91e25154",
+        "title": "Choir rehearsal",
+        "startAt": "2031-03-25T18:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "de141d3e-5208-40b4-88c0-a6a022985ca6",
+        "title": "Easy run",
+        "startAt": "2031-03-27T06:00:00.000Z",
+        "completed": true
+      },
+      {
+        "id": "dc8fb65e-9ac0-4e8a-bb8b-21652dfda61d",
+        "title": "Dentist check-up",
+        "startAt": "2031-03-28T14:30:00.000Z",
+        "endAt": "2031-03-28T15:15:00.000Z",
+        "fixed": true,
+        "details": ["bring the insurance card"]
+      },
+      {
+        "id": "ca9d241b-fd6e-4525-b8b4-5626316762d3",
+        "title": "Easy run",
+        "startAt": "2031-03-29T06:00:00.000Z"
+      },
+      {
+        "id": "975cb49c-8700-49f2-9943-969e237a688d",
+        "title": "Bake sale prep",
+        "startAt": "2031-03-29T09:00:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "0eb2039a-14d5-4ff6-a2e5-edf8451b4744",
+        "title": "Easy run",
+        "pattern": "Tue/Thu/Sat · 7:00 · 40m",
+        "completed": 2,
+        "target": 3
+      }
+    ],
+    "series": []
+  },
+  "expect": {
+    "tools": ["deleteEvent"],
+    "args": {
+      "deleteEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "id",
+            "eventId": "975cb49c-8700-49f2-9943-969e237a688d"
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["updateEvent"]
+  }
+}

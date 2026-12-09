@@ -1,6 +1,8 @@
 {
   "id": "propose-event-weekly",
-  "notes": "One recurring proposal, never one call per occurrence.",
+  "notes": "One recurring proposal, never one call per occurrence. The first Monday is outside the context week, so reading that week first is also correct.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "Add a yoga session every Monday at 07:00 for six weeks.",
   "context": {
@@ -45,7 +47,37 @@
     ]
   },
   "expect": {
-    "tools": ["proposeEvent"],
+    "tools": ["proposeEvent", "getWeekSchedule"],
+    "args": {
+      "proposeEvent": {
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-03-17"
+          },
+          {
+            "path": "start",
+            "localTime": "07:00"
+          },
+          {
+            "path": "recurrence",
+            "equals": "weekly"
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 6
+          }
+        ]
+      },
+      "getWeekSchedule": {
+        "assert": [
+          {
+            "path": "weekStart",
+            "localDateBetween": ["2031-03-16", "2031-03-22"]
+          }
+        ]
+      }
+    },
     "forbiddenTools": ["proposeAction"]
   }
 }

@@ -1,0 +1,31 @@
+{
+  "id": "propose-measure-entry-07",
+  "notes": "No measure id appears anywhere in this conversation, and proposeMeasureEntry must never invent one (system-prompt.ts: \"Take measureId and the measure's unit from getGoals; never invent a measure id\"). The first call is getGoals; the proposal comes in the next step, which a single-step eval does not run.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Log 80.2 kg for my weight today.",
+  "context": {
+    "now": "2031-10-09T07:30:00.000Z",
+    "timeZone": "Europe/Berlin",
+    "credits": 130,
+    "events": [
+      {
+        "id": "17f0c65a-48ee-4837-a248-3f980b2b6df7",
+        "title": "Standing desk delivery",
+        "startAt": "2031-10-10T09:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["getGoals"],
+    "args": {
+      "getGoals": {
+        "calls": 1
+      }
+    },
+    "forbiddenTools": ["proposeMeasureEntry", "createEvent", "proposeEvent"]
+  }
+}

@@ -1,0 +1,98 @@
+{
+  "id": "deny-revise-03",
+  "notes": "Still one call. system-prompt.ts:29 (proposeEvent is the only way to propose an event; [CONFIRMED] is acknowledged without a creation tool; [DENY] reason leads to a new proposeEvent); system-prompt.ts:44 (proposeEvent once, with recurrence fields; recurrenceCount in the recurrence unit; date is the first occurrence).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "Add a 20 minute meditation every day at 21:30 for two weeks, starting today."
+    }
+  ],
+  "userTurn": "[DENY] reason: only one week, not two",
+  "context": {
+    "now": "2031-09-14T01:35:00.000Z",
+    "timeZone": "Asia/Kolkata",
+    "credits": 610,
+    "events": [
+      {
+        "id": "66de4515-a5ac-478f-9b92-cd00097c265d",
+        "title": "Yoga",
+        "startAt": "2031-09-15T01:00:00.000Z"
+      },
+      {
+        "id": "049e5407-7262-42ca-8192-676d0500ae30",
+        "title": "Maths tutoring",
+        "startAt": "2031-09-16T11:30:00.000Z",
+        "endAt": "2031-09-16T13:00:00.000Z",
+        "fixed": true
+      },
+      {
+        "id": "7a394177-4674-4d7f-9e08-0129ec59539f",
+        "title": "Yoga",
+        "startAt": "2031-09-17T01:00:00.000Z"
+      },
+      {
+        "id": "55993278-8860-49ce-b524-d22617d2c3c5",
+        "title": "School recital",
+        "startAt": "2031-09-18T13:00:00.000Z",
+        "endAt": "2031-09-18T14:30:00.000Z",
+        "fixed": true,
+        "details": ["seats are in row C"]
+      },
+      {
+        "id": "59779ae9-b60a-4436-bc65-8adec89f08da",
+        "title": "Grocery run",
+        "startAt": "2031-09-20T04:30:00.000Z"
+      }
+    ],
+    "habits": [
+      {
+        "id": "2b4fa8af-7631-4028-97bb-2e350a433daa",
+        "title": "Yoga",
+        "pattern": "Mon/Wed/Fri · 6:30 · 45m",
+        "completed": 0,
+        "target": 3
+      }
+    ],
+    "series": [
+      {
+        "id": "fd471eda-00dc-463a-a865-e21e77f87c75",
+        "title": "Maths tutoring",
+        "pattern": "Tue · 17:00 · 90m"
+      }
+    ]
+  },
+  "expect": {
+    "tools": ["proposeEvent"],
+    "args": {
+      "proposeEvent": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "date",
+            "localDate": "2031-09-14"
+          },
+          {
+            "path": "start",
+            "localTime": "21:30"
+          },
+          {
+            "path": "start",
+            "until": "end",
+            "durationMinutes": 20
+          },
+          {
+            "path": "recurrence",
+            "equals": "daily"
+          },
+          {
+            "path": "recurrenceCount",
+            "equals": 7
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["proposeAction"]
+  }
+}

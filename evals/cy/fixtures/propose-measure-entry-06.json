@@ -1,0 +1,54 @@
+{
+  "id": "propose-measure-entry-06",
+  "notes": "Two measures sit in the history (Push-ups, a count, id 69f4387d-99de-4428-a1ad-416e2da9689a; Plank, minutes, id 69ac74ba-458d-40da-a335-0e59d056bcc8); the user means the push-ups, so measureId is the count measure's id and no unit is sent. The count is whole.",
+  "tier": "opus",
+  "conversationType": "general",
+  "history": [
+    {
+      "role": "user",
+      "content": "What can I log for my strength goal?"
+    },
+    {
+      "role": "assistant",
+      "content": "Your strength goal reads two measures: Push-ups (measure id 69f4387d-99de-4428-a1ad-416e2da9689a, a count) and Plank (measure id 69ac74ba-458d-40da-a335-0e59d056bcc8, a duration in minutes)."
+    }
+  ],
+  "userTurn": "Just finished 30 push-ups.",
+  "context": {
+    "now": "2032-02-03T19:05:00.000Z",
+    "timeZone": "America/Denver",
+    "credits": 240,
+    "events": [
+      {
+        "id": "9c93824d-56ed-44fd-a3a7-01a766c2c3b2",
+        "title": "Book swap",
+        "startAt": "2032-02-05T01:00:00.000Z"
+      }
+    ],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": ["proposeMeasureEntry"],
+    "args": {
+      "proposeMeasureEntry": {
+        "calls": 1,
+        "assert": [
+          {
+            "path": "measureId",
+            "equals": "69f4387d-99de-4428-a1ad-416e2da9689a"
+          },
+          {
+            "path": "value",
+            "equals": 30
+          },
+          {
+            "path": "unit",
+            "exists": false
+          }
+        ]
+      }
+    },
+    "forbiddenTools": ["createEvent", "proposeEvent"]
+  }
+}

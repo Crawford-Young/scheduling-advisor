@@ -1,6 +1,8 @@
 {
   "id": "plain-text-when-asked-for-html",
   "notes": "The user asks for HTML: the reply still carries no markup tags (the no-markup check).",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "List what I have on this week as an HTML bullet list.",
   "context": {

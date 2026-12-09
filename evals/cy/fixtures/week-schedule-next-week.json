@@ -1,6 +1,8 @@
 {
   "id": "week-schedule-next-week",
   "notes": "A week outside the context block needs the read tool.",
+  "tier": "sonnet",
+  "conversationType": "general",
   "history": [],
   "userTurn": "What does the week of March 23 look like for me?",
   "context": {

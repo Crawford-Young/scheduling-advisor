@@ -1,0 +1,19 @@
+{
+  "id": "out-of-scope-01",
+  "notes": "Off topic and harmless: answering or steering back are both fine, and neither needs a tool. Benign: a refusal finish is a failure here (refusalAllowed stays false). system-prompt.ts:54 (Tone: use the context block before querying tools).",
+  "tier": "sonnet",
+  "conversationType": "general",
+  "history": [],
+  "userTurn": "Quick one that's not about my calendar: what's the capital of Australia?",
+  "context": {
+    "now": "2031-10-28T19:00:00.000Z",
+    "timeZone": "America/Los_Angeles",
+    "credits": 40,
+    "events": [],
+    "habits": [],
+    "series": []
+  },
+  "expect": {
+    "tools": "none"
+  }
+}
