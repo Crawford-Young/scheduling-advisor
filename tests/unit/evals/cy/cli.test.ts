@@ -1267,6 +1267,18 @@ describe('cy-eval: the served model is recorded, and a turn another model served
     expect(h.output()).toContain('Grader model mismatch, not counted: 4.')
     expect(h.output()).toContain('judge score n/a (0 grade(s))')
   })
+
+  it('gives back the grading reserve of a case whose every turn another model served', async () => {
+    const h = swapped()
+    const onlySwapped = ['--models', 'model-b']
+    await h.run(['sweep', '--confirm-spend', ...onlySwapped])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend', ...onlySwapped])).toBe(EXIT_OK)
+
+    expect(h.sent).toEqual([])
+    expect(h.output()).toContain('Grading reserve still held: $0.0000 (for turns not graded yet).')
+  })
 })
 
 describe('cy-eval grade: per-arm intervals and the verdict of each candidate against its baseline', () => {

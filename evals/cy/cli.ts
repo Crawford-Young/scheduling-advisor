@@ -1405,6 +1405,8 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   for (const turn of turns.values()) {
     if (!mismatched.has(turn.model)) mismatched.set(turn.model, 0)
     if (incomplete.has(turn.caseId)) continue
+    // Every whole case is listed, so one whose turns all came from another model frees its reserve.
+    if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
     // A turn another model served is not the asked model's reply: no check, no grade.
     const served = { finishReason: turn.finishReason!, servedModel: turn.servedModel }
     if (responseOutcome(turn.model, served) === 'model-mismatch') {
@@ -1427,7 +1429,6 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     const result = await runDeterministicChecks(evalCase, response)
     if (result.pass) passed += 1
     const meta = { turnModel: turn.model, caseId: turn.caseId, repeat: turn.repeat }
-    if (!gradable.has(turn.caseId)) gradable.set(turn.caseId, [])
     checkLines.push(checkLine(turn, evalCase, result))
     // A refusal has no reply to grade and a truncated turn only part of one:
     // each stays the outcome it is and is never graded as a normal reply.
