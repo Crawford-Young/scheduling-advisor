@@ -95,6 +95,14 @@ describe('MeasureProposalCard', () => {
     expect(screen.queryByRole('button', { name: /deny/i })).toBeNull()
   })
 
+  it('re-enables Confirm and shows the error when the action throws', async () => {
+    logMeasureEntryMock.mockRejectedValue(new Error('network down'))
+    render(<MeasureProposalCard proposal={proposal()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't log the entry. Try again.")
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeEnabled()
+  })
+
   it('sends no unit for a measure that takes none', async () => {
     render(
       <MeasureProposalCard

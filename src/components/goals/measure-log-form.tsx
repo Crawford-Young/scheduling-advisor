@@ -88,7 +88,12 @@ export function MeasureLogForm({ measure, today }: MeasureLogFormProps): React.J
       ...(trimmed === '' ? {} : { note: trimmed }),
     }
     startTransition(async () => {
-      const saved = await logMeasureEntry(input)
+      let saved: Awaited<ReturnType<typeof logMeasureEntry>>
+      try {
+        saved = await logMeasureEntry(input)
+      } catch {
+        saved = { error: SAVE_FAILED }
+      }
       if ('error' in saved) {
         setFormError(actionErrorText(saved.error, SAVE_FAILED))
         return

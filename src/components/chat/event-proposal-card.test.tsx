@@ -360,6 +360,16 @@ describe('EventProposalCard', () => {
     )
   })
 
+  it('re-enables the buttons and shows the error when the create throws', async () => {
+    createEventMock.mockRejectedValue(new Error('network down'))
+    render(<EventProposalCard {...baseProps()} />)
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      "Couldn't create the event. Try again.",
+    )
+    expect(screen.getByRole('button', { name: /retry/i })).toBeEnabled()
+  })
+
   it('has no axe violations while pending, while denying and once added', async () => {
     render(
       <main>
