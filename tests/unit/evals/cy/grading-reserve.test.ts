@@ -183,7 +183,7 @@ describe('rubric prefix', () => {
     const [evalCase] = loadCases(TEST_CASES)
     const reply: ModelResponse = { ...maximal({ model: 'model-a' } as ModelRequest), text: 'Hi.' }
 
-    const request = buildGraderRequest(evalCase!, reply, 'THE RUBRIC', 'grader', 100)
+    const request = buildGraderRequest(evalCase!, reply, 'THE RUBRIC', 'grader', 100, 'high')
 
     expect(request.instructions).toEqual([
       {

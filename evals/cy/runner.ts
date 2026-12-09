@@ -19,6 +19,11 @@ export interface ModelResponse {
   readonly finishReason: string
   readonly rawFinishReason: string | undefined
   readonly usage: TokenUsage | undefined
+  /**
+   * The model the provider's response body says served the request; absent
+   * when the body names none. Never filled in from the model that was asked for.
+   */
+  readonly servedModel?: string
 }
 
 /** The one seam to a model. Tests use a fake; nothing else sends a request. */

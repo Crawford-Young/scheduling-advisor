@@ -472,9 +472,10 @@ describe('config', () => {
       'claude-opus-4-8': row(5, 25, 6.25, 0.5),
       'claude-sonnet-5-5': row(2, 10, 2.5, 0.1),
       'claude-opus-5-5': row(4, 20, 5, 0.2),
+      'claude-opus-5': row(5, 25, 6.25, 0.5),
     })
     // The grader is one of the priced rows, and every model a run needs has a price.
-    expect(EVAL_CONFIG.graderModel).toBe('claude-opus-4-8')
+    expect(EVAL_CONFIG.graderModel).toBe('claude-opus-5')
     expect(() =>
       requirePrices(EVAL_CONFIG, [
         ...EVAL_CONFIG.sweepModels,
@@ -482,6 +483,17 @@ describe('config', () => {
         EVAL_CONFIG.graderModel,
       ]),
     ).not.toThrow()
+  })
+
+  it('grades with a model that is never one of the swept candidates', () => {
+    expect(EVAL_CONFIG.sweepModels).not.toContain(EVAL_CONFIG.graderModel)
+  })
+
+  it('turns thinking off for the grader at an effort the provider accepts it at', () => {
+    // Disabled thinking is accepted only at effort high or lower.
+    expect(['low', 'medium', 'high']).toContain(EVAL_CONFIG.graderEffort)
+    expect(EVAL_CONFIG.graderEffort).toBe('high')
+    expect(EVAL_CONFIG.graderMaxOutputTokens).toBe(1000)
   })
 
   it('holds each price to the published ratios: cache write 1.25x input, cache read 0.1x or 0.05x', () => {

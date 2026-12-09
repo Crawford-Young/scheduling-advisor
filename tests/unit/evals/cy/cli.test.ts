@@ -1055,6 +1055,93 @@ describe('cy-eval grade', () => {
     expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
     expect(h.sent).toHaveLength(2)
   })
+
+  it('sends the shipped grader no candidate model id, with thinking off at high effort', async () => {
+    const { sweepModels, graderModel } = EVAL_CONFIG
+    const shipped: EvalConfig = {
+      ...CONFIG,
+      capUsd: ROOMY_CAP_USD,
+      measureModel: sweepModels[0]!,
+      graderModel,
+      sweepModels,
+      prices: Object.fromEntries([...sweepModels, graderModel].map((model) => [model, PRICE])),
+    }
+    const h = harness((request) =>
+      request.model === graderModel ? graderReply(GOOD_GRADE) : turnReply(request),
+    )
+    const shape = ['--repeats', '1']
+    await h.run(['sweep', '--confirm-spend', ...shape], { config: shipped })
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend', ...shape], { config: shipped })).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(TWO_CASES * sweepModels.length)
+    for (const request of h.sent) {
+      expect(request.model).toBe('claude-opus-5')
+      expect(request.thinkingOff).toEqual({ effort: 'high' })
+      const wire = JSON.stringify(request)
+      for (const candidate of sweepModels) expect(wire).not.toContain(candidate)
+    }
+  })
+})
+
+describe('cy-eval: the served model is recorded, and a turn another model served is set apart', () => {
+  // model-a's turns name their own model; model-b's come back from model-z.
+  function swapped(): Harness {
+    return harness((request) => {
+      if (isGrader(request)) return { ...graderReply(GOOD_GRADE), servedModel: 'grader-served' }
+      const served = request.model === 'model-b' ? 'model-z' : request.model
+      return { ...turnReply(request), servedModel: served }
+    })
+  }
+
+  function servedAndOutcome(h: Harness, model: string): unknown[] {
+    return h
+      .jsonl('turns.jsonl')
+      .filter((line) => line.model === model)
+      .map((line) => [line.servedModel, line.outcome])
+  }
+
+  it('records the served model on every turn and names a swapped one a model mismatch', async () => {
+    const h = swapped()
+
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+
+    const perArm = SWEEP_TURNS / 2
+    expect(servedAndOutcome(h, 'model-a')).toEqual(
+      Array.from({ length: perArm }, () => ['model-a', 'answered']),
+    )
+    expect(servedAndOutcome(h, 'model-b')).toEqual(
+      Array.from({ length: perArm }, () => ['model-z', 'model-mismatch']),
+    )
+    expect(h.output()).toContain('Outcomes: 4 answered, 0 truncated, 0 refused, 4 model-mismatch.')
+    // A mismatch is final, like a refusal: it is not sent again.
+    h.sent.length = 0
+    expect(await h.run(['sweep', '--confirm-spend'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
+  it('neither checks nor grades a mismatch turn, counts them per arm, and records the grader served model', async () => {
+    const h = swapped()
+    await h.run(['sweep', '--confirm-spend'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
+    expect(h.sent).toHaveLength(SWEEP_TURNS / 2)
+    expect(h.sent.every(isGrader)).toBe(true)
+    expect(JSON.stringify(h.sent)).not.toMatch(/model-b|model-z/)
+    expect(h.jsonl('checks.jsonl').map((line) => line.turnModel)).toEqual(
+      Array.from({ length: SWEEP_TURNS / 2 }, () => 'model-a'),
+    )
+    expect(h.output()).toContain('Deterministic checks: 4 of 4 turns pass')
+    expect(h.output()).toContain('Model mismatch, not checked or graded: model-a 0, model-b 4.')
+    const grades = h.jsonl('grades.jsonl')
+    expect(grades).toHaveLength(SWEEP_TURNS / 2)
+    for (const grade of grades) {
+      expect(grade).toMatchObject({ graderModel: 'grader', graderServedModel: 'grader-served' })
+    }
+  })
 })
 
 describe('cy-eval: a truncated or refused turn is its own outcome', () => {
@@ -1096,7 +1183,7 @@ describe('cy-eval: a truncated or refused turn is its own outcome', () => {
       'refused',
     ])
     expect(h.output()).toContain('Sweep: 8 turn(s) recorded, 0 failed.')
-    expect(h.output()).toContain('Outcomes: 4 answered, 2 truncated, 2 refused.')
+    expect(h.output()).toContain('Outcomes: 4 answered, 2 truncated, 2 refused, 0 model-mismatch.')
     // One request per turn: a refusal or a cut reply is not sent again, here or to another model.
     expect(h.sent).toHaveLength(SWEEP_TURNS)
     h.sent.length = 0

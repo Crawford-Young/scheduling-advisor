@@ -11,7 +11,7 @@ import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { CHAT_TOOL_DEFINITIONS } from '@/lib/chat/tool-definitions'
 import { loadCases } from '../../../../evals/cy/case-schema'
 import { createAnthropicEvalClient, createEvalClient } from '../../../../evals/cy/client'
-import type { ModelPrice } from '../../../../evals/cy/config'
+import { EVAL_CONFIG, type ModelPrice } from '../../../../evals/cy/config'
 import { openLedger } from '../../../../evals/cy/ledger'
 import { buildGraderRequest } from '../../../../evals/cy/grading'
 import {
@@ -19,7 +19,7 @@ import {
   renderCaseContext,
   type ModelRequest,
 } from '../../../../evals/cy/request'
-import { EvalRequestError, runTasks } from '../../../../evals/cy/runner'
+import { EvalRequestError, runTasks, type ModelResponse } from '../../../../evals/cy/runner'
 
 type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
 type Content = GenerateResult['content']
@@ -444,7 +444,7 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
       rawFinishReason: undefined,
       usage: undefined,
     }
-    return buildGraderRequest(CASE, reply, 'Score the reply.', model, MAX_OUTPUT)
+    return buildGraderRequest(CASE, reply, 'Score the reply.', model, MAX_OUTPUT, 'high')
   }
 
   // Both 5.5 models reject a disabled-thinking parameter and a forced tool choice,
@@ -474,11 +474,52 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
     },
   )
 
-  it('sends the grader request with no tools, so with no tool choice, thinking or fallback', async () => {
-    const { body } = await wireOf(graderRequest('claude-opus-4-8'))
+  it('sends the grader request with thinking off at an explicit effort, and no tools or fallback', async () => {
+    const { body } = await wireOf(graderRequest(EVAL_CONFIG.graderModel))
 
-    expect(Object.keys(body).sort()).toEqual(['max_tokens', 'messages', 'model', 'system'])
+    expect(Object.keys(body).sort()).toEqual([
+      'max_tokens',
+      'messages',
+      'model',
+      'output_config',
+      'system',
+      'thinking',
+    ])
+    expect(body.model).toBe('claude-opus-5')
+    expect(body.thinking).toEqual({ type: 'disabled' })
+    expect(body.output_config).toEqual({ effort: 'high' })
     expect(body.max_tokens).toBe(MAX_OUTPUT)
+  })
+
+  /** Sends `request` through the real client with a fake fetch that answers as `served`. */
+  async function servedAs(request: ModelRequest, served: unknown): Promise<ModelResponse> {
+    const fakeFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          ...(served === undefined ? {} : { model: served }),
+          content: [{ type: 'text', text: 'Sure.' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    return createAnthropicEvalClient(KEY, fakeFetch).send(request)
+  }
+
+  it('records the model the provider says served a turn and a grade', async () => {
+    const turn = await servedAs(await buildEvalRequest(CASE, MODEL, MAX_OUTPUT), MODEL)
+    expect(turn.servedModel).toBe(MODEL)
+    const grade = await servedAs(graderRequest(EVAL_CONFIG.graderModel), 'claude-opus-4-8')
+    expect(grade.servedModel).toBe('claude-opus-4-8')
+  })
+
+  it('records no served model when the response names none, rather than the one asked for', async () => {
+    const turn = await servedAs(await buildEvalRequest(CASE, MODEL, MAX_OUTPUT), undefined)
+    expect(turn.servedModel).toBeUndefined()
   })
 
   describe('with the ambient key and token variables set', () => {

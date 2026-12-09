@@ -24,7 +24,7 @@ import {
   parseGrade,
   runDeterministicChecks,
   toolArgsValid,
-  turnOutcome,
+  responseOutcome,
   type TurnOutcome,
 } from './grading'
 import {
@@ -210,6 +210,8 @@ const turnLineSchema = z.object({
   toolCalls: z.array(z.object({ name: z.string(), args: z.unknown() })).optional(),
   finishReason: z.string().optional(),
   rawFinishReason: z.string().optional(),
+  /** What the response body named; absent when it named none. */
+  servedModel: z.string().optional(),
 })
 
 type TurnLine = z.infer<typeof turnLineSchema>
@@ -503,7 +505,8 @@ async function turnLine(record: TaskRecord): Promise<Record<string, unknown>> {
     toolCalls,
     finishReason: response.finishReason,
     rawFinishReason: response.rawFinishReason,
-    outcome: turnOutcome(response.finishReason),
+    servedModel: response.servedModel,
+    outcome: responseOutcome(record.model, response),
   })
 }
 
@@ -542,8 +545,8 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
         unwritten.estimatedInputTokens + config.maxOutputTokens * REPLY_BYTES_PER_TOKEN,
     },
     resolveRequest: (records) => {
-      for (const { response, meta } of records) {
-        if (response !== undefined && turnOutcome(response.finishReason) === 'answered') {
+      for (const { response, meta, model } of records) {
+        if (response !== undefined && responseOutcome(model, response) === 'answered') {
           const evalCase = cases.find((candidate) => candidate.id === meta.caseId)!
           return graderRequest(ctx, evalCase, response)
         }
@@ -837,11 +840,11 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
     onRecord: async (record) => ctx.append(TURNS_FILE, await turnLine(record)),
     report: async (records) => {
       const outcomes = records.flatMap((record) =>
-        record.response ? [turnOutcome(record.response.finishReason)] : [],
+        record.response ? [responseOutcome(record.model, record.response)] : [],
       )
       return [
         `Sweep: ${outcomes.length} turn(s) recorded, ${records.length - outcomes.length} failed.`,
-        `Outcomes: ${outcomeCounts(outcomes, ['answered', 'truncated', 'refused'])}.`,
+        `Outcomes: ${outcomeCounts(outcomes, ['answered', 'truncated', 'refused', 'model-mismatch'])}.`,
         caseCounts(caseProgress(ctx)),
       ]
     },
@@ -988,8 +991,15 @@ async function sweepFitLines(ctx: RunContext, view: LedgerView): Promise<string[
 }
 
 function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelResponse): ModelRequest {
-  const { graderModel, graderMaxOutputTokens } = ctx.config
-  return buildGraderRequest(evalCase, response, ctx.rubric, graderModel, graderMaxOutputTokens)
+  const { graderModel, graderMaxOutputTokens, graderEffort } = ctx.config
+  return buildGraderRequest(
+    evalCase,
+    response,
+    ctx.rubric,
+    graderModel,
+    graderMaxOutputTokens,
+    graderEffort,
+  )
 }
 
 async function planGrade(ctx: RunContext): Promise<ModePlan> {
@@ -1010,6 +1020,8 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   const checkLines: CheckLine[] = []
   const tasks: EvalTask[] = []
   const ungraded: TurnOutcome[] = []
+  /** Per arm (the model asked), the turns another model served: never checked or graded. */
+  const mismatched = new Map<string, number>()
   let passed = 0
   // A case counts only whole: one a stopped sweep left incomplete is not checked or graded.
   const incomplete = new Set(
@@ -1028,7 +1040,14 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
   /** Per whole case, the turns the grader owes an answer for. */
   const gradable = new Map<string, string[]>()
   for (const turn of turns.values()) {
+    if (!mismatched.has(turn.model)) mismatched.set(turn.model, 0)
     if (incomplete.has(turn.caseId)) continue
+    // A turn another model served is not the asked model's reply: no check, no grade.
+    const served = { finishReason: turn.finishReason!, servedModel: turn.servedModel }
+    if (responseOutcome(turn.model, served) === 'model-mismatch') {
+      mismatched.set(turn.model, mismatched.get(turn.model)! + 1)
+      continue
+    }
     const evalCase = cases.find((candidate) => candidate.id === turn.caseId)
     if (evalCase === undefined) {
       throw new Error(
@@ -1088,10 +1107,13 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
     `Dropped: ${new Set(dropped.map((turn) => turn.caseId)).size} incomplete case(s) (not every model and repeat recorded), ${dropped.length} turn(s) left out of the checks and the grading. Re-run sweep with the same --models and --repeats to complete them.`,
   )
   ctx.out(
-    `Deterministic checks: ${passed} of ${turns.size - dropped.length} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
+    `Deterministic checks: ${passed} of ${checkLines.length} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
   )
   for (const line of checkSummaryLines(checkLines)) ctx.out(line)
   ctx.out(`Not sent to the grader: ${outcomeCounts(ungraded, ['truncated', 'refused'])}.`)
+  ctx.out(
+    `Model mismatch, not checked or graded: ${[...mismatched].map(([arm, count]) => `${arm} ${count}`).join(', ')}.`,
+  )
 
   const counts = { graded: 0, unparseable: 0, failed: 0 }
   return {
@@ -1111,7 +1133,11 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       counts[outcome.status] += 1
       if (outcome.status !== 'failed') graded.add(record.key.slice('grade:'.length))
       ctx.append(GRADES_FILE, {
-        ...recordLine(record, { graderModel: record.model, ...outcome }),
+        ...recordLine(record, {
+          graderModel: record.model,
+          graderServedModel: record.response?.servedModel,
+          ...outcome,
+        }),
         key: record.key.slice('grade:'.length),
         model: undefined,
       })
