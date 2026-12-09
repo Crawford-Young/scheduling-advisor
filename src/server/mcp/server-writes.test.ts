@@ -353,6 +353,27 @@ describe('a write with a hook that allows it', () => {
     expect(reply.isError).toBeUndefined()
   })
 
+  it.each([
+    ['create_event', { title: 'Dentist' }, { event: { id: A_EVENT, title: EVENT.title } }],
+    [
+      'update_event',
+      { id: A_EVENT, scope: 'this', location: 'Main St' },
+      { updated: 1, event: { id: A_EVENT, location: EVENT.location } },
+    ],
+  ])(
+    '%s answers a grant without cybond.read its id and what it set, past the SDK’s output check',
+    async (name, args, data) => {
+      target(null)
+      const reply = await callTool(name, args, allowAll(), { ...ACTOR, scopes: ['cybond.write'] })
+
+      expect(reply.isError).toBeUndefined()
+      expect(reply.structuredContent).toStrictEqual({
+        ...data,
+        untrustedFields: [Object.keys(args).at(-1)],
+      })
+    },
+  )
+
   it('asks the hook before the first read an update makes, not only before the write', async () => {
     target(null)
     const hooks = allowAll()

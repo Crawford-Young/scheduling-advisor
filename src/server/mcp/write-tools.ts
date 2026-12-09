@@ -47,7 +47,7 @@ import {
   type SeriesEditResult,
 } from '@/server/core/series-edit'
 import { getWriteTargetFor, type WriteTarget } from '@/server/core/write-guard'
-import type { McpActor } from '@/server/mcp/actor'
+import type { McpActor, McpScope } from '@/server/mcp/actor'
 import {
   EVENT_OUTPUT,
   UNTRUSTED_REMINDER,
@@ -218,16 +218,63 @@ const dateInput = z.iso
 
 const noFieldsOutput = z.tuple([])
 
+/** The scope that lets a grant read the calendar. A write's answer must not stand in for it. */
+const READ_SCOPE: McpScope = 'cybond.read'
+
+/**
+ * What a grant without `cybond.read` hears of the event it wrote: the id and
+ * the keys its own call set, as stored. Nothing the call left alone.
+ */
+type EventEcho = Pick<McpEvent, 'id'> &
+  Partial<Pick<McpEvent, 'title' | 'startAt' | 'endAt' | 'location' | 'description'>>
+
 interface EventWriteResult {
-  readonly event: McpEvent
+  /** The event as stored, or its echo for a grant that may not read. */
+  readonly event: McpEvent | EventEcho
   readonly untrustedFields: readonly string[]
 }
 interface EventUpdateResult {
   /** How many events changed: 1 for one event, the core's count for a series. */
   readonly updated: CoreData<SeriesEditResult>['count']
-  /** The event as stored, for one event. Left out for a series. */
-  readonly event?: McpEvent
+  /** The event as stored, or its echo, for one event. Left out for a series. */
+  readonly event?: McpEvent | EventEcho
   readonly untrustedFields: readonly string[]
+}
+
+const eventOutput = z.strictObject(EVENT_OUTPUT) satisfies z.ZodType<McpEvent>
+const eventEchoOutput = z.strictObject({
+  id: EVENT_OUTPUT.id,
+  title: EVENT_OUTPUT.title.optional(),
+  startAt: EVENT_OUTPUT.startAt.optional(),
+  endAt: EVENT_OUTPUT.endAt.optional(),
+  location: EVENT_OUTPUT.location.optional(),
+  description: EVENT_OUTPUT.description.optional(),
+}) satisfies z.ZodType<EventEcho>
+/** The whole event first: a result with every key is read as one, never as an echo. */
+const writtenEventOutput = z.union([eventOutput, eventEchoOutput])
+
+/**
+ * The event a create or an update answers. A grant with `cybond.read` gets it
+ * as stored. Any other grant gets the id and the keys `sent` named, built key
+ * by key: a write-only grant must not read the calendar through its writes.
+ */
+function writtenEvent(
+  actor: McpActor,
+  stored: McpEvent,
+  sent: TextInput & TimeInput,
+): EventWriteResult {
+  if (actor.scopes.includes(READ_SCOPE)) {
+    return { event: stored, untrustedFields: EVENT_UNTRUSTED_FIELDS }
+  }
+  const event: EventEcho = {
+    id: stored.id,
+    ...(sent.title === undefined ? {} : { title: stored.title }),
+    ...(sent.startAt === undefined ? {} : { startAt: stored.startAt }),
+    ...(sent.endAt === undefined ? {} : { endAt: stored.endAt }),
+    ...(sent.location === undefined ? {} : { location: stored.location }),
+    ...(sent.description === undefined ? {} : { description: stored.description }),
+  }
+  return { event, untrustedFields: EVENT_UNTRUSTED_FIELDS.filter((field) => field in event) }
 }
 type DeleteResult = CoreData<DeleteEventResult> & { readonly untrustedFields: readonly string[] }
 type CheckInResult = CoreData<SaveDayCheckInResult> & {
@@ -245,7 +292,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'create_event',
     title: 'Create event',
-    description: `Adds one event to the person's calendar and answers it as stored. startAt and endAt are each ${INSTANT_RULE} and go together; leave both out for an event with no time yet. All-day events cannot be made here. The event follows the person's own sharing settings and is never fixed. ${UNTRUSTED_REMINDER}`,
+    description: `Adds one event to the person's calendar and answers it as stored; a connection without the cybond.read permission is answered only the id and what this call set. startAt and endAt are each ${INSTANT_RULE} and go together; leave both out for an event with no time yet. All-day events cannot be made here. The event follows the person's own sharing settings and is never fixed. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.write',
     annotations: annotations(false, false),
     inputSchema: z
@@ -261,7 +308,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         'startAt and endAt go together',
       ),
     outputSchema: z.strictObject({
-      event: z.strictObject(EVENT_OUTPUT),
+      event: writtenEventOutput,
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<EventWriteResult>,
     call: async (actor, input) => {
@@ -269,14 +316,14 @@ export const WRITE_TOOLS: readonly McpTool[] = [
         await createEventFor(actor.userId, { ...textFields(input), ...instants(input) }),
       )
       if ('outcome' in reply) return reply
-      return { data: { event: toMcpEvent(reply.data), untrustedFields: EVENT_UNTRUSTED_FIELDS } }
+      return { data: writtenEvent(actor, toMcpEvent(reply.data), input) }
     },
   }),
   defineTool({
     ...WRITE_TOOL,
     name: 'update_event',
     title: 'Update event',
-    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. Text can be replaced but not cleared: a location or a description cannot be emptied here. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only). ${UNTRUSTED_REMINDER}`,
+    description: `Changes one of the person's events (scope this), or that event and its series' upcoming occurrences that are not completed (scope series). Give only what changes. startAt and endAt are each ${INSTANT_RULE}; for scope series give both, and every upcoming occurrence moves by the same amount and takes the same length. Text can be replaced but not cleared: a location or a description cannot be emptied here. ${FIXED_RULE} An id that is not theirs answers Not found. updated counts the events changed; event is the one event as stored (scope this only), or only its id and what this call changed when the connection lacks the cybond.read permission. ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.write',
     annotations: annotations(true, true),
     inputSchema: z
@@ -295,7 +342,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
       ),
     outputSchema: z.strictObject({
       updated: z.number(),
-      event: z.strictObject(EVENT_OUTPUT).optional(),
+      event: writtenEventOutput.optional(),
       untrustedFields: untrustedFieldsOutput,
     }) satisfies z.ZodType<EventUpdateResult>,
     call: async (actor, input) => {
@@ -308,13 +355,7 @@ export const WRITE_TOOLS: readonly McpTool[] = [
           await updateEventFor(actor.userId, { id: input.id, ...fields, ...times }, UNLESS_FIXED),
         )
         if ('outcome' in reply) return reply
-        return {
-          data: {
-            updated: 1,
-            event: toMcpEvent(reply.data),
-            untrustedFields: EVENT_UNTRUSTED_FIELDS,
-          },
-        }
+        return { data: { updated: 1, ...writtenEvent(actor, toMcpEvent(reply.data), input) } }
       }
       if (target.data.seriesId === null) return { outcome: 'refused', message: NOT_IN_SERIES }
       const reply = write(

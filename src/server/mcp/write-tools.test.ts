@@ -880,3 +880,134 @@ describe('hostile text and times', () => {
     },
   )
 })
+
+// A grant with cybond.write and no cybond.read may change the calendar and may
+// not read it. The stored event in a write's answer would be a read, so such a
+// grant gets the id and the keys its own call set, and nothing else.
+describe('a write answered to a grant without cybond.read', () => {
+  const WRITE_ONLY: McpActor = { ...ACTOR, scopes: ['cybond.write', 'cybond.checkins'] }
+
+  it('create_event answers the id and the keys the call set, not the stored event', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+
+    const answer = await run('create_event', { title: 'Dentist' }, WRITE_ONLY)
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: { event: { id: A_EVENT, title: EVENT.title }, untrustedFields: ['title'] },
+    })
+  })
+
+  it('create_event answers every key the call set', async () => {
+    cores.createEventFor.mockResolvedValue({ data: ROW } as never)
+
+    const answer = await run(
+      'create_event',
+      {
+        title: 'Dentist',
+        startAt: '2026-12-10T10:00:00-05:00',
+        endAt: '2026-12-10T16:00:00Z',
+        location: 'Main St',
+        description: 'Bring the form',
+      },
+      WRITE_ONLY,
+    )
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: {
+        event: {
+          id: A_EVENT,
+          title: EVENT.title,
+          startAt: EVENT.startAt,
+          endAt: EVENT.endAt,
+          location: EVENT.location,
+          description: EVENT.description,
+        },
+        untrustedFields: ['title', 'description', 'location'],
+      },
+    })
+  })
+
+  it('update_event answers the id and the keys the call set, never what it left alone', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    const answer = await run(
+      'update_event',
+      { id: A_EVENT, scope: 'this', startAt: '2026-12-10T10:00:00-05:00', location: 'Main St' },
+      WRITE_ONLY,
+    )
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: {
+        updated: 1,
+        event: { id: A_EVENT, startAt: EVENT.startAt, location: EVENT.location },
+        untrustedFields: ['location'],
+      },
+    })
+    const sent = JSON.stringify(answer)
+    for (const stored of [EVENT.title, EVENT.description, 'fixed', 'status', 'seriesId']) {
+      expect(sent).not.toContain(stored)
+    }
+  })
+
+  it('update_event names no typed field when the call set only a time', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    const answer = await run(
+      'update_event',
+      { id: A_EVENT, scope: 'this', endAt: '2026-12-10T16:00:00Z' },
+      WRITE_ONLY,
+    )
+
+    expect(answer).toEqual({
+      outcome: 'ok',
+      data: { updated: 1, event: { id: A_EVENT, endAt: EVENT.endAt }, untrustedFields: [] },
+    })
+  })
+
+  it('still writes exactly what a grant with cybond.read would', async () => {
+    target()
+    cores.updateEventFor.mockResolvedValue({ data: ROW } as never)
+
+    await run('update_event', { id: A_EVENT, scope: 'this', title: 'Dentist' }, WRITE_ONLY)
+
+    expect(cores.updateEventFor).toHaveBeenCalledWith(
+      USER_A,
+      { id: A_EVENT, title: 'Dentist' },
+      UNLESS_FIXED,
+    )
+  })
+
+  it('a series update answers its count alone, with or without cybond.read', async () => {
+    target(A_SERIES)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ data: { count: 3 } } as never)
+    const args = { id: A_EVENT, scope: 'series', title: 'Dentist' }
+
+    const answer = await run('update_event', args, WRITE_ONLY)
+
+    expect(answer).toEqual({ outcome: 'ok', data: { updated: 3, untrustedFields: [] } })
+    expect(await run('update_event', args)).toEqual(answer)
+  })
+
+  it.each(['create_event', 'update_event'])(
+    '%s’s output schema refuses a part answer that carries a key no call can set',
+    (name) => {
+      const base = name === 'update_event' ? { updated: 1 } : {}
+      const part = { ...base, event: { id: A_EVENT, title: 'x' }, untrustedFields: ['title'] }
+      const { outputSchema } = tool(name)
+
+      expect(outputSchema.safeParse(part).success).toBe(true)
+      for (const key of ['fixed', 'status', 'seriesId', 'tracked', 'allDay', 'details']) {
+        const leaking = {
+          ...part,
+          event: { ...part.event, [key]: EVENT[key as keyof typeof EVENT] },
+        }
+        expect(outputSchema.safeParse(leaking).success).toBe(false)
+      }
+    },
+  )
+})
