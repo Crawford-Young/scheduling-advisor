@@ -53,6 +53,17 @@ const PUBLIC_PATHS = [
   '/icons/icon-192.png',
   '/icons/maskable-512.png',
   '/apple-icon.png',
+  // cybond-specs#37: a bearer client must get the MCP route's own 401
+  // challenge, and the OAuth endpoints answer clients that have no session.
+  '/api/mcp',
+  '/api/oauth/token',
+  '/api/oauth/register',
+  '/api/oauth/revoke',
+  // The authorize endpoint calls auth() itself and sends a signed-out person
+  // to /login WITH a callbackUrl back to the request; the proxy would drop it.
+  '/oauth/authorize',
+  '/.well-known/oauth-authorization-server',
+  '/.well-known/oauth-protected-resource/api/mcp',
 ]
 
 const PROTECTED_PATHS = [
@@ -78,6 +89,13 @@ const PROTECTED_PATHS = [
   '/api/feedback',
   '/api/client-errors/extra',
   '/api/client-errors-not',
+  // cybond-specs#37: the consent page needs a session; only the exact MCP
+  // route and the /api/oauth/ endpoints escape.
+  '/oauth/consent',
+  '/api/mcp/extra',
+  '/api/mcpx',
+  '/api/oauth',
+  '/api/oauthx/token',
 ]
 
 function matches(pathname: string): boolean {
@@ -114,6 +132,7 @@ describe('proxy matcher', () => {
     '/events.segments/_tree.segment.rsc',
     '/_next/data/build-id/events.json',
     '/api/calendar/events.rsc',
+    '/oauth/consent.rsc',
   ])('still intercepts the transport variant %s', (pathname) => {
     expect(matches(pathname)).toBe(true)
   })

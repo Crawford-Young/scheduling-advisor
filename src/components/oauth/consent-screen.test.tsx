@@ -1,0 +1,201 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The consent screen (cybond-specs#37, design note §5). The copy below is the
+// owner-accepted §5 text. The page passes only validated, cleaned values; the
+// screen calls the decide action and navigates to the URL it answers.
+
+const { mockDecide } = vi.hoisted(() => ({ mockDecide: vi.fn() }))
+vi.mock('@/server/actions/oauth-consent', () => ({ decideAuthorization: mockDecide }))
+
+import { ConsentScreen, type ConsentScreenProps } from './consent-screen'
+
+const PROPS: ConsentScreenProps = {
+  clientName: 'Claude',
+  redirectHost: 'claude.ai',
+  runsLocally: false,
+  scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
+  planActive: true,
+  nonce: 'nonce-1',
+}
+
+let assign: ReturnType<typeof vi.spyOn>
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+  mockDecide.mockResolvedValue({ redirectTo: 'https://claude.ai/cb?code=c&iss=x' })
+})
+
+afterEach(() => {
+  assign.mockRestore()
+})
+
+function renderScreen(overrides: Partial<ConsentScreenProps> = {}) {
+  return render(<ConsentScreen {...PROPS} {...overrides} />)
+}
+
+describe('ConsentScreen copy (§5)', () => {
+  it('asks to connect the named app and names where it sends the person back', () => {
+    renderScreen()
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Connect Claude to Cybond?' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /Claude will be able to use your Cybond account while you're signed in to it there\./,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('claude.ai')).toBeInTheDocument()
+  })
+
+  it('warns that Cybond has not checked who made the app (phishing names)', () => {
+    renderScreen()
+    expect(
+      screen.getByText(
+        "Cybond hasn't checked who made this app. Only continue if you started this from an app you trust.",
+      ),
+    ).toBeInTheDocument()
+  })
+
+  it('says a loopback-only app runs on the person’s own computer', () => {
+    renderScreen({ runsLocally: true, redirectHost: '127.0.0.1:33418' })
+    expect(screen.getByText('This app runs on your own computer.')).toBeInTheDocument()
+  })
+
+  it('does not say so for a remote app', () => {
+    renderScreen()
+    expect(screen.queryByText('This app runs on your own computer.')).not.toBeInTheDocument()
+  })
+
+  it('renders a hostile name as text, never as markup', () => {
+    const { container } = renderScreen({ clientName: '<img src=x onerror=alert(1)>' })
+    expect(container.querySelector('img')).toBeNull()
+    expect(
+      screen.getByRole('heading', { name: 'Connect <img src=x onerror=alert(1)> to Cybond?' }),
+    ).toBeInTheDocument()
+  })
+
+  it('lists the three permissions with read ticked and locked', () => {
+    renderScreen()
+    const group = screen.getByRole('group', { name: 'It will be able to:' })
+    const read = within(group).getByRole('checkbox', { name: 'See your calendar.' })
+    const write = within(group).getByRole('checkbox', { name: 'Change your calendar.' })
+    const checkins = within(group).getByRole('checkbox', {
+      name: 'Log check-ins and day ratings.',
+    })
+    expect(read).toBeChecked()
+    expect(read).toBeDisabled()
+    expect(write).toBeChecked()
+    expect(write).toBeEnabled()
+    expect(checkins).toBeChecked()
+    expect(read).toHaveAccessibleDescription(
+      'Your events (including private ones), habits and series.',
+    )
+    expect(write).toHaveAccessibleDescription(
+      'Add, move and delete events. It can never change or delete a fixed event.',
+    )
+    expect(checkins).toHaveAccessibleDescription(
+      'Say whether you did an event, and rate your days. It can also see your day ratings.',
+    )
+  })
+
+  it('offers only the permissions the app asked for', () => {
+    renderScreen({ scopes: ['cybond.read', 'cybond.checkins'] })
+    expect(screen.queryByRole('checkbox', { name: 'Change your calendar.' })).toBeNull()
+    expect(screen.getByRole('checkbox', { name: 'Log check-ins and day ratings.' })).toBeChecked()
+  })
+
+  it('says what it will never do and where to disconnect', () => {
+    renderScreen()
+    expect(
+      screen.getByText(
+        'see your friends or their events, see your email or payment details, use your Cy tokens, or change your sharing settings.',
+        { exact: false },
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('You can disconnect it any time in Settings → Connected apps.'),
+    ).toBeInTheDocument()
+  })
+})
+
+describe('ConsentScreen decisions', () => {
+  it('Allow sends the ticked scopes and the nonce, then navigates to the answer', async () => {
+    renderScreen()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() =>
+      expect(mockDecide).toHaveBeenCalledWith({
+        decision: 'allow',
+        nonce: 'nonce-1',
+        scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
+      }),
+    )
+    await waitFor(() => expect(assign).toHaveBeenCalledWith('https://claude.ai/cb?code=c&iss=x'))
+  })
+
+  it('Allow leaves out a permission the person unticked', async () => {
+    const user = userEvent.setup()
+    renderScreen()
+    await user.click(screen.getByRole('checkbox', { name: 'Change your calendar.' }))
+    await user.click(screen.getByRole('button', { name: 'Allow' }))
+    await waitFor(() =>
+      expect(mockDecide).toHaveBeenCalledWith({
+        decision: 'allow',
+        nonce: 'nonce-1',
+        scopes: ['cybond.read', 'cybond.checkins'],
+      }),
+    )
+  })
+
+  it('Deny sends deny and navigates back to the app', async () => {
+    mockDecide.mockResolvedValue({ redirectTo: 'https://claude.ai/cb?error=access_denied' })
+    renderScreen()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Deny' }))
+    await waitFor(() =>
+      expect(mockDecide).toHaveBeenCalledWith({ decision: 'deny', nonce: 'nonce-1', scopes: [] }),
+    )
+    await waitFor(() =>
+      expect(assign).toHaveBeenCalledWith('https://claude.ai/cb?error=access_denied'),
+    )
+  })
+
+  it('shows a refusal as an alert and stays on the page', async () => {
+    mockDecide.mockResolvedValue({ error: 'Too many requests' })
+    renderScreen()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
+    expect(assign).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
+  })
+})
+
+describe('ConsentScreen with an inactive plan (§8)', () => {
+  it('replaces the permissions with the plan notice, an Upgrade link and Cancel only', async () => {
+    mockDecide.mockResolvedValue({ redirectTo: 'https://claude.ai/cb?error=access_denied' })
+    renderScreen({ planActive: false })
+    expect(screen.getByText('Connecting apps needs a Cybond plan.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Upgrade' })).toHaveAttribute('href', '/upgrade')
+    expect(screen.queryByRole('checkbox')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Allow' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Deny' })).toBeNull()
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() =>
+      expect(mockDecide).toHaveBeenCalledWith({ decision: 'deny', nonce: 'nonce-1', scopes: [] }),
+    )
+  })
+})
+
+describe('ConsentScreen accessibility', () => {
+  it('has no axe violations', async () => {
+    const { container } = renderScreen({ runsLocally: true })
+    expect(await axe(container)).toHaveNoViolations()
+  })
+
+  it('has no axe violations with an inactive plan', async () => {
+    const { container } = renderScreen({ planActive: false })
+    expect(await axe(container)).toHaveNoViolations()
+  })
+})
