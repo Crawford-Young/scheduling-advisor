@@ -13,7 +13,12 @@ import { loadCases } from '../../../../evals/cy/case-schema'
 import { createAnthropicEvalClient, createEvalClient } from '../../../../evals/cy/client'
 import type { ModelPrice } from '../../../../evals/cy/config'
 import { openLedger } from '../../../../evals/cy/ledger'
-import { buildEvalRequest, renderCaseContext } from '../../../../evals/cy/request'
+import { buildGraderRequest } from '../../../../evals/cy/grading'
+import {
+  buildEvalRequest,
+  renderCaseContext,
+  type ModelRequest,
+} from '../../../../evals/cy/request'
 import { EvalRequestError, runTasks } from '../../../../evals/cy/runner'
 
 type GenerateResult = Awaited<ReturnType<MockLanguageModelV4['doGenerate']>>
@@ -97,6 +102,23 @@ describe('createEvalClient: the request the provider receives', () => {
     }
     // As in the chat route: the model is free to call a tool or not.
     expect(call.toolChoice).toEqual({ type: 'auto' })
+  })
+
+  // The provider client rewrites a forced tool choice and a thinking parameter for
+  // some model ids before they reach the wire, so the wire pins below cannot see
+  // them on every model. This pins what the eval itself hands the SDK.
+  it('hands the SDK no thinking parameter, no forced tool choice and no other provider option', async () => {
+    const model = mockModel(generated([{ type: 'text', text: 'Sure.' }]))
+
+    // Only the call is under test; what the client makes of the canned reply is not.
+    await createEvalClient(() => model)
+      .send(await caseRequest())
+      .catch(() => undefined)
+
+    const call = model.doGenerateCalls[0]!
+    expect(call.providerOptions ?? {}).toEqual({})
+    expect(call.toolChoice).toEqual({ type: 'auto' })
+    expect(JSON.stringify(call)).not.toMatch(/fallback|thinking/i)
   })
 })
 
@@ -379,6 +401,83 @@ describe('createAnthropicEvalClient: the wire request, against a fake fetch', ()
       finishReason: 'stop',
       usage: { inputTokens: 100, cacheReadTokens: 600, cacheWriteTokens: 300, outputTokens: 50 },
     })
+  })
+
+  /** Sends `request` through the real provider client and returns the JSON body and headers it put on the wire. */
+  async function wireOf(
+    request: ModelRequest,
+  ): Promise<{ body: Record<string, unknown>; headers: Headers }> {
+    const seen: { body: Record<string, unknown>; headers: Headers }[] = []
+    const fakeFetch: typeof fetch = async (_input, init) => {
+      seen.push({
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+        headers: new Headers(init?.headers),
+      })
+      return new Response(
+        JSON.stringify({
+          id: 'msg_1',
+          type: 'message',
+          role: 'assistant',
+          model: request.model,
+          content: [{ type: 'text', text: 'Sure.' }],
+          stop_reason: 'end_turn',
+          stop_sequence: null,
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      )
+    }
+    // Only the wire request is under test; what the client makes of the canned reply is not.
+    await createAnthropicEvalClient(KEY, fakeFetch)
+      .send(request)
+      .catch(() => undefined)
+    expect(seen).toHaveLength(1)
+    return seen[0]!
+  }
+
+  function graderRequest(model: string): ModelRequest {
+    const reply = {
+      text: 'Pottery class is at 18:00.',
+      toolCalls: [],
+      finishReason: 'stop',
+      rawFinishReason: undefined,
+      usage: undefined,
+    }
+    return buildGraderRequest(CASE, reply, 'Score the reply.', model, MAX_OUTPUT)
+  }
+
+  // Both 5.5 models reject a disabled-thinking parameter and a forced tool choice,
+  // and a refusal or an error must stay with the model that produced it.
+  it.each(['claude-sonnet-4-6', 'claude-opus-4-8', 'claude-sonnet-5-5', 'claude-opus-5-5'])(
+    'sends %s a turn with no fallback model, no thinking parameter and no forced tool choice',
+    async (model) => {
+      const { body, headers } = await wireOf(await buildEvalRequest(CASE, model, MAX_OUTPUT))
+
+      expect(body.model).toBe(model)
+      // The whole top-level body: anything else the client starts sending fails here.
+      expect(Object.keys(body).sort()).toEqual([
+        'max_tokens',
+        'messages',
+        'model',
+        'system',
+        'tool_choice',
+        'tools',
+      ])
+      expect(body).not.toHaveProperty('thinking')
+      expect(body).not.toHaveProperty('fallback')
+      expect(body).not.toHaveProperty('fallbacks')
+      // The model chooses: never `any`, never a named tool, never `none`.
+      expect(body.tool_choice).toEqual({ type: 'auto' })
+      expect(JSON.stringify(body)).not.toMatch(/fallback|thinking/i)
+      expect([...headers.keys()].join(',')).not.toMatch(/fallback/i)
+    },
+  )
+
+  it('sends the grader request with no tools, so with no tool choice, thinking or fallback', async () => {
+    const { body } = await wireOf(graderRequest('claude-opus-4-8'))
+
+    expect(Object.keys(body).sort()).toEqual(['max_tokens', 'messages', 'model', 'system'])
+    expect(body.max_tokens).toBe(MAX_OUTPUT)
   })
 
   it('uses the global fetch when none is handed in', async () => {
