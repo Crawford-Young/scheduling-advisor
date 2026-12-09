@@ -12,7 +12,12 @@ import {
   type TokenUsage,
 } from '../../../../evals/cy/ledger'
 import { acquireLock } from '../../../../evals/cy/lock'
-import { runTasks, type EvalClient, type EvalTask } from '../../../../evals/cy/runner'
+import {
+  MAX_CONSECUTIVE_FAILURES,
+  runTasks,
+  type EvalClient,
+  type EvalTask,
+} from '../../../../evals/cy/runner'
 import type { ModelPrice } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 
@@ -396,5 +401,35 @@ describe('ledger file integrity', () => {
       reason: 'left open by an earlier run',
     })
     expect(stored(file)).toMatchObject({ spentMicroUsd: WORST * MICRO, open: [] })
+  })
+})
+
+describe('the circuit breaker reports its own limit', () => {
+  function failing(): EvalClient {
+    return {
+      send: async () => {
+        throw new Error('down')
+      },
+    }
+  }
+
+  it.each([
+    ['the default', undefined, MAX_CONSECUTIVE_FAILURES],
+    ['a limit passed in', 2, 2],
+  ])('names %s as the limit the run used', async (_name, limit, expected) => {
+    const ledger = ledgerAt(path.join(dir(), 'ledger.json'), 100)
+
+    const outcome = await runTasks({
+      tasks: tasks(9),
+      client: failing(),
+      ledger,
+      concurrency: 1,
+      maxRetries: 0,
+      ...(limit === undefined ? {} : { maxConsecutiveFailures: limit }),
+    })
+
+    expect(outcome.stoppedByFailures).toBe(true)
+    expect(outcome.failureLimit).toBe(expected)
+    expect(outcome.sent).toBe(expected)
   })
 })

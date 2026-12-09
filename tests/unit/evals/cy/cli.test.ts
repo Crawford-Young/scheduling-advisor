@@ -610,7 +610,7 @@ describe('cy-eval grade', () => {
     )
     writeFileSync(path.join(h.results, 'ledger.json'), JSON.stringify(LEDGER_BODY))
 
-    expect(await h.run(['grade'])).toBe(EXIT_OK)
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
 
     expect(h.output()).toContain('Deterministic checks: 0 of 1 turns pass')
     const [line] = h.jsonl('checks.jsonl')
@@ -623,17 +623,26 @@ describe('cy-eval grade', () => {
     await h.run(['sweep', '--confirm-spend'])
     h.sent.length = 0
 
+    const before = readdirSync(h.results).sort()
+
     expect(await h.run(['grade'])).toBe(EXIT_OK)
 
+    // A dry grade runs the checks and prints their result, but writes no file.
     expect(h.sent).toEqual([])
+    expect(h.output()).toContain(
+      `Deterministic checks: ${SWEEP_TURNS} of ${SWEEP_TURNS} turns pass (dry run: checks.jsonl not written)`,
+    )
+    expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS}`)
+    expect(readdirSync(h.results).sort()).toEqual(before)
+
+    expect(await h.run(['grade', '--confirm-spend'])).toBe(EXIT_OK)
+
     const checks = h.jsonl('checks.jsonl')
     expect(checks).toHaveLength(SWEEP_TURNS)
     expect(checks.every((line) => line.pass === true)).toBe(true)
     expect(h.output()).toContain(
-      `Deterministic checks: ${SWEEP_TURNS} of ${SWEEP_TURNS} turns pass`,
+      `Deterministic checks: ${SWEEP_TURNS} of ${SWEEP_TURNS} turns pass (checks.jsonl)`,
     )
-    expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS}`)
-    expect(existsSync(path.join(h.results, 'grades.jsonl'))).toBe(false)
   })
 
   it('grades through the same ledger and records an unparseable grade as unparseable', async () => {
@@ -832,5 +841,62 @@ describe('cy-eval: one budget per results directory', () => {
     )
     expect(h.output()).toContain(`${SWEEP_TURNS - 1} request(s) not sent`)
     expect(h.output()).not.toContain('Spend cap reached')
+  })
+})
+
+describe('cy-eval: flags are read strictly', () => {
+  it('counts a model named twice in --models once', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--models', 'model-a, model-a,model-b,model-a'])).toBe(EXIT_OK)
+
+    expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS}`)
+  })
+
+  it.each(['0x10', '1e3', '', ' ', ' 5', '5 ', '+5', '-1', '.5', '5.', '1e-9', 'Infinity', 'NaN'])(
+    'refuses "%s" as a number: plain decimals only',
+    async (raw) => {
+      const h = harness()
+
+      for (const flag of ['--cap-usd', '--repeats', '--concurrency']) {
+        expect(await h.run(['sweep', '--confirm-spend', `${flag}=${raw}`])).toBe(EXIT_REFUSED)
+      }
+
+      expect(h.sent).toEqual([])
+      expect(existsSync(h.results)).toBe(false)
+      expect(h.output()).toContain(`--cap-usd: "${raw}" is not valid`)
+    },
+  )
+
+  it('takes a plain decimal cap and plain integer counts', async () => {
+    const h = harness()
+
+    expect(
+      await h.run(['sweep', '--cap-usd', '40.5', '--repeats', '1', '--concurrency', '8']),
+    ).toBe(EXIT_OK)
+
+    expect(h.output()).toContain('Cap: $40.5000')
+    expect(h.output()).toContain(`Planned requests: ${SWEEP_TURNS / 2}`)
+  })
+})
+
+describe('cy-eval: the provider host is not an environment knob', () => {
+  const REDIRECTED = { ...ENV, ANTHROPIC_BASE_URL: 'https://elsewhere.invalid' }
+
+  it('refuses to spend while ANTHROPIC_BASE_URL is set, before the key is read', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep', '--confirm-spend'], { env: REDIRECTED })).toBe(EXIT_REFUSED)
+
+    expect(h.output()).toContain('ANTHROPIC_BASE_URL is set')
+    expect(h.keysGiven).toEqual([])
+    expect(h.sent).toEqual([])
+    expect(existsSync(h.results)).toBe(false)
+  })
+
+  it('still plans a dry run with it set', async () => {
+    const h = harness()
+
+    expect(await h.run(['sweep'], { env: REDIRECTED })).toBe(EXIT_OK)
   })
 })

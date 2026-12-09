@@ -38,8 +38,15 @@ interface ResolveContext {
   readonly parentURL?: string
 }
 
+/** The shape of a synchronous `resolve` hook, as `module.registerHooks` calls it. */
+export type ResolveHook = <Context extends ResolveContext, Result>(
+  specifier: string,
+  context: Context,
+  nextResolve: (specifier: string, context: Context) => Result,
+) => Result
+
 /** A synchronous `resolve` hook for `module.registerHooks`. */
-export function createResolveHook(srcDir: string) {
+export function createResolveHook(srcDir: string): ResolveHook {
   return function resolve<Context extends ResolveContext, Result>(
     specifier: string,
     context: Context,

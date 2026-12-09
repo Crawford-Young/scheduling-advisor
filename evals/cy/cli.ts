@@ -6,7 +6,7 @@ import { loadCases, type EvalCase } from './case-schema'
 import { EVAL_CONFIG, evalConfigSchema, requirePrices, type EvalConfig } from './config'
 import { buildGraderRequest, parseGrade, runDeterministicChecks, toolArgsValid } from './grading'
 import { openLedger, priceUsage, readLedger, type LedgerOptions, type LedgerView } from './ledger'
-import { buildEvalRequest } from './request'
+import { buildEvalRequest, type ModelRequest } from './request'
 import {
   runTasks,
   type EvalClient,
@@ -36,6 +36,9 @@ type Mode = (typeof MODES)[number]
 /** Enough to see one cache write and whether the requests after it read the cache. */
 const MEASURE_REQUESTS = 4
 const API_KEY_ENV = 'ANTHROPIC_API_KEY'
+/** The provider SDK sends every request, key included, to this host when it is set. */
+const BASE_URL_ENV = 'ANTHROPIC_BASE_URL'
+const PLAIN_DECIMAL = /^\d+(\.\d+)?$/
 const REDACTED = '[redacted]'
 const USD_DECIMALS = 4
 const MICRO_PER_USD = 1_000_000
@@ -124,6 +127,8 @@ interface ModePlan {
   /** Every model whose price the mode needs. */
   readonly models: readonly string[]
   readonly concurrency: number
+  /** Writes what the mode derives without a model; called only in a spending run, under the lock. */
+  readonly prepare: () => void
   readonly onRecord: (record: TaskRecord) => void | Promise<void>
   readonly report: (records: readonly TaskRecord[], ledger: LedgerView) => Promise<string[]>
 }
@@ -146,10 +151,22 @@ function microUsd(amount: number | undefined): string {
   return usd((amount ?? 0) / MICRO_PER_USD)
 }
 
-function numberFlag(name: string, raw: string | undefined, fallback: number, schema: z.ZodType) {
+/**
+ * A numeric flag, read strictly: plain decimal digits with an optional
+ * fraction. `Number()` alone would also take hex, exponents, signs, blanks and
+ * the empty string (as 0), none of which a spend cap should be typed as.
+ */
+function numberFlag(
+  name: string,
+  raw: string | undefined,
+  fallback: number,
+  schema: z.ZodType,
+): number {
   if (raw === undefined) return fallback
   const value = Number(raw)
-  if (!schema.safeParse(value).success) throw new Error(`--${name}: "${raw}" is not valid`)
+  if (!PLAIN_DECIMAL.test(raw) || !schema.safeParse(value).success) {
+    throw new Error(`--${name}: "${raw}" is not valid`)
+  }
   return value
 }
 
@@ -181,12 +198,17 @@ function parseOptions(deps: CliDeps, config: EvalConfig): Options | null {
       `--cap-usd may only lower the configured cap of ${usd(config.capUsd)}, never raise it`,
     )
   }
-  const sweepModels = values.models
-    ? values.models
-        .split(',')
-        .map((model) => model.trim())
-        .filter((model) => model !== '')
-    : config.sweepModels
+  // A model named twice would be swept, and paid for, twice.
+  const sweepModels = [
+    ...new Set(
+      values.models
+        ? values.models
+            .split(',')
+            .map((model) => model.trim())
+            .filter((model) => model !== '')
+        : config.sweepModels,
+    ),
+  ]
   if (sweepModels.length === 0) throw new Error('--models names no model')
   return {
     mode,
@@ -267,6 +289,7 @@ async function planMeasure(ctx: RunContext): Promise<ModePlan> {
     models: [options.measureModel, ...options.sweepModels, config.graderModel],
     // One at a time, so the first request can write the cache the others read.
     concurrency: 1,
+    prepare: () => undefined,
     onRecord: async (record) => ctx.append(MEASURE_FILE, await turnLine(record)),
     report: async (records, ledger) => measureReport(ctx, records, ledger),
   }
@@ -362,6 +385,7 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
     tasks,
     models: options.sweepModels,
     concurrency: options.concurrency,
+    prepare: () => undefined,
     onRecord: async (record) => ctx.append(TURNS_FILE, await turnLine(record)),
     report: async (records) => {
       const failed = records.filter((record) => record.response === undefined).length
@@ -370,7 +394,7 @@ async function planSweep(ctx: RunContext): Promise<ModePlan> {
   }
 }
 
-function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelResponse) {
+function graderRequest(ctx: RunContext, evalCase: EvalCase, response: ModelResponse): ModelRequest {
   const { graderModel, graderMaxOutputTokens } = ctx.config
   return buildGraderRequest(evalCase, response, ctx.rubric, graderModel, graderMaxOutputTokens)
 }
@@ -421,15 +445,18 @@ async function planGrade(ctx: RunContext): Promise<ModePlan> {
       })
     }
   }
-  // Free and deterministic, so the whole file is rewritten on every grade run.
-  writeFileSync(path.join(options.resultsDir, CHECKS_FILE), `${checkLines.join('\n')}\n`)
-  ctx.out(`Deterministic checks: ${passed} of ${turns.size} turns pass (${CHECKS_FILE})`)
+  ctx.out(
+    `Deterministic checks: ${passed} of ${turns.size} turns pass (${options.confirmSpend ? CHECKS_FILE : `dry run: ${CHECKS_FILE} not written`})`,
+  )
 
   const counts = { graded: 0, unparseable: 0, failed: 0 }
   return {
     tasks,
     models: [config.graderModel],
     concurrency: options.concurrency,
+    // Deterministic, so the whole file is rewritten on every spending grade run.
+    prepare: () =>
+      writeFileSync(path.join(options.resultsDir, CHECKS_FILE), `${checkLines.join('\n')}\n`),
     onRecord: (record) => {
       const outcome = record.response
         ? parseGrade(record.response.text)
@@ -513,6 +540,11 @@ async function run(
     return EXIT_OK
   }
 
+  if (deps.env[BASE_URL_ENV]) {
+    throw new Error(
+      `${BASE_URL_ENV} is set: the provider client would send the key and every request to that host. Unset it to spend.`,
+    )
+  }
   const apiKey = deps.env[API_KEY_ENV]
   if (!apiKey) throw new Error(`${API_KEY_ENV} is not set in the environment`)
   setSecret(apiKey)
@@ -529,6 +561,7 @@ async function run(
   }
   for (const signal of STOP_SIGNALS) deps.proc.once(signal, onSignal)
   try {
+    plan.prepare()
     const outcome = await runTasks({
       tasks: plan.tasks,
       client: deps.createClient(apiKey),
