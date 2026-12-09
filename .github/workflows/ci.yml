@@ -65,6 +65,11 @@ jobs:
       # points the app's DATABASE_URL at the local Neon shim itself. The URL
       # must name host `postgres` and a database containing "e2e", or the
       # disposable-database guard refuses it.
+      # The MCP write statements against the same Postgres service, through
+      # the same Neon shim, before the browser suite (which wipes it again).
+      - run: just integration
+        env:
+          E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
       - run: just e2e
         env:
           E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
