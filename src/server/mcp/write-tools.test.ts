@@ -204,7 +204,7 @@ describe('the write tools', () => {
         annotations: {
           readOnlyHint: false,
           openWorldHint: false,
-          destructiveHint: false,
+          destructiveHint: true,
           idempotentHint: true,
         },
       },
@@ -215,7 +215,7 @@ describe('the write tools', () => {
         annotations: {
           readOnlyHint: false,
           openWorldHint: false,
-          destructiveHint: false,
+          destructiveHint: true,
           idempotentHint: true,
         },
       },
@@ -1010,4 +1010,27 @@ describe('a write answered to a grant without cybond.read', () => {
       }
     },
   )
+})
+
+// Both replace what was saved before, and the earlier answer, note or rating
+// is not kept anywhere: a client must be told the call destroys something.
+describe('the tools that overwrite an earlier answer', () => {
+  it.each([
+    [
+      'log_check_in',
+      'Saving again overwrites the earlier answer and note, which cannot be brought back.',
+    ],
+    ['rate_day', 'Setting it again overwrites the earlier rating, which cannot be brought back.'],
+  ])('%s is marked destructive and says why in one sentence', (name, sentence) => {
+    expect(tool(name).annotations.destructiveHint).toBe(true)
+    expect(tool(name).description).toContain(sentence)
+  })
+
+  it('create_event stays the one write that destroys nothing', () => {
+    expect(
+      WRITE_TOOLS.filter(({ annotations }) => annotations.destructiveHint !== true).map(
+        ({ name }) => name,
+      ),
+    ).toEqual(['create_event'])
+  })
 })

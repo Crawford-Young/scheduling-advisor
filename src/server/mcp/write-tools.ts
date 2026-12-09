@@ -409,9 +409,10 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'log_check_in',
     title: 'Log check-in',
-    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again replaces the earlier answer and note. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
+    description: `Records whether the person did one of their timed events (answer did or didnt), with an optional note of at most ${MAX_NOTE_LENGTH} characters. Saving again overwrites the earlier answer and note, which cannot be brought back. An event that was checked in on its session page is refused. The note is the person's private text and is not answered back.`,
     scope: 'cybond.checkins',
-    annotations: annotations(false, true),
+    // Destructive: the answer saved before is overwritten and not kept.
+    annotations: annotations(true, true),
     inputSchema: z.strictObject({
       eventId: idInput,
       answer: z.enum(['did', 'didnt']).describe('Whether the person did it.'),
@@ -436,9 +437,10 @@ export const WRITE_TOOLS: readonly McpTool[] = [
     ...WRITE_TOOL,
     name: 'rate_day',
     title: 'Rate day',
-    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again replaces the rating. Today is read in the person's stored time zone, otherwise in UTC, never in a zone the caller names; the answer's timeZone says which.`,
+    description: `Sets the person's own rating, ${MIN_DAY_RATING} (lowest) to ${MAX_DAY_RATING} (highest), for one local date written YYYY-MM-DD: today or one of the ${RATING_EDIT_DAYS_BACK} days before it. Setting it again overwrites the earlier rating, which cannot be brought back. Today is read in the person's stored time zone, otherwise in UTC, never in a zone the caller names; the answer's timeZone says which.`,
     scope: 'cybond.checkins',
-    annotations: annotations(false, true),
+    // Destructive: the answer saved before is overwritten and not kept.
+    annotations: annotations(true, true),
     inputSchema: z.strictObject({
       date: dateInput,
       rating: z.int().min(MIN_DAY_RATING).max(MAX_DAY_RATING).describe('The rating.'),
