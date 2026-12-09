@@ -1494,6 +1494,59 @@ export async function checkInEntryValues(userId: string): Promise<number[]> {
   return rows.map((row) => row.value)
 }
 
+/** One `user_gear` row as a spec reads it back. */
+export interface StoredGear {
+  readonly id: string
+  readonly name: string
+  readonly nameKey: string
+  readonly group: string
+}
+
+export interface GearSeed {
+  readonly name: string
+  readonly group: (typeof schema.userGear.$inferInsert)['activityGroup']
+}
+
+/** A user's gear rows, oldest first (the order the Me page lists them in). */
+export async function gearOf(userId: string): Promise<StoredGear[]> {
+  return db
+    .select({
+      id: schema.userGear.id,
+      name: schema.userGear.name,
+      nameKey: schema.userGear.nameKey,
+      group: schema.userGear.activityGroup,
+    })
+    .from(schema.userGear)
+    .where(eq(schema.userGear.userId, userId))
+    .orderBy(asc(schema.userGear.createdAt), asc(schema.userGear.id))
+}
+
+/**
+ * Gear rows for a user, written straight to the table (each name already in
+ * its clean form), one millisecond apart so their order is the order given.
+ */
+export async function seedGear(userId: string, rows: readonly GearSeed[]): Promise<string[]> {
+  const first = Date.now() - rows.length
+  const inserted = await db
+    .insert(schema.userGear)
+    .values(
+      rows.map((row, index) => ({
+        userId,
+        name: row.name,
+        nameKey: row.name.toLowerCase(),
+        activityGroup: row.group,
+        createdAt: new Date(first + index),
+      })),
+    )
+    .returning({ id: schema.userGear.id })
+  return inserted.map((row) => row.id)
+}
+
+/** Hands a gear row to another user, as if its id had been someone else's all along. */
+export async function giveGearTo(gearId: string, userId: string): Promise<void> {
+  await db.update(schema.userGear).set({ userId }).where(eq(schema.userGear.id, gearId))
+}
+
 export interface TemplateGoalRows {
   readonly goals: readonly {
     readonly id: string

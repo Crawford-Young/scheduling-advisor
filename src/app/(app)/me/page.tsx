@@ -10,27 +10,31 @@ import { StaggerReveal } from '@/lib/ui'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getFriendCounts } from '@/server/queries/friends'
+import { getMyGear } from '@/server/queries/gear'
 import { LIST_ROW_CLASS, ListRowLink } from '@/components/ui-shims/list-row'
 import { FriendCounts, ProfileCard } from '@/components/me/profile-card'
 import { FriendsSeeControls } from '@/components/me/friends-see-controls'
+import { MyGear } from '@/components/me/my-gear'
 
 const ICON_CLASS = 'h-4 w-4'
 const FRIENDS_SEE_HEADING_ID = 'me-friends-see'
 
 /**
  * The phone tab bar's Me tab (cybond-specs#17): the member's profile card,
- * "What friends see" (the two sharing defaults and the friend counts), then
- * the Account list and Sign out. Identity comes only from `auth()` here.
+ * "What friends see" (the two sharing defaults and the friend counts), "My
+ * gear" (owner-only, docs/agents/gear.md), then the Account list and Sign out.
+ * Identity comes only from `auth()` here.
  */
 export default async function MePage(): Promise<React.JSX.Element> {
   const session = await auth()
   if (!session?.user?.id) redirect('/login')
   const userId = session.user.id
 
-  const [balance, prefs, counts, profileUser] = await Promise.all([
+  const [balance, prefs, counts, gear, profileUser] = await Promise.all([
     getTokenBalance(userId),
     getCalendarPrefs(),
     getFriendCounts(userId),
+    getMyGear(),
     db.query.users.findFirst({
       columns: { username: true, name: true, image: true, bio: true },
       where: eq(users.id, userId),
@@ -60,6 +64,7 @@ export default async function MePage(): Promise<React.JSX.Element> {
             />
             <FriendCounts friends={counts.friends} requests={counts.requests} />
           </section>
+          <MyGear items={gear} />
           <nav aria-label="Account">
             <ul className="divide-border divide-y">
               {/* The day check-in lives on /reflections, which no tab reaches. */}
