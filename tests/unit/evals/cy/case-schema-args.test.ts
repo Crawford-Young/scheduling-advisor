@@ -1,0 +1,169 @@
+// @vitest-environment node
+import path from 'node:path'
+import { describe, it, expect } from 'vitest'
+import { CONVERSATION_TYPES, evalCaseSchema, loadCases } from '../../../../evals/cy/case-schema'
+import { renderCaseContext } from '../../../../evals/cy/request'
+import { conversations } from '@/db/schema'
+import { modelTierSchema } from '@/lib/chat/model-tier-core'
+
+const FIXTURES = path.resolve(__dirname, '../../../../evals/cy/fixtures')
+const SHIPPED_FIXTURES = 12
+const POTTERY = '11111111-1111-4111-8111-111111111111'
+const REVIEW = '22222222-2222-4222-8222-222222222222'
+
+const CONTEXT = {
+  now: '2031-03-12T15:30:00.000Z',
+  timeZone: 'Asia/Kolkata',
+  credits: 10,
+  events: [
+    { id: POTTERY, title: 'Pottery class', startAt: '2031-03-13T12:30:00.000Z' },
+    { id: REVIEW, title: 'Quarterly review', startAt: '2031-03-14T04:30:00.000Z', fixed: true },
+  ],
+}
+
+function withExpect(expectBlock: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return evalCaseSchema.safeParse({
+    id: 'a-case',
+    userTurn: 'Hello',
+    context: CONTEXT,
+    expect: { tools: 'none', ...expectBlock },
+    ...extra,
+  })
+}
+
+function withAssertion(assertion: Record<string, unknown>, tool = 'proposeEvent'): boolean {
+  return withExpect({ tools: [tool], args: { [tool]: { assert: [assertion] } } }).success
+}
+
+describe('case labels: tier and conversationType', () => {
+  it('keeps every shipped fixture valid with no label, no args and no overlap flag', () => {
+    const cases = loadCases(FIXTURES)
+    expect(cases).toHaveLength(SHIPPED_FIXTURES)
+    for (const evalCase of cases) {
+      expect(evalCase.tier).toBeUndefined()
+      expect(evalCase.conversationType).toBeUndefined()
+      expect(evalCase.expect.args).toEqual({})
+      expect(evalCase.expect.noOverlapWithFixed).toBe(false)
+    }
+  })
+
+  it("takes the app's own tiers and conversation types and refuses any other value", () => {
+    for (const tier of modelTierSchema.options) {
+      expect(withExpect({}, { tier }).data?.tier).toBe(tier)
+    }
+    for (const conversationType of conversations.type.enumValues) {
+      expect(withExpect({}, { conversationType }).data?.conversationType).toBe(conversationType)
+    }
+    expect(withExpect({}, { tier: 'haiku' }).success).toBe(false)
+    expect(withExpect({}, { conversationType: 'reflection' }).success).toBe(false)
+  })
+
+  it('holds its conversation types to the conversations table', () => {
+    expect([...CONVERSATION_TYPES].sort()).toEqual([...conversations.type.enumValues].sort())
+  })
+})
+
+describe('expect.tools: the required / allowed form', () => {
+  it('accepts required and allowed lists beside the two older forms', () => {
+    expect(withExpect({ tools: 'none' }).success).toBe(true)
+    expect(withExpect({ tools: ['getHabits'] }).success).toBe(true)
+    const parsed = withExpect({ tools: { required: [], allowed: ['getWeekSchedule'] } })
+    expect(parsed.data?.expect.tools).toEqual({ required: [], allowed: ['getWeekSchedule'] })
+  })
+
+  it('refuses a missing list, an unknown key and an unknown tool', () => {
+    expect(withExpect({ tools: { required: ['getHabits'] } }).success).toBe(false)
+    expect(withExpect({ tools: { required: [], allowed: [], anyOf: [] } }).success).toBe(false)
+    expect(withExpect({ tools: { required: ['nope'], allowed: [] } }).success).toBe(false)
+  })
+})
+
+describe('expect.args: the assertion vocabulary', () => {
+  it.each([
+    { path: 'date', equals: '2031-06-03' },
+    { path: 'recurrenceCount', equals: 3 },
+    { path: 'allDay', equals: true },
+    { path: 'recurrenceCount', oneOf: [4, 5] },
+    { path: 'title', contains: 'yoga' },
+    { path: 'addDetails', exists: true },
+    { path: 'recurrenceDays', exists: false },
+    { path: 'addDetails', length: 1 },
+    { path: 'recurrenceDays', sameMembers: ['Mon', 'Wed'] },
+    { path: 'entityId', eventId: POTTERY },
+    { path: 'startAt', instant: '2031-07-11T08:15:00.000Z' },
+    { path: 'startAt', instant: '2031-07-11T13:45:00+05:30' },
+    { path: 'startAt', localDate: '2031-06-06' },
+    { path: 'weekStart', localDateBetween: ['2031-06-01', '2031-06-07'] },
+    { path: 'start', localTime: '19:15' },
+    { path: 'start', until: 'end', durationMinutes: 45 },
+    { path: 'addDetails.0.items.*.text', contains: 'sunscreen' },
+  ])('accepts %j', (assertion) => {
+    expect(withAssertion(assertion)).toBe(true)
+  })
+
+  it.each([
+    ['an unknown operator', { path: 'date', matches: '2031' }],
+    ['no operator', { path: 'date' }],
+    ['two operators', { path: 'date', equals: 'a', contains: 'a' }],
+    ['no path', { equals: 'a' }],
+    ['an empty path segment', { path: 'a..b', equals: 1 }],
+    ['a bracket path', { path: 'a[0]', equals: 1 }],
+    ['an object as the expected value', { path: 'a', equals: { b: 1 } }],
+    ['a one-value oneOf', { path: 'a', oneOf: [1] }],
+    ['an instant with no offset', { path: 'a', instant: '2031-07-11T08:15:00' }],
+    ['a date that is not a date', { path: 'a', localDate: '11/07/2031' }],
+    [
+      'a date range that runs backwards',
+      { path: 'a', localDateBetween: ['2031-06-07', '2031-06-01'] },
+    ],
+    ['a time with seconds', { path: 'a', localTime: '19:15:00' }],
+    ['a time past the day', { path: 'a', localTime: '24:00' }],
+    ['a duration with no end path', { path: 'a', durationMinutes: 45 }],
+    ['a zero duration', { path: 'a', until: 'b', durationMinutes: 0 }],
+    ['a negative length', { path: 'a', length: -1 }],
+    ['a wildcard in an absence check', { path: 'items.*.done', exists: false }],
+    ['an event id the context does not hold', { path: 'entityId', eventId: 'not-in-context' }],
+  ])('refuses %s', (_label, assertion) => {
+    expect(withAssertion(assertion)).toBe(false)
+  })
+
+  it('takes an exact call count and refuses zero, an unknown key and an unknown tool', () => {
+    const parsed = withExpect({ tools: ['proposeEvent'], args: { proposeEvent: { calls: 1 } } })
+    expect(parsed.data?.expect.args.proposeEvent).toEqual({ calls: 1, assert: [] })
+    expect(withExpect({ args: { proposeEvent: { calls: 0 } } }).success).toBe(false)
+    expect(withExpect({ args: { proposeEvent: { calls: 1, each: [] } } }).success).toBe(false)
+    expect(withExpect({ args: { nope: { calls: 1 } } }).success).toBe(false)
+  })
+})
+
+describe('expect.noOverlapWithFixed and the context end time', () => {
+  const ENDED = CONTEXT.events.map((event) =>
+    event.fixed ? { ...event, endAt: '2031-03-14T05:30:00.000Z' } : event,
+  )
+
+  it('needs an end on every timed fixed event, and takes an all-day one without', () => {
+    expect(withExpect({ noOverlapWithFixed: true }).success).toBe(false)
+    const ended = { context: { ...CONTEXT, events: ENDED } }
+    expect(withExpect({ noOverlapWithFixed: true }, ended).success).toBe(true)
+    const allDay = CONTEXT.events.map((event) => ({ ...event, allDay: event.fixed === true }))
+    expect(
+      withExpect({ noOverlapWithFixed: true }, { context: { ...CONTEXT, events: allDay } }).success,
+    ).toBe(true)
+  })
+
+  it('refuses an end that is not after the start', () => {
+    const backwards = CONTEXT.events.map((event) => ({ ...event, endAt: event.startAt }))
+    expect(withExpect({}, { context: { ...CONTEXT, events: backwards } }).success).toBe(false)
+  })
+
+  it('leaves the context block the request sends unchanged by an end time', () => {
+    const plain = evalCaseSchema.parse({
+      id: 'a',
+      userTurn: 'Hi',
+      context: CONTEXT,
+      expect: { tools: 'none' },
+    })
+    const ended = evalCaseSchema.parse({ ...plain, context: { ...CONTEXT, events: ENDED } })
+    expect(renderCaseContext(ended.context)).toBe(renderCaseContext(plain.context))
+  })
+})

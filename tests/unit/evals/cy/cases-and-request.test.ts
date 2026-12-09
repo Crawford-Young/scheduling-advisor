@@ -52,7 +52,10 @@ describe('loadCases', () => {
     const cases = loadCases(FIXTURES)
     expect(cases.length).toBeGreaterThanOrEqual(8)
     const expected = new Set(
-      cases.flatMap((c) => (c.expect.tools === 'none' ? [] : c.expect.tools)),
+      cases.flatMap(({ expect: { tools } }) => {
+        if (tools === 'none') return []
+        return Array.isArray(tools) ? tools : [...tools.required, ...tools.allowed]
+      }),
     )
     for (const name of ADVISOR_TOOL_NAMES) expect(expected).toContain(name)
     expect(cases.some((c) => c.expect.tools === 'none')).toBe(true)
