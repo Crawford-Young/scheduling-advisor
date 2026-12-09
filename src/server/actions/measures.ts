@@ -71,6 +71,7 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
   const canonical = canonicalEntryValue(measure.dimension, value, unit)
   if ('error' in canonical) return { error: canonical.error }
 
+  let savedId: string
   try {
     const [row] = await db
       .insert(measureEntries)
@@ -86,12 +87,18 @@ export async function logMeasureEntry(input: unknown): Promise<EntryResult> {
         updatedAt: now,
       })
       .returning({ id: measureEntries.id })
-    revalidatePath('/goals', 'layout')
-    return { data: { id: (row as { id: string }).id } }
+    savedId = (row as { id: string }).id
   } catch (error) {
     logger.error({ error }, 'logMeasureEntry failed')
     return { error: 'Failed to save entry' }
   }
+  // The row is committed: a cache failure must not answer "failed" (Retry would duplicate it).
+  try {
+    revalidatePath('/goals', 'layout')
+  } catch (error) {
+    logger.error({ error }, 'logMeasureEntry revalidate failed')
+  }
+  return { data: { id: savedId } }
 }
 
 /** Edits one of the caller's entries: value (in `unit`), day and note. */

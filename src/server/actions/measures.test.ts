@@ -174,6 +174,14 @@ describe('logMeasureEntry', () => {
     expect(await logMeasureEntry(ENTRY)).toEqual({ error: 'Failed to save entry' })
     expect(logger.error).toHaveBeenCalled()
   })
+
+  it('still answers success when revalidatePath throws after the row is written', async () => {
+    vi.mocked(revalidatePath).mockImplementationOnce(() => {
+      throw new Error('cache down')
+    })
+    expect(await logMeasureEntry(ENTRY)).toEqual({ data: { id: ENTRY_ID } })
+    expect(logger.error).toHaveBeenCalled()
+  })
 })
 
 describe('updateMeasureEntry', () => {

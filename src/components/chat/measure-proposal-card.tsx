@@ -46,14 +46,20 @@ export function MeasureProposalCard({
 
   async function handleConfirm(): Promise<void> {
     setSubmitting(true)
-    const result = await logMeasureEntry({
-      measureId,
-      value,
-      ...(unit !== undefined && { unit }),
-      date,
-      source: 'cy',
-    })
-    setSubmitting(false)
+    let result: Awaited<ReturnType<typeof logMeasureEntry>>
+    try {
+      result = await logMeasureEntry({
+        measureId,
+        value,
+        ...(unit !== undefined && { unit }),
+        date,
+        source: 'cy',
+      })
+    } catch {
+      result = { error: GENERIC_ERROR }
+    } finally {
+      setSubmitting(false)
+    }
     if ('error' in result) {
       setError(errorText(result.error))
       setState('error')

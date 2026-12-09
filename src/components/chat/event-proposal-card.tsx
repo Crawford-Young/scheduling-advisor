@@ -282,29 +282,35 @@ export function EventProposalCard({
     // side; there is no more client-side occurrence fan-out. Neither payload
     // carries `visibility`: both actions fall back to the account default
     // (calendarPrefs.defaultVisibility) when it is omitted.
-    const result = recurrence
-      ? await createSeries(
-          buildSeriesInput(
-            {
-              title,
-              date,
-              start,
-              recurrence,
-              ...(description !== undefined && { description }),
-              ...(recurrenceDays !== undefined && { recurrenceDays }),
-              ...(recurrenceCount !== undefined && { recurrenceCount }),
-            },
-            anchorStart,
-            (anchorEnd.getTime() - anchorStart.getTime()) / MS_PER_MINUTE,
-          ),
-        )
-      : await createEvent({
-          title,
-          startAt: anchorStart.toISOString(),
-          endAt: anchorEnd.toISOString(),
-          ...(description !== undefined && { description }),
-        })
-    setSubmitting(false)
+    let result: Awaited<ReturnType<typeof createSeries>> | Awaited<ReturnType<typeof createEvent>>
+    try {
+      result = recurrence
+        ? await createSeries(
+            buildSeriesInput(
+              {
+                title,
+                date,
+                start,
+                recurrence,
+                ...(description !== undefined && { description }),
+                ...(recurrenceDays !== undefined && { recurrenceDays }),
+                ...(recurrenceCount !== undefined && { recurrenceCount }),
+              },
+              anchorStart,
+              (anchorEnd.getTime() - anchorStart.getTime()) / MS_PER_MINUTE,
+            ),
+          )
+        : await createEvent({
+            title,
+            startAt: anchorStart.toISOString(),
+            endAt: anchorEnd.toISOString(),
+            ...(description !== undefined && { description }),
+          })
+    } catch {
+      result = { error: 'Request failed' }
+    } finally {
+      setSubmitting(false)
+    }
     if ('error' in result) {
       setState('error')
       return

@@ -189,6 +189,19 @@ describe('MeasureLogForm', () => {
     expect(refreshMock).not.toHaveBeenCalled()
   })
 
+  it('shows the save error and re-enables Log when the action throws', async () => {
+    const user = userEvent.setup()
+    logMock.mockRejectedValue(new Error('network down'))
+    render(<MeasureLogForm measure={measure()} today={TODAY} />)
+    const f = form()
+    await user.type(f.getByLabelText('Value (lb)'), '170')
+    await user.click(f.getByRole('button', { name: 'Log' }))
+    expect(await f.findByRole('alert')).toHaveTextContent('Could not log the entry. Try again.')
+    expect(f.getByRole('button', { name: 'Log' })).toBeEnabled()
+    expect(f.getByLabelText('Value (lb)')).toHaveValue(170)
+    expect(refreshMock).not.toHaveBeenCalled()
+  })
+
   it.each(['dark', 'light'])('has no axe violations (%s)', async (theme) => {
     document.documentElement.className = theme
     const user = userEvent.setup()
