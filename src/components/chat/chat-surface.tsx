@@ -17,6 +17,11 @@ const CHAT_API_ROUTE = '/api/chat'
 const MIN_TITLE_MESSAGE_COUNT = 2
 const TITLE_MAX_LENGTH = 60
 const MIN_TOKEN_BALANCE = 1
+// The AI SDK reports an Anthropic `refusal` stop reason as this finish reason.
+const REFUSED_FINISH_REASON = 'content-filter'
+// A refused reply is no useChat error, so it gets one: the panel shows its
+// usual "couldn't respond" row with Retry (it never shows this message text).
+const REFUSED_REPLY_ERROR = new Error('Cy declined to answer')
 
 export interface ChatSurfaceProps {
   readonly conversation: { readonly id: string; readonly title: string | null } | null
@@ -105,10 +110,19 @@ export function ChatSurface({
     [initialMessages],
   )
 
+  // The id of the last message when a reply was refused. A refusal ends the
+  // stream normally (no useChat error) and its reply is often empty, so the
+  // panel would otherwise show nothing at all. Keyed to the last message, so a
+  // newer message (a send, or a retry's reply) clears it.
+  const [refusedAfterId, setRefusedAfterId] = React.useState<string | null>(null)
+
   const { messages, sendMessage, regenerate, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
-    onFinish: async () => {
+    onFinish: async ({ messages: finished, finishReason }) => {
+      setRefusedAfterId(
+        finishReason === REFUSED_FINISH_REASON ? (finished.at(-1)?.id ?? null) : null,
+      )
       try {
         const balance = await getTokenBalanceAction()
         setTokenBalance(balance)
@@ -120,6 +134,7 @@ export function ChatSurface({
   })
 
   const isLoading = status === 'submitted' || status === 'streaming'
+  const refused = !isLoading && refusedAfterId !== null && messages.at(-1)?.id === refusedAfterId
 
   // Card-driven transcript lines ([CONFIRMED]/[DENY]/[CONFIRM]) are user turns;
   // ai@7 has no `append`, so wrap `sendMessage`. The conversation already exists
@@ -224,7 +239,7 @@ export function ChatSurface({
       carriedProposals={carriedProposals}
       inlineDayPreview={inlineDayPreview}
       inputReplacement={tokenBalance < MIN_TOKEN_BALANCE ? zeroBalanceCta : undefined}
-      error={error}
+      error={error ?? (refused ? REFUSED_REPLY_ERROR : undefined)}
       onRetry={regenerate}
     />
   )

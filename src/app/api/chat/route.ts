@@ -18,6 +18,8 @@ import { bumpConversationExpiry } from '@/server/actions/conversations'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 const MIN_CREDITS = 1
+// The AI SDK's finish reason for an Anthropic `refusal` stop reason.
+const REFUSED_FINISH_REASON = 'content-filter'
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -106,7 +108,16 @@ export async function POST(req: NextRequest): Promise<Response> {
     onError: ({ error }) => {
       logger.error({ error }, 'streamText error')
     },
-    onEnd: async ({ responseMessages, usage }) => {
+    onEnd: async ({ responseMessages, usage, finishReason }) => {
+      // A refusal (Anthropic stop_reason 'refusal') ends normally with this
+      // finish reason, sometimes after part of a reply. It is no answer, so
+      // nothing is stored as one; the client shows its refused state (#275).
+      // Owner ruling: the user is not charged for it; its usage is still logged
+      // below as our cost. The balance and rate gates above ran as for any turn.
+      const refused = finishReason === REFUSED_FINISH_REASON
+      if (refused) {
+        logger.info({ conversationId, tier: tierConfig.tier }, 'chat turn refused')
+      }
       // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
       // response (assistant tool-call + tool-result + optional final text);
       // storing those blocks persists a dangling tool_use that breaks replay.
@@ -121,7 +132,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         .trim()
       // Empty text (model only called the tool and said nothing) → skip the
       // insert; the [CONFIRMED]/[DENY] user message carries continuity.
-      if (assistantText) {
+      if (assistantText && !refused) {
         try {
           await db.insert(messages).values({
             conversationId,
@@ -146,13 +157,15 @@ export async function POST(req: NextRequest): Promise<Response> {
         })
         const total = Math.ceil(rawWeighted * tierConfig.multiplier)
         logger.info(
-          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name },
+          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused },
           'chat token usage',
         )
-        try {
-          await deductTokens(userId, total)
-        } catch (err) {
-          logger.error({ err, userId }, 'Failed to deduct tokens — user may have free usage')
+        if (!refused) {
+          try {
+            await deductTokens(userId, total)
+          } catch (err) {
+            logger.error({ err, userId }, 'Failed to deduct tokens — user may have free usage')
+          }
         }
       }
 

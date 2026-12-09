@@ -29,7 +29,9 @@ export interface StoredTurn {
  * dropped row would otherwise leave two of them adjacent, which the API
  * rejects), and leading assistant turns are removed: the first non-system
  * message must be a user turn, and a truncated history window can start on an
- * assistant one.
+ * assistant one. A trailing assistant turn is removed too: a request ending on
+ * one is an assistant prefill, which the Claude 4.6+ models (both chat tiers)
+ * reject, and the newest row is the client's turn, whose role the body sets.
  */
 export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
   const turns = rows
@@ -46,6 +48,10 @@ export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
     }, [])
   while (turns.length > 0 && turns[0]!.role === 'assistant') {
     turns.shift()
+  }
+  // Same-role turns are already joined, so at most one assistant turn trails.
+  if (turns.at(-1)?.role === 'assistant') {
+    turns.pop()
   }
   return turns
 }
