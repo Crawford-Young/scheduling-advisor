@@ -26,6 +26,7 @@ import {
   runDeterministicChecks,
   toolArgsValid,
   responseOutcome,
+  servedModelMatches,
   type TurnOutcome,
 } from './grading'
 import {
@@ -1147,7 +1148,11 @@ function armSummaryLines(
       staleGrader += 1
       continue
     }
-    if (line.graderServedModel !== undefined && line.graderServedModel !== line.graderModel) {
+    if (
+      line.graderServedModel !== undefined &&
+      (line.graderModel === undefined ||
+        !servedModelMatches(line.graderModel, line.graderServedModel))
+    ) {
       graderMismatch += 1
       continue
     }
@@ -1438,7 +1443,12 @@ async function planSmoke(ctx: RunContext): Promise<ModePlan> {
         const scores = records.flatMap(({ response, model, meta }) => {
           if (meta.set !== set || response === undefined) return []
           // A grade another model served is not this grader's: the reply counts as ungraded.
-          if (response.servedModel !== undefined && response.servedModel !== model) return []
+          if (
+            response.servedModel !== undefined &&
+            !servedModelMatches(model, response.servedModel)
+          ) {
+            return []
+          }
           const outcome = parseGrade(response.text)
           if (outcome.status !== 'graded') return []
           const rubric = Object.values(rubricScoresSchema.parse(outcome.grade))

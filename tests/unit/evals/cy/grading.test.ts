@@ -8,6 +8,7 @@ import {
   matchesJsonSchema,
   parseGrade,
   responseOutcome,
+  servedModelMatches,
   runDeterministicChecks,
   turnOutcome,
 } from '../../../../evals/cy/grading'
@@ -261,6 +262,29 @@ describe('runDeterministicChecks', () => {
     expect(responseOutcome('model-a', served('model-a', 'length'))).toBe('truncated')
     // A response that names no model is not called a mismatch: there is nothing to compare.
     expect(responseOutcome('model-a', served(undefined))).toBe('answered')
+  })
+
+  it('accepts the requested id followed by a dated snapshot suffix, and nothing near it', () => {
+    const served = (servedModel: string): ModelResponse => ({
+      ...reply('Sure.', []),
+      servedModel,
+    })
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5')).toBe(true)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5-20261101')).toBe(true)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5-2026110')).toBe(false)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5-202611011')).toBe(false)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5-20261101x')).toBe(false)
+    expect(servedModelMatches('claude-opus-5-5', 'xclaude-opus-5-5-20261101')).toBe(false)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-5-5-20261101-20261102')).toBe(false)
+    expect(servedModelMatches('claude-opus-5-5', 'claude-opus-4-8-20261101')).toBe(false)
+    expect(servedModelMatches('claude-opus-5', 'claude-opus-5-5')).toBe(false)
+    expect(responseOutcome('claude-opus-5-5', served('claude-opus-5-5-20261101'))).toBe('answered')
+    expect(responseOutcome('claude-opus-5-5', served('claude-opus-5-5-2026110'))).toBe(
+      'model-mismatch',
+    )
+    expect(responseOutcome('claude-opus-5-5', served('claude-opus-4-8-20261101'))).toBe(
+      'model-mismatch',
+    )
   })
 })
 

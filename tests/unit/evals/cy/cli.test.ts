@@ -1253,7 +1253,7 @@ describe('cy-eval grade: per-arm intervals and the verdict of each candidate aga
       grades[turnKey] = [grade(index % 2 === 0 ? 4 : 5)]
     })
     // A failed call, then the grade that answered it: the grade counts.
-    grades[aKeys[0]!] = [{ status: 'failed' }, grade(4, { graderServedModel: 'grader' })]
+    grades[aKeys[0]!] = [{ status: 'failed' }, grade(4, { graderServedModel: 'grader-20261101' })]
     grades[aKeys[9]!] = [{ status: 'unparseable', raw: 'four' }]
     // model-b: nine answered turns; one grade another model served, at 1, is not counted.
     const bKeys = [
