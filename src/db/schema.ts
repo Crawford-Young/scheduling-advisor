@@ -18,6 +18,7 @@ import {
   doublePrecision,
   foreignKey,
 } from 'drizzle-orm/pg-core'
+import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
@@ -621,6 +622,36 @@ export const goalSeriesLinks = pgTable(
       foreignColumns: [goals.id, goals.userId],
     }).onDelete('cascade'),
     index('goal_series_links_series_idx').on(t.userId, t.seriesId),
+  ],
+)
+
+// ── My gear ──────────────────────────────────────────────────────────────────
+// What a person owns, one row per item. `name` is the display form and
+// `name_key` the matching form (src/lib/gear.ts normalises both); a name
+// exists once per person whatever its group, since the group is only where the
+// item is shown. OWNER-ONLY: never in a friend, profile, search, Cy or MCP
+// shape (tests/unit/gear-privacy.test.ts, docs/agents/gear.md). Account
+// deletion cascades.
+const GEAR_GROUP_LITERALS = sql.raw(GEAR_GROUPS.map((group) => `'${group}'`).join(','))
+const GEAR_NAME_LENGTH_RANGE = sql.raw(`BETWEEN 1 AND ${MAX_GEAR_NAME_LENGTH}`)
+
+export const userGear = pgTable(
+  'user_gear',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    nameKey: text('name_key').notNull(),
+    activityGroup: text('activity_group', { enum: GEAR_GROUPS }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    unique('user_gear_user_name_key_unique').on(t.userId, t.nameKey),
+    check('user_gear_activity_group_valid', sql`${t.activityGroup} IN (${GEAR_GROUP_LITERALS})`),
+    check('user_gear_name_length', sql`char_length(${t.name}) ${GEAR_NAME_LENGTH_RANGE}`),
+    check('user_gear_name_key_length', sql`char_length(${t.nameKey}) ${GEAR_NAME_LENGTH_RANGE}`),
   ],
 )
 

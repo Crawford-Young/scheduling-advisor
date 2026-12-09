@@ -8,6 +8,7 @@ const getTokenBalanceMock = vi.fn()
 const getCalendarPrefsMock = vi.fn()
 const getFriendCountsMock = vi.fn()
 const findUserMock = vi.fn()
+const getMyGearMock = vi.fn()
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -44,6 +45,9 @@ vi.mock('@/server/queries/calendar-prefs', () => ({
 vi.mock('@/server/queries/friends', () => ({
   getFriendCounts: (...args: unknown[]) => getFriendCountsMock(...args),
 }))
+vi.mock('@/server/queries/gear', () => ({
+  getMyGear: (...args: unknown[]) => getMyGearMock(...args),
+}))
 vi.mock('@/db', () => ({
   db: { query: { users: { findFirst: (...args: unknown[]) => findUserMock(...args) } } },
 }))
@@ -68,6 +72,27 @@ vi.mock('@/components/me/friends-see-controls', () => ({
     <p data-testid="friends-see-controls">
       {defaultVisibility}|{String(shareDetailsByDefault)}
     </p>
+  ),
+}))
+// My gear is a client component saving through server actions (its own test
+// covers that); the page only decides which items seed it, so the stub lists them.
+vi.mock('@/components/me/my-gear', () => ({
+  MyGear: ({
+    items,
+  }: {
+    readonly items: readonly {
+      readonly id: string
+      readonly name: string
+      readonly group: string
+    }[]
+  }) => (
+    <section aria-label="My gear">
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>{`${item.name}|${item.group}|${item.id}`}</li>
+        ))}
+      </ul>
+    </section>
   ),
 }))
 vi.mock('@/lib/ui', async (importOriginal) => {
@@ -103,6 +128,10 @@ describe('MePage', () => {
       .mockResolvedValue({ defaultVisibility: 'friends', shareDetailsByDefault: true })
     getFriendCountsMock.mockReset().mockResolvedValue({ friends: 3, requests: 1 })
     findUserMock.mockReset().mockResolvedValue(ADA)
+    getMyGearMock.mockReset().mockResolvedValue([
+      { id: 'gear-1', name: 'Bench', group: 'workout' },
+      { id: 'gear-2', name: 'Yoga mat', group: 'stretch' },
+    ])
   })
 
   it('redirects to /login when signed out', async () => {
@@ -116,6 +145,28 @@ describe('MePage', () => {
     expect(getFriendCountsMock).toHaveBeenCalledWith('user-1')
     expect(getCalendarPrefsMock).toHaveBeenCalledTimes(1)
     expect(findUserMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads the gear through the owner-only query, which is handed no user id', async () => {
+    await renderMe()
+    expect(getMyGearMock).toHaveBeenCalledTimes(1)
+    expect(getMyGearMock).toHaveBeenCalledWith()
+  })
+
+  it("seeds My gear with the session user's items, in the order read", async () => {
+    await renderMe()
+    const items = within(screen.getByRole('region', { name: 'My gear' })).getAllByRole('listitem')
+    expect(items.map((item) => item.textContent)).toEqual([
+      'Bench|workout|gear-1',
+      'Yoga mat|stretch|gear-2',
+    ])
+  })
+
+  it('shows My gear with nothing in it for a member who lists none', async () => {
+    getMyGearMock.mockResolvedValue([])
+    await renderMe()
+    const section = screen.getByRole('region', { name: 'My gear' })
+    expect(within(section).queryAllByRole('listitem')).toHaveLength(0)
   })
 
   it('names the page with a screen-reader h1 "Me" outside the staggered column', async () => {
@@ -179,11 +230,12 @@ describe('MePage', () => {
     ])
   })
 
-  it('orders the page: profile card, What friends see, Account, Sign out', async () => {
+  it('orders the page: profile card, What friends see, My gear, Account, Sign out', async () => {
     await renderMe()
     const order = [
       screen.getByRole('heading', { level: 2, name: 'Ada Lovelace' }),
       screen.getByRole('region', { name: 'What friends see' }),
+      screen.getByRole('region', { name: 'My gear' }),
       screen.getByRole('navigation', { name: 'Account' }),
       screen.getByRole('button', { name: 'Sign out' }),
     ]
