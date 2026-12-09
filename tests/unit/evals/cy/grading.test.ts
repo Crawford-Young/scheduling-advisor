@@ -5,6 +5,7 @@ import { describe, it, expect } from 'vitest'
 import { loadCases, type EvalCase } from '../../../../evals/cy/case-schema'
 import {
   buildGraderRequest,
+  gradeSchema,
   matchesJsonSchema,
   parseGrade,
   responseOutcome,
@@ -303,6 +304,8 @@ describe('reply-quality grading', () => {
     expect(request).toMatchObject({ model: 'grader-model', maxOutputTokens: 500, tools: {} })
     // Thinking off, at the effort asked for: the client sends both, explicitly.
     expect(request.thinkingOff).toEqual({ effort: 'high' })
+    // The reply is asked for as structured output against the one grade schema.
+    expect(request.outputSchema).toBe(gradeSchema)
     expect(request.instructions).toMatchObject([{ role: 'system', content: RUBRIC }])
     expect(request.instructions).toHaveLength(1)
     const body = request.messages[0]!.content
@@ -340,23 +343,37 @@ describe('reply-quality grading', () => {
     expect(turn).toBeGreaterThan(answered)
   })
 
-  it('parses a grade, even inside surrounding prose', () => {
-    const grade = { grounded: 5, responsive: 4, concise: 3, protocol: 5, rationale: 'Clear.' }
-    expect(parseGrade(JSON.stringify(grade))).toEqual({ status: 'graded', grade })
-    expect(parseGrade(`Here it is:\n${JSON.stringify(grade)}\nDone.`)).toEqual({
-      status: 'graded',
-      grade,
-    })
+  it('parses a grade that is the whole reply, double quotes in its rationale included', () => {
+    const grade = {
+      grounded: 5,
+      responsive: 4,
+      concise: 3,
+      protocol: 5,
+      rationale: 'It names "Pottery" and the "18:00" start.',
+    }
+    expect(parseGrade(reply(JSON.stringify(grade)))).toEqual({ status: 'graded', grade })
   })
 
-  it('records an unparseable grade as such instead of guessing', () => {
+  it('records an unparseable grade as such instead of guessing or repairing', () => {
+    const grade = '{"grounded":5,"responsive":4,"concise":3,"protocol":5,"rationale":"Clear."}'
     for (const raw of [
       '4 out of 5',
       '{"grounded": 5}',
       '{"grounded": 9, "responsive": 1}',
       '{oops}',
+      // Structured output makes the reply the JSON itself: nothing is cut out of prose.
+      `Here it is:\n${grade}\nDone.`,
+      '{"grounded":5,"responsive":4,"concise":3,"protocol":5,"rationale":"Says "hi"."}',
     ]) {
-      expect(parseGrade(raw)).toEqual({ status: 'unparseable', raw })
+      expect(parseGrade(reply(raw))).toEqual({ status: 'unparseable', raw })
     }
   })
+
+  it.each(['length', 'content-filter'])(
+    'records a grade that finished with %s as unparseable, even when its text is a grade',
+    (finishReason) => {
+      const raw = '{"grounded":5,"responsive":4,"concise":3,"protocol":5,"rationale":"Clear."}'
+      expect(parseGrade(reply(raw, [], finishReason))).toEqual({ status: 'unparseable', raw })
+    },
+  )
 })

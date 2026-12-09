@@ -1148,6 +1148,47 @@ describe('cy-eval grade', () => {
     expect(h.sent).toEqual([])
   })
 
+  it('records the stop reason on every grade, and a grade cut short or refused as unparseable', async () => {
+    const CUT = '{"grounded":5,"responsive":4,"conc'
+    const stops = [
+      { text: GOOD_GRADE, finishReason: 'stop', rawFinishReason: 'end_turn' },
+      { text: CUT, finishReason: 'length', rawFinishReason: 'max_tokens' },
+      { text: GOOD_GRADE, finishReason: 'content-filter', rawFinishReason: 'refusal' },
+    ]
+    let graded = 0
+    const h = harness((request) =>
+      isGrader(request)
+        ? { ...graderReply(''), ...stops[graded++ % stops.length]! }
+        : turnReply(request),
+    )
+    await h.run(['sweep', '--confirm-spend', '--repeats', '1'])
+    h.sent.length = 0
+
+    expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
+
+    const grades = h.jsonl('grades.jsonl')
+    expect(grades).toHaveLength(4)
+    for (const grade of grades) {
+      const stop = stops.find((s) => s.rawFinishReason === grade.rawFinishReason)!
+      expect(grade).toMatchObject({ finishReason: stop.finishReason })
+      expect(grade.status).toBe(stop.finishReason === 'stop' ? 'graded' : 'unparseable')
+      if (grade.status === 'unparseable') expect(grade).toMatchObject({ raw: stop.text })
+    }
+    expect(new Set(grades.map((grade) => grade.rawFinishReason))).toEqual(
+      new Set(['end_turn', 'max_tokens', 'refusal']),
+    )
+
+    // A record written before the stop reason was recorded still loads: nothing is sent again.
+    const file = path.join(h.results, 'grades.jsonl')
+    const old = grades.map((line) =>
+      Object.fromEntries(Object.entries(line).filter(([key]) => !/finishReason/i.test(key))),
+    )
+    writeFileSync(file, `${old.map((line) => JSON.stringify(line)).join('\n')}\n`)
+    h.sent.length = 0
+    expect(await h.run(['grade', '--confirm-spend', '--repeats', '1'])).toBe(EXIT_OK)
+    expect(h.sent).toEqual([])
+  })
+
   it('skips refused turns and records a failed grader call for a retry', async () => {
     let graderDown = true
     const h = harness((request) => {

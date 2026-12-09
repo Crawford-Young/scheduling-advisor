@@ -1,4 +1,4 @@
-import { asSchema, tool, type SystemModelMessage, type Tool } from 'ai'
+import { asSchema, tool, type FlexibleSchema, type SystemModelMessage, type Tool } from 'ai'
 import { ADVISOR_TOOL_NAMES } from '@/lib/chat/modes/advisor-core'
 import { buildSystemPrompt } from '@/lib/chat/system-prompt'
 import { buildChatInstructions, toModelTurns, type Turn } from '@/lib/chat/request-parts'
@@ -35,6 +35,11 @@ export interface ModelRequest {
    * explicitly. A turn never carries it, so it goes out as the chat route sends it.
    */
   readonly thinkingOff?: { readonly effort: GraderEffort }
+  /**
+   * Set on grader requests only: the schema the reply must match, sent as the
+   * provider's native structured output. A turn never carries it.
+   */
+  readonly outputSchema?: FlexibleSchema<unknown>
 }
 
 /** The case's context as the route's volatile context block. */

@@ -275,6 +275,55 @@ describe('cy-eval smoke: the verdict', () => {
     )
   })
 
+  it('STOP: a grade cut short or refused is unparseable, and every line records its stop reason', async () => {
+    const results = resultsDir()
+    const cutOrRefused = [
+      { ...reply(HIGH_GRADE), finishReason: 'content-filter', rawFinishReason: 'refusal' },
+      { ...reply(HIGH_GRADE.slice(0, 20)), finishReason: 'length', rawFinishReason: 'max_tokens' },
+    ]
+    let oracleCalls = 0
+    const run = await smoke(casesDir(ORACLE_CASES), results)(['--confirm-spend'], (request) =>
+      isNull(request)
+        ? { ...reply(LOW_GRADE), rawFinishReason: 'end_turn' }
+        : cutOrRefused[oracleCalls++ % cutOrRefused.length]!,
+    )
+
+    expect(run.code).toBe(EXIT_SMOKE_STOP)
+    expect(run.output).toContain('Smoke verdict: STOP: oracle: 0 of 4 replies graded')
+    const lines = jsonl(results, 'smoke.jsonl')
+    expect(lines).toHaveLength(2 * ORACLE_CASES.length)
+    for (const line of lines.filter((l) => l.set === 'null')) {
+      expect(line).toMatchObject({
+        status: 'graded',
+        finishReason: 'stop',
+        rawFinishReason: 'end_turn',
+      })
+    }
+    const oracle = lines.filter((l) => l.set === 'oracle')
+    expect(oracle.every((line) => line.status === 'unparseable')).toBe(true)
+    expect(new Set(oracle.map((line) => `${line.finishReason}/${line.rawFinishReason}`))).toEqual(
+      new Set(['content-filter/refusal', 'length/max_tokens']),
+    )
+  })
+
+  it('STOP: a grader call that fails is recorded as failed, with no stop reason', async () => {
+    const results = resultsDir()
+    let oracleCalls = 0
+    const run = await smoke(casesDir(ORACLE_CASES), results)(['--confirm-spend'], (request) => {
+      if (isNull(request)) return reply(LOW_GRADE)
+      if (oracleCalls++ === 0) throw new Error('grader unavailable')
+      return reply(HIGH_GRADE)
+    })
+
+    expect(run.code).toBe(EXIT_SMOKE_STOP)
+    expect(run.output).toContain('Smoke verdict: STOP: oracle: 3 of 4 replies graded')
+    const failed = jsonl(results, 'smoke.jsonl').filter((line) => line.status === 'failed')
+    expect(failed).toHaveLength(1)
+    expect(failed[0]).toMatchObject({ set: 'oracle', error: 'grader unavailable' })
+    expect(failed[0]).not.toHaveProperty('finishReason')
+    expect(failed[0]).not.toHaveProperty('rawFinishReason')
+  })
+
   it('PASS: a grade served as a dated snapshot of the grader counts as the grader', async () => {
     const run = await smoke(casesDir(ORACLE_CASES), resultsDir())(['--confirm-spend'], (request) =>
       reply(isNull(request) ? LOW_GRADE : HIGH_GRADE, `${CONFIG.graderModel}-20261101`),
