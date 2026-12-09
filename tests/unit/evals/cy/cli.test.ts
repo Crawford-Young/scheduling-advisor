@@ -420,7 +420,7 @@ describe('cy-eval measure', () => {
     const grading = h
       .output()
       .match(
-        /^ {2}worst case, not measured \(grading by grader: 8 calls, each at its full reservation\): \$(\d+\.\d{4})$/m,
+        /^ {2}grading reserve \(by grader: 8 call\(s\), 1 attempt\(s\) each, a reply of up to 75 tokens\): \$(\d+\.\d{4})$/m,
       )
     expect(grading).not.toBeNull()
     const ceiling = Number(grading![1])
@@ -428,7 +428,7 @@ describe('cy-eval measure', () => {
     const total = h
       .output()
       .match(
-        /^Estimated total: \$(\d+\.\d{4}) = \$5\.2800 measured \+ \$(\d+\.\d{4}) worst-case grading ceiling, against the cap of \$100\.0000 \(\$2\.6400 spent so far\): fits$/m,
+        /^Estimated total: \$(\d+\.\d{4}) = \$5\.2800 measured \+ \$(\d+\.\d{4}) grading reserve, against the cap of \$100\.0000 \(\$2\.6400 spent so far\): fits$/m,
       )
     expect(total).not.toBeNull()
     expect(Number(total![2])).toBe(ceiling)
@@ -1255,6 +1255,7 @@ describe('cy-eval: the key comes from CY_EVAL_ANTHROPIC_KEY and from nowhere els
       'grades.jsonl',
       'ledger.json',
       'measure.jsonl',
+      'measurement.json',
       'turns.jsonl',
     ])
     for (const content of Object.values(files)) expect(content).not.toContain(KEY)

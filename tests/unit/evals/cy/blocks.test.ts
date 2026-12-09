@@ -1,10 +1,16 @@
 // @vitest-environment node
-import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, it, expect } from 'vitest'
 import { loadCases } from '../../../../evals/cy/case-schema'
-import { EXIT_CAP_REACHED, EXIT_OK, main, type ProcessHooks } from '../../../../evals/cy/cli'
+import {
+  EXIT_CAP_REACHED,
+  EXIT_OK,
+  EXIT_REFUSED,
+  main,
+  type ProcessHooks,
+} from '../../../../evals/cy/cli'
 import { EVAL_CONFIG, type EvalConfig, type ModelPrice } from '../../../../evals/cy/config'
 import type { ModelRequest } from '../../../../evals/cy/request'
 import type { EvalClient, ModelResponse } from '../../../../evals/cy/runner'
@@ -80,7 +86,7 @@ interface Run {
   readonly sent: ModelRequest[]
 }
 
-async function run(argv: string[], client?: EvalClient): Promise<Run> {
+async function run(argv: string[], client?: EvalClient, config: EvalConfig = CONFIG): Promise<Run> {
   const lines: string[] = []
   const sent: ModelRequest[] = []
   const inner = client ?? { send: async (request) => maximal(request) }
@@ -96,7 +102,7 @@ async function run(argv: string[], client?: EvalClient): Promise<Run> {
     }),
     evalDir: EVAL_DIR,
     proc: NO_PROC,
-    config: CONFIG,
+    config,
   })
   return { code, lines, sent }
 }
@@ -267,6 +273,8 @@ describe('grading reserve', () => {
 
     expect((await run(['measure', ...base, ...cap, '--confirm-spend'])).code).toBe(EXIT_OK)
     expect(readLedgerFile(results).spentMicroUsd).toBeLessThanOrEqual(capMicro)
+    // Without the measurement the sweep keeps the full reservation and stops at the cap mid-way.
+    rmSync(path.join(results, 'measurement.json'))
     const swept = await run(['sweep', ...base, ...cap, '--confirm-spend'])
     expect(swept.code).toBe(EXIT_CAP_REACHED)
     const turns = recorded(results)
@@ -305,5 +313,137 @@ describe('grading reserve', () => {
     expect(graded.sent).toEqual([])
     expect(graded.lines.join('\n')).toContain('Spend cap reached: 12 request(s) not sent.')
     expect(readLedgerFile(results).spentMicroUsd).toBe(old.spentMicroUsd)
+  })
+})
+
+describe('measured reservation', () => {
+  /** 50 output tokens a turn; every request after the first reads the prefix from the cache. */
+  function modest(): EvalClient {
+    let n = 0
+    return {
+      send: async (request) => {
+        n += 1
+        const usage = {
+          inputTokens: 100,
+          outputTokens: 50,
+          cacheReadTokens: n > 1 ? 600 : 0,
+          cacheWriteTokens: n > 1 ? 0 : 600,
+        }
+        return { ...maximal(request), usage }
+      },
+    }
+  }
+  const WIDE: EvalConfig = {
+    ...CONFIG,
+    sweepModels: ['model-a', 'model-b', 'model-c'],
+    prices: { ...CONFIG.prices, 'model-c': PRICE },
+    minCacheablePrefixTokens: { 'model-a': 512, 'model-b': 512, 'model-c': 1024 },
+  }
+
+  async function measured(
+    config: EvalConfig = CONFIG,
+    extra: string[] = [],
+  ): Promise<Run & { base: string[]; results: string }> {
+    const results = mkdtempSync(path.join(tmpdir(), 'cy-measured-'))
+    const base = ['--cases', casesDir(), '--results', results]
+    const ran = await run(['measure', ...base, ...extra, '--confirm-spend'], modest(), config)
+    return { ...ran, base, results }
+  }
+
+  it('measure writes measurement.json, says per model whether the prefix caches, and forecasts the planned shape', async () => {
+    const m = await measured(WIDE, ['--cases-planned', '30'])
+
+    expect(m.code).toBe(EXIT_OK)
+    const file = JSON.parse(readFileSync(path.join(m.results, 'measurement.json'), 'utf8'))
+    expect(file.version).toBe(1)
+    expect(file.models['model-a'].prefixCachedOnSecondRequest).toBe(true)
+    expect(file.models['model-a'].requests).toHaveLength(4)
+    expect(file.models['model-a'].requests[1]).toMatchObject({
+      inputTokens: 100,
+      cacheWriteTokens: 0,
+      cacheReadTokens: 600,
+      outputTokens: 50,
+    })
+    expect(file.models['model-a'].requests[0].estimatedInputTokens).toBeGreaterThan(1000)
+    const text = m.lines.join('\n')
+    expect(text).toContain(
+      'Prefix on model-b (not measured; minimum cacheable prefix: 512 tokens): expected to cache (cached prefix measured on model-a: 600 tokens)',
+    )
+    expect(text).toContain(
+      'Prefix on model-c (not measured; minimum cacheable prefix: 1024 tokens): not known to cache (cached prefix measured on model-a: 600 tokens)',
+    )
+    expect(text).toContain('Forecast for 30 case(s) x 3 model(s) x 2 repeat(s)')
+    expect(text).toContain('model-a: 60 turns x ')
+    // The grading share is sized from the measured reply (50 tokens x 1.5) and the retry policy.
+    expect(text).toMatch(
+      /grading reserve \(by grader: 180 call\(s\), 1 attempt\(s\) each, a reply of up to 75 tokens\): \$/,
+    )
+  })
+
+  it('a sweep in the same directory, or given --measurement, prints both forecasts and reserves from the measured one', async () => {
+    const m = await measured()
+    const fromFile = ['--measurement', path.join(m.results, 'measurement.json')]
+    const elsewhere = ['--cases', m.base[1]!, '--results', path.join(tmpdir(), 'cy-none')]
+
+    for (const args of [m.base, [...elsewhere, ...fromFile]]) {
+      const { lines, code } = await run(['sweep', ...args])
+      expect(code).toBe(EXIT_OK)
+      const at = lines.findIndex((line) => line.startsWith('Worst case total:'))
+      expect(lines[at + 1]).toMatch(
+        /^Measured turns: \$[\d.]+ \(.*largest measured usage x 1\.5, never above 100 output tokens; with 4 measured requests the p95 is the largest\)/,
+      )
+      expect(lines[at + 2]).toMatch(/^Measured grading reserve: \$/)
+      expect(lines[at + 3]).toMatch(/^Measured total: \$/)
+      expect(dollars(lines, 'Measured total:')).toBeLessThan(dollars(lines, 'Worst case total:'))
+      expect(dollars(lines, 'Measured turns:')).toBeLessThan(dollars(lines, 'Worst case: $'))
+    }
+    const plain = await run(['sweep', ...elsewhere])
+    expect(plain.lines.join('\n')).not.toContain('Measured')
+  })
+
+  it('refuses to start, without trimming, when the measured forecast for the shape is above the cap', async () => {
+    const m = await measured()
+    const need = dollars((await run(['sweep', ...m.base])).lines, 'Measured total:')
+    const cap = ['--cap-usd', (need * 0.9).toFixed(4)]
+
+    for (const flags of [[], ['--confirm-spend']]) {
+      const stopped = await run(['sweep', ...m.base, ...cap, ...flags])
+      expect(stopped.code).toBe(EXIT_CAP_REACHED)
+      expect(stopped.sent).toEqual([])
+      expect(stopped.lines.at(-1)).toMatch(
+        /^Measured forecast exceeds the cap .*: nothing is sent\. Stop and report the forecasts above; the sweep does not trim cases on its own\.$/,
+      )
+    }
+    expect(existsSync(path.join(m.results, 'turns.jsonl'))).toBe(false)
+  })
+
+  it('charges a request billed above its measured reservation in full, without blocking the directory', async () => {
+    const m = await measured()
+
+    const swept = await run(['sweep', ...m.base, '--confirm-spend'])
+
+    expect(swept.code).toBe(EXIT_OK)
+    expect(swept.sent).toHaveLength(3 * TURNS_PER_CASE)
+    for (const request of swept.sent) expect(request.maxOutputTokens).toBe(CONFIG.maxOutputTokens)
+    const ledger = JSON.parse(readFileSync(path.join(m.results, 'ledger.json'), 'utf8'))
+    expect(ledger.blocked).toBeUndefined()
+    expect(
+      ledger.entries.filter((entry: { overReservation?: boolean }) => entry.overReservation),
+    ).toEqual([])
+  })
+
+  it('refuses a measurement file that is not one', async () => {
+    const m = await measured()
+    writeFileSync(path.join(m.results, 'measurement.json'), '{"version":1,"models":{}}')
+    const bad = await run(['sweep', ...m.base])
+    expect(bad.code).toBe(EXIT_REFUSED)
+    expect(bad.lines.at(-1)).toContain('is not a measurement file')
+    const missing = await run([
+      'sweep',
+      ...m.base,
+      '--measurement',
+      path.join(m.results, 'none.json'),
+    ])
+    expect(missing.code).toBe(EXIT_REFUSED)
   })
 })
