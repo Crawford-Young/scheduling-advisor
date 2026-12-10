@@ -26,6 +26,16 @@ describe('foldSkipSlots', () => {
     const slots = foldSkipSlots([{ seriesId: 's1', exdates: ['nope', 7], originalStartAt: null }])
     expect(slots.get('s1')).toEqual(new Set())
   })
+
+  it('reads a stored exdates that is not an array as none', () => {
+    const slots = foldSkipSlots([{ seriesId: 's1', exdates: { 0: EX }, originalStartAt: A }])
+    expect(slots.get('s1')).toEqual(new Set([A.getTime()]))
+  })
+
+  it('leaves out a master whose series was deleted (its link has no target)', () => {
+    const slots = foldSkipSlots([{ seriesId: null, exdates: [EX], originalStartAt: A }])
+    expect(slots.size).toBe(0)
+  })
 })
 
 describe('importedSkipSlots', () => {
