@@ -238,6 +238,13 @@ export async function planSeriesGeneration(
   }
 }
 
+/** The plan inserts no row and leaves the mark where the row read has it (#442). */
+function changesNothing(series: SeriesRow, plan: GenerationPlan): boolean {
+  return (
+    plan.rows.length === 0 && plan.generatedThrough.getTime() === series.generatedThrough?.getTime()
+  )
+}
+
 /**
  * Bulk sliding-window sweep: regenerates every one of `userId`'s series.
  * `userId` is passed explicitly (no auth here) — this module is import-only,
@@ -252,6 +259,11 @@ export async function planSeriesGeneration(
  * occurrences beside the new ones. A series that changed gets nothing from
  * this sweep, mark included, and the next sweep reads it afresh. The same
  * condition stops two sweeps that read the same row from both inserting.
+ *
+ * A series the sweep would not change (no row due, mark where it was) is not
+ * written at all (#442), so its `updated_at` is left alone: an elapsed
+ * bounded series or one generated ahead of the window. With nothing to
+ * insert there is nothing for the guard to keep out.
  */
 export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
@@ -264,6 +276,7 @@ export async function generateEvents(userId: string): Promise<number> {
     const plan = await planSeriesGeneration(series, now, window, {
       skipStartAtMs: skipSlots.get(series.id),
     })
+    if (changesNothing(series, plan)) continue
     const written = await writeGuardedGeneration(series, plan)
     if (!written.claimed) {
       logger.info(

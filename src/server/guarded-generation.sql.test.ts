@@ -73,6 +73,18 @@ const CLAIM =
   'and date_trunc(\'milliseconds\', "event_series"."generated_through") is not distinct from $5::timestamp with time zone ' +
   'returning "id"'
 
+/**
+ * The claim with no occurrence due (#529): the same compare-and-set, moving the
+ * mark alone. It leaves `updated_at` as it was, so an unbounded series whose
+ * mark moves every sweep is not stamped by every sweep.
+ */
+const MARK_ONLY_CLAIM =
+  'update "event_series" set "generated_through" = $1 ' +
+  'where "event_series"."id" = $2 ' +
+  'and date_trunc(\'milliseconds\', "event_series"."updated_at") = $3::timestamp ' +
+  'and date_trunc(\'milliseconds\', "event_series"."generated_through") is not distinct from $4::timestamp with time zone ' +
+  'returning "id"'
+
 beforeEach(() => {
   proxy.calls.length = 0
   proxy.respond = () => []
@@ -104,11 +116,14 @@ describe('writeGuardedGeneration', () => {
 
   it('binds the series version the sweep read, and every value as its column stores it', async () => {
     proxy.respond = () => [['e1'], ['e2']]
+    const before = Date.now()
 
     await writeGuardedGeneration(VERSION, { rows: ROWS, generatedThrough: NEXT_MARK })
 
     const params = proxy.calls[0]!.params
     expect(params[0]).toBe(NEXT_MARK.toISOString())
+    // A claim that inserts stamps `updated_at` with the write's own time.
+    expect(Date.parse(params[1] as string)).toBeGreaterThanOrEqual(before)
     expect(params.slice(2, 5)).toEqual([
       SERIES,
       READ_UPDATED_AT.toISOString(),
@@ -148,7 +163,7 @@ describe('writeGuardedGeneration', () => {
       { rows: [], generatedThrough: NEXT_MARK },
     )
 
-    expect(proxy.calls[0]!.params[4]).toBeNull()
+    expect(proxy.calls[0]!.params[3]).toBeNull()
   })
 
   it('with no occurrence due, only moves the mark, still as a compare-and-set', async () => {
@@ -158,7 +173,14 @@ describe('writeGuardedGeneration', () => {
 
     expect(result).toEqual({ claimed: true, inserted: 0 })
     expect(proxy.calls).toHaveLength(1)
-    expect(shape(proxy.calls[0]!.sql)).toBe(CLAIM)
+    // No `updated_at` in the SET (#529): the guard still compares the one read.
+    expect(shape(proxy.calls[0]!.sql)).toBe(MARK_ONLY_CLAIM)
+    expect(proxy.calls[0]!.params).toEqual([
+      NEXT_MARK.toISOString(),
+      SERIES,
+      READ_UPDATED_AT.toISOString(),
+      READ_MARK.toISOString(),
+    ])
   })
 
   it('with no occurrence due and the series changed, leaves the mark alone', async () => {

@@ -31,7 +31,7 @@ export interface GuardedGenerationResult {
 
 /**
  * The series row is still the one the sweep read (#386): same `updated_at`,
- * which every series write stamps, and same mark. Both are compared to the
+ * which every series write but a mark-only claim stamps (#529), and same mark. Both are compared to the
  * millisecond, because a `Date` read back holds no more: a row stamped by
  * Postgres's own `now()` carries microseconds and would otherwise never match.
  */
@@ -75,17 +75,25 @@ export async function writeGuardedGeneration(
   series: SeriesVersion,
   plan: GuardedGeneration,
 ): Promise<GuardedGenerationResult> {
+  const first = plan.rows[0]
+  if (first === undefined) {
+    // Nothing to insert: the claim moves the mark alone and leaves `updated_at`
+    // as it was (#529), since an unbounded series' mark moves on every sweep.
+    // Two sweeps that read the same row still exclude each other: the second
+    // compares the mark the first has moved.
+    const claimed = await db
+      .update(eventSeries)
+      .set({ generatedThrough: plan.generatedThrough })
+      .where(unchanged(series))
+      .returning({ id: eventSeries.id })
+    return { claimed: claimed.length > 0, inserted: 0 }
+  }
+
   const claim = db
     .update(eventSeries)
     .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
     .where(unchanged(series))
     .returning({ id: eventSeries.id })
-
-  const first = plan.rows[0]
-  if (first === undefined) {
-    const claimed = await claim
-    return { claimed: claimed.length > 0, inserted: 0 }
-  }
 
   const columns = getTableColumns(events)
   const keys = Object.keys(first) as EventColumnKey[]
