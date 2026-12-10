@@ -137,7 +137,7 @@ describe('GoalBuilder', () => {
       'A measure with that name already exists',
     )
     expect(pushMock).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create goal' })).toBeEnabled())
   })
 
   it('stops offering Add target at the cap', async () => {

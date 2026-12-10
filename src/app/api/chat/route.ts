@@ -5,6 +5,7 @@ import { users, messages, conversations } from '@/db/schema'
 import { eq, desc, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import {
+  APICallError,
   streamText,
   isStepCount,
   toUIMessageStream,
@@ -216,6 +217,28 @@ export async function POST(req: NextRequest): Promise<Response> {
       // Nothing left to report to.
     }
   }
+  // The two stream onError logs (#531): the error name plus, for the AI SDK's
+  // APICallError only, its numeric status and retry flag, so overload,
+  // rate-limit and auth failures can be told apart. Never its message, body,
+  // url or request values (provider text). The fields are read inside the
+  // guard, so a getter that throws costs only these two fields.
+  const safeLogStreamError = (message: string, err: unknown): void => {
+    try {
+      const fields: { statusCode?: number; isRetryable?: boolean } = {}
+      try {
+        if (APICallError.isInstance(err)) {
+          const { statusCode, isRetryable } = err
+          if (typeof statusCode === 'number') fields.statusCode = statusCode
+          if (typeof isRetryable === 'boolean') fields.isRetryable = isRetryable
+        }
+      } catch {
+        // Unreadable fields: log the name alone.
+      }
+      logger.error({ errorName: errorName(err), ...fields }, message)
+    } catch {
+      // Nothing left to report to.
+    }
+  }
   // An info log on the settle path: a throw from it is logged by name and
   // cannot skip the charge or the expiry bump after it (#433, #460). Its
   // fields are built inside the guard too, so a value that cannot be read
@@ -364,7 +387,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     // this callback; the UI stream's onError below has no such catch.
     onError: ({ error }) => {
       streamErrored = true
-      safeLogError('streamText error', error)
+      safeLogStreamError('streamText error', error)
     },
     // A disconnect while a read is pending (#354).
     onAbort: ({ steps }) => {
@@ -468,7 +491,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // The error is logged here by name only, through the guard (#524); the
       // browser gets only a fixed plain line.
       onError: (error) => {
-        safeLogError('chat stream error', error)
+        safeLogStreamError('chat stream error', error)
         return CHAT_STREAM_ERROR_MESSAGE
       },
     }),

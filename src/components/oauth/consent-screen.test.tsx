@@ -168,7 +168,7 @@ describe('ConsentScreen decisions', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Allow' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Too many requests')
     expect(assign).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled()
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Allow' })).toBeEnabled())
   })
 })
 
