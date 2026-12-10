@@ -4,6 +4,16 @@ import { describe, expect, it } from 'vitest'
 
 import PrivacyPage, { metadata } from './page'
 
+/** The "Google user data" section of the rendered page. */
+function googleSection(): HTMLElement {
+  return screen.getByRole('heading', { name: 'Google user data' }).parentElement!
+}
+
+/** The whole text of the Google user data bullet that starts with `label`. */
+function bullet(label: string): string {
+  return within(googleSection()).getByText(label).closest('li')!.textContent!
+}
+
 describe('PrivacyPage', () => {
   it('renders the policy heading', () => {
     render(<PrivacyPage />)
@@ -96,7 +106,6 @@ describe('PrivacyPage', () => {
 
   it('states the Google data commitments', () => {
     render(<PrivacyPage />)
-    expect(screen.getAllByText(/one permission/i).length).toBeGreaterThan(0)
     expect(
       screen.getAllByText(/see, create, change, and delete events on Google calendars you own/i)
         .length,
@@ -104,9 +113,86 @@ describe('PrivacyPage', () => {
     expect(document.body.textContent).not.toMatch(/see and edit events/i)
     expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/does not store copies/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/not transferred to third parties/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/train AI models/i).length).toBeGreaterThan(0)
+  })
+
+  it('no longer claims one permission or that no calendar events are stored', () => {
+    render(<PrivacyPage />)
+    const text = document.body.textContent
+    expect(text).not.toMatch(/one permission/i)
+    expect(text).not.toMatch(/does not store copies/i)
+    expect(text).not.toMatch(/does not copy/i)
+  })
+
+  it('names the import and its two read-only permissions under Data accessed', () => {
+    render(<PrivacyPage />)
+    const section = googleSection()
+    expect(section.textContent).toMatch(/when you choose to import events from it/i)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(/two more permissions, both read-only/i)
+    expect(accessed).toMatch(/view events on all your calendars/i)
+    expect(accessed).toMatch(/see the list of Google calendars you're subscribed to/i)
+  })
+
+  it('says which calendars are read and which event fields are copied', () => {
+    render(<PrivacyPage />)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(/reads events only from the calendars you pick/i)
+    expect(accessed).toMatch(/your primary calendar is picked for you; you can untick it/i)
+    expect(accessed).toMatch(
+      /copies each event's title, start and end time, location, and description, and for a repeating event its repeat pattern/i,
+    )
+  })
+
+  it('describes when the import syncs, without promising a schedule', () => {
+    render(<PrivacyPage />)
+    const used = bullet('How it is used.')
+    expect(used).toMatch(/copying events from the calendars you picked into your Cybond calendar/i)
+    expect(used).toMatch(/when you open your calendar or Cy reads your schedule/i)
+    expect(used).toMatch(/no background schedule/i)
+    expect(document.body.textContent).not.toMatch(/hourly|every hour/i)
+  })
+
+  it('keeps imported events private to their owner and names who else can read them', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(/stored as your own Cybond events, set to private/i)
+    expect(shared).toMatch(/unless you change an event's visibility yourself/i)
+    expect(shared).toMatch(/sent with your question to Anthropic, the AI provider that runs Cy/i)
+    expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
+    expect(shared).toMatch(/remove those apps under Connected apps in Settings/i)
+  })
+
+  it('says what the import stores', () => {
+    render(<PrivacyPage />)
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/stores a copy of the fields listed above for each imported event/i)
+    expect(stored).toMatch(/name, time zone, and your access level of each calendar/i)
+    expect(stored).toMatch(/Google's identifier for each imported event/i)
+  })
+
+  it('describes the disconnect choice and what happens to imported events', () => {
+    render(<PrivacyPage />)
+    const retained = bullet('Retention and deletion.')
+    expect(retained).toMatch(/stops the import/i)
+    expect(retained).toMatch(/asks whether to keep them or remove the upcoming ones/i)
+    expect(retained).toMatch(/marked fixed or completed, and any that already happened, stay/i)
+    expect(retained).toMatch(/Unticking a calendar stops its import and keeps its events/i)
+    expect(retained).toMatch(/until you delete them or your account is deleted/i)
+    expect(retained).toMatch(/calendar list and the event identifiers stay with your account/i)
+  })
+
+  it('never mentions a calendar id', () => {
+    render(<PrivacyPage />)
+    expect(document.body.textContent).not.toMatch(/calendar ?id/i)
+  })
+
+  it('keeps the Limited Use statement word for word', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Limited Use.')).toBe(
+      "Limited Use. Cybond's use and transfer of information received from Google APIs to any other app adheres to the Google API Services User Data Policy, including the Limited Use requirements.",
+    )
   })
 
   it('names each Google user data disclosure: accessed, used, shared, protected, retained', () => {
@@ -140,9 +226,17 @@ describe('PrivacyPage', () => {
     ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
   })
 
-  it('is effective December 4, 2026', () => {
+  it('is effective December 10, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 4, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 10, 2026/)).toBeInTheDocument()
+  })
+
+  it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {
+    render(<PrivacyPage />)
+    const deletion = screen.getByRole('heading', { name: 'Data deletion' }).parentElement!
+    expect(deletion.textContent).toMatch(
+      /leaves the rest of your data in place, unless you choose to remove upcoming imported events/i,
+    )
   })
 
   it('passes axe accessibility check', async () => {

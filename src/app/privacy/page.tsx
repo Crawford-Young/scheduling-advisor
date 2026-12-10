@@ -17,7 +17,7 @@ export const metadata: Metadata = publicPageMetadata({
  * cookie`, `Google account`) are asserted by tests here and in every sibling
  * repo. A future copy pass must not rewrite this into product voice.
  */
-const EFFECTIVE_DATE = 'December 4, 2026'
+const EFFECTIVE_DATE = 'December 10, 2026'
 const CONTACT_EMAIL = 'hello@crawfordyoung.dev'
 const ADS_SETTINGS_URL = 'https://adssettings.google.com'
 const ABOUT_ADS_URL = 'https://www.aboutads.info/choices/'
@@ -109,44 +109,73 @@ export default function PrivacyPage(): React.JSX.Element {
         <section>
           <h2 className="text-foreground mb-3 text-xl font-semibold">Google user data</h2>
           <p>
-            Cybond receives information from your Google account in two cases: when you sign in, and
-            when you choose to connect Google Calendar. Connecting Google Calendar is optional.
+            Cybond receives information from your Google account in three cases: when you sign in,
+            when you choose to connect Google Calendar, and when you choose to import events from
+            it. Connecting Google Calendar and importing from it are both optional.
           </p>
           <ul className="mt-3 list-disc space-y-3 pl-5">
             <li>
               <strong className="text-foreground">Data accessed.</strong> Signing in gives Cybond
               your name, email address, and profile image. If you connect Google Calendar, Cybond
-              asks Google for one permission: to see, create, change, and delete events on Google
-              calendars you own. Cybond does not access your contacts, email, files, or any other
+              asks Google for permission to see, create, change, and delete events on Google
+              calendars you own. If you also choose to import events, Cybond asks for two more
+              permissions, both read-only: to view events on all your calendars, and to see the list
+              of Google calendars you&apos;re subscribed to. Cybond lists your calendars so you can
+              pick which ones to import, and reads events only from the calendars you pick. When you
+              first load the list, your primary calendar is picked for you; you can untick it. From
+              each calendar you pick, Cybond copies each event&apos;s title, start and end time,
+              location, and description, and for a repeating event its repeat pattern, from the past
+              30 days onward. Cybond does not access your contacts, email, files, or any other
               Google data.
             </li>
             <li>
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
               and profile image identify your account and are shown to you in the app. Cybond uses
-              calendar access only to provide a feature you can see in the app: adding an event to
-              your primary Google Calendar when you accept a suggested time. It is not used for
-              advertising, and it is not used to develop or train AI models.
+              calendar access only to provide features you can see in the app: adding an event to
+              your primary Google Calendar when you accept a suggested time, and, if you turn on the
+              import, copying events from the calendars you picked into your Cybond calendar. The
+              import checks Google for changes when you pick a calendar, when you press Sync now,
+              and when you open your calendar or Cy reads your schedule and the last sync is more
+              than an hour old. There is no background schedule: while you are not using Cybond,
+              nothing is synced. Google user data is not used for advertising, and it is not used to
+              develop or train AI models.
             </li>
             <li>
-              <strong className="text-foreground">Who it is shared with.</strong> Nobody. Google
-              user data is not sold and is not transferred to third parties, except where needed to
-              provide the feature you asked for, to comply with the law, or as part of a merger or
-              acquisition with notice to you.
+              <strong className="text-foreground">Who it is shared with.</strong> Google user data
+              is not sold and is not transferred to third parties, except where needed to provide
+              the feature you asked for, to comply with the law, or as part of a merger or
+              acquisition with notice to you. Imported events are stored as your own Cybond events,
+              set to private, so friends and visitors to your profile do not see them unless you
+              change an event&apos;s visibility yourself. When you ask Cy about your schedule, the
+              events it reads, imported ones included, are sent with your question to Anthropic, the
+              AI provider that runs Cy, so Cy can answer. If you connect an app to your Cybond
+              account yourself, it can read them as it reads your other events; you can see and
+              remove those apps under Connected apps in Settings.
             </li>
             <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores
               your name, email address, and profile image, and the access and refresh tokens Google
               issues so the calendar connection keeps working. The tokens are encrypted with AES-256
               before they are stored, and all traffic between your browser, Cybond, and Google
-              travels over HTTPS. Cybond does not store copies of your Google Calendar events.
+              travels over HTTPS. If you import events, Cybond stores a copy of the fields listed
+              above for each imported event; the name, time zone, and your access level of each
+              calendar on your Google calendar list; and Google&apos;s identifier for each imported
+              event, so a later sync updates the copy instead of adding a second one.
             </li>
             <li>
               <strong className="text-foreground">Retention and deletion.</strong> Your name, email
               address, and profile image are kept for as long as your account exists. The calendar
               tokens are kept only until you disconnect Google Calendar or your account is deleted,
               whichever comes first. Disconnecting from the app&apos;s settings revokes the grant at
-              Google and deletes the stored tokens immediately. To have your account and everything
-              stored against it deleted, email <ContactLink />.
+              Google, deletes the stored tokens immediately, and stops the import. If you have
+              imported events, Cybond asks whether to keep them or remove the upcoming ones:
+              removing deletes the upcoming imported events, and events you marked fixed or
+              completed, and any that already happened, stay. Unticking a calendar stops its import
+              and keeps its events. Imported events you keep are your own Cybond events and stay
+              until you delete them or your account is deleted. The calendar list and the event
+              identifiers stay with your account after you disconnect, so an event you deleted is
+              not imported again if you reconnect; they are deleted with your account. To have your
+              account and everything stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and
@@ -265,7 +294,7 @@ export default function PrivacyPage(): React.JSX.Element {
             To request deletion, email <ContactLink /> from the address you signed in with. You can
             also disconnect Google Calendar at any time from the app&apos;s settings without
             deleting your account; that revokes the stored tokens and leaves the rest of your data
-            in place.
+            in place, unless you choose to remove upcoming imported events.
           </p>
         </section>
 
