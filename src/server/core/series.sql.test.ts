@@ -28,6 +28,15 @@ vi.mock('@/server/generation', () => ({
   planSeriesGeneration: vi.fn(),
 }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
+// The import's condition is pinned as text in its own test
+// (src/server/google-import/skip-slots.test.ts); here a stand-in shows where it sits.
+vi.mock('@/server/google-import/skip-slots', async () => {
+  const { sql } = await import('drizzle-orm')
+  return {
+    importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+    notLinked: () => sql.raw('not linked'),
+  }
+})
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const db = drizzle(async (sql: string, params: unknown[]) => {
@@ -62,6 +71,8 @@ const UPCOMING_PENDING = [
 ].join('')
 /** What `UPCOMING_PENDING` binds, in order: series, user, status, the time bound. */
 const UPCOMING_PENDING_PARAMS = [SERIES, USER, 'pending', NOW.toISOString()]
+/** The stand-in for the import's "no link points at this event" condition (mocked above). */
+const NOT_LINKED = 'not linked'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
 const FIXED_SERIES_ROW = `select "id" from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ?)`
 const NO_FIXED_OCCURRENCE = [
@@ -136,7 +147,7 @@ describe('the rule change’s DELETE (#291)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED})`,
         params: [...UPCOMING_PENDING_PARAMS, false],
       },
     ])
@@ -148,7 +159,10 @@ describe('the rule change’s DELETE (#291)', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: false })
 
     expect(deletes()).toEqual([
-      { sql: `delete from "events" where ${UPCOMING_PENDING}`, params: UPCOMING_PENDING_PARAMS },
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ${NOT_LINKED})`,
+        params: UPCOMING_PENDING_PARAMS,
+      },
     ])
   })
 })

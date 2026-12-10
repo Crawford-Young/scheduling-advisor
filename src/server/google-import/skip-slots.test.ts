@@ -2,10 +2,19 @@ import { describe, expect, it, vi } from 'vitest'
 
 const mockWhere = vi.hoisted(() => vi.fn())
 const mockLeftJoin = vi.hoisted(() => vi.fn(() => ({ where: mockWhere })))
-const mockFrom = vi.hoisted(() => vi.fn(() => ({ leftJoin: mockLeftJoin })))
+const mockLinkWhere = vi.hoisted(() => vi.fn())
+const mockFrom = vi.hoisted(() => vi.fn(() => ({ leftJoin: mockLeftJoin, where: mockLinkWhere })))
 vi.mock('@/db', () => ({ db: { select: vi.fn(() => ({ from: mockFrom })) } }))
 
-import { foldSkipSlots, importedSkipSlots } from './skip-slots'
+import { sql, type SQL } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { googleEventLinks } from '@/db/schema'
+import { foldSkipSlots, importedSkipSlots, notLinked } from './skip-slots'
+
+/** A condition as the text Postgres would get. */
+function rendered(condition: SQL): string {
+  return new PgDialect().sqlToQuery(condition).sql
+}
 
 const A = new Date('2027-01-11T12:00:00Z')
 const B = new Date('2027-01-13T12:00:00Z')
@@ -44,5 +53,20 @@ describe('importedSkipSlots', () => {
     const slots = await importedSkipSlots('user-1')
     expect(slots.get('s1')?.size).toBe(2)
     expect(mockWhere).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('notLinked', () => {
+  it('is NOT EXISTS a link whose event is the row of the statement it sits in', () => {
+    mockLinkWhere.mockReturnValueOnce(sql.raw('(the link subquery)'))
+
+    const condition = notLinked()
+
+    expect(rendered(condition)).toBe('not exists (the link subquery)')
+    expect(mockFrom).toHaveBeenLastCalledWith(googleEventLinks)
+    // Any link, whatever its kind, state or calendar, as the sync's own series clear reads it.
+    expect(rendered(mockLinkWhere.mock.calls[0]![0] as SQL)).toBe(
+      '"google_event_links"."event_id" = "events"."id"',
+    )
   })
 })

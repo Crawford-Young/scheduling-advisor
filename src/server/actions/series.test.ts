@@ -92,6 +92,12 @@ vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
+// A rule edit's import reads (#416): no series here is imported. The core's own
+// test (src/server/core/series.test.ts) pins what an imported one gets.
+vi.mock('@/server/google-import/skip-slots', () => ({
+  importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+  notLinked: () => ({ op: 'notLinked' }),
+}))
 
 import {
   countKeptFixedOccurrences,

@@ -22,6 +22,7 @@ import {
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
+import { importedSkipSlots, notLinked } from '@/server/google-import/skip-slots'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -331,6 +332,13 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * fixed after that read and before the batch is still kept by the DELETE's
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
  * by the DELETE though its day was skipped. A failure anywhere writes nothing.
+ *
+ * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
+ * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
+ * sweep's own read: the master's EXDATEs and the original slots of its
+ * cancelled and overridden instances), and the DELETE never removes an event
+ * a link points at (`notLinked`, as the sync's series clear), so an override's
+ * event stays, with its link. A series that was never imported has neither.
  */
 async function editRule(
   userId: string,
@@ -348,7 +356,10 @@ async function editRule(
     : editWindow.from
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
-    const removed = current.fixed ? upcoming : allOf(upcoming, eq(events.fixed, false))
+    const removed = current.fixed
+      ? allOf(upcoming, notLinked())
+      : allOf(upcoming, eq(events.fixed, false), notLinked())
+    const skipSlots = await importedSkipSlots(userId)
     const plan = await planSeriesGeneration(
       { ...current, ...values, generatedThrough: resetMark } as SeriesRow,
       now,
@@ -357,6 +368,7 @@ async function editRule(
         skipFixedDays: true,
         skipStartedDay: true,
         replacing: { after: now, keepFixed: !current.fixed },
+        skipStartAtMs: skipSlots.get(seriesId),
       },
     )
     const [[updated]] = await db.batch([

@@ -1,10 +1,10 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, inArray, isNotNull } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
-import { googleEventLinks } from '@/db/schema'
+import { events, googleEventLinks } from '@/db/schema'
 
 /** One master link joined to one of its `override` or `cancelled` children (or none). */
 export interface SkipSlotRow {
@@ -61,4 +61,21 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
       ),
     )
   return foldSkipSlots(rows)
+}
+
+/**
+ * The condition of an `events` statement that leaves out every row a link
+ * points at, whatever the link's kind, state or calendar: an imported event
+ * (in a series, an `override`'s kept occurrence) is the import's to remove,
+ * never a bulk rebuild's. The sync's own series clear carries the same
+ * condition; a rule edit in Cybond (`editRule`, src/server/core/series.ts)
+ * takes it from here (#416), since only this directory may name the table.
+ */
+export function notLinked(): SQL {
+  return notExists(
+    db
+      .select({ id: googleEventLinks.id })
+      .from(googleEventLinks)
+      .where(eq(googleEventLinks.eventId, events.id)),
+  )
 }

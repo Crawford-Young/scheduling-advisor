@@ -48,6 +48,14 @@ vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
+// The import's own reads (docs/agents/google-import.md): which slots Google
+// does not hold, and the condition that leaves a linked event out of a DELETE.
+const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
+const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
+vi.mock('@/server/google-import/skip-slots', () => ({
+  importedSkipSlots: mockImportedSkipSlots,
+  notLinked: () => NOT_LINKED,
+}))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
     visibility: 'private',
@@ -458,7 +466,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
     })
   })
 
@@ -472,7 +480,7 @@ describe('updateSeriesFor', () => {
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
     })
     // Nothing is read here to decide which rows stay: the one read is the series row.
     expect(mockSelect).toHaveBeenCalledTimes(1)
@@ -535,7 +543,10 @@ describe('updateSeriesFor', () => {
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
 
-    expect(mockDeleteWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+    })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ fixed: false }),
       expect.any(Date),
@@ -563,6 +574,95 @@ describe('updateSeriesFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
+  const SLOTS = new Set([Date.parse('2026-03-04T09:00:00.000Z')])
+
+  function ruleEdit(input: Record<string, unknown> = { startMinutes: 600 }): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    return updateSeriesFor(USER_B, { id: SERIES_ID, ...input })
+  }
+
+  it('plans with the slots Google does not hold, read for the given user', async () => {
+    mockImportedSkipSlots.mockResolvedValueOnce(
+      new Map([
+        [SERIES_ID, SLOTS],
+        ['another-series', new Set([1])],
+      ]),
+    )
+
+    await ruleEdit()
+
+    expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B)
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toEqual({
+      skipFixedDays: true,
+      skipStartedDay: true,
+      replacing: { after: expect.any(Date), keepFixed: true },
+      skipStartAtMs: SLOTS,
+    })
+  })
+
+  it('plans a series that is not imported with no skipped slot, as before', async () => {
+    mockImportedSkipSlots.mockResolvedValueOnce(new Map([['another-series', SLOTS]]))
+
+    await ruleEdit()
+
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3].skipStartAtMs).toBeUndefined()
+  })
+
+  it('reads the slots before the plan, and the plan before the one batch', async () => {
+    await ruleEdit()
+
+    const order = [mockImportedSkipSlots, mockPlanSeriesGeneration, mockBatch].map(
+      (mock) => mock.mock.invocationCallOrder[0]!,
+    )
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('never removes a linked event: the DELETE leaves it out, fixed series or not', async () => {
+    await ruleEdit()
+    expect(mockDeleteWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+    })
+
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+    expect(mockDeleteWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+    })
+  })
+
+  it('sends nothing when the slots’ read fails, and logs it by name', async () => {
+    mockImportedSkipSlots.mockRejectedValueOnce(
+      Object.assign(new Error('Failed query: select ... params: person@example.com'), {
+        name: 'DrizzleQueryError',
+      }),
+    )
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series rule edit failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('example.com')
+  })
+
+  it('reads no slots for an edit that leaves the rule alone', async () => {
+    await ruleEdit({ startMinutes: undefined, title: 'Renamed' })
+
+    expect(mockImportedSkipSlots).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
   })
 })
 
