@@ -197,7 +197,7 @@ function localMinutesSinceMidnight(iso: string): number {
 // series stores its slot's wall-clock length, so 01:00–02:00 on a fall-back
 // night is 60 minutes, not the 120 real ones, and 01:00–03:00 across a
 // spring-forward is 120, not 60.
-function localWallClockMinutes(startIso: string, endIso: string): number {
+export function localWallClockMinutes(startIso: string, endIso: string): number {
   return (localWallClockAsUtcMs(endIso) - localWallClockAsUtcMs(startIso)) / MS_PER_MINUTE
 }
 

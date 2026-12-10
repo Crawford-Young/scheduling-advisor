@@ -54,6 +54,7 @@ interface TransportOptions {
   readonly prepareSendMessagesRequest: (opts: {
     messages: UIMessage[]
     body: Record<string, unknown>
+    trigger?: 'submit-message' | 'regenerate-message'
   }) => { body: Record<string, unknown> }
 }
 let capturedTransportOptions: TransportOptions | undefined
@@ -247,6 +248,43 @@ describe('ChatSurface', () => {
       messages: [{ role: 'user', content: 'hi' }],
     })
   })
+
+  // #332, #274: the server keeps the history and accepts user turns only, so
+  // the wire carries the newest (user) turn alone, never earlier assistant turns.
+  it('sends only the newest turn on the wire, not the replayed history', () => {
+    renderSurface()
+    const prepared = capturedTransportOptions?.prepareSendMessagesRequest({
+      messages: [
+        { id: 'm1', role: 'user', parts: [{ type: 'text', text: 'first' }] },
+        { id: 'm2', role: 'assistant', parts: [{ type: 'text', text: 'reply' }] },
+        { id: 'm3', role: 'user', parts: [{ type: 'text', text: 'second' }] },
+      ],
+      body: { conversationId: 'c1' },
+    })
+    expect(prepared?.body).toEqual({
+      conversationId: 'c1',
+      messages: [{ role: 'user', content: 'second' }],
+    })
+  })
+
+  // #334, #353: the route stores a Retry's resent user turn only once, so the
+  // wire says which kind of send this is.
+  it.each(['submit-message', 'regenerate-message'] as const)(
+    'sends the %s trigger on the wire',
+    (trigger) => {
+      renderSurface()
+      const prepared = capturedTransportOptions?.prepareSendMessagesRequest({
+        messages: [{ id: 'm1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }],
+        body: { conversationId: 'c1' },
+        trigger,
+      })
+      expect(prepared?.body).toEqual({
+        conversationId: 'c1',
+        messages: [{ role: 'user', content: 'hi' }],
+        trigger,
+      })
+    },
+  )
 
   it('sends the trimmed input with the existing conversation id', async () => {
     renderSurface()
