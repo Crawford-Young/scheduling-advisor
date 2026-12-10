@@ -119,6 +119,7 @@ import {
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
+import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
 
@@ -1610,6 +1611,21 @@ describe('deleteSeries', () => {
     const result = await deleteSeries({ id: VALID_ID, mode: 'keep' })
 
     expect(result).toEqual({ error: 'Not found' })
+  })
+
+  it('answers the retry text, without throwing, when the delete’s batch fails (#494)', async () => {
+    mockBatch.mockRejectedValueOnce(new Error('deadlock detected'))
+
+    const result = await deleteSeries({ id: VALID_ID, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ error: SERIES_DELETE_FAILED })
+    // The class name only, never the error, and not through reportError.
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'user-123', seriesId: VALID_ID, errorName: 'Error' },
+      'Series delete failed',
+    )
+    expect(reportError).not.toHaveBeenCalled()
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 })
 

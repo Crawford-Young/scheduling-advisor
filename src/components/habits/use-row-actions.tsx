@@ -23,6 +23,7 @@ import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { localWallClockMinutes } from '@/lib/local-wall-clock'
+import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -627,7 +628,10 @@ export function useSeriesActions({
     startTransition(async () => {
       const result = await deleteSeries({ id: series.id, mode })
       if ('error' in result) {
-        toast.error('Could not delete series')
+        // A write that threw deleted nothing (#494): say so, and to try again.
+        toast.error(
+          result.error === SERIES_DELETE_FAILED ? SERIES_DELETE_FAILED : 'Could not delete series',
+        )
         return
       }
       router.refresh()

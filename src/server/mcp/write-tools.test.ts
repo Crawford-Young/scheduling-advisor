@@ -42,6 +42,7 @@ import { FUTURE_DATE_ERROR, STALE_DATE_ERROR } from '@/lib/day-rating'
 import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
   SERIES_DAYS_ERROR,
+  SERIES_DELETE_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -562,6 +563,16 @@ describe('delete_event', () => {
       expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     },
   )
+
+  it('answers the fixed write failure when the series delete’s write failed (#494)', async () => {
+    target(A_SERIES)
+    cores.deleteSeriesFor.mockResolvedValue({ error: SERIES_DELETE_FAILED })
+
+    const answer = await run('delete_event', { id: A_EVENT, scope: 'series' })
+
+    // Nothing was deleted; the app's retry text is not the tool's to send.
+    expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
+  })
 
   it('refuses a goal’s done event with its own text, which names no goal', async () => {
     target(null)

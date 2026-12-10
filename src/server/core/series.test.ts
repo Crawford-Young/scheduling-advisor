@@ -114,6 +114,8 @@ import { and, or } from 'drizzle-orm'
 import { revalidatePath } from 'next/cache'
 import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
+import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
+import type { WriteOptions } from '@/server/core/events'
 import {
   CREATE_FAILED,
   SERIES_FIXED,
@@ -1097,6 +1099,11 @@ describe('deleteSeriesFor', () => {
     // The lock is on the caller's own series row, whatever the options.
     expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
     expect(queries[1]).toEqual({ returning: mockDeleteReturning })
+    // Last, the series row's own DELETE, answering the id it took.
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockDeleteReturning).toHaveBeenCalledTimes(1)
+    expect(mockDeleteReturning).toHaveBeenCalledWith({ id: 'eventSeries.id' })
+    await expect(queries[2]).resolves.toEqual([{ id: SERIES_ID }])
   })
 
   it('answers Not found when the batch’s series DELETE took no row', async () => {
@@ -1149,6 +1156,43 @@ describe('deleteSeriesFor', () => {
 
     expect(result).toEqual({ error: 'Not found' })
   })
+})
+
+// #494: an import sync locks event rows, then needs a KEY SHARE on their series
+// row; a delete holds that row and then needs the event rows. Postgres breaks
+// the deadlock by aborting one of them, and the delete's write may be the one.
+describe('deleteSeriesFor when its write fails (#494)', () => {
+  const failure = Object.assign(new Error('Failed query: delete ... params: a secret value'), {
+    name: 'DrizzleQueryError',
+  })
+
+  const failBatch = (): unknown => mockBatch.mockRejectedValueOnce(failure)
+  const failDelete = (): unknown => mockDeleteReturning.mockRejectedValueOnce(failure)
+
+  it.each<[string, string, () => unknown, WriteOptions]>([
+    ['deleteFuture', 'the app', failBatch, {}],
+    ['deleteFuture', 'unlessFixed', failBatch, { unlessFixed: true }],
+    ['keep', 'the app', failDelete, {}],
+    ['keep', 'unlessFixed', failDelete, { unlessFixed: true }],
+  ])(
+    '%s (%s) answers a retry error, logs by name, reads nothing more',
+    async (mode, _who, fail, options) => {
+      fail()
+
+      const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode }, options)
+
+      expect(result).toEqual({ error: SERIES_DELETE_FAILED })
+      expect(logger.error).toHaveBeenCalledTimes(1)
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+        'Series delete failed',
+      )
+      expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+      // Nothing was deleted, so no page changed, and no read tells a refusal apart.
+      expect(revalidatePath).not.toHaveBeenCalled()
+      expect(mockSelectLimit).not.toHaveBeenCalled()
+    },
+  )
 })
 
 describe('deleteSeriesFor with unlessFixed', () => {

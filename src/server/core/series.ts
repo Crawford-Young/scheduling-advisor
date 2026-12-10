@@ -14,6 +14,7 @@ import {
   keptFixedOccurrencesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
+import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import {
   nextGeneratedThrough,
   resolveGenerationWindow,
@@ -685,7 +686,9 @@ export async function countKeptFixedOccurrencesFor(
  * EXISTS subqueries, so no series with a row fixed in the app after a caller's
  * check is deleted; an occurrence fixed between the two DELETEs (one batch,
  * whose statements each see what another transaction committed before it ran)
- * keeps the series row, and the call answers the refusal.
+ * keeps the series row, and the call answers the refusal. A write that throws
+ * deleted nothing (one statement, or one batch) and answers
+ * `SERIES_DELETE_FAILED`, logged by the error's class name.
  */
 export async function deleteSeriesFor(
   userId: string,
@@ -734,7 +737,18 @@ export async function deleteSeriesFor(
     ])
     return removed
   }
-  const deleted = await (mode === 'deleteFuture' ? removeWithFuture() : removeSeries())
+  let deleted: { id: string }[]
+  try {
+    deleted = await (mode === 'deleteFuture' ? removeWithFuture() : removeSeries())
+  } catch (err) {
+    // Either mode can meet an import sync in a deadlock (#494): the sync locks
+    // event rows, then needs a KEY SHARE on their series row, which this write
+    // holds while it waits on those rows. Postgres aborts one of the two; when
+    // it is this one, its transaction rolled back and nothing was deleted. The
+    // name only: a driver error holds the statement and its bound values.
+    logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series delete failed')
+    return { error: SERIES_DELETE_FAILED }
+  }
 
   if (deleted.length === 0) {
     if (!guarded) return { error: NOT_FOUND }
