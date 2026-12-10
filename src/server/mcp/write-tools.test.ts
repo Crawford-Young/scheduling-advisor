@@ -43,6 +43,7 @@ import { SESSION_CHECK_IN_ERROR } from '@/lib/day-check-in'
 import {
   SERIES_DAYS_ERROR,
   SERIES_DELETE_FAILED,
+  SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -478,6 +479,20 @@ describe('update_event', () => {
     const answer = await run('update_event', { id: A_EVENT, scope: 'series', title: 'x' })
 
     expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
+  })
+
+  it('answers WRITE_FAILED, not the core text, when a series move could not save', async () => {
+    target(A_SERIES)
+    cores.updateSeriesOccurrencesFor.mockResolvedValue({ error: SERIES_EDIT_FAILED })
+
+    const answer = await run('update_event', {
+      id: A_EVENT,
+      scope: 'series',
+      startAt: '2026-12-10T15:00:00Z',
+      endAt: '2026-12-10T16:30:00Z',
+    })
+
+    expect(answer).toEqual({ outcome: 'error', message: WRITE_FAILED })
   })
 
   it('answers the core’s validation errors as text the model can act on', async () => {
