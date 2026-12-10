@@ -15,6 +15,7 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
+import { SessionReminders } from '@/components/reminders/session-reminders'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { LogOut } from 'lucide-react'
@@ -185,6 +186,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <ViewerTimeZoneSync />
       {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
       <PwaBootstrap />
+      {/* In-app session reminders, fetched on navigation and focus (cybond-specs#5). */}
+      <SessionReminders />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />
     </SplashProvider>
   )
