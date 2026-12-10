@@ -9,7 +9,8 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 // 08:00, and the rule is then moved to 08:00 too: the new rule's slot on the
 // override's day is the override's own instant, which must hold one row. The
 // sync also gets a new override in the same run as the rule change, whose row
-// the batch inserts. Only `next/cache`, `server-only` and the Google read
+// the batch inserts. A sync that brings only a new override, moved onto the
+// next day's regular slot, leaves that slot to the override alone (#520). Only `next/cache`, `server-only` and the Google read
 // client are mocked; the series, the calendar and the links are seeded as the
 // sync stores them.
 
@@ -259,5 +260,35 @@ describe('a rebuild that spares a linked override leaves its instant to it (#475
     expect(idsAt(after, laterStart)).toEqual([link!.eventId])
     expect(idsAt(after, seeded.overrideStart)).toEqual([seeded.overrideId])
     expectRebuiltAround(after, laterStart)
+  })
+
+  it('a sync that brings only a new override onto the next day’s slot leaves one row there (#520)', async () => {
+    const title = 'Gym, override onto a slot'
+    const seeded = await seedImported(title, `${MASTER}d`)
+    const nextSlot = new Date(seeded.laterSlot.getTime() + MS_PER_DAY)
+    const moved = newOverride(seeded, title, seeded.laterSlot)
+
+    await sync([
+      {
+        ...moved,
+        start: utc(nextSlot),
+        end: utc(new Date(nextSlot.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+      },
+    ])
+
+    const after = await pendingOf(seeded.id)
+    const [link] = await db
+      .select({ eventId: googleEventLinks.eventId, state: googleEventLinks.state })
+      .from(googleEventLinks)
+      .where(
+        and(
+          eq(googleEventLinks.userId, OWNER),
+          eq(googleEventLinks.googleEventId, `${seeded.master}_later`),
+        ),
+      )
+    expect(link).toMatchObject({ state: 'active' })
+    expect(idsAt(after, nextSlot)).toEqual([link!.eventId])
+    expect(idsAt(after, seeded.laterSlot)).toEqual([])
+    expect(idsAt(after, seeded.overrideStart)).toEqual([seeded.overrideId])
   })
 })
