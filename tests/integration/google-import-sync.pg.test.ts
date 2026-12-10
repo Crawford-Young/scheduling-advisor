@@ -435,6 +435,55 @@ describe('incremental sync', () => {
   })
 })
 
+describe('PR #376 review M1: a Google edit never rewrites a past or completed event', () => {
+  const EDIT = INCREMENTAL.find((i) => i.id === 'dentist0001')!
+  // A run late enough that the fallback master's expansion is due, so the
+  // instance read (the hook below) lands between the state read and the batch.
+  const DUE = new Date('2027-01-07T12:00:00Z')
+  const EARLIER = new Date('2027-01-07T11:00:00Z')
+  const EARLIER_END = new Date('2027-01-07T11:30:00Z')
+
+  it('a completed event stays as it is and its link is detached', async () => {
+    await firstSync()
+    const link = await linkOf('dentist0001')
+    await db.update(events).set({ status: 'completed' }).where(eq(events.id, link!.eventId!))
+    const kept = await eventById(link!.eventId)
+    read.listGoogleEvents.mockResolvedValueOnce(listed([EDIT], TOKEN_2))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    expect(await eventById(link!.eventId)).toEqual(kept)
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'detached',
+      eventId: link!.eventId,
+      etag: EDIT.etag,
+    })
+  })
+
+  for (const [why, change] of [
+    ['completed', { status: 'completed' }],
+    ['moved before now', { startAt: EARLIER, endAt: EARLIER_END }],
+  ] as const) {
+    it(`the batch never rewrites a row ${why} after the state read`, async () => {
+      await firstSync()
+      const link = await linkOf('dentist0001')
+      read.listGoogleInstances.mockClear()
+      read.listGoogleEvents.mockResolvedValueOnce(listed([EDIT], TOKEN_2))
+      // After the state read: the person changes the event in Cybond.
+      read.listGoogleInstances.mockImplementationOnce(async () => {
+        await db.update(events).set(change).where(eq(events.id, link!.eventId!))
+        return []
+      })
+      const before = await eventById(link!.eventId)
+
+      expect(await syncGoogleCalendar(OWNER, CAL, DUE)).toMatchObject({ kind: 'synced' })
+
+      expect(read.listGoogleInstances).toHaveBeenCalled()
+      expect(await eventById(link!.eventId)).toEqual({ ...before, ...change })
+    })
+  }
+})
+
 describe('the 410 resync', () => {
   it('runs one full list and imports nothing twice', async () => {
     await firstSync()

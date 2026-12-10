@@ -425,7 +425,17 @@ function batchOf(
       db
         .update(events)
         .set({ ...fields, updatedAt: now })
-        .where(and(eq(events.id, id), eq(events.userId, userId), eq(events.fixed, false))),
+        // The plan's `changeable` rule again, so a row that became fixed, started
+        // or completed after the state read is never rewritten.
+        .where(
+          and(
+            eq(events.id, id),
+            eq(events.userId, userId),
+            eq(events.fixed, false),
+            eq(events.status, 'pending'),
+            gt(events.startAt, now),
+          ),
+        ),
     )
   }
   for (const rows of chunks(plan.links)) {

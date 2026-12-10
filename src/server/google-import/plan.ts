@@ -312,7 +312,12 @@ export function fallbackExpansions(
   return out
 }
 
-function deletable(event: TargetEvent, now: Date): boolean {
+/**
+ * Whether the sync may change this event: upcoming (strictly after `now`, so
+ * one starting at `now` has begun), pending and unfixed. The rule for both a
+ * delete and an update; any other target stays as it is and its link detaches.
+ */
+function changeable(event: TargetEvent, now: Date): boolean {
   return (
     event.status === 'pending' &&
     !event.fixed &&
@@ -396,7 +401,7 @@ export function planSync(state: SyncState): SyncPlan {
   const removeEvent = (eventId: string | null): boolean => {
     const event = eventId === null ? undefined : state.events.get(eventId)
     if (!event || plan.eventDeletes.includes(event.id)) return true
-    if (!deletable(event, now)) return false
+    if (!changeable(event, now)) return false
     plan.eventDeletes.push(event.id)
     counts.removed++
     return true
@@ -495,10 +500,13 @@ export function planSync(state: SyncState): SyncPlan {
     write(fresh(item.id, kind, item.etag, { ...extra, eventId: id }))
   }
 
-  /** Rewrites a live event link's target, or detaches the link when it is fixed. */
+  /**
+   * Rewrites a live event link's target, or detaches the link when the target
+   * must stay (fixed, past or completed: `changeable`).
+   */
   const updateEvent = (link: LinkRow, item: Item, fields: EventFields): void => {
     const event = state.events.get(link.eventId!)
-    if (!event || event.fixed) {
+    if (!event || !changeable(event, now)) {
       write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, item.etag))
       return
     }

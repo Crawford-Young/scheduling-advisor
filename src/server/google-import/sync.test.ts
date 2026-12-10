@@ -867,8 +867,14 @@ describe('the batch', () => {
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +
         ' and "events"."fixed" = ? and "events"."status" = ? and "events"."start_at" > ?)',
     )
+    // An update keeps a row that became fixed, started or completed after the read (M1).
     expect(statements[7]).toMatch(
-      /where \("events"\."id" = \? and "events"\."user_id" = \? and "events"\."fixed" = \?\)$/,
+      new RegExp(
+        escape(
+          'where ("events"."id" = ? and "events"."user_id" = ? and "events"."fixed" = ?' +
+            ' and "events"."status" = ? and "events"."start_at" > ?)',
+        ) + '$',
+      ),
     )
     expect(statements[8]).toContain(
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',

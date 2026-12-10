@@ -374,7 +374,7 @@ describe('planSync: Google changes', () => {
     expect(p.summary).toMatchObject({ updated: 1, removed: 1 })
   })
 
-  it('never moves or deletes a fixed, past or completed event: the link is detached', () => {
+  it('never rewrites a fixed event or deletes a past one: each link is detached', () => {
     const p = planSync(
       state({
         firstSync: false,
@@ -1401,4 +1401,90 @@ describe('planSync: a series Google deleted takes its children with it (review 3
     expect(p.links).toEqual([])
     expect(p.summary.removed).toBe(0)
   })
+})
+
+describe('planSync: a Google edit never rewrites a past or completed event (M1)', () => {
+  const PAST = new Date('2027-01-01T12:00:00Z')
+  const targets: [string, Partial<TargetEvent>][] = [
+    ['completed', { status: 'completed' }],
+    ['past', { startAt: PAST, endAt: new Date('2027-01-01T13:00:00Z') }],
+    ['starting now', { startAt: NOW }],
+  ]
+  const DENTIST_EDIT = INCREMENTAL[0]!
+  const GYM_MOVED = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
+  const teamInstance: GoogleEvent = {
+    id: 'teamsync0001_x',
+    etag: '"moved"',
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: '2027-01-19T15:00:00Z' },
+    start: { dateTime: '2027-01-19T17:00:00Z' },
+    end: { dateTime: '2027-01-19T18:00:00Z' },
+  }
+  const cases: [string, GoogleEvent, Map<string, LinkRow>][] = [
+    ['one-off', DENTIST_EDIT, map([['dentist0001', link('dentist0001', { eventId: 'e1' })]])],
+    [
+      'override',
+      GYM_MOVED,
+      map<LinkRow>([
+        ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+        [
+          GYM_MOVED.id!,
+          link(GYM_MOVED.id!, { kind: 'override', eventId: 'e1', recurringEventId: 'gym0001' }),
+        ],
+      ]),
+    ],
+    [
+      'fallback instance',
+      teamInstance,
+      map<LinkRow>([
+        ['teamsync0001', link('teamsync0001', { kind: 'fallback', etag: TEAM.etag! })],
+        [
+          teamInstance.id!,
+          link(teamInstance.id!, {
+            kind: 'instance',
+            eventId: 'e1',
+            recurringEventId: 'teamsync0001',
+            originalStartAt: new Date('2027-01-19T15:00:00Z'),
+          }),
+        ],
+      ]),
+    ],
+  ]
+
+  for (const [shape, item, links] of cases) {
+    for (const [why, fields] of targets) {
+      it(`a ${shape} whose event is ${why}: no update, the link is detached`, () => {
+        const p = planSync(
+          state({
+            firstSync: false,
+            items: [item],
+            links,
+            events: map([['e1', event('e1', { seriesId: 's1', ...fields })]]),
+          }),
+        )
+        expect(p.eventUpdates).toEqual([])
+        expect(p.eventDeletes).toEqual([])
+        expect(p.summary.updated).toBe(0)
+        expect(linkOf(p, item.id!)).toMatchObject({
+          state: 'detached',
+          eventId: 'e1',
+          etag: item.etag,
+        })
+      })
+    }
+    it(`a ${shape} whose event is upcoming and pending is still rewritten`, () => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [item],
+          links,
+          events: map([['e1', event('e1', { seriesId: 's1' })]]),
+        }),
+      )
+      expect(p.eventUpdates.map((u) => u.id)).toEqual(['e1'])
+      expect(linkOf(p, item.id!)).toMatchObject({ state: 'active', etag: item.etag })
+    })
+  }
 })
