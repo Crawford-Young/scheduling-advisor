@@ -1,19 +1,29 @@
-// Rounds of Google calendar syncs (cybond-specs#44): the scheduled job's and
-// one person's "Sync now". Plain server-only, never 'use server' and never
-// client-reachable: `syncUserCalendars` takes the caller's `userId`, and the
-// job's read is the one cross-person read of the import tables, for the job only.
-import { and, asc, desc, eq, exists, isNotNull, sql } from 'drizzle-orm'
+// Rounds of Google calendar syncs (cybond-specs#44): one person's "Sync now",
+// and the on-read sync that runs it when their newest sync is over an hour old.
+// Plain server-only, never 'use server' and never client-reachable: both take
+// the caller's `userId` and read only that person's rows.
+import { and, asc, count, desc, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
-import { accounts, googleImportCalendars } from '@/db/schema'
-import type { GoogleSyncTally } from '@/lib/google-import'
+import { googleImportCalendars } from '@/db/schema'
+import { SYNC_INTERVAL_MINUTES, type GoogleSyncTally } from '@/lib/google-import'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
 
-/** The most calendars one scheduled run syncs; the stalest go first, so the rest go next run. */
-export const MAX_SCHEDULED_SYNCS = 200
 /** The most of one person's selected calendars a "Sync now" syncs. */
 export const MAX_SYNC_NOW_CALENDARS = 20
+/**
+ * How long an on-read sync may keep starting calendars, from its start. It runs
+ * in `after()`, which lives only as long as the route's `maxDuration`; the
+ * tightest reader is the MCP route's 30 seconds, so half of that is left to the
+ * calendar in flight. A run cut off there writes nothing (its writes are one
+ * batch) and its lease lapses on its own.
+ */
+export const SYNC_ON_READ_BUDGET_MS = 15_000
+
+const MS_PER_MINUTE = 60_000
+/** A person's calendars are stale once their newest sync is more than this old. */
+const STALE_AFTER_MS = SYNC_INTERVAL_MINUTES * MS_PER_MINUTE
 
 interface Target {
   readonly userId: string
@@ -24,20 +34,35 @@ type Clock = () => Date
 
 const wallClock: Clock = () => new Date()
 
+interface Round {
+  readonly tally: GoogleSyncTally
+  /** Calendars not started because the budget ran out. */
+  readonly deferred: number
+}
+
 /**
- * Syncs each calendar in turn, never two at once, each at its own `now`. A
- * thrown run (its claim or release failed) counts as failed and the round goes
- * on. Logs carry the internal user id and the error's class name, never the
- * calendar id (the primary calendar's is the person's address).
+ * Syncs each calendar in turn, never two at once, each at its own `now`, and
+ * starts none at or after `deadlineMs`. A thrown run (its claim or release
+ * failed) counts as failed and the round goes on. Logs carry the internal user
+ * id and the error's class name, never the calendar id (the primary
+ * calendar's is the person's address).
  */
-async function syncEach(targets: readonly Target[], clock: Clock): Promise<GoogleSyncTally> {
+async function syncEach(
+  targets: readonly Target[],
+  clock: Clock,
+  deadlineMs = Number.POSITIVE_INFINITY,
+): Promise<Round> {
   let synced = 0
   let failed = 0
   let skipped = 0
   let lostLease = 0
-  for (const { userId, calendarId } of targets) {
+  for (const [index, { userId, calendarId }] of targets.entries()) {
+    const now = clock()
+    if (now.getTime() >= deadlineMs) {
+      return { tally: { synced, failed, skipped, lostLease }, deferred: targets.length - index }
+    }
     try {
-      const outcome = await syncGoogleCalendar(userId, calendarId, clock())
+      const outcome = await syncGoogleCalendar(userId, calendarId, now)
       if (outcome.kind === 'synced') synced += 1
       else if (outcome.kind === 'failed') failed += 1
       else if (outcome.kind === 'lost-lease') lostLease += 1
@@ -47,44 +72,17 @@ async function syncEach(targets: readonly Target[], clock: Clock): Promise<Googl
       logger.error({ userId, errorName: errorName(err) }, 'Google calendar sync threw')
     }
   }
-  return { synced, failed, skipped, lostLease }
+  return { tally: { synced, failed, skipped, lostLease }, deferred: 0 }
 }
 
-/**
- * The scheduled job's round: the selected calendars of people who still hold
- * a Google grant, healthy ones before those with a `last_error`, each group
- * stalest first (never synced first), at most `MAX_SCHEDULED_SYNCS`.
- * A grant without the import scopes reaches the engine, which records it as a
- * `list` failure on the calendar.
- */
-export async function syncDueCalendars(clock: Clock = wallClock): Promise<GoogleSyncTally> {
-  const targets = await db
+/** `userId`'s own selected calendars, primary first, at most `MAX_SYNC_NOW_CALENDARS`. */
+function ownSelectedCalendars(userId: string): Promise<Target[]> {
+  return db
     .select({ userId: googleImportCalendars.userId, calendarId: googleImportCalendars.calendarId })
     .from(googleImportCalendars)
-    .where(
-      and(
-        eq(googleImportCalendars.selected, true),
-        exists(
-          db
-            .select({ one: sql`1` })
-            .from(accounts)
-            .where(
-              and(
-                eq(accounts.userId, googleImportCalendars.userId),
-                eq(accounts.provider, 'google'),
-                isNotNull(accounts.refresh_token),
-              ),
-            ),
-        ),
-      ),
-    )
-    // Healthy calendars first: one that keeps failing (and so stays stale) never starves them.
-    .orderBy(
-      sql`${googleImportCalendars.lastError} is not null`,
-      sql`${googleImportCalendars.lastSyncedAt} asc nulls first`,
-    )
-    .limit(MAX_SCHEDULED_SYNCS)
-  return syncEach(targets, clock)
+    .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
+    .orderBy(desc(googleImportCalendars.isPrimary), asc(googleImportCalendars.calendarId))
+    .limit(MAX_SYNC_NOW_CALENDARS)
 }
 
 /** "Sync now": `userId`'s own selected calendars, primary first, at most `MAX_SYNC_NOW_CALENDARS`. */
@@ -92,11 +90,59 @@ export async function syncUserCalendars(
   userId: string,
   clock: Clock = wallClock,
 ): Promise<GoogleSyncTally> {
-  const targets = await db
-    .select({ userId: googleImportCalendars.userId, calendarId: googleImportCalendars.calendarId })
-    .from(googleImportCalendars)
-    .where(and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)))
-    .orderBy(desc(googleImportCalendars.isPrimary), asc(googleImportCalendars.calendarId))
-    .limit(MAX_SYNC_NOW_CALENDARS)
-  return syncEach(targets, clock)
+  return (await syncEach(await ownSelectedCalendars(userId), clock)).tally
+}
+
+/** What `syncIfStale` did. It never throws: a failure is `error`. */
+export type StaleSyncOutcome =
+  | { readonly kind: 'none-selected' }
+  | { readonly kind: 'fresh' }
+  | { readonly kind: 'busy' }
+  | { readonly kind: 'ran'; readonly tally: GoogleSyncTally; readonly deferred: number }
+  | { readonly kind: 'error' }
+
+/**
+ * The on-read sync (owner ruling): one cheap read of `userId`'s selected
+ * calendars, then "Sync now"'s round only when the newest finished run (a
+ * success or a recorded failure) is more than `SYNC_INTERVAL_MINUTES` old or
+ * none has run, and no run holds a lease. The round starts no calendar after
+ * `SYNC_ON_READ_BUDGET_MS`; the rest wait for a later read. Two concurrent
+ * calls that both pass the read still import each calendar once: the lease
+ * makes the loser's claim a skip. Never throws, so it cannot fail a read.
+ */
+export async function syncIfStale(
+  userId: string,
+  clock: Clock = wallClock,
+): Promise<StaleSyncOutcome> {
+  try {
+    const started = clock().getTime()
+    const [state] = await db
+      .select({
+        selected: count(),
+        newest:
+          sql<Date | null>`max(greatest(${googleImportCalendars.lastSyncedAt}, ${googleImportCalendars.lastErrorAt}))`.mapWith(
+            googleImportCalendars.lastSyncedAt,
+          ),
+        busy: sql<boolean>`coalesce(bool_or(${googleImportCalendars.syncLockedUntil} > now()), false)`,
+      })
+      .from(googleImportCalendars)
+      .where(
+        and(eq(googleImportCalendars.userId, userId), eq(googleImportCalendars.selected, true)),
+      )
+    if (state === undefined || state.selected === 0) return { kind: 'none-selected' }
+    if (state.busy) return { kind: 'busy' }
+    if (state.newest !== null && started - state.newest.getTime() <= STALE_AFTER_MS) {
+      return { kind: 'fresh' }
+    }
+    const { tally, deferred } = await syncEach(
+      await ownSelectedCalendars(userId),
+      clock,
+      started + SYNC_ON_READ_BUDGET_MS,
+    )
+    logger.info({ userId, tally, deferred }, 'Synced stale Google calendars')
+    return { kind: 'ran', tally, deferred }
+  } catch (err) {
+    logger.error({ userId, errorName: errorName(err) }, 'Stale Google sync failed')
+    return { kind: 'error' }
+  }
 }

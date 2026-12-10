@@ -15,6 +15,7 @@ import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import { disconnectImport, restoreImport } from '@/server/google-import/manage'
+import { syncIfStale } from '@/server/google-import/runs'
 import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -928,5 +929,34 @@ describe('remove, then reselect', () => {
     expect(await linkOf('gym0001')).toMatchObject({ state: 'detached', seriesId: oldSeriesId })
     expect(await linkOf('gym0001_20270111T120000Z')).toMatchObject({ state: 'detached' })
     expect(await rowsAt('2027-01-22T12:00:00.000Z')).toEqual([])
+  })
+})
+
+describe('syncIfStale (the on-read sync)', () => {
+  const LIST_DELAY_MS = 50
+
+  it('two concurrent reads import the calendar once, and a third finds it fresh', async () => {
+    // A slow list, so the second read arrives while the first run holds the lease.
+    read.listGoogleEvents.mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, LIST_DELAY_MS))
+      return listed(FIRST, TOKEN_1)
+    })
+    const outcomes = await Promise.all([
+      syncIfStale(OWNER, () => NOW),
+      syncIfStale(OWNER, () => NOW),
+    ])
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
+    const synced = outcomes.map((o) => (o.kind === 'ran' ? o.tally.synced : 0))
+    expect(synced.reduce((a, b) => a + b)).toBe(1)
+    for (const outcome of outcomes) expect(['ran', 'busy']).toContain(outcome.kind)
+    const links = await db
+      .select({ googleEventId: googleEventLinks.googleEventId })
+      .from(googleEventLinks)
+      .where(eq(googleEventLinks.userId, OWNER))
+    expect(new Set(links.map((l) => l.googleEventId)).size).toBe(links.length)
+    expect(await calendarState()).toMatchObject({ lastSyncedAt: NOW, syncLockedUntil: null })
+
+    expect(await syncIfStale(OWNER, () => LATER)).toEqual({ kind: 'fresh' })
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(1)
   })
 })

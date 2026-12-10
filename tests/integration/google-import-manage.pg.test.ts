@@ -1,26 +1,19 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
-// Disconnect (keep or remove), Restore and the scheduled round's read against a
-// real Postgres (cybond-specs#44, #377, docs/agents/google-import.md). The
-// one-calendar engine is mocked: the round's read and order are under test here,
-// the engine in google-import-sync.pg.test.ts.
+// Disconnect (keep or remove), Restore and the on-read sync's staleness read
+// against a real Postgres (cybond-specs#44, #377, docs/agents/google-import.md).
+// The one-calendar engine is mocked: the read is under test here, the engine
+// in google-import-sync.pg.test.ts.
 
 vi.mock('server-only', () => ({}))
 const engine = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
 vi.mock('@/server/google-import/sync', () => engine)
 
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
-import {
-  accounts,
-  events,
-  eventSeries,
-  googleEventLinks,
-  googleImportCalendars,
-  users,
-} from '@/db/schema'
+import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { disconnectImport, restoreImport } from '@/server/google-import/manage'
-import { syncDueCalendars } from '@/server/google-import/runs'
+import { syncIfStale } from '@/server/google-import/runs'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '7b000000-0000-4000-8000-00000000007b'
@@ -335,66 +328,66 @@ describe('restoreImport', () => {
   })
 })
 
-describe('syncDueCalendars', () => {
-  it('picks the selected calendars of people with a Google grant, stalest first', async () => {
-    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'skipped' })
-    await db.insert(accounts).values([
-      {
-        userId: OWNER,
-        type: 'oidc',
-        provider: 'google',
-        providerAccountId: 'g-owner',
-        refresh_token: 'v1:encrypted',
-      },
-      // A disconnected grant: no refresh token, so the stranger's calendar is not due.
-      { userId: STRANGER, type: 'oidc', provider: 'google', providerAccountId: 'g-stranger' },
-      {
-        userId: IDLE,
-        type: 'oidc',
-        provider: 'google',
-        providerAccountId: 'g-idle',
-        refresh_token: 'v1:encrypted',
-      },
-    ])
-    await db.insert(googleImportCalendars).values({
-      userId: IDLE,
-      calendarId: 'idle@example.test',
-      summary: 'Idle',
-      accessRole: 'owner',
-    })
+describe('syncIfStale', () => {
+  const RECENT = new Date(NOW.getTime() - HOUR_MS / 2)
+  const STALE = new Date(NOW.getTime() - 2 * HOUR_MS)
+
+  async function setOwn(
+    calendarId: string,
+    fields: Partial<typeof googleImportCalendars.$inferInsert>,
+  ) {
     await db
       .update(googleImportCalendars)
-      .set({ lastSyncedAt: PAST })
-      .where(eq(googleImportCalendars.calendarId, CAL))
-    await syncDueCalendars(() => NOW)
+      .set(fields)
+      .where(
+        and(
+          eq(googleImportCalendars.userId, OWNER),
+          eq(googleImportCalendars.calendarId, calendarId),
+        ),
+      )
+  }
+
+  it("syncs the person's own selected calendars, primary first, when none has run", async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran', deferred: 0 })
     expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [OWNER, WORK, NOW],
       [OWNER, CAL, NOW],
+      [OWNER, WORK, NOW],
     ])
   })
 
-  it('puts a failing calendar after the healthy ones, however stale it is', async () => {
-    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'skipped' })
-    await db.insert(accounts).values({
-      userId: OWNER,
-      type: 'oidc',
-      provider: 'google',
-      providerAccountId: 'g-owner',
-      refresh_token: 'v1:encrypted',
-    })
-    // Never synced, but failing every run: it must not go ahead of a healthy calendar.
+  it('reads the newest run across the calendars: one fresh one keeps the person fresh', async () => {
+    await setOwn(CAL, { lastSyncedAt: STALE })
+    await setOwn(WORK, { lastSyncedAt: RECENT })
+    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+    expect(engine.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('counts a recorded failure as a run, so a broken grant is not retried on every read', async () => {
+    await setOwn(CAL, { lastSyncedAt: STALE, lastError: 'list:Error', lastErrorAt: RECENT })
+    await setOwn(WORK, { lastSyncedAt: STALE })
+    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'fresh' })
+  })
+
+  it("ignores another person's calendars and the person's unselected ones", async () => {
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
     await db
       .update(googleImportCalendars)
-      .set({ lastError: 'list:Error', lastErrorAt: PAST })
-      .where(eq(googleImportCalendars.calendarId, CAL))
-    await db
-      .update(googleImportCalendars)
-      .set({ lastSyncedAt: PAST })
-      .where(eq(googleImportCalendars.calendarId, WORK))
-    await syncDueCalendars(() => NOW)
-    expect(engine.syncGoogleCalendar.mock.calls).toEqual([
-      [OWNER, WORK, NOW],
-      [OWNER, CAL, NOW],
-    ])
+      .set({ lastSyncedAt: RECENT })
+      .where(eq(googleImportCalendars.userId, STRANGER))
+    await setOwn(WORK, { selected: false, lastSyncedAt: RECENT })
+    await setOwn(CAL, { lastSyncedAt: STALE })
+    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
+    expect(engine.syncGoogleCalendar.mock.calls).toEqual([[OWNER, CAL, NOW]])
+    expect(await syncIfStale(IDLE, () => NOW)).toEqual({ kind: 'none-selected' })
+  })
+
+  it("skips while a run holds a live lease on one of the person's calendars", async () => {
+    await setOwn(WORK, { syncLockedUntil: new Date(Date.now() + HOUR_MS) })
+    expect(await syncIfStale(OWNER, () => NOW)).toEqual({ kind: 'busy' })
+    // An expired lease is no run.
+    await setOwn(WORK, { syncLockedUntil: new Date(Date.now() - HOUR_MS) })
+    engine.syncGoogleCalendar.mockResolvedValue({ kind: 'synced', summary: {} })
+    expect(await syncIfStale(OWNER, () => NOW)).toMatchObject({ kind: 'ran' })
   })
 })

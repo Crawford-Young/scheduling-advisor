@@ -18,6 +18,7 @@ import {
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
 import { getSharingDefaults } from '@/server/sharing-defaults'
+import { syncAfterRead } from '@/server/google-import/on-read'
 import {
   CHAT_TOOL_DEFINITIONS,
   CHAT_TOOL_NAMES,
@@ -205,6 +206,9 @@ export function buildChatTools(userId: string, timeZone: string): ChatToolSet {
       execute: async ({ weekStart }) => {
         const week = weekOf(weekStart, timeZone)
         if (week === null) return BAD_WEEK_START
+        // cybond-specs#44: a Google import over an hour old syncs after the
+        // response (`after()` holds in this streaming route), never awaited here.
+        syncAfterRead(userId)
         const { start, end } = week
         const weekEvents = await db
           .select()

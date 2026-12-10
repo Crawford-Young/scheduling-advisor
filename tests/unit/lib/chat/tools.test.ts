@@ -41,6 +41,12 @@ vi.mock('@/server/actions/events', () => ({
 vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ getSharingDefaults: vi.fn() }))
+// The on-read Google sync (cybond-specs#44): the real scheduling module runs,
+// with Next's after() and the sync itself mocked.
+const afterMock = vi.hoisted(() => vi.fn())
+const syncIfStaleMock = vi.hoisted(() => vi.fn())
+vi.mock('next/server', () => ({ after: afterMock }))
+vi.mock('@/server/google-import/runs', () => ({ syncIfStale: syncIfStaleMock }))
 
 import { reportMessage } from '@/lib/report-error'
 import { getSeriesForUser } from '@/server/queries/series'
@@ -301,6 +307,30 @@ describe('buildChatTools (habits model)', () => {
         ...overrides,
       }
     }
+
+    // cybond-specs#44: Cy's schedule read serves the stored rows and hands the
+    // session user's stale-import sync to after(), never waiting on it.
+    it("schedules the session user's Google sync after the response, without awaiting it", async () => {
+      // after() runs the task at once here, and the sync never settles: the
+      // tool still answers, so it does not wait on the sync.
+      afterMock.mockImplementationOnce((task: () => unknown) => {
+        void task()
+      })
+      syncIfStaleMock.mockReturnValueOnce(new Promise(() => {}))
+      mockOrderBy.mockResolvedValueOnce([])
+      const result = await execute(buildChatTools('u1', 'UTC'), 'getWeekSchedule', {
+        weekStart: '2026-06-03',
+      })
+      expect(result).toEqual({ weekStart: expect.any(String), events: [] })
+      expect(afterMock).toHaveBeenCalledTimes(1)
+      await vi.waitFor(() => expect(syncIfStaleMock).toHaveBeenCalledExactlyOnceWith('u1'))
+    })
+
+    it('schedules no sync for a week start it refuses, which reads nothing', async () => {
+      await execute(buildChatTools('u1', 'UTC'), 'getWeekSchedule', { weekStart: 'not-a-date' })
+      expect(mockSelect).not.toHaveBeenCalled()
+      expect(afterMock).not.toHaveBeenCalled()
+    })
 
     it('reads the week scoped to the session user', async () => {
       mockOrderBy.mockResolvedValueOnce([])
