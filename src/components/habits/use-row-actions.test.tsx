@@ -193,6 +193,15 @@ const SERIES_SUBMIT_REPEATED_HOUR: MockEventValues = {
   recurrence: { freq: 'daily' },
 }
 
+// #393: an EDITED time on the New York spring-forward night, 01:00 EST to
+// 04:00 EDT: 120 real minutes, 180 on the wall clock.
+const SERIES_SUBMIT_SPRING_EDIT: MockEventValues = {
+  title: 'Spring edit',
+  startAt: '2026-03-08T06:00:00.000Z',
+  endAt: '2026-03-08T08:00:00.000Z',
+  recurrence: { freq: 'daily' },
+}
+
 vi.mock('@/lib/ui', () => ({
   toast: { error: (...args: unknown[]) => toastErrorMock(...args) },
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
@@ -329,6 +338,9 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         </button>
         <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_REPEATED_HOUR)}>
           series-save-repeated-hour
+        </button>
+        <button type="button" onClick={() => onSubmit(SERIES_SUBMIT_SPRING_EDIT)}>
+          series-save-spring-edit
         </button>
         <button type="button" onClick={() => onOpenChange(false)}>
           event-close
@@ -1188,6 +1200,52 @@ describe('useSeriesActions across a DST change (#393)', () => {
     await user.click(screen.getByRole('button', { name: 'series-save-repeated-hour' }))
     await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
     expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 90, durationMin: 45 })
+  })
+
+  // The anchor is today, so on a change day a slot that starts or ends in the
+  // skipped hour is SHOWN an hour off. Saving without touching the time must
+  // still store the rule as it was: start and length.
+  it.each([
+    ['spring-forward', '2026-03-08T14:00:00.000Z'],
+    ['fall-back', '2026-11-01T15:00:00.000Z'],
+  ])('an untouched save on the %s day stores the rule unchanged', async (_name, now) => {
+    vi.setSystemTime(new Date(now))
+    const user = userEvent.setup()
+    // In and around 01:00–03:00, plus midnight and a slot crossing it.
+    const STARTS = [0, 45, 60, 90, 105, 120, 135, 150, 165, 180, 1410]
+    const LENGTHS = [15, 30, 45, 60, 90, 105, 120, 180]
+    const drifted: string[] = []
+    for (const startMinutes of STARTS) {
+      for (const durationMin of LENGTHS) {
+        updateSeriesMock.mockClear()
+        const view = render(<SeriesHarness series={makeSeries({ startMinutes, durationMin })} />)
+        await user.click(screen.getByRole('button', { name: 'edit-series' }))
+        const start = new Date(screen.getByTestId('evt-start').textContent!)
+        const end = new Date(screen.getByTestId('evt-end').textContent!)
+        if (end.getTime() <= start.getTime()) drifted.push(`${startMinutes}+${durationMin} seed`)
+        await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+        await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+        const payload = updateSeriesMock.mock.calls[0]![0] as Record<string, unknown>
+        if (payload.startMinutes !== startMinutes || payload.durationMin !== durationMin) {
+          drifted.push(
+            `${startMinutes}+${durationMin} stored ${String(payload.startMinutes)}+${String(payload.durationMin)}`,
+          )
+        }
+        view.unmount()
+      }
+    }
+    expect(drifted).toEqual([])
+  })
+
+  it('an edited time on the spring-forward day stores the shown start and wall-clock length', async () => {
+    vi.setSystemTime(new Date('2026-03-08T14:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ freq: 'daily', weekdays: null })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    await user.click(screen.getByRole('button', { name: 'series-save-spring-edit' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    // 01:00–04:00 as shown: 180, not the 120 real minutes.
+    expect(updateSeriesMock.mock.calls[0]![0]).toMatchObject({ startMinutes: 60, durationMin: 180 })
   })
 
   it('seeds a slot that crosses midnight onto the next local day', async () => {

@@ -453,6 +453,10 @@ function buildSeriesAnchor(series: SeriesActionsRow): {
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }
 
+function localMinutesOfDay(date: Date): number {
+  return date.getHours() * MINUTES_PER_HOUR + date.getMinutes()
+}
+
 /** Maps a series row to the dialog's `EventFormRecurrence` seed shape. */
 function buildSeriesRecurrence(series: SeriesActionsRow): EventFormRecurrence {
   const isMonthlyDayMode = series.freq === 'monthly' && series.nthOrdinal === null
@@ -548,14 +552,24 @@ export function useSeriesActions({
     // The dialog blocks submit without a date, so `startAt` is always set here.
     const start = new Date(values.startAt!)
     const end = values.endAt ? new Date(values.endAt) : start
-    const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
+    const shownStartMinutes = localMinutesOfDay(start)
     // The length as shown, on the local clock (#393), like `toSeriesSubmitInput`.
+    const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
+    // A save that left the time as seeded stores the rule's own start and
+    // length: on a DST change day the seed is shown an hour off wherever it
+    // meets the skipped hour, and reading it back would rewrite the rule.
+    const seed = buildSeriesAnchor(series)
+    const timeUntouched =
+      shownStartMinutes === localMinutesOfDay(new Date(seed.startAt)) &&
+      wallMinutes === localWallClockMinutes(seed.startAt, seed.endAt)
+    const startMinutes = timeUntouched ? series.startMinutes : shownStartMinutes
     // An end in a fall-back's repeated hour can read at or before its start;
     // that keeps the real length.
-    const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
-    const durationMin = Math.round(
-      wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
-    )
+    const durationMin = timeUntouched
+      ? series.durationMin
+      : Math.round(
+          wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
+        )
     // While a fixed series STAYS fixed its Repeat and time are read-only, so the
     // rule is not sent (updateSeries refuses a rule change on a fixed series) —
     // and nothing is lost: switching Fixed back on in the dialog restores the
