@@ -1,0 +1,84 @@
+{
+  "kind": "calendar#events",
+  "etag": "\"p33c9ft0l8ue8g0i\"",
+  "summary": "person@example.com",
+  "description": "",
+  "updated": "2027-01-05T09:00:00.000Z",
+  "timeZone": "America/New_York",
+  "accessRole": "owner",
+  "defaultReminders": [{ "method": "popup", "minutes": 10 }],
+  "nextSyncToken": "CMCq3qeHgooDEMCq3qeHgooDGAUggICA6P2IjYoY",
+  "items": [
+    {
+      "kind": "calendar#event",
+      "etag": "\"3410000000000010\"",
+      "id": "dentist0001",
+      "status": "confirmed",
+      "htmlLink": "https://www.google.com/calendar/event?eid=ZGVudGlzdDAwMDE",
+      "created": "2026-12-20T15:00:00.000Z",
+      "updated": "2027-01-05T08:30:00.000Z",
+      "summary": "Dentist",
+      "description": "Bring the insurance card",
+      "location": "12 Main St",
+      "creator": { "email": "person@example.com", "self": true },
+      "organizer": { "email": "person@example.com", "self": true },
+      "start": { "dateTime": "2027-01-08T11:00:00-05:00", "timeZone": "America/New_York" },
+      "end": { "dateTime": "2027-01-08T11:45:00-05:00", "timeZone": "America/New_York" },
+      "iCalUID": "dentist0001@google.com",
+      "sequence": 1,
+      "reminders": { "useDefault": true },
+      "eventType": "default"
+    },
+    {
+      "kind": "calendar#event",
+      "etag": "\"3410000000000011\"",
+      "id": "conference0001",
+      "status": "cancelled"
+    },
+    {
+      "kind": "calendar#event",
+      "etag": "\"3410000000000012\"",
+      "id": "gym0001",
+      "status": "confirmed",
+      "htmlLink": "https://www.google.com/calendar/event?eid=Z3ltMDAwMQ",
+      "created": "2026-11-01T12:00:00.000Z",
+      "updated": "2027-01-05T08:45:00.000Z",
+      "summary": "Gym",
+      "creator": { "email": "person@example.com", "self": true },
+      "organizer": { "email": "person@example.com", "self": true },
+      "start": { "dateTime": "2026-11-02T07:00:00-05:00", "timeZone": "America/New_York" },
+      "end": { "dateTime": "2026-11-02T08:00:00-05:00", "timeZone": "America/New_York" },
+      "recurrence": [
+        "EXDATE;TZID=America/New_York:20261225T070000",
+        "RRULE:FREQ=WEEKLY;UNTIL=20270331T035959Z;BYDAY=MO,WE,FR"
+      ],
+      "iCalUID": "gym0001@google.com",
+      "sequence": 2,
+      "reminders": { "useDefault": true },
+      "eventType": "default"
+    },
+    {
+      "kind": "calendar#event",
+      "etag": "\"3410000000000013\"",
+      "id": "gym0001_20270115T120000Z",
+      "status": "confirmed",
+      "htmlLink": "https://www.google.com/calendar/event?eid=Z3ltMDAwMV8yMDI3MDExNVQxMjAwMDBa",
+      "created": "2026-11-01T12:00:00.000Z",
+      "updated": "2027-01-05T08:50:00.000Z",
+      "summary": "Gym (legs)",
+      "creator": { "email": "person@example.com", "self": true },
+      "organizer": { "email": "person@example.com", "self": true },
+      "start": { "dateTime": "2027-01-15T07:30:00-05:00", "timeZone": "America/New_York" },
+      "end": { "dateTime": "2027-01-15T08:30:00-05:00", "timeZone": "America/New_York" },
+      "recurringEventId": "gym0001",
+      "originalStartTime": {
+        "dateTime": "2027-01-15T07:00:00-05:00",
+        "timeZone": "America/New_York"
+      },
+      "iCalUID": "gym0001@google.com",
+      "sequence": 2,
+      "reminders": { "useDefault": true },
+      "eventType": "default"
+    }
+  ]
+}

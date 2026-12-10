@@ -19,13 +19,19 @@ vi.mock('@/db', () => ({
 const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 
-import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
-import { CALENDAR_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
+import {
+  connectGoogleCalendar,
+  connectGoogleCalendarImport,
+  disconnectGoogleCalendar,
+} from '@/server/actions/google-calendar'
+import { CALENDAR_CONNECT_SCOPE, CALENDAR_IMPORT_CONNECT_SCOPE } from '@/lib/google-calendar-scopes'
 import { encryptToken } from '@/lib/token-crypto'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
 const FREEBUSY = 'https://www.googleapis.com/auth/calendar.freebusy'
+const EVENTS_READ = 'https://www.googleapis.com/auth/calendar.events.readonly'
+const LIST_READ = 'https://www.googleapis.com/auth/calendar.calendarlist.readonly'
 
 describe('google-calendar actions', () => {
   beforeEach(() => {
@@ -81,6 +87,38 @@ describe('google-calendar actions', () => {
     })
   })
 
+  describe('connectGoogleCalendarImport', () => {
+    it('rejects unauthenticated', async () => {
+      mockAuth.mockResolvedValueOnce(null as never)
+      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Unauthorized')
+      expect(mockSignIn).not.toHaveBeenCalled()
+    })
+    it('rate limits', async () => {
+      mockLimit.mockResolvedValueOnce({ success: false })
+      await expect(connectGoogleCalendarImport('/settings')).rejects.toThrow('Too many requests')
+      expect(mockSignIn).not.toHaveBeenCalled()
+    })
+    it('asks for the read scopes through the same incremental-consent flow', async () => {
+      await connectGoogleCalendarImport('/settings')
+      expect(mockSignIn).toHaveBeenCalledWith(
+        'google',
+        { redirectTo: '/settings' },
+        {
+          scope: CALENDAR_IMPORT_CONNECT_SCOPE,
+          access_type: 'offline',
+          prompt: 'consent',
+          include_granted_scopes: 'true',
+        },
+      )
+      const requested = (mockSignIn.mock.calls[0]![2] as { scope: string }).scope.split(' ')
+      expect(requested).toEqual(['openid', 'email', 'profile', OWNED, EVENTS_READ, LIST_READ])
+    })
+    it('sanitizes a non-relative redirectTo to /', async () => {
+      await connectGoogleCalendarImport('//evil.example')
+      expect(mockSignIn).toHaveBeenCalledWith('google', { redirectTo: '/' }, expect.anything())
+    })
+  })
+
   describe('disconnectGoogleCalendar', () => {
     it('revokes decrypted refresh token via POST body and clears fields', async () => {
       mockFindFirst.mockResolvedValue({
@@ -104,6 +142,14 @@ describe('google-calendar actions', () => {
         expires_at: null,
         scope: 'openid email profile',
       })
+    })
+    it('strips the import read scopes too, so a disconnect stops import', async () => {
+      mockFindFirst.mockResolvedValue({
+        refresh_token: encryptToken('rt'),
+        scope: `openid email profile ${OWNED} ${EVENTS_READ} ${LIST_READ}`,
+      })
+      await disconnectGoogleCalendar()
+      expect(mockSet.mock.calls[0]![0]).toMatchObject({ scope: 'openid email profile' })
     })
     it('clears fields even when revoke fetch rejects', async () => {
       mockFindFirst.mockResolvedValue({ refresh_token: encryptToken('rt'), scope: 'openid' })

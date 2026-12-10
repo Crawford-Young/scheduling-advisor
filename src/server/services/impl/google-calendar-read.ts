@@ -1,0 +1,136 @@
+// Google Calendar import (cybond-specs#44): the read side. A plain server-only
+// module, never 'use server' and never client-reachable: every function takes
+// the caller's `userId`, which must come from a verified identity (the sync job
+// or an auth-gated action). Tokens are read and refreshed through the insert
+// service's `callCalendar`, so they stay encrypted at rest; they travel only in
+// the Authorization header, never in a URL. Model: docs/agents/google-import.md.
+import type { calendar_v3 } from 'googleapis'
+import { logger } from '@/lib/logger'
+import { hasImportScopes } from '@/lib/google-calendar-scopes'
+import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { callCalendar } from './google-calendar'
+
+/** Google's largest `events.list` page. */
+export const EVENTS_PAGE_SIZE = 2500
+
+/** A list that pages more than this is treated as a fault, not followed forever. */
+export const MAX_LIST_PAGES = 100
+
+const HTTP_GONE = 410
+const MS_PER_DAY = 86_400_000
+
+export type GoogleCalendarListEntry = calendar_v3.Schema$CalendarListEntry
+export type GoogleEvent = calendar_v3.Schema$Event
+
+export interface ListGoogleEventsArgs {
+  readonly calendarId: string
+  /** The stored `nextSyncToken`; null runs the first (full) list. */
+  readonly syncToken: string | null
+  readonly now: Date
+}
+
+/** Every changed item since the token (or every item, on a full list), plus the next token. */
+export interface GoogleEventsList {
+  readonly kind: 'events'
+  readonly events: readonly GoogleEvent[]
+  readonly nextSyncToken: string
+}
+
+/** Google answered 410 Gone: the caller clears the token and runs a full list. */
+export interface SyncTokenExpired {
+  readonly kind: 'syncTokenExpired'
+}
+
+export type ListGoogleEventsResult = GoogleEventsList | SyncTokenExpired
+
+interface Page<T> {
+  readonly items: readonly T[]
+  readonly nextPageToken?: string | null
+  readonly nextSyncToken?: string | null
+}
+
+/** Follows `nextPageToken` until the last page, which is returned with every item. */
+async function allPages<T>(
+  fetchPage: (pageToken: string | undefined) => Promise<Page<T>>,
+): Promise<{ readonly items: T[]; readonly nextSyncToken?: string | null }> {
+  const items: T[] = []
+  let pageToken: string | undefined
+  for (let page = 0; page < MAX_LIST_PAGES; page++) {
+    const result = await fetchPage(pageToken)
+    items.push(...result.items)
+    if (!result.nextPageToken) return { items, nextSyncToken: result.nextSyncToken }
+    pageToken = result.nextPageToken
+  }
+  throw new Error(`Google list ran to more than ${MAX_LIST_PAGES} pages`)
+}
+
+function isGone(err: unknown): boolean {
+  const e = err as { status?: number; code?: number | string; response?: { status?: number } }
+  return (
+    e?.response?.status === HTTP_GONE || e?.status === HTTP_GONE || Number(e?.code) === HTTP_GONE
+  )
+}
+
+/** Every calendar on the person's list (owned, shared and subscribed), all pages. */
+export async function listGoogleCalendars(userId: string): Promise<GoogleCalendarListEntry[]> {
+  return callCalendar(
+    userId,
+    async (calendar) => {
+      const { items } = await allPages(async (pageToken) => {
+        const res = await calendar.calendarList.list({ pageToken })
+        return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
+      })
+      return items
+    },
+    hasImportScopes,
+  )
+}
+
+/**
+ * One calendar's events, recurring masters unexpanded (`singleEvents=false`).
+ * With no sync token it is the first full list, from `FIRST_SYNC_PAST_DAYS`
+ * before `now`; with one, only what changed since (cancellations included).
+ * Google refuses a window together with a sync token, so only one is sent.
+ */
+export async function listGoogleEvents(
+  userId: string,
+  { calendarId, syncToken, now }: ListGoogleEventsArgs,
+): Promise<ListGoogleEventsResult> {
+  const window =
+    syncToken === null
+      ? { timeMin: new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY).toISOString() }
+      : { syncToken }
+  return callCalendar(
+    userId,
+    async (calendar) => {
+      let listed: Awaited<ReturnType<typeof allPages<GoogleEvent>>>
+      try {
+        listed = await allPages(async (pageToken) => {
+          const res = await calendar.events.list({
+            calendarId,
+            singleEvents: false,
+            maxResults: EVENTS_PAGE_SIZE,
+            ...window,
+            pageToken,
+          })
+          return {
+            items: res.data.items ?? [],
+            nextPageToken: res.data.nextPageToken,
+            nextSyncToken: res.data.nextSyncToken,
+          }
+        })
+      } catch (err) {
+        if (!isGone(err)) throw err
+        logger.info({ userId }, 'Google sync token expired; a full sync is needed')
+        return { kind: 'syncTokenExpired' } as const
+      }
+      if (!listed.nextSyncToken) throw new Error('Google events list ended without a nextSyncToken')
+      logger.info(
+        { userId, events: listed.items.length, full: syncToken === null },
+        'Google events listed',
+      )
+      return { kind: 'events', events: listed.items, nextSyncToken: listed.nextSyncToken } as const
+    },
+    hasImportScopes,
+  )
+}

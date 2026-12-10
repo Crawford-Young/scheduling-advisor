@@ -60,6 +60,7 @@ function encryptUnderOtherKey(plain: string): string {
   return `v1:${iv.toString('base64')}:${c.getAuthTag().toString('base64')}:${data.toString('base64')}`
 }
 import { logger } from '@/lib/logger'
+import { isCybondInserted } from '@/lib/google-import'
 
 const OWNED = 'https://www.googleapis.com/auth/calendar.events.owned'
 const EVENTS = 'https://www.googleapis.com/auth/calendar.events'
@@ -313,6 +314,16 @@ describe('googleCalendarService', () => {
 
       expect(event.id).toBe('new-evt')
       expect(event.title).toBe('Run 5k')
+    })
+
+    it('marks the insert as Cybond-made, so the import skips it (no loop)', async () => {
+      mockEventsInsert.mockResolvedValue({ data: { id: 'new-evt' } })
+      await googleCalendarService.createEvent(userId, input)
+      const { requestBody } = mockEventsInsert.mock.calls[0]![0] as {
+        requestBody: { extendedProperties?: { private?: Record<string, string> } }
+      }
+      expect(Object.keys(requestBody.extendedProperties?.private ?? {})).toEqual(['cybondEventId'])
+      expect(isCybondInserted(requestBody)).toBe(true)
     })
 
     it('falls back to empty strings when response fields are null', async () => {

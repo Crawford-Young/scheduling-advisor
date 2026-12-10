@@ -12,6 +12,21 @@ export const BASE_SIGNIN_SCOPE = 'openid email profile'
 
 export const CALENDAR_CONNECT_SCOPE = `${BASE_SIGNIN_SCOPE} ${GOOGLE_CALENDAR_SCOPES.join(' ')}`
 
+/**
+ * Google Calendar import (cybond-specs#44): read the events of the calendars a
+ * person picks, and list those calendars for the picker. Both are SENSITIVE in
+ * Google's classification, so until the app passes Google's verification only
+ * listed test users can grant them. Requested only by the import connect, never
+ * by the insert-only connect above.
+ */
+export const GOOGLE_IMPORT_SCOPES: readonly string[] = [
+  'https://www.googleapis.com/auth/calendar.events.readonly',
+  'https://www.googleapis.com/auth/calendar.calendarlist.readonly',
+]
+
+/** The insert connect's scope plus the read scopes; still holds `openid` (the override replaces). */
+export const CALENDAR_IMPORT_CONNECT_SCOPE = `${CALENDAR_CONNECT_SCOPE} ${GOOGLE_IMPORT_SCOPES.join(' ')}`
+
 function tokens(scope: string | null | undefined): string[] {
   return scope ? scope.split(' ').filter(Boolean) : []
 }
@@ -21,8 +36,18 @@ export function hasCalendarScopes(scope: string | null | undefined): boolean {
   return GOOGLE_CALENDAR_SCOPES.every((s) => present.has(s))
 }
 
+/** True when both import read scopes are granted (the insert scope is checked on its own). */
+export function hasImportScopes(scope: string | null | undefined): boolean {
+  const present = new Set(tokens(scope))
+  return GOOGLE_IMPORT_SCOPES.every((s) => present.has(s))
+}
+
 export function stripCalendarScopes(scope: string | null): string {
-  const calendar = new Set([...GOOGLE_CALENDAR_SCOPES, ...LEGACY_CALENDAR_SCOPES])
+  const calendar = new Set([
+    ...GOOGLE_CALENDAR_SCOPES,
+    ...GOOGLE_IMPORT_SCOPES,
+    ...LEGACY_CALENDAR_SCOPES,
+  ])
   return tokens(scope)
     .filter((s) => !calendar.has(s))
     .join(' ')

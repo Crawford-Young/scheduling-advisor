@@ -64,3 +64,32 @@ export interface GoogleImportSummary {
   /** The repeating items those single events came from. */
   readonly fallbackMasters: number
 }
+
+/**
+ * The loop marker: the `extendedProperties.private` key every event Cybond
+ * inserts into Google carries, so the import skips it instead of bringing it
+ * back as a duplicate. A private property stays on this calendar's copy of the
+ * event; attendees' copies do not carry it.
+ */
+export const CYBOND_EVENT_ID_PROPERTY = 'cybondEventId'
+
+/**
+ * The marker value on an insert with no Cybond event behind it (today's only
+ * insert, the schedule suggestion card, creates no Cybond row).
+ */
+export const NO_CYBOND_EVENT = 'none'
+
+/** The slice of a Google event the marker check reads (fits `calendar_v3.Schema$Event`). */
+export interface GoogleEventMarkerShape {
+  readonly extendedProperties?: {
+    readonly private?: Readonly<Record<string, string>> | null
+    /** Shared properties are visible to every attendee's copy: never the marker. */
+    readonly shared?: Readonly<Record<string, string>> | null
+  } | null
+}
+
+/** True when Cybond inserted this event into Google (it carries the private marker). */
+export function isCybondInserted(event: GoogleEventMarkerShape): boolean {
+  const value = event.extendedProperties?.private?.[CYBOND_EVENT_ID_PROPERTY]
+  return typeof value === 'string' && value.length > 0
+}

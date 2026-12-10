@@ -5,6 +5,7 @@ import { eq, and } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { decryptToken, encryptToken, TokenDecryptError } from '@/lib/token-crypto'
 import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-scopes'
+import { CYBOND_EVENT_ID_PROPERTY, NO_CYBOND_EVENT } from '@/lib/google-import'
 import { CalendarNotConnectedError } from '../errors'
 import type { CalendarService } from '../interfaces/calendar'
 
@@ -46,11 +47,14 @@ async function persistRefreshedTokens(
     .where(and(eq(accounts.userId, userId), eq(accounts.provider, 'google')))
 }
 
-async function getClient(userId: string) {
+/** Whether a stored scope string holds what one caller needs. */
+export type ScopeCheck = (scope: string | null | undefined) => boolean
+
+async function getClient(userId: string, hasScopes: ScopeCheck) {
   const account = await db.query.accounts.findFirst({
     where: and(eq(accounts.userId, userId), eq(accounts.provider, 'google')),
   })
-  if (!account?.access_token || !hasCalendarScopes(account.scope)) {
+  if (!account?.access_token || !hasScopes(account.scope)) {
     throw new CalendarNotConnectedError()
   }
 
@@ -85,11 +89,20 @@ async function getClient(userId: string) {
   return google.calendar({ version: 'v3', auth: oauth2Client })
 }
 
-async function callCalendar<T>(
+export type CalendarClient = Awaited<ReturnType<typeof getClient>>
+
+/**
+ * Runs one Google Calendar call for `userId`, with the stored tokens. A missing
+ * scope (per `hasScopes`) or undecryptable tokens throw CalendarNotConnectedError;
+ * a revoked grant clears the connection and throws the same. Plain server-only
+ * module: `userId` must come from a verified identity.
+ */
+export async function callCalendar<T>(
   userId: string,
-  fn: (calendar: Awaited<ReturnType<typeof getClient>>) => Promise<T>,
+  fn: (calendar: CalendarClient) => Promise<T>,
+  hasScopes: ScopeCheck = hasCalendarScopes,
 ): Promise<T> {
-  const calendar = await getClient(userId)
+  const calendar = await getClient(userId, hasScopes)
   try {
     return await fn(calendar)
   } catch (err) {
@@ -110,6 +123,8 @@ export const googleCalendarService: CalendarService = {
           summary: event.title,
           start: { dateTime: event.start.toISOString() },
           end: { dateTime: event.end.toISOString() },
+          // The loop marker: the import skips any event carrying it.
+          extendedProperties: { private: { [CYBOND_EVENT_ID_PROPERTY]: NO_CYBOND_EVENT } },
         },
       })
       logger.info({ userId, eventId: res.data.id }, 'Calendar event created')
