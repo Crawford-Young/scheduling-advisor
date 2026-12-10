@@ -335,7 +335,7 @@ test.describe('at 1280px', () => {
     await popover.getByRole('button', { name: 'Save', exact: true }).click()
     const edit = page.getByRole('dialog', { name: 'Edit event' })
     await edit.getByLabel('Title').fill(renamed)
-    await edit.getByRole('button', { name: 'Save' }).click()
+    await edit.getByRole('button', { name: 'Save', exact: true }).click()
     await expect(question(page)).toContainText(`Save the changes to only this "${prefix}"`)
     await question(page).getByRole('button', { name: 'All in series' }).click()
 
