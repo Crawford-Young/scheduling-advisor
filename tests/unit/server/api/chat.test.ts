@@ -51,7 +51,7 @@ vi.mock('ai', async () => {
   const actual = await vi.importActual<typeof import('ai')>('ai')
   return {
     ...actual,
-    streamText: vi.fn().mockReturnValue({ stream: 'fake-stream' }),
+    streamText: vi.fn(() => ({ stream: new ReadableStream() })),
     // Tag the stop condition so tests can assert the maxSteps → stopWhen translation.
     isStepCount: vi.fn((n: number) => ({ __stepCount: n })),
     // Keep the response helpers inert: pass the stream through and return a plain Response.

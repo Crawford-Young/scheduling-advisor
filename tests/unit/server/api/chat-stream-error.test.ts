@@ -228,6 +228,52 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     expect(body).not.toContain(PROVIDER_ERROR_TEXT)
   })
 
+  // #352: a stream cut off server- or provider-side with no error is a turn
+  // the user never got, like #335. Anthropic closes such a stream with a
+  // synthetic finish 'interrupted'; another provider may send no finish part.
+  describe('a stream cut off with no error', () => {
+    const textSoFar = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+    ]
+    const cases = [
+      {
+        name: "finish 'interrupted'",
+        parts: [
+          ...textSoFar,
+          {
+            type: 'finish',
+            finishReason: { unified: 'interrupted', raw: undefined },
+            usage: USAGE,
+          },
+        ],
+      },
+      { name: 'no finish part', parts: textSoFar },
+    ]
+
+    it.each(cases)('$name: no store, no charge, usage logged failed', async ({ parts }) => {
+      model.plan = [{ parts }]
+      await runTurn()
+      expect(assistantInserts()).toEqual([])
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        'chat token usage',
+      )
+    })
+
+    // useChat only drops the partial reply and shows Retry on an error chunk;
+    // a plain finish would leave the cut-off text on screen as the answer.
+    it.each(cases)('$name: the browser gets the plain error chunk', async ({ parts }) => {
+      model.plan = [{ parts }]
+      const body = await runTurn()
+      expect(body).toContain(
+        JSON.stringify({ type: 'error', errorText: CHAT_STREAM_ERROR_MESSAGE }),
+      )
+    })
+  })
+
   it('a turn that finishes normally is still stored and charged', async () => {
     model.plan = [
       {

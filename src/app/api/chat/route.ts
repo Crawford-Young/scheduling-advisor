@@ -4,7 +4,14 @@ import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
 import { eq, desc, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
-import { streamText, isStepCount, toUIMessageStream, createUIMessageStreamResponse } from 'ai'
+import {
+  streamText,
+  isStepCount,
+  toUIMessageStream,
+  createUIMessageStreamResponse,
+  type TextStreamPart,
+  type ToolSet,
+} from 'ai'
 import { getMode } from '@/lib/chat/modes'
 import { buildChatTools, pickTools } from '@/lib/chat/tools'
 import { computeWeightedTokens } from '@/lib/chat/token-weights'
@@ -19,11 +26,14 @@ import { bumpConversationExpiry } from '@/server/actions/conversations'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
 const MIN_CREDITS = 1
+type StreamPart = TextStreamPart<ToolSet>
 // The AI SDK's finish reason for an Anthropic `refusal` stop reason.
 const REFUSED_FINISH_REASON = 'content-filter'
 // The AI SDK's finish reason for a step whose provider stream errored, which
 // may come after part of a reply has streamed.
 const FAILED_FINISH_REASON = 'error'
+// The AI SDK's finish reason for a provider stream cut off with no error.
+const INTERRUPTED_FINISH_REASON = 'interrupted'
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -106,6 +116,12 @@ export async function POST(req: NextRequest): Promise<Response> {
   // part and no finish part, so onEnd then sees the last good step's finish
   // reason (e.g. 'tool-calls'), not 'error'.
   let streamErrored = false
+  // False from the start of each provider call until its finish part arrives
+  // (onLanguageModelCallEnd fires only on that part). A call still unfinished
+  // when the stream ends was cut off with no error (#352).
+  let lastCallFinished = true
+  const cutOff = (finishReason: string): boolean =>
+    finishReason === INTERRUPTED_FINISH_REASON || !lastCallFinished
   const result = streamText({
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
@@ -114,6 +130,12 @@ export async function POST(req: NextRequest): Promise<Response> {
     // Stable cached prefix, then the volatile context block.
     instructions: buildChatInstructions(stableSystem, contextBlock),
     messages: turns,
+    onLanguageModelCallStart: () => {
+      lastCallFinished = false
+    },
+    onLanguageModelCallEnd: () => {
+      lastCallFinished = true
+    },
     onError: ({ error }) => {
       streamErrored = true
       logger.error({ error }, 'streamText error')
@@ -132,7 +154,8 @@ export async function POST(req: NextRequest): Promise<Response> {
       // refusal it is neither stored nor charged, and its usage is still logged
       // as our cost. When the FIRST call fails before any output, onEnd never
       // runs; a later step failing that way reaches onEnd via streamErrored.
-      const failed = finishReason === FAILED_FINISH_REASON || streamErrored
+      // A stream cut off with no error (#352) is the same: a turn not given.
+      const failed = finishReason === FAILED_FINISH_REASON || streamErrored || cutOff(finishReason)
       const unanswered = refused || failed
       // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
       // response (assistant tool-call + tool-result + optional final text);
@@ -195,7 +218,19 @@ export async function POST(req: NextRequest): Promise<Response> {
 
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
-      stream: result.stream,
+      // A cut-off turn ends with a plain finish part, which useChat would show
+      // as a complete answer; an error part ahead of it makes the client drop
+      // the partial reply and offer Retry, as the server stores none of it.
+      stream: result.stream.pipeThrough(
+        new TransformStream<StreamPart, StreamPart>({
+          transform(part, controller) {
+            if (part.type === 'finish' && cutOff(part.finishReason)) {
+              controller.enqueue({ type: 'error', error: new Error('chat stream cut off') })
+            }
+            controller.enqueue(part)
+          },
+        }),
+      ),
       // The real error is logged here; the browser gets only a fixed plain line.
       onError: (error) => {
         logger.error({ error }, 'chat stream error')
