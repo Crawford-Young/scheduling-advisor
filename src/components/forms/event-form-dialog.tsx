@@ -755,7 +755,7 @@ export function EventFormDialog({
     weeklyTargetInvalid: isTracked && !isValidWeeklyTarget(weeklyTarget),
   })
   // What a rule change keeps (#285): only an existing series has occurrences.
-  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount) : null
+  const keptLine = isSeriesEdit ? keptFixedLine(keptFixedCount, 'edit') : null
   // The footer notes Save is described by: the kept line, then the blocking reason.
   const footerNoteIds =
     [keptLine !== null ? keptFixedLineId : null, blockedReason !== null ? blockedReasonId : null]

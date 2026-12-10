@@ -22,7 +22,12 @@ import {
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
-import { importedSkipSlots, linkedStartsAfter, notLinked } from '@/server/google-import/skip-slots'
+import {
+  importedSkipSlots,
+  linked,
+  linkedStartsAfter,
+  notLinked,
+} from '@/server/google-import/skip-slots'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -644,10 +649,12 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
 }
 
 /**
- * How many of a series' occurrences a rule change or a "delete future" would
- * keep (#285): its upcoming pending occurrences that are fixed on their own,
- * which is none when the series row is fixed itself. The series dialogs show
- * the number; a series `userId` does not own counts zero, like a missing one.
+ * How many of a series' occurrences a change would keep (#285, #481): its
+ * upcoming pending occurrences fixed on their own (none when the series row is
+ * fixed itself). The `delete` kind counts exactly that, what `deleteFuture`
+ * spares. The `edit` kind adds the rows a Google link points at, which a rule
+ * edit also spares (`notLinked` in `editRule`); one WHERE, so a row both fixed
+ * and linked counts once. A series `userId` does not own counts zero.
  */
 export async function countKeptFixedOccurrencesFor(
   userId: string,
@@ -656,15 +663,15 @@ export async function countKeptFixedOccurrencesFor(
   const parsed = keptFixedOccurrencesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
-  const { id } = parsed.data
+  const { id, kind } = parsed.data
+  const fixedOnItsOwn = allOf(eq(events.fixed, true), notExists(fixedSeriesRow(id, userId)))
   const [row] = await db
     .select({ count: count() })
     .from(events)
     .where(
       allOf(
         futurePendingOccurrences(id, userId, new Date()),
-        eq(events.fixed, true),
-        notExists(fixedSeriesRow(id, userId)),
+        kind === 'edit' ? or(fixedOnItsOwn, linked()) : fixedOnItsOwn,
       ),
     )
   return { data: { count: row?.count ?? 0 } }

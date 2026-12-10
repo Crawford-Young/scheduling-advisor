@@ -22,8 +22,8 @@ afterEach(() => {
 })
 
 const LINE_TEST_ID = 'kept-fixed-line'
-const ONE = '1 fixed occurrence is kept.'
-const THREE = '3 fixed occurrences are kept.'
+const ONE = '1 occurrence is kept.'
+const THREE = '3 occurrences are kept.'
 const TIMED = {
   title: 'Run',
   startAt: '2025-06-15T09:00:00.000Z',
@@ -70,7 +70,7 @@ describe('EventFormDialog: kept fixed occurrences (issue #285)', () => {
     const line = screen.getByTestId(LINE_TEST_ID)
     expect(line).toHaveAttribute('role', 'status')
     expect(line).toBeEmptyDOMElement()
-    expect(screen.queryByText(/fixed occurrence/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/occurrences? (is|are) kept/)).not.toBeInTheDocument()
     expect(describedBy(saveButton())).not.toContain(line.id)
   })
 
@@ -104,7 +104,7 @@ describe('EventFormDialog: kept fixed occurrences (issue #285)', () => {
       <EventFormDialog {...makeProps({ mode: 'edit', keptFixedCount: 3, initialValues: TIMED })} />,
     )
     expect(screen.queryByTestId(LINE_TEST_ID)).not.toBeInTheDocument()
-    expect(screen.queryByText(/fixed occurrence/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/occurrences? (is|are) kept/)).not.toBeInTheDocument()
   })
 
   it('shows nothing when creating a repeating event (no occurrences exist yet)', () => {
@@ -118,7 +118,7 @@ describe('EventFormDialog: kept fixed occurrences (issue #285)', () => {
       />,
     )
     expect(screen.queryByTestId(LINE_TEST_ID)).not.toBeInTheDocument()
-    expect(screen.queryByText(/fixed occurrence/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/occurrences? (is|are) kept/)).not.toBeInTheDocument()
   })
 
   it.each([0, 3])('has no violations in either theme with a count of %i', async (count) => {

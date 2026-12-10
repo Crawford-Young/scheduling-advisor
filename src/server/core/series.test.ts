@@ -59,10 +59,12 @@ vi.mock('@/server/generation', () => ({
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
 const mockLinkedStartsAfter = vi.hoisted(() => vi.fn().mockResolvedValue(new Set()))
 const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
+const LINKED = vi.hoisted(() => ({ op: 'linked' }))
 vi.mock('@/server/google-import/skip-slots', () => ({
   importedSkipSlots: mockImportedSkipSlots,
   linkedStartsAfter: mockLinkedStartsAfter,
   notLinked: () => NOT_LINKED,
+  linked: () => LINKED,
 }))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
@@ -1277,35 +1279,74 @@ describe('deleteSeriesFor with unlessFixed', () => {
 })
 
 describe('countKeptFixedOccurrencesFor', () => {
-  it('counts the given user’s upcoming occurrences fixed on their own', async () => {
+  it('counts the upcoming occurrences a rule edit keeps: fixed on their own or linked', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 2 }])
 
-    const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID })
+    const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'edit' })
 
     expect(result).toEqual({ data: { count: 2 } })
-    // The rows the two deletes leave: upcoming, fixed themselves, series row not fixed.
+    // One WHERE, so a row both fixed and linked is one row: upcoming, and
+    // either fixed itself (series row not fixed) or pointed at by a link (the
+    // rows `notLinked()` keeps out of the edit's DELETE, a fixed series' too).
     expect(mockSelectWhere).toHaveBeenNthCalledWith(1, FIXED_SERIES_OF_B)
     expect(mockSelectWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [
         FUTURE_PENDING_OF_B,
-        { op: 'eq', col: 'events.fixed', val: true },
-        { op: 'notExists', query: expect.anything() },
+        {
+          op: 'or',
+          args: [
+            {
+              op: 'and',
+              args: [
+                { op: 'eq', col: 'events.fixed', val: true },
+                { op: 'notExists', query: expect.anything() },
+              ],
+            },
+            LINKED,
+          ],
+        },
       ],
     })
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
+  it('counts only what deleteFuture spares in the delete kind: fixed on their own, linked or not', async () => {
+    mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([{ count: 1 }])
+
+    const result = await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'delete' })
+
+    expect(result).toEqual({ data: { count: 1 } })
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [
+        FUTURE_PENDING_OF_B,
+        {
+          op: 'and',
+          args: [
+            { op: 'eq', col: 'events.fixed', val: true },
+            { op: 'notExists', query: expect.anything() },
+          ],
+        },
+      ],
+    })
+  })
+
   it('answers zero when no row comes back', async () => {
     mockSelectWhere.mockReturnValueOnce({}).mockResolvedValueOnce([])
 
-    expect(await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID })).toEqual({
+    expect(await countKeptFixedOccurrencesFor(USER_B, { id: SERIES_ID, kind: 'edit' })).toEqual({
       data: { count: 0 },
     })
   })
 
   it('refuses an id that is not a uuid, and any extra key, before any query', async () => {
-    for (const input of [{ id: 'nope' }, { id: SERIES_ID, userId: 'user-a' }, null]) {
+    for (const input of [
+      { id: 'nope', kind: 'edit' },
+      { id: SERIES_ID },
+      { id: SERIES_ID, kind: 'edit', userId: 'user-a' },
+      null,
+    ]) {
       const result = await countKeptFixedOccurrencesFor(USER_B, input)
       expect(result).toHaveProperty('error')
     }
