@@ -34,8 +34,11 @@ afterEach(() => {
   process.env['TZ'] = SUITE_TZ
 })
 
+// Assigning `undefined` to an env var stores the string "undefined", so an
+// unset TZ is restored by deleting it.
 afterAll(() => {
-  process.env['TZ'] = ORIGINAL_TZ
+  if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+  else process.env['TZ'] = ORIGINAL_TZ
 })
 
 describe('nextFullHourRange', () => {
@@ -293,6 +296,42 @@ describe('toSeriesSubmitInput', () => {
     })
     expect(input.locationVisible).toBe(false)
     expect(input.descriptionVisible).toBe(true)
+  })
+
+  // #294: the rule stores the slot's wall-clock length, which every
+  // occurrence keeps, so a slot saved on a DST night is not stretched or cut.
+  it('takes the duration from wall-clock times across a fall-back', () => {
+    // New York 2026-11-01: 01:00 EDT (05:00Z) to 02:00 EST (07:00Z) is two
+    // real hours but one hour on the clock.
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: '2026-11-01T05:00:00.000Z',
+      endAt: '2026-11-01T07:00:00.000Z',
+      recurrence: { freq: 'daily' },
+    })
+    expect(input).toMatchObject({ startMinutes: 60, durationMin: 60 })
+  })
+
+  it('takes the duration from wall-clock times across a spring-forward', () => {
+    // New York 2026-03-08: 01:00 EST (06:00Z) to 03:00 EDT (07:00Z) is one
+    // real hour but two hours on the clock.
+    const input = toSeriesSubmitInput({
+      title: 'Run',
+      startAt: '2026-03-08T06:00:00.000Z',
+      endAt: '2026-03-08T07:00:00.000Z',
+      recurrence: { freq: 'daily' },
+    })
+    expect(input).toMatchObject({ startMinutes: 60, durationMin: 120 })
+  })
+
+  it('counts a wall-clock duration that runs past midnight', () => {
+    const input = toSeriesSubmitInput({
+      title: 'Shift',
+      startAt: new Date(2026, 0, 7, 23, 0).toISOString(),
+      endAt: new Date(2026, 0, 8, 0, 30).toISOString(),
+      recurrence: { freq: 'daily' },
+    })
+    expect(input.durationMin).toBe(90)
   })
 })
 
