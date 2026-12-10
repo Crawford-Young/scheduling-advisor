@@ -154,7 +154,7 @@ const REVERT_STAMP_STEP_MS = 1
 /**
  * Puts series fields back after the write that follows the series row's own
  * failed (no transactions on neon-http), so a re-save sees the change again
- * and retries it. It stamps `updated_at` as every series write does (#441),
+ * and retries it. It stamps `updated_at` as every series edit does (#441),
  * strictly after `firstWrite` (the stamp of the write it undoes) so the sweep's
  * millisecond guard always sees a change (#456). A failure here is logged by
  * name and never thrown.
