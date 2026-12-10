@@ -275,6 +275,24 @@ describe('mapGoogleRecurrence: EXDATE', () => {
     ])
   })
 
+  it('sorts exdates ascending whatever order the lines give them', () => {
+    const m = series(
+      mapGoogleRecurrence(
+        master([
+          'RRULE:FREQ=DAILY',
+          'EXDATE:20270107T140000Z',
+          'EXDATE:20270105T140000Z,20270106T140000Z',
+        ]),
+        NY,
+      ),
+    )
+    expect(m.exdates).toEqual([
+      new Date('2027-01-05T14:00:00Z'),
+      new Date('2027-01-06T14:00:00Z'),
+      new Date('2027-01-07T14:00:00Z'),
+    ])
+  })
+
   it('reads an exdate TZID that differs from the series zone in its own zone', () => {
     const m = series(
       mapGoogleRecurrence(master(['RRULE:FREQ=DAILY', 'EXDATE;TZID=UTC:20270105T140000']), NY),
@@ -328,6 +346,13 @@ describe('mapGoogleRecurrence: unsupported rules fall back with a reason', () =>
     ['monthly with both day forms', ['RRULE:FREQ=MONTHLY;BYMONTHDAY=4;BYDAY=1MO'], 'rule-part'],
     ['BYHOUR', ['RRULE:FREQ=DAILY;BYHOUR=9,17'], 'rule-part'],
     ['BYWEEKNO', ['RRULE:FREQ=YEARLY;BYWEEKNO=1'], 'rule-part'],
+    // RFC 5545 expands a yearly BYMONTHDAY across every month: Google makes 12 a year.
+    ['yearly BYMONTHDAY without BYMONTH', ['RRULE:FREQ=YEARLY;BYMONTHDAY=4'], 'rule-part'],
+    [
+      'yearly BYMONTHDAY with COUNT, no BYMONTH',
+      ['RRULE:FREQ=YEARLY;BYMONTHDAY=4;COUNT=3'],
+      'rule-part',
+    ],
     ['a weekly start off its weekdays', ['RRULE:FREQ=WEEKLY;BYDAY=TU,TH'], 'start-off-rule'],
     ['a monthly start off its day', ['RRULE:FREQ=MONTHLY;BYMONTHDAY=5'], 'start-off-rule'],
     ['a monthly start off its ordinal', ['RRULE:FREQ=MONTHLY;BYDAY=2MO'], 'start-off-rule'],

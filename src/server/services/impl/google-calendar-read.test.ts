@@ -221,6 +221,14 @@ describe('google-calendar-read', () => {
       })
     })
 
+    it('rethrows a 410 during a full list, so a caller cannot loop on it', async () => {
+      const gone = gaxiosError(410, syncTokenExpired)
+      mockEventsList.mockRejectedValueOnce(gone)
+      await expect(listGoogleEvents(userId, { calendarId, syncToken: null, now })).rejects.toBe(
+        gone,
+      )
+    })
+
     it('rethrows any other failure untouched', async () => {
       const boom = gaxiosError(500, { error: { code: 500 } })
       mockEventsList.mockRejectedValueOnce(boom)

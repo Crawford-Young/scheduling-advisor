@@ -120,7 +120,8 @@ export async function listGoogleEvents(
           }
         })
       } catch (err) {
-        if (!isGone(err)) throw err
+        // A 410 on a full list has no token to drop: rethrow, so a caller cannot loop.
+        if (!isGone(err) || syncToken === null) throw err
         logger.info({ userId }, 'Google sync token expired; a full sync is needed')
         return { kind: 'syncTokenExpired' } as const
       }
