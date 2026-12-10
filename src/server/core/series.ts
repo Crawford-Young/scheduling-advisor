@@ -119,21 +119,28 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
 }
 
+// The sweep's guard truncates updated_at to milliseconds: one is the least step it sees.
+const REVERT_STAMP_STEP_MS = 1
+
 /**
  * Puts series fields back after the write that follows the series row's own
  * failed (no transactions on neon-http), so a re-save sees the change again
- * and retries it. It stamps `updated_at` as every series write does (#441).
- * A failure here is logged by name and never thrown.
+ * and retries it. It stamps `updated_at` as every series write does (#441),
+ * strictly after `firstWrite` (the stamp of the write it undoes) so the sweep's
+ * millisecond guard always sees a change (#456). A failure here is logged by
+ * name and never thrown.
  */
 async function revertSeries(
   seriesId: string,
   userId: string,
   revert: Partial<SeriesInsert>,
+  firstWrite: Date,
 ): Promise<void> {
+  const stamp = new Date(Math.max(Date.now(), firstWrite.getTime() + REVERT_STAMP_STEP_MS))
   try {
     await db
       .update(eventSeries)
-      .set({ ...revert, updatedAt: new Date() })
+      .set({ ...revert, updatedAt: stamp })
       .where(ownSeriesRow(seriesId, userId))
   } catch (revertErr) {
     logger.error({ userId, seriesId, errorName: errorName(revertErr) }, 'Series revert failed')
@@ -602,7 +609,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         { userId, seriesId: id, errorName: errorName(err) },
         'Series occurrences update failed',
       )
-      await revertSeries(id, userId, revert)
+      await revertSeries(id, userId, revert, now)
       revalidatePath('/calendar')
       revalidatePath('/events')
       return { error: OCCURRENCES_UPDATE_ERROR }
