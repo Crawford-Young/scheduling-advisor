@@ -83,8 +83,8 @@ function focusMain(): void {
  * it may float over the page's scrolling content. Dismissing or opening it
  * hides it on this device only (`reminder-dismissals`). A dismiss moves focus
  * to the next card's dismiss button, or to `main` when none is left; an open
- * leaves focus to the session page it navigates to (unless that page is the
- * one showing, which is treated as a dismiss). A refetch that removes or
+ * holds focus on `main` and lands it there again when the session page
+ * arrives (a session page already showing is treated as a dismiss). A refetch that removes or
  * replaces the card while focus is in it hands focus to `main`, as does a
  * route change to a `data-no-fab` page, which hides the card under it.
  * "Starts at" turns to "Started at" on a timer set for the start. A failed
@@ -99,7 +99,10 @@ export function SessionReminders(): React.JSX.Element {
   const lastStarted = useRef(0)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const dismissRef = useRef<HTMLButtonElement>(null)
-  const moveFocus = useRef(false)
+  // Where focus goes once a hidden card has left the DOM.
+  const moveFocus = useRef<'next' | 'main' | undefined>(undefined)
+  // The session page an "Open session" is on its way to.
+  const openedHref = useRef<string | undefined>(undefined)
   const shown = useRef<string | undefined>(undefined)
   const focusMainOnChange = useRef(false)
   // The key of the card whose start timer has fired.
@@ -128,8 +131,15 @@ export function SessionReminders(): React.JSX.Element {
   // Before paint, while the hidden card's control is still the active element:
   // a browser drops focus from a `display: none` subtree to `body` soon after.
   useLayoutEffect(() => {
-    if (document.querySelector(NO_DOCK_SELECTOR) === null) return
-    if (wrapperRef.current?.contains(document.activeElement) === true) focusMain()
+    const opened = openedHref.current
+    openedHref.current = undefined
+    const active = document.activeElement
+    const inCard = wrapperRef.current?.contains(active) === true
+    // The opened session's page has arrived: `main` holds it, and the router
+    // moves no focus itself. A control the page focused on its own keeps it.
+    const unclaimed = active === null || active === document.body || active.tagName === 'MAIN'
+    if (pathname === opened && (inCard || unclaimed)) focusMain()
+    else if (inCard && document.querySelector(NO_DOCK_SELECTOR) !== null) focusMain()
   }, [pathname])
 
   useEffect(() => {
@@ -152,16 +162,33 @@ export function SessionReminders(): React.JSX.Element {
   }, [refresh])
 
   useEffect(() => {
-    if (!moveFocus.current) return
-    moveFocus.current = false
-    if (dismissRef.current === null) focusMain()
+    const target = moveFocus.current
+    if (target === undefined) return
+    moveFocus.current = undefined
+    if (target === 'main' || dismissRef.current === null) focusMain()
     else dismissRef.current.focus()
   }, [dismissals])
 
-  function hide(reminder: DueReminder, keepFocusHere: boolean): void {
+  function hide(reminder: DueReminder, focusTarget: 'next' | 'main'): void {
     dismissReminder(reminder)
-    moveFocus.current = keepFocusHere
+    moveFocus.current = focusTarget
     setDismissals((n) => n + 1)
+  }
+
+  /**
+   * Focus waits on `main`, never on the next card (a second Enter would open
+   * the wrong session) and never on `body`, then lands on `main` again when
+   * the session page arrives. A session page already showing gets no route
+   * change, so its open is a dismiss.
+   */
+  function open(reminder: DueReminder): void {
+    const href = sessionHref(reminder)
+    if (pathname === href) {
+      hide(reminder, 'next')
+      return
+    }
+    openedHref.current = href
+    hide(reminder, 'main')
   }
 
   const visible = reminders.filter((r) => !isReminderDismissed(r))
@@ -194,7 +221,8 @@ export function SessionReminders(): React.JSX.Element {
       className={`pointer-events-none fixed z-40 mx-auto max-w-md ${DOCK_CLASS}`}
     >
       {current !== undefined && (
-        <section aria-label="Session reminders">
+        // Keyed: a focused control of one card is never reused for the next.
+        <section key={currentKey} aria-label="Session reminders">
           <Card className="pointer-events-auto flex items-center gap-3 py-1 pr-1 pl-3 shadow-lg">
             <BellRing className="text-accent-text size-5 shrink-0" aria-hidden="true" />
             <div className="min-w-0 flex-1">
@@ -209,8 +237,7 @@ export function SessionReminders(): React.JSX.Element {
               <Link
                 href={sessionHref(current)}
                 aria-label={`Open session: ${current.title}`}
-                // Focus belongs to the page this opens, unless it is already showing.
-                onClick={() => hide(current, pathname === sessionHref(current))}
+                onClick={() => open(current)}
               >
                 Open session
               </Link>
@@ -219,7 +246,7 @@ export function SessionReminders(): React.JSX.Element {
               ref={dismissRef}
               type="button"
               aria-label={`Dismiss reminder: ${current.title}`}
-              onClick={() => hide(current, true)}
+              onClick={() => hide(current, 'next')}
               className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring flex size-11 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
             >
               <X className="size-4" aria-hidden="true" />

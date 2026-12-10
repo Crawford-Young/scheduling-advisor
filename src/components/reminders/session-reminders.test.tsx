@@ -171,22 +171,99 @@ describe('SessionReminders', () => {
     expect(await screen.findByText(/^Started at /)).toBeInTheDocument()
   })
 
-  it('leaves focus to the destination after a keyboard Open session', async () => {
+  /** Enter on the shown card's Open link, with the test standing in for the router. */
+  async function openByKeyboard(title = 'Strength'): Promise<void> {
+    const link = openLink(title)
+    link.addEventListener('click', (e) => e.preventDefault())
+    link.focus()
+    await userEvent.keyboard('{Enter}')
+  }
+
+  function blurActive(): void {
+    const active = document.activeElement
+    if (active instanceof HTMLElement) active.blur()
+  }
+
+  it('lands focus on main once a keyboard Open session reaches its page (one card)', async () => {
+    const main = addMain()
+    try {
+      const { rerender } = render(<SessionReminders />)
+      await screen.findByText('Strength')
+      await openByKeyboard()
+      expect(screen.queryByText('Strength')).toBeNull()
+      expect(document.activeElement).not.toBe(document.body)
+      // Whatever happened to focus on the way, the destination hands it to main.
+      blurActive()
+      expect(document.body).toHaveFocus()
+      pathname = '/sessions/event-1'
+      rerender(<SessionReminders />)
+      expect(main).toHaveFocus()
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('never rests focus on the next card after a keyboard Open session (two cards)', async () => {
     fetchDueReminders.mockResolvedValue([
       reminder(),
       reminder({ id: 'event-2', title: 'Mobility' }),
     ])
     const main = addMain()
     try {
-      render(<SessionReminders />)
+      const { rerender } = render(<SessionReminders />)
       await screen.findByText('Strength')
-      const link = openLink()
-      link.addEventListener('click', (e) => e.preventDefault())
-      link.focus()
-      await userEvent.keyboard('{Enter}')
-      const next = screen.getByRole('button', { name: 'Dismiss reminder: Mobility' })
-      expect(next).not.toHaveFocus()
-      expect(main).not.toHaveFocus()
+      await openByKeyboard()
+      // Before the route change: on main, not on the next card's controls.
+      expect(openLink('Mobility')).not.toHaveFocus()
+      expect(screen.getByRole('button', { name: 'Dismiss reminder: Mobility' })).not.toHaveFocus()
+      expect(main).toHaveFocus()
+      pathname = '/sessions/event-1'
+      rerender(<SessionReminders />)
+      expect(main).toHaveFocus()
+      expect(openLink('Mobility')).not.toHaveFocus()
+    } finally {
+      main.remove()
+    }
+  })
+
+  it("does not reuse the opened card's link for the next card", async () => {
+    fetchDueReminders.mockResolvedValue([
+      reminder(),
+      reminder({ id: 'event-2', title: 'Mobility' }),
+    ])
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const opened = openLink()
+    await openByKeyboard()
+    expect(openLink('Mobility')).not.toBe(opened)
+    expect(openLink('Mobility')).not.toHaveFocus()
+  })
+
+  it("leaves the destination's own focus alone, and forgets an open that went elsewhere", async () => {
+    const main = addMain()
+    const own = document.createElement('button')
+    main.appendChild(own)
+    try {
+      const { rerender } = render(<SessionReminders />)
+      await screen.findByText('Strength')
+      await openByKeyboard()
+      own.focus()
+      pathname = '/sessions/event-1'
+      rerender(<SessionReminders />)
+      expect(own).toHaveFocus()
+
+      fetchDueReminders.mockResolvedValue([reminder({ id: 'event-2', title: 'Mobility' })])
+      pathname = '/calendar'
+      rerender(<SessionReminders />)
+      await screen.findByText('Mobility')
+      await openByKeyboard('Mobility')
+      blurActive()
+      pathname = '/goals'
+      rerender(<SessionReminders />)
+      expect(document.body).toHaveFocus()
+      pathname = '/sessions/event-2'
+      rerender(<SessionReminders />)
+      expect(document.body).toHaveFocus()
     } finally {
       main.remove()
     }
@@ -198,10 +275,7 @@ describe('SessionReminders', () => {
     try {
       render(<SessionReminders />)
       await screen.findByText('Strength')
-      const link = openLink()
-      link.addEventListener('click', (e) => e.preventDefault())
-      link.focus()
-      await userEvent.keyboard('{Enter}')
+      await openByKeyboard()
       expect(screen.queryByText('Strength')).toBeNull()
       expect(main).toHaveFocus()
     } finally {
@@ -264,6 +338,61 @@ describe('SessionReminders', () => {
     })
     expect(screen.getByText(/^Started at /)).toBeInTheDocument()
     expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps Started at once the timer has fired, even if the clock reads a moment early', async () => {
+    vi.useFakeTimers()
+    const lead = 2 * 60_000
+    const start = Date.now() + lead
+    fetchDueReminders.mockResolvedValue([reminder({ startAt: new Date(start).toISOString() })])
+    const { rerender } = render(<SessionReminders />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(lead)
+    })
+    expect(screen.getByText(/^Started at /)).toBeInTheDocument()
+    // The clock alone would now say "Starts at"; the timer's word holds.
+    const early = vi.spyOn(Date, 'now').mockReturnValue(start - 1)
+    try {
+      rerender(<SessionReminders />)
+      expect(screen.getByText(/^Started at /)).toBeInTheDocument()
+      expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+    } finally {
+      early.mockRestore()
+    }
+  })
+
+  it('clears the start timer when the card changes, and times the next card on its own', async () => {
+    vi.useFakeTimers()
+    const first = 2 * 60_000
+    const second = 10 * 60_000
+    fetchDueReminders.mockResolvedValue([
+      reminder({ startAt: new Date(Date.now() + first).toISOString() }),
+      reminder({
+        id: 'event-2',
+        title: 'Mobility',
+        startAt: new Date(Date.now() + second).toISOString(),
+      }),
+    ])
+    render(<SessionReminders />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(vi.getTimerCount()).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss reminder: Strength' }))
+    expect(screen.getByText('Mobility')).toBeInTheDocument()
+    expect(vi.getTimerCount()).toBe(1)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(first)
+    })
+    expect(screen.getByText(/^Starts at /)).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(second - first)
+    })
+    expect(screen.getByText(/^Started at /)).toBeInTheDocument()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('clears the start timer on unmount, and sets none for a started event', async () => {
