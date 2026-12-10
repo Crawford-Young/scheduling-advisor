@@ -245,6 +245,7 @@ interface MockEventFormDialogProps {
   readonly showRepeatOn?: boolean
   readonly myTemplates?: readonly { readonly name: string }[]
   readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
+  readonly imported?: boolean
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -877,6 +878,7 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
         data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
         data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
+        data-imported={String(props.imported ?? '')}
       >
         <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
           event-form-save-as-template
@@ -1719,6 +1721,50 @@ describe('CalendarClient — complete toggle', () => {
 })
 
 // ── lock toggle (server-truth flip) ──────────────────────────────────────────
+
+// Issue #444: the page marks the events Google still writes with one boolean,
+// and the edit dialog gets it so it can say a Google change replaces the edit.
+describe('CalendarClient — imported from Google (issue #444)', () => {
+  beforeEach(resetMocks)
+
+  function renderWith(imported: boolean | undefined): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={EVENTS.map((event) => (event.id === 'evt-1' ? { ...event, imported } : event))}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+      />,
+    )
+  }
+
+  it('tells the edit dialog the event is imported', async () => {
+    const user = userEvent.setup()
+    renderWith(true)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.imported).toBe('true')
+  })
+
+  it.each([false, undefined])('tells it nothing of the kind when the flag is %s', async (flag) => {
+    const user = userEvent.setup()
+    renderWith(flag)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.imported).not.toBe('true')
+  })
+
+  it('reads the flag of the edited event, not of another one', async () => {
+    const user = userEvent.setup()
+    renderWith(true)
+    await user.click(screen.getByRole('button', { name: 'trigger-edit-fixed' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.imported).not.toBe('true')
+  })
+})
 
 describe('CalendarClient — fixed edit (cybond-specs#9)', () => {
   beforeEach(resetMocks)

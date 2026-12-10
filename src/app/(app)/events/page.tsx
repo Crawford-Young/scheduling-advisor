@@ -10,6 +10,7 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
+import { importedTargets } from '@/server/google-import/links'
 import { StaggerReveal } from '@/lib/ui'
 import { MemberAd } from '@/components/ads/member-ad'
 import { NewHabitButton } from '@/components/habits/new-habit-button'
@@ -48,12 +49,15 @@ export default async function EventsPage({
   // and filters don't matter. Anything else is ignored, never an error.
   const parsedEdit = editParamSchema.safeParse(params.edit)
   const now = new Date()
-  const [prefs, data, timeZone, editSeries, goalLabels] = await Promise.all([
+  // The session user's import links (#444) stay on the server: each row gets
+  // one boolean from them.
+  const [prefs, data, timeZone, editSeries, goalLabels, imported] = await Promise.all([
     getCalendarPrefs(),
     getEventTable(view, now),
     getViewerTimeZone(),
     parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
     getGoalLabelsBySeries(),
+    importedTargets(userId),
   ])
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
@@ -75,7 +79,7 @@ export default async function EventsPage({
             </div>
             {(data.total > 0 || hasActiveFilters(view)) && <EventsToolbar view={shownView} />}
             <EventsTable
-              rows={toEventsTableRows(data, now, timeZone, goalLabels)}
+              rows={toEventsTableRows(data, now, timeZone, goalLabels, imported)}
               view={shownView}
               total={data.total}
               page={data.page}
@@ -88,7 +92,7 @@ export default async function EventsPage({
       </ViewTransition>
       {editSeries !== null && (
         <EditSeriesDeepLink
-          series={toSeriesActionsRow(editSeries)}
+          series={toSeriesActionsRow(editSeries, imported.seriesIds)}
           use24h={use24h}
           shareDetailsByDefault={shareDetailsByDefault}
         />

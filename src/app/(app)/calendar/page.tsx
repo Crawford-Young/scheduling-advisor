@@ -15,6 +15,8 @@ import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { syncAfterRead } from '@/server/google-import/on-read'
+import { importedTargets } from '@/server/google-import/links'
+import { eventFollowsGoogle } from '@/lib/google-import'
 import { CalendarClient } from '@/components/calendar/calendar-client'
 import { CheckInPrompt } from '@/components/calendar/check-in-prompt'
 import { getDayNote } from '@/server/queries/day-ratings'
@@ -106,12 +108,15 @@ export default async function CalendarPage({
   // Today's day check-in (the read /reflections makes) decides whether the
   // evening prompt can show at all; the browser decides when (CheckInPrompt).
   // My templates (cybond-specs#31) feed both calendar dialogs; slice 1 offers
-  // them nowhere else, the first run included.
-  const [dbEvents, reflection, timeZone, myTemplates] = await Promise.all([
+  // them nowhere else, the first run included. The session user's import
+  // links (#444) stay here: each event gets one boolean from them.
+  const now = new Date()
+  const [dbEvents, reflection, timeZone, myTemplates, imported] = await Promise.all([
     getUserEvents(),
     getDayReflection(),
     getViewerTimeZone(),
     getMyTemplates(),
+    importedTargets(userId),
   ])
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
@@ -153,6 +158,8 @@ export default async function CalendarPage({
     // A plain integer column, zod-validated at write time to one of the offered
     // lead times; the dialog contract narrows it to that union.
     remindMinutesBefore: e.remindMinutesBefore as RemindMinutesBefore | null,
+    // A Google change would rewrite it while it is not fixed (#444).
+    imported: eventFollowsGoogle(e, imported, now),
   }))
 
   return (
