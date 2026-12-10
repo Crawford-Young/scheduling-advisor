@@ -1,4 +1,4 @@
-import { type NextRequest } from 'next/server'
+import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
@@ -9,6 +9,7 @@ import {
   isStepCount,
   toUIMessageStream,
   createUIMessageStreamResponse,
+  type LanguageModelUsage,
   type TextStreamPart,
   type ToolSet,
 } from 'ai'
@@ -34,6 +35,24 @@ const REFUSED_FINISH_REASON = 'content-filter'
 const FAILED_FINISH_REASON = 'error'
 // The AI SDK's finish reason for a provider stream cut off with no error.
 const INTERRUPTED_FINISH_REASON = 'interrupted'
+// The cut step of a cancelled turn has no usage; its delivered text is
+// charged as output at about this many characters per token, rounded down.
+const CHARS_PER_ESTIMATED_TOKEN = 4
+// A refused or failed step is a reply the user never got: never charged.
+const unpaidFinish = (finishReason: string): boolean =>
+  finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
+
+// Cache weighting only; the caller applies the tier multiplier and the single
+// Math.ceil. v7 usage carries the cache-class split in inputTokenDetails;
+// noCacheTokens is the net-of-cache input (mirrors the old promptTokens).
+function weighUsage(usage: LanguageModelUsage): number {
+  return computeWeightedTokens({
+    promptTokens: usage.inputTokenDetails.noCacheTokens ?? 0,
+    completionTokens: usage.outputTokens ?? 0,
+    cacheReadTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
+    cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
+  })
+}
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -122,6 +141,33 @@ export async function POST(req: NextRequest): Promise<Response> {
   let lastCallFinished = true
   const cutOff = (finishReason: string): boolean =>
     finishReason === INTERRUPTED_FINISH_REASON || !lastCallFinished
+  // Text characters the current step has streamed; a finished step's count is
+  // dropped before the SDK records it, so it is never charged twice (#354).
+  let stepChars = 0
+  // The SDK ends a turn through onEnd or onAbort, never both; a turn still
+  // settles once, so no second callback can store or charge it again. A
+  // disconnect while the client has stopped reading (backpressure) takes the
+  // SDK's cancel path instead, where neither runs: no charge and no log.
+  let settled = false
+  const settle = (): boolean => {
+    if (settled) return false
+    settled = true
+    return true
+  }
+  const charge = async (total: number): Promise<void> => {
+    try {
+      await deductTokens(userId, total)
+    } catch (err) {
+      logger.error({ err, userId }, 'Failed to deduct tokens — user may have free usage')
+    }
+  }
+  const bumpExpiry = async (): Promise<void> => {
+    try {
+      await bumpConversationExpiry(conversationId)
+    } catch (err) {
+      logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
+    }
+  }
   const result = streamText({
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
@@ -130,6 +176,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     // Stable cached prefix, then the volatile context block.
     instructions: buildChatInstructions(stableSystem, contextBlock),
     messages: turns,
+    // A client disconnect is the request's own abort signal; it ends the turn
+    // through onAbort, and only it does: no other abort signal is passed.
+    abortSignal: req.signal,
+    onChunk: ({ chunk }) => {
+      if (chunk.type === 'text-delta') stepChars += chunk.text.length
+    },
+    onStepEnd: () => {
+      stepChars = 0
+    },
     onLanguageModelCallStart: () => {
       lastCallFinished = false
     },
@@ -140,7 +195,51 @@ export async function POST(req: NextRequest): Promise<Response> {
       streamErrored = true
       logger.error({ error }, 'streamText error')
     },
+    // #354: the user cancelled. Completed steps are charged their exact
+    // weighted usage, except a refused or failed one (#275, #335), which is
+    // only logged; the cut step has none, so its delivered text is charged
+    // as output only, floor(chars / 4) tokens. No input is charged for it, so
+    // this may under-charge but never over-charges. Nothing is stored. The
+    // response is already cancelled, so a serverless function may freeze: the
+    // work goes to after() as a promise, registered before any await.
+    onAbort: ({ steps }) => {
+      if (!settle()) return
+      const cutStepChars = stepChars
+      const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
+      const rawWeighted =
+        steps
+          .filter((step) => !unpaidFinish(step.finishReason))
+          .reduce((sum, step) => sum + weighUsage(step.usage), 0) +
+        computeWeightedTokens({
+          promptTokens: 0,
+          completionTokens: cutStepOutputTokens,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+        })
+      const total = Math.ceil(rawWeighted * tierConfig.multiplier)
+      const settleAbort = async (): Promise<void> => {
+        logger.info(
+          {
+            completedStepUsage: steps.map((step) => step.usage),
+            weighted: total,
+            tier: tierConfig.tier,
+            mode: mode.name,
+            refused: false,
+            failed: false,
+            aborted: true,
+            estimated: true,
+            cutStepChars,
+            cutStepOutputTokens,
+          },
+          'chat token usage',
+        )
+        if (total > 0) await charge(total)
+        await bumpExpiry()
+      }
+      after(settleAbort())
+    },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
+      if (!settle()) return
       // A refusal (Anthropic stop_reason 'refusal') ends normally with this
       // finish reason, sometimes after part of a reply. It is no answer, so
       // nothing is stored as one; the client shows its refused state (#275).
@@ -184,35 +283,18 @@ export async function POST(req: NextRequest): Promise<Response> {
       }
 
       if (usage) {
-        // v7 aggregates usage across ALL steps; inputTokenDetails carries the
-        // cache-class split. noCacheTokens is the net-of-cache input (mirrors
-        // the old promptTokens). Cache weighting × tier multiplier is ceiled
-        // exactly once so the two weightings share a single rounding step.
-        const rawWeighted = computeWeightedTokens({
-          promptTokens: usage.inputTokenDetails.noCacheTokens ?? 0,
-          completionTokens: usage.outputTokens ?? 0,
-          cacheReadTokens: usage.inputTokenDetails.cacheReadTokens ?? 0,
-          cacheWriteTokens: usage.inputTokenDetails.cacheWriteTokens ?? 0,
-        })
-        const total = Math.ceil(rawWeighted * tierConfig.multiplier)
+        // v7 aggregates usage across ALL steps. Cache weighting × tier
+        // multiplier is ceiled exactly once so the two weightings share a
+        // single rounding step.
+        const total = Math.ceil(weighUsage(usage) * tierConfig.multiplier)
         logger.info(
           { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused, failed },
           'chat token usage',
         )
-        if (!unanswered) {
-          try {
-            await deductTokens(userId, total)
-          } catch (err) {
-            logger.error({ err, userId }, 'Failed to deduct tokens — user may have free usage')
-          }
-        }
+        if (!unanswered) await charge(total)
       }
 
-      try {
-        await bumpConversationExpiry(conversationId)
-      } catch (err) {
-        logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
-      }
+      await bumpExpiry()
     },
   })
 

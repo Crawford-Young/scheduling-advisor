@@ -4,7 +4,7 @@
 // in responseMessages) and that such a turn is neither stored nor charged,
 // and that no provider error text reaches the browser.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { NextRequest } from 'next/server'
+import { NextRequest, after } from 'next/server'
 import type { MockLanguageModelV4 } from 'ai/test'
 
 // The provider stream part type, read off the mock model (no direct
@@ -12,7 +12,7 @@ import type { MockLanguageModelV4 } from 'ai/test'
 type StreamResult = Awaited<ReturnType<MockLanguageModelV4['doStream']>>
 type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<infer P> ? P : never
 
-const { mockInsertValues, mockInsert, mockSelect, model } = vi.hoisted(() => {
+const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } = vi.hoisted(() => {
   const mockInsertValues = vi.fn().mockResolvedValue([])
   const mockInsert = vi.fn().mockReturnValue({ values: mockInsertValues })
   // The history read returns the user turn the route just stored.
@@ -26,12 +26,29 @@ const { mockInsertValues, mockInsert, mockSelect, model } = vi.hoisted(() => {
     projection ? { from: mockConvFrom } : { from: mockFrom },
   )
   // One entry per provider call (step): the parts it streams, or an error it
-  // throws, which stands for a call that fails before any output.
-  const model: { plan: Array<{ parts?: unknown[]; throws?: Error }>; calls: number } = {
+  // throws, which stands for a call that fails before any output. An ABORT
+  // entry in parts is the client disconnecting there: the request's own
+  // signal aborts and the provider stream stays open, as a live one would.
+  const ABORT = 'ABORT'
+  const model: {
+    plan: Array<{ parts?: unknown[]; throws?: Error }>
+    calls: number
+    client: AbortController
+  } = {
     plan: [],
     calls: 0,
+    client: new AbortController(),
   }
-  return { mockInsertValues, mockInsert, mockSelect, model }
+  return { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT }
+})
+
+// Work the route hands to next/server's after(), held so a test can await it.
+const { afterTasks } = vi.hoisted(() => ({ afterTasks: [] as unknown[] }))
+
+// after() needs a live request scope; the stub only collects what it is given.
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: vi.fn((task: unknown) => afterTasks.push(task)) }
 })
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
@@ -55,8 +72,17 @@ vi.mock('@/lib/chat/model-tiers', async () => {
     doStream: async () => {
       const step = model.plan[Math.min(model.calls++, model.plan.length - 1)]!
       if (step.throws) throw step.throws
+      const parts = step.parts as LanguageModelV4StreamPart[]
+      const cut = parts.indexOf(ABORT as never)
+      if (cut === -1) return { stream: convertArrayToReadableStream(parts) }
       return {
-        stream: convertArrayToReadableStream(step.parts as LanguageModelV4StreamPart[]),
+        stream: new ReadableStream<LanguageModelV4StreamPart>({
+          start(controller) {
+            parts.slice(0, cut).forEach((part) => controller.enqueue(part))
+            // A macrotask later, so the parts above have drained through the SDK.
+            setTimeout(() => model.client.abort(), 10)
+          },
+        }),
       }
     },
   })
@@ -66,6 +92,12 @@ vi.mock('@/lib/chat/model-tiers', async () => {
       opus: { tier: 'opus', model: mockModel, multiplier: 2, label: 'Opus' },
     },
   }
+})
+// The real streamText, wrapped only so a test can read the options the route
+// passed and fire a callback the SDK would not fire a second time.
+vi.mock('ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ai')>()
+  return { ...actual, streamText: vi.fn(actual.streamText) }
 })
 vi.mock('@/server/actions/conversations', () => ({
   bumpConversationExpiry: vi.fn().mockResolvedValue(undefined),
@@ -96,6 +128,7 @@ vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure:
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
+import { streamText } from 'ai'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
@@ -112,9 +145,11 @@ const USAGE = {
 
 async function runTurn(): Promise<string> {
   vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+  model.client = new AbortController()
   const res = await POST(
     new NextRequest('http://localhost/api/chat', {
       method: 'POST',
+      signal: model.client.signal,
       body: JSON.stringify({
         messages: [{ role: 'user', content: 'hi' }],
         conversationId: CONVO_ID,
@@ -122,8 +157,11 @@ async function runTurn(): Promise<string> {
       headers: { 'content-type': 'application/json' },
     }),
   )
-  // Draining the body drives the stream to its end, onEnd included.
-  return res.text()
+  // Draining the body drives the stream to its end, onEnd included; then the
+  // work handed to after() runs to its end too.
+  const body = await res.text()
+  await Promise.all(afterTasks)
+  return body
 }
 
 function assistantInserts(): unknown[] {
@@ -136,6 +174,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     model.calls = 0
+    afterTasks.length = 0
   })
 
   describe('a provider error after some text', () => {
@@ -291,5 +330,284 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       [{ conversationId: CONVO_ID, role: 'assistant', content: 'All done.' }],
     ])
     expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    expect(deductTokens).toHaveBeenCalledTimes(1)
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.not.objectContaining({ estimated: true }),
+      'chat token usage',
+    )
+  })
+
+  // #354: the client disconnecting mid-stream (the request's own signal) is
+  // a turn the user cancelled. They pay for what they got: completed steps at
+  // their exact weighted usage, the cut step's delivered text as an output
+  // estimate of floor(chars / 4) tokens. Nothing is stored.
+  describe('a client that disconnects mid-stream', () => {
+    const toolStep = (usage: object): unknown[] => [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't0' },
+      { type: 'text-delta', id: 't0', delta: 'Let me look. ' },
+      { type: 'text-end', id: 't0' },
+      {
+        type: 'tool-call',
+        toolCallId: 'c1',
+        toolName: 'showLifeBalance',
+        input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+      },
+      { type: 'finish', finishReason: { unified: 'tool-calls', raw: 'tool_use' }, usage },
+    ]
+    const usageLog = (): Record<string, unknown> =>
+      vi.mocked(logger.info).mock.calls.find(([, msg]) => msg === 'chat token usage')![0] as Record<
+        string,
+        unknown
+      >
+
+    const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    // A first call that throws never settles the turn, so onAbort can be fired
+    // here with recorded steps. after() must hold the work as soon as onAbort
+    // returns, before anything is awaited; then that work runs to its end.
+    const abortUnsettledTurn = async (steps: object[]): Promise<unknown> => {
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+      await runTurn()
+      const returned = vi.mocked(streamText).mock.calls[0]![0].onAbort?.({
+        callId: 'x',
+        steps,
+      } as never)
+      expect(after).toHaveBeenCalledWith(expect.any(Promise))
+      await Promise.all(afterTasks)
+      return returned
+    }
+
+    it('after a completed step, before the next sends text: the exact step usage only', async () => {
+      model.plan = [
+        { parts: toolStep(USAGE) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      expect(model.calls).toBe(2)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(usageLog()).toMatchObject({
+        aborted: true,
+        estimated: true,
+        cutStepChars: 0,
+        cutStepOutputTokens: 0,
+        weighted: 1200,
+        completedStepUsage: [expect.objectContaining({ inputTokens: 1000, outputTokens: 200 })],
+      })
+      expect(assistantInserts()).toEqual([])
+    })
+
+    it('mid-text in a single step: floor(chars / 4) output tokens at the tier multiplier', async () => {
+      mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
+      const delivered = 'Sure, here is the fir' // 21 chars -> 5 tokens
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: delivered },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 10)
+      expect(usageLog()).toMatchObject({
+        aborted: true,
+        estimated: true,
+        cutStepChars: delivered.length,
+        cutStepOutputTokens: 5,
+        weighted: 10,
+        tier: 'opus',
+        completedStepUsage: [],
+      })
+      expect(assistantInserts()).toEqual([])
+    })
+
+    it('before the first token: no charge, usage still logged', async () => {
+      model.plan = [{ parts: [{ type: 'stream-start', warnings: [] }, ABORT] }]
+      await runTurn()
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(usageLog()).toMatchObject({ aborted: true, estimated: true, weighted: 0 })
+      expect(assistantInserts()).toEqual([])
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a tool step done, the next cut mid-text: exact step 1 plus estimated step 2 output, ceiled once', async () => {
+      const cached = { ...USAGE, inputTokens: { ...USAGE.inputTokens, total: 1005, cacheRead: 5 } }
+      const delivered = 'Here is your balance so f' // 25 chars -> 6 tokens
+      model.plan = [
+        { parts: toolStep(cached) },
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: delivered },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      // 1000 + 5 * 0.1 + 200 = 1200.5 exact, + 6 estimated = 1206.5 -> 1207
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1207)
+      expect(usageLog()).toMatchObject({ cutStepChars: 25, cutStepOutputTokens: 6, weighted: 1207 })
+      expect(assistantInserts()).toEqual([])
+    })
+
+    it('counts only text-delta characters in the cut step, not reasoning or tool input', async () => {
+      const delivered = 'Here it is: ' // 12 chars -> 3 tokens
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'reasoning-start', id: 'r1' },
+            { type: 'reasoning-delta', id: 'r1', delta: 'Weighing the week ahead first.' },
+            { type: 'reasoning-end', id: 'r1' },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: delivered },
+            { type: 'text-end', id: 't1' },
+            { type: 'tool-input-start', id: 'c1', toolName: 'showLifeBalance' },
+            { type: 'tool-input-delta', id: 'c1', delta: '{"categories":[{"label":"Work"' },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 3)
+      expect(usageLog()).toMatchObject({ cutStepChars: delivered.length, cutStepOutputTokens: 3 })
+    })
+
+    it('ceils the weighted total once across steps, not once per step', async () => {
+      mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
+      const cached = { ...USAGE, inputTokens: { ...USAGE.inputTokens, total: 1002, cacheRead: 2 } }
+      model.plan = [
+        { parts: toolStep(cached) },
+        { parts: toolStep(cached) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      // Each step: 1000 + 2 * 0.1 + 200 = 1200.2, x2 (Opus) = 2400.4.
+      // Ceiled once: 4800.8 -> 4801. Ceiled per step it would be 2401 + 2401 = 4802.
+      expect(model.calls).toBe(3)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 4801)
+    })
+
+    // #275 and #335: a refused or failed step is never charged; its usage is
+    // still logged as our cost. The SDK records a step only once its provider
+    // stream closes, so these steps are handed to onAbort directly.
+    it.each(['content-filter', 'error'])(
+      "a completed step that finished '%s' is not charged, but its usage is logged",
+      async (finishReason) => {
+        const returned = await abortUnsettledTurn([
+          { usage: STEP_USAGE, finishReason: 'tool-calls' },
+          { usage: STEP_USAGE, finishReason },
+        ])
+        expect(returned).toBeUndefined()
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(usageLog()).toMatchObject({
+          aborted: true,
+          weighted: 1200,
+          completedStepUsage: [STEP_USAGE, STEP_USAGE],
+        })
+      },
+    )
+
+    // A serverless function may be frozen once the response is cancelled, so
+    // the charge is handed to after() (waitUntil) rather than awaited.
+    it('hands the log, charge and expiry bump to after() as one promise', async () => {
+      model.plan = [
+        { parts: toolStep(USAGE) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      expect(after).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(after).mock.calls[0]![0]).toBeInstanceOf(Promise)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('registers with after() before onAbort yields, and does not await it', async () => {
+      const returned = await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+      expect(returned).toBeUndefined()
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
+
+    it('a deduction that throws is logged, and the expiry is still bumped', async () => {
+      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
+      model.plan = [
+        { parts: toolStep(USAGE) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: 'u1' }),
+        'Failed to deduct tokens — user may have free usage',
+      )
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+  })
+
+  // The SDK runs onEnd or onAbort, never both; the route still settles a turn
+  // once, so a second callback can neither charge nor store again. Each case
+  // is a second callback that, unguarded, would charge.
+  describe('a turn settles once', () => {
+    const routeOptions = (): Parameters<typeof streamText>[0] =>
+      vi.mocked(streamText).mock.calls[0]![0]
+
+    it('onEnd after onAbort charges and stores nothing more', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      // A finished last call, so this onEnd is a turn that would be charged.
+      routeOptions().onLanguageModelCallEnd?.({} as never)
+      await routeOptions().onEnd?.({
+        responseMessages: [{ role: 'assistant', content: 'Sure, here is the fir' }],
+        usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
+        finishReason: 'stop',
+      } as never)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 5)
+      expect(assistantInserts()).toEqual([])
+    })
+
+    it('onAbort after onEnd charges nothing more', async () => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'All done.' },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+          ],
+        },
+      ]
+      await runTurn()
+      await routeOptions().onAbort?.({
+        callId: 'x',
+        steps: [
+          {
+            usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
+            finishReason: 'stop',
+          },
+        ],
+      } as never)
+      await Promise.all(afterTasks)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
   })
 })
