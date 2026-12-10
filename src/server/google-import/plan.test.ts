@@ -630,6 +630,135 @@ describe('planSync: Google changes', () => {
     expect(cancelledOn(new Date('2027-11-07T05:30:00Z')).eventDeletes).toEqual(['mv'])
   })
 
+  describe("a DST night's cancel takes its own row, never another link's (#513)", () => {
+    // The #504 night: the cancelled slot's row can stand at 05:30Z (where the
+    // moved rule generates it) or 06:30Z (where the move's SQL put it).
+    const id = 'gym0001_20271107T043000Z'
+    const generated = new Date('2027-11-07T05:30:00Z')
+    const sqlMoved = new Date('2027-11-07T06:30:00Z')
+    const cancelWith = (rows: [string, TargetEvent][], links: [string, LinkRow][] = []) =>
+      planSync(
+        state({
+          items: [
+            {
+              id,
+              etag: '"c"',
+              status: 'cancelled',
+              recurringEventId: 'gym0001',
+              originalStartTime: { dateTime: '2027-11-07T00:30:00-04:00' },
+            },
+          ],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+            ...links,
+          ]),
+          series: map([
+            ['s1', seriesRow('s1', { startMinutes: 90, importOffsetMin: 60, timeZone: TZ })],
+          ]),
+          events: map(rows),
+        }),
+      )
+    // Google moved another instance onto the other candidate: its override row.
+    const otherOverride: [string, LinkRow] = [
+      'gym0001_20271108T053000Z',
+      link('gym0001_20271108T053000Z', {
+        kind: 'override',
+        eventId: 'ov',
+        recurringEventId: 'gym0001',
+        originalStartAt: new Date('2027-11-08T06:30:00Z'),
+      }),
+    ]
+
+    it("leaves another link's override at either candidate, listed first or not", () => {
+      for (const [ovAt, mvAt] of [
+        [generated, sqlMoved],
+        [sqlMoved, generated],
+      ] as const) {
+        const p = cancelWith(
+          [
+            ['ov', event('ov', { seriesId: 's1', startAt: ovAt })],
+            ['mv', event('mv', { seriesId: 's1', startAt: mvAt })],
+          ],
+          [otherOverride],
+        )
+        expect(p.eventDeletes).toEqual(['mv'])
+      }
+    })
+
+    it("tries the candidates in order: the moved rule's instant first", () => {
+      const p = cancelWith([
+        ['sql', event('sql', { seriesId: 's1', startAt: sqlMoved })],
+        ['gen', event('gen', { seriesId: 's1', startAt: generated })],
+      ])
+      expect(p.eventDeletes).toEqual(['gen'])
+    })
+
+    it('removes nothing when only a linked row stands at the candidates', () => {
+      const p = cancelWith(
+        [['ov', event('ov', { seriesId: 's1', startAt: sqlMoved })]],
+        [otherOverride],
+      )
+      expect(p.eventDeletes).toEqual([])
+      expect(linkOf(p, id)).toMatchObject({ kind: 'cancelled', state: 'active' })
+    })
+  })
+
+  describe('a new override moved onto a regular slot leaves one row there (#520)', () => {
+    // Google moves Wednesday's Gym onto Friday's 07:00 EST slot, and the master
+    // is unchanged: the run brings the override alone, as an incremental sync does.
+    const id = 'gym0001_20270113T120000Z'
+    const friday = new Date('2027-01-15T12:00:00Z')
+    const overrideOnFriday: GoogleEvent = {
+      id,
+      etag: '"o"',
+      status: 'confirmed',
+      summary: 'Gym (moved)',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+      start: { dateTime: '2027-01-15T07:00:00-05:00' },
+      end: { dateTime: '2027-01-15T08:00:00-05:00' },
+    }
+    const syncWith = (rows: [string, TargetEvent][], links: [string, LinkRow][] = []) =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [overrideOnFriday],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+            ...links,
+          ]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: map([
+            ['wed', event('wed', { seriesId: 's1', startAt: new Date('2027-01-13T12:00:00Z') })],
+            ...rows,
+          ]),
+        }),
+      )
+
+    it("removes the loose occurrence at the override's instant", () => {
+      const p = syncWith([['fri', event('fri', { seriesId: 's1', startAt: friday })]])
+      expect(p.eventDeletes).toEqual(['wed', 'fri'])
+      expect(p.eventInserts).toEqual([
+        expect.objectContaining({ seriesId: 's1', title: 'Gym (moved)', startAt: friday }),
+      ])
+      expect(linkOf(p, id)).toMatchObject({ kind: 'override', state: 'active' })
+      expect(p.summary).toMatchObject({ created: 1, removed: 2 })
+    })
+
+    it("keeps a fixed row, another link's row and another series' row there", () => {
+      const p = syncWith(
+        [
+          ['fix', event('fix', { seriesId: 's1', startAt: friday, fixed: true })],
+          ['linked', event('linked', { seriesId: 's1', startAt: friday })],
+          ['s2-row', event('s2-row', { seriesId: 's2', startAt: friday })],
+        ],
+        [['elsewhere', link('elsewhere', { kind: 'override', eventId: 'linked' })]],
+      )
+      expect(p.eventDeletes).toEqual(['wed'])
+      expect(p.eventInserts).toHaveLength(1)
+    })
+  })
+
   it('removes no occurrence for a cancellation that names no original start', () => {
     const plan = planSync(
       state({
@@ -698,6 +827,34 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual(['ov-gone'])
       // The legs override moves from 12:00Z to 12:30Z in the same batch.
       expect(starts(p)).toEqual(['2027-01-13T23:00:00.000Z', '2027-01-15T12:30:00.000Z'])
+    })
+
+    it("not where a completed linked row stands: only pending rows, as a rule edit's read (#520)", () => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [{ ...GYM, etag: '"new"' }],
+          links: map<LinkRow>([
+            ['gym0001', master],
+            ['kept', override('kept', 'ov', '2027-01-13T12:00:00Z')],
+            ['done', override('done', 'ov-done', '2027-01-22T12:00:00Z')],
+          ]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: new Map([
+            ...rows,
+            [
+              'ov-done',
+              event('ov-done', {
+                seriesId: 's1',
+                status: 'completed',
+                startAt: at('2027-01-22T13:00:00Z'),
+              }),
+            ],
+          ]),
+        }),
+      )
+      expect(p.generations).toMatchObject([{ rebuild: true, series: { id: 's1' } }])
+      expect(starts(p)).toEqual(['2027-01-13T23:00:00.000Z'])
     })
 
     it('where an override the same run inserts stands', () => {
