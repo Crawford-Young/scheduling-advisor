@@ -116,6 +116,7 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     until: null,
     startsAt: new Date('2026-11-02T12:00:00Z'),
     generatedThrough: null,
+    importOffsetMin: 0,
     createdAt: NOW,
     updatedAt: NOW,
     ...fields,

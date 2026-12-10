@@ -85,6 +85,7 @@ interface SeriesRow {
   until: Date | null
   startsAt: Date | null
   generatedThrough: Date | null
+  importOffsetMin: number
   createdAt: Date
   updatedAt: Date
 }
@@ -117,6 +118,7 @@ function makeSeriesRow(overrides: Partial<SeriesRow> = {}): SeriesRow {
     until: null,
     startsAt: null,
     generatedThrough: null,
+    importOffsetMin: 0,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
     updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     ...overrides,

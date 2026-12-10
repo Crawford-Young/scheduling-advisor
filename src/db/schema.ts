@@ -314,6 +314,9 @@ export const eventSeries = pgTable('event_series', {
   // a rule edit regenerates from now.
   startsAt: timestamp('starts_at', { withTimezone: true, mode: 'date' }),
   generatedThrough: timestamp('generated_through', { withTimezone: true, mode: 'date' }),
+  // Minutes an "All in series" move shifted an imported series since its last
+  // Google sync (#474); Google's skipped slots are shifted by it. A sync resets it to 0.
+  importOffsetMin: integer('import_offset_min').notNull().default(0),
   createdAt: timestamp('created_at').notNull().defaultNow(),
   updatedAt: timestamp('updated_at').notNull().defaultNow(),
 })

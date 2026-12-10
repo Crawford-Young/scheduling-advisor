@@ -1,0 +1,1 @@
+ALTER TABLE "event_series" ADD COLUMN "import_offset_min" integer DEFAULT 0 NOT NULL;
