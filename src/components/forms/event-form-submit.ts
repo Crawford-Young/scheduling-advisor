@@ -193,6 +193,29 @@ function localMinutesSinceMidnight(iso: string): number {
   return d.getHours() * MINUTES_PER_HOUR + d.getMinutes()
 }
 
+// Minutes between two real UTC instants as read on the local clock (#294): a
+// series stores its slot's wall-clock length, so 01:00–02:00 on a fall-back
+// night is 60 minutes, not the 120 real ones, and 01:00–03:00 across a
+// spring-forward is 120, not 60.
+export function localWallClockMinutes(startIso: string, endIso: string): number {
+  return (localWallClockAsUtcMs(endIso) - localWallClockAsUtcMs(startIso)) / MS_PER_MINUTE
+}
+
+// The local calendar and time of an instant, read as if it were UTC — a pure
+// wall-clock number with no offset in it.
+function localWallClockAsUtcMs(iso: string): number {
+  const d = new Date(iso)
+  return Date.UTC(
+    d.getFullYear(),
+    d.getMonth(),
+    d.getDate(),
+    d.getHours(),
+    d.getMinutes(),
+    d.getSeconds(),
+    d.getMilliseconds(),
+  )
+}
+
 // Local end-of-day `Date` for a `'YYYY-MM-DD'` string (never `new
 // Date(dateStr)`, which parses UTC midnight — local-wall-clock invariant).
 function localEndOfDay(dateStr: string): Date {
@@ -238,7 +261,7 @@ export function toSeriesSubmitInput(values: EventFormValues): SeriesSubmitInput 
     nthWeekday: recurrence.nthWeekday,
     month: recurrence.month,
     startMinutes: localMinutesSinceMidnight(startAt),
-    durationMin: (new Date(endAt).getTime() - new Date(startAt).getTime()) / MS_PER_MINUTE,
+    durationMin: localWallClockMinutes(startAt, endAt),
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     anchorStartAt: startAt,
     until: recurrence.until ? localEndOfDay(recurrence.until) : null,

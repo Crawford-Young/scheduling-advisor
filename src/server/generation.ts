@@ -1,15 +1,15 @@
 // Plain module — deliberately NO 'use server' directive. Every export from a
 // 'use server' file is a client-callable POST endpoint; `generateEvents`
-// takes a caller-supplied `userId` and `generateEventsForSeries` trusts a
-// caller-supplied series row (its UPDATE has no ownership predicate, and
-// inserts stamp `userId` straight from the row) — either export reached as
-// an endpoint is arbitrary cross-user event injection. Import-only surface:
+// takes a caller-supplied `userId`, and `generateEventsForSeries` and
+// `planSeriesGeneration` trust a caller-supplied series row (no ownership
+// predicate on the mark UPDATE; rows stamp `userId` straight from the row) —
+// any of them reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
 // `safeGenerateEvents()` and the series CRUD actions (`src/server/actions/series.ts`,
 // A4) may call in.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, lt } from 'drizzle-orm'
+import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
@@ -22,6 +22,13 @@ import {
 } from '@/lib/series-generation'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
+type EventInsert = (typeof events)['$inferInsert']
+
+/** The rows a generation inserts and the mark it leaves, worked out before any write. */
+export interface GenerationPlan {
+  readonly rows: EventInsert[]
+  readonly generatedThrough: Date
+}
 
 export interface GenerationOptions {
   /**
@@ -37,9 +44,18 @@ export interface GenerationOptions {
    * and the read below both look past `now`, so that occurrence is neither
    * removed nor seen, and the new rule's slot later the same day would land
    * beside it. Any status counts: a series holds one occurrence a day, done or
-   * not. Off for the sweep, whose mark already covers the day.
+   * not. An all-day one that began before that day and is still under way
+   * holds its own span instead (#301). Off for the sweep, whose mark already
+   * covers the day.
    */
   readonly skipStartedDay?: boolean
+  /**
+   * A rule edit planned before its one write (#295): the rows are read as that
+   * write's DELETE will leave them. A pending row starting after `after` is
+   * removed, unless it is fixed and `keepFixed` (the series row is not fixed
+   * itself), so it neither dedupes its slot nor holds its day.
+   */
+  readonly replacing?: { readonly after: Date; readonly keepFixed: boolean }
 }
 
 /**
@@ -70,6 +86,29 @@ export async function generateEventsForSeries(
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
 ): Promise<number> {
+  const plan = await planSeriesGeneration(series, now, window, options)
+
+  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
+
+  await db
+    .update(eventSeries)
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .where(eq(eventSeries.id, series.id))
+
+  return plan.rows.length
+}
+
+/**
+ * What `generateEventsForSeries` would write, read but not written: the rows
+ * to insert and the mark to store. A rule edit (src/server/core/series.ts)
+ * sends both in one batch with its own series UPDATE and DELETE (#295).
+ */
+export async function planSeriesGeneration(
+  series: SeriesRow,
+  now: Date,
+  window: GenerationWindow = resolveGenerationWindow(now),
+  options: GenerationOptions = {},
+): Promise<GenerationPlan> {
   const existingRows = await db
     .select({
       startAt: events.startAt,
@@ -90,8 +129,16 @@ export async function generateEventsForSeries(
   const existingStartAtMs = new Set<number>()
   const keptStartAts: Date[] = []
   const keptAllDaySpans: KeptSpan[] = []
+  const replacing = options.replacing
   for (const row of existingRows) {
     if (row.startAt === null) continue
+    if (
+      replacing !== undefined &&
+      row.startAt > replacing.after &&
+      !(replacing.keepFixed && row.fixed)
+    ) {
+      continue
+    }
     existingStartAtMs.add(row.startAt.getTime())
     if (options.skipFixedDays !== true || !row.fixed) continue
     if (row.allDay && row.endAt !== null) {
@@ -101,19 +148,31 @@ export async function generateEventsForSeries(
     }
   }
   if (options.skipStartedDay === true) {
+    // An all-day occurrence saved in another zone can start before the series'
+    // local midnight and still be under way when the window opens (#301): it
+    // is read too, and holds its own span rather than a local day.
+    const dayStart = localDayStart(series.timeZone, window.from)
     const startedRows = await db
-      .select({ startAt: events.startAt })
+      .select({ startAt: events.startAt, endAt: events.endAt })
       .from(events)
       .where(
         and(
           eq(events.userId, series.userId),
           eq(events.seriesId, series.id),
-          gte(events.startAt, localDayStart(series.timeZone, window.from)),
           lt(events.startAt, window.from),
+          or(
+            gte(events.startAt, dayStart),
+            and(eq(events.allDay, true), gte(events.endAt, window.from)),
+          ),
         ),
       )
     for (const row of startedRows) {
-      if (row.startAt !== null) keptStartAts.push(row.startAt)
+      if (row.startAt === null) continue
+      if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
+        keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
+      } else {
+        keptStartAts.push(row.startAt)
+      }
     }
   }
 
@@ -128,39 +187,28 @@ export async function generateEventsForSeries(
     keptAllDaySpans,
   })
 
-  if (seeds.length > 0) {
-    await db.insert(events).values(
-      seeds.map((seed) => ({
-        userId: series.userId,
-        seriesId: series.id,
-        title: seed.title,
-        description: seed.description,
-        location: seed.location,
-        color: seed.color,
-        visibility: seed.visibility,
-        locationVisible: seed.locationVisible,
-        descriptionVisible: seed.descriptionVisible,
-        tracked: seed.tracked,
-        weeklyTarget: seed.weeklyTarget,
-        fixed: seed.fixed,
-        remindMinutesBefore: seed.remindMinutesBefore,
-        details: seed.details,
-        startAt: seed.startAt,
-        endAt: seed.endAt,
-        status: 'pending' as const,
-      })),
-    )
+  return {
+    rows: seeds.map((seed) => ({
+      userId: series.userId,
+      seriesId: series.id,
+      title: seed.title,
+      description: seed.description,
+      location: seed.location,
+      color: seed.color,
+      visibility: seed.visibility,
+      locationVisible: seed.locationVisible,
+      descriptionVisible: seed.descriptionVisible,
+      tracked: seed.tracked,
+      weeklyTarget: seed.weeklyTarget,
+      fixed: seed.fixed,
+      remindMinutesBefore: seed.remindMinutesBefore,
+      details: seed.details,
+      startAt: seed.startAt,
+      endAt: seed.endAt,
+      status: 'pending' as const,
+    })),
+    generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }
-
-  await db
-    .update(eventSeries)
-    .set({
-      generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
-      updatedAt: new Date(),
-    })
-    .where(eq(eventSeries.id, series.id))
-
-  return seeds.length
 }
 
 /**

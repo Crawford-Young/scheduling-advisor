@@ -18,6 +18,8 @@ export interface StoredTurn {
   readonly content: unknown
 }
 
+const isTurnRole = (role: string): role is Turn['role'] => role === 'user' || role === 'assistant'
+
 /**
  * Stored rows (oldest first) as the turns the model receives.
  *
@@ -31,11 +33,14 @@ export interface StoredTurn {
  * message must be a user turn, and a truncated history window can start on an
  * assistant one. A trailing assistant turn is removed too: a request ending on
  * one is an assistant prefill, which the Claude 4.6+ models (both chat tiers)
- * reject, and the newest row is the client's turn, whose role the body sets.
+ * reject. A row whose role is neither user nor assistant is skipped first: it
+ * is never replayed to the model, and its skip is joined over like any other.
  */
 export function toModelTurns(rows: readonly StoredTurn[]): Turn[] {
   const turns = rows
-    .map((row) => ({ role: row.role as Turn['role'], content: extractText(row.content) }))
+    .flatMap((row): Turn[] =>
+      isTurnRole(row.role) ? [{ role: row.role, content: extractText(row.content) }] : [],
+    )
     .filter((turn) => turn.content !== '')
     .reduce<Turn[]>((acc, turn) => {
       const last = acc[acc.length - 1]
