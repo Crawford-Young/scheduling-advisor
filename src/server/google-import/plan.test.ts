@@ -433,9 +433,10 @@ describe('planSync: Google changes', () => {
         series: map([['s1', seriesRow('s1', { importOffsetMin: 60 })]]),
         events: map([
           ['ov', event('ov', { seriesId: 's1', startAt: new Date('2027-01-13T23:00:00Z') })],
+          // Google's 12:00Z slot, where the move put it (#496).
           [
             'slot15',
-            event('slot15', { seriesId: 's1', startAt: new Date('2027-01-15T12:00:00Z') }),
+            event('slot15', { seriesId: 's1', startAt: new Date('2027-01-15T13:00:00Z') }),
           ],
           [
             'fix',
@@ -539,6 +540,57 @@ describe('planSync: Google changes', () => {
       eventId: null,
     })
     expect(p.summary.removed).toBe(1)
+  })
+
+  it('a cancellation or an override after an "All in series" move finds the moved occurrence (#496)', () => {
+    const id = 'gym0001_20270113T120000Z'
+    const slot = new Date('2027-01-13T12:00:00Z')
+    const instance: GoogleEvent = {
+      id,
+      etag: '"c"',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+    }
+    const planFor = (item: GoogleEvent) =>
+      planSync(
+        state({
+          items: [item],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          ]),
+          // Moved an hour later in Cybond; a row still at Google's instant is another one.
+          series: map([['s1', seriesRow('s1', { importOffsetMin: 60 })]]),
+          events: map([
+            ['mv', event('mv', { seriesId: 's1', startAt: new Date('2027-01-13T13:00:00Z') })],
+            ['other', event('other', { seriesId: 's1', startAt: slot })],
+          ]),
+        }),
+      )
+
+    const cancelled = planFor({ ...instance, status: 'cancelled' })
+    expect(cancelled.eventDeletes).toEqual(['mv'])
+    expect(linkOf(cancelled, id)).toMatchObject({
+      kind: 'cancelled',
+      seriesId: 's1',
+      originalStartAt: slot,
+    })
+
+    const override = planFor({
+      ...instance,
+      status: 'confirmed',
+      summary: 'Gym (late)',
+      start: { dateTime: '2027-01-13T10:00:00-05:00' },
+      end: { dateTime: '2027-01-13T11:00:00-05:00' },
+    })
+    expect(override.eventDeletes).toEqual(['mv'])
+    expect(override.eventInserts).toEqual([
+      expect.objectContaining({ seriesId: 's1', startAt: new Date('2027-01-13T15:00:00Z') }),
+    ])
+    expect(linkOf(override, id)).toMatchObject({
+      kind: 'override',
+      state: 'active',
+      originalStartAt: slot,
+    })
   })
 
   it('updates a live override, keeps a fixed slot (suppressed override), and detaches a fixed override', () => {

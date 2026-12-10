@@ -5,38 +5,32 @@ import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks } from '@/db/schema'
-import { shiftOnWallClock } from '@/lib/wall-clock-shift'
-
-/** The zone a series with none is moved in, as "All in series" moves it. */
-const DEFAULT_TIME_ZONE = 'UTC'
+import { movedSeriesSlot, type MovedSeries } from '@/lib/wall-clock-shift'
 
 /**
  * One master link joined to its series and to one of its `override` or
  * `cancelled` children (or none).
  */
-export interface SkipSlotRow {
+export interface SkipSlotRow extends MovedSeries {
   readonly seriesId: string
   readonly exdates: unknown
   readonly originalStartAt: Date | null
-  readonly timeZone: string | null
-  /** Minutes "All in series" moved the series since Google last wrote it (#474). */
-  readonly importOffsetMin: number
 }
 
 /**
  * Folds the joined rows into each series' skipped slot instants (epoch ms).
  * Google's slots are in Google's frame; a series moved in Cybond since has
- * them moved by its offset on its own wall clock, as the move moved its
- * occurrences and its rule, so each lands where the moved rule generates.
+ * them moved by its offset on its own wall clock (`movedSeriesSlot`), as the
+ * move moved its occurrences and its rule, so each lands where the moved rule
+ * generates.
  */
 export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<number>> {
   const slots = new Map<string, Set<number>>()
   for (const row of rows) {
     const set = slots.get(row.seriesId) ?? new Set<number>()
     slots.set(row.seriesId, set)
-    const zone = row.timeZone ?? DEFAULT_TIME_ZONE
     const add = (ms: number): void => {
-      set.add(shiftOnWallClock(zone, new Date(ms), row.importOffsetMin).getTime())
+      set.add(movedSeriesSlot(row, new Date(ms)).getTime())
     }
     for (const exdate of Array.isArray(row.exdates) ? row.exdates : []) {
       const ms = typeof exdate === 'string' ? Date.parse(exdate) : Number.NaN
