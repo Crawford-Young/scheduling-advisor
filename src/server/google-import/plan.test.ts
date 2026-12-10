@@ -1311,7 +1311,64 @@ describe('planSync: a series Google deleted takes its children with it (review 3
     }
   })
 
-  it('m2: a fallback master is in the listed window only by a live instance link', () => {
+  it('an incremental master cancel retires its children when none of them is listed', () => {
+    const p = planSync(
+      state({ firstSync: false, items: [cancelledMaster], links, events: targets, series }),
+    )
+    expectChildrenRetired(p)
+  })
+
+  it("a completed override's row stays and its link is detached", () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelledMaster],
+        links: map<LinkRow>([
+          ['gym', link('gym', { kind: 'series', seriesId: 's1' })],
+          child('gym_done', { eventId: 'e-done' }),
+        ]),
+        events: map([
+          ['e-done', event('e-done', { seriesId: 's1', startAt: soon, status: 'completed' })],
+        ]),
+        series,
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(linkOf(p, 'gym_done')).toMatchObject({ state: 'detached', eventId: 'e-done' })
+    expect(p.summary.removed).toBe(1)
+  })
+
+  it('M1: a series turned fallback takes its override with it when Google deletes it', () => {
+    // A series → fallback change leaves its override and cancelled links active
+    // (fallback expansion reuses them); the master's later delete retires them.
+    const fallbackLinks = map<LinkRow>([
+      ['gym', link('gym', { kind: 'fallback' })],
+      child('gym_ov', { eventId: 'e-ov' }),
+      child('gym_cancel', { kind: 'cancelled', seriesId: 's1' }),
+      child('gym_i1', { kind: 'instance', eventId: 'e-i1' }),
+      child('gym_past', { eventId: 'e-past', originalStartAt: past }),
+    ])
+    const fallbackTargets = map([
+      ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })],
+      ['e-i1', event('e-i1', { startAt: soon })],
+      ['e-past', event('e-past', { seriesId: 's1', startAt: past })],
+    ])
+    for (const path of [{ items: [cancelledMaster] }, { fullList: true }]) {
+      const p = planSync(
+        state({ firstSync: false, ...path, links: fallbackLinks, events: fallbackTargets }),
+      )
+      expect([...p.eventDeletes].sort()).toEqual(['e-i1', 'e-ov'])
+      expect(linkOf(p, 'gym')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_i1')).toMatchObject({ state: 'suppressed', eventId: null })
+      expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'suppressed', seriesId: null })
+      expect(linkOf(p, 'gym_past')).toMatchObject({ state: 'detached', eventId: 'e-past' })
+      expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+      expect(p.summary.removed).toBe(2)
+    }
+  })
+
+  it('m2: a fallback master is in the listed window only by an active instance link', () => {
     const before = new Date(from.getTime() - 1)
     const p = planSync(
       state({

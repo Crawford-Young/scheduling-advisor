@@ -448,6 +448,10 @@ export function planSync(state: SyncState): SyncPlan {
   /**
    * Retires a live link's target before the link changes kind or Google
    * deletes it. False when the target must stay (fixed, past or completed).
+   * A fallback master retires only its `instance` links here: on a kind change
+   * (series → fallback included) its `override` and `cancelled` links stay
+   * active on purpose, for fallback expansion to reuse; `applyDelete` retires
+   * them when Google later deletes the master.
    */
   const retire = (link: LinkRow): boolean => {
     switch (link.kind) {
@@ -603,7 +607,11 @@ export function planSync(state: SyncState): SyncPlan {
     write(linkWrite(link, { exdates: mapped.exdates.map((d) => d.toISOString()) }, item.etag))
   }
 
-  /** A master (recurrence) that is new or changed. */
+  /**
+   * A master (recurrence) that is new or changed. A kind change retires the old
+   * target through `retire`, so a series that becomes a fallback keeps its
+   * `override` and `cancelled` links active until the master is deleted.
+   */
   const applyMaster = (item: Item, link: LinkRow | undefined): void => {
     const mapping = mapGoogleRecurrence(item, timeZone)
     if (link && mapping.kind === 'series' && link.kind === 'series') {
@@ -655,13 +663,14 @@ export function planSync(state: SyncState): SyncPlan {
 
   /**
    * Google deleted a one-off or a master (`etag`: the deleted item's, or the
-   * link's own). A deleted series takes its overrides and cancelled slots with
-   * it, here rather than by each child, so the order Google lists them in never
-   * matters; a fixed series stays whole, so its children's rows stay too.
+   * link's own). A deleted series or fallback master takes its overrides and
+   * cancelled slots with it (a fallback one its instances too, through
+   * `retire`), here rather than by each child, so the order Google lists them in
+   * never matters; a fixed series stays whole, so its children's rows stay too.
    */
   const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
-    if (link.kind === 'series')
+    if (link.kind === 'series' || link.kind === 'fallback')
       retireChildren(link.googleEventId, ['override', 'cancelled'], removed)
     if (link.kind === 'series' || !removed) {
       write(linkWrite(link, { state: 'detached' }, etag))
