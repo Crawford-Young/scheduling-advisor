@@ -229,9 +229,22 @@ describe('saveEventAsTemplate', () => {
       col: eventTemplates.userId,
       val: USER_ID,
     })
-    expect(Object.keys(built.fields).sort()).toEqual(
-      ['color', 'details', 'durationMinutes', 'id', 'name', 'title', 'userId'].sort(),
-    )
+    // drizzle's insert ... select throws unless the selected keys are the table's
+    // columns, all of them, in the order `eventTemplates` declares them (first
+    // caught on Postgres by tests/e2e/signed-in/event-templates.spec.ts).
+    expect(Object.keys(built.fields)).toEqual([
+      'id',
+      'userId',
+      'name',
+      'title',
+      'durationMinutes',
+      'color',
+      'details',
+      'createdAt',
+      'updatedAt',
+    ])
+    expect(built.fields.createdAt).toMatchObject({ text: 'now()', alias: 'created_at' })
+    expect(built.fields.updatedAt).toMatchObject({ text: 'now()', alias: 'updated_at' })
     expect(built.fields.userId).toBe(users.id)
     expect(built.fields.name?.values).toEqual(['Leg day'])
     expect(built.fields.title?.values).toEqual(['Gym'])

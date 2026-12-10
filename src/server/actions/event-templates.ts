@@ -120,6 +120,9 @@ export async function saveEventAsTemplate(input: unknown): Promise<SaveTemplateR
             durationMinutes: sql<number>`${durationMinutes}::integer`.as('duration_minutes'),
             color: sql<string | null>`${event.color}::text`.as('color'),
             details: sql<EventTemplate['details']>`${JSON.stringify(details)}::jsonb`.as('details'),
+            // drizzle's insert ... select takes every column, in the table's order.
+            createdAt: sql<Date>`now()`.as('created_at'),
+            updatedAt: sql<Date>`now()`.as('updated_at'),
           })
           .from(users)
           .where(and(eq(users.id, userId), sql`(${templateCount(userId)}) < ${MAX_TEMPLATES}`)),
