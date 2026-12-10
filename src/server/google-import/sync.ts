@@ -44,11 +44,15 @@ const FALLBACK_TIME_ZONE = 'UTC'
 const MS_PER_DAY = 86_400_000
 /** Rows per multi-row INSERT, well under Postgres' bound-parameter limit. */
 const INSERT_CHUNK = 500
+/** Postgres' SQLSTATE for division_by_zero: the lease guard's `1 / count(*)` with no row. */
+const DIVISION_BY_ZERO = '22012'
 
 export type SyncOutcome =
   | { readonly kind: 'skipped' }
   | { readonly kind: 'synced'; readonly summary: GoogleImportSummary }
   | { readonly kind: 'failed'; readonly error: string }
+  /** The guard found the lease gone (expired and re-claimed) or the calendar deselected. */
+  | { readonly kind: 'lost-lease' }
 
 /** A stage name for `last_error`: where the run stopped, never what it read. */
 type Stage = 'list' | 'resync' | 'read' | 'expand' | 'plan' | 'generate' | 'write'
@@ -77,7 +81,17 @@ async function at<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
  * `Error`, so its cause's class (the driver's, e.g. `NeonDbError`) is used.
  */
 function failureName(err: unknown): string {
-  return errorName(err instanceof DrizzleQueryError && err.cause ? err.cause : err)
+  return errorName(unwrap(err))
+}
+
+/** A failed statement's driver error: drizzle's DrizzleQueryError carries it as its cause. */
+function unwrap(err: unknown): unknown {
+  return err instanceof DrizzleQueryError && err.cause ? err.cause : err
+}
+
+/** The Postgres SQLSTATE of a failure, if it carries one. */
+function sqlState(err: unknown): unknown {
+  return (Object(unwrap(err)) as { readonly code?: unknown }).code
 }
 
 function chunks<T>(rows: readonly T[]): T[][] {
@@ -354,8 +368,7 @@ function batchOf(
           ],
           set: {
             kind: sql`excluded.kind`,
-            // A link detached since the state read (a deselect) stays detached.
-            state: sql`case when ${googleEventLinks.state} = 'active' then excluded.state else ${googleEventLinks.state} end`,
+            state: sql`excluded.state`,
             eventId: sql`excluded.event_id`,
             seriesId: sql`excluded.series_id`,
             recurringEventId: sql`excluded.recurring_event_id`,
@@ -365,6 +378,9 @@ function batchOf(
             expandedThrough: sql`excluded.expanded_through`,
             updatedAt: now,
           },
+          // A stored link no longer active (detached by a deselect, or suppressed,
+          // since the state read) keeps every column: the sync never writes it.
+          setWhere: sql`${googleEventLinks.state} = 'active'`,
         }),
     )
   }
@@ -491,14 +507,21 @@ export async function syncGoogleCalendar(
     return { kind: 'synced', summary: await run(userId, calendarId, lease, now, claimed) }
   } catch (err) {
     // Every step of the run is staged; anything else (the success log) is the batch's.
-    const stage = err instanceof StageError ? err.stage : 'write'
-    const name = failureName(err instanceof StageError ? err.original : err)
+    const { stage, original }: { readonly stage: Stage; readonly original: unknown } =
+      err instanceof StageError ? err : { stage: 'write', original: err }
+    if (stage === 'write' && sqlState(original) === DIVISION_BY_ZERO) {
+      // The guard matched no row: another run holds the calendar now, or it was
+      // deselected. Nothing applied, and its last_error is not this run's to write.
+      logger.info({ userId }, 'Google calendar sync lost its lease')
+      return { kind: 'lost-lease' }
+    }
+    const name = failureName(original)
     const error = `${stage}:${name}`.slice(0, MAX_IMPORT_ERROR_LENGTH)
     logger.error({ userId, stage, errorName: name }, 'Google calendar sync failed')
     await db
       .update(googleImportCalendars)
       .set({ lastError: error, lastErrorAt: now, updatedAt: now })
-      .where(held)
+      .where(and(held, eq(googleImportCalendars.selected, true)))
     return { kind: 'failed', error }
   } finally {
     await db.update(googleImportCalendars).set({ syncLockedUntil: null }).where(held)

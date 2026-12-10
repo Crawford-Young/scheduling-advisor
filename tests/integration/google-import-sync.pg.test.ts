@@ -13,6 +13,7 @@ vi.mock('@/server/services/impl/google-calendar-read', () => read)
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
 import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -499,6 +500,7 @@ describe('the lease and the one batch', () => {
 })
 
 describe('the review fixes (M2, M3, m4, m6)', () => {
+  const MS_PER_DAY = 86_400_000
   const TWO_DAYS = new Date('2027-01-07T12:00:00Z')
   const OTHER_LEASE = new Date('2027-01-05T12:30:00Z')
   const CLOCK_SKEW_MS = 5_000
@@ -515,7 +517,8 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
 
     const outcome = await syncGoogleCalendar(OWNER, CAL, NOW)
 
-    expect((outcome as { error: string }).error).toMatch(/^write:/)
+    // Told apart from a failure: the calendar is the newer run's, so no last_error.
+    expect(outcome).toEqual({ kind: 'lost-lease' })
     expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
     expect(await calendarState()).toMatchObject({
       syncToken: null,
@@ -548,7 +551,8 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     const outcome = await syncGoogleCalendar(OWNER, CAL, TWO_DAYS)
 
     expect(read.listGoogleInstances).toHaveBeenCalled()
-    expect((outcome as { error: string }).error).toMatch(/^write:/)
+    // The guard needs `selected`: a lost lease, with no last_error on a deselected calendar.
+    expect(outcome).toEqual({ kind: 'lost-lease' })
     const link = await linkOf('dentist0001')
     expect(link).toMatchObject({ state: 'detached', etag: dentist.etag })
     expect(await eventById(link!.eventId)).toMatchObject({ title: 'Dentist' })
@@ -558,8 +562,40 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
       selected: false,
       syncToken: TOKEN_1,
       syncLockedUntil: null,
+      lastError: null,
     })
-    expect((await calendarState()).lastError).toMatch(/^write:/)
+  })
+
+  it('a link suppressed mid-run keeps every stored column: the upsert updates active links only', async () => {
+    await firstSync()
+    const dentist = FIRST.find((item) => item.id === 'dentist0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...dentist, etag: '"edited"', summary: 'Dentist (moved)' }], TOKEN_2),
+    )
+    // After the state read, the link loses its target and is suppressed.
+    read.listGoogleInstances.mockImplementationOnce(async () => {
+      await db
+        .update(googleEventLinks)
+        .set({ state: 'suppressed', eventId: null })
+        .where(
+          and(
+            eq(googleEventLinks.userId, OWNER),
+            eq(googleEventLinks.googleEventId, 'dentist0001'),
+          ),
+        )
+      return []
+    })
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, TWO_DAYS)
+
+    expect(read.listGoogleInstances).toHaveBeenCalled()
+    expect(outcome).toMatchObject({ kind: 'synced' })
+    expect(await linkOf('dentist0001')).toMatchObject({
+      state: 'suppressed',
+      eventId: null,
+      etag: dentist.etag,
+    })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })
   })
 
   it('M3: a 410 resync retires what Google deleted while the token was expired', async () => {
@@ -567,26 +603,64 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     const dentistEvent = (await linkOf('dentist0001'))!.eventId
     const teamEvent = (await linkOf(TEAM_INSTANCE_ID))!.eventId
     const gym = await linkOf('gym0001')
+    const override = await linkOf(OVERRIDE_ID)
     const expanded = read.listGoogleInstances.mock.calls.length
     const kept = FIRST.filter((item) => item.id !== 'dentist0001' && item.id !== 'teamsync0001')
-    // The gym master is missing too, but it starts before the listed window: kept.
+    // The gym master is missing too. It starts before the listed window but has
+    // no end, so Google's full list would still hold it: Google deleted it.
     const withoutGym = kept.filter((item) => item.id !== 'gym0001')
+    const upcoming = async () =>
+      (await eventsOf()).filter(
+        (e) =>
+          e.seriesId === gym!.seriesId &&
+          e.startAt !== null &&
+          e.startAt > LATER &&
+          e.id !== override!.eventId,
+      )
+    expect(await upcoming()).not.toEqual([])
     read.listGoogleEvents
       .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
       .mockResolvedValueOnce(listed(withoutGym, TOKEN_2))
 
     const outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
 
-    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 2 } })
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 3 } })
     expect(await eventById(dentistEvent)).toBeUndefined()
     expect(await eventById(teamEvent)).toBeUndefined()
     expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
     expect(await linkOf('teamsync0001')).toMatchObject({ state: 'suppressed' })
     expect(await linkOf(TEAM_INSTANCE_ID)).toMatchObject({ state: 'suppressed', eventId: null })
-    expect(await linkOf('gym0001')).toMatchObject({ state: 'active', seriesId: gym!.seriesId })
+    expect(await linkOf('gym0001')).toMatchObject({ state: 'detached', seriesId: gym!.seriesId })
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, gym!.seriesId!))
+    expect(series!.until).toEqual(LATER)
+    expect(await upcoming()).toEqual([])
     // The gone fallback master was never expanded again.
     expect(read.listGoogleInstances).toHaveBeenCalledTimes(expanded)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })
+  })
+
+  it('M3: a 410 resync leaves a series that ended before the listed window alone', async () => {
+    await firstSync()
+    const gym = await linkOf('gym0001')
+    // Ended before the window: Google's full list never holds it, so missing says nothing.
+    const ended = new Date(LATER.getTime() - 2 * FIRST_SYNC_PAST_DAYS * MS_PER_DAY)
+    await db.update(eventSeries).set({ until: ended }).where(eq(eventSeries.id, gym!.seriesId!))
+    const [before] = await db.select().from(eventSeries).where(eq(eventSeries.id, gym!.seriesId!))
+    const total = (await counts()).events
+    read.listGoogleEvents.mockResolvedValueOnce({ kind: 'syncTokenExpired' }).mockResolvedValueOnce(
+      listed(
+        FIRST.filter((item) => item.id !== 'gym0001'),
+        TOKEN_2,
+      ),
+    )
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 0 } })
+    expect(await linkOf('gym0001')).toEqual(gym)
+    const [after] = await db.select().from(eventSeries).where(eq(eventSeries.id, gym!.seriesId!))
+    expect(after).toEqual(before)
+    expect((await counts()).events).toBe(total)
   })
 
   it('m4: the lease is set and judged by the database clock, not the caller’s now', async () => {

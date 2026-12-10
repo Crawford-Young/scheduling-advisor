@@ -402,13 +402,18 @@ export function planSync(state: SyncState): SyncPlan {
     return true
   }
 
-  /** Ends a series: its upcoming occurrences go, its past ones stay. False for a fixed one. */
+  /**
+   * Ends a series: its upcoming occurrences go, its past ones stay. An end
+   * already before `now` stays, so an ended series never moves forward.
+   * False for a fixed one.
+   */
   const endSeries = (seriesId: string | null): boolean => {
     const series = seriesId === null ? undefined : state.series.get(seriesId)
     if (!series) return true
     if (series.fixed) return false
     clearSeries(series.id)
-    plan.seriesUpdates.push({ id: series.id, fields: { until: now, updatedAt: now } })
+    const until = series.until !== null && series.until < now ? series.until : now
+    plan.seriesUpdates.push({ id: series.id, fields: { until, updatedAt: now } })
     counts.removed++
     return true
   }
@@ -650,10 +655,12 @@ export function planSync(state: SyncState): SyncPlan {
 
   /**
    * Whether a full list from `from` on would have held this link's item, so
-   * its absence means Google deleted it: a one-off starting in the window, a
-   * series anchored in it, or any fallback master (it has no start of its own;
-   * its upcoming instances are in the window by construction). Children are
-   * left to their master.
+   * its absence means Google deleted it. Google's list (`timeMin = from`,
+   * masters unexpanded) holds a one-off starting in the window and any master
+   * with an instance after `from`, however old its start: so a series with no
+   * end or one ending at or after `from`, and a fallback master with an
+   * `instance` link at or after `from` (a fallback link stores no end, so its
+   * instance links stand in for one). Children are left to their master.
    */
   const inListedWindow = (link: LinkRow, from: Date): boolean => {
     const at = (date: Date | null | undefined): boolean =>
@@ -661,10 +668,17 @@ export function planSync(state: SyncState): SyncPlan {
     switch (link.kind) {
       case 'event':
         return at(state.events.get(link.eventId!)?.startAt)
-      case 'series':
-        return at(state.series.get(link.seriesId!)?.startsAt)
+      case 'series': {
+        const series = state.series.get(link.seriesId!)
+        return series !== undefined && (series.until === null || at(series.until))
+      }
       case 'fallback':
-        return true
+        return [...state.links.values()].some(
+          (child) =>
+            child.kind === 'instance' &&
+            child.recurringEventId === link.googleEventId &&
+            at(child.originalStartAt),
+        )
       default:
         return false
     }

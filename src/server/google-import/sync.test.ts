@@ -289,14 +289,29 @@ describe('the lease', () => {
     play({
       fail: {
         on: GUARD,
-        error: Object.assign(new Error('division by zero'), { name: 'NeonDbError' }),
+        error: Object.assign(new Error('division by zero'), {
+          name: 'NeonDbError',
+          code: '22012',
+        }),
       },
     })
 
     const outcome = await syncGoogleCalendar(USER, CAL, NOW)
 
-    // drizzle wraps a failed statement in DrizzleQueryError: its cause's class is stored (m8).
-    expect(outcome).toEqual({ kind: 'failed', error: 'write:NeonDbError' })
+    // drizzle wraps a failed statement in DrizzleQueryError: the code is its cause's.
+    // A lost lease is told apart from a failure, and records no last_error: the
+    // calendar is a newer run's (or was deselected) now.
+    expect(outcome).toEqual({ kind: 'lost-lease' })
+    expect(callsMatching(/^update "google_import_calendars" set "last_error"/)).toEqual([])
+    expect(logger.error).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: USER },
+      'Google calendar sync lost its lease',
+    )
+    // The release is still sent, under the lease this run claimed.
+    expect(proxy.calls.at(-1)!.sql).toMatch(
+      /^update "google_import_calendars" set "sync_locked_until"/,
+    )
     const [guard] = batchCalls()
     expect(shape(guard!.sql)).toMatch(
       new RegExp(
@@ -326,8 +341,8 @@ describe('a failed run', () => {
     const [write] = callsMatching(/^update "google_import_calendars" set "last_error" = /)
     expect(shape(write!.sql)).toBe(
       'update "google_import_calendars" set "last_error" = ?, "last_error_at" = ?, "updated_at" = ? where ' +
-        '(("google_import_calendars"."user_id" = ? and "google_import_calendars"."calendar_id" = ?)' +
-        ' and "google_import_calendars"."sync_locked_until" = ?)',
+        '((("google_import_calendars"."user_id" = ? and "google_import_calendars"."calendar_id" = ?)' +
+        ' and "google_import_calendars"."sync_locked_until" = ?) and "google_import_calendars"."selected" = ?)',
     )
     return write!
   }
@@ -354,6 +369,7 @@ describe('a failed run', () => {
       USER,
       CAL,
       LEASE.toISOString(),
+      true,
     ])
     expect(batchCalls()).toEqual([])
     expect(proxy.calls.at(-1)!.sql).toMatch(
@@ -413,6 +429,17 @@ describe('a failed run', () => {
     expect(errorWrite().params[0]).toBe('write:NeonDbError')
   })
 
+  it('is a failure, not a lost lease, when a division by zero comes before the write', async () => {
+    const zero = Object.assign(failure('NeonDbError'), { code: '22012' })
+    play({ fail: { on: LINK_READ, error: zero } })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'read:NeonDbError',
+    })
+    expect(errorWrite().params[0]).toBe('read:NeonDbError')
+  })
+
   it('stores plan:errorName when the plan itself throws', async () => {
     vi.mocked(planSync).mockImplementationOnce(() => {
       throw failure('TypeError')
@@ -449,6 +476,19 @@ describe('a failed run', () => {
       kind: 'failed',
       error: 'plan:Error',
     })
+  })
+
+  it('counts a failure after the batch (the success log) as the write stage', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST]))
+    vi.mocked(logger.info).mockImplementationOnce(() => {
+      throw failure('TypeError')
+    })
+
+    expect(await syncGoogleCalendar(USER, CAL, NOW)).toEqual({
+      kind: 'failed',
+      error: 'write:TypeError',
+    })
+    expect(errorWrite().params[0]).toBe('write:TypeError')
   })
 })
 
@@ -744,11 +784,10 @@ describe('the batch', () => {
       'on conflict ("user_id","calendar_id","google_event_id") do update set ',
     )
     expect(batchCalls()[8]!.params).toEqual(expect.arrayContaining([USER, CAL, 'dentist']))
-    // A link a deselect or disconnect detached mid-run keeps its state (review M2).
-    expect(statements[8]).toContain(
-      `"state" = case when "google_event_links"."state" = 'active' then excluded.state` +
-        ' else "google_event_links"."state" end, ',
-    )
+    // A stored link that is no longer active (detached by a deselect, or
+    // suppressed, mid-run) keeps every column: the update applies only to active ones.
+    expect(statements[8]).toContain('"state" = excluded.state, ')
+    expect(statements[8]).toMatch(/ where "google_event_links"\."state" = 'active'$/)
   })
 })
 

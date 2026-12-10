@@ -1081,6 +1081,8 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
   const { from } = expansionWindow(NOW)
   const soon = new Date(NOW.getTime() + 86_400_000)
   const before = new Date(from.getTime() - 1)
+  // Ends after `from` but before now: Google still lists it, so missing means deleted.
+  const ending = new Date(NOW.getTime() - 86_400_000)
   const links = map<LinkRow>([
     ['listed', link('listed', { eventId: 'e-listed', etag: DENTIST.etag! })],
     ['gone', link('gone', { eventId: 'e-gone' })],
@@ -1089,7 +1091,19 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     ['gone-at-from', link('gone-at-from', { eventId: 'e-at-from' })],
     ['gone-series', link('gone-series', { kind: 'series', seriesId: 's-new' })],
     ['old-series', link('old-series', { kind: 'series', seriesId: 's-old' })],
+    ['ended-series', link('ended-series', { kind: 'series', seriesId: 's-ended' })],
+    ['ending-series', link('ending-series', { kind: 'series', seriesId: 's-ending' })],
     ['gone-fallback', link('gone-fallback', { kind: 'fallback' })],
+    ['ended-fallback', link('ended-fallback', { kind: 'fallback' })],
+    [
+      'ended-fallback_1',
+      link('ended-fallback_1', {
+        kind: 'instance',
+        eventId: 'e-ended-instance',
+        recurringEventId: 'ended-fallback',
+        originalStartAt: before,
+      }),
+    ],
     [
       'gone-fallback_1',
       link('gone-fallback_1', {
@@ -1119,13 +1133,18 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     ['e-old', event('e-old', { startAt: before })],
     ['e-at-from', event('e-at-from', { startAt: from })],
     ['e-instance', event('e-instance', { startAt: soon })],
+    ['e-ended-instance', event('e-ended-instance', { startAt: before })],
     ['e-override', event('e-override', { startAt: soon })],
     ['e-detached', event('e-detached', { startAt: soon })],
     ['e-strange', event('e-strange', { startAt: soon })],
   ])
   const series = map([
     ['s-new', seriesRow('s-new', { startsAt: from })],
+    // Starts before the window with no end: Google still lists its master.
     ['s-old', seriesRow('s-old', { startsAt: before })],
+    // Ended before the window: Google's list never holds it, so its absence says nothing.
+    ['s-ended', seriesRow('s-ended', { startsAt: before, until: before })],
+    ['s-ending', seriesRow('s-ending', { startsAt: before, until: ending })],
   ])
   const listedItem = { ...DENTIST, id: 'listed' }
 
@@ -1141,21 +1160,32 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
       }),
     )
     expect([...p.eventDeletes].sort()).toEqual(['e-gone', 'e-instance'])
-    expect(p.seriesClears).toEqual(['s-new'])
-    expect(p.seriesUpdates).toEqual([{ id: 's-new', fields: { until: NOW, updatedAt: NOW } }])
+    expect(p.seriesClears).toEqual(['s-new', 's-old', 's-ending'])
+    expect(p.seriesUpdates).toEqual([
+      { id: 's-new', fields: { until: NOW, updatedAt: NOW } },
+      { id: 's-old', fields: { until: NOW, updatedAt: NOW } },
+      // An ended series keeps its earlier end: retiring never moves it forward.
+      { id: 's-ending', fields: { until: ending, updatedAt: NOW } },
+    ])
     expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed', eventId: null })
     // In the window but past: the row stays and the link is detached.
     expect(linkOf(p, 'gone-at-from')).toMatchObject({ state: 'detached', eventId: 'e-at-from' })
     // A fixed row stays and its link is detached, as for a cancelled item.
     expect(linkOf(p, 'gone-fixed')).toMatchObject({ state: 'detached', eventId: 'e-fixed' })
     expect(linkOf(p, 'gone-series')).toMatchObject({ state: 'detached', seriesId: 's-new' })
+    expect(linkOf(p, 'old-series')).toMatchObject({ state: 'detached', seriesId: 's-old' })
+    expect(linkOf(p, 'ending-series')).toMatchObject({ state: 'detached', seriesId: 's-ending' })
     expect(linkOf(p, 'gone-fallback')).toMatchObject({ state: 'suppressed' })
     expect(linkOf(p, 'gone-fallback_1')).toMatchObject({ state: 'suppressed', eventId: null })
-    expect(p.summary.removed).toBe(3)
-    // Before the listed window, listed, not live, a child kind, or an unknown kind: left alone.
+    expect(p.summary.removed).toBe(5)
+    // Before the listed window (an old one-off, a series ended before it, a
+    // fallback whose last instance link is before it), listed, not live, a
+    // child kind, or an unknown kind: left alone.
     for (const id of [
       'gone-old',
-      'old-series',
+      'ended-series',
+      'ended-fallback',
+      'ended-fallback_1',
       'listed',
       'override',
       'suppressed',
