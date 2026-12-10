@@ -60,6 +60,7 @@ import { deriveDaySeries } from '@/lib/day-series'
 import { seriesScopeEdit } from '@/lib/series-scope-edit'
 import {
   SERIES_DAYS_ERROR,
+  SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
 } from '@/lib/schemas/event-bulk'
@@ -75,6 +76,7 @@ const SERIES_REFUSALS: readonly string[] = [
   SERIES_FIXED_ERROR,
   SERIES_DAYS_ERROR,
   SERIES_UPDATE_ERROR,
+  SERIES_EDIT_FAILED,
 ]
 
 // ─── Types ───────────────────────────────────────────────────────────────────

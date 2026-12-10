@@ -139,6 +139,9 @@ export const SERIES_FIXED_ERROR =
 export const SERIES_DAYS_ERROR =
   'This series repeats monthly or yearly — change its repeat rule on the Events page to move it to another day'
 
+/** "All in series" write batch threw: neither the series row nor its occurrences changed. */
+export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
+
 /** "All in series" changed the occurrences, but the series row's write failed. */
 export const SERIES_UPDATE_ERROR =
   "Upcoming events changed, but the series couldn't be updated — events added later may not match"
