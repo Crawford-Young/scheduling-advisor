@@ -15,6 +15,7 @@ import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import { cn } from '@/lib/utils'
 
 /**
  * Normalize a single ai@7 UIMessage part into the renderer's `ToolResultPart`,
@@ -321,7 +322,10 @@ export function ChatMessagesPanel({
           {showCounter && (
             <p
               id={counterId}
-              className={`mt-1 text-right text-xs ${atLimit ? 'text-destructive-text' : 'text-muted-foreground'}`}
+              className={cn(
+                'mt-1 text-right text-xs',
+                atLimit ? 'text-destructive-text' : 'text-muted-foreground',
+              )}
             >
               {COUNT_FORMAT.format(input.length)} / {LIMIT_TEXT}
             </p>

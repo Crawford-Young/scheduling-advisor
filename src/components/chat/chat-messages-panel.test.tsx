@@ -519,7 +519,8 @@ describe('ChatMessagesPanel', () => {
   // #422: the composer stops at the length /api/chat accepts, so typed text
   // is never lost to a 400.
   describe('composer length limit', () => {
-    const COUNTER_FROM = MAX_CHAT_MESSAGE_LENGTH * 0.9
+    const COUNTER_FROM_RATIO = 0.9
+    const COUNTER_FROM = MAX_CHAT_MESSAGE_LENGTH * COUNTER_FROM_RATIO
     const composer = (): HTMLElement => screen.getByRole('textbox', { name: 'Message Cy' })
     const withInput = (length: number): React.JSX.Element => (
       <main>
