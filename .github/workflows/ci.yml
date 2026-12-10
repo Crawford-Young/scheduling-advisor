@@ -128,6 +128,8 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+          # A re-run attempt reuses the run's artifact names.
+          overwrite: true
           if-no-files-found: ignore
 
   # Branch protection requires a check named exactly `e2e`. This job is that
