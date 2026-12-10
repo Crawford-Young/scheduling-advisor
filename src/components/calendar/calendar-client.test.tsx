@@ -243,6 +243,8 @@ interface MockEventFormDialogProps {
   readonly defaultVisibility?: string
   readonly shareDetailsByDefault?: boolean
   readonly showRepeatOn?: boolean
+  readonly myTemplates?: readonly { readonly name: string }[]
+  readonly onSaveAsTemplate?: (name: string) => Promise<unknown>
 }
 
 // The library event the popover Edit action delivers; id matches EVENTS[0].
@@ -873,7 +875,12 @@ vi.mock('@/components/forms/event-form-dialog', () => ({
         data-initial-weekdays={(props.initialValues?.recurrence?.weekdays ?? []).join(',')}
         data-initial-details={JSON.stringify(props.initialValues?.details ?? null)}
         data-show-repeat-on={String(props.showRepeatOn ?? '')}
+        data-my-templates={JSON.stringify(props.myTemplates?.map((t) => t.name) ?? null)}
+        data-has-save-as-template={String(props.onSaveAsTemplate !== undefined)}
       >
+        <button type="button" onClick={() => void props.onSaveAsTemplate?.('Kept name')}>
+          event-form-save-as-template
+        </button>
         <button type="button" onClick={() => props.onSubmit(STUB_EDIT_VALUES)}>
           event-form-save
         </button>
@@ -3259,5 +3266,89 @@ describe('CalendarClient — This event / All in series', () => {
     )
     await waitFor(() => expect(refreshMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(token()).toBe('1'))
+  })
+})
+
+// ── My templates (cybond-specs#31 slice 1) ────────────────────────────────────
+
+describe('CalendarClient — My templates', () => {
+  beforeEach(resetMocks)
+
+  const TEMPLATES = [
+    {
+      id: 'tpl-1',
+      name: 'Leg day',
+      title: 'Legs',
+      durationMinutes: 45,
+      color: 'blue',
+      details: [],
+    },
+  ]
+
+  function renderWithTemplates(
+    saveEventAsTemplate?: (input: unknown) => Promise<unknown>,
+    events: typeof EVENTS = EVENTS,
+  ): void {
+    render(
+      <CalendarClient
+        date={WEEK_START}
+        events={events}
+        wakeHour={9}
+        sleepHour={17}
+        dayWindows={DAY_WINDOWS}
+        use24h={false}
+        defaultVisibility="busy"
+        myTemplates={TEMPLATES}
+        saveEventAsTemplate={
+          saveEventAsTemplate as React.ComponentProps<typeof CalendarClient>['saveEventAsTemplate']
+        }
+      />,
+    )
+  }
+
+  it('lists my templates in the edit dialog and binds Save as template to the edited event', async () => {
+    const save = vi.fn().mockResolvedValue({ data: { id: 'tpl-2' } })
+    const user = userEvent.setup()
+    renderWithTemplates(save)
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.myTemplates).toBe('["Leg day"]')
+    expect(dialog.dataset.hasSaveAsTemplate).toBe('true')
+
+    await user.click(within(dialog).getByRole('button', { name: 'event-form-save-as-template' }))
+    expect(save).toHaveBeenCalledWith({ eventId: 'evt-1', name: 'Kept name' })
+  })
+
+  it('lists my templates in the new-event dialog, with no Save as template', async () => {
+    const user = userEvent.setup()
+    renderWithTemplates(vi.fn())
+
+    await user.click(screen.getByRole('button', { name: 'Add' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Event' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.myTemplates).toBe('["Leg day"]')
+    expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
+  })
+
+  it('offers no Save as template for an edit target that is not a stored event of mine', async () => {
+    const user = userEvent.setup()
+    renderWithTemplates(
+      vi.fn(),
+      EVENTS.filter((e) => e.id !== 'evt-1'),
+    )
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
+  })
+
+  it('offers no Save as template when no save action is handed down', async () => {
+    const user = userEvent.setup()
+    renderWithTemplates()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'event-form' })
+    expect(dialog.dataset.hasSaveAsTemplate).toBe('false')
   })
 })

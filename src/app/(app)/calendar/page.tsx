@@ -10,6 +10,8 @@ import { getTokenBalance } from '@/server/queries/tokens'
 import { getActiveSignupDeal } from '@/server/promotions'
 import { getDayReflection } from '@/server/queries/day-reflection'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { getMyTemplates } from '@/server/queries/event-templates'
+import { saveEventAsTemplate } from '@/server/actions/event-templates'
 import { safeDeleteExpiredEvents } from '@/server/actions/event-ttl'
 import { safeGenerateEvents } from '@/server/actions/event-generation'
 import { CalendarClient } from '@/components/calendar/calendar-client'
@@ -98,10 +100,13 @@ export default async function CalendarPage({
 
   // Today's day check-in (the read /reflections makes) decides whether the
   // evening prompt can show at all; the browser decides when (CheckInPrompt).
-  const [dbEvents, reflection, timeZone] = await Promise.all([
+  // My templates (cybond-specs#31) feed both calendar dialogs; slice 1 offers
+  // them nowhere else, the first run included.
+  const [dbEvents, reflection, timeZone, myTemplates] = await Promise.all([
     getUserEvents(),
     getDayReflection(),
     getViewerTimeZone(),
+    getMyTemplates(),
   ])
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))
@@ -177,6 +182,8 @@ export default async function CalendarPage({
           shareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
           sessionSummaries={sessionSummaries}
           detailViews={detailViews}
+          myTemplates={myTemplates}
+          saveEventAsTemplate={saveEventAsTemplate}
         />
       </div>
     </ViewTransition>
