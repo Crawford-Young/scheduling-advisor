@@ -1,7 +1,7 @@
 'use client'
 
 import * as React from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { BellRing, X } from 'lucide-react'
@@ -28,22 +28,41 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
  * the fab's own 1.5rem inset, lifted with it over a sticky action bar.
  * Hidden while the page marks `data-no-fab` (the chat layout: /chat and a
  * conversation), whose composer or token prompt fills that bottom strip; the
- * fetches go on, so the card is back on the next page.
+ * fetches go on, so the card is back on the next page. `NO_DOCK_SELECTOR` is
+ * the same mark, read in script: change the two together.
  */
+const NO_DOCK_SELECTOR = '[data-no-fab]'
 const DOCK_CLASS =
   '[:root:has([data-no-fab])_&]:hidden inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
 
 /** Which card shows for a due list: the earliest not dismissed on this device. */
 function shownKey(reminders: readonly DueReminder[]): string | undefined {
   const first = reminders.find((r) => !isReminderDismissed(r))
-  return first === undefined ? undefined : `${first.id}@${first.startAt}`
+  return first === undefined ? undefined : reminderKey(first)
 }
 
-/** "Starts at 10:00" or "Started at 10:00", in the viewer's own zone and locale. */
-function whenLabel(startAt: string): string {
-  const start = new Date(startAt)
-  const time = start.toLocaleTimeString([], TIME_FORMAT)
-  return start.getTime() > Date.now() ? `Starts at ${time}` : `Started at ${time}`
+/** The card's identity: a moved event is a new card. */
+function reminderKey(reminder: DueReminder): string {
+  return `${reminder.id}@${reminder.startAt}`
+}
+
+/** Milliseconds from now to an ISO instant; zero or less once it has passed. */
+function msUntil(instant: string): number {
+  return new Date(instant).getTime() - Date.now()
+}
+
+/** The session page a card opens. */
+function sessionHref(reminder: DueReminder): string {
+  return `/sessions/${reminder.id}`
+}
+
+/**
+ * "Starts at 10:00" or "Started at 10:00", in the viewer's own zone and locale.
+ * `started` is the start timer's word: it wins over a clock read a moment early.
+ */
+function whenLabel(startAt: string, started: boolean): string {
+  const time = new Date(startAt).toLocaleTimeString([], TIME_FORMAT)
+  return started || msUntil(startAt) <= 0 ? `Started at ${time}` : `Starts at ${time}`
 }
 
 /** Focus `main` (made focusable without joining the tab order) so focus never drops to body. */
@@ -62,10 +81,14 @@ function focusMain(): void {
  * when others wait, docked at the bottom (`DOCK_CLASS`, hidden on chat) clear of the top bar,
  * the quote line, page header rows, the tab bar and the Cy fab; like a toast
  * it may float over the page's scrolling content. Dismissing or opening it
- * hides it on this device only (`reminder-dismissals`) and moves focus to the
- * next card's dismiss button, or to `main` when none is left; a refetch that
- * removes or replaces the card while focus is in it also hands focus to
- * `main`. A failed fetch shows nothing.
+ * hides it on this device only (`reminder-dismissals`). A dismiss moves focus
+ * to the next card's dismiss button, or to `main` when none is left; an open
+ * holds focus on `main` and lands it there again when the session page
+ * arrives (a session page already showing is treated as a dismiss). A refetch that removes or
+ * replaces the card while focus is in it hands focus to `main`, as does a
+ * route change to a `data-no-fab` page, which hides the card under it.
+ * "Starts at" turns to "Started at" on a timer set for the start. A failed
+ * fetch shows nothing.
  */
 export function SessionReminders(): React.JSX.Element {
   const pathname = usePathname()
@@ -76,9 +99,14 @@ export function SessionReminders(): React.JSX.Element {
   const lastStarted = useRef(0)
   const wrapperRef = useRef<HTMLDivElement>(null)
   const dismissRef = useRef<HTMLButtonElement>(null)
-  const moveFocus = useRef(false)
+  // Where focus goes once a hidden card has left the DOM.
+  const moveFocus = useRef<'next' | 'main' | undefined>(undefined)
+  // The session page an "Open session" is on its way to.
+  const openedHref = useRef<string | undefined>(undefined)
   const shown = useRef<string | undefined>(undefined)
   const focusMainOnChange = useRef(false)
+  // The key of the card whose start timer has fired.
+  const [startedKey, setStartedKey] = useState<string | undefined>(undefined)
 
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++latestRequest.current
@@ -100,6 +128,20 @@ export function SessionReminders(): React.JSX.Element {
     void refresh()
   }, [pathname, refresh])
 
+  // Before paint, while the hidden card's control is still the active element:
+  // a browser drops focus from a `display: none` subtree to `body` soon after.
+  useLayoutEffect(() => {
+    const opened = openedHref.current
+    openedHref.current = undefined
+    const active = document.activeElement
+    const inCard = wrapperRef.current?.contains(active) === true
+    // The opened session's page has arrived: `main` holds it, and the router
+    // moves no focus itself. A control the page focused on its own keeps it.
+    const unclaimed = active === null || active === document.body || active.tagName === 'MAIN'
+    if (pathname === opened && (inCard || unclaimed)) focusMain()
+    else if (inCard && document.querySelector(NO_DOCK_SELECTOR) !== null) focusMain()
+  }, [pathname])
+
   useEffect(() => {
     function refreshUnlessRecent(): void {
       if (Date.now() - lastStarted.current >= EVENT_REFETCH_DEDUPE_MS) void refresh()
@@ -120,22 +162,40 @@ export function SessionReminders(): React.JSX.Element {
   }, [refresh])
 
   useEffect(() => {
-    if (!moveFocus.current) return
-    moveFocus.current = false
-    if (dismissRef.current === null) focusMain()
+    const target = moveFocus.current
+    if (target === undefined) return
+    moveFocus.current = undefined
+    if (target === 'main' || dismissRef.current === null) focusMain()
     else dismissRef.current.focus()
   }, [dismissals])
 
-  function hide(reminder: DueReminder): void {
+  function hide(reminder: DueReminder, focusTarget: 'next' | 'main'): void {
     dismissReminder(reminder)
-    moveFocus.current = true
+    moveFocus.current = focusTarget
     setDismissals((n) => n + 1)
+  }
+
+  /**
+   * Focus waits on `main`, never on the next card (a second Enter would open
+   * the wrong session) and never on `body`, then lands on `main` again when
+   * the session page arrives. A session page already showing gets no route
+   * change, so its open is a dismiss.
+   */
+  function open(reminder: DueReminder): void {
+    const href = sessionHref(reminder)
+    if (pathname === href) {
+      hide(reminder, 'next')
+      return
+    }
+    openedHref.current = href
+    hide(reminder, 'main')
   }
 
   const visible = reminders.filter((r) => !isReminderDismissed(r))
   const current = visible[0]
   const more = visible.length - 1
-  const currentKey = current === undefined ? undefined : `${current.id}@${current.startAt}`
+  const currentKey = current === undefined ? undefined : reminderKey(current)
+  const currentStartAt = current?.startAt
 
   useEffect(() => {
     shown.current = currentKey
@@ -143,6 +203,14 @@ export function SessionReminders(): React.JSX.Element {
     focusMainOnChange.current = false
     focusMain()
   }, [currentKey])
+
+  useEffect(() => {
+    if (currentKey === undefined || currentStartAt === undefined) return
+    const untilStart = msUntil(currentStartAt)
+    if (untilStart <= 0) return
+    const timer = window.setTimeout(() => setStartedKey(currentKey), untilStart)
+    return () => window.clearTimeout(timer)
+  }, [currentKey, currentStartAt])
 
   // The live region is always mounted; the labelled section exists only with
   // a card in it, so there is never an empty landmark.
@@ -153,22 +221,23 @@ export function SessionReminders(): React.JSX.Element {
       className={`pointer-events-none fixed z-40 mx-auto max-w-md ${DOCK_CLASS}`}
     >
       {current !== undefined && (
-        <section aria-label="Session reminders">
+        // Keyed: a focused control of one card is never reused for the next.
+        <section key={currentKey} aria-label="Session reminders">
           <Card className="pointer-events-auto flex items-center gap-3 py-1 pr-1 pl-3 shadow-lg">
             <BellRing className="text-accent-text size-5 shrink-0" aria-hidden="true" />
             <div className="min-w-0 flex-1">
               <p className="text-foreground truncate text-sm font-medium">{current.title}</p>
               <p className="text-muted-foreground text-xs">
-                {whenLabel(current.startAt)}
+                {whenLabel(current.startAt, startedKey === currentKey)}
                 {more > 0 && <span> · +{more} more</span>}
               </p>
             </div>
             <Button asChild size="sm" className="min-h-11 shrink-0">
               {/* The name starts with the visible text (WCAG 2.5.3, label in name). */}
               <Link
-                href={`/sessions/${current.id}`}
+                href={sessionHref(current)}
                 aria-label={`Open session: ${current.title}`}
-                onClick={() => hide(current)}
+                onClick={() => open(current)}
               >
                 Open session
               </Link>
@@ -177,7 +246,7 @@ export function SessionReminders(): React.JSX.Element {
               ref={dismissRef}
               type="button"
               aria-label={`Dismiss reminder: ${current.title}`}
-              onClick={() => hide(current)}
+              onClick={() => hide(current, 'next')}
               className="text-muted-foreground hover:text-foreground hover:bg-muted focus-visible:ring-ring flex size-11 shrink-0 items-center justify-center rounded-md transition-colors focus-visible:ring-2 focus-visible:outline-none"
             >
               <X className="size-4" aria-hidden="true" />
