@@ -28,7 +28,9 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The suite (500+ tests on 2 workers) runs about 19 minutes; 20 left no
+    # headroom and cancelled green runs.
+    timeout-minutes: 30
     needs: check
     # Preinstalled browsers; `playwright install` hangs reproducibly on the
     # bare runner after the chromium download completes. Tag must match the
