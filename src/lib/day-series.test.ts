@@ -120,7 +120,8 @@ describe('deriveDaySeries across a DST change (America/New_York)', () => {
     process.env['TZ'] = 'America/New_York'
   })
   afterAll(() => {
-    process.env['TZ'] = ORIGINAL_TZ
+    if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+    else process.env['TZ'] = ORIGINAL_TZ
   })
 
   function span(month: number, day: number, endHour: number, endMinute = 0): DayCreateRequest {

@@ -178,6 +178,17 @@ const TARGETS = {
   ],
 }
 
+/**
+ * A moved row's end (#393): the wall-clock end when it is after the new start,
+ * else the new start plus the length as real time. A new start in a skipped
+ * hour resolves an hour later, at or past the wall-clock end.
+ */
+function movedEnd(zone: string, shift: number, length: number): unknown {
+  const start = wallClockShifted('events.startAt', zone, shift)
+  const end = wallClockShifted('events.startAt', zone, shift + length)
+  return expect.objectContaining({ op: 'sql', values: [end, start, end, start, length] })
+}
+
 /** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
 function wallClockShifted(column: string, zone: string, secs: number): unknown {
   return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
@@ -293,14 +304,7 @@ describe('updateSeriesOccurrences — time', () => {
     expect(start.values).toEqual(['events.startAt', 'America/New_York', HOUR_S, 'America/New_York'])
     // End: the row's own wall clock plus the shift and the edited event's new
     // wall-clock length (1.5 h), resolved in the series' zone (#393).
-    const end = set.endAt as { text: string; values: unknown[] }
-    expect(end.text).toBe(start.text)
-    expect(end.values).toEqual([
-      'events.startAt',
-      'America/New_York',
-      HOUR_S + HOUR_S * 1.5,
-      'America/New_York',
-    ])
+    expect(set.endAt).toEqual(movedEnd('America/New_York', HOUR_S, HOUR_S * 1.5))
     // A moved start re-arms each reminder; allDay was not sent, so it stays.
     expect(set.reminderSentAt).toBeNull()
     expect(set).not.toHaveProperty('allDay')
@@ -390,7 +394,7 @@ describe('updateSeriesOccurrences — time', () => {
         [SPRING_0100, SPRING_0300],
       )
       expect(set.startAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S))
-      expect(set.endAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S + HOUR_S * 2))
+      expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S * 2))
       expect(rule).toMatchObject({ startMinutes: 120, durationMin: 120 })
     })
 
@@ -401,8 +405,22 @@ describe('updateSeriesOccurrences — time', () => {
         [FALL_0100, FALL_0200],
       )
       expect(set.startAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S))
-      expect(set.endAt).toEqual(wallClockShifted('events.startAt', ZONE, HOUR_S + HOUR_S))
+      expect(set.endAt).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S))
       expect(rule).toMatchObject({ startMinutes: 120, durationMin: 60 })
+    })
+
+    it('a move into the skipped hour never ends a row at or before its new start', async () => {
+      // Stored 01:30–02:00 → moved to 03:30–04:00 EDT reads as +1 h on rows off
+      // the change night; on it, 01:30 + 1 h is the skipped 02:30, which
+      // Postgres resolves to 03:30 EDT, past the 03:00 wall-clock end. The end
+      // must fall back to the new start plus the length as real time.
+      const { set } = await edit(
+        ['2026-03-07T06:30:00.000Z', '2026-03-07T07:00:00.000Z'],
+        ['2026-03-07T07:30:00.000Z', '2026-03-07T08:00:00.000Z'],
+      )
+      const end = set.endAt as { text: string; values: unknown[] }
+      expect(end.text).toBe('CASE WHEN ? > ? THEN ? ELSE ? + make_interval(secs => ?) END')
+      expect(end).toEqual(movedEnd(ZONE, HOUR_S, HOUR_S / 2))
     })
 
     it('keeps the real length when the repeated hour makes the wall clock run backwards', async () => {

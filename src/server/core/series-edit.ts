@@ -159,9 +159,14 @@ export async function updateSeriesOccurrencesFor(
         // The end is the start's wall clock plus the length, on the wall clock.
         time = { endAt: wallClockShifted(events.startAt, zone, length) }
       } else {
+        const newStart = wallClockShifted(events.startAt, zone, shift)
+        const wallEnd = wallClockShifted(events.startAt, zone, shift + length)
         time = {
-          startAt: wallClockShifted(events.startAt, zone, shift),
-          endAt: wallClockShifted(events.startAt, zone, shift + length),
+          startAt: newStart,
+          // A new start in a spring-forward's skipped hour resolves an hour
+          // later, at or past the wall-clock end: that row keeps the length as
+          // real time, like generation's `slotEnd`.
+          endAt: sql`CASE WHEN ${wallEnd} > ${newStart} THEN ${wallEnd} ELSE ${newStart} + make_interval(secs => ${length}) END`,
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }

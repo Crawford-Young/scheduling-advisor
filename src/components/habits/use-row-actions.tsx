@@ -312,6 +312,7 @@ const DELETE_SERIES_FIXED_LINE = 'This series is fixed.'
 const SERIES_REQUIRES_RECURRENCE_MESSAGE = 'A series must repeat — choose a repeat option'
 
 const MINUTES_PER_HOUR = 60
+const MS_PER_MINUTE = 60_000
 /** Convert a 0-based `Date#getMonth()`-style index to a 1-based calendar month. */
 const MONTH_OFFSET = 1
 // A fixed LEAP year used as the anchor-date reference for monthly-day-of-month
@@ -442,7 +443,13 @@ function buildSeriesAnchor(series: SeriesActionsRow): {
   const start = new Date(year, month, day, hours, minutes)
   // `durationMin` is wall-clock minutes (#393): the end is the start's local
   // time plus that, never real minutes, which read an hour off on a DST day.
-  const end = new Date(year, month, day, hours, minutes + series.durationMin)
+  const wallEnd = new Date(year, month, day, hours, minutes + series.durationMin)
+  // A start in a spring-forward's skipped hour resolves an hour later, at or
+  // past that end: the slot then keeps its length as real time.
+  const end =
+    wallEnd.getTime() > start.getTime()
+      ? wallEnd
+      : new Date(start.getTime() + series.durationMin * MS_PER_MINUTE)
   return { startAt: start.toISOString(), endAt: end.toISOString() }
 }
 
@@ -543,7 +550,12 @@ export function useSeriesActions({
     const end = values.endAt ? new Date(values.endAt) : start
     const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
     // The length as shown, on the local clock (#393), like `toSeriesSubmitInput`.
-    const durationMin = Math.round(localWallClockMinutes(start.toISOString(), end.toISOString()))
+    // An end in a fall-back's repeated hour can read at or before its start;
+    // that keeps the real length.
+    const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
+    const durationMin = Math.round(
+      wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
+    )
     // While a fixed series STAYS fixed its Repeat and time are read-only, so the
     // rule is not sent (updateSeries refuses a rule change on a fixed series) —
     // and nothing is lost: switching Fixed back on in the dialog restores the
