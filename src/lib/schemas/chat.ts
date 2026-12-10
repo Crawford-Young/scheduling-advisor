@@ -5,4 +5,8 @@ import { z } from 'zod'
 export const chatRequestSchema = z.object({
   messages: z.array(z.object({ role: z.literal('user'), content: z.string() })).min(1),
   conversationId: z.uuid(),
+  // The AI SDK's request trigger: 'regenerate-message' is a Retry, which
+  // resends a user turn that may already be stored (#334, #353). Optional, so
+  // a client from before it was sent still works.
+  trigger: z.enum(['submit-message', 'regenerate-message']).optional(),
 })

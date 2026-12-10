@@ -89,13 +89,15 @@ export function ChatSurface({
         api: CHAT_API_ROUTE,
         body: { conversationId },
         // Only the newest turn (the user's) goes on the wire: the route keeps the
-        // history itself and refuses any role but user (#332, #274).
-        prepareSendMessagesRequest: ({ messages: outgoing, body }) => ({
+        // history itself and refuses any role but user (#332, #274). The
+        // trigger tells a Retry, whose resent turn is stored once (#334, #353).
+        prepareSendMessagesRequest: ({ messages: outgoing, body, trigger }) => ({
           body: {
             ...body,
             messages: outgoing
               .slice(-1)
               .map((m) => ({ role: m.role, content: extractText(m.parts) })),
+            trigger,
           },
         }),
       }),

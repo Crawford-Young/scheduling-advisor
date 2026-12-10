@@ -22,6 +22,24 @@ describe('chatRequestSchema', () => {
       }).success,
     ).toBe(false)
   })
+  // #334, #353: the AI SDK's request trigger rides along, so the route can tell a Retry.
+  it.each(['submit-message', 'regenerate-message'])('accepts the %s trigger', (trigger) => {
+    const parsed = chatRequestSchema.safeParse({
+      messages: msg,
+      conversationId: crypto.randomUUID(),
+      trigger,
+    })
+    expect(parsed.success && parsed.data.trigger).toBe(trigger)
+  })
+  it('rejects any other trigger', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: msg,
+        conversationId: crypto.randomUUID(),
+        trigger: 'resume-stream',
+      }).success,
+    ).toBe(false)
+  })
   it('rejects a non-user turn anywhere in the request, not only the last', () => {
     expect(
       chatRequestSchema.safeParse({
