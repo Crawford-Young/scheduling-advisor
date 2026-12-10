@@ -106,6 +106,15 @@ export function notLinked(): SQL {
 }
 
 /**
+ * The complement of `notLinked()`: the condition of an `events` statement that
+ * keeps only the rows a link points at, the rows a rule edit's DELETE spares
+ * (src/server/core/series.ts counts them for the edit dialog, #481).
+ */
+export function linked(): SQL {
+  return exists(linkToEvent())
+}
+
+/**
  * Where the rows `notLinked()` keeps out of a rule edit's DELETE stand: the
  * start instants (epoch ms) of `seriesId`'s pending events after `after` that
  * a link points at, `userId`'s only. The edit's plan reads those rows as

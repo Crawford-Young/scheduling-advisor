@@ -51,6 +51,8 @@ const test = base.extend<{ readonly keptUser: KeptFixedUser }>({
 
 const DAY_MS = 86_400_000
 const MINUTE_MS = 60_000
+/** The edit form counts Google-linked rows too, so it drops "fixed" (#481). */
+const EDIT_KEPT_LINE = '1 occurrence is kept.'
 const KEPT_LINE = '1 fixed occurrence is kept.'
 // The rule edit: the start moves an hour earlier, so a rebuilt slot on the
 // kept occurrence's day would sit beside it, not on its instant.
@@ -87,7 +89,7 @@ function seriesTableRow(page: Page): Locator {
   return page.locator('table tbody tr').filter({ hasText: KEPT_FIXED_TITLE })
 }
 
-test('a rule edit says one fixed occurrence is kept, and keeps it alone on its day', async ({
+test('a rule edit says one occurrence is kept, and keeps it alone on its day', async ({
   page,
   keptUser,
 }) => {
@@ -97,9 +99,9 @@ test('a rule edit says one fixed occurrence is kept, and keeps it alone on its d
   const dialog = page.getByRole('dialog', { name: 'Edit event' })
   await expect(dialog).toBeVisible({ timeout: SETTLE_TIMEOUT_MS })
   const line = dialog.getByTestId('kept-fixed-line')
-  await expect(line).toHaveText(KEPT_LINE)
+  await expect(line).toHaveText(EDIT_KEPT_LINE)
   const save = dialog.getByRole('button', { name: 'Save' })
-  await expect(save).toHaveAccessibleDescription(KEPT_LINE)
+  await expect(save).toHaveAccessibleDescription(EDIT_KEPT_LINE)
 
   const startHour = dialog.getByRole('spinbutton', { name: 'Start time hour' })
   await startHour.fill(String(EDITED_START_HOUR))

@@ -4,6 +4,7 @@ import {
   createSeriesSchema,
   updateSeriesSchema,
   deleteSeriesSchema,
+  keptFixedOccurrencesSchema,
   createDaySeriesSchema,
   canonicalSeriesTimeZone,
 } from '@/lib/schemas/series'
@@ -590,5 +591,27 @@ describe('series schemas — details', () => {
       updateSeriesSchema.safeParse({ id, details: [{ id: 'a', kind: 'note', text: '   ' }] })
         .success,
     ).toBe(false)
+  })
+})
+
+describe('keptFixedOccurrencesSchema (#481)', () => {
+  it.each(['edit', 'delete'])('accepts the %s kind', (kind) => {
+    const id = crypto.randomUUID()
+    expect(keptFixedOccurrencesSchema.safeParse({ id, kind })).toMatchObject({
+      success: true,
+      data: { id, kind },
+    })
+  })
+
+  it('requires a known kind, a uuid and no other key', () => {
+    const id = crypto.randomUUID()
+    for (const input of [
+      { id },
+      { id, kind: 'wipe' },
+      { id: 'nope', kind: 'edit' },
+      { id, kind: 'edit', userId: 'user-a' },
+    ]) {
+      expect(keptFixedOccurrencesSchema.safeParse(input).success).toBe(false)
+    }
   })
 })
