@@ -611,6 +611,51 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
     })
 
+    // #390: the turn is already marked settled when the charge is worked out,
+    // so a throw there must not lose the charge, and must not go unlogged.
+    describe('a settle step that throws (#390)', () => {
+      const errorLogs = (message: string): unknown[] =>
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === message)
+          .map(([fields]) => fields)
+
+      it('a step whose usage cannot be weighed is logged by name, and the rest is still charged', async () => {
+        // No inputTokenDetails: weighing this step throws a TypeError.
+        await abortUnsettledTurn([
+          { usage: STEP_USAGE, finishReason: 'tool-calls' },
+          { usage: { outputTokens: 50 }, finishReason: 'tool-calls' },
+        ])
+        expect(errorLogs('Failed to weigh a cancelled step — step not charged')).toEqual([
+          { errorName: 'TypeError' },
+        ])
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      })
+
+      it('an after() that throws is logged by name, and the charge still runs', async () => {
+        model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+        await runTurn()
+        vi.mocked(after).mockImplementationOnce(() => {
+          throw new RangeError('after outside a request scope: secret detail')
+        })
+        const onAbort = vi.mocked(streamText).mock.calls[0]![0].onAbort
+        expect(() =>
+          onAbort?.({
+            callId: 'x',
+            steps: [{ usage: STEP_USAGE, finishReason: 'tool-calls' }],
+          } as never),
+        ).not.toThrow()
+        await vi.waitFor(() => expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID))
+        expect(errorLogs('Failed to register cancelled-turn settle with after()')).toEqual([
+          { errorName: 'RangeError' },
+        ])
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      })
+    })
+
     // #358: a client that stops reading, so the response backs up, and then
     // leaves. With no read pending the SDK ends through its cancel() path,
     // where neither onEnd nor onAbort runs; the route settles the turn there,
