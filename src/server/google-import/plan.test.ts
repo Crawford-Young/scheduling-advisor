@@ -273,6 +273,13 @@ describe('planSync: first sync', () => {
     })
   })
 
+  it('tells the new series where the override it inserts stands, so none lands beside it (#475)', () => {
+    const [generation] = plan.generations
+    expect([...generation!.keptStartAtMs].map((ms) => new Date(ms).toISOString())).toEqual([
+      '2027-01-13T23:00:00.000Z',
+    ])
+  })
+
   it('makes unsupported masters fallback links and imports their instances as plain events', () => {
     expect(linkOf(plan, 'teamsync0001')).toMatchObject({
       kind: 'fallback',
@@ -638,6 +645,80 @@ describe('planSync: Google changes', () => {
     expect(linkOf(plan, 'gym0001_x')).toMatchObject({ kind: 'cancelled', originalStartAt: null })
   })
 
+  describe('a rebuild leaves each linked row of the series its instant (#475)', () => {
+    const LEGS = 'gym0001_20270115T120000Z'
+    const at = (iso: string): Date => new Date(iso)
+    const master = link('gym0001', { kind: 'series', seriesId: 's1' })
+    const override = (id: string, eventId: string, slot: string): LinkRow =>
+      link(id, {
+        kind: 'override',
+        eventId,
+        recurringEventId: 'gym0001',
+        originalStartAt: at(slot),
+      })
+    const cancelGone: GoogleEvent = {
+      id: 'gone',
+      etag: '"gone2"',
+      status: 'cancelled',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-20T12:00:00Z' },
+    }
+    const rows = map([
+      // A linked row no item touches: it stays where it stands.
+      ['ov', event('ov', { seriesId: 's1', startAt: at('2027-01-13T23:00:00Z') })],
+      // A linked row Google cancels in this run: the batch deletes it.
+      ['ov-gone', event('ov-gone', { seriesId: 's1', startAt: at('2027-01-20T13:00:00Z') })],
+      // A loose row (the clear removes it), and another series' linked row.
+      ['loose', event('loose', { seriesId: 's1', startAt: at('2027-01-18T12:00:00Z') })],
+      ['other', event('other', { seriesId: 's2', startAt: at('2027-01-19T12:00:00Z') })],
+    ])
+    const starts = (p: ReturnType<typeof planSync>): string[] =>
+      [...p.generations[0]!.keptStartAtMs].map((ms) => new Date(ms).toISOString()).sort()
+
+    it('where a kept row stands, where Google moves an override, and none a cancel deletes', () => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [...INCREMENTAL.filter((i) => i.id!.startsWith('gym')), cancelGone],
+          links: map<LinkRow>([
+            ['gym0001', master],
+            ['kept', override('kept', 'ov', '2027-01-13T12:00:00Z')],
+            ['gone', override('gone', 'ov-gone', '2027-01-20T12:00:00Z')],
+            [LEGS, override(LEGS, 'ov15', '2027-01-15T12:00:00Z')],
+            ['elsewhere', link('elsewhere', { eventId: 'other' })],
+          ]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: new Map([
+            ...rows,
+            ['ov15', event('ov15', { seriesId: 's1', startAt: at('2027-01-15T12:00:00Z') })],
+          ]),
+        }),
+      )
+      expect(p.generations).toMatchObject([{ rebuild: true, series: { id: 's1' } }])
+      expect(p.eventDeletes).toEqual(['ov-gone'])
+      // The legs override moves from 12:00Z to 12:30Z in the same batch.
+      expect(starts(p)).toEqual(['2027-01-13T23:00:00.000Z', '2027-01-15T12:30:00.000Z'])
+    })
+
+    it('where an override the same run inserts stands', () => {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: INCREMENTAL.filter((i) => i.id!.startsWith('gym')),
+          links: map<LinkRow>([
+            ['gym0001', master],
+            ['kept', override('kept', 'ov', '2027-01-13T12:00:00Z')],
+          ]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: rows,
+        }),
+      )
+      const legs = linkOf(p, LEGS)!
+      expect(p.eventInserts.find((e) => e.id === legs.eventId)).toMatchObject({ seriesId: 's1' })
+      expect(starts(p)).toEqual(['2027-01-13T23:00:00.000Z', '2027-01-15T12:30:00.000Z'])
+    })
+  })
+
   it('updates a live override, keeps a fixed slot (suppressed override), and detaches a fixed override', () => {
     const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
     const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!
@@ -900,18 +981,35 @@ describe('generationOptions and withGenerations', () => {
   const series = seriesRow('s1')
   const window = ruleEditWindow(NOW, series)
   const skipStartAtMs = new Set([1])
+  const keptStartAtMs = new Set([2])
 
   it('a new series skips fixed days and Google slots; a rebuild also replaces its loose rows', () => {
-    expect(generationOptions({ series, window, skipStartAtMs, rebuild: false }, NOW)).toEqual({
-      skipFixedDays: true,
-      skipStartAtMs,
-    })
-    expect(generationOptions({ series, window, skipStartAtMs, rebuild: true }, NOW)).toEqual({
+    const none = new Set<number>()
+    expect(
+      generationOptions(
+        { series, window, skipStartAtMs, keptStartAtMs: none, rebuild: false },
+        NOW,
+      ),
+    ).toEqual({ skipFixedDays: true, skipStartAtMs })
+    expect(
+      generationOptions({ series, window, skipStartAtMs, keptStartAtMs: none, rebuild: true }, NOW),
+    ).toEqual({
       skipFixedDays: true,
       skipStartAtMs,
       skipStartedDay: true,
-      replacing: { after: NOW, keepFixed: true },
+      replacing: { after: NOW, keepFixed: true, keptStartAtMs: none },
     })
+  })
+
+  it('leaves the instants of the linked rows the batch keeps to them, in both shapes (#475)', () => {
+    // A rebuild reads those rows as removed, as the series clear spares them.
+    expect(
+      generationOptions({ series, window, skipStartAtMs, keptStartAtMs, rebuild: true }, NOW),
+    ).toMatchObject({ skipStartAtMs, replacing: { after: NOW, keepFixed: true, keptStartAtMs } })
+    // A new series has no rows to read: its kept ones are the overrides the batch inserts.
+    expect(
+      generationOptions({ series, window, skipStartAtMs, keptStartAtMs, rebuild: false }, NOW),
+    ).toEqual({ skipFixedDays: true, skipStartAtMs: new Set([1, 2]) })
   })
 
   it('appends the generated rows and stores each series mark on its insert or update', () => {

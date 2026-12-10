@@ -136,6 +136,12 @@ export interface SeriesGeneration {
   readonly window: GenerationWindow
   /** Slots Google does not hold: EXDATEs, cancelled and moved instances (epoch ms). */
   readonly skipStartAtMs: ReadonlySet<number>
+  /**
+   * Where the series' linked rows stand once the batch has run (epoch ms): the
+   * rows the series clear spares, moved as this run moves them, and the
+   * overrides it inserts (#475). Each takes its own instant.
+   */
+  readonly keptStartAtMs: ReadonlySet<number>
   /** A changed rule: the series' upcoming loose occurrences are replaced by the batch. */
   readonly rebuild: boolean
 }
@@ -162,15 +168,25 @@ export function matchKey(title: string, startAt: Date): string {
 
 /**
  * The generation options of one planned series. Every import skips a day the
- * person fixed and the slots Google does not hold; a rebuild plans as the
- * batch's series clear will leave the rows (only fixed ones are kept: a linked
- * override's own slot is already a skip slot) and skips a day already started,
- * as a rule edit does (src/server/core/series.ts).
+ * person fixed, the slots Google does not hold, and the instants of the
+ * series' linked rows (#475). A rebuild plans as the batch's series clear will
+ * leave the rows: it reads every loose one as removed, keeps the fixed ones,
+ * and is told where the linked ones the clear spares stand
+ * (`replacing.keptStartAtMs`, as a rule edit is, src/server/core/series.ts);
+ * it also skips a day already started. A new series has no rows to read: its
+ * linked ones are the overrides the batch inserts, skipped by their instants.
  */
 export function generationOptions(generation: SeriesGeneration, now: Date): GenerationOptions {
-  const base = { skipFixedDays: true, skipStartAtMs: generation.skipStartAtMs }
-  if (!generation.rebuild) return base
-  return { ...base, skipStartedDay: true, replacing: { after: now, keepFixed: true } }
+  const { skipStartAtMs, keptStartAtMs } = generation
+  if (!generation.rebuild) {
+    return { skipFixedDays: true, skipStartAtMs: new Set([...skipStartAtMs, ...keptStartAtMs]) }
+  }
+  return {
+    skipFixedDays: true,
+    skipStartAtMs,
+    skipStartedDay: true,
+    replacing: { after: now, keepFixed: true, keptStartAtMs },
+  }
 }
 
 /** The plan with each series' generated rows appended and its mark stored. */
@@ -557,6 +573,12 @@ export function planSync(state: SyncState): SyncPlan {
     }
   }
 
+  /**
+   * The series sync.ts plans, each told where its linked rows stand at the end
+   * of the run (`keptStarts`), when every item has been applied.
+   */
+  const generations: Omit<SeriesGeneration, 'keptStartAtMs'>[] = []
+
   /** Asks sync.ts for a series' occurrences over the rule-edit window, skipping Google's missing slots. */
   const generate = (
     series: SeriesRow,
@@ -564,7 +586,7 @@ export function planSync(state: SyncState): SyncPlan {
     mapped: MappedGoogleSeries,
     rebuild: boolean,
   ): void => {
-    plan.generations.push({
+    generations.push({
       series: { ...series, generatedThrough: null },
       window: ruleEditWindow(now, series),
       skipStartAtMs: skipSlots(masterId, mapped),
@@ -863,6 +885,35 @@ export function planSync(state: SyncState): SyncPlan {
     }
   }
 
+  /**
+   * Where `seriesId`'s linked rows stand once the batch has run (#475): every
+   * pending row a link points at, which the series clear spares (as
+   * `notLinked()` does), unless this run deletes it, at the start this run moves it to; and
+   * every override this run inserts into the series. The plan of a series
+   * reads the rows as removed, so it is told these instants and puts no new
+   * occurrence on one.
+   */
+  const keptStarts = (seriesId: string): Set<number> => {
+    const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
+    const kept = new Set<number>()
+    for (const link of state.links.values()) {
+      const event = link.eventId === null ? undefined : state.events.get(link.eventId)
+      if (event?.seriesId !== seriesId || event.status !== 'pending') continue
+      if (plan.eventDeletes.includes(event.id)) continue
+      const startAt = moved.get(event.id) ?? event.startAt
+      if (startAt) kept.add(startAt.getTime())
+    }
+    for (const row of plan.eventInserts) {
+      if (row.seriesId === seriesId && row.startAt) kept.add(row.startAt.getTime())
+    }
+    return kept
+  }
+
   plan.links.push(...written.values())
-  return { ...plan, summary: { ...counts }, unknownKinds }
+  return {
+    ...plan,
+    generations: generations.map((g) => ({ ...g, keptStartAtMs: keptStarts(g.series.id) })),
+    summary: { ...counts },
+    unknownKinds,
+  }
 }
