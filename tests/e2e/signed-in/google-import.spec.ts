@@ -234,7 +234,7 @@ for (const theme of THEMES) {
     const note = edit.getByTestId('google-import-note')
     await expect(note).toBeVisible()
     await expect(note).toContainText('Imported from Google Calendar')
-    const fixedSwitch = edit.getByRole('switch', { name: 'Fixed', exact: true })
+    const fixedSwitch = edit.getByRole('switch', { name: "Fixed (can't be moved)", exact: true })
     await expect(fixedSwitch).toHaveAccessibleDescription(/Imported from Google Calendar/)
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
