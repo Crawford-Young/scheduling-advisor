@@ -7,13 +7,15 @@
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
 // `safeGenerateEvents()`, the series CRUD actions (`src/server/actions/series.ts`,
 // A4) and the Google import sync (plain, server-only, src/server/google-import)
-// may call in.
+// may call in. The sweep's own write lives in `src/server/guarded-generation.ts`,
+// plain and import-only for the same reason.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { importedSkipSlots } from '@/server/google-import/skip-slots'
+import { writeGuardedGeneration } from '@/server/guarded-generation'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -73,8 +75,12 @@ export interface GenerationOptions {
  * (`generatedThrough`) via `nextGeneratedThrough` — even when zero seeds are
  * due, so a fully-elapsed or between-occurrence series' mark still tracks
  * forward (or pins at `until`) and a repeat sweep at the same instant is
- * idempotent. Shared by the series CRUD actions (immediate, single series —
- * `src/server/actions/series.ts`, A4) and the bulk sweep below.
+ * idempotent. Called by the series creates (immediate, single series —
+ * `src/server/core/series.ts`), on a row no one else can have edited yet. Its
+ * INSERT and its id-only mark UPDATE are unconditional, so it must NOT run on
+ * a row read earlier that an edit could have changed since: the bulk sweep
+ * below plans with the same reads and writes through `writeGuardedGeneration`
+ * instead (#386).
  *
  * Dedupe guard: an existing PENDING event within the window counts as
  * "already generated" when it carries this series' `seriesId`. (The old
@@ -226,17 +232,34 @@ export async function planSeriesGeneration(
  * never a server action; `safeGenerateEvents`
  * (`src/server/actions/event-generation.ts`) resolves the session and is the
  * only client-reachable caller.
+ *
+ * Each series is written by ONE statement conditional on the row read here
+ * (`writeGuardedGeneration`, #386). A rule edit that lands after this read
+ * replaces the rule, the mark and the future occurrences in its own batch; an
+ * unconditional write planned from the old row would then put old-rule
+ * occurrences beside the new ones. A series that changed gets nothing from
+ * this sweep, mark included, and the next sweep reads it afresh. The same
+ * condition stops two sweeps that read the same row from both inserting.
  */
 export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
+  const window = resolveGenerationWindow(now)
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
   const skipSlots = await importedSkipSlots(userId)
 
   let total = 0
   for (const series of rows) {
-    total += await generateEventsForSeries(series, now, undefined, {
+    const plan = await planSeriesGeneration(series, now, window, {
       skipStartAtMs: skipSlots.get(series.id),
     })
+    const written = await writeGuardedGeneration(series, plan)
+    if (!written.claimed) {
+      logger.info(
+        { userId, seriesId: series.id },
+        'Series generation skipped: the series changed since the sweep read it',
+      )
+    }
+    total += written.inserted
   }
 
   logger.info({ userId, series: rows.length, generated: total }, 'Events generation swept')
