@@ -1,4 +1,4 @@
-import { type NextRequest } from 'next/server'
+import { after, type NextRequest } from 'next/server'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { users, messages, conversations } from '@/db/schema'
@@ -38,6 +38,9 @@ const INTERRUPTED_FINISH_REASON = 'interrupted'
 // The cut step of a cancelled turn has no usage; its delivered text is
 // charged as output at about this many characters per token, rounded down.
 const CHARS_PER_ESTIMATED_TOKEN = 4
+// A refused or failed step is a reply the user never got: never charged.
+const unpaidFinish = (finishReason: string): boolean =>
+  finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
 
 // Cache weighting only; the caller applies the tier multiplier and the single
 // Math.ceil. v7 usage carries the cache-class split in inputTokenDetails;
@@ -142,7 +145,9 @@ export async function POST(req: NextRequest): Promise<Response> {
   // dropped before the SDK records it, so it is never charged twice (#354).
   let stepChars = 0
   // The SDK ends a turn through onEnd or onAbort, never both; a turn still
-  // settles once, so no second callback can store or charge it again.
+  // settles once, so no second callback can store or charge it again. A
+  // disconnect while the client has stopped reading (backpressure) takes the
+  // SDK's cancel path instead, where neither runs: no charge and no log.
   let settled = false
   const settle = (): boolean => {
     if (settled) return false
@@ -191,15 +196,20 @@ export async function POST(req: NextRequest): Promise<Response> {
       logger.error({ error }, 'streamText error')
     },
     // #354: the user cancelled. Completed steps are charged their exact
-    // weighted usage; the cut step has none, so its delivered text is charged
+    // weighted usage, except a refused or failed one (#275, #335), which is
+    // only logged; the cut step has none, so its delivered text is charged
     // as output only, floor(chars / 4) tokens. No input is charged for it, so
-    // this may under-charge but never over-charges. Nothing is stored.
-    onAbort: async ({ steps }) => {
+    // this may under-charge but never over-charges. Nothing is stored. The
+    // response is already cancelled, so a serverless function may freeze: the
+    // work goes to after() as a promise, registered before any await.
+    onAbort: ({ steps }) => {
       if (!settle()) return
       const cutStepChars = stepChars
       const cutStepOutputTokens = Math.floor(cutStepChars / CHARS_PER_ESTIMATED_TOKEN)
       const rawWeighted =
-        steps.reduce((sum, step) => sum + weighUsage(step.usage), 0) +
+        steps
+          .filter((step) => !unpaidFinish(step.finishReason))
+          .reduce((sum, step) => sum + weighUsage(step.usage), 0) +
         computeWeightedTokens({
           promptTokens: 0,
           completionTokens: cutStepOutputTokens,
@@ -207,23 +217,26 @@ export async function POST(req: NextRequest): Promise<Response> {
           cacheWriteTokens: 0,
         })
       const total = Math.ceil(rawWeighted * tierConfig.multiplier)
-      logger.info(
-        {
-          completedStepUsage: steps.map((step) => step.usage),
-          weighted: total,
-          tier: tierConfig.tier,
-          mode: mode.name,
-          refused: false,
-          failed: false,
-          aborted: true,
-          estimated: true,
-          cutStepChars,
-          cutStepOutputTokens,
-        },
-        'chat token usage',
-      )
-      if (total > 0) await charge(total)
-      await bumpExpiry()
+      const settleAbort = async (): Promise<void> => {
+        logger.info(
+          {
+            completedStepUsage: steps.map((step) => step.usage),
+            weighted: total,
+            tier: tierConfig.tier,
+            mode: mode.name,
+            refused: false,
+            failed: false,
+            aborted: true,
+            estimated: true,
+            cutStepChars,
+            cutStepOutputTokens,
+          },
+          'chat token usage',
+        )
+        if (total > 0) await charge(total)
+        await bumpExpiry()
+      }
+      after(settleAbort())
     },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
       if (!settle()) return

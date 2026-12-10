@@ -4,7 +4,7 @@
 // in responseMessages) and that such a turn is neither stored nor charged,
 // and that no provider error text reaches the browser.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { NextRequest } from 'next/server'
+import { NextRequest, after } from 'next/server'
 import type { MockLanguageModelV4 } from 'ai/test'
 
 // The provider stream part type, read off the mock model (no direct
@@ -40,6 +40,15 @@ const { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT } 
     client: new AbortController(),
   }
   return { mockInsertValues, mockInsert, mockSelect, mockConvWhere, model, ABORT }
+})
+
+// Work the route hands to next/server's after(), held so a test can await it.
+const { afterTasks } = vi.hoisted(() => ({ afterTasks: [] as unknown[] }))
+
+// after() needs a live request scope; the stub only collects what it is given.
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: vi.fn((task: unknown) => afterTasks.push(task)) }
 })
 
 vi.mock('@/auth', () => ({ auth: vi.fn() }))
@@ -148,8 +157,11 @@ async function runTurn(): Promise<string> {
       headers: { 'content-type': 'application/json' },
     }),
   )
-  // Draining the body drives the stream to its end, onEnd included.
-  return res.text()
+  // Draining the body drives the stream to its end, onEnd included; then the
+  // work handed to after() runs to its end too.
+  const body = await res.text()
+  await Promise.all(afterTasks)
+  return body
 }
 
 function assistantInserts(): unknown[] {
@@ -162,6 +174,7 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     model.calls = 0
+    afterTasks.length = 0
   })
 
   describe('a provider error after some text', () => {
@@ -348,6 +361,22 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         unknown
       >
 
+    const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    // A first call that throws never settles the turn, so onAbort can be fired
+    // here with recorded steps. after() must hold the work as soon as onAbort
+    // returns, before anything is awaited; then that work runs to its end.
+    const abortUnsettledTurn = async (steps: object[]): Promise<unknown> => {
+      model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+      await runTurn()
+      const returned = vi.mocked(streamText).mock.calls[0]![0].onAbort?.({
+        callId: 'x',
+        steps,
+      } as never)
+      expect(after).toHaveBeenCalledWith(expect.any(Promise))
+      await Promise.all(afterTasks)
+      return returned
+    }
+
     it('after a completed step, before the next sends text: the exact step usage only', async () => {
       model.plan = [
         { parts: toolStep(USAGE) },
@@ -427,6 +456,87 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(assistantInserts()).toEqual([])
     })
 
+    it('counts only text-delta characters in the cut step, not reasoning or tool input', async () => {
+      const delivered = 'Here it is: ' // 12 chars -> 3 tokens
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'reasoning-start', id: 'r1' },
+            { type: 'reasoning-delta', id: 'r1', delta: 'Weighing the week ahead first.' },
+            { type: 'reasoning-end', id: 'r1' },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: delivered },
+            { type: 'text-end', id: 't1' },
+            { type: 'tool-input-start', id: 'c1', toolName: 'showLifeBalance' },
+            { type: 'tool-input-delta', id: 'c1', delta: '{"categories":[{"label":"Work"' },
+            ABORT,
+          ],
+        },
+      ]
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 3)
+      expect(usageLog()).toMatchObject({ cutStepChars: delivered.length, cutStepOutputTokens: 3 })
+    })
+
+    it('ceils the weighted total once across steps, not once per step', async () => {
+      mockConvWhere.mockResolvedValueOnce([{ model: 'opus' }])
+      const cached = { ...USAGE, inputTokens: { ...USAGE.inputTokens, total: 1002, cacheRead: 2 } }
+      model.plan = [
+        { parts: toolStep(cached) },
+        { parts: toolStep(cached) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      // Each step: 1000 + 2 * 0.1 + 200 = 1200.2, x2 (Opus) = 2400.4.
+      // Ceiled once: 4800.8 -> 4801. Ceiled per step it would be 2401 + 2401 = 4802.
+      expect(model.calls).toBe(3)
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 4801)
+    })
+
+    // #275 and #335: a refused or failed step is never charged; its usage is
+    // still logged as our cost. The SDK records a step only once its provider
+    // stream closes, so these steps are handed to onAbort directly.
+    it.each(['content-filter', 'error'])(
+      "a completed step that finished '%s' is not charged, but its usage is logged",
+      async (finishReason) => {
+        const returned = await abortUnsettledTurn([
+          { usage: STEP_USAGE, finishReason: 'tool-calls' },
+          { usage: STEP_USAGE, finishReason },
+        ])
+        expect(returned).toBeUndefined()
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(usageLog()).toMatchObject({
+          aborted: true,
+          weighted: 1200,
+          completedStepUsage: [STEP_USAGE, STEP_USAGE],
+        })
+      },
+    )
+
+    // A serverless function may be frozen once the response is cancelled, so
+    // the charge is handed to after() (waitUntil) rather than awaited.
+    it('hands the log, charge and expiry bump to after() as one promise', async () => {
+      model.plan = [
+        { parts: toolStep(USAGE) },
+        { parts: [{ type: 'stream-start', warnings: [] }, ABORT] },
+      ]
+      await runTurn()
+      expect(after).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(after).mock.calls[0]![0]).toBeInstanceOf(Promise)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('registers with after() before onAbort yields, and does not await it', async () => {
+      const returned = await abortUnsettledTurn([{ usage: STEP_USAGE, finishReason: 'tool-calls' }])
+      expect(returned).toBeUndefined()
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+    })
+
     it('a deduction that throws is logged, and the expiry is still bumped', async () => {
       vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
       model.plan = [
@@ -443,12 +553,13 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   })
 
   // The SDK runs onEnd or onAbort, never both; the route still settles a turn
-  // once, so a second callback can neither charge nor store again.
+  // once, so a second callback can neither charge nor store again. Each case
+  // is a second callback that, unguarded, would charge.
   describe('a turn settles once', () => {
     const routeOptions = (): Parameters<typeof streamText>[0] =>
       vi.mocked(streamText).mock.calls[0]![0]
 
-    it('onEnd after onAbort charges nothing more', async () => {
+    it('onEnd after onAbort charges and stores nothing more', async () => {
       model.plan = [
         {
           parts: [
@@ -460,9 +571,11 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
+      // A finished last call, so this onEnd is a turn that would be charged.
+      routeOptions().onLanguageModelCallEnd?.({} as never)
       await routeOptions().onEnd?.({
         responseMessages: [{ role: 'assistant', content: 'Sure, here is the fir' }],
-        usage: { inputTokenDetails: {}, outputTokens: 999 },
+        usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
         finishReason: 'stop',
       } as never)
       expect(deductTokens).toHaveBeenCalledTimes(1)
@@ -483,7 +596,16 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         },
       ]
       await runTurn()
-      await routeOptions().onAbort?.({ callId: 'x', steps: [] } as never)
+      await routeOptions().onAbort?.({
+        callId: 'x',
+        steps: [
+          {
+            usage: { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 },
+            finishReason: 'stop',
+          },
+        ],
+      } as never)
+      await Promise.all(afterTasks)
       expect(deductTokens).toHaveBeenCalledTimes(1)
       expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
     })
