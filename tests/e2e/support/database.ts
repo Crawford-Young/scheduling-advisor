@@ -5,6 +5,7 @@ import { and, asc, eq, like, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/neon-http'
 import { migrate } from 'drizzle-orm/neon-http/migrator'
 import * as schema from '@/db/schema'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults, SessionPlan } from '@/lib/schemas/session-plan'
 import { PUSH_UP_DIAGRAM, SQUAT_DIAGRAM } from '@/lib/schemas/exercise-diagram.fixtures'
 import { replaceGoal, writeNewGoal, type GoalWritePlan } from '@/server/goal-writes'
@@ -1689,6 +1690,102 @@ export async function seedGear(userId: string, rows: readonly GearSeed[]): Promi
 /** Hands a gear row to another user, as if its id had been someone else's all along. */
 export async function giveGearTo(gearId: string, userId: string): Promise<void> {
   await db.update(schema.userGear).set({ userId }).where(eq(schema.userGear.id, gearId))
+}
+
+/** One event a templates spec seeds for its own user, details included. */
+export interface TemplateSourceEventSeed {
+  readonly title: string
+  readonly startAt: Date
+  readonly endAt: Date
+  readonly color: string
+  readonly details: readonly DetailBlock[]
+}
+
+/** A stored event with its details, as the templates spec reads it back. */
+export interface StoredEventWithDetails {
+  readonly id: string
+  readonly title: string
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly color: string | null
+  readonly details: readonly DetailBlock[]
+}
+
+/** One `event_templates` row as a spec reads it back. */
+export interface StoredEventTemplate {
+  readonly id: string
+  readonly name: string
+  readonly title: string
+  readonly durationMinutes: number
+  readonly color: string | null
+  readonly details: readonly DetailBlock[]
+}
+
+export type EventTemplateSeed = Omit<StoredEventTemplate, 'id'>
+
+/** Seeds one event, with its details, for `userId`; returns its id. */
+export async function seedTemplateSourceEvent(
+  userId: string,
+  event: TemplateSourceEventSeed,
+): Promise<string> {
+  const [row] = await db
+    .insert(schema.events)
+    .values({ ...event, userId })
+    .returning({ id: schema.events.id })
+  return row!.id
+}
+
+/** Every event `userId` owns, with its details, earliest first. */
+export async function eventsWithDetailsOf(userId: string): Promise<StoredEventWithDetails[]> {
+  return db
+    .select({
+      id: schema.events.id,
+      title: schema.events.title,
+      startAt: schema.events.startAt,
+      endAt: schema.events.endAt,
+      color: schema.events.color,
+      details: schema.events.details,
+    })
+    .from(schema.events)
+    .where(eq(schema.events.userId, userId))
+    .orderBy(asc(schema.events.startAt))
+}
+
+/** A user's templates, oldest first (the order Settings and the menu list them in). */
+export async function templatesOf(userId: string): Promise<StoredEventTemplate[]> {
+  return db
+    .select({
+      id: schema.eventTemplates.id,
+      name: schema.eventTemplates.name,
+      title: schema.eventTemplates.title,
+      durationMinutes: schema.eventTemplates.durationMinutes,
+      color: schema.eventTemplates.color,
+      details: schema.eventTemplates.details,
+    })
+    .from(schema.eventTemplates)
+    .where(eq(schema.eventTemplates.userId, userId))
+    .orderBy(asc(schema.eventTemplates.createdAt), asc(schema.eventTemplates.id))
+}
+
+/** Templates for a user, written straight to the table, one millisecond apart in the order given. */
+export async function seedTemplates(
+  userId: string,
+  rows: readonly EventTemplateSeed[],
+): Promise<string[]> {
+  const first = Date.now() - rows.length
+  const inserted = await db
+    .insert(schema.eventTemplates)
+    .values(rows.map((row, index) => ({ ...row, userId, createdAt: new Date(first + index) })))
+    .returning({ id: schema.eventTemplates.id })
+  return inserted.map((row) => row.id)
+}
+
+/** Sets a user's 12/24-hour clock preference (their prefs row must exist). */
+export async function setUse24h(userId: string, use24h: boolean): Promise<void> {
+  await db
+    .update(schema.calendarPrefs)
+    .set({ use24h })
+    .where(eq(schema.calendarPrefs.userId, userId))
 }
 
 export interface TemplateGoalRows {
