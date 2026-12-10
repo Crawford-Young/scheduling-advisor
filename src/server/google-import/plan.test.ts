@@ -462,6 +462,8 @@ describe('planSync: Google changes', () => {
       id: 's1',
       fields: { until: new Date('2027-03-31T03:59:59Z'), importOffsetMin: 0 },
     })
+    // No stamp in the plan: the sync's batch stamps the series row itself (#473).
+    expect(p.seriesUpdates[0]!.fields).not.toHaveProperty('updatedAt')
     expect(p.eventDeletes).toEqual(['slot15'])
     expect(p.generations).toHaveLength(1)
     const [generation] = p.generations
@@ -503,7 +505,7 @@ describe('planSync: Google changes', () => {
     const links = map<LinkRow>([['gym0001', link('gym0001', { kind: 'series', seriesId: 's1' })]])
     const p = planSync(state({ items, links, series: map([['s1', seriesRow('s1')]]) }))
     expect(p.seriesClears).toEqual(['s1'])
-    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW, updatedAt: NOW } }])
+    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW } }])
     expect(linkOf(p, 'gym0001')).toMatchObject({ state: 'detached', seriesId: 's1' })
     const fixed = planSync(
       state({ items, links, series: map([['s1', seriesRow('s1', { fixed: true })]]) }),
@@ -1399,7 +1401,7 @@ describe('planSync: kind changes', () => {
       state({ firstSync: false, items, links, series: map([['s1', seriesRow('s1')]]) }),
     )
     expect(p.seriesClears).toEqual(['s1'])
-    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW, updatedAt: NOW } }])
+    expect(p.seriesUpdates).toEqual([{ id: 's1', fields: { until: NOW } }])
     expect(linkOf(p, 'gym0001')).toMatchObject({ kind: 'event', seriesId: null })
     expect(linkOf(p, 'gym0001')!.eventId).toBe(p.eventInserts[0]!.id)
     // The series row was not read back (deleted between reads): nothing to end.
@@ -1671,8 +1673,8 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     // A series that already ended is left as it is: retiring never moves it forward.
     expect(p.seriesClears).toEqual(['s-new', 's-old'])
     expect(p.seriesUpdates).toEqual([
-      { id: 's-new', fields: { until: NOW, updatedAt: NOW } },
-      { id: 's-old', fields: { until: NOW, updatedAt: NOW } },
+      { id: 's-new', fields: { until: NOW } },
+      { id: 's-old', fields: { until: NOW } },
     ])
     expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed', eventId: null })
     // In the window but past: the row stays and the link is detached.

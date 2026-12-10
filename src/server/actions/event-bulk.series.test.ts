@@ -88,6 +88,7 @@ vi.mock('drizzle-orm', () => ({
 
 import { updateSeriesOccurrences } from '@/server/actions/event-bulk'
 import { SERIES_EDIT_FAILED } from '@/server/core/series-edit'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import { revalidatePath } from 'next/cache'
 import { logger } from '@/lib/logger'
 import { reportError } from '@/lib/report-error'
@@ -354,7 +355,7 @@ describe('updateSeriesOccurrences — time', () => {
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       startMinutes: 240,
       durationMin: 150,
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
   })
 
@@ -475,7 +476,7 @@ describe('updateSeriesOccurrences — time', () => {
     // No time change: no fixed probe (only the edited row and series reads ran).
     expect(mockSelect).toHaveBeenCalledTimes(2)
     // ...and the series row gets the fields, never its rule.
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { color: 'blue', updatedAt: NOW })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { color: 'blue', updatedAt: SERIES_STAMP })
   })
 })
 
@@ -512,7 +513,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         HOUR_S,
       ),
       importOffsetMin: offsetAdded(60),
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_WHERE)
   })
@@ -574,7 +575,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         28 * HOUR_S,
       ),
       importOffsetMin: offsetAdded(28 * 60),
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
   })
 
@@ -593,7 +594,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         HOUR_S,
       ),
       importOffsetMin: offsetAdded(60),
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
   })
 
@@ -680,7 +681,7 @@ describe('updateSeriesOccurrences — monthly and yearly series', () => {
         HOUR_S,
       ),
       importOffsetMin: offsetAdded(60),
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
   })
 })
@@ -752,7 +753,7 @@ describe('updateSeriesOccurrences — fields', () => {
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(1, TARGETS)
     // The series' fill fields follow, so occurrences generated later match.
     expect(mockUpdate).toHaveBeenNthCalledWith(2, expect.objectContaining({ _: 'eventSeries' }))
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { ...fields, updatedAt: NOW })
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { ...fields, updatedAt: SERIES_STAMP })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
       op: 'and',
       args: [
@@ -779,7 +780,7 @@ describe('updateSeriesOccurrences — fields', () => {
     expect(rearm.text).toMatch(/case when \? is distinct from \? then null else \? end/)
     expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
       remindMinutesBefore: lead,
-      updatedAt: NOW,
+      updatedAt: SERIES_STAMP,
     })
   })
 

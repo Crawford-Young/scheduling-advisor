@@ -30,6 +30,7 @@ import {
   type ImportCalendarView,
   type ImportDisconnectMode,
 } from '@/lib/google-import'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleCalendars,
   type GoogleCalendarListEntry,
@@ -350,7 +351,7 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
     // Ended as the sync ends a series Google deleted; an already ended one is left alone.
     db
       .update(eventSeries)
-      .set({ until: now, updatedAt: now })
+      .set({ until: now, updatedAt: SERIES_STAMP })
       .where(
         and(
           eq(eventSeries.userId, userId),

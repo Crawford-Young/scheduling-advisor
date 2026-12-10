@@ -38,6 +38,7 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 
 // The sweep's one conditional write (#386); its SQL is pinned in
 // src/server/guarded-generation.sql.test.ts. Here it claims every series
@@ -50,6 +51,7 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map
 vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
 
 import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { logger } from '@/lib/logger'
@@ -146,8 +148,12 @@ describe('generateEventsForSeries', () => {
     })
     expect(insertedRows[0]).not.toHaveProperty('activityId')
     expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    // The mark's UPDATE takes the monotonic series stamp (#473).
     expect(mockUpdateSet).toHaveBeenCalledWith(
-      expect.objectContaining({ generatedThrough: new Date('2026-03-02T00:00:00.000Z') }),
+      expect.objectContaining({
+        generatedThrough: new Date('2026-03-02T00:00:00.000Z'),
+        updatedAt: SERIES_STAMP,
+      }),
     )
   })
 

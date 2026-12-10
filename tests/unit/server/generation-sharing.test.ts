@@ -30,6 +30,8 @@ vi.mock('drizzle-orm', () => ({
   lt: vi.fn(),
 }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+// The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
+vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 import { generateEventsForSeries } from '@/server/generation'

@@ -126,10 +126,10 @@ describe('disconnectImport', () => {
       'instance',
     ])
     expect(endSeries!.sql).toMatch(
-      /^update "event_series" set "until" = \$1, "updated_at" = \$2 where \("event_series"\."user_id" = \$3 and "event_series"\."fixed" = \$4 and \("event_series"\."until" is null or "event_series"\."until" > \$5\) and "event_series"\."id" in \(select "series_id" from "google_event_links"/,
+      // The stamp moves on monotonically, as every series write's does (#473).
+      /^update "event_series" set "until" = \$1, "updated_at" = greatest\(now\(\) at time zone 'utc', "event_series"\."updated_at" \+ interval '1 millisecond'\) where \("event_series"\."user_id" = \$2 and "event_series"\."fixed" = \$3 and \("event_series"\."until" is null or "event_series"\."until" > \$4\) and "event_series"\."id" in \(select "series_id" from "google_event_links"/,
     )
-    expect(endSeries!.params.slice(0, 5)).toEqual([
-      NOW.toISOString(),
+    expect(endSeries!.params.slice(0, 4)).toEqual([
       NOW.toISOString(),
       USER,
       false,

@@ -66,11 +66,17 @@ function shape(sql: string): string {
   return sql.replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * A claim that inserts stamps `updated_at` monotonically, by the database's
+ * clock (#473): never the stamp the sweep read, so a second sweep that read
+ * the same row fails its own guard even within the same millisecond.
+ */
 const CLAIM =
-  'update "event_series" set "generated_through" = $1, "updated_at" = $2 ' +
-  'where "event_series"."id" = $3 ' +
-  'and date_trunc(\'milliseconds\', "event_series"."updated_at") = $4::timestamp ' +
-  'and date_trunc(\'milliseconds\', "event_series"."generated_through") is not distinct from $5::timestamp with time zone ' +
+  'update "event_series" set "generated_through" = $1, ' +
+  '"updated_at" = greatest(now() at time zone \'utc\', "event_series"."updated_at" + interval \'1 millisecond\') ' +
+  'where "event_series"."id" = $2 ' +
+  'and date_trunc(\'milliseconds\', "event_series"."updated_at") = $3::timestamp ' +
+  'and date_trunc(\'milliseconds\', "event_series"."generated_through") is not distinct from $4::timestamp with time zone ' +
   'returning "id"'
 
 /**
@@ -105,7 +111,7 @@ describe('writeGuardedGeneration', () => {
     const tuple =
       '($N::text, $N::uuid, $N::text, $N::text, $N::boolean, $N::jsonb, ' +
       '$N::timestamp with time zone, $N::timestamp with time zone, $N::text)'
-    expect(shape(proxy.calls[0]!.sql).replace(/\$(?:[6-9]|\d\d)/g, '$N')).toBe(
+    expect(shape(proxy.calls[0]!.sql).replace(/\$(?:[5-9]|\d\d)/g, '$N')).toBe(
       `with claimed as (${CLAIM}) ` +
         'insert into "events" ("user_id", "series_id", "title", "description", "fixed", ' +
         '"details", "start_at", "end_at", "status") ' +
@@ -116,20 +122,18 @@ describe('writeGuardedGeneration', () => {
 
   it('binds the series version the sweep read, and every value as its column stores it', async () => {
     proxy.respond = () => [['e1'], ['e2']]
-    const before = Date.now()
 
     await writeGuardedGeneration(VERSION, { rows: ROWS, generatedThrough: NEXT_MARK })
 
     const params = proxy.calls[0]!.params
-    expect(params[0]).toBe(NEXT_MARK.toISOString())
-    // A claim that inserts stamps `updated_at` with the write's own time.
-    expect(Date.parse(params[1] as string)).toBeGreaterThanOrEqual(before)
-    expect(params.slice(2, 5)).toEqual([
+    // No bound stamp: `updated_at` is the database's own (#473).
+    expect(params.slice(0, 4)).toEqual([
+      NEXT_MARK.toISOString(),
       SERIES,
       READ_UPDATED_AT.toISOString(),
       READ_MARK.toISOString(),
     ])
-    expect(params.slice(5, 14)).toEqual([
+    expect(params.slice(4, 13)).toEqual([
       USER,
       SERIES,
       'Gym',
@@ -140,7 +144,7 @@ describe('writeGuardedGeneration', () => {
       '2026-01-12T11:00:00.000Z',
       'pending',
     ])
-    expect(params).toHaveLength(5 + 2 * 9)
+    expect(params).toHaveLength(4 + 2 * 9)
   })
 
   it('reports a lost claim when the series changed since the read: nothing was inserted', async () => {
