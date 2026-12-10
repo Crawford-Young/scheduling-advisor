@@ -1,5 +1,6 @@
 'use server'
 import { revalidatePath } from 'next/cache'
+import { after } from 'next/server'
 import { auth } from '@/auth'
 import {
   restoreImportSchema,
@@ -19,6 +20,7 @@ import {
   setImportCalendarSelected,
 } from '@/server/google-import/manage'
 import { syncUserCalendars } from '@/server/google-import/runs'
+import { syncGoogleCalendar } from '@/server/google-import/sync'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
@@ -103,7 +105,10 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
 /**
  * Picks or unpicks one of the caller's calendars. Deselect keeps every
  * imported row; reselect never brings back what the caller deleted or what the
- * first sync matched to their own event (docs/agents/google-import.md).
+ * first sync matched to their own event (docs/agents/google-import.md). A pick
+ * starts that calendar's sync after the response: the on-read sync goes by the
+ * newest run of any calendar, so without it a new pick could wait an hour. The
+ * lease makes a concurrent run a skip, and the sync skips an unselected one.
  */
 export async function setGoogleImportCalendarSelected(
   input: unknown,
@@ -126,6 +131,18 @@ export async function setGoogleImportCalendarSelected(
     )
     return { error: 'Could not save your choice, try again', code: 'failed' }
   }
+  if (parsed.data.selected) syncAfterPick(who.userId, parsed.data.calendarId)
   revalidatePath('/settings')
   return { data: null }
+}
+
+/** Runs one calendar's sync after the response. Never throws; logs the error's class name only. */
+function syncAfterPick(userId: string, calendarId: string): void {
+  after(async () => {
+    try {
+      await syncGoogleCalendar(userId, calendarId, new Date())
+    } catch (err) {
+      logger.error({ userId, errorName: errorName(err) }, 'Google import first sync threw')
+    }
+  })
 }

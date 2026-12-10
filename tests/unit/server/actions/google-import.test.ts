@@ -20,6 +20,15 @@ vi.mock('@/server/google-import/manage', () => manage)
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const sync = vi.hoisted(() => ({ syncGoogleCalendar: vi.fn() }))
+vi.mock('@/server/google-import/sync', () => sync)
+/** The tasks the actions handed to `after()`, run by the test when it chooses. */
+const afterTasks = vi.hoisted((): (() => Promise<unknown>)[] => [])
+vi.mock('next/server', () => ({
+  after: (task: () => Promise<unknown>) => {
+    afterTasks.push(task)
+  },
+}))
 
 import { revalidatePath } from 'next/cache'
 import {
@@ -35,6 +44,8 @@ const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  afterTasks.length = 0
+  sync.syncGoogleCalendar.mockResolvedValue({ kind: 'synced' })
   mockAuth.mockResolvedValue({ user: { id: 'u1' } })
   mockLimit.mockResolvedValue({ success: true })
   runs.syncUserCalendars.mockResolvedValue(TALLY)
@@ -189,14 +200,45 @@ describe('setGoogleImportCalendarSelected', () => {
     ).toMatchObject({ code: 'unauthorized' })
   })
 
-  it('answers failed when the write throws, logging only the error name', async () => {
-    manage.setImportCalendarSelected.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
-    expect(
-      await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false }),
-    ).toMatchObject({ code: 'failed' })
+  it.each([true, false])(
+    'answers failed when the write throws (selected = %s), syncing nothing',
+    async (selected) => {
+      manage.setImportCalendarSelected.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+      expect(await setGoogleImportCalendarSelected({ calendarId: CAL, selected })).toMatchObject({
+        code: 'failed',
+      })
+      expect(logger.error).toHaveBeenCalledWith(
+        { userId: 'u1', errorName: 'TypeError' },
+        'Google import calendar select failed',
+      )
+      expect(afterTasks).toEqual([])
+    },
+  )
+
+  it("starts the selected calendar's first sync after the response, not an hour later", async () => {
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(1)
+
+    await afterTasks[0]!()
+    expect(sync.syncGoogleCalendar).toHaveBeenCalledExactlyOnceWith('u1', CAL, expect.any(Date))
+  })
+
+  it('schedules no sync for a deselect', async () => {
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false })
+    expect(afterTasks).toEqual([])
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+  })
+
+  it('logs a thrown first sync by its error name only, never the calendar id', async () => {
+    sync.syncGoogleCalendar.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true })
+
+    await expect(afterTasks[0]!()).resolves.toBeUndefined()
     expect(logger.error).toHaveBeenCalledWith(
       { userId: 'u1', errorName: 'TypeError' },
-      'Google import calendar select failed',
+      'Google import first sync threw',
     )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
 })
