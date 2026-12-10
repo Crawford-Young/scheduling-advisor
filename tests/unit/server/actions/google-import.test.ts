@@ -50,7 +50,7 @@ beforeEach(() => {
   mockLimit.mockResolvedValue({ success: true })
   runs.syncUserCalendars.mockResolvedValue(TALLY)
   manage.restoreImport.mockResolvedValue(undefined)
-  manage.refreshImportCalendars.mockResolvedValue(3)
+  manage.refreshImportCalendars.mockResolvedValue({ calendars: 3, newlySelected: [] })
   manage.setImportCalendarSelected.mockResolvedValue(undefined)
 })
 
@@ -141,6 +141,35 @@ describe('refreshGoogleImportCalendars', () => {
     expect(manage.refreshImportCalendars).toHaveBeenCalledWith('u1', expect.any(Date))
     expect(mockLimit).toHaveBeenCalledWith('u1')
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
+    // Nothing newly selected: no sync is scheduled.
+    expect(afterTasks).toEqual([])
+  })
+
+  it('starts the first sync of each calendar it newly selected, one at a time (review m4)', async () => {
+    const team = 'team@example.com'
+    manage.refreshImportCalendars.mockResolvedValueOnce({
+      calendars: 3,
+      newlySelected: [CAL, team],
+    })
+    sync.syncGoogleCalendar.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
+    )
+
+    expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
+    expect(sync.syncGoogleCalendar).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(1)
+
+    await afterTasks[0]!()
+    // The first one throwing does not stop the second.
+    expect(sync.syncGoogleCalendar.mock.calls).toEqual([
+      ['u1', CAL, expect.any(Date)],
+      ['u1', team, expect.any(Date)],
+    ])
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError' },
+      'Google import first sync threw',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
   })
 
   it('refuses a signed-out caller and one over the rate limit', async () => {
@@ -161,6 +190,7 @@ describe('refreshGoogleImportCalendars', () => {
       Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
     )
     expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'failed' })
+    expect(afterTasks).toEqual([])
     expect(logger.error).toHaveBeenCalledWith(
       { userId: 'u1', errorName: 'GaxiosError' },
       'Google import calendar refresh failed',

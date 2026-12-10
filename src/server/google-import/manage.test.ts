@@ -13,13 +13,14 @@ interface Call {
 }
 
 const BATCH = vi.hoisted(() => '-- batch')
-const proxy = vi.hoisted(() => ({ calls: [] as Call[] }))
+/** Each statement's rows, as pg-proxy's arrays, in the order the statements are sent. */
+const proxy = vi.hoisted(() => ({ calls: [] as Call[], rows: [] as unknown[][][] }))
 
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const db = drizzle(async (sql: string, params: unknown[]) => {
     proxy.calls.push({ sql, params })
-    return { rows: [] }
+    return { rows: proxy.rows.shift() ?? [] }
   })
   const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
     proxy.calls.push({ sql: BATCH, params: [] })
@@ -55,6 +56,7 @@ function batchStatements(): Call[] {
 
 beforeEach(() => {
   proxy.calls.length = 0
+  proxy.rows.length = 0
 })
 
 describe('disconnectImport', () => {
@@ -195,17 +197,17 @@ describe('refreshImportCalendars', () => {
       { id: 'holidays@example.com', accessRole: 'reader' },
     ])
 
-    expect(await refreshImportCalendars(USER, NOW)).toBe(3)
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 3, newlySelected: [] })
 
     expect(read.listGoogleCalendars).toHaveBeenCalledWith(USER)
     const [upsert, ...rest] = proxy.calls
     expect(rest).toEqual([])
     expect(upsert!.sql).toMatch(/^insert into "google_import_calendars" \(/)
     expect(upsert!.sql).toMatch(
-      /on conflict \("user_id","calendar_id"\) do update set "summary" = excluded\.summary, "time_zone" = excluded\.time_zone, "access_role" = excluded\.access_role, "is_primary" = excluded\.is_primary, "updated_at" = \$\d+$/,
+      /on conflict \("user_id","calendar_id"\) do update set "summary" = excluded\.summary, "time_zone" = excluded\.time_zone, "access_role" = excluded\.access_role, "is_primary" = excluded\.is_primary, "updated_at" = \$\d+ returning /,
     )
     // `selected` is set on insert only: a refresh never re-selects or drops a choice.
-    expect(upsert!.sql.split('do update')[1]).not.toContain('"selected"')
+    expect(upsert!.sql.split('do update')[1]!.split(' returning ')[0]).not.toContain('"selected"')
     const params = upsert!.params
     expect(params).toEqual(expect.arrayContaining([USER, CAL, 'Me', 'Europe/Paris', 'owner', true]))
     expect(params).toContain('My team')
@@ -232,13 +234,35 @@ describe('refreshImportCalendars', () => {
       { id: CAL, accessRole: 'owner' },
       { id: CAL, accessRole: 'owner' },
     ])
-    expect(await refreshImportCalendars(USER, NOW)).toBe(1)
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 1, newlySelected: [] })
     expect(proxy.calls[0]!.params).toEqual(expect.arrayContaining([CAL, 'Untitled calendar']))
+  })
+
+  it('returns the calendars this refresh inserted pre-selected, never one it only updated', async () => {
+    const team = 'team@example.com'
+    read.listGoogleCalendars.mockResolvedValue([
+      { id: CAL, summary: 'Me', primary: true, accessRole: 'owner' },
+      { id: team, summary: 'Team', accessRole: 'writer' },
+    ])
+    // [calendar_id, selected, inserted]: Postgres' xmax is 0 on a row the insert made.
+    proxy.rows.push([
+      [CAL, true, true],
+      [team, false, true],
+    ])
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 2, newlySelected: [CAL] })
+    expect(proxy.calls[0]!.sql).toMatch(/ returning "calendar_id", "selected", xmax = 0$/)
+
+    // A second refresh updates the same rows: nothing is newly selected.
+    proxy.rows.push([
+      [CAL, true, false],
+      [team, true, false],
+    ])
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 2, newlySelected: [] })
   })
 
   it('sends nothing when Google lists no calendar it can store', async () => {
     read.listGoogleCalendars.mockResolvedValueOnce([])
-    expect(await refreshImportCalendars(USER, NOW)).toBe(0)
+    expect(await refreshImportCalendars(USER, NOW)).toEqual({ calendars: 0, newlySelected: [] })
     expect(proxy.calls).toEqual([])
   })
 })

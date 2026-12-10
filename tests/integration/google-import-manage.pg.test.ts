@@ -422,7 +422,11 @@ describe('the picker (slice 3b)', () => {
       { id: BUSY, summary: 'Busy', accessRole: 'freeBusyReader' },
     ])
 
-    expect(await refreshImportCalendars(NEWCOMER, NOW)).toBe(3)
+    // Only the pre-selected primary is new and selected: its first sync starts at once.
+    expect(await refreshImportCalendars(NEWCOMER, NOW)).toEqual({
+      calendars: 3,
+      newlySelected: [PRIMARY],
+    })
     const picker = await listImportCalendars(NEWCOMER)
     expect(picker.map((c) => [c.calendarId, c.isPrimary, c.selected])).toEqual([
       [PRIMARY, true, true],
@@ -447,7 +451,10 @@ describe('the picker (slice 3b)', () => {
       { id: TEAM, summary: 'Team renamed', accessRole: 'owner', timeZone: 'Europe/Paris' },
       { id: PRIMARY, summary: 'Me', primary: true, accessRole: 'owner', timeZone: 'UTC' },
     ])
-    expect(await refreshImportCalendars(NEWCOMER, LATER)).toBe(2)
+    expect(await refreshImportCalendars(NEWCOMER, LATER)).toEqual({
+      calendars: 2,
+      newlySelected: [],
+    })
 
     const rows = await newcomerCalendars()
     const byId = new Map(rows.map((row) => [row.calendarId, row]))

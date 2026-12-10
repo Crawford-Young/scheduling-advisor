@@ -18,6 +18,7 @@ import {
   refreshImportCalendars,
   restoreImport,
   setImportCalendarSelected,
+  type RefreshedCalendars,
 } from '@/server/google-import/manage'
 import { syncUserCalendars } from '@/server/google-import/runs'
 import { syncGoogleCalendar } from '@/server/google-import/sync'
@@ -80,14 +81,16 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
 /**
  * Refreshes the caller's Google calendar list into the picker: a new primary
  * calendar is pre-selected, every other new one is not, and a known one keeps
- * the caller's choice. `not_connected` when the grant lacks the import scopes.
+ * the caller's choice. A calendar it newly pre-selects starts its first sync
+ * after the response, as a pick does. `not_connected` when the grant lacks the
+ * import scopes.
  */
 export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
   const who = await caller()
   if ('error' in who) return who
-  let calendars: number
+  let refreshed: RefreshedCalendars
   try {
-    calendars = await refreshImportCalendars(who.userId, new Date())
+    refreshed = await refreshImportCalendars(who.userId, new Date())
   } catch (err) {
     if (err instanceof CalendarNotConnectedError) {
       return { error: 'Allow import from Google Calendar first', code: 'not_connected' }
@@ -98,8 +101,9 @@ export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsRe
     )
     return { error: 'Could not load your calendars, try again', code: 'failed' }
   }
+  if (refreshed.newlySelected.length > 0) syncAfterPick(who.userId, refreshed.newlySelected)
   revalidatePath('/settings')
-  return { data: { calendars } }
+  return { data: { calendars: refreshed.calendars } }
 }
 
 /**
@@ -131,18 +135,24 @@ export async function setGoogleImportCalendarSelected(
     )
     return { error: 'Could not save your choice, try again', code: 'failed' }
   }
-  if (parsed.data.selected) syncAfterPick(who.userId, parsed.data.calendarId)
+  if (parsed.data.selected) syncAfterPick(who.userId, [parsed.data.calendarId])
   revalidatePath('/settings')
   return { data: null }
 }
 
-/** Runs one calendar's sync after the response. Never throws; logs the error's class name only. */
-function syncAfterPick(userId: string, calendarId: string): void {
+/**
+ * Runs the calendars' syncs after the response, one at a time (never two at
+ * once, as a round does). Never throws: a run that throws is logged by its
+ * error's class name only, and the next calendar still runs.
+ */
+function syncAfterPick(userId: string, calendarIds: readonly string[]): void {
   after(async () => {
-    try {
-      await syncGoogleCalendar(userId, calendarId, new Date())
-    } catch (err) {
-      logger.error({ userId, errorName: errorName(err) }, 'Google import first sync threw')
+    for (const calendarId of calendarIds) {
+      try {
+        await syncGoogleCalendar(userId, calendarId, new Date())
+      } catch (err) {
+        logger.error({ userId, errorName: errorName(err) }, 'Google import first sync threw')
+      }
     }
   })
 }

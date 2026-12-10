@@ -82,6 +82,12 @@ function isAccessRole(value: unknown): value is GoogleCalendarAccessRole {
 
 type CalendarRow = typeof googleImportCalendars.$inferInsert
 
+/** What a refresh stored: how many calendars, and the ones it newly pre-selected. */
+export interface RefreshedCalendars {
+  readonly calendars: number
+  readonly newlySelected: readonly string[]
+}
+
 /** One listed calendar as a state row, or null when it cannot be stored. */
 function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRow | null {
   const calendarId = entry.id
@@ -108,17 +114,21 @@ function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRo
  * (the default is primary only); a known one gets its name, zone, role and
  * primary flag updated and keeps the person's choice. A calendar Google no
  * longer lists keeps its row (its links and kept rows with it). Returns how
- * many calendars were stored.
+ * many calendars were stored and the ones this refresh inserted pre-selected,
+ * whose first sync the caller starts at once.
  */
-export async function refreshImportCalendars(userId: string, now: Date): Promise<number> {
+export async function refreshImportCalendars(
+  userId: string,
+  now: Date,
+): Promise<RefreshedCalendars> {
   const listed = await listGoogleCalendars(userId)
   const rows = new Map<string, CalendarRow>()
   for (const entry of listed) {
     const row = calendarRow(userId, entry)
     if (row && !rows.has(row.calendarId)) rows.set(row.calendarId, row)
   }
-  if (rows.size === 0) return 0
-  await db
+  if (rows.size === 0) return { calendars: 0, newlySelected: [] }
+  const stored = await db
     .insert(googleImportCalendars)
     .values([...rows.values()])
     .onConflictDoUpdate({
@@ -131,7 +141,17 @@ export async function refreshImportCalendars(userId: string, now: Date): Promise
         updatedAt: now,
       },
     })
-  return rows.size
+    // Postgres' xmax is 0 on a row this statement inserted, and set on one the
+    // conflict updated: only an inserted, pre-selected row is newly selected.
+    .returning({
+      calendarId: googleImportCalendars.calendarId,
+      selected: googleImportCalendars.selected,
+      inserted: sql<boolean>`xmax = 0`,
+    })
+  return {
+    calendars: rows.size,
+    newlySelected: stored.filter((row) => row.inserted && row.selected).map((r) => r.calendarId),
+  }
 }
 
 /**
