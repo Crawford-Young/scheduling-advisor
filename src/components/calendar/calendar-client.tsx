@@ -67,6 +67,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { RemindMinutesBefore } from '@/lib/schemas/reminders'
 import type { DetailView } from '@/lib/detail-views'
+import type { EventTemplate, SaveTemplateResult } from '@/lib/event-templates'
 import { EventDetailsView } from '@/components/calendar/event-details-view'
 
 /** "All in series" refusals toasted as they are, instead of the generic failure. */
@@ -206,6 +207,14 @@ interface CalendarClientProps {
    * (built server-side, field by field). Feeds the chip popover's details.
    */
   readonly detailViews?: Readonly<Record<string, readonly DetailView[]>>
+  /** The person's own templates (cybond-specs#31), offered in both event dialogs. */
+  readonly myTemplates?: readonly EventTemplate[]
+  /**
+   * The `saveEventAsTemplate` server action, handed down by the page (never
+   * imported here). Bound to the edited event's id; omitted, the edit dialog
+   * offers no "Save as template".
+   */
+  readonly saveEventAsTemplate?: (input: unknown) => Promise<SaveTemplateResult>
 }
 
 const NO_SESSION_SUMMARIES: Readonly<Record<string, string>> = {}
@@ -306,6 +315,8 @@ export function CalendarClient({
   shareDetailsByDefault = false,
   sessionSummaries = NO_SESSION_SUMMARIES,
   detailViews = NO_DETAIL_VIEWS,
+  myTemplates,
+  saveEventAsTemplate,
 }: CalendarClientProps): React.JSX.Element {
   const [showFullDay, setShowFullDay] = useState(false)
   const hourStart = showFullDay ? 0 : wakeHour
@@ -888,6 +899,16 @@ export function CalendarClient({
     </DropdownMenu>
   )
 
+  // The stored row behind the edit dialog. Save as template re-reads the event
+  // by id, so it is offered only for an event of mine already in `events`
+  // (not an optimistic chip still saving).
+  const editedEvent = editTarget === null ? undefined : events.find((e) => e.id === editTarget.id)
+  const saveEditedAsTemplate =
+    editedEvent === undefined || saveEventAsTemplate === undefined
+      ? undefined
+      : (name: string): Promise<SaveTemplateResult> =>
+          saveEventAsTemplate({ eventId: editedEvent.id, name })
+
   return (
     <>
       {/* Toolbar, one row 16px over the grid (data-surface rhythm). The
@@ -958,16 +979,15 @@ export function CalendarClient({
           open
           mode="edit"
           onOpenChange={handleEditOpenChange}
-          initialValues={toEventFormValues(
-            editTarget,
-            events.find((e) => e.id === editTarget.id),
-          )}
+          initialValues={toEventFormValues(editTarget, editedEvent)}
           onSubmit={(values) => handleEditSubmit(editTarget, values)}
           isPending={isPending}
           use24h={use24h}
           showRecurrence={false}
           defaultVisibility={defaultVisibility}
           shareDetailsByDefault={shareDetailsByDefault}
+          myTemplates={myTemplates}
+          onSaveAsTemplate={saveEditedAsTemplate}
         />
       )}
 
@@ -983,6 +1003,7 @@ export function CalendarClient({
           showRepeatOn
           defaultVisibility={defaultVisibility}
           shareDetailsByDefault={shareDetailsByDefault}
+          myTemplates={myTemplates}
         />
       )}
 
