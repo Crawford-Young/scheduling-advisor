@@ -24,10 +24,11 @@ const TABLE_READERS = [
   // is pure and names neither table.
   'src/server/google-import/skip-slots.ts',
   'src/server/google-import/sync.ts',
-  // Disconnect (keep or remove) and Restore, owner-scoped by their userId argument.
+  // The picker (refresh, select, list), disconnect (keep or remove) and Restore,
+  // owner-scoped by their userId argument.
   'src/server/google-import/manage.ts',
-  // The rounds: the scheduled job's due-calendar read (the one cross-person read,
-  // job only; it returns ids, never rows) and one person's "Sync now".
+  // The rounds: one person's "Sync now" and the on-demand sync's staleness read,
+  // both owner-scoped by their userId argument. No cross-person read remains.
   'src/server/google-import/runs.ts',
 ]
 

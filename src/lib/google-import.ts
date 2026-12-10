@@ -55,7 +55,10 @@ export const MAX_IMPORT_ERROR_LENGTH = 200
 /** Owner ruling: the first sync imports one-off events from this many days back. */
 export const FIRST_SYNC_PAST_DAYS = 30
 
-/** Owner ruling: the scheduled sync runs this often. */
+/**
+ * Owner ruling, no scheduler: a read syncs the person's import on demand once
+ * their newest run (a success or a recorded failure) is more than this old.
+ */
 export const SYNC_INTERVAL_MINUTES = 60
 
 /**
@@ -65,7 +68,7 @@ export const SYNC_INTERVAL_MINUTES = 60
 export const IMPORT_DISCONNECT_MODES = ['keep', 'remove'] as const
 export type ImportDisconnectMode = (typeof IMPORT_DISCONNECT_MODES)[number]
 
-/** What a round of calendar syncs did ("Sync now" and the scheduled job), per outcome. */
+/** What a round of calendar syncs did ("Sync now" and the on-demand sync), per outcome. */
 export interface GoogleSyncTally {
   readonly synced: number
   /** The run failed; the calendar's `last_error` says at which stage. */
