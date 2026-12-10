@@ -8,6 +8,7 @@ import {
   type StoredUserEvent,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { recordServerActions } from '../support/server-actions'
 
 // Hover-shrink create (cybond-specs#32, `hoverShrinkCreate` in @crawfordyoung/ui 0.46): a mouse
 // on an event's right edge shrinks the chip, so the freed strip beside it takes a normal
@@ -122,16 +123,6 @@ async function hourHeight(region: Locator): Promise<number> {
     .first()
     .locator(':scope > [data-drag-cell]')
   return (await boxOf(cell.first(), 'hour row')).height
-}
-
-/** Every server action the page calls from now on (a POST with a `Next-Action` header). */
-function recordServerActions(page: Page): unknown[][] {
-  const calls: unknown[][] = []
-  page.on('request', (request) => {
-    if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) return
-    calls.push(JSON.parse(request.postData() ?? '[]') as unknown[])
-  })
-  return calls
 }
 
 function startOf(event: StoredUserEvent): number {

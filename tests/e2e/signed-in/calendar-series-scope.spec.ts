@@ -11,6 +11,7 @@ import {
   type StoredUserEvent,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { recordServerActions } from '../support/server-actions'
 
 // "This event / All in series" (cybond-specs#26 part 2). Happy-dom has no
 // pointer layout and the unit suites mock the database, so the real drag, the
@@ -223,19 +224,6 @@ async function dragOneDayOneHourLater(page: Page, region: Locator, title: string
 }
 
 const SHIFT_MS = DAY_MS + HOUR_MS
-
-/**
- * Every server action the page calls from now on, as its argument list (a POST
- * carrying a `Next-Action` header, its arguments the JSON body).
- */
-function recordServerActions(page: Page): unknown[][] {
-  const calls: unknown[][] = []
-  page.on('request', (request) => {
-    if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) return
-    calls.push(JSON.parse(request.postData() ?? '[]') as unknown[])
-  })
-  return calls
-}
 
 async function expectNoAxeViolations(page: Page): Promise<void> {
   await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({

@@ -9,6 +9,7 @@ import {
   type StoredUserEvent,
 } from '../support/database'
 import { SEEDED_TODAY_EVENT_TITLE } from '../support/e2e-config'
+import { recordServerActions } from '../support/server-actions'
 
 // Drag-create, Repeat on, multi-select and the fixed-event question
 // (cybond-specs#19). Happy-dom has no pointer layout, so the library's real
@@ -189,20 +190,6 @@ async function mouseDrag(page: Page, from: Point, to: Point, shift = false): Pro
   }
   await page.mouse.up()
   if (shift) await page.keyboard.up('Shift')
-}
-
-/**
- * Every server action the page calls from now on, as its argument list. A
- * Server Action is a POST carrying a `Next-Action` header, its arguments the
- * JSON body.
- */
-function recordServerActions(page: Page): unknown[][] {
-  const calls: unknown[][] = []
-  page.on('request', (request) => {
-    if (request.method() !== 'POST' || request.headers()['next-action'] === undefined) return
-    calls.push(JSON.parse(request.postData() ?? '[]') as unknown[])
-  })
-  return calls
 }
 
 async function expectStored(prefix: string, count: number): Promise<StoredUserEvent[]> {
