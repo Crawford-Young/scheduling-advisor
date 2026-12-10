@@ -221,3 +221,45 @@ export function hasCybondEventRow(event: GoogleEventMarkerShape): boolean {
     event.extendedProperties?.private?.[CYBOND_EVENT_ID_PROPERTY] !== NO_CYBOND_EVENT
   )
 }
+
+/**
+ * The person's own rows an `active` import link points at (`importedTargets`,
+ * `src/server/google-import/links.ts`): Cybond ids only, never a Google id.
+ * Server-side only; the client gets one boolean per row.
+ */
+export interface ImportedTargets {
+  /** Events with a link of their own: a one-off, a kept override, a fallback master's instance. */
+  readonly eventIds: ReadonlySet<string>
+  /** Series with a master link, fixed or not. */
+  readonly seriesIds: ReadonlySet<string>
+  /** The `seriesIds` that are not fixed: Google regenerates only their occurrences. */
+  readonly unfixedSeriesIds: ReadonlySet<string>
+}
+
+/** The fields of an event that decide whether the import still writes it. */
+export interface ImportWritableEvent {
+  readonly id: string
+  readonly seriesId: string | null
+  readonly status: 'pending' | 'completed'
+  readonly startAt: Date | null
+}
+
+/**
+ * Whether a Google change would rewrite this event while it is not fixed
+ * (scheduling-advisor#444): it is pending and starts strictly after `now` (the
+ * sync's own rule, "A Google edit follows the delete rule"), and it has an
+ * active link or is an occurrence of an imported series that is not fixed (a
+ * fixed series is detached, never rewritten). The event's own `fixed` is left
+ * to the edit dialog, which reads its live Fixed switch.
+ */
+export function eventFollowsGoogle(
+  event: ImportWritableEvent,
+  targets: ImportedTargets,
+  now: Date,
+): boolean {
+  if (event.status !== 'pending' || event.startAt === null || event.startAt <= now) return false
+  return (
+    targets.eventIds.has(event.id) ||
+    (event.seriesId !== null && targets.unfixedSeriesIds.has(event.seriesId))
+  )
+}

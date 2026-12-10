@@ -111,6 +111,11 @@ interface AppCalendarEvent {
    * one asks "This event / All in series" (cybond-specs#26 part 2).
    */
   readonly seriesId?: string | null
+  /**
+   * A Google change would rewrite this event while it is not fixed (#444); the
+   * edit dialog then says so. The only fact of the import the client gets.
+   */
+  readonly imported?: boolean
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────
@@ -988,6 +993,7 @@ export function CalendarClient({
           shareDetailsByDefault={shareDetailsByDefault}
           myTemplates={myTemplates}
           onSaveAsTemplate={saveEditedAsTemplate}
+          imported={editedEvent?.imported}
         />
       )}
 

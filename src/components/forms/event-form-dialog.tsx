@@ -182,6 +182,12 @@ export interface EventFormDialogProps {
    */
   readonly keptFixedCount?: number
   /**
+   * An edit only (#444): the row came from Google Calendar and a change to it
+   * there would rewrite it. While Fixed is off the form says so under the Fixed
+   * switch; Google leaves a fixed row alone, so the note follows the switch.
+   */
+  readonly imported?: boolean
+  /**
    * The person's own templates (cybond-specs#31), listed above the built-in
    * four in "Add from template". Picking one fills title, duration, color and
    * fresh-id blocks; nothing is written until Save.
@@ -339,6 +345,9 @@ function parseRemindValue(value: string): RemindMinutesBefore | null {
 // ─── Fixed: the seeded time ─────────────────────────────────────────────────
 
 const FIXED_HINT = 'Turn off Fixed to change the time'
+/** What Google's next change to an imported row replaces (the sync's own field list). */
+const GOOGLE_IMPORT_NOTE =
+  'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
 const FIXED_RESTORED_HINT = 'Time restored — turn off Fixed to change it'
 // Owner ruling: a series' Fixed change also reaches its upcoming events.
 const SERIES_FIXED_HINT = 'Upcoming events in this series will be fixed too.'
@@ -548,6 +557,7 @@ export function EventFormDialog({
   defaultVisibility,
   shareDetailsByDefault = false,
   keptFixedCount = 0,
+  imported = false,
   myTemplates,
   onSaveAsTemplate,
 }: EventFormDialogProps): React.JSX.Element {
@@ -668,6 +678,7 @@ export function EventFormDialog({
   const fixedId = React.useId()
   const fixedHintId = React.useId()
   const seriesFixedHintId = React.useId()
+  const importNoteId = React.useId()
   const targetId = React.useId()
   const remindId = React.useId()
   const sharingHintId = React.useId()
@@ -684,8 +695,15 @@ export function EventFormDialog({
   // sets the flag on its future pending ones); only its edit seeds a recurrence.
   const isSeriesEdit = isEdit && initialValues?.recurrence != null
   const seriesFixedChanged = isSeriesEdit && fixed !== (initialValues?.fixed ?? false)
+  // Google rewrites an imported row only while it is not fixed (#444).
+  const isImportedEdit = isEdit && imported
+  const importNoteShown = isImportedEdit && !fixed
   const fixedSwitchDescribedBy =
-    [fixed ? fixedHintId : null, seriesFixedChanged ? seriesFixedHintId : null]
+    [
+      fixed ? fixedHintId : null,
+      seriesFixedChanged ? seriesFixedHintId : null,
+      importNoteShown ? importNoteId : null,
+    ]
       .filter((id) => id !== null)
       .join(' ') || undefined
 
@@ -983,6 +1001,18 @@ export function EventFormDialog({
                 {seriesFixedChanged && (
                   <span>{fixed ? SERIES_FIXED_HINT : SERIES_UNFIXED_HINT}</span>
                 )}
+              </p>
+            )}
+            {/* An imported row only, always mounted like the hints above: its own
+            paragraph, shown while Fixed is off, so switching Fixed off announces it. */}
+            {isImportedEdit && (
+              <p
+                id={importNoteId}
+                role="status"
+                data-testid="google-import-note"
+                className={cn('text-muted-foreground text-xs', importNoteShown && 'mt-1.5')}
+              >
+                {importNoteShown && <span>{GOOGLE_IMPORT_NOTE}</span>}
               </p>
             )}
           </div>

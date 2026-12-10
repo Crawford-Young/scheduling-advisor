@@ -2,9 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { eventRowDb, seriesRowDb } from '../../../tests/mocks/events-table-fixtures'
 import { toEventsTableRows, toSeriesActionsRow } from './event-table-rows'
 import type { SeriesOccurrence } from '@/server/queries/event-table'
+import type { ImportedTargets } from '@/lib/google-import'
 
 // Monday 7 Dec 2026, noon UTC: the week runs Sun 6 Dec – Sat 12 Dec.
 const NOW = new Date('2026-12-07T12:00:00.000Z')
+
+const NO_IMPORT: ImportedTargets = {
+  eventIds: new Set(),
+  seriesIds: new Set(),
+  unfixedSeriesIds: new Set(),
+}
 
 function occurrence(
   id: string,
@@ -23,6 +30,7 @@ describe('toSeriesActionsRow', () => {
         details: [{ kind: 'note', id: 'n1', text: 'Warm up', shared: false }],
         remindMinutesBefore: 10,
       }),
+      NO_IMPORT.seriesIds,
     )
     expect(row).toMatchObject({
       id: 'ser-1',
@@ -39,7 +47,7 @@ describe('toSeriesActionsRow', () => {
   })
 
   it('keeps a series with no end date open-ended', () => {
-    expect(toSeriesActionsRow(seriesRowDb({ until: null })).until).toBeNull()
+    expect(toSeriesActionsRow(seriesRowDb({ until: null }), NO_IMPORT.seriesIds).until).toBeNull()
   })
 })
 
@@ -56,6 +64,7 @@ describe('toEventsTableRows', () => {
       NOW,
       'UTC',
       {},
+      NO_IMPORT,
     )
     expect(rows.map((row) => row.kind)).toEqual(['event', 'series'])
     expect(rows[0]).toMatchObject({
@@ -80,6 +89,7 @@ describe('toEventsTableRows', () => {
       NOW,
       'UTC',
       {},
+      NO_IMPORT,
     )
     expect(row).toMatchObject({ event: { startAt: null, endAt: null } })
   })
@@ -104,6 +114,7 @@ describe('toEventsTableRows', () => {
       NOW,
       'UTC',
       {},
+      NO_IMPORT,
     )
     expect(row).toMatchObject({
       kind: 'series',
@@ -122,6 +133,7 @@ describe('toEventsTableRows', () => {
       NOW,
       'UTC',
       {},
+      NO_IMPORT,
     )
     expect(row).toMatchObject({ completedThisWeek: 1, streak: 1, nextStartIso: null })
   })
@@ -140,6 +152,7 @@ describe('toEventsTableRows', () => {
       NOW,
       'UTC',
       { 'ser-1': [marathon] },
+      NO_IMPORT,
     )
     expect(rows[0]).toMatchObject({ kind: 'series', goals: [marathon] })
     expect(rows[1]).toMatchObject({ kind: 'series', goals: [] })
@@ -157,7 +170,89 @@ describe('toEventsTableRows', () => {
       lateSaturday,
       'America/Los_Angeles',
       {},
+      NO_IMPORT,
     )
     expect(row).toMatchObject({ completedThisWeek: 1 })
+  })
+})
+
+// scheduling-advisor#444: only a boolean per row crosses to the client, and it
+// is true only where a Google change would rewrite the row.
+describe('the imported flag', () => {
+  const IMPORTED: ImportedTargets = {
+    eventIds: new Set(['evt-g']),
+    seriesIds: new Set(['ser-g', 'ser-g-fixed']),
+    unfixedSeriesIds: new Set(['ser-g']),
+  }
+
+  function eventRow(event: Parameters<typeof eventRowDb>[0]): unknown {
+    const [row] = toEventsTableRows(
+      { entries: [{ kind: 'event', event: eventRowDb(event) }], occurrences: [] },
+      NOW,
+      'UTC',
+      {},
+      IMPORTED,
+    )
+    return row
+  }
+
+  it('marks an upcoming pending one-off that an active link points at', () => {
+    // The fixture event starts Wed 9 Dec, two days after NOW.
+    expect(eventRow({ id: 'evt-g' })).toMatchObject({ event: { id: 'evt-g', imported: true } })
+  })
+
+  it('leaves a one-off with no link unmarked', () => {
+    expect(eventRow({ id: 'evt-own' })).toMatchObject({ event: { imported: false } })
+  })
+
+  it('leaves a linked one-off unmarked once it is past, completed or has no time', () => {
+    const past = new Date('2026-12-07T11:00:00.000Z')
+    expect(eventRow({ id: 'evt-g', startAt: past })).toMatchObject({ event: { imported: false } })
+    expect(eventRow({ id: 'evt-g', status: 'completed' })).toMatchObject({
+      event: { imported: false },
+    })
+    expect(eventRow({ id: 'evt-g', startAt: null, endAt: null })).toMatchObject({
+      event: { imported: false },
+    })
+  })
+
+  it('marks a linked one-off that is fixed too: the dialog reads its live Fixed switch', () => {
+    expect(eventRow({ id: 'evt-g', fixed: true })).toMatchObject({
+      event: { imported: true, fixed: true },
+    })
+  })
+
+  it('marks an imported series row, fixed or not, and leaves the person’s own unmarked', () => {
+    const rows = toEventsTableRows(
+      {
+        entries: [
+          { kind: 'series', series: seriesRowDb({ id: 'ser-g' }) },
+          { kind: 'series', series: seriesRowDb({ id: 'ser-g-fixed', fixed: true }) },
+          { kind: 'series', series: seriesRowDb({ id: 'ser-own' }) },
+        ],
+        occurrences: [],
+      },
+      NOW,
+      'UTC',
+      {},
+      IMPORTED,
+    )
+    expect(rows.map((row) => row.kind === 'series' && row.series.imported)).toEqual([
+      true,
+      true,
+      false,
+    ])
+  })
+
+  it('marks the ?edit= deep link’s series from the same set', () => {
+    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-g' }), IMPORTED.seriesIds).imported).toBe(true)
+    expect(toSeriesActionsRow(seriesRowDb({ id: 'ser-own' }), IMPORTED.seriesIds).imported).toBe(
+      false,
+    )
+  })
+
+  it('carries no id of the import across: the row holds the boolean only', () => {
+    const row = eventRow({ id: 'evt-g' })
+    expect(JSON.stringify(row)).not.toMatch(/eventIds|seriesIds|google/i)
   })
 })

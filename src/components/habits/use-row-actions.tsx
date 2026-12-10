@@ -143,6 +143,11 @@ export interface EventActionsRow {
   readonly details: readonly DetailBlock[]
   /** Reminder lead time (cybond-specs#5); seeds the dialog's Remind me select. */
   readonly remindMinutesBefore: RemindMinutesBefore | null
+  /**
+   * A Google change would rewrite this row while it is not fixed (#444); the
+   * edit dialog then says so. The only fact of the import the client gets.
+   */
+  readonly imported?: boolean
 }
 
 export interface UseEventActionsArgs {
@@ -264,6 +269,7 @@ export function useEventActions({
           use24h={use24h}
           showRecurrence={false}
           shareDetailsByDefault={shareDetailsByDefault}
+          imported={event.imported}
           initialValues={{
             title: event.title,
             startAt: event.startAt ?? undefined,
@@ -361,6 +367,8 @@ export interface SeriesActionsRow {
    * change also reaches the series' upcoming pending events.
    */
   readonly remindMinutesBefore: RemindMinutesBefore | null
+  /** An imported series (#444): a Google change rewrites it while it is not fixed. */
+  readonly imported?: boolean
 }
 
 export interface UseSeriesActionsArgs {
@@ -610,6 +618,7 @@ export function useSeriesActions({
           showTracking
           shareDetailsByDefault={shareDetailsByDefault}
           keptFixedCount={keptFixedCount}
+          imported={series.imported}
           initialValues={{
             tracked: series.tracked,
             weeklyTarget: series.weeklyTarget,
