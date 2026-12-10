@@ -61,6 +61,19 @@ const BUSY: ImportCalendarView = {
   summary: 'Busy times',
   accessRole: 'freeBusyReader',
 }
+const HOLIDAYS: ImportCalendarView = {
+  ...TEAM,
+  calendarId: 'holidays@group.v.calendar.google.com',
+  summary: 'Holidays',
+  accessRole: 'reader',
+}
+const SHARED_SYNCED: ImportCalendarView = {
+  ...HOLIDAYS,
+  calendarId: 'shared@group.calendar.google.com',
+  summary: 'Shared',
+  selected: true,
+  lastSyncedAt: new Date('2026-12-09T08:00:00Z'),
+}
 const ROWS = [PRIMARY, TEAM, BROKEN, BUSY] as const
 
 const CLOCK = { timeZone: 'UTC', use24h: false } as const
@@ -171,6 +184,28 @@ describe('GoogleImportSection', () => {
       expect(busy).toHaveAccessibleDescription(
         "Shows only free and busy times, so its events can't be imported.",
       )
+    })
+
+    it('marks a read-only calendar not recommended and says why, still pickable', () => {
+      renderSection([HOLIDAYS, { ...SHARED_SYNCED, isPrimary: true }])
+      const holidays = screen.getByRole('checkbox', { name: 'Holidays' })
+      expect(holidays).toBeEnabled()
+      expect(holidays).not.toBeChecked()
+      expect(holidays).toHaveAccessibleDescription(
+        'Not recommended: read-only, its events are changed elsewhere · Not imported',
+      )
+      // The reason sits beside the sync state, never in place of it.
+      expect(screen.getByRole('checkbox', { name: 'Shared' })).toHaveAccessibleDescription(
+        'Primary · Not recommended: read-only, its events are changed elsewhere · Synced Dec 9, 2026, 8:00 AM',
+      )
+    })
+
+    it('leaves the note off a calendar the person can change', () => {
+      renderSection()
+      for (const name of ['Ada Lovelace', 'Team', 'Broken']) {
+        const description = screen.getByRole('checkbox', { name }).getAttribute('aria-describedby')
+        expect(document.getElementById(description ?? '')).not.toHaveTextContent('Not recommended')
+      }
     })
 
     it("describes each calendar's last sync", () => {
