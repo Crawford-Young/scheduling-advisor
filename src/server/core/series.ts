@@ -121,7 +121,8 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
 /**
  * Puts series fields back after the write that follows the series row's own
  * failed (no transactions on neon-http), so a re-save sees the change again
- * and retries it. A failure here is logged by name and never thrown.
+ * and retries it. It stamps `updated_at` as every series write does (#441).
+ * A failure here is logged by name and never thrown.
  */
 async function revertSeries(
   seriesId: string,
@@ -129,7 +130,10 @@ async function revertSeries(
   revert: Partial<SeriesInsert>,
 ): Promise<void> {
   try {
-    await db.update(eventSeries).set(revert).where(ownSeriesRow(seriesId, userId))
+    await db
+      .update(eventSeries)
+      .set({ ...revert, updatedAt: new Date() })
+      .where(ownSeriesRow(seriesId, userId))
   } catch (revertErr) {
     logger.error({ userId, seriesId, errorName: errorName(revertErr) }, 'Series revert failed')
   }

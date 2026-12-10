@@ -6,7 +6,8 @@ import { MAX_DAY_RANGE_MS, dayRangeSchema, localDayRange } from '@/lib/chat/day-
 const ORIGINAL_TZ = process.env.TZ
 
 afterEach(() => {
-  process.env.TZ = ORIGINAL_TZ
+  if (ORIGINAL_TZ === undefined) delete process.env.TZ
+  else process.env.TZ = ORIGINAL_TZ
 })
 
 const HOUR_MS = 60 * 60 * 1000

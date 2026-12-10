@@ -600,6 +600,20 @@ describe('updateSeriesFor when the occurrences’ write fails', () => {
     expect(consoleError).not.toHaveBeenCalled()
     consoleError.mockRestore()
   })
+
+  it('stamps updated_at on the revert, as every series write does (#441)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateWhere
+      .mockReturnValueOnce({ returning: mockUpdateReturning })
+      .mockRejectedValueOnce(failure('db down'))
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+
+    // Series row, occurrences, then the revert of the series row.
+    expect(mockUpdateSet).toHaveBeenCalledTimes(3)
+    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: expect.any(Date) })
+  })
 })
 
 describe('updateSeriesFor when a rule change fails (#295)', () => {
