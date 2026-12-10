@@ -43,6 +43,7 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
 }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
+vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 vi.mock('@/server/actions/calendar-prefs', () => ({
   setCalendarWindow: vi.fn(),
   setRemindersEnabled: vi.fn(),
@@ -59,6 +60,12 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
+const getMyTemplatesMock = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []))
+vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
+vi.mock('@/server/actions/event-templates', () => ({
+  renameTemplate: vi.fn(),
+  deleteTemplate: vi.fn(),
+}))
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -115,6 +122,25 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent('mi')
   })
 
+  // #362: the stored users.timezone, not the browser's tz cookie.
+  it('shows the stored time zone in its canonical spelling', async () => {
+    await renderPage({ timezone: 'Asia/Calcutta' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Asia/Kolkata')
+  })
+
+  it.each(['UTC', 'Etc/UTC'])(
+    'shows UTC for the stored %s, the unset default or a chosen UTC',
+    async (timezone) => {
+      await renderPage({ timezone })
+      expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    },
+  )
+
+  it('shows UTC when the stored zone names none', async () => {
+    await renderPage({ timezone: '+02:00' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+  })
+
   it('falls back to kg and km with no user row', async () => {
     findUserMock.mockResolvedValueOnce(undefined)
     await renderPage()
@@ -155,7 +181,7 @@ describe('SettingsPage', () => {
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()
-    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps']) {
+    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
   })
@@ -191,6 +217,24 @@ describe('SettingsPage', () => {
     const section = document.getElementById('connected-apps') as HTMLElement
     expect(section).toHaveTextContent('Claude')
     expect(section).toHaveTextContent('Connected Nov 30, 2026')
+    expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
+  })
+
+  // cybond-specs#31: rename and delete save on their own, outside the sticky Save.
+  it("lists the session user's own templates", async () => {
+    getMyTemplatesMock.mockResolvedValueOnce([
+      {
+        id: '0b000000-0000-4000-8000-00000000000b',
+        name: 'Leg day',
+        title: 'Legs',
+        durationMinutes: 60,
+        color: null,
+        details: [],
+      },
+    ])
+    await renderPage()
+    const section = document.getElementById('templates') as HTMLElement
+    expect(within(section).getByRole('button', { name: 'Rename Leg day' })).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
   })
 

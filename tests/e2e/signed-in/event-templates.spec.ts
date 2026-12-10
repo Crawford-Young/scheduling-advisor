@@ -1,0 +1,380 @@
+import { test, expect, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import type { DetailBlock } from '@/lib/schemas/detail-blocks'
+import { axeViolations } from '../support/axe'
+import {
+  createSession,
+  deleteSession,
+  deleteUser,
+  eventsWithDetailsOf,
+  seedGoalsUser,
+  seedTemplates,
+  seedTemplateSourceEvent,
+  setUse24h,
+  templatesOf,
+} from '../support/database'
+import {
+  E2E_TIMEZONE,
+  SESSION_COOKIE,
+  SIGNED_IN_ENABLED,
+  SIGNED_IN_SKIP_REASON,
+} from '../support/e2e-config'
+
+// My templates (cybond-specs#31 slice 1) on the real database: save a stored
+// event as a template from its edit dialog, create a new event from it in the
+// new-event dialog, then rename and delete it in Settings. The template is
+// re-read from the event row by the action, and the owner-bound rename and
+// delete run on Postgres, so only a spec here proves the round trip. Each test
+// signs in as its own fresh user (first run and sharing setup done, 24-hour
+// clock), so no test reads another's rows; the user is deleted afterwards.
+const PHONE_VIEWPORT = { width: 375, height: 812 }
+const DESKTOP_VIEWPORT = { width: 1280, height: 800 }
+const THEMES = ['light', 'dark'] as const
+const COLD_ROUTE_TIMEOUT_MS = 90_000
+const SETTLE_TIMEOUT_MS = 10_000
+const DAY_MS = 86_400_000
+const MINUTE_MS = 60_000
+// The source event sits two days ahead, so it is upcoming and asks for no check-in.
+const DAYS_AHEAD = 2
+const SOURCE_START_HOUR_UTC = 10
+const SOURCE_LENGTH_MINUTES = 45
+const NEW_EVENT_START_HOUR = 9
+// A press this far in from a chip's left edge lands on its title, below the
+// quick-action cluster across the chip's top.
+const CHIP_GRIP_INSET_PX = 12
+
+const SOURCE_TITLE = 'Leg day session'
+const UNSAVED_TITLE = 'Not saved yet'
+const TEMPLATE_NAME = 'Leg day'
+const RENAMED = 'Leg day, short'
+const NOTE_TEXT = 'Warm up for ten minutes'
+const CHECKLIST_LABEL = 'Kit'
+const CHECKLIST_ITEMS = ['Water', 'Towel'] as const
+const SOURCE_DETAILS: readonly DetailBlock[] = [
+  { id: 'note-1', kind: 'note', text: NOTE_TEXT, shared: false },
+  {
+    id: 'checklist-1',
+    kind: 'checklist',
+    label: CHECKLIST_LABEL,
+    items: CHECKLIST_ITEMS.map((text, index) => ({ id: `item-${index}`, text, done: false })),
+    shared: false,
+  },
+]
+
+type Theme = (typeof THEMES)[number]
+
+test.use({ timezoneId: E2E_TIMEZONE })
+
+let userId: string | null = null
+let sessionToken: string | null = null
+
+test.beforeEach(async ({ context, baseURL }) => {
+  test.skip(!SIGNED_IN_ENABLED, SIGNED_IN_SKIP_REASON)
+  userId = (await seedGoalsUser()).id
+  // A 24-hour clock, so the time fields read back without an AM/PM switch.
+  await setUse24h(userId, true)
+  sessionToken = await signIn(context, baseURL, userId)
+})
+
+test.afterEach(async () => {
+  if (sessionToken !== null) await deleteSession(sessionToken)
+  if (userId !== null) await deleteUser(userId)
+  userId = null
+  sessionToken = null
+})
+
+async function signIn(
+  context: BrowserContext,
+  baseURL: string | undefined,
+  id: string,
+): Promise<string> {
+  const token = await createSession(id)
+  await context.addCookies([
+    { name: SESSION_COOKIE, value: token, url: baseURL, httpOnly: true, sameSite: 'Lax' },
+  ])
+  await context.addInitScript(([key]) => window.localStorage.setItem(key, 'off'), [
+    INTRO_STORAGE_KEY,
+  ] as const)
+  return token
+}
+
+function me(): string {
+  if (userId === null) throw new Error('No signed-in user; beforeEach did not run')
+  return userId
+}
+
+/** The source event's day: DAYS_AHEAD from today, at midnight UTC. */
+function sourceDay(): number {
+  const now = new Date()
+  return Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) + DAYS_AHEAD * DAY_MS
+}
+
+async function seedSourceEvent(): Promise<string> {
+  const start = sourceDay() + SOURCE_START_HOUR_UTC * 60 * MINUTE_MS
+  return seedTemplateSourceEvent(me(), {
+    title: SOURCE_TITLE,
+    startAt: new Date(start),
+    endAt: new Date(start + SOURCE_LENGTH_MINUTES * MINUTE_MS),
+    color: 'green',
+    details: SOURCE_DETAILS,
+  })
+}
+
+async function setTheme(page: Page, theme: Theme): Promise<void> {
+  await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+}
+
+async function settle(page: Page): Promise<void> {
+  // The route's reveal is a view transition; while it runs every press hits <html>.
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+  )
+  await page.waitForLoadState('networkidle')
+}
+
+/** The day view of the source event's day, settled. */
+async function openSourceDay(page: Page): Promise<void> {
+  const date = new Date(sourceDay()).toISOString().slice(0, 10)
+  await page.goto(`/calendar?view=day&date=${date}`)
+  await expect(chip(page)).toBeVisible()
+  await settle(page)
+}
+
+/** The source event's chip (its name is the title, a space, then the start time). */
+function chip(page: Page): Locator {
+  return page.getByRole('button', { name: new RegExp(`^${SOURCE_TITLE} \\d`) })
+}
+
+/** Opens the app's full edit dialog: the chip's popover, its Edit, then its short form's Save. */
+async function openEditDialog(page: Page): Promise<Locator> {
+  const box = await chip(page).boundingBox()
+  if (box === null) throw new Error(`${SOURCE_TITLE} has no box`)
+  await page.mouse.click(box.x + CHIP_GRIP_INSET_PX, box.y + box.height / 2)
+  const popover = page.getByRole('dialog', { name: SOURCE_TITLE, exact: true })
+  await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+  await popover.getByRole('button', { name: 'Save', exact: true }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(edit).toBeVisible()
+  return edit
+}
+
+async function openNewEventDialog(page: Page): Promise<Locator> {
+  await page.getByRole('button', { name: 'Add', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Event', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: 'New event' })
+  await expect(dialog).toBeVisible()
+  return dialog
+}
+
+async function openTemplateMenu(page: Page, dialog: Locator): Promise<Locator> {
+  await dialog.getByRole('button', { name: 'Add from template' }).click()
+  const menu = page.getByRole('menu')
+  await expect(menu.getByRole('group', { name: 'My templates' })).toBeVisible()
+  return menu
+}
+
+function templatesSection(page: Page): Locator {
+  return page.getByRole('region', { name: 'My templates' })
+}
+
+async function openSettings(page: Page): Promise<Locator> {
+  await page.goto('/settings#templates')
+  const section = templatesSection(page)
+  await expect(section.getByRole('heading', { level: 2, name: 'My templates' })).toBeVisible()
+  await settle(page)
+  return section
+}
+
+async function setTime(
+  dialog: Locator,
+  field: string,
+  hour: number,
+  minute: number,
+): Promise<void> {
+  const hourInput = dialog.getByRole('spinbutton', { name: `${field} hour` })
+  await hourInput.fill(String(hour))
+  await hourInput.press('Tab')
+  const minuteInput = dialog.getByRole('spinbutton', { name: `${field} minute` })
+  await minuteInput.fill(String(minute))
+  await minuteInput.press('Tab')
+}
+
+async function expectTime(
+  dialog: Locator,
+  field: string,
+  hour: number,
+  minute: number,
+): Promise<void> {
+  await expect(dialog.getByRole('spinbutton', { name: `${field} hour` })).toHaveAttribute(
+    'aria-valuenow',
+    String(hour),
+  )
+  await expect(dialog.getByRole('spinbutton', { name: `${field} minute` })).toHaveAttribute(
+    'aria-valuenow',
+    String(minute),
+  )
+}
+
+async function expectNoAxeViolations(page: Page): Promise<void> {
+  // Retried briefly: an element still mid reveal-fade reads as low contrast.
+  await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+    timeout: SETTLE_TIMEOUT_MS,
+  })
+}
+
+test.describe('at 1280px', () => {
+  test.use({ viewport: DESKTOP_VIEWPORT })
+
+  test('saves an event as a template, makes a new event from it, then renames and deletes it in Settings', async ({
+    page,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+    const sourceId = await seedSourceEvent()
+    await openSourceDay(page)
+
+    // Save as template: the name starts as the event's title. An unsaved title
+    // edit shows whether Enter in the name field also submitted the event form.
+    const edit = await openEditDialog(page)
+    await edit.getByRole('textbox', { name: 'Title' }).fill(UNSAVED_TITLE)
+    await edit.getByRole('button', { name: 'Save as template' }).click()
+    const name = edit.getByRole('textbox', { name: 'Template name' })
+    await expect(name).toHaveValue(SOURCE_TITLE)
+    await name.fill(TEMPLATE_NAME)
+    await name.press('Enter')
+    await expect(edit.getByTestId('save-template-status')).toHaveText(
+      `Saved "${TEMPLATE_NAME}" to My templates`,
+    )
+    await expect
+      .poll(() => templatesOf(me()), { timeout: SETTLE_TIMEOUT_MS })
+      .toMatchObject([
+        {
+          name: TEMPLATE_NAME,
+          title: SOURCE_TITLE,
+          durationMinutes: SOURCE_LENGTH_MINUTES,
+          color: 'green',
+          details: SOURCE_DETAILS,
+        },
+      ])
+    // Saving a template writes nothing to the event: Enter saved the template only.
+    await expect(edit).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(edit).toBeHidden()
+    expect(
+      (await eventsWithDetailsOf(me())).map((event) => ({ id: event.id, title: event.title })),
+    ).toEqual([{ id: sourceId, title: SOURCE_TITLE }])
+
+    // A new event from it: title, length and blocks filled in, nothing saved until Save.
+    const dialog = await openNewEventDialog(page)
+    await setTime(dialog, 'Start time', NEW_EVENT_START_HOUR, 0)
+    const menu = await openTemplateMenu(page, dialog)
+    await expect(menu.getByRole('group', { name: 'Built-in' })).toBeVisible()
+    await menu.getByRole('menuitem', { name: TEMPLATE_NAME, exact: true }).click()
+    await expect(dialog.getByRole('textbox', { name: 'Title' })).toHaveValue(SOURCE_TITLE)
+    await expectTime(dialog, 'End time', NEW_EVENT_START_HOUR, SOURCE_LENGTH_MINUTES)
+    await expect(dialog.getByRole('textbox', { name: 'Note 1 text' })).toHaveValue(NOTE_TEXT)
+    await expect(dialog.getByRole('textbox', { name: 'Checklist 1 label' })).toHaveValue(
+      CHECKLIST_LABEL,
+    )
+    for (const [index, item] of CHECKLIST_ITEMS.entries()) {
+      await expect(
+        dialog.getByRole('textbox', { name: `Checklist 1 item ${index + 1}`, exact: true }),
+      ).toHaveValue(item)
+    }
+    expect(await eventsWithDetailsOf(me())).toHaveLength(1)
+
+    await dialog.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(dialog).toBeHidden({ timeout: SETTLE_TIMEOUT_MS })
+    await expect.poll(async () => (await eventsWithDetailsOf(me())).length).toBe(2)
+    const made = (await eventsWithDetailsOf(me())).find((event) => event.id !== sourceId)
+    if (made === undefined) throw new Error('The new event was not stored')
+    expect(made).toMatchObject({ title: SOURCE_TITLE, color: 'green' })
+    expect((made.endAt?.getTime() ?? 0) - (made.startAt?.getTime() ?? 0)).toBe(
+      SOURCE_LENGTH_MINUTES * MINUTE_MS,
+    )
+    expect(made.startAt?.getUTCHours()).toBe(NEW_EVENT_START_HOUR)
+    expect(made.details).toMatchObject([
+      { kind: 'note', text: NOTE_TEXT },
+      {
+        kind: 'checklist',
+        label: CHECKLIST_LABEL,
+        items: CHECKLIST_ITEMS.map((text) => ({ text })),
+      },
+    ])
+    // The blocks got fresh ids, so the two events share none.
+    const sourceIds = SOURCE_DETAILS.map((block) => block.id)
+    for (const block of made.details) expect(sourceIds).not.toContain(block.id)
+
+    // Settings: rename, then delete.
+    const section = await openSettings(page)
+    await section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` }).click()
+    const field = section.getByRole('textbox', { name: 'Template name' })
+    await expect(field).toBeFocused()
+    await field.fill(RENAMED)
+    await field.press('Enter')
+    await expect(section.getByRole('status')).toHaveText(`Renamed to ${RENAMED}`)
+    await expect(section.getByRole('button', { name: `Rename ${RENAMED}` })).toBeFocused()
+    await expect
+      .poll(async () => (await templatesOf(me())).map((row) => row.name))
+      .toEqual([RENAMED])
+    // Enter renamed only: the sticky Save bar never showed.
+    await expect(page.getByRole('button', { name: 'Discard' })).toHaveCount(0)
+
+    await page.reload()
+    await expect(section.getByRole('button', { name: `Rename ${RENAMED}` })).toBeVisible()
+    await section.getByRole('button', { name: `Delete ${RENAMED}` }).click()
+    const confirm = page.getByRole('alertdialog', { name: `Delete "${RENAMED}"?` })
+    await confirm.getByRole('button', { name: 'Delete', exact: true }).click()
+    await expect(confirm).toBeHidden()
+    await expect(section.getByRole('status')).toHaveText(`Deleted ${RENAMED}`)
+    const empty = section.getByText(
+      'No templates yet. Open an event on the calendar and choose Save as template.',
+    )
+    await expect(empty).toBeFocused()
+    await expect.poll(() => templatesOf(me())).toEqual([])
+    // The events made from it stay as they are.
+    expect(await eventsWithDetailsOf(me())).toHaveLength(2)
+  })
+})
+
+for (const viewport of [PHONE_VIEWPORT, DESKTOP_VIEWPORT]) {
+  test.describe(`at ${viewport.width}px`, () => {
+    test.use({ viewport })
+
+    for (const theme of THEMES) {
+      test(`the edit dialog with the template menu open, and the Settings section, have no WCAG AA axe violations in the ${theme} theme`, async ({
+        page,
+      }) => {
+        test.setTimeout(COLD_ROUTE_TIMEOUT_MS * 2)
+        await seedSourceEvent()
+        await seedTemplates(me(), [
+          {
+            name: TEMPLATE_NAME,
+            title: SOURCE_TITLE,
+            durationMinutes: SOURCE_LENGTH_MINUTES,
+            color: 'green',
+            details: SOURCE_DETAILS,
+          },
+        ])
+        await setTheme(page, theme)
+        await openSourceDay(page)
+        await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+
+        // Save as template open, then the menu over it: both controls in one sweep.
+        const edit = await openEditDialog(page)
+        await edit.getByRole('button', { name: 'Save as template' }).click()
+        await expect(edit.getByRole('textbox', { name: 'Template name' })).toBeVisible()
+        const menu = await openTemplateMenu(page, edit)
+        await expect(menu.getByRole('menuitem', { name: TEMPLATE_NAME })).toBeVisible()
+        await expectNoAxeViolations(page)
+
+        const section = await openSettings(page)
+        await expect(section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` })).toBeVisible()
+        await expectNoAxeViolations(page)
+        // The rename field too, since it replaces the row.
+        await section.getByRole('button', { name: `Rename ${TEMPLATE_NAME}` }).click()
+        await expect(section.getByRole('textbox', { name: 'Template name' })).toBeFocused()
+        await expectNoAxeViolations(page)
+      })
+    }
+  })
+}
