@@ -557,7 +557,7 @@ describe('the first sync’s title-and-start match', () => {
     expect(shape(match!.sql)).toBe(
       'select "id", "title", "start_at" from "events" where ("events"."user_id" = ?' +
         ' and "events"."start_at" in (?)' +
-        ' and not exists (select "id" from "google_event_links" where "google_event_links"."event_id" = "events"."id"))',
+        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
     )
     expect(match!.params).toEqual([USER, '2026-01-07T20:30:00.000Z'])
     // The match is suppressed with no target: the person's own row is never written.
@@ -861,7 +861,7 @@ describe('the batch', () => {
     expect(statements[3]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."series_id" in (?)' +
         ' and "events"."status" = ? and "events"."start_at" > ? and "events"."fixed" = ?' +
-        ' and not exists (select "id" from "google_event_links" where "google_event_links"."event_id" = "events"."id"))',
+        ' and not exists (select "id" from "google_event_links" where ("google_event_links"."user_id" = "events"."user_id" and "google_event_links"."event_id" = "events"."id")))',
     )
     expect(statements[4]).toBe(
       'delete from "events" where ("events"."user_id" = ? and "events"."id" in (?)' +

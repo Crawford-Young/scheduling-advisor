@@ -5,20 +5,7 @@
 // reads the state, and sends every write as ONE `db.batch` (neon-http runs it
 // as one transaction, all or nothing). State machine: docs/agents/google-import.md.
 import { randomUUID } from 'node:crypto'
-import {
-  and,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNull,
-  lt,
-  ne,
-  notExists,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { db } from '@/db'
@@ -43,6 +30,7 @@ import {
   type SyncPlan,
   type TargetEvent,
 } from '@/server/google-import/plan'
+import { notLinked } from '@/server/google-import/skip-slots'
 import {
   listGoogleEvents,
   listGoogleInstances,
@@ -184,12 +172,7 @@ async function readMatches(
         // the person's own. A copy of that same Google item never gets here
         // (`withoutCopies`), so this only keeps a different Google item at the
         // same title and start from matching it.
-        notExists(
-          db
-            .select({ id: googleEventLinks.id })
-            .from(googleEventLinks)
-            .where(eq(googleEventLinks.eventId, events.id)),
-        ),
+        notLinked(),
       ),
     )
   return new Map(rows.map((row) => [matchKey(row.title, row.startAt!), row.id]))
@@ -394,12 +377,7 @@ function batchOf(
             eq(events.status, 'pending'),
             gt(events.startAt, now),
             eq(events.fixed, false),
-            notExists(
-              db
-                .select({ id: googleEventLinks.id })
-                .from(googleEventLinks)
-                .where(eq(googleEventLinks.eventId, events.id)),
-            ),
+            notLinked(),
           ),
         ),
     )
