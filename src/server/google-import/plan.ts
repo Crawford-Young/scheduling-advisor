@@ -799,8 +799,12 @@ export function planSync(state: SyncState): SyncPlan {
     if (master.kind !== 'series' || master.seriesId === null) return
     const seriesId = master.seriesId
     if (link && !cancelled && link.kind === 'override') {
+      // Only a move clears the new start: a loose row the person put beside
+      // the override in Cybond stays through an edit that leaves it in place.
+      const from = state.events.get(link.eventId!)?.startAt?.getTime()
       const fields = eventFields(item, timeZone)
-      if (fields && updateEvent(link, item, fields)) clearSlot(seriesId, fields.startAt!)
+      if (!fields || !updateEvent(link, item, fields)) return
+      if (fields.startAt!.getTime() !== from) clearSlot(seriesId, fields.startAt!)
       return
     }
     if (link && !retire(link)) {

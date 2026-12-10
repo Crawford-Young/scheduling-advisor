@@ -12,8 +12,8 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 // the batch inserts. A sync that brings only a new override, moved onto the
 // next day's regular slot, leaves that slot to the override alone (#520), and
 // so does one that moves an existing override there (#525). Only `next/cache`,
-// `server-only` and the Google read client are mocked; the series, the calendar and the links are seeded as the
-// sync stores them.
+// `server-only` and the Google read client are mocked; the series, the
+// calendar and the links are seeded as the sync stores them.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -293,7 +293,7 @@ describe('a rebuild that spares a linked override leaves its instant to it (#475
     expect(idsAt(after, seeded.overrideStart)).toEqual([seeded.overrideId])
   })
 
-  it('a sync that moves an existing override onto the next day’s slot leaves one row there (#525)', async () => {
+  it('a sync moving an existing override onto the next slot leaves one row (#525)', async () => {
     const title = 'Gym, override moved again'
     const seeded = await seedImported(title, `${MASTER}e`)
     const original = new Date(seeded.overrideStart.getTime() - OVERRIDE_MOVE_MS)

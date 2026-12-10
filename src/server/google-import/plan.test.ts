@@ -875,6 +875,27 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual([])
     })
 
+    describe('a loose row the person moved beside the override in Cybond', () => {
+      const userMoved: [string, TargetEvent] = [
+        'userMoved',
+        event('userMoved', { seriesId: 's1', startAt: friday }),
+      ]
+
+      it('stays on an edit that leaves the override where it stands', () => {
+        const p = syncWith([userMoved], [], { startAt: friday })
+        expect(p.eventUpdates).toEqual([
+          { id: 'ov', fields: expect.objectContaining({ title: 'Gym (moved)', startAt: friday }) },
+        ])
+        expect(p.eventDeletes).toEqual([])
+        expect(p.summary).toMatchObject({ updated: 1, removed: 0 })
+      })
+
+      it('goes when Google moves the override onto it', () => {
+        const p = syncWith([userMoved])
+        expect(p.eventDeletes).toEqual(['userMoved'])
+      })
+    })
+
     it('removes nothing when the override itself stays (fixed): its link detaches', () => {
       const p = syncWith([['fri', event('fri', { seriesId: 's1', startAt: friday })]], [], {
         fixed: true,
