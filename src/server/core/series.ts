@@ -683,8 +683,9 @@ export async function countKeptFixedOccurrencesFor(
  * counts too: it would be unlinked, and a check-in can complete a fixed
  * upcoming one. Each DELETE carries that condition in its own WHERE, as NOT
  * EXISTS subqueries, so no series with a row fixed in the app after a caller's
- * check is deleted; a row fixed between the two DELETEs keeps the series row,
- * and the call answers the refusal.
+ * check is deleted; an occurrence fixed between the two DELETEs (one batch,
+ * whose statements each see what another transaction committed before it ran)
+ * keeps the series row, and the call answers the refusal.
  */
 export async function deleteSeriesFor(
   userId: string,
@@ -714,18 +715,26 @@ export async function deleteSeriesFor(
     occurrences = allOf(upcoming, or(eq(events.fixed, false), exists(fixedSeriesRow(id, userId))))
   }
 
-  // Sequential deletes (no db.transaction — the neon-http driver used here
-  // does not support transactions). `deleteFuture` removes only
-  // future pending occurrences before the series row goes, less any fixed on
-  // its own (above); `keep` leaves
-  // every occurrence in place — the FK's SET NULL (events.seriesId) unlinks
-  // them from the deleted series. Past/completed rows are untouched either
-  // way.
-  if (mode === 'deleteFuture') {
-    await db.delete(events).where(occurrences)
+  // `keep` leaves every occurrence in place: the FK's SET NULL (events.seriesId)
+  // unlinks them from the deleted series. `deleteFuture` removes only future
+  // pending occurrences before the series row goes, less any fixed on its own
+  // (above), in ONE `db.batch` (one transaction on neon-http) that first locks
+  // the series row (#447). The sweep's guarded write UPDATEs that row before it
+  // inserts (`writeGuardedGeneration`), so it either committed first, and the
+  // occurrences' DELETE removes its rows, or it waits for the batch and then
+  // finds no row to claim. Two separate DELETEs let a sweep insert between
+  // them, and the series row's delete unlinked its rows into one-offs.
+  // Past/completed rows are untouched either way.
+  const removeSeries = () => db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
+  const removeWithFuture = async () => {
+    const [, , removed] = await db.batch([
+      db.select({ id: eventSeries.id }).from(eventSeries).where(seriesRow).for('update'),
+      db.delete(events).where(occurrences),
+      removeSeries(),
+    ])
+    return removed
   }
-
-  const deleted = await db.delete(eventSeries).where(series).returning({ id: eventSeries.id })
+  const deleted = await (mode === 'deleteFuture' ? removeWithFuture() : removeSeries())
 
   if (deleted.length === 0) {
     if (!guarded) return { error: NOT_FOUND }
