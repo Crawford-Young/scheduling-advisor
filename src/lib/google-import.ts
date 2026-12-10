@@ -12,9 +12,34 @@
  *   linked to a single Cybond event.
  * - `cancelled`: a cancelled instance of a linked master, linked to the series
  *   as a skipped slot (no Cybond event).
+ * - `fallback`: a recurring master Cybond cannot repeat yet. It has no Cybond
+ *   row (its instances are imported one by one as `instance` rows) and records
+ *   how far they have been expanded.
  */
-export const GOOGLE_LINK_KINDS = ['event', 'series', 'override', 'instance', 'cancelled'] as const
+export const GOOGLE_LINK_KINDS = [
+  'event',
+  'series',
+  'override',
+  'instance',
+  'cancelled',
+  'fallback',
+] as const
 export type GoogleLinkKind = (typeof GOOGLE_LINK_KINDS)[number]
+
+/**
+ * The state of a `google_event_links` row. Also a CHECK on the table, so
+ * changing this list is a schema change that needs its own migration.
+ * - `active`: a live link. Its target can be gone (the person deleted the
+ *   Cybond row: the foreign keys SET NULL), and the sync then treats it as
+ *   suppressed and marks it so.
+ * - `suppressed`: a Google id deliberately mapped to nothing: a first-sync
+ *   title-and-start match, or a row the person deleted in Cybond. It has no
+ *   target, and a resync never imports it again.
+ * - `detached`: the calendar was deselected or disconnected with "keep". The
+ *   link keeps its target, and a reselect re-attaches it without a second import.
+ */
+export const GOOGLE_LINK_STATES = ['active', 'suppressed', 'detached'] as const
+export type GoogleLinkState = (typeof GOOGLE_LINK_STATES)[number]
 
 /** Google's `calendarList` access roles. Also a CHECK on `google_import_calendars`. */
 export const GOOGLE_CALENDAR_ACCESS_ROLES = ['owner', 'writer', 'reader', 'freeBusyReader'] as const

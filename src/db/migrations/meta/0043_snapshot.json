@@ -1,5 +1,5 @@
 {
-  "id": "10a66470-2ad6-4ce6-8110-4be93d0d9326",
+  "id": "3da32a22-8799-41d1-b134-ec9687a2a2d2",
   "prevId": "f4baec4d-9dbb-44ad-b2ce-1105a19fa8fe",
   "version": "7",
   "dialect": "postgresql",
@@ -1652,12 +1652,18 @@
           "notNull": true,
           "default": "'[]'::jsonb"
         },
-        "matched_existing": {
-          "name": "matched_existing",
-          "type": "boolean",
+        "state": {
+          "name": "state",
+          "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "default": false
+          "default": "'active'"
+        },
+        "expanded_through": {
+          "name": "expanded_through",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
         },
         "created_at": {
           "name": "created_at",
@@ -1766,7 +1772,7 @@
           "tableTo": "events",
           "columnsFrom": ["event_id"],
           "columnsTo": ["id"],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "google_event_links_series_id_event_series_id_fk": {
@@ -1775,7 +1781,7 @@
           "tableTo": "event_series",
           "columnsFrom": ["series_id"],
           "columnsTo": ["id"],
-          "onDelete": "cascade",
+          "onDelete": "set null",
           "onUpdate": "no action"
         },
         "google_event_links_calendar_fk": {
@@ -1798,25 +1804,33 @@
       },
       "policies": {},
       "checkConstraints": {
-        "google_event_links_one_target": {
-          "name": "google_event_links_one_target",
-          "value": "num_nonnulls(\"google_event_links\".\"event_id\", \"google_event_links\".\"series_id\") = 1"
+        "google_event_links_target_count": {
+          "name": "google_event_links_target_count",
+          "value": "num_nonnulls(\"google_event_links\".\"event_id\", \"google_event_links\".\"series_id\") <= CASE WHEN \"google_event_links\".\"kind\" = 'fallback' OR \"google_event_links\".\"state\" = 'suppressed' THEN 0 ELSE 1 END"
+        },
+        "google_event_links_state_valid": {
+          "name": "google_event_links_state_valid",
+          "value": "\"google_event_links\".\"state\" IN ('active','suppressed','detached')"
         },
         "google_event_links_kind_valid": {
           "name": "google_event_links_kind_valid",
-          "value": "\"google_event_links\".\"kind\" IN ('event','series','override','instance','cancelled')"
+          "value": "\"google_event_links\".\"kind\" IN ('event','series','override','instance','cancelled','fallback')"
         },
         "google_event_links_kind_shape": {
           "name": "google_event_links_kind_shape",
-          "value": "CASE \"google_event_links\".\"kind\"\n        WHEN 'event' THEN \"google_event_links\".\"event_id\" IS NOT NULL AND \"google_event_links\".\"recurring_event_id\" IS NULL AND \"google_event_links\".\"original_start_at\" IS NULL\n        WHEN 'series' THEN \"google_event_links\".\"series_id\" IS NOT NULL AND \"google_event_links\".\"recurring_event_id\" IS NULL AND \"google_event_links\".\"original_start_at\" IS NULL\n        WHEN 'cancelled' THEN \"google_event_links\".\"series_id\" IS NOT NULL AND \"google_event_links\".\"recurring_event_id\" IS NOT NULL AND \"google_event_links\".\"original_start_at\" IS NOT NULL\n        ELSE \"google_event_links\".\"event_id\" IS NOT NULL AND \"google_event_links\".\"recurring_event_id\" IS NOT NULL AND \"google_event_links\".\"original_start_at\" IS NOT NULL\n      END"
+          "value": "CASE \"google_event_links\".\"kind\"\n        WHEN 'event' THEN \"google_event_links\".\"series_id\" IS NULL AND \"google_event_links\".\"recurring_event_id\" IS NULL AND \"google_event_links\".\"original_start_at\" IS NULL\n        WHEN 'series' THEN \"google_event_links\".\"event_id\" IS NULL AND \"google_event_links\".\"recurring_event_id\" IS NULL AND \"google_event_links\".\"original_start_at\" IS NULL\n        WHEN 'cancelled' THEN \"google_event_links\".\"event_id\" IS NULL AND \"google_event_links\".\"recurring_event_id\" IS NOT NULL AND \"google_event_links\".\"original_start_at\" IS NOT NULL\n        WHEN 'fallback' THEN \"google_event_links\".\"event_id\" IS NULL AND \"google_event_links\".\"series_id\" IS NULL AND \"google_event_links\".\"recurring_event_id\" IS NULL AND \"google_event_links\".\"original_start_at\" IS NULL\n        ELSE \"google_event_links\".\"series_id\" IS NULL AND \"google_event_links\".\"recurring_event_id\" IS NOT NULL AND \"google_event_links\".\"original_start_at\" IS NOT NULL\n      END"
         },
         "google_event_links_exdates_series_only": {
           "name": "google_event_links_exdates_series_only",
           "value": "jsonb_typeof(\"google_event_links\".\"exdates\") = 'array' AND (\"google_event_links\".\"kind\" = 'series' OR \"google_event_links\".\"exdates\" = '[]'::jsonb)"
         },
-        "google_event_links_matched_event_only": {
-          "name": "google_event_links_matched_event_only",
-          "value": "NOT \"google_event_links\".\"matched_existing\" OR \"google_event_links\".\"kind\" = 'event'"
+        "google_event_links_expanded_through_fallback_only": {
+          "name": "google_event_links_expanded_through_fallback_only",
+          "value": "\"google_event_links\".\"expanded_through\" IS NULL OR \"google_event_links\".\"kind\" = 'fallback'"
+        },
+        "google_event_links_calendar_id_not_alias": {
+          "name": "google_event_links_calendar_id_not_alias",
+          "value": "\"google_event_links\".\"calendar_id\" <> 'primary'"
         }
       },
       "isRLSEnabled": false
@@ -1967,6 +1981,10 @@
         "google_import_calendars_access_role_valid": {
           "name": "google_import_calendars_access_role_valid",
           "value": "\"google_import_calendars\".\"access_role\" IN ('owner','writer','reader','freeBusyReader')"
+        },
+        "google_import_calendars_calendar_id_not_alias": {
+          "name": "google_import_calendars_calendar_id_not_alias",
+          "value": "\"google_import_calendars\".\"calendar_id\" <> 'primary'"
         },
         "google_import_calendars_last_error_length": {
           "name": "google_import_calendars_last_error_length",

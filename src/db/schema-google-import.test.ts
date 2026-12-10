@@ -1,12 +1,17 @@
 import { getTableName } from 'drizzle-orm'
 import { getTableConfig, type PgColumn, type PgTable } from 'drizzle-orm/pg-core'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
-import { GOOGLE_CALENDAR_ACCESS_ROLES, GOOGLE_LINK_KINDS } from '@/lib/google-import'
+import {
+  GOOGLE_CALENDAR_ACCESS_ROLES,
+  GOOGLE_LINK_KINDS,
+  GOOGLE_LINK_STATES,
+} from '@/lib/google-import'
 
 // cybond-specs#44: Google Calendar import (migration 0043). One state row per
 // person per Google calendar, and one link row per imported Google event,
-// override or cancelled instance. Every instant is a timestamptz; every row
-// goes with its owner, and a link goes with its calendar's state row.
+// override or cancelled instance, or fallback master. Every instant is a
+// timestamptz; every row goes with its owner, and a link goes with its
+// calendar's state row, but outlives the Cybond row it points at.
 // tests/integration/google-import-schema.pg.test.ts proves the same rules on
 // a real Postgres.
 
@@ -97,8 +102,21 @@ describe('googleImportCalendars', () => {
     ])
     expect(checkNamesOf(googleImportCalendars)).toEqual([
       'google_import_calendars_access_role_valid',
+      'google_import_calendars_calendar_id_not_alias',
       'google_import_calendars_last_error_length',
     ])
+  })
+})
+
+describe('GOOGLE_LINK_KINDS', () => {
+  it('names a fallback kind for a master Cybond cannot repeat', () => {
+    expect(GOOGLE_LINK_KINDS).toContain('fallback')
+  })
+})
+
+describe('GOOGLE_LINK_STATES', () => {
+  it('names a live, a suppressed and a detached link', () => {
+    expect([...GOOGLE_LINK_STATES]).toEqual(['active', 'suppressed', 'detached'])
   })
 })
 
@@ -130,15 +148,20 @@ describe('googleEventLinks', () => {
     expect(t.exdates.notNull).toBe(true)
     expect(t.exdates.getSQLType()).toBe('jsonb')
     expect(t.exdates.default).toEqual([])
-    expect(t.matchedExisting.notNull).toBe(true)
-    expect(t.matchedExisting.default).toBe(false)
-    expectInstants([t.originalStartAt, t.createdAt, t.updatedAt])
+    expect(t.state.notNull).toBe(true)
+    expect(t.state.default).toBe('active')
+    expect(t.state.enumValues).toEqual([...GOOGLE_LINK_STATES])
+    // A first-sync match is a suppressed link, not a flag on a live one.
+    expect('matchedExisting' in t).toBe(false)
+    // How far a fallback master's instances have been expanded.
+    expect(t.expandedThrough.notNull).toBe(false)
+    expectInstants([t.originalStartAt, t.expandedThrough, t.createdAt, t.updatedAt])
   })
 
-  it('cascades from its owner, its calendar state, its event and its series', () => {
+  it('cascades from its owner and its calendar state, and outlives its event and series', () => {
     expect(foreignKeysOf(googleEventLinks)).toEqual([
-      ['event_id', 'id', events, 'cascade'],
-      ['series_id', 'id', eventSeries, 'cascade'],
+      ['event_id', 'id', events, 'set null'],
+      ['series_id', 'id', eventSeries, 'set null'],
       ['user_id', 'id', users, 'cascade'],
       ['user_id,calendar_id', 'user_id,calendar_id', googleImportCalendars, 'cascade'],
     ])
@@ -160,11 +183,13 @@ describe('googleEventLinks', () => {
 
   it('checks the target, the kind and its shape in the database', () => {
     expect(checkNamesOf(googleEventLinks)).toEqual([
+      'google_event_links_calendar_id_not_alias',
       'google_event_links_exdates_series_only',
+      'google_event_links_expanded_through_fallback_only',
       'google_event_links_kind_shape',
       'google_event_links_kind_valid',
-      'google_event_links_matched_event_only',
-      'google_event_links_one_target',
+      'google_event_links_state_valid',
+      'google_event_links_target_count',
     ])
   })
 })
