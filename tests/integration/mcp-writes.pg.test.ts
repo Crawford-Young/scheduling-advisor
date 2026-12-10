@@ -21,7 +21,6 @@ import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
-import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
@@ -179,7 +178,7 @@ function justBefore(statement: string, change: () => Promise<unknown>): () => bo
 function recordSql(): string[] {
   const sent: string[] = []
   globalThis.fetch = async (input, init) => {
-    sent.push(sqlOf(init))
+    sent.push(...statementsOf(init))
     return send(input, init)
   }
   return sent
@@ -869,19 +868,18 @@ describe('update_event with scope series', () => {
 
   it('a move shifts every upcoming occurrence, and the series rule, by the same amount', async () => {
     const id = await seedSeries()
-    const named = await seedEvent({
-      seriesId: id,
-      startAt: hoursFromNow(24),
-      endAt: hoursFromNow(25),
-    })
-    const second = await seedEvent({
-      seriesId: id,
-      startAt: hoursFromNow(48),
-      endAt: hoursFromNow(49),
-    })
-    const past = await seedEvent({ seriesId: id, status: 'completed' })
     const later = (from: Date, hours: number): Date =>
       new Date(from.getTime() + hours * MS_PER_HOUR)
+    // One clock read, so both occurrences are exactly an hour long: the move gives
+    // every occurrence the named one's new length, to the millisecond.
+    const base = hoursFromNow(24)
+    const named = await seedEvent({ seriesId: id, startAt: base, endAt: later(base, 1) })
+    const second = await seedEvent({
+      seriesId: id,
+      startAt: later(base, 24),
+      endAt: later(base, 25),
+    })
+    const past = await seedEvent({ seriesId: id, status: 'completed' })
 
     // An hour later, and half an hour longer.
     const reply = await call('update_event', {
@@ -1207,11 +1205,10 @@ describe('the fixed rule in the write’s own WHERE (the core, called with the t
   )
 })
 
-describe('a series row fixed between the two statements of a series write', () => {
-  // For the update, the occurrences' statement has run by then (the gap
-  // docs/agents/mcp-core.md lists as open); the series row's own WHERE is what
-  // keeps the fixed row.
-  it('update_event: the series row’s UPDATE writes nothing to the row fixed since', async () => {
+describe('a series row fixed before the statements of a series write', () => {
+  // update_event's two UPDATEs go in one batch, the series row's first (#446):
+  // the row fixed since the reads stops both, and nothing is written.
+  it('update_event: neither UPDATE writes once the series row is fixed since the reads', async () => {
     const id = await seedSeries()
     const named = await seedEvent({
       seriesId: id,
@@ -1227,10 +1224,10 @@ describe('a series row fixed between the two statements of a series write', () =
     const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
 
     expect(raced()).toBe(true)
-    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(fixed).toMatchObject({ title: 'Seeded series', fixed: true })
     expect(await seriesRowOf(id)).toEqual(fixed)
-    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+    expect(await eventRow(named.id)).toEqual(named)
   })
 
   // The delete's two DELETEs go in one batch (#447): the series row is fixed
@@ -1258,9 +1255,9 @@ describe('a series row fixed between the two statements of a series write', () =
   })
 })
 
-describe('an occurrence fixed between the two statements of a series write', () => {
-  // A past occurrence, which the occurrences' statement never reaches: only
-  // the series row's no-fixed-occurrence condition sees it.
+describe('an occurrence fixed before the statements of a series write', () => {
+  // A past occurrence, which the occurrences' statement never reaches as a
+  // target: the no-fixed-occurrence condition of each statement sees it.
   async function seriesWithPast(): Promise<{ id: string; named: EventRow; past: EventRow }> {
     const id = await seedSeries()
     const named = await seedEvent({
@@ -1272,7 +1269,7 @@ describe('an occurrence fixed between the two statements of a series write', () 
     return { id, named, past }
   }
 
-  it('update_event: the series row’s UPDATE writes nothing once an occurrence is fixed', async () => {
+  it('update_event: neither UPDATE writes once an occurrence is fixed since the reads', async () => {
     const { id, named, past } = await seriesWithPast()
     const before = await seriesRowOf(id)
     const raced = justBefore(SERIES_ROW_UPDATE, () => changeEvent(past.id, { fixed: true }))
@@ -1280,10 +1277,10 @@ describe('an occurrence fixed between the two statements of a series write', () 
     const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
 
     expect(raced()).toBe(true)
-    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(await seriesRowOf(id)).toEqual(before)
     expect(await eventRow(past.id)).toMatchObject({ title: 'Seeded', fixed: true })
-    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+    expect(await eventRow(named.id)).toEqual(named)
   })
 
   // The delete's batch (#447): the occurrence is fixed just before it, and
