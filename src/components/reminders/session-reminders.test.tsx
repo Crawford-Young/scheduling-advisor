@@ -356,6 +356,16 @@ describe('SessionReminders', () => {
     expect(dock).toMatch(/md:bottom-\S*--fab-clearance/)
   })
 
+  it('hides on a route marked data-no-fab (chat), and keeps fetching there', async () => {
+    const { container, rerender } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const dock = (container.firstElementChild as HTMLElement).className
+    expect(dock).toContain('[:root:has([data-no-fab])_&]:hidden')
+    pathname = '/chat/conversation-1'
+    rerender(<SessionReminders />)
+    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+  })
+
   it('gives the dismiss control a 44px target', async () => {
     render(<SessionReminders />)
     const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })

@@ -8,6 +8,7 @@ import {
   createSession,
   deleteSession,
   deleteUser,
+  seedLongConversation,
   seedReminderUser,
 } from '../support/database'
 import {
@@ -150,7 +151,6 @@ const sessionRoute = (user: ReminderUser): string => `/sessions/${user.eventId}`
 const CLEARANCE_CASES = [
   { viewport: VIEWPORTS[0], name: 'calendar', route: calendarRoute },
   { viewport: VIEWPORTS[0], name: 'session', route: sessionRoute },
-  { viewport: VIEWPORTS[0], name: 'chat-list', route: (): string => '/chat' },
   { viewport: VIEWPORTS[1], name: 'calendar', route: calendarRoute },
   { viewport: VIEWPORTS[1], name: 'session', route: sessionRoute },
 ] as const
@@ -177,6 +177,45 @@ for (const { viewport, name, route } of CLEARANCE_CASES) {
         caret: 'initial',
       })
     }
+  })
+}
+
+// The chat layout marks data-no-fab: its composer or token prompt fills the
+// strip the card docks in, so the card hides there and is back on the next page.
+for (const viewport of VIEWPORTS) {
+  test(`no card on a conversation, and back on the calendar (${viewport.name})`, async ({
+    page,
+    reminderUser,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    const conversationId = await seedLongConversation(reminderUser.id)
+    const answered = page.waitForResponse(
+      async (response) =>
+        response.request().headers()['next-action'] !== undefined &&
+        (await response.text()).includes(REMINDER_EVENT_TITLE),
+      { timeout: FIRST_FETCH_TIMEOUT_MS },
+    )
+    await page.goto(`/chat/${conversationId}`)
+    await answered
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    )
+    // Rendered (the due read answered) but not shown.
+    await expect(page.locator(CARD)).toHaveCount(1)
+    await expect(page.locator(CARD)).toBeHidden()
+
+    // By keyboard: at 375 the dev server's Next indicator sits over the
+    // Calendar tab and takes the pointer.
+    await page
+      .getByRole('link', { name: 'Calendar', exact: true })
+      .filter({ visible: true })
+      .focus()
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL(/\/calendar/)
+    await expect(page.locator(CARD).getByText(REMINDER_EVENT_TITLE)).toBeVisible({
+      timeout: FIRST_FETCH_TIMEOUT_MS,
+    })
   })
 }
 

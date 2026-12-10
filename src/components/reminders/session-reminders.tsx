@@ -26,9 +26,12 @@ const EVENT_REFETCH_DEDUPE_MS = 1_000
  * gap (the Cy fab is hidden below md). From md: bottom right, above the Cy
  * fab's `--fab-clearance` (its 3.5rem, the 1.5rem inset and a 1rem gap), at
  * the fab's own 1.5rem inset, lifted with it over a sticky action bar.
+ * Hidden while the page marks `data-no-fab` (the chat layout: /chat and a
+ * conversation), whose composer or token prompt fills that bottom strip; the
+ * fetches go on, so the card is back on the next page.
  */
 const DOCK_CLASS =
-  'inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
+  '[:root:has([data-no-fab])_&]:hidden inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
 
 /** Which card shows for a due list: the earliest not dismissed on this device. */
 function shownKey(reminders: readonly DueReminder[]): string | undefined {
@@ -56,7 +59,7 @@ function focusMain(): void {
  * reminders, fetched on every navigation, on window focus and when the page
  * becomes visible again (no poll; a focus and a visibility change together
  * fetch once). ONE card shows at a time, the earliest due, with "+N more"
- * when others wait, docked at the bottom (`DOCK_CLASS`) clear of the top bar,
+ * when others wait, docked at the bottom (`DOCK_CLASS`, hidden on chat) clear of the top bar,
  * the quote line, page header rows, the tab bar and the Cy fab; like a toast
  * it may float over the page's scrolling content. Dismissing or opening it
  * hides it on this device only (`reminder-dismissals`) and moves focus to the
