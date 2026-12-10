@@ -422,10 +422,33 @@ describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups',
   })
 
   // Hosted clients share egress IPs: one busy user must not lock out the rest.
-  it('a valid token never spends the IP budget', async () => {
+  it('a valid token within its limits never spends the IP budget', async () => {
     for (let i = 0; i < 3; i += 1) expect((await handleMcp(fromIp())).status).toBe(HTTP_OK)
     expect(limiters.mcpIpRatelimit.getRemaining).toHaveBeenCalledTimes(3)
     expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  // A valid token over its own limits would otherwise buy a token lookup per
+  // request from one IP forever: the refusal drains that IP's pre-auth budget.
+  it.each([
+    ['user', limiters.mcpReadRatelimit],
+    ['token', limiters.mcpTokenRatelimit],
+    ['client', limiters.mcpClientRatelimit],
+  ])('valid token over its %s limit spends the IP bucket', async (_, limiter) => {
+    limiter.limit.mockResolvedValueOnce({ success: false })
+    expect((await handleMcp(fromIp())).status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+    expect(limiter.limit.mock.invocationCallOrder[0]).toBeLessThan(
+      limiters.mcpIpRatelimit.limit.mock.invocationCallOrder[0] ?? Number.NaN,
+    )
+  })
+
+  it('fails open on that spend: a refused valid token still gets its 429', async () => {
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
+    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
+    const response = await handleMcp(fromIp())
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(response.headers.get('Retry-After')).toBe('60')
   })
 
   it('an unknown token spends one unit of the IP budget', async () => {
@@ -639,6 +662,15 @@ describe('last used (grant stamp)', () => {
     for (const secret of ['grant-1', 'params', 'update']) {
       expect(reported.message).not.toContain(secret)
     }
+  })
+
+  it('a refused request schedules no touchGrant', async () => {
+    limiters.mcpClientRatelimit.limit.mockResolvedValueOnce({ success: false })
+    expect((await handleMcp(mcpRequest(toolCall('get_habits', {})))).status).toBe(
+      HTTP_TOO_MANY_REQUESTS,
+    )
+    expect(afterTasks).toHaveLength(0)
+    expect(store.touchGrant).not.toHaveBeenCalled()
   })
 
   it('stamps nothing for a request that never authenticated', async () => {

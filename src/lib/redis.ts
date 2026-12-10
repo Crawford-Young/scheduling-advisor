@@ -81,7 +81,10 @@ export const oauthAuthorizePageRatelimit = new Ratelimit({
 /** Generous for one network of honest clients, tight for a bearer-guessing loop. */
 const MCP_IP_REQUESTS_PER_MINUTE = 120
 
-/** `/api/mcp` bearer requests from one IP, before the token lookup (fails open in its seam). */
+/**
+ * `/api/mcp`, one IP: peeked before the token lookup, spent by failed bearers
+ * and by valid ones their own limits refuse (fails open in its seam).
+ */
 export const mcpIpRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(MCP_IP_REQUESTS_PER_MINUTE, '1 m'),

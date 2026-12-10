@@ -143,7 +143,7 @@ describe('revokeLimit', () => {
   })
 })
 
-describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent on failed bearers only', () => {
+describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent only by endpoint refusals', () => {
   const IP = '203.0.113.7'
 
   it('peeks the caller IP bucket read-only: nothing is spent', async () => {

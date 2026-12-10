@@ -50,15 +50,16 @@ export function revokeLimit(ip: string): Promise<RateLimitOutcome> {
 
 /**
  * `/api/mcp`, one caller IP, read before its bearer is looked up and spent
- * only by a bearer that fails (`mcpIpSpend`): random bearers cannot buy
- * unbounded database reads, and one busy user of a shared egress IP cannot
- * lock out the others, whose valid tokens never spend it. Fails open.
+ * only by a bearer that fails or a valid one its own limits refuse
+ * (`mcpIpSpend`): no bearer, random or valid, buys unbounded database reads,
+ * and one busy user of a shared egress IP cannot lock out the others, whose
+ * valid tokens within their limits never spend it. Fails open.
  */
 export function mcpIpPeek(ip: string): Promise<RateLimitOutcome> {
   return peekRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
 }
 
-/** Spends one unit of the `mcpIpPeek` bucket: a bearer that failed verification. Fails open. */
+/** Spends one unit of the `mcpIpPeek` bucket: a failed bearer, or a valid one over its limits. Fails open. */
 export function mcpIpSpend(ip: string): Promise<RateLimitOutcome> {
   return checkRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
 }

@@ -38,10 +38,11 @@ import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 // POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
 // §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
 // module: the route file only delegates. The order is fixed: Origin, declared
-// size, query token, bearer present, caller IP budget (read; a failed bearer
-// spends it), bearer, claims, limits, body, serve. The claims come from
-// the verified token row and from nothing the caller sends; `createMcpServer`
-// makes the actor from them (`checkedActor`), so no actor is made here.
+// size, query token, bearer present, caller IP budget (read; a failed bearer,
+// or a valid one the limits refuse, spends it), bearer, claims, limits, body,
+// serve. The claims come from the verified token row and from nothing the
+// caller sends; `createMcpServer` makes the actor from them (`checkedActor`),
+// so no actor is made here.
 
 /** The body cap, declared and actual (design §2.6 step 2). */
 export const MCP_BODY_MAX_BYTES = 64 * 1024
@@ -144,10 +145,10 @@ async function authenticate(
     })
     return { record: verified.record!, authInfo }
   } catch (error) {
-    // A failed bearer spends the caller IP's budget; a valid one never does,
-    // so users sharing a client's egress IP cannot lock each other out. A
-    // store fault is not a bad token: report it (redacted: the query holds the
-    // token hash) before the SDK's generic 500.
+    // A failed bearer spends the caller IP's budget; a valid one within its
+    // limits never does, so users sharing a client's egress IP cannot lock
+    // each other out. A store fault is not a bad token: report it (redacted:
+    // the query holds the token hash) before the SDK's generic 500.
     if (error instanceof OAuthError) await mcpIpSpend(ip)
     else reportRedacted(error, 'MCP bearer check')
     return bearerAuthChallengeResponse(error, { resourceMetadataUrl: RESOURCE_METADATA_URL })
@@ -235,12 +236,18 @@ export async function handleMcp(req: Request): Promise<Response> {
   if (authenticated instanceof Response) return authenticated
   const { record, authInfo } = authenticated
 
-  // `last_used_at`, once the answer is out; it never fails the request.
+  // A valid token over its own limits spends its IP's pre-auth budget too, so
+  // a flood from one IP is refused at the peek, before any lookup. Fails open.
+  if (await limited(record)) {
+    await mcpIpSpend(ip)
+    return rateLimited()
+  }
+
+  // `last_used_at`, once the answer is out; it never fails the request. Only
+  // for a request the limits let through: a refusal queues no UPDATE.
   after(() =>
     touchGrant(record.grantId).catch((error: unknown) => reportRedacted(error, 'MCP grant stamp')),
   )
-
-  if (await limited(record)) return rateLimited()
 
   const parsed = await parsedBody(req)
   if (parsed instanceof Response) return parsed
