@@ -36,6 +36,8 @@ const WARM_ROUTES = [
   `/u/${SEEDED_USER.username}?as=friend`,
   `/sessions/${SEEDED_SESSION_EVENT_ID}`,
   `/chat/${CHAT_FIXTURE_ID}`,
+  // MCP OAuth (cybond-specs#37): with no consent cookie it renders its problem view.
+  '/oauth/consent',
 ]
 const SETUP_TIMEOUT_MS = 240000
 const HTTP_OK = 200

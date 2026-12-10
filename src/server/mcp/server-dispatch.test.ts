@@ -144,6 +144,7 @@ describe('the path a tool call takes', () => {
         ACTOR,
         expect.objectContaining({ name: 'odd' }),
         'ok',
+        null,
       )
     },
   )

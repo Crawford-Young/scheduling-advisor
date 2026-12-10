@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
+import { clientIp } from '@/lib/client-ip'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { reportError } from '@/lib/report-error'
 import {
@@ -18,25 +19,6 @@ const HTTP_TOO_MANY_REQUESTS = 429
 const STACK_LINE_PREFIX = '    | '
 
 const JSON_CONTENT_TYPE = /^application\/json\s*(;|$)/i
-
-/**
- * The rate-limit key. Never the LEFTMOST `x-forwarded-for` entry: behind
- * Google's front end the client's own value is kept and the real address is
- * appended, so the leftmost entry is attacker-chosen. `x-vercel-forwarded-for`
- * is trusted ONLY on Vercel (`VERCEL=1`), whose edge sets it; anywhere else it
- * is an ordinary client-sent header. Off Vercel the RIGHTMOST entry is the one
- * the platform appended. If a load balancer appends its own address after the
- * client's, that entry is shared by every visitor, so the per-IP bucket becomes
- * one site-wide bucket: confirm the App Hosting header layout at cutover.
- */
-function clientIp(req: NextRequest): string {
-  if (process.env.VERCEL === '1') {
-    const vercel = req.headers.get('x-vercel-forwarded-for')?.split(',')[0]?.trim()
-    if (vercel) return vercel
-  }
-  const forwarded = req.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
-  return forwarded || 'unknown'
-}
 
 /**
  * Strip control characters (C0, DEL, C1 including NEL), the Unicode line and

@@ -53,10 +53,17 @@ export interface WriteHooks {
   readonly beforeWrite: (actor: McpActor, tool: McpTool) => Promise<WriteDecision>
   /**
    * Runs once the tool has answered, whatever the outcome; never for a write
-   * that `beforeWrite` stopped. It is handed the outcome alone, so it cannot
-   * change the answer, and a throw here is logged while the answer stands.
+   * that `beforeWrite` stopped. It is handed the outcome and the event the
+   * call named or made (null when none, or when the input did not parse), so
+   * it cannot change the answer, and a throw here is logged while the answer
+   * stands.
    */
-  readonly afterWrite: (actor: McpActor, tool: McpTool, outcome: ToolOutcome) => Promise<void>
+  readonly afterWrite: (
+    actor: McpActor,
+    tool: McpTool,
+    outcome: ToolOutcome,
+    targetId: string | null,
+  ) => Promise<void>
 }
 
 export interface McpServerOptions {
@@ -144,7 +151,7 @@ async function write(
   }
   const result = await run(actor, tool, args)
   try {
-    await hooks.afterWrite(actor, tool, result.outcome)
+    await hooks.afterWrite(actor, tool, result.outcome, tool.targetOf?.(args, result) ?? null)
   } catch (error) {
     logger.error(
       { userId: actor.userId, tool: tool.name, errorName: errorNameOf(error) },

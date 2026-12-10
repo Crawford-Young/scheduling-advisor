@@ -112,3 +112,35 @@ describe('next.config Content-Security-Policy (installable app)', () => {
     expect(manifestSrc).toContain("'self'")
   })
 })
+
+/**
+ * The headers Next sends for `path`: every matching rule, a later one winning
+ * a key (Next's documented merge). Sources here are `/(.*)` or `/x/:path*`.
+ */
+async function headersFor(path: string): Promise<Map<string, string>> {
+  const merged = new Map<string, string>()
+  for (const rule of await nextConfig.headers!()) {
+    const pattern = new RegExp(`^${rule.source.replace('/:path*', '(?:/.*)?')}$`)
+    if (!pattern.test(path)) continue
+    for (const { key, value } of rule.headers) merged.set(key, value)
+  }
+  return merged
+}
+
+// Clickjacking (cybond-specs#37, design note §11): no other site may frame
+// the consent page, or it could overlay the Allow button.
+describe('next.config framing headers on the OAuth consent page', () => {
+  it("refuses every frame ancestor through CSP frame-ancestors 'none'", async () => {
+    const csp = (await headersFor('/oauth/consent')).get('Content-Security-Policy') ?? ''
+    const directives = csp.split(';').map((part) => part.trim().split(/\s+/))
+    expect(directives.find(([name]) => name === 'frame-ancestors')).toEqual([
+      'frame-ancestors',
+      "'none'",
+    ])
+  })
+
+  it('keeps X-Frame-Options for browsers without frame-ancestors', async () => {
+    const xfo = (await headersFor('/oauth/consent')).get('X-Frame-Options')
+    expect(['DENY', 'SAMEORIGIN']).toContain(xfo)
+  })
+})

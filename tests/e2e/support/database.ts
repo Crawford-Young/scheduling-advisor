@@ -1870,3 +1870,102 @@ export async function storedGoalEdit(goalId: string): Promise<StoredGoalEdit | u
   ])
   return goal === undefined ? undefined : { ...goal, targets }
 }
+
+// MCP OAuth (cybond-specs#37): each test of mcp-oauth.spec.ts runs as its own
+// user, so connections, grants and activity never leak between tests.
+
+/** A plan as stored on `users.plan`: null is a lapsed (or never paid) plan. */
+export type OAuthUserPlan = (typeof schema.users.$inferSelect)['plan']
+
+export interface OAuthUser {
+  readonly id: string
+  /** One event today at noon UTC, which `get_schedule` must return. */
+  readonly eventTitle: string
+}
+
+/**
+ * A fresh user with the given plan, first run and sharing setup answered (so
+ * no dialog covers a page) and one event today. Delete with `deleteUser`;
+ * their sessions, grants and activity cascade.
+ */
+export async function seedOAuthUser(plan: OAuthUserPlan): Promise<OAuthUser> {
+  // A bare uuid, as Auth.js mints: the MCP actor refuses any other user id.
+  const id = randomUUID()
+  const eventTitle = `E2E oauth event ${id.slice(-8)}`
+  await db.insert(schema.users).values({
+    id,
+    email: `e2e-oauth-${id}@example.test`,
+    name: 'E2E OAuth',
+    username: `oauth_${id.slice(-8).replace(/-/g, '0')}`,
+    plan,
+    firstRunDoneAt: new Date(),
+  })
+  await db.insert(schema.calendarPrefs).values({ userId: id, sharingSetupAt: new Date() })
+  const noon = seededNoon()
+  await db.insert(schema.events).values({
+    userId: id,
+    title: eventTitle,
+    startAt: noon,
+    endAt: new Date(noon.getTime() + HALF_HOUR_MS),
+  })
+  return { id, eventTitle }
+}
+
+export interface SeededConnection {
+  readonly clientId: string
+  readonly clientName: string
+}
+
+const SEEDED_CONNECTION_REDIRECT = 'http://127.0.0.1:4665/callback'
+
+/**
+ * One live connection for `userId`, as the consent upsert leaves it, with two
+ * rows of recent activity: a DCR client, its grant and audit rows. Delete
+ * with `deleteOAuthClient`.
+ */
+export async function seedConnectedApp(userId: string): Promise<SeededConnection> {
+  const clientId = `dcr_e2e_${randomUUID()}`
+  const clientName = `E2E Seeded App ${clientId.slice(-6)}`
+  await db.insert(schema.oauthClients).values({
+    id: clientId,
+    kind: 'dcr',
+    clientName,
+    redirectUris: [SEEDED_CONNECTION_REDIRECT],
+  })
+  const [grant] = await db
+    .insert(schema.oauthGrants)
+    .values({
+      userId,
+      clientId,
+      clientNameSnapshot: clientName,
+      redirectHost: new URL(SEEDED_CONNECTION_REDIRECT).host,
+      scopes: ['cybond.read', 'cybond.write'],
+      lastUsedAt: new Date(),
+    })
+    .returning({ id: schema.oauthGrants.id })
+  await db.insert(schema.mcpAuditLog).values([
+    {
+      userId,
+      grantId: grant!.id,
+      clientName,
+      tool: 'create_event',
+      action: 'create',
+      outcome: 'ok',
+      targetId: randomUUID(),
+    },
+    {
+      userId,
+      grantId: grant!.id,
+      clientName,
+      tool: 'delete_event',
+      action: 'delete',
+      outcome: 'refused',
+    },
+  ])
+  return { clientId, clientName }
+}
+
+/** Deletes an OAuth client; its grants, codes and tokens cascade. */
+export async function deleteOAuthClient(clientId: string): Promise<void> {
+  await db.delete(schema.oauthClients).where(eq(schema.oauthClients.id, clientId))
+}
