@@ -1,0 +1,364 @@
+// @vitest-environment node
+// Node, not happy-dom: a browser Response hides Set-Cookie, which these tests read.
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { handleAuthorize, MAX_STATE_LENGTH, type AuthorizeDeps } from './authorize'
+import { CONSENT_COOKIE, consentKey, openConsent } from './consent-cookie'
+import type { OAuthClient } from './store'
+
+// GET /oauth/authorize (cybond-specs#37, design note §2.3, §10, §11). The order
+// is fixed: client and redirect URI first, and while either is unproven the
+// answer is an error PAGE with no Location header (never a redirect to an
+// unvalidated URI). After that every error redirects to the registered URI
+// with error, state and iss. Then sign-in, the limiter, and the cookie.
+
+const ORIGIN = 'https://cybond.crawfordyoung.dev'
+const RESOURCE = `${ORIGIN}/api/mcp`
+const REDIRECT = 'https://claude.ai/api/mcp/auth_callback'
+const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM'
+const KEY = consentKey('a-test-secret-that-is-at-least-32-characters')
+const NOW = 1_800_000_000
+
+const CLIENT: OAuthClient = {
+  id: 'dcr_abc',
+  kind: 'dcr',
+  clientName: 'Claude',
+  redirectUris: [REDIRECT, 'http://127.0.0.1:33418/callback'],
+  clientUri: null,
+  metadataExpiresAt: null,
+}
+
+const resolveClient = vi.fn<AuthorizeDeps['resolveClient']>()
+const sessionUserId = vi.fn<AuthorizeDeps['sessionUserId']>()
+const rateLimit = vi.fn<AuthorizeDeps['rateLimit']>()
+
+const deps: AuthorizeDeps = {
+  resolveClient,
+  sessionUserId,
+  rateLimit,
+  consentKey: KEY,
+  nowSeconds: () => NOW,
+}
+
+const VALID: Record<string, string> = {
+  response_type: 'code',
+  client_id: 'dcr_abc',
+  redirect_uri: REDIRECT,
+  code_challenge: CHALLENGE,
+  code_challenge_method: 'S256',
+  state: 'st-123',
+  scope: 'cybond.read cybond.write',
+  resource: RESOURCE,
+}
+
+function authorizeUrl(params: Record<string, string | undefined>, extra = ''): URL {
+  const query = new URLSearchParams()
+  for (const [name, value] of Object.entries(params)) {
+    if (value !== undefined) query.append(name, value)
+  }
+  return new URL(`${ORIGIN}/oauth/authorize?${query.toString()}${extra}`)
+}
+
+function withParams(overrides: Record<string, string | undefined>): URL {
+  return authorizeUrl({ ...VALID, ...overrides })
+}
+
+function locationOf(response: Response): URL {
+  return new URL(response.headers.get('location')!)
+}
+
+/**
+ * A Location on this host, resolved as the browser does: against the URL it
+ * requested, which the server never reads.
+ */
+function hostLocationOf(response: Response, requested: URL = withParams({})): URL {
+  return new URL(response.headers.get('location')!, requested)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  resolveClient.mockResolvedValue(CLIENT)
+  sessionUserId.mockResolvedValue('user-1')
+  rateLimit.mockResolvedValue('ok')
+})
+
+describe('open redirect: an unproven client or redirect URI gets an error page', () => {
+  it.each([
+    ['no client_id', { client_id: undefined }],
+    ['an unknown client', { client_id: 'dcr_unknown' }],
+    ['no redirect_uri', { redirect_uri: undefined }],
+    ['an unregistered redirect_uri', { redirect_uri: 'https://evil.example/cb' }],
+    ['a prefix of a registered URI', { redirect_uri: 'https://claude.ai/api/mcp' }],
+    ['a registered URI plus a path', { redirect_uri: `${REDIRECT}/x` }],
+    ['a registered URI plus a query', { redirect_uri: `${REDIRECT}?x=1` }],
+    ['a case variant of a registered URI', { redirect_uri: REDIRECT.toUpperCase() }],
+    ['an overlong client_id', { client_id: `https://x.example/${'a'.repeat(2048)}` }],
+  ])('%s: 400 HTML, no Location header', async (_name, overrides) => {
+    resolveClient.mockImplementation(async (id) => (id === 'dcr_abc' ? CLIENT : null))
+    const response = await handleAuthorize(withParams(overrides), deps)
+    expect(response.status).toBe(400)
+    expect(response.headers.get('location')).toBeNull()
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.text()).toContain("Can't connect this app")
+  })
+
+  it('looks up a client_id of 255 characters, never one of 256 (oauth_clients_id_length)', async () => {
+    const base = 'https://x.example/'
+    await handleAuthorize(
+      withParams({ client_id: `${base}${'a'.repeat(255 - base.length)}` }),
+      deps,
+    )
+    expect(resolveClient).toHaveBeenCalledOnce()
+    const response = await handleAuthorize(
+      withParams({ client_id: `${base}${'a'.repeat(256 - base.length)}` }),
+      deps,
+    )
+    expect(response.status).toBe(400)
+    expect(resolveClient).toHaveBeenCalledOnce()
+  })
+
+  it('does not look up a client it was given twice, and shows the page', async () => {
+    const url = authorizeUrl(VALID, '&client_id=dcr_other')
+    const response = await handleAuthorize(url, deps)
+    expect(response.status).toBe(400)
+    expect(response.headers.get('location')).toBeNull()
+    expect(resolveClient).not.toHaveBeenCalled()
+  })
+
+  it('shows the page for a repeated redirect_uri', async () => {
+    const url = authorizeUrl(VALID, `&redirect_uri=${encodeURIComponent(REDIRECT)}`)
+    const response = await handleAuthorize(url, deps)
+    expect(response.status).toBe(400)
+    expect(response.headers.get('location')).toBeNull()
+  })
+
+  it('never echoes request input into the page', async () => {
+    resolveClient.mockResolvedValue(null)
+    const response = await handleAuthorize(
+      withParams({ client_id: '<script>alert(1)</script>' }),
+      deps,
+    )
+    expect(await response.text()).not.toContain('<script>alert')
+  })
+
+  it('refuses a registered URI that no longer passes the redirect rules', async () => {
+    const bad = 'javascript:alert(1)'
+    resolveClient.mockResolvedValue({ ...CLIENT, redirectUris: [bad] })
+    const response = await handleAuthorize(withParams({ redirect_uri: bad }), deps)
+    expect(response.status).toBe(400)
+    expect(response.headers.get('location')).toBeNull()
+  })
+
+  it('checks the client before the session (a signed-out visitor sees the page)', async () => {
+    resolveClient.mockResolvedValue(null)
+    sessionUserId.mockResolvedValue(null)
+    const response = await handleAuthorize(withParams({}), deps)
+    expect(response.status).toBe(400)
+    expect(sessionUserId).not.toHaveBeenCalled()
+  })
+})
+
+describe('after the redirect is proven, errors go back to it with state and iss', () => {
+  it.each([
+    ['no response_type', { response_type: undefined }, 'invalid_request'],
+    ['response_type=token', { response_type: 'token' }, 'unsupported_response_type'],
+    ['no code_challenge_method', { code_challenge_method: undefined }, 'invalid_request'],
+    ['code_challenge_method=plain', { code_challenge_method: 'plain' }, 'invalid_request'],
+    ['code_challenge_method=s256', { code_challenge_method: 's256' }, 'invalid_request'],
+    ['no code_challenge', { code_challenge: undefined }, 'invalid_request'],
+    ['a short code_challenge', { code_challenge: CHALLENGE.slice(1) }, 'invalid_request'],
+    ['an unknown scope', { scope: 'cybond.read cybond.admin' }, 'invalid_scope'],
+    ['another resource', { resource: 'https://evil.example/api/mcp' }, 'invalid_target'],
+    ['a resource with a trailing slash', { resource: `${RESOURCE}/` }, 'invalid_target'],
+    ['a resource that is not a URL', { resource: 'mcp' }, 'invalid_target'],
+  ])('%s → %s', async (_name, overrides, error) => {
+    const response = await handleAuthorize(withParams(overrides), deps)
+    expect(response.status).toBe(303)
+    const location = locationOf(response)
+    expect(`${location.origin}${location.pathname}`).toBe(REDIRECT)
+    expect(location.searchParams.get('error')).toBe(error)
+    expect(location.searchParams.get('state')).toBe('st-123')
+    expect(location.searchParams.get('iss')).toBe(ORIGIN)
+    expect(location.searchParams.get('code')).toBeNull()
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('refuses a repeated parameter as invalid_request (RFC 6749 §3.1)', async () => {
+    const response = await handleAuthorize(authorizeUrl(VALID, '&scope=cybond.read'), deps)
+    expect(locationOf(response).searchParams.get('error')).toBe('invalid_request')
+  })
+
+  it('omits a repeated state rather than choosing one', async () => {
+    const response = await handleAuthorize(authorizeUrl(VALID, '&state=other'), deps)
+    const location = locationOf(response)
+    expect(location.searchParams.get('error')).toBe('invalid_request')
+    expect(location.searchParams.has('state')).toBe(false)
+  })
+
+  it.each([
+    ['too long', 'a'.repeat(MAX_STATE_LENGTH + 1)],
+    ['a control character', 'a\u0001b'],
+    ['a non-ASCII character', 'é'],
+    ['empty', ''],
+  ])('refuses a state that is %s, without echoing it', async (_name, state) => {
+    const response = await handleAuthorize(withParams({ state }), deps)
+    const location = locationOf(response)
+    expect(location.searchParams.get('error')).toBe('invalid_request')
+    expect(location.searchParams.has('state')).toBe(false)
+  })
+
+  it('keeps a query the registered redirect URI already has', async () => {
+    const withQuery = 'https://client.example/cb?tenant=7'
+    resolveClient.mockResolvedValue({ ...CLIENT, redirectUris: [withQuery] })
+    const response = await handleAuthorize(
+      withParams({ redirect_uri: withQuery, response_type: 'token' }),
+      deps,
+    )
+    const location = locationOf(response)
+    expect(location.searchParams.get('tenant')).toBe('7')
+    expect(location.searchParams.get('error')).toBe('unsupported_response_type')
+  })
+
+  it('validates before the session: a signed-out bad request still goes back', async () => {
+    sessionUserId.mockResolvedValue(null)
+    const response = await handleAuthorize(withParams({ response_type: 'token' }), deps)
+    expect(locationOf(response).origin).toBe('https://claude.ai')
+    expect(sessionUserId).not.toHaveBeenCalled()
+  })
+})
+
+describe('Location origin', () => {
+  // A Location on this host is a bare path: it names no host at all, so a
+  // forged Host header cannot steer it, and it stays on whichever origin the
+  // browser is on (the issuer in production, localhost in dev and e2e), the
+  // one the `__Host-` consent cookie was set for.
+  const foreign = (): URL => {
+    const url = withParams({})
+    return new URL(`https://attacker.example${url.pathname}${url.search}`)
+  }
+
+  it('sends a signed-out person to /login on this host, never a named one', async () => {
+    sessionUserId.mockResolvedValue(null)
+    const location = (await handleAuthorize(foreign(), deps)).headers.get('location')!
+    expect(location.startsWith('/login?')).toBe(true)
+    expect(location).not.toContain('attacker.example')
+  })
+
+  it('sends a signed-in person to /oauth/consent on this host, never a named one', async () => {
+    const response = await handleAuthorize(foreign(), deps)
+    expect(response.headers.get('location')).toBe('/oauth/consent')
+  })
+})
+
+describe('signed out', () => {
+  it('sends the person to /login with a callbackUrl back to this request', async () => {
+    sessionUserId.mockResolvedValue(null)
+    const response = await handleAuthorize(withParams({}), deps)
+    expect(response.status).toBe(303)
+    const location = hostLocationOf(response)
+    expect(location.origin).toBe(ORIGIN)
+    expect(location.pathname).toBe('/login')
+    const back = location.searchParams.get('callbackUrl')!
+    expect(back.startsWith('/oauth/authorize?')).toBe(true)
+    // Re-serialised, so `/`, `:` and `\` are percent-encoded: no `//`, no backslash.
+    expect(back).not.toContain('//')
+    expect(back).not.toContain('\\')
+    expect(Object.fromEntries(new URL(back, ORIGIN).searchParams)).toEqual(VALID)
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(rateLimit).not.toHaveBeenCalled()
+  })
+})
+
+describe('signed in', () => {
+  it('writes the signed cookie bound to the user and sends them to consent', async () => {
+    const response = await handleAuthorize(withParams({}), deps)
+    expect(response.status).toBe(303)
+    expect(response.headers.get('location')).toBe('/oauth/consent')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    const cookie = response.headers.get('set-cookie')!
+    expect(cookie).toMatch(
+      new RegExp(`^${CONSENT_COOKIE}=[^;]+; Path=/; Max-Age=600; HttpOnly; Secure; SameSite=Lax$`),
+    )
+    const value = cookie.slice(`${CONSENT_COOKIE}=`.length, cookie.indexOf(';'))
+    expect(openConsent(value, KEY, NOW)).toMatchObject({
+      userId: 'user-1',
+      clientId: 'dcr_abc',
+      redirectUri: REDIRECT,
+      codeChallenge: CHALLENGE,
+      scopes: ['cybond.read', 'cybond.write'],
+      resource: RESOURCE,
+      state: 'st-123',
+      expiresAt: NOW + 600,
+    })
+    expect(rateLimit).toHaveBeenCalledOnce()
+  })
+
+  // A cross-site page can navigate a signed-in person here at will: the GET
+  // must never spend their per-user bucket, which the consent POST holds.
+  it('limits the page without naming the user: the per-user bucket is not spent here', async () => {
+    await handleAuthorize(withParams({}), deps)
+    expect(rateLimit.mock.calls).toEqual([[]])
+  })
+
+  it('asks for all three scopes when scope is absent, and the MCP resource when resource is', async () => {
+    const response = await handleAuthorize(
+      withParams({ scope: undefined, resource: undefined, state: undefined }),
+      deps,
+    )
+    const cookie = response.headers.get('set-cookie')!
+    const value = cookie.slice(`${CONSENT_COOKIE}=`.length, cookie.indexOf(';'))
+    expect(openConsent(value, KEY, NOW)).toMatchObject({
+      scopes: ['cybond.read', 'cybond.write', 'cybond.checkins'],
+      resource: RESOURCE,
+      state: null,
+    })
+  })
+
+  it('accepts the resource with scheme and host in another case', async () => {
+    const response = await handleAuthorize(
+      withParams({ resource: 'HTTPS://CYBOND.crawfordyoung.dev/api/mcp' }),
+      deps,
+    )
+    expect(hostLocationOf(response).pathname).toBe('/oauth/consent')
+  })
+
+  it('accepts a loopback redirect the client registered', async () => {
+    const response = await handleAuthorize(
+      withParams({ redirect_uri: 'http://127.0.0.1:33418/callback' }),
+      deps,
+    )
+    expect(hostLocationOf(response).pathname).toBe('/oauth/consent')
+  })
+
+  it.each([
+    ['limited', 429],
+    ['unavailable', 503],
+  ] as const)('limiter %s: an error page, no cookie, no redirect', async (outcome, status) => {
+    rateLimit.mockResolvedValue(outcome)
+    const response = await handleAuthorize(withParams({}), deps)
+    expect(response.status).toBe(status)
+    expect(response.headers.get('location')).toBeNull()
+    expect(response.headers.get('set-cookie')).toBeNull()
+  })
+
+  it('refuses a request too large for the cookie, back to the client', async () => {
+    const long = `https://claude.ai/${'a'.repeat(2000)}`
+    resolveClient.mockResolvedValue({
+      ...CLIENT,
+      id: `https://claude.ai/${'c'.repeat(237)}`,
+      redirectUris: [long],
+    })
+    const response = await handleAuthorize(
+      withParams({
+        client_id: `https://claude.ai/${'c'.repeat(237)}`,
+        redirect_uri: long,
+        state: 's'.repeat(MAX_STATE_LENGTH),
+      }),
+      deps,
+    )
+    expect(response.headers.get('set-cookie')).toBeNull()
+    expect(locationOf(response).searchParams.get('error')).toBe('invalid_request')
+  })
+})

@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest'
 import { NextRequest } from 'next/server'
 
 // The wire request /api/chat sends, per tier. The route runs for real on the
@@ -6,6 +6,10 @@ import { NextRequest } from 'next/server'
 // no model is ever called. Claude Sonnet 5.5 answers 400 to a forced
 // tool_choice ('any' or 'tool'), to thinking {type:'disabled'}, to a sampling
 // parameter (temperature, top_p, top_k) and to an assistant prefill.
+// The provider drops or rewrites some of these before the wire (a sampling
+// parameter on both tiers; a forced tool choice and disabled thinking on the
+// 5.5 id) and says so in a call warning, so the route's ask is pinned through
+// the SDK's warning logger as well as on the wire.
 
 interface WireMessage {
   readonly role: string
@@ -21,9 +25,10 @@ interface WireRequest {
   readonly [key: string]: unknown
 }
 
-const { requests, replies, fakeFetch, mockLimit, mockConvWhere } = vi.hoisted(() => {
+const { requests, replies, warnings, fakeFetch, mockLimit, mockConvWhere } = vi.hoisted(() => {
   const requests: WireRequest[] = []
   const replies: string[] = []
+  const warnings: unknown[] = []
   const fakeFetch = vi.fn(async (_url: unknown, init?: { body?: unknown }) => {
     requests.push(JSON.parse(String(init?.body)) as WireRequest)
     const body = replies.shift()
@@ -32,7 +37,7 @@ const { requests, replies, fakeFetch, mockLimit, mockConvWhere } = vi.hoisted(()
   })
   const mockLimit = vi.fn()
   const mockConvWhere = vi.fn()
-  return { requests, replies, fakeFetch, mockLimit, mockConvWhere }
+  return { requests, replies, warnings, fakeFetch, mockLimit, mockConvWhere }
 })
 
 vi.mock('@ai-sdk/anthropic', async (importOriginal) => {
@@ -88,8 +93,15 @@ vi.mock('@/server/queries/cy-goals', () => ({
 }))
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 
+import type { Experimental_LogWarningsFunction } from 'ai'
 import { auth } from '@/auth'
 import { POST } from '@/app/api/chat/route'
+
+interface WarningLoggerGlobal {
+  AI_SDK_LOG_WARNINGS?: Experimental_LogWarningsFunction | false
+}
+
+const warningGlobal = globalThis as WarningLoggerGlobal
 
 const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
 const SONNET_MODEL_ID = 'claude-sonnet-5-5'
@@ -196,9 +208,17 @@ describe('/api/chat wire request', () => {
     vi.clearAllMocks()
     requests.length = 0
     replies.length = 0
+    warnings.length = 0
+    warningGlobal.AI_SDK_LOG_WARNINGS = (options) => {
+      warnings.push(...options.warnings)
+    }
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
     mockConvWhere.mockResolvedValue([{ model: 'sonnet' }])
     mockLimit.mockResolvedValue([{ role: 'user', content: 'what are my goals?' }])
+  })
+
+  afterAll(() => {
+    delete warningGlobal.AI_SDK_LOG_WARNINGS
   })
 
   it.each([
@@ -210,6 +230,8 @@ describe('/api/chat wire request', () => {
     await send()
 
     expect(requests).toHaveLength(2)
+    // Nothing the route asked for was dropped or rewritten on the way out.
+    expect(warnings).toEqual([])
     for (const request of requests) {
       expect(request.model).toBe(modelId)
       expect(request.tools?.length).toBeGreaterThan(0)

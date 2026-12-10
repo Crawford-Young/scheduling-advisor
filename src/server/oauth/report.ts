@@ -1,0 +1,37 @@
+import { reportError } from '@/lib/report-error'
+
+// Store failures at the OAuth endpoints, reported without what the query
+// carried. A drizzle query error's message and `params` hold token hashes,
+// client ids and user ids, and the driver's own error can quote a key's value
+// in its message or `detail`. A plain server-only module.
+
+/** A Postgres SQLSTATE: five digits or capitals. */
+const SQLSTATE = /^[0-9A-Z]{5}$/
+/** A name worth keeping: a plain identifier, never free text. */
+const PLAIN_NAME = /^[A-Za-z_$][\w$]{0,63}$/
+
+function nameOf(value: unknown): string {
+  if (!(value instanceof Error)) return value === null ? 'null' : typeof value
+  return PLAIN_NAME.test(value.name) ? value.name : 'Error'
+}
+
+function sqlStateOf(value: unknown): string | null {
+  const code = (value as { readonly code?: unknown } | null)?.code
+  return typeof code === 'string' && SQLSTATE.test(code) ? code : null
+}
+
+/**
+ * A new Error naming what failed: the error's name, its cause's name, and a
+ * SQLSTATE when one is there. Never a message, query, params, detail or cause.
+ */
+export function redactedError(error: unknown, context: string): Error {
+  const cause = error instanceof Error ? error.cause : undefined
+  const names = cause === undefined ? nameOf(error) : `${nameOf(error)} < ${nameOf(cause)}`
+  const state = sqlStateOf(error) ?? sqlStateOf(cause)
+  return new Error(`OAuth ${context} failed: ${names}${state ? ` (SQLSTATE ${state})` : ''}`)
+}
+
+/** reportError, given only the redacted error. */
+export function reportRedacted(error: unknown, context: string): void {
+  reportError(redactedError(error, context))
+}

@@ -6,11 +6,14 @@ import { users } from '@/db/schema'
 import { eq } from 'drizzle-orm'
 import { SettingsForm } from './settings-form'
 import { IntegrationsSection } from './integrations-section'
+import { ConnectedAppsSection } from './connected-apps-section'
 import { ScrollToHash } from './scroll-to-hash'
 import { env } from '@/env'
 import { DEFAULT_UNIT_PREFS } from '@/lib/units'
 import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
+import { listConnections } from '@/server/oauth/store'
+import { getViewerTimeZone } from '@/server/viewer-zone'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -23,6 +26,10 @@ export default async function SettingsPage() {
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   const prefs = await getCalendarPrefs()
   const calendarStatus = await getCalendarConnection(session.user.id)
+  const [connections, timeZone] = await Promise.all([
+    listConnections(session.user.id),
+    getViewerTimeZone(),
+  ])
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -52,6 +59,12 @@ export default async function SettingsPage() {
             status={calendarStatus}
             remindersEnabled={prefs?.remindersEnabled ?? false}
             vapidPublicKey={env.NEXT_PUBLIC_VAPID_PUBLIC_KEY}
+          />
+          {/* Disconnect is its own action: nothing here joins the sticky Save. */}
+          <ConnectedAppsSection
+            connections={connections}
+            timeZone={timeZone}
+            use24h={prefs?.use24h ?? false}
           />
         </SettingsForm>
       </div>

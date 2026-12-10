@@ -60,6 +60,12 @@ export interface McpTool {
   readonly outputSchema: z.ZodType
   /** Checks `args` against the input schema, then acts as `actor`. Never called before the gates. */
   readonly run: (actor: McpActor, args: unknown) => Promise<ToolAnswer>
+  /**
+   * The event a finished call named (in its parsed input) or made (in its
+   * data), for the audit row's `target_id` (Q-e). Null when the input does
+   * not parse or the tool names no event. Left out by a tool with no target.
+   */
+  readonly targetOf?: (args: unknown, answer: ToolAnswer) => string | null
 }
 
 export interface ToolData<Data> {
@@ -91,6 +97,14 @@ export interface ToolSpec<
     actor: McpActor,
     input: z.output<Input>,
   ) => Promise<ToolReply<DeepReadonly<z.output<Output>>>>
+  /**
+   * The event a write names (from the parsed input) or made (from its data,
+   * on success), for the audit row (Q-e). Left out when a tool names none.
+   */
+  readonly target?: (
+    input: z.output<Input>,
+    data: z.output<Output> | undefined,
+  ) => string | undefined
 }
 
 /** The longest unknown key an `invalid_input` answer names; a longer one is cut. */
@@ -130,7 +144,7 @@ export function defineTool<
   Input extends z.ZodType,
   Output extends z.ZodType<Record<string, unknown>>,
 >(spec: ToolSpec<Input, Output>): McpTool {
-  const { call, ...tool } = spec
+  const { call, target, ...tool } = spec
   // Frozen, annotations too (read tools share one object): a call cannot
   // change what a later call, or another server, is told or checks.
   return Object.freeze({
@@ -151,6 +165,13 @@ export function defineTool<
       }
       // The schema is strict and changes nothing, so what passed is sent as it was built.
       return { outcome: 'ok', data: { ...reply.data } }
+    },
+    targetOf: (args: unknown, answer: ToolAnswer): string | null => {
+      if (target === undefined) return null
+      const parsed = spec.inputSchema.safeParse(args)
+      if (!parsed.success) return null
+      const data = answer.outcome === 'ok' ? spec.outputSchema.parse(answer.data) : undefined
+      return target(parsed.data, data) ?? null
     },
   })
 }

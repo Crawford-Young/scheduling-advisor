@@ -22,7 +22,10 @@ const EPSILON_PX = 1
 // Weight and distance unit rows joined Profile (cybond-specs#39), measured
 // 2026-12-08 at 375x812: 2.16 screens (1.97 without them), two 48px rows in
 // their own list below the fields. Headroom of about 4%.
-const MAX_SCREENS = 2.25
+// Connected apps joined after Integrations (cybond-specs#37), measured in CI
+// 2026-12-10 at 375x812: 2.31 screens (2.16 without it), +~110px for its
+// heading, one-line description and "No apps are connected." Headroom of about 4%.
+const MAX_SCREENS = 2.4
 
 test.use({ viewport: PHONE_VIEWPORT })
 

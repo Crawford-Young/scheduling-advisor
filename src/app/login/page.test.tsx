@@ -11,13 +11,19 @@ vi.mock('@/auth', () => ({ signIn: vi.fn() }))
 
 const ORIGIN = 'https://cybond.crawfordyoung.dev'
 
+async function loginPage(
+  searchParams: Record<string, string | string[] | undefined> = {},
+): Promise<React.JSX.Element> {
+  return LoginPage({ searchParams: Promise.resolve(searchParams) })
+}
+
 describe('LoginPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
   })
 
-  it('shows the app name, the tagline and the Google sign-in button', () => {
-    render(<LoginPage />)
+  it('shows the app name, the tagline and the Google sign-in button', async () => {
+    render(await loginPage())
     expect(screen.getByRole('heading', { level: 1, name: 'Cybond' })).toBeInTheDocument()
     expect(screen.getByText('A calendar that plans around you.')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
@@ -25,28 +31,28 @@ describe('LoginPage', () => {
 
   // dvh, not vh: on phones 100vh is the viewport with the browser toolbar
   // hidden, so a min-h-screen page always scrolls a little.
-  it('fills the dynamic viewport height, not the toolbar-hidden 100vh', () => {
-    render(<LoginPage />)
+  it('fills the dynamic viewport height, not the toolbar-hidden 100vh', async () => {
+    render(await loginPage())
     const tokens = screen.getByRole('main').className.split(/\s+/)
     expect(tokens).toContain('min-h-dvh')
     expect(tokens).not.toContain('min-h-screen')
   })
 
   // cybond-specs#16: the page says what the app is before asking for anything.
-  it('shows the brand crest beside the wordmark', () => {
-    const { container } = render(<LoginPage />)
+  it('shows the brand crest beside the wordmark', async () => {
+    const { container } = render(await loginPage())
     expect(container.querySelectorAll('svg [data-crest-lobe]')).toHaveLength(4)
   })
 
-  it('says in one sentence what the app does', () => {
-    render(<LoginPage />)
+  it('says in one sentence what the app does', async () => {
+    render(await loginPage())
     expect(
       screen.getByText('Tell Cy your habits and goals, and Cy finds time for them in your week.'),
     ).toBeInTheDocument()
   })
 
-  it('lists three things the app does', () => {
-    render(<LoginPage />)
+  it('lists three things the app does', async () => {
+    render(await loginPage())
     const list = screen.getByRole('list', { name: 'What Cybond does' })
     const items = within(list).getAllByRole('listitem')
     expect(items.map((item) => item.textContent)).toEqual([
@@ -56,8 +62,8 @@ describe('LoginPage', () => {
     ])
   })
 
-  it('explains the product before the Google button', () => {
-    render(<LoginPage />)
+  it('explains the product before the Google button', async () => {
+    render(await loginPage())
     const list = screen.getByRole('list', { name: 'What Cybond does' })
     const button = screen.getByRole('button', { name: 'Continue with Google' })
     expect(list.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -65,8 +71,8 @@ describe('LoginPage', () => {
 
   // Sign-in is identity-only (openid email profile); calendar access is the
   // separate connect flow (docs/agents/auth-and-google.md).
-  it('says calendar access is asked only when the calendar is connected', () => {
-    render(<LoginPage />)
+  it('says calendar access is asked only when the calendar is connected', async () => {
+    render(await loginPage())
     expect(
       screen.getByText(
         'Signing in shares your name, email address and profile photo. Google asks about your calendar only if you connect it later.',
@@ -74,27 +80,57 @@ describe('LoginPage', () => {
     ).toBeInTheDocument()
   })
 
-  it('links to both policy pages', () => {
-    render(<LoginPage />)
+  it('links to both policy pages', async () => {
+    render(await loginPage())
     expect(screen.getByRole('link', { name: 'Privacy' })).toHaveAttribute('href', '/privacy')
     expect(screen.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', '/terms')
   })
 
   // The served HTML is what a visitor without JavaScript (or a crawler that
   // reads the raw page) gets: no block may start hidden and wait for a script.
-  it('renders no element in a hidden initial state', () => {
-    const { container } = render(<LoginPage />)
+  it('renders no element in a hidden initial state', async () => {
+    const { container } = render(await loginPage())
     expect(container.querySelectorAll('[style*="opacity"]')).toHaveLength(0)
   })
 
   it('signs in with Google and returns to the home page', async () => {
-    const { container } = render(<LoginPage />)
+    const { container } = render(await loginPage())
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+  })
+
+  // cybond-specs#37: the OAuth authorize endpoint sends a signed-out person
+  // here with callbackUrl; only that same-origin path is honoured (§10).
+  it('returns to the OAuth authorize URL it was sent from', async () => {
+    const back = '/oauth/authorize?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb'
+    const { container } = render(await loginPage({ callbackUrl: back }))
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: back }))
+  })
+
+  it.each([
+    'https://evil.example/oauth/authorize?x=1',
+    '//evil.example/oauth/authorize?x=1',
+    '/oauth/authorize?redirect_uri=https://evil.example',
+    '/calendar',
+  ])('ignores the callbackUrl %s and returns to the home page', async (callbackUrl) => {
+    const { container } = render(await loginPage({ callbackUrl }))
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+  })
+
+  // The value travels in a hidden field, so the action must re-check it: a
+  // forged POST can put anything there.
+  it('re-checks a tampered hidden callback in the action', async () => {
+    const { container } = render(await loginPage({ callbackUrl: '/oauth/authorize?x=1' }))
+    const field = container.querySelector<HTMLInputElement>('input[name="callbackUrl"]')!
+    field.value = 'https://evil.example/'
     fireEvent.submit(container.querySelector('form')!)
     await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
   })
 
   it('has no axe violations', async () => {
-    const { container } = render(<LoginPage />)
+    const { container } = render(await loginPage())
     expect(await axe(container)).toHaveNoViolations()
   })
 })
