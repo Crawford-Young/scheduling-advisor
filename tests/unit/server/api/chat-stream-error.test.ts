@@ -711,6 +711,46 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       })
     })
 
+    // #433 follow-up: the guards log what they caught, and a logger that
+    // throws there too must not undo them (a double fault).
+    describe('settle guards whose own error log throws', () => {
+      it('after() throws and every error log throws: charged once, bumped, nothing unhandled', async () => {
+        const unhandled = vi.fn()
+        process.on('unhandledRejection', unhandled)
+        try {
+          model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
+          await runTurn()
+          vi.mocked(after).mockImplementationOnce(() => {
+            throw new RangeError('after outside a request scope')
+          })
+          // The bump fails and the log of that failure throws: the work rejects.
+          vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('bump failed'))
+          vi.mocked(logger.error).mockImplementation(() => {
+            throw new EvalError('log transport down: secret detail')
+          })
+          const onAbort = vi.mocked(streamText).mock.calls[0]![0].onAbort
+          expect(() =>
+            onAbort?.({
+              callId: 'x',
+              steps: [
+                { usage: STEP_USAGE, finishReason: 'tool-calls' },
+                { usage: { outputTokens: 50 }, finishReason: 'tool-calls' },
+              ],
+            } as never),
+          ).not.toThrow()
+          await vi.waitFor(() => expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID))
+          expect(deductTokens).toHaveBeenCalledTimes(1)
+          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          // Unhandled rejections are reported on a later macrotask.
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          expect(unhandled).not.toHaveBeenCalled()
+        } finally {
+          process.off('unhandledRejection', unhandled)
+          vi.mocked(logger.error).mockReset()
+        }
+      })
+    })
+
     // #358: a client that stops reading, so the response backs up, and then
     // leaves. With no read pending the SDK ends through its cancel() path,
     // where neither onEnd nor onAbort runs; the route settles the turn there,
