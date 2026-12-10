@@ -23,8 +23,8 @@
     ]
   },
   "dependencies": {
-    "@ai-sdk/anthropic": "^4.0.112",
-    "@ai-sdk/react": "^4.0.190",
+    "@ai-sdk/anthropic": "^4.0.115",
+    "@ai-sdk/react": "^4.0.196",
     "@auth/drizzle-adapter": "^1.11.2",
     "@crawfordyoung/ui": "^0.46.0",
     "@modelcontextprotocol/server": "2.4.0",
@@ -35,7 +35,7 @@
     "@upstash/redis": "^1.41.1",
     "@vercel/analytics": "^2.0.1",
     "@vercel/speed-insights": "^2.1.1",
-    "ai": "^7.0.185",
+    "ai": "^7.1.1",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.2",
     "framer-motion": "^14.14.0",
