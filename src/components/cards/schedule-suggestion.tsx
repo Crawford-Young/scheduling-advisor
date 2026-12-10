@@ -2,6 +2,7 @@
 import { z } from 'zod'
 import { useState } from 'react'
 import { usePathname } from 'next/navigation'
+import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { Card, CardHeader, CardContent, Button } from '@/lib/ui'
 import { connectGoogleCalendar } from '@/server/actions/google-calendar'
 
@@ -44,6 +45,12 @@ export function ScheduleSuggestion({ taskTitle, slots }: ScheduleSuggestionProps
     }
     if (res.ok) {
       setAccepted(start)
+      return
+    }
+    // Signed out (the proxy's 401, #461): trying again cannot work, so the
+    // person signs in and comes back to this page.
+    if (res.status === HTTP_UNAUTHORIZED) {
+      redirectToLogin()
       return
     }
     if (res.status === 403) {

@@ -1,32 +1,31 @@
 import { describe, it, expect, vi } from 'vitest'
 
 // `src/proxy.ts` imports `@/auth`, whose next-auth chain resolves its own nested
-// copy of `next/server` and fails under vitest. Only `config` is under test, so
-// the auth wrapper is stubbed to a pass-through. The predecessor of this file
-// dodged the problem by declaring its own regex literals inline and asserting
-// against those — it imported nothing from the app and could not fail.
+// copy of `next/server` and fails under vitest. The auth wrapper is stubbed to
+// a pass-through, so the default export is the handler itself: it is called
+// with the request and the session Auth.js would have read (`request.auth`).
+// The predecessor of this file dodged the problem by declaring its own regex
+// literals inline and asserting against those — it imported nothing from the
+// app and could not fail.
 vi.mock('@/auth', () => ({ auth: (handler: unknown) => handler }))
 
-import type { ProxyMatcher } from 'next/dist/build/analysis/get-page-static-info'
+import { loginCallbackTarget } from '@/lib/login-callback'
 
-const { config } = await import('@/proxy')
-const staticInfo = await import('next/dist/build/analysis/get-page-static-info')
-const routeMatcherModule =
-  await import('next/dist/shared/lib/router/utils/middleware-route-matcher')
-// CJS modules: named exports surface on `default` under vitest's interop.
-// Next's .d.ts does not declare `getMiddlewareMatchers`, though the JS exports it.
-const { getMiddlewareMatchers } = (staticInfo.default ?? staticInfo) as unknown as {
-  getMiddlewareMatchers(matchers: readonly string[], nextConfig: object): ProxyMatcher[]
-}
-const { getMiddlewareRouteMatcher } = (routeMatcherModule.default ??
-  routeMatcherModule) as typeof routeMatcherModule
+import {
+  compileMatcher,
+  passedThrough,
+  PROXY_TEST_ORIGIN,
+  proxyRequest,
+  type ProxyHandler,
+} from './support/proxy-harness'
 
-// The REAL matcher, compiled by Next's own build-time and request-time code, so
-// the transport variants (.rsc, segment prefetch, _next/data) and any source
-// Next would reject are covered. An invalid source fails this whole file at load
-// (under vitest it surfaces as an AsyncLocalStorage invariant from Next's error
-// reporter, not as the source error itself).
-const routeMatcher = getMiddlewareRouteMatcher(getMiddlewareMatchers(config.matcher, {}))
+const proxyModule = await import('@/proxy')
+const { config } = proxyModule
+const proxy = proxyModule.default as unknown as ProxyHandler
+
+// The REAL matcher, compiled by Next's own build-time and request-time code
+// (see `compileMatcher`).
+const matches = compileMatcher(config.matcher)
 
 /**
  * Public paths must never reach the auth proxy. Before the AdSense compliance
@@ -55,8 +54,8 @@ const PUBLIC_PATHS = [
   '/apple-icon.png',
   // The MCP authorization server (cybond-specs#37): machine clients with no
   // session. Discovery, the token, revoke and register endpoints, and the MCP
-  // route answer for themselves (a bearer client needs a 401 challenge, not a
-  // redirect to /login); the authorize page calls auth() itself.
+  // route answer for themselves (a bearer client needs a 401 challenge, not the
+  // proxy's own 401, which carries none); the authorize page calls auth() itself.
   '/.well-known/oauth-protected-resource',
   '/.well-known/oauth-protected-resource/api/mcp',
   '/.well-known/oauth-authorization-server',
@@ -66,7 +65,7 @@ const PUBLIC_PATHS = [
   '/api/oauth/register',
   '/api/mcp',
   // Vercel Cron (#405): the cron runner has no session; each route checks the
-  // CRON_SECRET bearer itself, so a /login redirect would only break the job.
+  // CRON_SECRET bearer itself, so the proxy's 401 would only break the job.
   '/api/cron/oauth-sweep',
   '/api/cron/cleanup-conversations',
 ]
@@ -106,10 +105,6 @@ const PROTECTED_PATHS = [
   '/api/cron',
   '/api/cronx/oauth-sweep',
 ]
-
-function matches(pathname: string): boolean {
-  return routeMatcher(pathname, {} as never, {})
-}
 
 describe('proxy matcher', () => {
   it.each(PUBLIC_PATHS)('lets %s through without auth interception', (pathname) => {
@@ -159,4 +154,108 @@ describe('proxy matcher', () => {
     expect(matches('/favicon.ico')).toBe(false)
     expect(matches('/og.png')).toBe(false)
   })
+})
+
+// What the handler answers once the matcher has routed a request to it (#461).
+// A signed-out request never reaches a page or a route handler: a page request
+// is redirected to /login, an API request gets 401 JSON.
+describe('proxy handler', () => {
+  const GOAL_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+
+  describe('a signed-out page request', () => {
+    it.each([
+      '/calendar',
+      '/calendar?view=week&date=2026-12-10',
+      `/goals/${GOAL_ID}/edit`,
+      '/u/someone?as=friend',
+      '/oauth/consent?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb&state=xyz',
+    ])('is redirected to /login with %s as the callbackUrl', async (target) => {
+      const response = await proxy(proxyRequest(target))
+      expect(response.status).toBe(307)
+      expect(passedThrough(response)).toBe(false)
+      const location = new URL(response.headers.get('location') ?? '')
+      expect(location.origin).toBe(PROXY_TEST_ORIGIN)
+      expect(location.pathname).toBe('/login')
+      expect([...location.searchParams.keys()]).toEqual(['callbackUrl'])
+      // The value survives the trip and is one the login page honours.
+      const callbackUrl = location.searchParams.get('callbackUrl') ?? undefined
+      expect(callbackUrl).toBe(target)
+      expect(loginCallbackTarget(callbackUrl)).toBe(target)
+    })
+
+    // The address is the visitor's own, so it is attacker-controlled: one the
+    // login page would refuse is not carried at all.
+    it.each([
+      '/calendar?next=https://evil.example',
+      '/calendar?next=//evil.example',
+      '/calendar//evil.example',
+      '/calendar/%5Cevil.example',
+      '/u/%2F%2Fevil.example',
+    ])('is redirected to the bare /login from %s', async (target) => {
+      const response = await proxy(proxyRequest(target))
+      expect(response.status).toBe(307)
+      expect(passedThrough(response)).toBe(false)
+      expect(response.headers.get('location')).toBe(`${PROXY_TEST_ORIGIN}/login`)
+    })
+
+    it.each(['POST', 'PUT', 'PATCH', 'DELETE'])(
+      'is redirected, never passed on, when it is a %s',
+      async (method) => {
+        const response = await proxy(proxyRequest('/calendar', { method }))
+        expect(response.status).toBe(307)
+        expect(passedThrough(response)).toBe(false)
+      },
+    )
+  })
+
+  describe('a signed-out API request', () => {
+    it.each([
+      '/api/chat',
+      '/api/calendar/events',
+      '/api/feedback',
+      '/api/push',
+      '/api/stripe/checkout',
+      '/api/stripe/portal',
+      '/api/no-such-route',
+      '/api/health/extra',
+      '/api/stripe/webhook/extra',
+      '/api',
+    ])('gets 401 JSON from %s, not a redirect', async (pathname) => {
+      const response = await proxy(proxyRequest(pathname, { method: 'POST' }))
+      expect(response.status).toBe(401)
+      expect(passedThrough(response)).toBe(false)
+      expect(response.headers.get('location')).toBeNull()
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      expect(response.headers.get('content-type')).toContain('application/json')
+      // The shape the route handlers' own 401s use.
+      expect(await response.json()).toEqual({ error: 'Unauthorized' })
+    })
+
+    it('says nothing about the request in the 401', async () => {
+      const response = await proxy(proxyRequest('/api/chat?conversation=abc123'))
+      expect(await response.text()).toBe('{"error":"Unauthorized"}')
+    })
+  })
+
+  // Unchanged by #461: these are let through signed out, because each answers
+  // for itself (tests/unit/api-auth-gate.test.ts holds the reasons).
+  it.each([
+    '/api/auth/session',
+    '/api/auth/signin/google',
+    '/api/auth/callback/google',
+    '/api/health',
+    '/api/stripe/webhook',
+    '/login',
+  ])('still lets a signed-out request through to %s', async (pathname) => {
+    expect(passedThrough(await proxy(proxyRequest(pathname)))).toBe(true)
+  })
+
+  it.each(['/calendar?view=week', '/oauth/consent', '/api/chat', '/api/calendar/events'])(
+    'lets a signed-in request through to %s',
+    async (target) => {
+      const response = await proxy(proxyRequest(target, { signedIn: true }))
+      expect(passedThrough(response)).toBe(true)
+      expect(response.status).toBe(200)
+    },
+  )
 })

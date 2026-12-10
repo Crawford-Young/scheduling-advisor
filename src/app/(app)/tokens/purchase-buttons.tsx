@@ -2,6 +2,7 @@
 
 import * as React from 'react'
 import { useState } from 'react'
+import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { Button, toast } from '@/lib/ui'
 
 // Generic on purpose: the routes' own error text never reaches the page.
@@ -10,8 +11,11 @@ const PORTAL_ERROR = 'Could not open billing. Try again.'
 
 /**
  * POSTs to a Stripe redirect route and sends the browser to the returned url.
- * Any failure (network, non-JSON, or a response with no url) shows `errorText`;
- * it never throws, so callers need no try/finally around their loading state.
+ * A 401 means signed out (the proxy's answer, #461): the person is sent to
+ * sign in and comes back to this page, and nothing in that answer is read.
+ * Any other failure (network, non-JSON, or a response with no url) shows
+ * `errorText`; it never throws, so callers need no try/finally around their
+ * loading state.
  */
 async function redirectFromStripe(
   request: () => Promise<Response>,
@@ -19,6 +23,10 @@ async function redirectFromStripe(
 ): Promise<void> {
   try {
     const res = await request()
+    if (res.status === HTTP_UNAUTHORIZED) {
+      redirectToLogin()
+      return
+    }
     const data = (await res.json()) as { url?: string }
     if (data.url) {
       window.location.href = data.url

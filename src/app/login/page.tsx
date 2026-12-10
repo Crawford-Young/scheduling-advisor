@@ -39,9 +39,12 @@ interface LoginPageProps {
 }
 
 /**
- * `callbackUrl` is honoured only for the OAuth authorize endpoint
- * (`loginCallbackTarget`, cybond-specs#37). It rides in a hidden field, and
- * the action checks it again: a forged POST can put anything there.
+ * `callbackUrl` is where the person was when they were sent here: by the
+ * proxy, by a signed-out API call or by the OAuth authorize endpoint. It is
+ * attacker-controlled, so it is honoured only as a same-origin relative path
+ * to a page (`loginCallbackTarget`, cybond-specs#37, #461); anything else
+ * signs in to the home page. It rides in a hidden field, and the action
+ * checks it again: a forged POST can put anything there.
  */
 export default async function LoginPage({
   searchParams,

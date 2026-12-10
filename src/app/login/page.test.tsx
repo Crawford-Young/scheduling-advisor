@@ -99,8 +99,21 @@ describe('LoginPage', () => {
     await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
   })
 
-  // cybond-specs#37: the OAuth authorize endpoint sends a signed-out person
-  // here with callbackUrl; only that same-origin path is honoured (§10).
+  // cybond-specs#37, #461: the proxy, a signed-out API call and the OAuth
+  // authorize endpoint send a person here with callbackUrl; only a same-origin
+  // relative path to a page is honoured (`loginCallbackTarget`).
+  it.each([
+    '/calendar',
+    '/calendar?view=week&date=2026-12-10',
+    '/chat/abc123',
+    '/oauth/consent?client_id=dcr_abc&state=xyz',
+  ])('returns to the page %s it was sent from', async (back) => {
+    const { container } = render(await loginPage({ callbackUrl: back }))
+    expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue(back)
+    fireEvent.submit(container.querySelector('form')!)
+    await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: back }))
+  })
+
   it('returns to the OAuth authorize URL it was sent from', async () => {
     const back = '/oauth/authorize?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb'
     const { container } = render(await loginPage({ callbackUrl: back }))
@@ -112,9 +125,14 @@ describe('LoginPage', () => {
     'https://evil.example/oauth/authorize?x=1',
     '//evil.example/oauth/authorize?x=1',
     '/oauth/authorize?redirect_uri=https://evil.example',
-    '/calendar',
+    '/\\evil.example/calendar',
+    'javascript:alert(1)',
+    '/calendar/../api/auth/signout',
+    '/api/auth/signout',
+    '/login?callbackUrl=%2Fcalendar',
   ])('ignores the callbackUrl %s and returns to the home page', async (callbackUrl) => {
     const { container } = render(await loginPage({ callbackUrl }))
+    expect(container.querySelector('input[name="callbackUrl"]')).toHaveValue('/')
     fireEvent.submit(container.querySelector('form')!)
     await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
   })
@@ -128,6 +146,17 @@ describe('LoginPage', () => {
     fireEvent.submit(container.querySelector('form')!)
     await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
   })
+
+  it.each(['//evil.example/calendar', '/api/auth/signout'])(
+    'refuses %s forged into the hidden callback of a page with a good one',
+    async (forged) => {
+      const { container } = render(await loginPage({ callbackUrl: '/calendar' }))
+      const field = container.querySelector<HTMLInputElement>('input[name="callbackUrl"]')!
+      field.value = forged
+      fireEvent.submit(container.querySelector('form')!)
+      await waitFor(() => expect(signIn).toHaveBeenCalledWith('google', { redirectTo: '/' }))
+    },
+  )
 
   it('has no axe violations', async () => {
     const { container } = render(await loginPage())

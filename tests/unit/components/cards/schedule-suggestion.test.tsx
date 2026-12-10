@@ -12,6 +12,12 @@ import {
 const mockConnect = vi.hoisted(() => vi.fn())
 vi.mock('@/server/actions/google-calendar', () => ({ connectGoogleCalendar: mockConnect }))
 vi.mock('next/navigation', () => ({ usePathname: () => '/chat/abc' }))
+// The real module but for the navigation itself, which a test must not run.
+const mockRedirectToLogin = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/login-callback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/login-callback')>()),
+  redirectToLogin: mockRedirectToLogin,
+}))
 
 const baseProps = {
   taskId: '550e8400-e29b-41d4-a716-446655440000',
@@ -97,6 +103,31 @@ describe('ScheduleSuggestion', () => {
     expect(screen.queryByText(/Failed to create event/)).not.toBeInTheDocument()
     // The slots stay so the person can retry.
     expect(screen.getAllByRole('button', { name: 'Accept' })).toHaveLength(2)
+  })
+
+  // #461: the proxy answers a signed-out call with 401; "Try again" could
+  // never work, so the person is sent to sign in and comes back to this page.
+  it('sends a signed-out person to sign in when accepting answers 401', async () => {
+    server.use(
+      http.post('/api/calendar/events', () =>
+        HttpResponse.json({ error: 'Unauthorized' }, { status: 401 }),
+      ),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    await vi.waitFor(() => expect(mockRedirectToLogin).toHaveBeenCalledExactlyOnceWith())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Scheduled/)).not.toBeInTheDocument()
+  })
+
+  it.each([403, 500])('does not send a signed-in person to sign in on a %i', async (status) => {
+    server.use(
+      http.post('/api/calendar/events', () => HttpResponse.json({ error: 'nope' }, { status })),
+    )
+    render(<ScheduleSuggestion {...baseProps} />)
+    await userEvent.click(screen.getAllByRole('button', { name: 'Accept' })[0]!)
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(mockRedirectToLogin).not.toHaveBeenCalled()
   })
 
   it('shows the inline error on a 403 that is not calendar_not_connected', async () => {
