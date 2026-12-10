@@ -90,7 +90,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     return Response.json({ error: 'Rate limited' }, { status: 429 })
   }
 
-  const parseResult = chatRequestSchema.safeParse(await req.json())
+  // A body that is not JSON is the caller's mistake: a 400 like any other
+  // invalid request, not a 500 (#425).
+  let body: unknown
+  try {
+    body = await req.json()
+  } catch {
+    return Response.json({ error: 'Invalid request' }, { status: 400 })
+  }
+  const parseResult = chatRequestSchema.safeParse(body)
   if (!parseResult.success) {
     return Response.json({ error: 'Invalid request' }, { status: 400 })
   }

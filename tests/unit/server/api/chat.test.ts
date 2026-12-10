@@ -157,6 +157,24 @@ describe('POST /api/chat', () => {
     expect(res.status).toBe(400)
   })
 
+  // #425: a body that is not JSON is the caller's mistake, a 400 and never a
+  // 500. The limiter still ran first (#383), so it paid a slot.
+  it('returns 400 for a body that is not JSON, after the rate limit, with no model call', async () => {
+    mockAuthed()
+    const res = await POST(
+      new NextRequest('http://localhost/api/chat', {
+        method: 'POST',
+        body: '{"messages": [',
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid request' })
+    expect(ratelimit.limit).toHaveBeenCalledTimes(1)
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(streamText).not.toHaveBeenCalled()
+  })
+
   it('returns 429 when rate limited', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
