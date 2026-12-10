@@ -14,6 +14,8 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
+import { cn } from '@/lib/utils'
 
 /**
  * Normalize a single ai@7 UIMessage part into the renderer's `ToolResultPart`,
@@ -35,7 +37,6 @@ function drawsSomething(part: UIMessage['parts'][number]): boolean {
   return toolResult !== null && rendersToolResult(toolResult.toolName, toolResult.result)
 }
 
-const CHAT_ERROR_MESSAGE = "Cy couldn't respond. Try again."
 const COMPOSER_LABEL = 'Message Cy'
 const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)'
 
@@ -48,19 +49,58 @@ const RETRY_LABEL = 'Retry'
 // the caller's): a Retry resends the same request and fails the same way (#383).
 const HTTP_BAD_REQUEST = 400
 const HTTP_FORBIDDEN = 403
-const REFUSED_REQUEST_MESSAGE = "Cy can't continue this chat."
-const RELOAD_LABEL = 'Reload to continue'
+// The session ended (#422): a Retry is refused again, while a reload takes the
+// signed-out person through sign-in.
+const HTTP_UNAUTHORIZED = 401
 
+/** What the error row says and the one way on it offers; no `reloadLabel` means Retry. */
+interface ErrorRecovery {
+  readonly message: string
+  readonly reloadLabel?: string
+}
+
+const RETRY_RECOVERY: ErrorRecovery = { message: "Cy couldn't respond. Try again." }
 /** A refused request: only a reload (fresh history and conversation) can move on. */
-function isRefusedRequest(error: Error): boolean {
-  return (
-    APICallError.isInstance(error) &&
-    (error.statusCode === HTTP_BAD_REQUEST || error.statusCode === HTTP_FORBIDDEN)
-  )
+const REFUSED_RECOVERY: ErrorRecovery = {
+  message: "Cy can't continue this chat.",
+  reloadLabel: 'Reload to continue',
+}
+const SIGNED_OUT_RECOVERY: ErrorRecovery = {
+  message: 'You are signed out.',
+  reloadLabel: 'Reload to sign in',
+}
+
+function recoveryFor(error: Error): ErrorRecovery {
+  if (!APICallError.isInstance(error)) return RETRY_RECOVERY
+  switch (error.statusCode) {
+    case HTTP_UNAUTHORIZED:
+      return SIGNED_OUT_RECOVERY
+    case HTTP_BAD_REQUEST:
+    case HTTP_FORBIDDEN:
+      return REFUSED_RECOVERY
+    default:
+      return RETRY_RECOVERY
+  }
 }
 
 function reloadPage(): void {
   window.location.reload()
+}
+
+// The composer stops at the length /api/chat accepts (#422), and shows how
+// much room is left once the text is within the last tenth of it.
+const COUNTER_FROM_RATIO = 0.9
+const COUNTER_FROM_LENGTH = MAX_CHAT_MESSAGE_LENGTH * COUNTER_FROM_RATIO
+// A fixed locale, so the server and the browser render the same digits.
+const COUNT_FORMAT = new Intl.NumberFormat('en-US')
+const LIMIT_TEXT = COUNT_FORMAT.format(MAX_CHAT_MESSAGE_LENGTH)
+const NEAR_LIMIT_ANNOUNCEMENT = `Approaching the ${LIMIT_TEXT} character limit.`
+const AT_LIMIT_ANNOUNCEMENT = 'Character limit reached.'
+
+/** Changes only when a threshold is crossed, so typing is not read out per keystroke. */
+function limitAnnouncement(length: number): string {
+  if (length >= MAX_CHAT_MESSAGE_LENGTH) return AT_LIMIT_ANNOUNCEMENT
+  return length >= COUNTER_FROM_LENGTH ? NEAR_LIMIT_ANNOUNCEMENT : ''
 }
 // Beside an assistant row: a step up from the header's size-6, top-aligned
 // with the first line of the bubble.
@@ -114,7 +154,10 @@ export function ChatMessagesPanel({
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
-  const refusedRequest = error !== undefined && isRefusedRequest(error)
+  const counterId = React.useId()
+  const recovery = error === undefined ? undefined : recoveryFor(error)
+  const showCounter = input.length >= COUNTER_FROM_LENGTH
+  const atLimit = input.length >= MAX_CHAT_MESSAGE_LENGTH
 
   // The composer grows with its text (max-h-32 then caps it and it scrolls),
   // and shrinks back to the 44px CSS floor when a send clears it. Measured before paint, so a new
@@ -213,20 +256,20 @@ export function ChatMessagesPanel({
             </div>
           </div>
         ))}
-        {error ? (
+        {recovery ? (
           <div className="flex justify-start gap-2">
             <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
             <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
               <p role="alert" className="text-destructive-text text-sm">
-                {refusedRequest ? REFUSED_REQUEST_MESSAGE : CHAT_ERROR_MESSAGE}
+                {recovery.message}
               </p>
               <Button
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={refusedRequest ? reloadPage : onRetry}
+                onClick={recovery.reloadLabel ? reloadPage : onRetry}
               >
-                {refusedRequest ? RELOAD_LABEL : RETRY_LABEL}
+                {recovery.reloadLabel ?? RETRY_LABEL}
               </Button>
             </div>
           </div>
@@ -260,6 +303,8 @@ export function ChatMessagesPanel({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               aria-label={COMPOSER_LABEL}
+              aria-describedby={showCounter ? counterId : undefined}
+              maxLength={MAX_CHAT_MESSAGE_LENGTH}
               placeholder="Ask about your schedule..."
               rows={1}
               className="max-h-32 min-h-11 flex-1 resize-none"
@@ -274,6 +319,20 @@ export function ChatMessagesPanel({
               <span className="sr-only">Send</span>
             </Button>
           </div>
+          {showCounter && (
+            <p
+              id={counterId}
+              className={cn(
+                'mt-1 text-right text-xs',
+                atLimit ? 'text-destructive-text' : 'text-muted-foreground',
+              )}
+            >
+              {COUNT_FORMAT.format(input.length)} / {LIMIT_TEXT}
+            </p>
+          )}
+          <p role="status" aria-live="polite" className="sr-only">
+            {limitAnnouncement(input.length)}
+          </p>
         </form>
       )}
     </div>

@@ -5,8 +5,9 @@ import { z } from 'zod'
 // (any assistant turn there is already refused), so the cap leaves it room
 // until those bundles age out and it can drop to 1.
 export const MAX_CHAT_REQUEST_MESSAGES = 10
-// The composer has no length limit of its own. The longest text the app puts
-// there, the day reflection prefill, stays well under this (held by a test).
+// The composer stops at this too (`maxLength`, #422), so typed text is never
+// refused. The longest text the app puts there, the day reflection prefill,
+// stays well under it (held by a test).
 export const MAX_CHAT_MESSAGE_LENGTH = 50_000
 
 // A client sends user turns only: assistant turns come from the server's own
