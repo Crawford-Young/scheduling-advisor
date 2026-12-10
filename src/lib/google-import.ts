@@ -213,7 +213,8 @@ export function isCybondInserted(event: GoogleEventMarkerShape): boolean {
  * True when the marker names a real Cybond event: the sync skips these, since
  * the person's Cybond row already stands for them. The `NO_CYBOND_EVENT` marker
  * (the schedule suggestion card's insert, which made no Cybond row) is false
- * here, so that event IS imported (owner ruling on the slice 1 ISSUE).
+ * here, so that event IS imported (ruling recorded on
+ * Crawford-Young/cybond-specs#44, 2026-12-10).
  */
 export function hasCybondEventRow(event: GoogleEventMarkerShape): boolean {
   return (
