@@ -11,13 +11,14 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { eq, sql } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import type { WriteOptions } from '@/server/core/events'
 import { deleteSeriesFor } from '@/server/core/series'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch } from './support/race'
 
 const OWNER = '44700000-0000-4000-8000-000000000447'
 const MINUTES_PER_HOUR = 60
@@ -27,50 +28,15 @@ const MS_PER_MINUTE = 60 * 1000
 const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE
 /** How long the in-flight write holds its rows uncommitted. */
 const IN_FLIGHT_SECONDS = 1
-const SLEEP_POLL_MS = 20
-const SLEEP_POLL_ATTEMPTS = 100
+const POLL_MS = 20
+const POLL_ATTEMPTS = 100
 
+/** The delete batch's first statement, the series row's lock, as a LIKE pattern. */
+const SERIES_ROW_LOCK = 'select "id" from "event_series"%for update'
 /** The series row's own DELETE, the second of the two. */
 const SERIES_ROW_DELETE = 'delete from "event_series"'
 /** The sweep's write with occurrences to insert. */
 const GUARDED_INSERT = 'with claimed as'
-
-/** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
-const send = globalThis.fetch
-
-/**
- * The SQL of every statement in a request the Neon driver is about to send:
- * one for a query, each of a batch's in order, none for any other request.
- */
-function statementsOf(init: RequestInit | undefined): string[] {
-  if (typeof init?.body !== 'string') return []
-  const body = JSON.parse(init.body) as { query?: unknown; queries?: unknown }
-  const queries = Array.isArray(body.queries) ? (body.queries as unknown[]) : [body]
-  return queries.flatMap((query) => {
-    const text = (query as { query?: unknown } | null)?.query
-    return typeof text === 'string' ? [text.trimStart()] : []
-  })
-}
-
-/**
- * Plays the race: `change` runs once, just before the first request that holds
- * a statement beginning with `statement` is sent, whether that statement goes
- * alone or in a batch. The request then reaches Postgres exactly as it was
- * built. Answers whether the change ran.
- */
-function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
-  let ran = false
-  globalThis.fetch = async (input, init) => {
-    if (statementsOf(init).some((sql) => sql.startsWith(statement))) {
-      // Back to the plain fetch first: the change's own statements pass through.
-      globalThis.fetch = send
-      await change()
-      ran = true
-    }
-    return send(input, init)
-  }
-  return () => ran
-}
 
 beforeAll(async () => {
   await resetDatabase()
@@ -83,7 +49,7 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  globalThis.fetch = send
+  restoreFetch()
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
 })
@@ -109,16 +75,28 @@ async function ownerEvents(): Promise<(typeof events)['$inferSelect'][]> {
   return db.select().from(events).where(eq(events.userId, OWNER))
 }
 
-/** Answers once a statement of the in-flight batch is sleeping: its rows are written, uncommitted. */
-async function untilSleeping(): Promise<void> {
-  for (let attempt = 0; attempt < SLEEP_POLL_ATTEMPTS; attempt += 1) {
+/**
+ * Answers once another connection's activity matches `condition` (a column
+ * test on `pg_stat_activity`); throws `never` when none does in time, so a
+ * race that was not played fails instead of passing.
+ */
+async function untilActivity(condition: SQL, never: string): Promise<void> {
+  for (let attempt = 0; attempt < POLL_ATTEMPTS; attempt += 1) {
     const { rows } = await db.execute(
-      sql`select 1 from pg_stat_activity where query like 'select pg_sleep(%'`,
+      sql`select 1 from pg_stat_activity where pid <> pg_backend_pid() and ${condition}`,
     )
     if (rows.length > 0) return
-    await new Promise((resolve) => setTimeout(resolve, SLEEP_POLL_MS))
+    await new Promise((resolve) => setTimeout(resolve, POLL_MS))
   }
-  throw new Error('the in-flight batch never reached its sleep')
+  throw new Error(never)
+}
+
+/** Answers once a statement of the in-flight batch is sleeping: its rows are written, uncommitted. */
+function untilSleeping(): Promise<void> {
+  return untilActivity(
+    sql`query like 'select pg_sleep(%'`,
+    'the in-flight batch never reached its sleep',
+  )
 }
 
 async function seriesExists(id: string): Promise<boolean> {
@@ -175,7 +153,15 @@ describe('"delete future" against the sweep (#447)', () => {
     ])
     await untilSleeping()
 
-    const result = await deleteSeriesFor(OWNER, { id, mode: 'deleteFuture' })
+    const deleting = deleteSeriesFor(OWNER, { id, mode: 'deleteFuture' })
+    // The delete's lock waits on the series row the in-flight write holds: the
+    // race was played. A delete that started after the write committed (a slow
+    // runner) never waits, and the case fails here instead of passing.
+    await untilActivity(
+      sql`wait_event_type = 'Lock' and query like ${SERIES_ROW_LOCK}`,
+      'the delete never waited on the in-flight write',
+    )
+    const result = await deleting
     await inFlight
 
     expect(result).toEqual({ data: { success: true } })

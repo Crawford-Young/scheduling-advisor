@@ -19,6 +19,7 @@ import { updateSeriesFor } from '@/server/core/series'
 import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, recordSql, restoreFetch } from './support/race'
 
 const OWNER = '38600000-0000-4000-8000-000000000386'
 const MINUTES_PER_HOUR = 60
@@ -36,50 +37,6 @@ const CLAIM_ONLY = 'update "event_series"'
 /** The "All in series" move's write to the series row. */
 const SERIES_ROW_UPDATE = 'update "event_series"'
 
-/** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
-const send = globalThis.fetch
-
-/**
- * The SQL of a request the Neon driver is about to send, a batch's by its
- * first statement; empty for any other request.
- */
-function sqlOf(init: RequestInit | undefined): string {
-  if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown; queries?: { query?: unknown }[] }
-  const query = body.query ?? body.queries?.[0]?.query
-  return typeof query === 'string' ? query.trimStart() : ''
-}
-
-/**
- * Plays the race: `change` runs once, after the sweep's reads have answered
- * and just before the first statement that begins with `statement` is sent.
- * That statement then reaches Postgres exactly as the sweep built it. Answers
- * whether the change ran.
- */
-function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
-  let ran = false
-  globalThis.fetch = async (input, init) => {
-    if (sqlOf(init).startsWith(statement)) {
-      // Back to the plain fetch first: the change's own statements pass through.
-      globalThis.fetch = send
-      await change()
-      ran = true
-    }
-    return send(input, init)
-  }
-  return () => ran
-}
-
-/** Records the SQL of every statement sent from now on; the list fills as they go. */
-function recordSql(): string[] {
-  const sent: string[] = []
-  globalThis.fetch = async (input, init) => {
-    sent.push(sqlOf(init))
-    return send(input, init)
-  }
-  return sent
-}
-
 beforeAll(async () => {
   await resetDatabase()
   await db
@@ -88,7 +45,7 @@ beforeAll(async () => {
 })
 
 afterEach(async () => {
-  globalThis.fetch = send
+  restoreFetch()
   await db.delete(events).where(eq(events.userId, OWNER))
   await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
 })
