@@ -31,9 +31,9 @@ describe('MODEL_TIERS', () => {
     expect(MODEL_TIERS.opus.tier).toBe('opus')
   })
 
-  it('resolves to model ids claude-sonnet-4-6 / claude-opus-4-8', async () => {
+  it('resolves to model ids claude-sonnet-5-5 / claude-opus-4-8', async () => {
     const { MODEL_TIERS } = await import('@/lib/chat/model-tiers')
-    expect((MODEL_TIERS.sonnet.model as { modelId: string }).modelId).toBe('claude-sonnet-4-6')
+    expect((MODEL_TIERS.sonnet.model as { modelId: string }).modelId).toBe('claude-sonnet-5-5')
     expect((MODEL_TIERS.opus.model as { modelId: string }).modelId).toBe('claude-opus-4-8')
   })
 
@@ -42,7 +42,7 @@ describe('MODEL_TIERS', () => {
     // mock calls before every test, so evaluate it afresh inside this one.
     vi.resetModules()
     await import('@/lib/chat/model-tiers')
-    expect(modelFactory).toHaveBeenCalledWith('claude-sonnet-4-6')
+    expect(modelFactory).toHaveBeenCalledWith('claude-sonnet-5-5')
     expect(modelFactory).toHaveBeenCalledWith('claude-opus-4-8')
   })
 
