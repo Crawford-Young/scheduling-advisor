@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { deriveDaySeries, type DayCreateRequest } from './day-series'
 
 // Local wall-clock instants (the library builds drag-create times through
@@ -108,5 +108,65 @@ describe('deriveDaySeries', () => {
   it('returns null for an empty or reversed time range', () => {
     expect(deriveDaySeries([req(5, 9, 9), req(6, 9, 9)])).toBeNull()
     expect(deriveDaySeries([req(5, 10, 9), req(6, 10, 9)])).toBeNull()
+  })
+})
+
+// #393: a series stores its slot's WALL-CLOCK length, so a drag whose days all
+// show the same times is one series even when a DST change makes one day's
+// real length differ. Local getters need a real zone here.
+describe('deriveDaySeries across a DST change (America/New_York)', () => {
+  const ORIGINAL_TZ = process.env['TZ']
+  beforeAll(() => {
+    process.env['TZ'] = 'America/New_York'
+  })
+  afterAll(() => {
+    if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+    else process.env['TZ'] = ORIGINAL_TZ
+  })
+
+  function span(month: number, day: number, endHour: number, endMinute = 0): DayCreateRequest {
+    return { title: 'Span', start: at(month, day, 1), end: at(month, day, endHour, endMinute) }
+  }
+
+  it('stores the shown length when the LAST day is the spring-forward night', () => {
+    // Sat Mar 7 01:00–03:00 is 120 real minutes; Sun Mar 8 01:00–03:00 is 60.
+    const sunday = span(3, 8, 3)
+    expect(Date.parse(sunday.end) - Date.parse(sunday.start)).toBe(60 * 60_000)
+    expect(deriveDaySeries([span(3, 7, 3), sunday])).toMatchObject({
+      weekdays: [0, 6],
+      startMinutes: 60,
+      durationMin: 120,
+    })
+  })
+
+  it('stores the shown length when the FIRST day is the spring-forward night', () => {
+    expect(deriveDaySeries([span(3, 8, 3), span(3, 9, 3)])).toMatchObject({
+      weekdays: [0, 1],
+      durationMin: 120,
+    })
+  })
+
+  it('stores the shown length when the LAST day is the fall-back night', () => {
+    // Sat Oct 31 01:00–02:00 is 60 real minutes; Sun Nov 1 01:00–02:00 is 120.
+    const sunday = span(11, 1, 2)
+    expect(Date.parse(sunday.end) - Date.parse(sunday.start)).toBe(120 * 60_000)
+    expect(deriveDaySeries([span(10, 31, 2), sunday])).toMatchObject({
+      weekdays: [0, 6],
+      startMinutes: 60,
+      durationMin: 60,
+    })
+  })
+
+  it('stores the shown length when the FIRST day is the fall-back night', () => {
+    expect(deriveDaySeries([span(11, 1, 2), span(11, 2, 2)])).toMatchObject({
+      weekdays: [0, 1],
+      durationMin: 60,
+    })
+  })
+
+  it('still returns null when the days show different lengths on a DST night', () => {
+    // Equal real lengths (60 min), but Sunday shows 01:00–03:00.
+    expect(deriveDaySeries([span(3, 7, 2), span(3, 8, 3)])).toBeNull()
+    expect(deriveDaySeries([span(10, 31, 2), span(11, 1, 2, 30)])).toBeNull()
   })
 })

@@ -22,6 +22,7 @@ import { editTimeFields } from '@/components/forms/event-form-submit'
 import { useFixedConfirm } from '@/components/calendar/fixed-confirm'
 import { useKeptFixedCount } from '@/components/habits/use-kept-fixed-count'
 import { keptFixedLine } from '@/lib/kept-fixed-line'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import type { SeriesFreq } from '@/lib/schemas/series'
 import type { Visibility } from '@/lib/schemas/visibility'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
@@ -440,8 +441,20 @@ function buildSeriesAnchor(series: SeriesActionsRow): {
   }
 
   const start = new Date(year, month, day, hours, minutes)
-  const end = new Date(start.getTime() + series.durationMin * MS_PER_MINUTE)
+  // `durationMin` is wall-clock minutes (#393): the end is the start's local
+  // time plus that, never real minutes, which read an hour off on a DST day.
+  const wallEnd = new Date(year, month, day, hours, minutes + series.durationMin)
+  // A start in a spring-forward's skipped hour resolves an hour later, at or
+  // past that end: the slot then keeps its length as real time.
+  const end =
+    wallEnd.getTime() > start.getTime()
+      ? wallEnd
+      : new Date(start.getTime() + series.durationMin * MS_PER_MINUTE)
   return { startAt: start.toISOString(), endAt: end.toISOString() }
+}
+
+function localMinutesOfDay(date: Date): number {
+  return date.getHours() * MINUTES_PER_HOUR + date.getMinutes()
 }
 
 /** Maps a series row to the dialog's `EventFormRecurrence` seed shape. */
@@ -539,8 +552,24 @@ export function useSeriesActions({
     // The dialog blocks submit without a date, so `startAt` is always set here.
     const start = new Date(values.startAt!)
     const end = values.endAt ? new Date(values.endAt) : start
-    const startMinutes = start.getHours() * MINUTES_PER_HOUR + start.getMinutes()
-    const durationMin = Math.round((end.getTime() - start.getTime()) / MS_PER_MINUTE)
+    const shownStartMinutes = localMinutesOfDay(start)
+    // The length as shown, on the local clock (#393), like `toSeriesSubmitInput`.
+    const wallMinutes = localWallClockMinutes(start.toISOString(), end.toISOString())
+    // A save that left the time as seeded stores the rule's own start and
+    // length: on a DST change day the seed is shown an hour off wherever it
+    // meets the skipped hour, and reading it back would rewrite the rule.
+    const seed = buildSeriesAnchor(series)
+    const timeUntouched =
+      shownStartMinutes === localMinutesOfDay(new Date(seed.startAt)) &&
+      wallMinutes === localWallClockMinutes(seed.startAt, seed.endAt)
+    const startMinutes = timeUntouched ? series.startMinutes : shownStartMinutes
+    // An end in a fall-back's repeated hour can read at or before its start;
+    // that keeps the real length.
+    const durationMin = timeUntouched
+      ? series.durationMin
+      : Math.round(
+          wallMinutes > 0 ? wallMinutes : (end.getTime() - start.getTime()) / MS_PER_MINUTE,
+        )
     // While a fixed series STAYS fixed its Repeat and time are read-only, so the
     // rule is not sent (updateSeries refuses a rule change on a fixed series) —
     // and nothing is lost: switching Fixed back on in the dialog restores the
