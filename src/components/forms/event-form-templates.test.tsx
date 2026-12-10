@@ -180,6 +180,49 @@ describe('Save as template', () => {
     )
   })
 
+  it('shows the generic message, not the server text, for a failed save', async () => {
+    saveEventAsTemplate.mockResolvedValueOnce({ error: 'Failed to save template', code: 'failed' })
+    const user = userEvent.setup()
+    renderDialog({ mode: 'edit', onSaveAsTemplate: saveEventAsTemplate })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    await user.click(screen.getByRole('button', { name: 'Save template' }))
+    await waitFor(() =>
+      expect(screen.getByTestId('save-template-alert')).toHaveTextContent(
+        'Could not save. Try again.',
+      ),
+    )
+    expect(screen.getByTestId('save-template-alert')).not.toHaveTextContent('Failed to save')
+  })
+
+  it('sends one save while one is in flight', async () => {
+    let finish: (value: unknown) => void = () => undefined
+    saveEventAsTemplate.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    const user = userEvent.setup()
+    renderDialog({ mode: 'edit', onSaveAsTemplate: saveEventAsTemplate })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    await user.click(screen.getByRole('button', { name: 'Save template' }))
+    await user.click(screen.getByRole('button', { name: 'Saving…' }))
+    await user.type(screen.getByRole('textbox', { name: 'Template name' }), '{Enter}')
+    expect(saveEventAsTemplate).toHaveBeenCalledTimes(1)
+    finish({ data: MINE })
+    await waitFor(() =>
+      expect(screen.getByTestId('save-template-status')).toHaveTextContent(
+        'Saved "Leg day" to My templates',
+      ),
+    )
+  })
+
+  it('starts with an empty name for an event that has no title', async () => {
+    const user = userEvent.setup()
+    renderDialog({
+      mode: 'edit',
+      onSaveAsTemplate: saveEventAsTemplate,
+      initialValues: { startAt: TIMED.startAt, endAt: TIMED.endAt },
+    })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue('')
+  })
+
   it('checks the name before sending it', async () => {
     const user = userEvent.setup()
     renderDialog({ mode: 'edit', onSaveAsTemplate: saveEventAsTemplate })
