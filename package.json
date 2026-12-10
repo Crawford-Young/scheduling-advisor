@@ -38,7 +38,7 @@
     "ai": "^7.0.185",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.2",
-    "framer-motion": "^14.14.0",
+    "framer-motion": "^15.0.1",
     "googleapis": "^191.0.0",
     "lucide-react": "^1.81.0",
     "next": "16.4.6",
