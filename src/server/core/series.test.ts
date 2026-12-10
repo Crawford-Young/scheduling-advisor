@@ -12,7 +12,12 @@ const mockInsertValues = vi.hoisted(() =>
 const mockInsert = vi.hoisted(() => vi.fn().mockReturnValue({ values: mockInsertValues }))
 
 const mockSelectLimit = vi.hoisted(() => vi.fn())
-const mockSelectWhere = vi.hoisted(() => vi.fn().mockReturnValue({ limit: mockSelectLimit }))
+/** What a `select … for update` stands for in a batch: the row lock, as a value a case can find. */
+const SERIES_ROW_LOCK = vi.hoisted(() => ({ op: 'for update' }))
+const mockSelectFor = vi.hoisted(() => vi.fn().mockReturnValue(SERIES_ROW_LOCK))
+const mockSelectWhere = vi.hoisted(() =>
+  vi.fn().mockReturnValue({ limit: mockSelectLimit, for: mockSelectFor }),
+)
 const mockSelectFrom = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockSelectWhere }))
 const mockSelect = vi.hoisted(() => vi.fn().mockReturnValue({ from: mockSelectFrom }))
 
@@ -1077,6 +1082,44 @@ describe('deleteSeriesFor', () => {
     expect(mockAuth).not.toHaveBeenCalled()
   })
 
+  // #447: two separate DELETEs let a sweep insert between them, and the series
+  // row's delete then unlinked its rows into one-offs.
+  it('sends "delete future" as ONE batch: the series row’s lock, then the two DELETEs', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    const [queries] = mockBatch.mock.calls[0]!
+    expect(queries).toHaveLength(3)
+    expect(queries[0]).toBe(SERIES_ROW_LOCK)
+    expect(mockSelectFor).toHaveBeenCalledWith('update')
+    // The lock is on the caller's own series row, whatever the options.
+    expect(mockSelectWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+    expect(queries[1]).toEqual({ returning: mockDeleteReturning })
+  })
+
+  it('answers Not found when the batch’s series DELETE took no row', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([])
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'deleteFuture' })
+
+    expect(result).toEqual({ error: 'Not found' })
+    expect(revalidatePath).not.toHaveBeenCalled()
+  })
+
+  it('"keep" sends the series row’s DELETE alone, with no batch and no lock', async () => {
+    mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
+
+    const result = await deleteSeriesFor(USER_B, { id: SERIES_ID, mode: 'keep' })
+
+    expect(result).toEqual({ data: { success: true } })
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockSelectFor).not.toHaveBeenCalled()
+    expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
+    expect(mockDeleteWhere).toHaveBeenCalledWith(SERIES_OWNED_BY_B)
+  })
+
   it('keeps an occurrence fixed on its own when future events go too (#285)', async () => {
     mockDeleteReturning.mockResolvedValueOnce([{ id: SERIES_ID }])
 
@@ -1091,9 +1134,10 @@ describe('deleteSeriesFor', () => {
         { op: 'or', args: [NOT_FIXED_ITSELF, { op: 'exists', query: expect.anything() }] },
       ],
     })
-    // The subquery is the caller's own fixed series row, and nothing else.
-    expect(mockSelectWhere).toHaveBeenCalledTimes(1)
-    expect(mockSelectWhere).toHaveBeenCalledWith(FIXED_SERIES_OF_B)
+    // The subquery is the caller's own fixed series row; the other select is the batch's lock.
+    expect(mockSelectWhere).toHaveBeenCalledTimes(2)
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(1, FIXED_SERIES_OF_B)
+    expect(mockSelectWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
     // The series row's own DELETE is what it was.
     expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
   })
@@ -1113,6 +1157,7 @@ describe('deleteSeriesFor with unlessFixed', () => {
     mockSelectWhere.mockImplementation((predicate: unknown) => ({
       subquery: predicate,
       limit: mockSelectLimit,
+      for: mockSelectFor,
     }))
   }
   const NO_FIXED_SERIES_ROW = {
@@ -1305,6 +1350,7 @@ describe('a series write never runs without its whole condition (#291)', () => {
       'A series write needs its whole condition',
     )
     expect(mockDelete).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
   })
 
   it('updateSeriesFor: a rule change sends nothing at all and asks for a retry', async () => {

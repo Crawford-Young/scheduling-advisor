@@ -28,13 +28,19 @@ vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
-  return {
-    db: drizzle(async (sql: string, params: unknown[]) => {
-      const call = { sql, params }
-      proxy.calls.push(call)
-      return { rows: proxy.respond(call) }
-    }),
+  const db = drizzle(async (sql: string, params: unknown[]) => {
+    const call = { sql, params }
+    proxy.calls.push(call)
+    return { rows: proxy.respond(call) }
+  })
+  // pg-proxy has no batch: this one sends its statements in order, as
+  // neon-http's one transaction request does (the series delete, #447).
+  const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
+    const results: unknown[] = []
+    for (const query of queries) results.push(await query)
+    return results
   }
+  return { db: Object.assign(db, { batch }) }
 })
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
