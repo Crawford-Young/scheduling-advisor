@@ -148,7 +148,7 @@ export interface EventActionsRow {
    * A Google change would rewrite this row while it is not fixed (#444); the
    * edit dialog then says so. The only fact of the import the client gets.
    */
-  readonly imported?: boolean
+  readonly imported: boolean
 }
 
 export interface UseEventActionsArgs {
@@ -369,7 +369,7 @@ export interface SeriesActionsRow {
    */
   readonly remindMinutesBefore: RemindMinutesBefore | null
   /** An imported series (#444): a Google change rewrites it while it is not fixed. */
-  readonly imported?: boolean
+  readonly imported: boolean
 }
 
 export interface UseSeriesActionsArgs {

@@ -3,26 +3,63 @@
 // note (scheduling-advisor#444). A plain server-only module, never 'use server'
 // and never client-reachable: it takes the caller's `userId`, and only a
 // boolean per row leaves the server. Model: docs/agents/google-import.md.
-import { and, eq, isNotNull, or } from 'drizzle-orm'
+import { and, eq, gt, isNotNull, isNull, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks } from '@/db/schema'
 import type { ImportedTargets } from '@/lib/google-import'
 
+/** A child link's master (an override's series master, an instance's fallback master). */
+const masterLinks = alias(googleEventLinks, 'master_links')
+
 /**
- * The events and series of `userId` that an `active` link points at. It returns
- * the person's own row ids and each series' `fixed` only: never a Google id, a
- * calendar id or an etag. Each target is joined on `id` AND `user_id`, so a
- * link can never surface another person's row; a series counts only through
- * its master (`kind = 'series'`), not a cancelled slot. One statement, by the
- * unique key's `user_id` prefix.
+ * The events and series of `userId` that an import link points at. It returns
+ * the person's own row ids, each series' `fixed` and one boolean per event
+ * only: never a Google id, a calendar id or an etag. Each target is joined on
+ * `id` AND `user_id`, so a link can never surface another person's row.
+ *
+ * Events: only pending ones that start strictly after `now`, the only ones the
+ * sync rewrites (#452). One is followed (`eventIds`) when its link is `active`
+ * and, for a child (an override or a fallback master's instance), its master's
+ * link in the same calendar is live as the sync reads it (`applyChild`,
+ * plan.ts): `active`, and a fallback master or a series master that still has
+ * its series. Any other linked event is kept (`keptEventIds`, #450). A series
+ * counts only through its `active` master link (`kind = 'series'`), not a
+ * cancelled slot. One statement, by the unique key's `user_id` prefix.
  */
-export async function importedTargets(userId: string): Promise<ImportedTargets> {
+export async function importedTargets(userId: string, now: Date): Promise<ImportedTargets> {
   const rows = await db
-    .select({ eventId: events.id, seriesId: eventSeries.id, seriesFixed: eventSeries.fixed })
+    .select({
+      eventId: events.id,
+      followed: sql<boolean>`${and(
+        eq(googleEventLinks.state, 'active'),
+        or(isNull(googleEventLinks.recurringEventId), isNotNull(masterLinks.id)),
+      )}`,
+      seriesId: eventSeries.id,
+      seriesFixed: eventSeries.fixed,
+    })
     .from(googleEventLinks)
     .leftJoin(
       events,
-      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+      and(
+        eq(events.id, googleEventLinks.eventId),
+        eq(events.userId, googleEventLinks.userId),
+        eq(events.status, 'pending'),
+        gt(events.startAt, now),
+      ),
+    )
+    .leftJoin(
+      masterLinks,
+      and(
+        eq(masterLinks.userId, googleEventLinks.userId),
+        eq(masterLinks.calendarId, googleEventLinks.calendarId),
+        eq(masterLinks.googleEventId, googleEventLinks.recurringEventId),
+        eq(masterLinks.state, 'active'),
+        or(
+          eq(masterLinks.kind, 'fallback'),
+          and(eq(masterLinks.kind, 'series'), isNotNull(masterLinks.seriesId)),
+        ),
+      ),
     )
     .leftJoin(
       eventSeries,
@@ -30,24 +67,22 @@ export async function importedTargets(userId: string): Promise<ImportedTargets> 
         eq(eventSeries.id, googleEventLinks.seriesId),
         eq(eventSeries.userId, googleEventLinks.userId),
         eq(googleEventLinks.kind, 'series'),
+        eq(googleEventLinks.state, 'active'),
       ),
     )
     .where(
-      and(
-        eq(googleEventLinks.userId, userId),
-        eq(googleEventLinks.state, 'active'),
-        or(isNotNull(events.id), isNotNull(eventSeries.id)),
-      ),
+      and(eq(googleEventLinks.userId, userId), or(isNotNull(events.id), isNotNull(eventSeries.id))),
     )
   const eventIds = new Set<string>()
+  const keptEventIds = new Set<string>()
   const seriesIds = new Set<string>()
   const unfixedSeriesIds = new Set<string>()
   for (const row of rows) {
-    if (row.eventId !== null) eventIds.add(row.eventId)
+    if (row.eventId !== null) (row.followed ? eventIds : keptEventIds).add(row.eventId)
     if (row.seriesId !== null) {
       seriesIds.add(row.seriesId)
       if (row.seriesFixed === false) unfixedSeriesIds.add(row.seriesId)
     }
   }
-  return { eventIds, seriesIds, unfixedSeriesIds }
+  return { eventIds, keptEventIds, seriesIds, unfixedSeriesIds }
 }

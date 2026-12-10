@@ -945,6 +945,7 @@ const EVENTS = [
     description: 'leg day',
     status: 'pending' as const,
     visibility: 'public' as const,
+    imported: false,
     locationVisible: true,
     descriptionVisible: false,
     details: [{ id: 'n1', kind: 'note' as const, text: 'Bring chalk', shared: false }],
@@ -960,6 +961,7 @@ const EVENTS = [
     color: 'violet',
     status: 'completed' as const,
     visibility: 'private' as const,
+    imported: false,
   },
   {
     id: 'evt-locked',
@@ -969,6 +971,7 @@ const EVENTS = [
     status: 'pending' as const,
     fixed: true,
     visibility: 'busy' as const,
+    imported: false,
   },
 ]
 
@@ -1727,7 +1730,7 @@ describe('CalendarClient — complete toggle', () => {
 describe('CalendarClient — imported from Google (issue #444)', () => {
   beforeEach(resetMocks)
 
-  function renderWith(imported: boolean | undefined): void {
+  function renderWith(imported: boolean): void {
     render(
       <CalendarClient
         date={WEEK_START}
@@ -1749,9 +1752,9 @@ describe('CalendarClient — imported from Google (issue #444)', () => {
     expect(dialog.dataset.imported).toBe('true')
   })
 
-  it.each([false, undefined])('tells it nothing of the kind when the flag is %s', async (flag) => {
+  it('tells it nothing of the kind when the flag is false', async () => {
     const user = userEvent.setup()
-    renderWith(flag)
+    renderWith(false)
     await user.click(screen.getByRole('button', { name: 'trigger-edit' }))
     const dialog = await screen.findByRole('dialog', { name: 'event-form' })
     expect(dialog.dataset.imported).not.toBe('true')
