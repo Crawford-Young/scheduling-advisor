@@ -11,13 +11,18 @@ import type { AppEvent } from './tool-result-renderer'
 let useChatMessages: UIMessage[] = []
 let useChatError: Error | undefined
 let useChatStatus: 'ready' | 'submitted' | 'streaming' | 'error' = 'ready'
-let capturedOnFinish: (() => Promise<void>) | undefined
+// The slice of ai@7's ChatOnFinishCallback options the surface reads.
+interface FinishOptions {
+  readonly messages: UIMessage[]
+  readonly finishReason?: 'stop' | 'content-filter' | 'error'
+}
+let capturedOnFinish: ((options: FinishOptions) => Promise<void>) | undefined
 const sendMessageMock = vi.fn().mockResolvedValue(undefined)
 const regenerateMock = vi.fn().mockResolvedValue(undefined)
 const setMessagesMock = vi.fn()
 
 interface UseChatConfig {
-  readonly onFinish?: () => Promise<void>
+  readonly onFinish?: (options: FinishOptions) => Promise<void>
   readonly transport?: unknown
   readonly messages?: UIMessage[]
 }
@@ -197,6 +202,7 @@ describe('ChatSurface', () => {
     capturedCarriedProposals = undefined
     sendMessageMock.mockClear()
     regenerateMock.mockClear()
+    setMessagesMock.mockReset()
     getTokenBalanceActionMock.mockClear()
     getTokenBalanceActionMock.mockResolvedValue(50)
     setConversationTitleMock.mockClear()
@@ -462,7 +468,7 @@ describe('ChatSurface', () => {
     const dispatchSpy = vi.spyOn(window, 'dispatchEvent')
     renderSurface()
     await act(async () => {
-      await capturedOnFinish?.()
+      await capturedOnFinish?.({ messages: [], finishReason: 'stop' })
     })
     expect(getTokenBalanceActionMock).toHaveBeenCalled()
     expect(dispatchSpy).toHaveBeenCalledWith(
@@ -475,7 +481,7 @@ describe('ChatSurface', () => {
     getTokenBalanceActionMock.mockRejectedValueOnce(new Error('offline'))
     renderSurface()
     await act(async () => {
-      await capturedOnFinish?.()
+      await capturedOnFinish?.({ messages: [], finishReason: 'stop' })
     })
     expect(getTokenBalanceActionMock).toHaveBeenCalled()
   })
@@ -522,6 +528,115 @@ describe('ChatSurface', () => {
       renderSurface()
       fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
       expect(regenerateMock).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // A model refusal (Anthropic stop_reason 'refusal') ends the stream normally:
+  // useChat reports no error, only finishReason 'content-filter', and the reply
+  // is often empty. The surface must not leave the person with silence.
+  describe('refused reply', () => {
+    const asked = uiMessage('u1', 'user', 'Help me with this')
+
+    function rerenderSurface(view: ReturnType<typeof render>): void {
+      view.rerender(
+        <ChatSurface
+          conversation={existingConversation}
+          initialMessages={initialMessages}
+          initialTokenBalance={50}
+        />,
+      )
+    }
+
+    async function finish(
+      messages: UIMessage[],
+      finishReason: FinishOptions['finishReason'],
+    ): Promise<void> {
+      await act(async () => {
+        await capturedOnFinish?.({ messages, finishReason })
+      })
+    }
+
+    it('shows the error row when a reply is refused with no text', async () => {
+      useChatMessages = [asked]
+      renderSurface()
+      await finish([asked], 'content-filter')
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledTimes(1)
+    })
+
+    it('removes the partial reply from the screen when a reply is refused part way', async () => {
+      const partial = uiMessage('a1', 'assistant', 'Sure, first')
+      useChatMessages = [asked, partial]
+      setMessagesMock.mockImplementation((next: UIMessage[]) => {
+        useChatMessages = next
+      })
+      const view = renderSurface()
+      await finish([asked, partial], 'content-filter')
+      expect(setMessagesMock).toHaveBeenCalledWith([asked])
+      rerenderSurface(view)
+      expect(screen.queryByText('Sure, first')).not.toBeInTheDocument()
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+    })
+
+    it('retries the same user turn after a partial refusal without a second user bubble', async () => {
+      const partial = uiMessage('a1', 'assistant', 'Sure, first')
+      useChatMessages = [asked, partial]
+      setMessagesMock.mockImplementation((next: UIMessage[]) => {
+        useChatMessages = next
+      })
+      const view = renderSurface()
+      await finish([asked, partial], 'content-filter')
+      rerenderSurface(view)
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
+    })
+
+    it('leaves the messages alone when a refused reply is empty', async () => {
+      useChatMessages = [asked]
+      renderSurface()
+      await finish([asked], 'content-filter')
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+    })
+
+    it('shows no error row for a reply that finishes normally', async () => {
+      const reply = uiMessage('a1', 'assistant', 'Done')
+      useChatMessages = [asked, reply]
+      renderSurface()
+      await finish([asked, reply], 'stop')
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
+    it('clears the error row once a newer message follows the refusal', async () => {
+      useChatMessages = [asked]
+      const view = renderSurface()
+      await finish([asked], 'content-filter')
+      useChatMessages = [asked, uiMessage('u2', 'user', 'Something else then')]
+      rerenderSurface(view)
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
+    it('gives way to the loading state while a retry is running', async () => {
+      useChatMessages = [asked]
+      const view = renderSurface()
+      await finish([asked], 'content-filter')
+      useChatStatus = 'submitted'
+      rerenderSurface(view)
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
+    it('clears the error row when the retry then finishes normally', async () => {
+      useChatMessages = [asked]
+      const view = renderSurface()
+      await finish([asked], 'content-filter')
+      const reply = uiMessage('a1', 'assistant', 'Here you go')
+      useChatMessages = [asked, reply]
+      rerenderSurface(view)
+      await finish([asked, reply], 'stop')
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
     })
   })
 

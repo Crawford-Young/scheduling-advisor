@@ -4,7 +4,7 @@ vi.mock('@/lib/chat/model-tiers', () => ({
   MODEL_TIERS: {
     sonnet: {
       tier: 'sonnet',
-      model: { modelId: 'claude-sonnet-4-6' },
+      model: { modelId: 'claude-sonnet-5-5' },
       multiplier: 1,
       label: 'Sonnet',
     },
@@ -42,7 +42,7 @@ import { CHAT_TOOL_NAMES } from '@/lib/chat/tools'
 describe('mode registry (habits model)', () => {
   it('advisor: sonnet, all tools except the direct event-create pair, persisted, history 50, maxSteps 5', () => {
     const m = getMode('advisor')
-    expect((m.model as { modelId: string }).modelId).toBe('claude-sonnet-4-6')
+    expect((m.model as { modelId: string }).modelId).toBe('claude-sonnet-5-5')
     // Advisor drops createEvent/createEvents — calendar events go through
     // proposeEvent for user approval (the card creates them).
     const expectedTools = CHAT_TOOL_NAMES.filter((t) => t !== 'createEvent' && t !== 'createEvents')
