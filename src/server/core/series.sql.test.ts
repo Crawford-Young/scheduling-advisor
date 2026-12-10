@@ -235,6 +235,74 @@ describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {
   })
 })
 
+// A rule change's DELETE keeps linked events (#416) and occurrences fixed on
+// their own (#285): when the same save changes the reminder, the batch gives
+// them the new lead time, in a statement of its own (#480).
+describe('the reminder-changing rule change’s occurrence UPDATE (#480)', () => {
+  function occurrenceUpdates(): Call[] {
+    return proxy.calls
+      .filter((call) => call.sql.startsWith('update "events"'))
+      .map((call) => ({ sql: shape(call.sql), params: call.params }))
+  }
+
+  const REMINDER_SET =
+    'update "events" set "remind_minutes_before" = ?, "reminder_sent_at" = ?, "updated_at" = ?'
+  const OTHER_LEAD_TIME = '"events"."remind_minutes_before" is distinct from ?'
+
+  it('names the user, the series, pending, the time bound and another lead time, and re-arms', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    const result = await updateSeriesFor(USER, {
+      id: SERIES,
+      startMinutes: 600,
+      remindMinutesBefore: 10,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `${REMINDER_SET} where (${UPCOMING_PENDING} and ${OTHER_LEAD_TIME})`,
+        params: [10, null, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS, 10],
+      },
+    ])
+  })
+
+  it('binds null when the save turns the reminder off', async () => {
+    proxy.respond = ruleChangeOf({ remindMinutesBefore: 30 })
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, remindMinutesBefore: null })
+
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `${REMINDER_SET} where (${UPCOMING_PENDING} and ${OTHER_LEAD_TIME})`,
+        params: [null, null, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS, null],
+      },
+    ])
+  })
+
+  it('goes in the batch after the DELETE, so only the rows that DELETE kept are left to match', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, remindMinutesBefore: 10 })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'delete from',
+      'update "events"',
+    ])
+  })
+
+  it('is not sent when the reminder stays as stored', async () => {
+    proxy.respond = ruleChangeOf({ remindMinutesBefore: 30 })
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, remindMinutesBefore: 30 })
+
+    expect(occurrenceUpdates()).toEqual([])
+  })
+})
+
 describe('the rule change is one batch (#295)', () => {
   it('sends the series row, the DELETE and the rebuilt rows together, after the one read', async () => {
     proxy.respond = ruleChangeOf({})

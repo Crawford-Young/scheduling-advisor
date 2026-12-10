@@ -2,7 +2,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, count, eq, exists, gt, notExists, or } from 'drizzle-orm'
+import { and, count, eq, exists, gt, notExists, or, sql } from 'drizzle-orm'
 import type { SQL } from 'drizzle-orm'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
@@ -356,6 +356,12 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * that was never imported has none of this. A skipped slot is matched by its
  * exact instant, so an edit that moves the series' time fills a skipped day
  * at the new time (#475).
+ *
+ * Every kept row, linked or fixed on its own, still carries the old reminder
+ * lead time when this call changes it: the batch gives it the new one after
+ * the DELETE, re-armed, as a reminder change with no rule change reaches every
+ * upcoming occurrence (#480, cybond-specs#5). `is distinct from` compares, so a
+ * row with no reminder matches a new lead time and one with any matches null.
  */
 async function editRule(
   userId: string,
@@ -379,6 +385,11 @@ async function editRule(
     const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
     const stale =
       next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
+    const lead = next.remindMinutesBefore ?? null
+    const staleLead =
+      lead === (current.remindMinutesBefore ?? null)
+        ? null
+        : allOf(upcoming, sql`${events.remindMinutesBefore} is distinct from ${lead}`)
     const [skipSlots, keptStartAtMs] = await Promise.all([
       importedSkipSlots(userId),
       linkedStartsAfter(userId, seriesId, now),
@@ -397,6 +408,14 @@ async function editRule(
         .returning(),
       db.delete(events).where(removed),
       ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
+      ...(staleLead
+        ? [
+            db
+              .update(events)
+              .set({ remindMinutesBefore: lead, reminderSentAt: null, updatedAt: now })
+              .where(staleLead),
+          ]
+        : []),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched

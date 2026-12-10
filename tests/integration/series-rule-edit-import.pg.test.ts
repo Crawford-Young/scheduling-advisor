@@ -14,6 +14,7 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 import { and, asc, eq, gt } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { REMIND_10_MIN_BEFORE, REMIND_30_MIN_BEFORE } from '@/lib/schemas/reminders'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -191,6 +192,17 @@ async function fixedOf(id: string): Promise<boolean> {
   return row!.fixed
 }
 
+async function reminderOf(id: string) {
+  const [row] = await db
+    .select({
+      remindMinutesBefore: events.remindMinutesBefore,
+      reminderSentAt: events.reminderSentAt,
+    })
+    .from(events)
+    .where(eq(events.id, id))
+  return row!
+}
+
 describe('a rule edit on an imported series keeps what Google holds (#416)', () => {
   it('leaves every slot Google skips empty, and rebuilds the rest on the new rule', async () => {
     const seeded = await seedImported('Gym, skipped slots', `${MASTER}a`)
@@ -365,6 +377,84 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     expect(starts).toContain(seeded.overrideStart.getTime() - MS_PER_DAY)
     expect(starts).toContain(seeded.overrideStart.getTime() + MS_PER_DAY)
     expect(new Set(starts).size).toBe(starts.length)
+  })
+
+  // The DELETE keeps the override's event and an occurrence fixed on its own
+  // (#285): the same save's new lead time reaches them too, re-armed (#480).
+  it('gives the rows it keeps a new reminder from the same save, and no other row', async () => {
+    const seeded = await seedImported('Gym, reminded', `${MASTER}g`)
+    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    await db.update(events).set({ reminderSentAt: sentAt }).where(eq(events.id, seeded.overrideId))
+    const [ownFixed] = await db
+      .insert(events)
+      .values(
+        planted(seeded.id, 'Fixed itself', 2, { userId: OWNER, status: 'pending', fixed: true }),
+      )
+      .returning({ id: events.id })
+    // Rows the edit must leave unreminded: one that has started, one completed,
+    // and another person's (the series id alone must never be enough).
+    const left = await db
+      .insert(events)
+      .values([
+        planted(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending', fixed: false }),
+        planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: false }),
+        planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: false }),
+      ])
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      durationMin: NEW_DURATION_MIN,
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(seeded.overrideId)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: null,
+    })
+    expect(await reminderOf(ownFixed!.id)).toMatchObject({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+    })
+    const upcoming = await upcomingOf(seeded.id)
+    for (const row of upcoming) {
+      if (row.id === left[2]!.id) continue
+      expect(await reminderOf(row.id)).toMatchObject({ remindMinutesBefore: REMIND_10_MIN_BEFORE })
+    }
+    for (const row of left) {
+      expect(await reminderOf(row.id)).toMatchObject({ remindMinutesBefore: null })
+    }
+  })
+
+  it('turns the kept rows’ reminder off when the same save turns it off, and no other row', async () => {
+    const seeded = await seedImported('Gym, reminder off', `${MASTER}h`)
+    // A reminder-only save reaches every upcoming occurrence, the override's event too.
+    await updateSeriesFor(OWNER, { id: seeded.id, remindMinutesBefore: REMIND_30_MIN_BEFORE })
+    expect(await reminderOf(seeded.overrideId)).toMatchObject({
+      remindMinutesBefore: REMIND_30_MIN_BEFORE,
+    })
+    const left = await db
+      .insert(events)
+      .values(
+        [
+          planted(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending', fixed: false }),
+          planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: false }),
+          planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: false }),
+        ].map((row) => ({ ...row, remindMinutesBefore: REMIND_30_MIN_BEFORE })),
+      )
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      durationMin: NEW_DURATION_MIN,
+      remindMinutesBefore: null,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(seeded.overrideId)).toMatchObject({ remindMinutesBefore: null })
+    for (const row of left) {
+      expect(await reminderOf(row.id)).toMatchObject({ remindMinutesBefore: REMIND_30_MIN_BEFORE })
+    }
   })
 
   it('does the same when the save also un-fixes the series: one free row on that instant', async () => {
