@@ -143,6 +143,9 @@ describe('PrivacyPage', () => {
     expect(accessed).toMatch(
       /copies each event's title, start and end time, location, and description, and for a repeating event its repeat pattern/i,
     )
+    expect(accessed).toMatch(
+      /Google returns other fields too, such as guests, the organizer, and meeting links; Cybond does not store them/i,
+    )
   })
 
   it('describes when the import syncs, without promising a schedule', () => {
@@ -150,6 +153,9 @@ describe('PrivacyPage', () => {
     const used = bullet('How it is used.')
     expect(used).toMatch(/copying events from the calendars you picked into your Cybond calendar/i)
     expect(used).toMatch(/when you open your calendar or Cy reads your schedule/i)
+    expect(used).toMatch(
+      /when you first load the calendar list and it picks your primary calendar/i,
+    )
     expect(used).toMatch(/no background schedule/i)
     expect(document.body.textContent).not.toMatch(/hourly|every hour/i)
   })
@@ -159,8 +165,15 @@ describe('PrivacyPage', () => {
     const shared = bullet('Who it is shared with.')
     expect(shared).toMatch(/stored as your own Cybond events, set to private/i)
     expect(shared).toMatch(/unless you change an event's visibility yourself/i)
-    expect(shared).toMatch(/sent with your question to Anthropic, the AI provider that runs Cy/i)
+    expect(shared).toMatch(/Anthropic, the AI provider that runs Cy/i)
+    expect(shared).toMatch(
+      /every message you send Cy includes this week's events, imported ones included, whatever you ask/i,
+    )
+    expect(shared).toMatch(/title, start time, whether it is fixed or completed/i)
+    expect(shared).toMatch(/when Cy looks up your schedule, the events it reads also include/i)
+    expect(shared).toMatch(/location and description/i)
     expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
+    expect(shared).toMatch(/read, change, and delete them as it can your other events/i)
     expect(shared).toMatch(/remove those apps under Connected apps in Settings/i)
   })
 
@@ -168,8 +181,22 @@ describe('PrivacyPage', () => {
     render(<PrivacyPage />)
     const stored = bullet('Storage and protection.')
     expect(stored).toMatch(/stores a copy of the fields listed above for each imported event/i)
-    expect(stored).toMatch(/name, time zone, and your access level of each calendar/i)
+    expect(stored).toMatch(
+      /for every calendar on your Google calendar list, not only the ones you pick/i,
+    )
+    expect(stored).toMatch(/name, time zone, and your access level/i)
     expect(stored).toMatch(/Google's identifier for each imported event/i)
+  })
+
+  it("discloses stored calendar identifiers, the primary one being the person's email address", () => {
+    render(<PrivacyPage />)
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/Google's identifier for the calendar/i)
+    expect(stored).toMatch(/for your primary calendar, that identifier is your email address/i)
+    expect(stored).toMatch(/whether it is your primary calendar/i)
+    expect(stored).toMatch(
+      /a marker Google gives Cybond to fetch only what changed, when it last synced, whether the last sync failed, and how many events it imported/i,
+    )
   })
 
   it('describes the disconnect choice and what happens to imported events', () => {
@@ -180,12 +207,15 @@ describe('PrivacyPage', () => {
     expect(retained).toMatch(/marked fixed or completed, and any that already happened, stay/i)
     expect(retained).toMatch(/Unticking a calendar stops its import and keeps its events/i)
     expect(retained).toMatch(/until you delete them or your account is deleted/i)
-    expect(retained).toMatch(/calendar list and the event identifiers stay with your account/i)
-  })
-
-  it('never mentions a calendar id', () => {
-    render(<PrivacyPage />)
-    expect(document.body.textContent).not.toMatch(/calendar ?id/i)
+    expect(retained).toMatch(
+      /the identifiers of events you kept, or deleted yourself, stay with your account after you disconnect/i,
+    )
+    expect(retained).toMatch(
+      /an event you deleted is not imported again and an event you kept is not imported twice/i,
+    )
+    expect(retained).toMatch(
+      /identifiers of the events removed at disconnect are deleted with them, so those events can be imported again/i,
+    )
   })
 
   it('keeps the Limited Use statement word for word', () => {
