@@ -9,6 +9,7 @@ const NOW = new Date('2026-12-07T12:00:00.000Z')
 
 const NO_IMPORT: ImportedTargets = {
   eventIds: new Set(),
+  keptEventIds: new Set(),
   seriesIds: new Set(),
   unfixedSeriesIds: new Set(),
 }
@@ -181,6 +182,7 @@ describe('toEventsTableRows', () => {
 describe('the imported flag', () => {
   const IMPORTED: ImportedTargets = {
     eventIds: new Set(['evt-g']),
+    keptEventIds: new Set(),
     seriesIds: new Set(['ser-g', 'ser-g-fixed']),
     unfixedSeriesIds: new Set(['ser-g']),
   }

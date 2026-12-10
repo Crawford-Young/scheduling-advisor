@@ -368,6 +368,7 @@ function makeEvent(over: Partial<EventActionsRow> = {}): EventActionsRow {
     fixed: false,
     details: EVENT_DETAILS,
     remindMinutesBefore: 30,
+    imported: false,
     ...over,
   }
 }
@@ -436,6 +437,7 @@ function makeSeries(over: Partial<SeriesActionsRow> = {}): SeriesActionsRow {
     until: null,
     details: SERIES_DETAILS,
     remindMinutesBefore: 60,
+    imported: false,
     ...over,
   }
 }

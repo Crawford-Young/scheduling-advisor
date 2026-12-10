@@ -247,6 +247,7 @@ describe('CalendarPage', () => {
     syncIfStaleMock.mockReset()
     importedTargetsMock.mockReset().mockResolvedValue({
       eventIds: new Set(),
+      keptEventIds: new Set(),
       seriesIds: new Set(),
       unfixedSeriesIds: new Set(),
     })
@@ -263,7 +264,7 @@ describe('CalendarPage', () => {
 
     it("reads the session user's import links, by the id auth() gave", async () => {
       render(await CalendarPage({ searchParams: Promise.resolve({}) }))
-      expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+      expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith('user-1', expect.any(Date))
     })
 
     it('reads no links for the first run, which shows no events', async () => {
@@ -275,6 +276,7 @@ describe('CalendarPage', () => {
     it('marks the linked event and the occurrence of an unfixed imported series only', async () => {
       importedTargetsMock.mockResolvedValue({
         eventIds: new Set(['evt-linked', 'evt-past', 'evt-done']),
+        keptEventIds: new Set(),
         seriesIds: new Set(['ser-open', 'ser-fixed']),
         unfixedSeriesIds: new Set(['ser-open']),
       })
@@ -300,9 +302,45 @@ describe('CalendarPage', () => {
       ])
     })
 
+    // #450: an override keeps its series id, but a detached link (its own or
+    // its master's) means the sync never writes it again.
+    it('leaves a kept override unmarked, though its series is imported and not fixed', async () => {
+      importedTargetsMock.mockResolvedValue({
+        eventIds: new Set(),
+        keptEventIds: new Set(['ovr-kept']),
+        seriesIds: new Set(['ser-open']),
+        unfixedSeriesIds: new Set(['ser-open']),
+      })
+      getUserEventsMock.mockResolvedValue([
+        upcoming({ id: 'ovr-kept', seriesId: 'ser-open' }),
+        upcoming({ id: 'occ-open', seriesId: 'ser-open' }),
+      ])
+      render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+      const flags = JSON.parse(screen.getByTestId('calendar-client').dataset.imported!) as unknown
+      expect(flags).toEqual([
+        ['ovr-kept', false],
+        ['occ-open', true],
+      ])
+    })
+
+    it('reads the links at the instant it judges each event by', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.setSystemTime(new Date('2027-01-05T12:00:00.000Z'))
+        render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+        expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith(
+          'user-1',
+          new Date('2027-01-05T12:00:00.000Z'),
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('marks a linked event that is fixed too: the dialog reads its live Fixed switch', async () => {
       importedTargetsMock.mockResolvedValue({
         eventIds: new Set(['evt-linked']),
+        keptEventIds: new Set(),
         seriesIds: new Set(),
         unfixedSeriesIds: new Set(),
       })
@@ -316,6 +354,7 @@ describe('CalendarPage', () => {
     it('sends the client the boolean and nothing else of the import', async () => {
       importedTargetsMock.mockResolvedValue({
         eventIds: new Set(['evt-linked']),
+        keptEventIds: new Set(),
         seriesIds: new Set(['ser-open']),
         unfixedSeriesIds: new Set(['ser-open']),
       })

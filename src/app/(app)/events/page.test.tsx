@@ -165,6 +165,7 @@ beforeEach(() => {
   getGoalLabelsBySeriesMock.mockReset().mockResolvedValue({})
   importedTargetsMock.mockReset().mockResolvedValue({
     eventIds: new Set(),
+    keptEventIds: new Set(),
     seriesIds: new Set(),
     unfixedSeriesIds: new Set(),
   })
@@ -182,12 +183,13 @@ describe('EventsPage: imported from Google', () => {
 
   it("reads the session user's import links, by the id auth() gave", async () => {
     await renderPage()
-    expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(importedTargetsMock).toHaveBeenCalledExactlyOnceWith('user-1', expect.any(Date))
   })
 
   it('marks the imported series and the upcoming linked one-off, and no other row', async () => {
     importedTargetsMock.mockResolvedValue({
       eventIds: new Set(['evt-g', 'evt-g-past']),
+      keptEventIds: new Set(),
       seriesIds: new Set(['ser-g']),
       unfixedSeriesIds: new Set(['ser-g']),
     })
@@ -228,6 +230,7 @@ describe('EventsPage: imported from Google', () => {
   it('marks the ?edit= deep link of an imported series', async () => {
     importedTargetsMock.mockResolvedValue({
       eventIds: new Set(),
+      keptEventIds: new Set(),
       seriesIds: new Set([VALID_UUID]),
       unfixedSeriesIds: new Set([VALID_UUID]),
     })

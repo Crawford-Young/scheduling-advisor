@@ -63,6 +63,7 @@ const events = [
     color: null,
     status: 'pending' as const,
     visibility: 'private' as const,
+    imported: false,
   },
 ]
 

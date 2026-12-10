@@ -116,7 +116,7 @@ export default async function CalendarPage({
     getDayReflection(),
     getViewerTimeZone(),
     getMyTemplates(),
-    importedTargets(userId),
+    importedTargets(userId, now),
   ])
   const answerable = reflection === null ? [] : answerableEvents(reflection)
   const dayEventIds = new Set(reflection?.events.map((e) => e.id))

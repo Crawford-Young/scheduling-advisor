@@ -224,14 +224,25 @@ export function hasCybondEventRow(event: GoogleEventMarkerShape): boolean {
 }
 
 /**
- * The person's own rows an `active` import link points at (`importedTargets`,
+ * The person's own rows an import link points at (`importedTargets`,
  * `src/server/google-import/links.ts`): Cybond ids only, never a Google id.
- * Server-side only; the client gets one boolean per row.
+ * Server-side only; the client gets one boolean per row. The event sets hold
+ * pending events that start strictly after the read's `now` only.
  */
 export interface ImportedTargets {
-  /** Events with a link of their own: a one-off, a kept override, a fallback master's instance. */
+  /**
+   * Events the sync still writes through a link of their own: a one-off, an
+   * override or a fallback master's instance whose link is `active` and, for
+   * the last two, whose master's link is live too.
+   */
   readonly eventIds: ReadonlySet<string>
-  /** Series with a master link, fixed or not. */
+  /**
+   * Events with a link of their own that the sync leaves alone
+   * (scheduling-advisor#450): the link is `detached`, or its master's link is
+   * no longer live. Never marked through their series.
+   */
+  readonly keptEventIds: ReadonlySet<string>
+  /** Series with an `active` master link, fixed or not. */
   readonly seriesIds: ReadonlySet<string>
   /** The `seriesIds` that are not fixed: Google regenerates only their occurrences. */
   readonly unfixedSeriesIds: ReadonlySet<string>
@@ -248,10 +259,13 @@ export interface ImportWritableEvent {
 /**
  * Whether a Google change would rewrite this event while it is not fixed
  * (scheduling-advisor#444): it is pending and starts strictly after `now` (the
- * sync's own rule, "A Google edit follows the delete rule"), and it has an
- * active link or is an occurrence of an imported series that is not fixed (a
- * fixed series is detached, never rewritten). The event's own `fixed` is left
- * to the edit dialog, which reads its live Fixed switch.
+ * sync's own rule, "A Google edit follows the delete rule"), and the sync
+ * writes it through its own link, or it has no link of its own and is an
+ * occurrence of an imported series that is not fixed (a fixed series is
+ * detached, never rewritten). An event the sync keeps (`keptEventIds`, #450)
+ * is never marked through its series: the sync skips its link and a series
+ * rebuild never clears a linked row. The event's own `fixed` is left to the
+ * edit dialog, which reads its live Fixed switch.
  */
 export function eventFollowsGoogle(
   event: ImportWritableEvent,
@@ -259,8 +273,7 @@ export function eventFollowsGoogle(
   now: Date,
 ): boolean {
   if (event.status !== 'pending' || event.startAt === null || event.startAt <= now) return false
-  return (
-    targets.eventIds.has(event.id) ||
-    (event.seriesId !== null && targets.unfixedSeriesIds.has(event.seriesId))
-  )
+  if (targets.eventIds.has(event.id)) return true
+  if (targets.keptEventIds.has(event.id)) return false
+  return event.seriesId !== null && targets.unfixedSeriesIds.has(event.seriesId)
 }
