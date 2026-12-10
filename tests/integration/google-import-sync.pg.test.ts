@@ -34,6 +34,16 @@ const OVERRIDE_ID = 'gym0001_20270113T120000Z'
 const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
 const LEASE_HELD_MS = 60_000
 const REFUSED = 'link write refused by the test trigger'
+/** `google_event_links_kind_shape` as migration 0043 creates it, word for word. */
+const KIND_SHAPE_0043 = [
+  'ALTER TABLE google_event_links ADD CONSTRAINT "google_event_links_kind_shape" CHECK (CASE "google_event_links"."kind"',
+  `        WHEN 'event' THEN "google_event_links"."series_id" IS NULL AND "google_event_links"."recurring_event_id" IS NULL AND "google_event_links"."original_start_at" IS NULL`,
+  `        WHEN 'series' THEN "google_event_links"."event_id" IS NULL AND "google_event_links"."recurring_event_id" IS NULL AND "google_event_links"."original_start_at" IS NULL`,
+  `        WHEN 'cancelled' THEN "google_event_links"."event_id" IS NULL AND "google_event_links"."recurring_event_id" IS NOT NULL AND "google_event_links"."original_start_at" IS NOT NULL`,
+  `        WHEN 'fallback' THEN "google_event_links"."event_id" IS NULL AND "google_event_links"."series_id" IS NULL AND "google_event_links"."recurring_event_id" IS NULL AND "google_event_links"."original_start_at" IS NULL`,
+  `        ELSE "google_event_links"."series_id" IS NULL AND "google_event_links"."recurring_event_id" IS NOT NULL AND "google_event_links"."original_start_at" IS NOT NULL`,
+  '      END)',
+].join('\n')
 
 const TEAM_INSTANCES: GoogleEvent[] = [
   {
@@ -395,9 +405,11 @@ describe('incremental sync', () => {
       expect((await counts()).events).toBe(total)
     } finally {
       await executeRaw(`DELETE FROM google_event_links WHERE kind = 'future'`)
+      // Both CHECKs back exactly as migration 0043 wrote them, so later cases see the real schema.
       await executeRaw(
-        `ALTER TABLE google_event_links ADD CONSTRAINT google_event_links_kind_valid CHECK (kind IN ('event','series','override','instance','cancelled','fallback'))`,
+        `ALTER TABLE google_event_links ADD CONSTRAINT google_event_links_kind_valid CHECK ("google_event_links"."kind" IN ('event','series','override','instance','cancelled','fallback'))`,
       )
+      await executeRaw(KIND_SHAPE_0043)
     }
   })
 })
