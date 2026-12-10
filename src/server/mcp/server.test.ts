@@ -793,6 +793,16 @@ describe('tools/call', () => {
     expect(getHabitsFor).toHaveBeenCalledExactlyOnceWith(USER_A, { timeZone: 'UTC', ...PAGE })
   })
 
+  // #362: Settings stores a picked UTC as 'Etc/UTC', apart from the unset 'UTC'.
+  it('reads a stored chosen UTC (Etc/UTC) as UTC', async () => {
+    await callTool('get_schedule', RANGE, { ...ACTOR, timeZone: 'Etc/UTC' })
+    expect(getScheduleFor).toHaveBeenCalledExactlyOnceWith(USER_A, {
+      ...RANGE,
+      timeZone: 'UTC',
+      ...PAGE,
+    })
+  })
+
   it('answers the zone the core used, so a UTC fallback shows', async () => {
     vi.mocked(getHabitsFor).mockResolvedValue({ data: { ...HABITS, timeZone: 'UTC' } })
     expect((await callTool('get_habits', {})).structuredContent?.timeZone).toBe('UTC')
