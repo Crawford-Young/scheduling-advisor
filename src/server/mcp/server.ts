@@ -66,6 +66,22 @@ export interface WriteHooks {
   ) => Promise<void>
 }
 
+/**
+ * The hook a read that lists the schedule (`McpTool.listsSchedule`) calls,
+ * and no other tool does. This is where the route refreshes a stale calendar
+ * import (#412); what it does is the route's, and this module never loads it.
+ * It is handed no identity: whoever builds the server binds it to the same
+ * verified user the server acts for (`endpoint.ts` binds the token's).
+ */
+export interface ReadHooks {
+  /**
+   * Runs once the read has answered: never for a read the gates refused,
+   * whose input did not parse or whose core failed. It cannot change the
+   * answer, and a throw or a rejection here is logged while the answer stands.
+   */
+  readonly afterRead: (tool: McpTool) => Promise<void>
+}
+
 export interface McpServerOptions {
   /**
    * The hooks around every write. Without them every write is refused with
@@ -73,11 +89,15 @@ export interface McpServerOptions {
    * a pair that does nothing, on purpose.
    */
   readonly writeHooks?: WriteHooks
+  /** The hook after a schedule read. Without it a read only reads. */
+  readonly readHooks?: ReadHooks
 }
 
 /** Why a server was not built: write hooks were given and are not the pair. */
 export const WRITE_HOOKS_ERROR =
   'writeHooks must be { beforeWrite, afterWrite }, both functions. No server was built.'
+/** Why a server was not built: read hooks were given and are not `{ afterRead }`. */
+export const READ_HOOKS_ERROR = 'readHooks must be { afterRead }, a function. No server was built.'
 
 const UNKNOWN_ERROR_NAME = 'unknown'
 
@@ -100,6 +120,19 @@ function checkedWriteHooks(hooks: unknown): WriteHooks | undefined {
     }
   }
   throw new TypeError(WRITE_HOOKS_ERROR)
+}
+
+/** The read hook a server may be built with: none, or `{ afterRead }` with a function. */
+function checkedReadHooks(hooks: unknown): ReadHooks | undefined {
+  if (hooks === undefined) return undefined
+  if (hooks !== null && typeof hooks === 'object') {
+    const { afterRead } = hooks as Partial<Record<keyof ReadHooks, unknown>>
+    if (typeof afterRead === 'function') {
+      // A frozen copy, as for the write hooks.
+      return Object.freeze({ afterRead: afterRead as ReadHooks['afterRead'] })
+    }
+  }
+  throw new TypeError(READ_HOOKS_ERROR)
 }
 
 function missingScopeMessage(scope: McpScope): string {
@@ -206,13 +239,43 @@ async function callTool(
   }
 }
 
+type ToolHandler = (args: unknown) => Promise<CallToolResult>
+
+/**
+ * What `tool`'s handler is wrapped in. For a read that lists the schedule,
+ * the read hook runs once the read has answered (a reply that is not an
+ * error: `callTool` marks every other outcome `isError`). Any other tool, or
+ * no hook, keeps its handler as it is. A hook that throws or rejects is logged
+ * with the user and the class name only, and the reply stands.
+ */
+function readHookFor(
+  userId: string,
+  tool: McpTool,
+  hooks: ReadHooks | undefined,
+): (handler: ToolHandler) => ToolHandler {
+  if (hooks === undefined || tool.kind !== 'read' || tool.listsSchedule !== true) {
+    return (handler) => handler
+  }
+  return (handler) => async (args) => {
+    const reply = await handler(args)
+    if (reply.isError === true) return reply
+    try {
+      await hooks.afterRead(tool)
+    } catch (error) {
+      logger.error({ userId, errorName: errorNameOf(error) }, 'MCP afterRead hook failed')
+    }
+    return reply
+  }
+}
+
 /**
  * A new MCP server that acts for `actor` and no one else. Build one per
  * request: the actor is closed over, and no tool takes an identity as input.
  * The tools are the same for every actor and every server; what an actor may
  * not do is refused when it calls. The write tools are always listed, and
  * every write is refused unless `options.writeHooks` is given. Hooks that are
- * given must be the whole pair, both functions: anything else throws here.
+ * given must be the whole pair, both functions: anything else throws here, as
+ * does an `options.readHooks` that is not `{ afterRead }` with a function.
  * So does an actor that is not one (`checkedActor`): both are checked before
  * a server exists or a tool is registered, and the server acts as the checked
  * copy, never as the object it was handed.
@@ -220,6 +283,7 @@ async function callTool(
 export function createMcpServer(given: McpActorClaims, options: McpServerOptions = {}): McpServer {
   const actor = checkedActor(given)
   const writeHooks = checkedWriteHooks(options.writeHooks)
+  const readHooks = checkedReadHooks(options.readHooks)
   const server = new McpServer(
     { name: SERVER_NAME, version: SERVER_VERSION },
     {
@@ -229,6 +293,7 @@ export function createMcpServer(given: McpActorClaims, options: McpServerOptions
     },
   )
   for (const tool of [...READ_TOOLS, ...WRITE_TOOLS]) {
+    const withReadHook = readHookFor(actor.userId, tool, readHooks)
     server.registerTool(
       tool.name,
       {
@@ -238,7 +303,7 @@ export function createMcpServer(given: McpActorClaims, options: McpServerOptions
         outputSchema: tool.outputSchema,
         annotations: tool.annotations,
       },
-      (args) => callTool(actor, tool, args, writeHooks),
+      withReadHook((args) => callTool(actor, tool, args, writeHooks)),
     )
   }
   return server

@@ -35,7 +35,7 @@ import {
 } from '@/server/oauth/store'
 import { verifyAccessToken } from '@/server/oauth/tokens'
 import type { McpActorClaims } from '@/server/mcp/actor'
-import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
+import { createMcpServer, type ReadHooks, type WriteHooks } from '@/server/mcp/server'
 
 // POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
 // §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
@@ -202,6 +202,33 @@ function writeHooks(claims: McpActorClaims): WriteHooks {
   }
 }
 
+/** What the route hands `handleMcp`: the work this module never loads itself. */
+export interface McpEndpointOptions {
+  /**
+   * Run after a read that lists the schedule answered (#412): the route passes
+   * the Google import's on-read sync. It is handed the token's user and no one
+   * else; a throw never fails the read (`server.ts`).
+   */
+  readonly onScheduleRead?: (userId: string) => void
+}
+
+/**
+ * The read hook for ONE request: `onScheduleRead` for the token's claims, the
+ * same ones the server was built from, never anything a tool was sent. None
+ * when the route passed nothing.
+ */
+function readHooks(
+  claims: McpActorClaims,
+  onScheduleRead: McpEndpointOptions['onScheduleRead'],
+): ReadHooks | undefined {
+  if (onScheduleRead === undefined) return undefined
+  return {
+    async afterRead() {
+      onScheduleRead(claims.userId)
+    },
+  }
+}
+
 /** The body as parsed JSON, or the refusal: too large, not JSON, or a batch. */
 async function parsedBody(req: Request): Promise<{ readonly body: unknown } | Response> {
   const text = await readCappedText(req, MCP_BODY_MAX_BYTES)
@@ -220,7 +247,7 @@ async function parsedBody(req: Request): Promise<{ readonly body: unknown } | Re
 }
 
 /** Serves one POST to /api/mcp. Never redirects; every refusal is an HTTP answer. */
-export async function handleMcp(req: Request): Promise<Response> {
+export async function handleMcp(req: Request, options: McpEndpointOptions = {}): Promise<Response> {
   const refusedOrigin = originValidationResponse(req, NO_BROWSER_ORIGINS)
   if (refusedOrigin) return refusedOrigin
   if (Number(req.headers.get('content-length')) > MCP_BODY_MAX_BYTES) return tooLarge()
@@ -270,7 +297,10 @@ export async function handleMcp(req: Request): Promise<Response> {
   let server: ReturnType<typeof createMcpServer>
   try {
     // One server per request; `checkedActor` inside refuses claims that are not an actor.
-    server = createMcpServer(claims, { writeHooks: writeHooks(claims) })
+    server = createMcpServer(claims, {
+      writeHooks: writeHooks(claims),
+      readHooks: readHooks(claims, options.onScheduleRead),
+    })
   } catch (error) {
     logger.error({ errorName: errorName(error) }, 'MCP server not built')
     return rpcError(HTTP_SERVER_ERROR, RPC_INTERNAL_ERROR, 'Internal error')

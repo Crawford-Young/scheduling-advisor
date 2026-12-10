@@ -43,6 +43,7 @@ vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/server/core/reads', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/reads')>()),
   getHabitsFor: vi.fn(),
+  getScheduleFor: vi.fn(),
 }))
 vi.mock('@/server/core/events', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/server/core/events')>()),
@@ -55,7 +56,7 @@ vi.mock('@/server/mcp/server', async (importOriginal) => {
 
 import { SITE_URL } from '@/lib/site-routes'
 import { createEventFor } from '@/server/core/events'
-import { getHabitsFor } from '@/server/core/reads'
+import { getHabitsFor, getScheduleFor } from '@/server/core/reads'
 import { PLAN_INACTIVE_MESSAGE, WRITE_BLOCKED_MESSAGE, createMcpServer } from '@/server/mcp/server'
 import { MCP_RESOURCE } from '@/server/oauth/config'
 import { hashSecret } from '@/server/oauth/crypto'
@@ -88,6 +89,8 @@ const RECORD = {
   expiresAt: new Date(Date.now() + THIRTY_MINUTES_MS),
 }
 const HABITS = { timeZone: 'Europe/London', habits: [], nextCursor: null, untrustedFields: [] }
+const SCHEDULE = { timeZone: 'Europe/London', events: [], nextCursor: null, untrustedFields: [] }
+const RANGE = { from: '2026-12-01', to: '2026-12-07' }
 const ROW = {
   id: EVENT_ID,
   userId: USER,
@@ -176,6 +179,7 @@ beforeEach(() => {
   store.reserveAuditRow.mockResolvedValue('audit-row-1')
   store.finishAuditRow.mockResolvedValue(undefined)
   vi.mocked(getHabitsFor).mockResolvedValue({ data: HABITS })
+  vi.mocked(getScheduleFor).mockResolvedValue({ data: SCHEDULE })
   vi.mocked(createEventFor).mockResolvedValue({ data: ROW } as never)
 })
 
@@ -278,6 +282,7 @@ describe('forged actor', () => {
     })
     expect(typeof options?.writeHooks?.beforeWrite).toBe('function')
     expect(typeof options?.writeHooks?.afterWrite).toBe('function')
+    expect(options?.readHooks).toBeUndefined()
   })
 
   it('passes a stored zone that is a raw offset or not a name as UTC', async () => {
@@ -753,5 +758,67 @@ describe('last used (grant stamp)', () => {
     store.findAccessToken.mockResolvedValueOnce(null)
     await handleMcp(mcpRequest(toolCall('get_habits', {})))
     expect(afterTasks).toHaveLength(0)
+  })
+})
+
+// #412: the route injects what a schedule read runs (the Google import's
+// on-read sync); this file never loads it, so the MCP boundary is unchanged.
+describe('schedule reads (the read hook the route injects)', () => {
+  const onScheduleRead = vi.fn<(userId: string) => void>()
+
+  it('runs it once per schedule read, for the token user, whatever the caller names', async () => {
+    const body = {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'get_schedule', arguments: RANGE, _meta: { userId: OTHER_USER } },
+    }
+    const response = await handleMcp(
+      mcpRequest(body, {
+        url: `${MCP_RESOURCE}?userId=${OTHER_USER}`,
+        headers: { 'x-user-id': OTHER_USER },
+      }),
+      { onScheduleRead },
+    )
+    expect(response.status).toBe(HTTP_OK)
+    expect((await replyOf(response)).result?.isError).toBeFalsy()
+    expect(onScheduleRead).toHaveBeenCalledExactlyOnceWith(USER)
+    const [, options] = vi.mocked(createMcpServer).mock.calls[0]!
+    expect(typeof options?.readHooks?.afterRead).toBe('function')
+  })
+
+  it('never runs it for a read that lists no schedule', async () => {
+    await handleMcp(mcpRequest(toolCall('get_habits', {})), { onScheduleRead })
+    expect(getHabitsFor).toHaveBeenCalledTimes(1)
+    expect(onScheduleRead).not.toHaveBeenCalled()
+  })
+
+  it('never runs it for a request the limits refuse', async () => {
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
+    const response = await handleMcp(mcpRequest(toolCall('get_schedule', RANGE)), {
+      onScheduleRead,
+    })
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(onScheduleRead).not.toHaveBeenCalled()
+  })
+
+  it('serves the read when it throws', async () => {
+    onScheduleRead.mockImplementationOnce(() => {
+      throw new Error('calendar cal-1 token ya29.secret')
+    })
+    const response = await handleMcp(mcpRequest(toolCall('get_schedule', RANGE)), {
+      onScheduleRead,
+    })
+    expect(response.status).toBe(HTTP_OK)
+    expect((await replyOf(response)).result?.isError).toBeFalsy()
+    expect(getScheduleFor).toHaveBeenCalledWith(USER, expect.anything())
+  })
+
+  it('builds the server with no read hook when none is given: the read is served', async () => {
+    const response = await handleMcp(mcpRequest(toolCall('get_schedule', RANGE)))
+    expect(response.status).toBe(HTTP_OK)
+    expect((await replyOf(response)).result?.isError).toBeFalsy()
+    const [, options] = vi.mocked(createMcpServer).mock.calls[0]!
+    expect(options?.readHooks).toBeUndefined()
   })
 })
