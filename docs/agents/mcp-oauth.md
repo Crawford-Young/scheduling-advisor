@@ -15,7 +15,7 @@ Cybond is its own OAuth 2.1 authorization server for the hosted MCP route (cybon
 - **Log redaction.** `src/lib/log-redact.ts` gives pino its `redact` paths (tokens, verifiers, `authorization` headers, and `code` where request parameters are logged). It is a net, not permission: log ids and outcome names only, never a token, code, verifier or request body.
 - **Redirects** go only to a registered URI matched exactly as a string (`redirect-uri.ts`). An unknown client or a non-matching `redirect_uri` gets an error page, never a redirect. GET `/oauth/authorize`'s own hops (`/login`, `/oauth/consent`) are bare paths, never built from the request's host and never from `ISSUER`: the browser stays on the origin the `__Host-` consent cookie was set for (an absolute `ISSUER` sent dev, e2e and alias hosts to production, where the cookie is absent).
 - **CORS and methods.** Discovery documents are GET with `Access-Control-Allow-Origin: *` and `max-age=3600`. The token, revoke and register endpoints send no CORS headers. Every route exports `OPTIONS` answering 405 (`methodNotAllowed`), because Next otherwise auto-answers it with 204.
-- **Proxy.** `src/proxy.ts` lets `/api/mcp` and `/api/oauth/*` through (machine clients need an OAuth answer, not a `/login` redirect); `/.well-known/*` and `/oauth/authorize` are outside the matcher. `tests/unit/proxy.test.ts` pins these paths.
+- **Proxy.** `src/proxy.ts` lets `/api/mcp` and `/api/oauth/*` through (machine clients need an OAuth answer, not the proxy's own 401, which carries no challenge; `docs/agents/routes-and-public-pages.md`); `/.well-known/*` and `/oauth/authorize` are outside the matcher. `tests/unit/proxy.test.ts` pins these paths.
 
 ## The /api/mcp route (`src/server/mcp/endpoint.ts`)
 

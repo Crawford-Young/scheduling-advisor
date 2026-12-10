@@ -18,6 +18,13 @@ vi.mock('@/lib/ui', () => ({
   ),
 }))
 
+// The real module but for the navigation itself, which a test must not run.
+const redirectToLoginMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/login-callback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/login-callback')>()),
+  redirectToLogin: redirectToLoginMock,
+}))
+
 const originalLocation = window.location
 
 beforeEach(() => {
@@ -29,6 +36,7 @@ beforeEach(() => {
 
 afterEach(() => {
   toastErrorMock.mockReset()
+  redirectToLoginMock.mockReset()
   Object.defineProperty(window, 'location', {
     value: originalLocation,
     writable: true,
@@ -113,6 +121,42 @@ describe('CheckoutButton', () => {
     await vi.waitFor(() => {
       expect(screen.getByRole('button', { name: /small pack/i })).not.toBeDisabled()
     })
+    expect(window.location.href).toBe('')
+  })
+
+  // #461: the proxy answers a signed-out call with 401; the person is sent to
+  // sign in and comes back to this page, with no "Try again" that cannot work.
+  it('sends a signed-out person to sign in when checkout answers 401', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ error: 'Unauthorized' }),
+      }),
+    )
+
+    render(<CheckoutButton payload={{ type: 'pack', pack: 'small' }} label="Small pack" />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => expect(redirectToLoginMock).toHaveBeenCalledExactlyOnceWith())
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(window.location.href).toBe('')
+  })
+
+  // A 401 is never trusted to carry a redirect of its own.
+  it('ignores a url in a 401 answer', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ url: 'https://evil.example/' }),
+      }),
+    )
+
+    render(<CheckoutButton payload={{ type: 'pack', pack: 'small' }} label="Small pack" />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => expect(redirectToLoginMock).toHaveBeenCalledOnce())
     expect(window.location.href).toBe('')
   })
 
@@ -243,6 +287,23 @@ describe('ManageSubscriptionButton', () => {
       expect(window.location.href).toBe('https://billing.stripe.com/portal/test')
     })
     expect(toastErrorMock).not.toHaveBeenCalled()
+  })
+
+  it('sends a signed-out person to sign in when the portal answers 401', async () => {
+    vi.stubGlobal('fetch', () =>
+      Promise.resolve({
+        ok: false,
+        status: 401,
+        json: () => Promise.resolve({ error: 'Unauthorized' }),
+      }),
+    )
+
+    render(<ManageSubscriptionButton />)
+    fireEvent.click(screen.getByRole('button'))
+
+    await vi.waitFor(() => expect(redirectToLoginMock).toHaveBeenCalledExactlyOnceWith())
+    expect(toastErrorMock).not.toHaveBeenCalled()
+    expect(window.location.href).toBe('')
   })
 
   it('toasts a generic error, never the server text, when the portal returns no url', async () => {

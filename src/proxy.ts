@@ -1,19 +1,48 @@
 import { auth } from '@/auth'
+import { HTTP_UNAUTHORIZED, loginPath } from '@/lib/login-callback'
 import { NextResponse } from 'next/server'
 
+/** `/api` itself or anything under it: a caller that reads a status, not a page. */
+function isApiPath(pathname: string): boolean {
+  return pathname === '/api' || pathname.startsWith('/api/')
+}
+
+/**
+ * The gate in front of every protected page and API route. A signed-out
+ * request never reaches a page or a route handler and gets no data (#461):
+ *
+ * - an API request is answered 401 JSON, in the shape the route handlers' own
+ *   401s use, and `no-store`. A redirect there handed `fetch` the login page's
+ *   HTML with a 200, which no client could tell from an answer; the client
+ *   sends the person to /login itself (`redirectToLogin`).
+ * - a page request is redirected to /login, carrying the address it asked for
+ *   as `callbackUrl`. That address is the visitor's own, so `loginPath` drops
+ *   one the login page would refuse, and the login page checks it again when
+ *   it reads it (`loginCallbackTarget`).
+ *
+ * Both branches refuse. Which one a request takes decides only the shape of
+ * the refusal, so a path misread as a page is still refused.
+ */
 export default auth((req) => {
+  const { pathname, search } = req.nextUrl
   const isLoggedIn = !!req.auth
-  const isAuthRoute = req.nextUrl.pathname.startsWith('/api/auth')
+  const isAuthRoute = pathname.startsWith('/api/auth')
   // The matcher below no longer routes `/login` here, so this is a loop-breaker
   // rather than a live branch: it is what stops a logged-out visitor being
   // redirected from `/login` to `/login` if the matcher ever re-includes it.
-  const isLoginPage = req.nextUrl.pathname === '/login'
-  const isHealthCheck = req.nextUrl.pathname === '/api/health'
-  const isStripeWebhook = req.nextUrl.pathname === '/api/stripe/webhook'
+  const isLoginPage = pathname === '/login'
+  const isHealthCheck = pathname === '/api/health'
+  const isStripeWebhook = pathname === '/api/stripe/webhook'
   if (isAuthRoute || isLoginPage || isHealthCheck || isStripeWebhook) return NextResponse.next()
 
   if (!isLoggedIn) {
-    return NextResponse.redirect(new URL('/login', req.url))
+    if (isApiPath(pathname)) {
+      return NextResponse.json(
+        { error: 'Unauthorized' },
+        { status: HTTP_UNAUTHORIZED, headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
+    return NextResponse.redirect(new URL(loginPath(`${pathname}${search}`), req.url))
   }
 
   return NextResponse.next()
@@ -46,11 +75,15 @@ export const config = {
     '/oauth/consent',
     // Every API route except the public browser-error sink, which signed-out
     // visitors post to, the MCP route and OAuth endpoints, whose machine
-    // clients have no session and must get an OAuth answer, not a /login
-    // redirect, and the Vercel Cron routes, which check the CRON_SECRET bearer
+    // clients have no session and must get an OAuth answer, not the gate's
+    // 401, and the Vercel Cron routes, which check the CRON_SECRET bearer
     // themselves (#405). Excluded here rather than exempted in the handler, so
     // Auth.js never does a session lookup for them. `/.well-known/*` and
     // `/oauth/authorize` are not listed above, so they stay out too.
+    // `/api/auth/*` IS matched: the handler above lets it through, with
+    // `/api/health` and the Stripe webhook. tests/unit/api-auth-gate.test.ts
+    // walks every route file and holds the list of what a signed-out request
+    // may reach, each with its reason.
     '/api/((?!client-errors$|mcp$|oauth/|cron/).*)',
   ],
 }

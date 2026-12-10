@@ -1,13 +1,27 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
-import { DEFAULT_LOGIN_REDIRECT, loginCallbackTarget } from './login-callback'
+import {
+  DEFAULT_LOGIN_REDIRECT,
+  HTTP_UNAUTHORIZED,
+  LOGIN_PATH,
+  loginCallbackTarget,
+  loginPath,
+  redirectToLogin,
+} from './login-callback'
 
 // Open-redirect defence (cybond-specs#37, design note §10, §11 "Open
-// redirect"): `/login?callbackUrl=` is honoured ONLY for a same-origin
-// relative path to the OAuth authorize endpoint. Everything else signs in to
-// the home page, as before.
+// redirect"; widened in #461): `/login?callbackUrl=` is honoured ONLY for a
+// same-origin relative path to a page. Everything else signs in to the home
+// page.
 
 const AUTHORIZE = '/oauth/authorize?response_type=code&client_id=dcr_abc&state=xyz'
+const GOAL_ID = '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c'
+const ORIGIN = 'https://cybond.crawfordyoung.dev'
+
+/** What `/login` reads back out of a path `loginPath` built. */
+function callbackOf(path: string): string | null {
+  return new URL(path, ORIGIN).searchParams.get('callbackUrl')
+}
 
 describe('loginCallbackTarget', () => {
   it('honours a relative /oauth/authorize URL with a query', () => {
@@ -20,29 +34,68 @@ describe('loginCallbackTarget', () => {
   })
 
   it.each([
+    ['the home page', '/'],
+    ['an app page', '/calendar'],
+    ['an app page with a query', '/calendar?view=week&date=2026-12-10'],
+    ['a conversation', '/chat/abc123'],
+    ['a nested page', `/goals/${GOAL_ID}/edit`],
+    ['a session page', `/sessions/${GOAL_ID}`],
+    ['a profile preview', '/u/some_one?as=friend'],
+    ['the consent page', '/oauth/consent?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fa.example'],
+    ['the authorize path with no query', '/oauth/authorize'],
+    ['a page whose name only starts like the API root', '/apiary'],
+    ['a page whose name only starts like the login page', '/login-help'],
+    ['an empty query', '/calendar?'],
+  ])('honours %s', (_name, raw) => {
+    expect(loginCallbackTarget(raw)).toBe(raw)
+  })
+
+  it.each([
     ['absent', undefined],
     ['empty', ''],
-    ['the home page', '/'],
-    ['another app page', '/calendar'],
-    ['the authorize path with no query', '/oauth/authorize'],
-    ['a lookalike path', '/oauth/authorize-evil?x=1'],
-    ['a deeper path', '/oauth/authorize/x?x=1'],
-    ['the consent page', '/oauth/consent'],
+    ['an array of values', [AUTHORIZE, AUTHORIZE]],
+    ['a path with no leading slash', 'calendar'],
+    ['a query alone', '?view=week'],
     ['an absolute https URL', 'https://evil.example/oauth/authorize?x=1'],
     ['an absolute URL to this site', 'https://cybond.crawfordyoung.dev/oauth/authorize?x=1'],
     ['a protocol-relative URL', '//evil.example/oauth/authorize?x=1'],
+    ['a protocol-relative URL with three slashes', '///evil.example'],
+    ['a double slash later in the path', '/calendar//evil.example'],
     ['a backslash host', '/\\evil.example/oauth/authorize?x=1'],
     ['a backslash in the query', '/oauth/authorize?x=\\\\evil.example'],
+    ['an encoded backslash host', '/%5Cevil.example'],
+    ['an encoded slash host', '/%2Fevil.example'],
     ['a double slash in the query', '/oauth/authorize?redirect_uri=https://evil.example'],
     ['a javascript: URL', 'javascript:alert(1)//oauth/authorize?'],
     ['a data: URL', 'data:text/html,/oauth/authorize?'],
+    ['a scheme after the slash', '/javascript:alert(1)'],
     ['a leading space', ' /oauth/authorize?x=1'],
     ['a tab inside', '/oauth/authorize?x=1\t'],
     ['a newline inside', '/oauth/authorize?x=1\nLocation: https://evil.example'],
+    ['a NUL inside', '/calendar\u0000'],
+    ['a C1 control inside', '/calendar?x=\u0085'],
+    ['a non-breaking space inside', '/calendar?x=\u00a0'],
+    ['a bidi override in the query', '/calendar?q=\u202eevil'],
+    ['a raw non-ASCII letter', '/calendar?q=\u00e9'],
+    ['a raw non-ASCII letter in the path', '/u/caf\u00e9'],
     ['dot segments', '/oauth/authorize/../../evil?x=1'],
+    ['a dot segment that climbs to the API', '/calendar/../api/chat'],
+    ['a single-dot segment', '/./calendar'],
+    ['a trailing dot segment', '/calendar/..'],
+    ['an encoded dot segment', '/calendar/%2e%2e/api/chat'],
     ['an encoded slash in the path', '/oauth%2Fauthorize?x=1'],
+    ['an encoded letter in the path', '/%61pi/chat'],
+    ['a path parameter', '/calendar;x=1'],
+    ['an at sign in the path', '/u/@someone'],
+    ['a trailing slash', '/calendar/'],
     ['a fragment', '/oauth/authorize?x=1#frag'],
-    ['an array of values', [AUTHORIZE, AUTHORIZE]],
+    ['an API route', '/api/chat'],
+    ['an API route with a query', '/api/calendar/events?x=1'],
+    ['the Auth.js sign-out route', '/api/auth/signout'],
+    ['the API root', '/api'],
+    ['the login page', '/login'],
+    ['the login page with its own callback', '/login?callbackUrl=%2Fcalendar'],
+    ['a path under the login page', '/login/again'],
   ])('refuses %s and falls back to the home page', (_name, raw) => {
     expect(loginCallbackTarget(raw)).toBe(DEFAULT_LOGIN_REDIRECT)
   })
@@ -53,5 +106,72 @@ describe('loginCallbackTarget', () => {
 
   it('falls back to the home page', () => {
     expect(DEFAULT_LOGIN_REDIRECT).toBe('/')
+  })
+})
+
+describe('loginPath', () => {
+  it.each([
+    '/calendar',
+    '/calendar?view=week&date=2026-12-10',
+    `/goals/${GOAL_ID}/edit`,
+    '/oauth/consent?client_id=dcr_abc&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb&state=a%20b',
+    AUTHORIZE,
+  ])('carries %s to /login as a callbackUrl the login page honours', (target) => {
+    const path = loginPath(target)
+    expect(path.startsWith(`${LOGIN_PATH}?callbackUrl=`)).toBe(true)
+    expect(callbackOf(path)).toBe(target)
+    expect(loginCallbackTarget(callbackOf(path) ?? undefined)).toBe(target)
+  })
+
+  it('percent-encodes the target, so it cannot add a parameter of its own', () => {
+    expect(loginPath('/calendar?view=week&date=2026-12-10')).toBe(
+      '/login?callbackUrl=%2Fcalendar%3Fview%3Dweek%26date%3D2026-12-10',
+    )
+  })
+
+  it.each([
+    ['the home page, which is where sign-in lands anyway', '/'],
+    ['an absolute URL', 'https://evil.example/calendar'],
+    ['a protocol-relative URL', '//evil.example/calendar'],
+    ['a double slash in the query', '/calendar?next=https://evil.example'],
+    ['an API route', '/api/chat'],
+    ['the login page', '/login?callbackUrl=%2Fcalendar'],
+    ['an empty target', ''],
+  ])('sends %s to the bare login page', (_name, target) => {
+    expect(loginPath(target)).toBe(LOGIN_PATH)
+  })
+
+  it('is the login page', () => {
+    expect(LOGIN_PATH).toBe('/login')
+  })
+})
+
+describe('redirectToLogin', () => {
+  it('sends the browser to /login with the page it is on as the callback', () => {
+    const assign = vi.fn<(url: string) => void>()
+    redirectToLogin({ pathname: '/calendar', search: '?view=week&date=2026-12-10', assign })
+    expect(assign).toHaveBeenCalledExactlyOnceWith(
+      '/login?callbackUrl=%2Fcalendar%3Fview%3Dweek%26date%3D2026-12-10',
+    )
+  })
+
+  it('drops a page address the login page would refuse', () => {
+    const assign = vi.fn<(url: string) => void>()
+    redirectToLogin({ pathname: '/calendar', search: '?next=//evil.example', assign })
+    expect(assign).toHaveBeenCalledExactlyOnceWith('/login')
+  })
+
+  it("uses the window's own location by default", () => {
+    const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {})
+    redirectToLogin()
+    expect(assign).toHaveBeenCalledOnce()
+    expect(String(assign.mock.calls[0]?.[0]).startsWith('/login')).toBe(true)
+    assign.mockRestore()
+  })
+})
+
+describe('HTTP_UNAUTHORIZED', () => {
+  it('is the status the proxy answers a signed-out API call with', () => {
+    expect(HTTP_UNAUTHORIZED).toBe(401)
   })
 })
