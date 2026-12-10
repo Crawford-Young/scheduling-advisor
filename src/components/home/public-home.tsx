@@ -9,7 +9,8 @@ const LINK_CLASS = 'underline-offset-4 hover:underline'
  * The signed-out face of `/`. Google's OAuth brand review reads this page, so
  * every Google Calendar statement below must stay true to the code: the scopes
  * in `src/lib/google-calendar-scopes.ts`, the connect/disconnect actions in
- * `src/server/actions/google-calendar.ts`, and the token encryption in
+ * `src/server/actions/google-calendar.ts`, the import in
+ * `src/server/google-import/`, and the token encryption in
  * `src/lib/token-crypto.ts`. Change the copy when that code changes.
  *
  * No `StaggerReveal`/`SplitText` here (nor on `/login`): their mount animations
@@ -50,7 +51,7 @@ export function PublicHome(): React.JSX.Element {
           <p>
             Connecting Google Calendar is optional and separate from sign-in. You start it yourself,
             from Settings or when Cy needs it to add an event, and Google asks for your consent
-            again, for one permission:
+            again, for this permission:
           </p>
           <ul className="list-disc space-y-3 pl-5">
             <li>
@@ -58,16 +59,38 @@ export function PublicHome(): React.JSX.Element {
                 See, create, change, and delete events on Google calendars you own
               </strong>{' '}
               — used to add an event to your primary Google Calendar when you accept a time Cy
-              suggests. Cybond does not copy your Google Calendar events into its own database.
+              suggests.
             </li>
           </ul>
+          <p>
+            Importing events from Google Calendar is a further option you turn on in Settings. It
+            asks for two more permissions, both read-only:
+          </p>
+          <ul className="list-disc space-y-3 pl-5">
+            <li>
+              <strong className="text-foreground">View events on all your calendars</strong> — used
+              to read the events of the calendars you pick.
+            </li>
+            <li>
+              <strong className="text-foreground">
+                See the list of Google calendars you&apos;re subscribed to
+              </strong>{' '}
+              — used to show the calendars you can pick from.
+            </li>
+          </ul>
+          <p>
+            Cybond then copies the events of the calendars you pick, with their title, time,
+            location and description, into your Cybond calendar as your own private events.
+          </p>
           <p>
             The tokens Google issues for this connection are encrypted at rest. Your Google Calendar
             data is not sold and not used for advertising.
           </p>
           <p>
-            You can disconnect any time from Settings. Disconnecting revokes the grant at Google and
-            deletes the stored tokens.
+            You can disconnect any time from Settings. Disconnecting revokes the grant at Google,
+            deletes the stored tokens and stops the import, and you choose whether to keep the
+            imported events or remove the upcoming ones. The Privacy page linked below has the
+            details.
           </p>
         </section>
 
