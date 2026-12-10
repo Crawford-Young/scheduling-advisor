@@ -10,7 +10,8 @@ beforeEach(() => {
   process.env.TZ = ZONE
 })
 afterEach(() => {
-  process.env.TZ = savedTz
+  if (savedTz === undefined) delete process.env.TZ
+  else process.env.TZ = savedTz
 })
 
 describe('shiftLocalDays', () => {
