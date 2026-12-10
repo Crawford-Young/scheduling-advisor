@@ -205,6 +205,27 @@ describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {
     ])
   })
 
+  it('the other way, for an edit that fixes the series: fixed = true where it is still false', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    const result = await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: true })
+
+    expect(result).toHaveProperty('data')
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "fixed" = ?, "updated_at" = ? where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        params: [true, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS, false],
+      },
+    ])
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ')[0])).toEqual([
+      'select',
+      BATCH.split(' ')[0],
+      'update',
+      'delete',
+      'update',
+    ])
+  })
+
   it('is not sent for a series that was not fixed', async () => {
     proxy.respond = ruleChangeOf({})
 

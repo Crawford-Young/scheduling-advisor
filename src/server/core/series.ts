@@ -348,9 +348,11 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * a link points at (`notLinked`, as the sync's series clear), so an override's
  * event stays, with its link. The plan is told where those kept events stand
  * (`linkedStartsAfter`, as `replacing.keptStartAtMs`) and puts no new
- * occurrence on one's instant. A kept event of a series that was fixed is
- * stored fixed, as every upcoming occurrence of a fixed series is: the batch
- * frees it after the DELETE, when only kept rows are left to match. A series
+ * occurrence on one's instant. A kept event still carries the series' old
+ * `fixed` when this call changes it (stored fixed when the call un-fixes the
+ * series, free when it fixes one): the batch gives it the new value after the
+ * DELETE, when only kept rows are left to match, as a `fixed` change with no
+ * rule change reaches every upcoming occurrence (cybond-specs#9). A series
  * that was never imported has none of this. A skipped slot is matched by its
  * exact instant, so an edit that moves the series' time fills a skipped day
  * at the new time (#475).
@@ -374,22 +376,19 @@ async function editRule(
     const removed = current.fixed
       ? allOf(upcoming, notLinked())
       : allOf(upcoming, eq(events.fixed, false), notLinked())
-    const freed = current.fixed ? allOf(upcoming, eq(events.fixed, true)) : null
+    const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
+    const stale =
+      next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
     const [skipSlots, keptStartAtMs] = await Promise.all([
       importedSkipSlots(userId),
       linkedStartsAfter(userId, seriesId, now),
     ])
-    const plan = await planSeriesGeneration(
-      { ...current, ...values, generatedThrough: resetMark } as SeriesRow,
-      now,
-      editWindow,
-      {
-        skipFixedDays: true,
-        skipStartedDay: true,
-        replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
-        skipStartAtMs: skipSlots.get(seriesId),
-      },
-    )
+    const plan = await planSeriesGeneration(next, now, editWindow, {
+      skipFixedDays: true,
+      skipStartedDay: true,
+      replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
+      skipStartAtMs: skipSlots.get(seriesId),
+    })
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -397,7 +396,7 @@ async function editRule(
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
-      ...(freed ? [db.update(events).set({ fixed: false, updatedAt: now }).where(freed)] : []),
+      ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched

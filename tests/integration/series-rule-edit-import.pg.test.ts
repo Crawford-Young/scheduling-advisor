@@ -164,12 +164,16 @@ function lengthMinutes(row: { startAt: Date | null; endAt: Date | null }): numbe
   return (row.endAt!.getTime() - row.startAt!.getTime()) / MS_PER_MINUTE
 }
 
-/** A fixed row of the series at an instant no rule generates on, `daysAhead` from today. */
-function plantedFixed(
+/** A row of the series at an instant no rule generates on, `daysAhead` from today. */
+function planted(
   seriesId: string,
   title: string,
   daysAhead: number,
-  owner: { readonly userId: string; readonly status: 'pending' | 'completed' },
+  owner: {
+    readonly userId: string
+    readonly status: 'pending' | 'completed'
+    readonly fixed: boolean
+  },
 ) {
   const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
   const startAt = new Date(midnight + daysAhead * MS_PER_DAY + OFF_SLOT_MS)
@@ -177,7 +181,6 @@ function plantedFixed(
     ...owner,
     seriesId,
     title,
-    fixed: true,
     startAt,
     endAt: new Date(startAt.getTime() + OLD_DURATION_MIN * MS_PER_MINUTE),
   }
@@ -259,12 +262,12 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     expect(await fixedOf(seeded.overrideId)).toBe(true)
     // Rows the un-fix must leave fixed: one that has started, one completed,
     // and another person's (the series id alone must never be enough).
-    const planted = await db
+    const left = await db
       .insert(events)
       .values([
-        plantedFixed(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending' }),
-        plantedFixed(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed' }),
-        plantedFixed(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending' }),
+        planted(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending', fixed: true }),
+        planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: true }),
+        planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: true }),
       ])
       .returning({ id: events.id })
 
@@ -294,7 +297,51 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
         ),
       )
     expect(stillFixed).toEqual([])
-    for (const row of planted) expect(await fixedOf(row.id)).toBe(true)
+    for (const row of left) expect(await fixedOf(row.id)).toBe(true)
+  })
+
+  it('fixes the kept override when the same save fixes the series, and no other row', async () => {
+    const master = `${MASTER}f`
+    const seeded = await seedImported('Gym, fixed', master)
+    expect(await fixedOf(seeded.overrideId)).toBe(false)
+    // Rows the fix must leave free: one that has started, one completed, and
+    // another person's (the series id alone must never be enough).
+    const left = await db
+      .insert(events)
+      .values([
+        planted(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending', fixed: false }),
+        planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: false }),
+        planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: false }),
+      ])
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      fixed: true,
+      durationMin: NEW_DURATION_MIN,
+    })
+
+    expect(result).toHaveProperty('data')
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seeded.id))
+    expect(series).toMatchObject({ fixed: true, durationMin: NEW_DURATION_MIN })
+    // The override's event is kept as Google moved it, linked, and fixed with the series.
+    const [kept] = await db.select().from(events).where(eq(events.id, seeded.overrideId))
+    expect(kept).toMatchObject({ startAt: seeded.overrideStart, status: 'pending', fixed: true })
+    expect(await overrideLinkOf(master)).toMatchObject({ state: 'active', eventId: kept!.id })
+    const stillFree = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.seriesId, seeded.id),
+          eq(events.userId, OWNER),
+          eq(events.status, 'pending'),
+          gt(events.startAt, new Date()),
+          eq(events.fixed, false),
+        ),
+      )
+    expect(stillFree).toEqual([])
+    for (const row of left) expect(await fixedOf(row.id)).toBe(false)
   })
 
   it('puts no new occurrence on the instant of the override it keeps', async () => {

@@ -766,6 +766,38 @@ describe('updateSeriesFor: a rule change that un-fixes the series frees its kept
     expect(order).toEqual([...order].sort((a, b) => a - b))
   })
 
+  // The mirror (#416): the DELETE of an edit that FIXES the series keeps a
+  // linked event stored not fixed; the same statement, the other way, fixes it.
+  it('a rule change that fixes the series sets fixed = true on its upcoming pending occurrences still free', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, fixed: true })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: true })
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: false }],
+    })
+    // In the one batch, after the DELETE: series row, DELETE, the flag.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockDeleteWhere.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+    )
+  })
+
+  it('writes no occurrence flag when the call sends the stored fixed value again', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
   it('writes no occurrence flag when the series was not fixed', async () => {
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
