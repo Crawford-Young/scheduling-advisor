@@ -29,6 +29,7 @@ import {
   linkedStartsAfter,
   notLinked,
 } from '@/server/google-import/skip-slots'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -92,7 +93,7 @@ export function carriedOccurrenceValues(
   if (change.lead) {
     const { value } = change.lead
     carried.remindMinutesBefore = value
-    carried.reminderSentAt = sql`case when ${events.remindMinutesBefore} is distinct from ${value} then null else ${events.reminderSentAt} end`
+    carried.reminderSentAt = rearmedReminderSentAt(events.remindMinutesBefore, value)
   }
   return carried
 }

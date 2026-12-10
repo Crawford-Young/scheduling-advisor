@@ -3,6 +3,7 @@ import type { NeonHttpDatabase } from 'drizzle-orm/neon-http'
 import type * as schema from '@/db/schema'
 import { events } from '@/db/schema'
 import type { EventMove } from '@/lib/schemas/event-bulk'
+import { rearmedReminderSentAt } from '@/server/reminder-rearm'
 
 // A plain module (never 'use server'): the calendar's bulk move as ONE
 // statement. neon-http has no transactions, and one statement is all or
@@ -53,7 +54,7 @@ export async function moveEventRows(db: EventMoveDb, plan: EventMovePlan): Promi
     .set({
       startAt: moveStart,
       endAt: movesColumn('move_end'),
-      reminderSentAt: sql`case when ${events.startAt} is distinct from ${moveStart} then null else ${events.reminderSentAt} end`,
+      reminderSentAt: rearmedReminderSentAt(events.startAt, moveStart),
       updatedAt: now,
     })
     .from(movesTable(moves))
