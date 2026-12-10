@@ -172,6 +172,57 @@ describe('the sweep against a rule edit', () => {
   })
 })
 
+// #442: a sweep that changes nothing leaves the series row as it was, stamp
+// included, so a later check on `updated_at` never sees a change no one made.
+describe('a sweep that changes nothing', () => {
+  it('leaves an elapsed bounded series unwritten, `updated_at` included', async () => {
+    const id = await seedUnsweptSeries()
+    await db
+      .update(eventSeries)
+      .set({ until: new Date(Date.now() - 2 * MS_PER_DAY) })
+      .where(eq(eventSeries.id, id))
+    // The first sweep pins the mark at `until`: a change, so it claims the row.
+    await generateEvents(OWNER)
+    const pinned = await seriesOf(id)
+    expect(pinned.generatedThrough).toEqual(pinned.until)
+    const sent = recordSql()
+
+    const total = await generateEvents(OWNER)
+
+    expect(total).toBe(0)
+    expect(sent.some((sql) => sql.startsWith(CLAIM_ONLY))).toBe(false)
+    expect(sent.some((sql) => sql.startsWith(GUARDED_INSERT))).toBe(false)
+    expect(await seriesOf(id)).toEqual(pinned)
+  })
+
+  it('leaves a series generated ahead of the window unwritten', async () => {
+    const id = await seedUnsweptSeries()
+    const ahead = new Date(Date.now() + 2 * SEVEN_WEEKS_MS)
+    await db.update(eventSeries).set({ generatedThrough: ahead }).where(eq(eventSeries.id, id))
+    const before = await seriesOf(id)
+    const sent = recordSql()
+
+    const total = await generateEvents(OWNER)
+
+    expect(total).toBe(0)
+    expect(await startHoursOf(id)).toEqual([])
+    expect(sent.some((sql) => sql.startsWith(CLAIM_ONLY))).toBe(false)
+    expect(await seriesOf(id)).toEqual(before)
+  })
+
+  it('still stamps `updated_at` when the sweep moves the mark', async () => {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    const swept = await seriesOf(id)
+
+    await generateEvents(OWNER)
+
+    const after = await seriesOf(id)
+    expect(after.generatedThrough!.getTime()).toBeGreaterThan(swept.generatedThrough!.getTime())
+    expect(after.updatedAt.getTime()).toBeGreaterThan(swept.updatedAt.getTime())
+  })
+})
+
 describe('the sweep against an "All in series" move (#446)', () => {
   /**
    * A daily series swept once, then its last week taken back: the occurrences

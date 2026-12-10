@@ -791,8 +791,53 @@ describe('generateEvents', () => {
     const second = await generateEvents('user-123')
 
     expect(second).toBe(0)
-    expect(guardedPlan(1).rows).toEqual([])
+    // Same instant, same mark, no row: the second sweep has nothing to write (#442).
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
 
+    vi.useRealTimers()
+  })
+
+  // #442: a sweep that changes nothing writes nothing, so the series row keeps
+  // its `updated_at`. Only a sweep with rows to insert or a mark to move claims it.
+  it('writes nothing for a series with no row due and a mark that stays put', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const until = new Date('2025-12-01T00:00:00.000Z')
+    const elapsed = makeSeriesRow({ id: 'elapsed', until, generatedThrough: until })
+    const ahead = makeSeriesRow({
+      id: 'ahead',
+      generatedThrough: new Date('2026-06-01T00:00:00.000Z'),
+    })
+    mockSelectWhere.mockResolvedValueOnce([elapsed, ahead, makeSeriesRow({ id: 'due' })])
+
+    const total = await generateEvents('user-123')
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(mockWriteGuarded.mock.calls[0]![0]).toMatchObject({ id: 'due' })
+    expect(total).toBe(guardedPlan(0).rows.length)
+    expect(logger.info).not.toHaveBeenCalledWith(
+      expect.anything(),
+      'Series generation skipped: the series changed since the sweep read it',
+    )
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('still claims a series whose mark moves though no row is due', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    // Mondays 10:00: the window ends Monday 2026-03-02 at 00:00, so none is due past this mark.
+    const swept = makeSeriesRow({ generatedThrough: new Date('2026-02-24T00:00:00.000Z') })
+    mockSelectWhere.mockResolvedValueOnce([swept])
+
+    await generateEvents('user-123')
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(guardedPlan(0).rows).toEqual([])
+    expect(guardedPlan(0).generatedThrough.getTime()).toBeGreaterThan(
+      swept.generatedThrough!.getTime(),
+    )
     vi.useRealTimers()
   })
 })
