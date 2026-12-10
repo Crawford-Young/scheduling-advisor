@@ -101,6 +101,11 @@ export async function POST(req: NextRequest): Promise<Response> {
   const timeZone = await getViewerTimeZone()
   const [stableSystem, contextBlock] = [mode.buildSystem(), await mode.buildContext(timeZone)]
 
+  // Set by streamText's onError, which fires for every error part. A later
+  // step's call that fails before any output ends the stream with an error
+  // part and no finish part, so onEnd then sees the last good step's finish
+  // reason (e.g. 'tool-calls'), not 'error'.
+  let streamErrored = false
   const result = streamText({
     model: tierConfig.model,
     // The mode declares maxSteps; v7 expresses the step cap as a stop condition.
@@ -110,6 +115,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     instructions: buildChatInstructions(stableSystem, contextBlock),
     messages: turns,
     onError: ({ error }) => {
+      streamErrored = true
       logger.error({ error }, 'streamText error')
     },
     onEnd: async ({ responseMessages, usage, finishReason }) => {
@@ -124,8 +130,9 @@ export async function POST(req: NextRequest): Promise<Response> {
       }
       // A provider error mid-stream (#335) is a turn the user never got: like a
       // refusal it is neither stored nor charged, and its usage is still logged
-      // as our cost. When the call fails before any output, onEnd never runs.
-      const failed = finishReason === FAILED_FINISH_REASON
+      // as our cost. When the FIRST call fails before any output, onEnd never
+      // runs; a later step failing that way reaches onEnd via streamErrored.
+      const failed = finishReason === FAILED_FINISH_REASON || streamErrored
       const unanswered = refused || failed
       // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
       // response (assistant tool-call + tool-result + optional final text);

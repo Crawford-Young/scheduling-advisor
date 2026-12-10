@@ -25,9 +25,12 @@ const { mockInsertValues, mockInsert, mockSelect, model } = vi.hoisted(() => {
   const mockSelect = vi.fn((projection?: unknown) =>
     projection ? { from: mockConvFrom } : { from: mockFrom },
   )
-  // The parts the mock model streams for the next call; a thrown error stands
-  // for a provider call that fails before any output.
-  const model: { parts: unknown[]; throwOnCall: Error | null } = { parts: [], throwOnCall: null }
+  // One entry per provider call (step): the parts it streams, or an error it
+  // throws, which stands for a call that fails before any output.
+  const model: { plan: Array<{ parts?: unknown[]; throws?: Error }>; calls: number } = {
+    plan: [],
+    calls: 0,
+  }
   return { mockInsertValues, mockInsert, mockSelect, model }
 })
 
@@ -50,9 +53,10 @@ vi.mock('@/lib/chat/model-tiers', async () => {
   const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
   const mockModel = new MockLanguageModelV4({
     doStream: async () => {
-      if (model.throwOnCall) throw model.throwOnCall
+      const step = model.plan[Math.min(model.calls++, model.plan.length - 1)]!
+      if (step.throws) throw step.throws
       return {
-        stream: convertArrayToReadableStream(model.parts as LanguageModelV4StreamPart[]),
+        stream: convertArrayToReadableStream(step.parts as LanguageModelV4StreamPart[]),
       }
     },
   })
@@ -131,18 +135,22 @@ function assistantInserts(): unknown[] {
 describe('POST /api/chat with the real AI SDK stream (#335)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    model.throwOnCall = null
+    model.calls = 0
   })
 
   describe('a provider error after some text', () => {
     beforeEach(() => {
-      model.parts = [
-        { type: 'stream-start', warnings: [] },
-        { type: 'text-start', id: 't1' },
-        { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
-        // What @ai-sdk/anthropic enqueues for an SSE `error` event: an error
-        // part and no finish part.
-        { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) },
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+            // What @ai-sdk/anthropic enqueues for an SSE `error` event: an
+            // error part and no finish part.
+            { type: 'error', error: new Error(PROVIDER_ERROR_TEXT) },
+          ],
+        },
       ]
     })
 
@@ -174,8 +182,8 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     })
   })
 
-  it('a provider call that fails before any output never reaches onEnd: nothing stored or charged', async () => {
-    model.throwOnCall = new Error(PROVIDER_ERROR_TEXT)
+  it('a first provider call that fails before any output never reaches onEnd: nothing stored or charged', async () => {
+    model.plan = [{ throws: new Error(PROVIDER_ERROR_TEXT) }]
     const body = await runTurn()
     expect(assistantInserts()).toEqual([])
     expect(deductTokens).not.toHaveBeenCalled()
@@ -183,13 +191,54 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     expect(body).not.toContain(PROVIDER_ERROR_TEXT)
   })
 
+  // A later step's call failing before output ends the stream with an error
+  // part and no finish part, so onEnd runs on step 1 (finish reason
+  // 'tool-calls'). The turn still failed: nothing stored or charged.
+  it('a later step that fails before any output: nothing stored or charged, logged failed', async () => {
+    model.plan = [
+      {
+        parts: [
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 't0' },
+          { type: 'text-delta', id: 't0', delta: 'Let me look. ' },
+          { type: 'text-end', id: 't0' },
+          {
+            type: 'tool-call',
+            toolCallId: 'c1',
+            toolName: 'showLifeBalance',
+            input: JSON.stringify({ categories: [{ label: 'Work', minutes: 60 }] }),
+          },
+          {
+            type: 'finish',
+            finishReason: { unified: 'tool-calls', raw: 'tool_use' },
+            usage: USAGE,
+          },
+        ],
+      },
+      { throws: new Error(PROVIDER_ERROR_TEXT) },
+    ]
+    const body = await runTurn()
+    expect(model.calls).toBeGreaterThanOrEqual(2)
+    expect(assistantInserts()).toEqual([])
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ failed: true }),
+      'chat token usage',
+    )
+    expect(body).not.toContain(PROVIDER_ERROR_TEXT)
+  })
+
   it('a turn that finishes normally is still stored and charged', async () => {
-    model.parts = [
-      { type: 'stream-start', warnings: [] },
-      { type: 'text-start', id: 't1' },
-      { type: 'text-delta', id: 't1', delta: 'All done.' },
-      { type: 'text-end', id: 't1' },
-      { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+    model.plan = [
+      {
+        parts: [
+          { type: 'stream-start', warnings: [] },
+          { type: 'text-start', id: 't1' },
+          { type: 'text-delta', id: 't1', delta: 'All done.' },
+          { type: 'text-end', id: 't1' },
+          { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+        ],
+      },
     ]
     await runTurn()
     expect(assistantInserts()).toEqual([

@@ -501,6 +501,35 @@ describe('POST /api/chat', () => {
       expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
     })
 
+    // A later step's call failing before output: the error part fires
+    // onError, and onEnd sees the earlier step's finish reason.
+    it('treats a turn whose stream errored as failed whatever the finish reason', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      mockInsertValues.mockClear()
+      args.onError!({ error: new Error('overloaded') } as never)
+      await args.onEnd!({
+        finishReason: 'tool-calls',
+        responseMessages: [
+          { role: 'assistant', content: [{ type: 'text', text: 'Let me look.' }] },
+        ],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          outputTokens: 1,
+        },
+      } as never)
+      expect(mockInsertValues).not.toHaveBeenCalled()
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        'chat token usage',
+      )
+    })
+
     it('a normal turn logs failed: false', async () => {
       mockAuthed()
       await POST(
