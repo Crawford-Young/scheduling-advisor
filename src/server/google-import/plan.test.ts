@@ -1159,13 +1159,12 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
         series,
       }),
     )
-    expect([...p.eventDeletes].sort()).toEqual(['e-gone', 'e-instance'])
-    expect(p.seriesClears).toEqual(['s-new', 's-old', 's-ending'])
+    expect([...p.eventDeletes].sort()).toEqual(['e-gone', 'e-instance', 'e-override'])
+    // A series that already ended is left as it is: retiring never moves it forward.
+    expect(p.seriesClears).toEqual(['s-new', 's-old'])
     expect(p.seriesUpdates).toEqual([
       { id: 's-new', fields: { until: NOW, updatedAt: NOW } },
       { id: 's-old', fields: { until: NOW, updatedAt: NOW } },
-      // An ended series keeps its earlier end: retiring never moves it forward.
-      { id: 's-ending', fields: { until: ending, updatedAt: NOW } },
     ])
     expect(linkOf(p, 'gone')).toMatchObject({ state: 'suppressed', eventId: null })
     // In the window but past: the row stays and the link is detached.
@@ -1177,17 +1176,18 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     expect(linkOf(p, 'ending-series')).toMatchObject({ state: 'detached', seriesId: 's-ending' })
     expect(linkOf(p, 'gone-fallback')).toMatchObject({ state: 'suppressed' })
     expect(linkOf(p, 'gone-fallback_1')).toMatchObject({ state: 'suppressed', eventId: null })
+    // A child retires with its master.
+    expect(linkOf(p, 'override')).toMatchObject({ state: 'suppressed', eventId: null })
     expect(p.summary.removed).toBe(5)
     // Before the listed window (an old one-off, a series ended before it, a
-    // fallback whose last instance link is before it), listed, not live, a
-    // child kind, or an unknown kind: left alone.
+    // fallback whose last instance link is before it), listed, not live, or an
+    // unknown kind: left alone.
     for (const id of [
       'gone-old',
       'ended-series',
       'ended-fallback',
       'ended-fallback_1',
       'listed',
-      'override',
       'suppressed',
       'detached',
       'strange',
@@ -1209,5 +1209,139 @@ describe('planSync: a full list retires what Google no longer holds (review M3)'
     const fallback = map<LinkRow>([['gone-fallback', link('gone-fallback', { kind: 'fallback' })]])
     expect(fallbackExpansions([], fallback, TZ, NOW, true)).toEqual([])
     expect(fallbackExpansions([], fallback, TZ, NOW, false)).toHaveLength(1)
+  })
+})
+
+describe('planSync: a series Google deleted takes its children with it (review 3 M1)', () => {
+  const { from } = expansionWindow(NOW)
+  const soon = new Date(NOW.getTime() + 86_400_000)
+  const past = new Date(NOW.getTime() - 86_400_000)
+  const child = (id: string, fields: Partial<LinkRow>): [string, LinkRow] => [
+    id,
+    link(id, { kind: 'override', recurringEventId: 'gym', originalStartAt: soon, ...fields }),
+  ]
+  const links = map<LinkRow>([
+    ['gym', link('gym', { kind: 'series', seriesId: 's1' })],
+    child('gym_ov', { eventId: 'e-ov' }),
+    child('gym_past', { eventId: 'e-past', originalStartAt: past }),
+    child('gym_fixed', { eventId: 'e-fixed' }),
+    child('gym_cancel', { kind: 'cancelled', seriesId: 's1' }),
+    child('gym_gone', { state: 'suppressed' }),
+    child('other_ov', { eventId: 'e-other', recurringEventId: 'other' }),
+  ])
+  const targets = map([
+    ['e-ov', event('e-ov', { seriesId: 's1', startAt: soon })],
+    ['e-past', event('e-past', { seriesId: 's1', startAt: past })],
+    ['e-fixed', event('e-fixed', { seriesId: 's1', startAt: soon, fixed: true })],
+    ['e-other', event('e-other', { startAt: soon })],
+  ])
+  const series = map([['s1', seriesRow('s1')]])
+  const cancelledMaster = { id: 'gym', status: 'cancelled', etag: '"x"' }
+  const cancelledOverride = {
+    id: 'gym_ov',
+    status: 'cancelled',
+    etag: '"y"',
+    recurringEventId: 'gym',
+    originalStartTime: { dateTime: soon.toISOString() },
+  }
+
+  const expectChildrenRetired = (p: ReturnType<typeof planSync>): void => {
+    expect(p.eventDeletes).toEqual(['e-ov'])
+    expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'suppressed', eventId: null })
+    // A past or fixed override's row stays: its link is detached.
+    expect(linkOf(p, 'gym_past')).toMatchObject({ state: 'detached', eventId: 'e-past' })
+    expect(linkOf(p, 'gym_fixed')).toMatchObject({ state: 'detached', eventId: 'e-fixed' })
+    // A cancelled slot has no row to delete; a suppressed link holds no target.
+    expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'suppressed', seriesId: null })
+    expect(linkOf(p, 'gym_gone')).toBeUndefined()
+    expect(linkOf(p, 'other_ov')).toBeUndefined()
+    expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+    // The series and its one deleted override.
+    expect(p.summary.removed).toBe(2)
+  }
+
+  it('P1: a full list missing the master retires its overrides', () => {
+    const p = planSync(state({ firstSync: false, fullList: true, links, events: targets, series }))
+    expectChildrenRetired(p)
+  })
+
+  it('P2: a cancelled master and its cancelled override in one page, in either order', () => {
+    for (const items of [
+      [cancelledMaster, cancelledOverride],
+      [cancelledOverride, cancelledMaster],
+    ]) {
+      const p = planSync(state({ firstSync: false, items, links, events: targets, series }))
+      expectChildrenRetired(p)
+    }
+  })
+
+  it('a fixed series stays whole: its overrides keep their rows and their links are detached', () => {
+    const p = planSync(
+      state({
+        firstSync: false,
+        items: [cancelledMaster],
+        links,
+        events: targets,
+        series: map([['s1', seriesRow('s1', { fixed: true })]]),
+      }),
+    )
+    expect(p.eventDeletes).toEqual([])
+    expect(p.seriesUpdates).toEqual([])
+    expect(linkOf(p, 'gym_ov')).toMatchObject({ state: 'detached', eventId: 'e-ov' })
+    expect(linkOf(p, 'gym_cancel')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    expect(p.links.filter((l) => l.state === 'active')).toEqual([])
+    expect(p.summary.removed).toBe(0)
+  })
+
+  it('m3: a series that already ended is not touched again: only its link is retired', () => {
+    for (const until of [past, NOW]) {
+      const p = planSync(
+        state({
+          firstSync: false,
+          items: [cancelledMaster],
+          links: map<LinkRow>([['gym', link('gym', { kind: 'series', seriesId: 's1' })]]),
+          series: map([['s1', seriesRow('s1', { until })]]),
+        }),
+      )
+      expect(p.seriesUpdates).toEqual([])
+      expect(p.seriesClears).toEqual([])
+      expect(p.summary.removed).toBe(0)
+      expect(linkOf(p, 'gym')).toMatchObject({ state: 'detached', seriesId: 's1' })
+    }
+  })
+
+  it('m2: a fallback master is in the listed window only by a live instance link', () => {
+    const before = new Date(from.getTime() - 1)
+    const p = planSync(
+      state({
+        firstSync: false,
+        fullList: true,
+        links: map<LinkRow>([
+          ['fb', link('fb', { kind: 'fallback' })],
+          [
+            'fb_1',
+            link('fb_1', {
+              kind: 'instance',
+              state: 'suppressed',
+              recurringEventId: 'fb',
+              originalStartAt: soon,
+            }),
+          ],
+          [
+            'fb_0',
+            link('fb_0', {
+              kind: 'instance',
+              eventId: 'e-before',
+              recurringEventId: 'fb',
+              originalStartAt: before,
+            }),
+          ],
+        ]),
+        events: map([['e-before', event('e-before', { startAt: before })]]),
+      }),
+    )
+    expect(p.links).toEqual([])
+    expect(p.summary.removed).toBe(0)
   })
 })

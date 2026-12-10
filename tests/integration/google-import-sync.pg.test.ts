@@ -606,25 +606,25 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     const override = await linkOf(OVERRIDE_ID)
     const expanded = read.listGoogleInstances.mock.calls.length
     const kept = FIRST.filter((item) => item.id !== 'dentist0001' && item.id !== 'teamsync0001')
-    // The gym master is missing too. It starts before the listed window but has
-    // no end, so Google's full list would still hold it: Google deleted it.
-    const withoutGym = kept.filter((item) => item.id !== 'gym0001')
+    // The gym master is missing too, with its override and cancelled instance. It
+    // starts before the listed window but has no end, so Google's full list would
+    // still hold it: Google deleted it.
+    const withoutGym = kept.filter(
+      (item) => item.id !== 'gym0001' && item.recurringEventId !== 'gym0001',
+    )
     const upcoming = async () =>
       (await eventsOf()).filter(
-        (e) =>
-          e.seriesId === gym!.seriesId &&
-          e.startAt !== null &&
-          e.startAt > LATER &&
-          e.id !== override!.eventId,
+        (e) => e.seriesId === gym!.seriesId && e.startAt !== null && e.startAt > LATER,
       )
-    expect(await upcoming()).not.toEqual([])
+    expect((await upcoming()).map((e) => e.id)).toContain(override!.eventId)
     read.listGoogleEvents
       .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
       .mockResolvedValueOnce(listed(withoutGym, TOKEN_2))
 
     const outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
 
-    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 3 } })
+    // The one-off, the fallback instance, the series and the override.
+    expect(outcome).toMatchObject({ kind: 'synced', summary: { removed: 4 } })
     expect(await eventById(dentistEvent)).toBeUndefined()
     expect(await eventById(teamEvent)).toBeUndefined()
     expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
@@ -634,6 +634,13 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, gym!.seriesId!))
     expect(series!.until).toEqual(LATER)
     expect(await upcoming()).toEqual([])
+    // The series' override goes with it, and no child link stays active.
+    expect(await eventById(override!.eventId)).toBeUndefined()
+    expect(await linkOf(OVERRIDE_ID)).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf('gym0001_20270111T120000Z')).toMatchObject({
+      state: 'suppressed',
+      seriesId: null,
+    })
     // The gone fallback master was never expanded again.
     expect(read.listGoogleInstances).toHaveBeenCalledTimes(expanded)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })

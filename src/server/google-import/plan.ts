@@ -403,17 +403,17 @@ export function planSync(state: SyncState): SyncPlan {
   }
 
   /**
-   * Ends a series: its upcoming occurrences go, its past ones stay. An end
-   * already before `now` stays, so an ended series never moves forward.
-   * False for a fixed one.
+   * Ends a series: its upcoming occurrences go, its past ones stay. A series
+   * that already ended (`until` at or before `now`) is left as it is, so an
+   * ended series never moves forward. False for a fixed one.
    */
   const endSeries = (seriesId: string | null): boolean => {
     const series = seriesId === null ? undefined : state.series.get(seriesId)
     if (!series) return true
     if (series.fixed) return false
+    if (series.until !== null && series.until.getTime() <= now.getTime()) return true
     clearSeries(series.id)
-    const until = series.until !== null && series.until < now ? series.until : now
-    plan.seriesUpdates.push({ id: series.id, fields: { until, updatedAt: now } })
+    plan.seriesUpdates.push({ id: series.id, fields: { until: now, updatedAt: now } })
     counts.removed++
     return true
   }
@@ -422,14 +422,24 @@ export function planSync(state: SyncState): SyncPlan {
     plan.seriesClears.push(seriesId)
   }
 
-  /** A fallback master's live instance links, with what each becomes when its event goes. */
-  const retireInstances = (masterId: string, keep: (link: LinkRow) => boolean): void => {
+  /**
+   * Retires a gone master's live child links of `kinds` (bar the ones `keep`
+   * holds): each one's event is deleted when it can be and `drop` allows, and
+   * the link suppressed (a suppressed link holds no target, so a cancelled
+   * slot drops its series id); otherwise the row stays and the link is detached.
+   */
+  const retireChildren = (
+    masterId: string,
+    kinds: readonly GoogleLinkKind[],
+    drop = true,
+    keep: (link: LinkRow) => boolean = () => false,
+  ): void => {
     for (const link of state.links.values()) {
-      if (link.recurringEventId !== masterId || link.kind !== 'instance' || !isLive(link)) continue
-      if (keep(link)) continue
+      if (link.recurringEventId !== masterId || !isLive(link)) continue
+      if (!kinds.includes(link.kind as GoogleLinkKind) || keep(link)) continue
       write(
-        removeEvent(link.eventId)
-          ? linkWrite(link, { state: 'suppressed', eventId: null })
+        drop && removeEvent(link.eventId)
+          ? linkWrite(link, { state: 'suppressed', eventId: null, seriesId: null })
           : linkWrite(link, { state: 'detached' }),
       )
     }
@@ -444,7 +454,7 @@ export function planSync(state: SyncState): SyncPlan {
       case 'series':
         return endSeries(link.seriesId)
       case 'fallback':
-        retireInstances(link.googleEventId, () => false)
+        retireChildren(link.googleEventId, ['instance'])
         return true
       case 'cancelled':
         return true
@@ -643,9 +653,16 @@ export function planSync(state: SyncState): SyncPlan {
     createEvent(item, fields, 'event')
   }
 
-  /** Google deleted a one-off or a master (`etag`: the deleted item's, or the link's own). */
+  /**
+   * Google deleted a one-off or a master (`etag`: the deleted item's, or the
+   * link's own). A deleted series takes its overrides and cancelled slots with
+   * it, here rather than by each child, so the order Google lists them in never
+   * matters; a fixed series stays whole, so its children's rows stay too.
+   */
   const applyDelete = (link: LinkRow, etag: string): void => {
     const removed = retire(link)
+    if (link.kind === 'series')
+      retireChildren(link.googleEventId, ['override', 'cancelled'], removed)
     if (link.kind === 'series' || !removed) {
       write(linkWrite(link, { state: 'detached' }, etag))
       return
@@ -658,9 +675,9 @@ export function planSync(state: SyncState): SyncPlan {
    * its absence means Google deleted it. Google's list (`timeMin = from`,
    * masters unexpanded) holds a one-off starting in the window and any master
    * with an instance after `from`, however old its start: so a series with no
-   * end or one ending at or after `from`, and a fallback master with an
+   * end or one ending at or after `from`, and a fallback master with a live
    * `instance` link at or after `from` (a fallback link stores no end, so its
-   * instance links stand in for one). Children are left to their master.
+   * instance links stand in for one). Children retire with their master.
    */
   const inListedWindow = (link: LinkRow, from: Date): boolean => {
     const at = (date: Date | null | undefined): boolean =>
@@ -676,6 +693,7 @@ export function planSync(state: SyncState): SyncPlan {
         return [...state.links.values()].some(
           (child) =>
             child.kind === 'instance' &&
+            child.state === 'active' &&
             child.recurringEventId === link.googleEventId &&
             at(child.originalStartAt),
         )
@@ -797,7 +815,7 @@ export function planSync(state: SyncState): SyncPlan {
       )
     }
     if (!expansion.full) continue
-    retireInstances(expansion.masterId, (link) => {
+    retireChildren(expansion.masterId, ['instance'], true, (link) => {
       const at = link.originalStartAt?.getTime() ?? Number.NaN
       return (
         seen.has(link.googleEventId) ||
