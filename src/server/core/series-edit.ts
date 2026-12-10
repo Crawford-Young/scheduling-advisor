@@ -7,6 +7,7 @@ import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import {
   SERIES_DAYS_ERROR,
+  SERIES_EDIT_FAILED,
   SERIES_FIXED_ERROR,
   SERIES_UPDATE_ERROR,
   updateSeriesOccurrencesSchema,
@@ -29,8 +30,8 @@ export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'
 export const NOT_IN_SERIES = 'This event is not in a series'
 export const NO_TIME = 'This event has no time'
-/** The batch threw: neither the series row nor its occurrences changed. */
-export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
+/** Lives in the pure schemas module so the calendar client can toast it. */
+export { SERIES_EDIT_FAILED }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
 

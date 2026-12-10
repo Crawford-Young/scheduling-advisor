@@ -3103,6 +3103,25 @@ describe('CalendarClient — This event / All in series', () => {
     await waitFor(() => expect(token()).toBe('1'))
   })
 
+  it('shows the retry text when the "All in series" batch failed', async () => {
+    updateSeriesOccurrencesMock.mockResolvedValueOnce({
+      error: "Couldn't update this series' events. Save again to retry.",
+    })
+    const user = userEvent.setup()
+    renderSeries()
+
+    await user.click(screen.getByRole('button', { name: 'trigger-move' }))
+    await screen.findByText(MOVE_QUESTION)
+    await user.click(screen.getByRole('button', { name: 'All in series' }))
+
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "Couldn't update this series' events. Save again to retry.",
+      ),
+    )
+    expect(toastErrorMock).toHaveBeenCalledTimes(1)
+  })
+
   it('says a monthly or yearly series cannot move to another day here', async () => {
     updateSeriesOccurrencesMock.mockResolvedValueOnce({
       error:
