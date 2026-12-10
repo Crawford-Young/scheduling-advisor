@@ -197,7 +197,8 @@ describe('MeasureLogForm', () => {
     await user.type(f.getByLabelText('Value (lb)'), '170')
     await user.click(f.getByRole('button', { name: 'Log' }))
     expect(await f.findByRole('alert')).toHaveTextContent('Could not log the entry. Try again.')
-    expect(f.getByRole('button', { name: 'Log' })).toBeEnabled()
+    // The error renders inside the transition; `pending` clears on a later commit.
+    await waitFor(() => expect(f.getByRole('button', { name: 'Log' })).toBeEnabled())
     expect(f.getByLabelText('Value (lb)')).toHaveValue(170)
     expect(refreshMock).not.toHaveBeenCalled()
   })
