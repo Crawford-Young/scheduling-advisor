@@ -19,6 +19,7 @@ import {
   SIGNED_IN_ENABLED,
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
+import { recordServerActions } from '../support/server-actions'
 
 // cybond-specs#34 against the real database: rate a day on /reflections and on
 // the calendar's evening card, see it coloured in the year heatmap, set and
@@ -625,16 +626,13 @@ test.describe('the day note at 375px', () => {
 
     // One press of "Save check-in" stores the rating and the note, in one write.
     await todayNote(checkIn(page)).fill(FIRST)
-    let writes = 0
-    page.on('request', (request) => {
-      if (request.method() === 'POST' && request.headers()['next-action'] !== undefined) writes += 1
-    })
+    const writes = recordServerActions(page)
     await saveCheckIn(page)
     await expect.poll(() => dayNoteOf(rater.id, today())).toBe(FIRST)
     expect(await dayRatingsOf(rater.id)).toEqual([{ date: today(), rating: 4 }])
     // The card read "Saved." (`saveCheckIn`) and the row is stored: every write
     // the press made has been sent, so this is the count, not a moment in it.
-    expect(writes).toBe(1)
+    expect(writes).toHaveLength(1)
 
     await todayNote(checkIn(page)).fill(NOTE)
     await checkIn(page).getByRole('button', { name: 'Save note' }).click()

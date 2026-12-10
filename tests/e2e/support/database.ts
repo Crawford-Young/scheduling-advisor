@@ -2066,3 +2066,47 @@ export async function seedConnectedApp(userId: string): Promise<SeededConnection
 export async function deleteOAuthClient(clientId: string): Promise<void> {
   await db.delete(schema.oauthClients).where(eq(schema.oauthClients.id, clientId))
 }
+
+/** The titles of the two events `seedReminderUser` makes due, earliest first. */
+export const REMINDER_EVENT_TITLE = 'Lunchtime strength'
+export const REMINDER_SECOND_TITLE = 'Evening mobility'
+
+/**
+ * A fresh user with Reminders on and two events whose 10-minute reminders are
+ * already due: one starts in 5 minutes (its id is returned), one in 8 (cybond-specs#5, phase A).
+ * Its own user, so no other spec's pages ever show the reminder. Delete it
+ * with `deleteUser`.
+ */
+export async function seedReminderUser(): Promise<{
+  readonly id: string
+  readonly eventId: string
+}> {
+  const { id } = await seedNewUser()
+  await db.update(schema.users).set({ firstRunDoneAt: new Date() }).where(eq(schema.users.id, id))
+  await db
+    .insert(schema.calendarPrefs)
+    .values({ userId: id, sharingSetupAt: new Date(), remindersEnabled: true })
+  const startAt = new Date(Date.now() + 5 * MINUTE_MS)
+  const secondStartAt = new Date(Date.now() + 8 * MINUTE_MS)
+  const [event] = await db
+    .insert(schema.events)
+    .values([
+      {
+        userId: id,
+        title: REMINDER_EVENT_TITLE,
+        startAt,
+        endAt: new Date(startAt.getTime() + 45 * MINUTE_MS),
+        remindMinutesBefore: 10,
+      },
+      {
+        userId: id,
+        title: REMINDER_SECOND_TITLE,
+        startAt: secondStartAt,
+        endAt: new Date(secondStartAt.getTime() + 30 * MINUTE_MS),
+        remindMinutesBefore: 10,
+      },
+    ])
+    .returning({ id: schema.events.id })
+  if (!event) throw new Error('seedReminderUser: the events were not inserted')
+  return { id, eventId: event.id }
+}
