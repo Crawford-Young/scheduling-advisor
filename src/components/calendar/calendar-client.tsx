@@ -417,9 +417,10 @@ export function CalendarClient({
   // "All in series" (cybond-specs#26 part 2): the edited occurrence and its
   // series' upcoming ones in ONE updateSeriesOccurrences call. Like every
   // server-mutating path it ends in refreshAndResync(), success or error.
-  // Three refusals say what happened instead of the generic failure: another
-  // occurrence is fixed, a monthly or yearly series would change day, or the
-  // occurrences changed but the series did not.
+  // Four refusals say what happened instead of the generic failure: another
+  // occurrence is fixed, a monthly or yearly series would change day, the
+  // occurrences changed but the series did not, or the write failed whole
+  // (`SERIES_EDIT_FAILED`: nothing changed, save again).
   function saveAllInSeries(input: Readonly<Record<string, unknown>>, failure: string): void {
     startTransition(async () => {
       const result = await updateSeriesOccurrences(input)

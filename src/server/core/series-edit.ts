@@ -30,7 +30,7 @@ export const NOT_FOUND = 'Not found'
 export const FIXED_EVENT_ERROR = 'This event is fixed'
 export const NOT_IN_SERIES = 'This event is not in a series'
 export const NO_TIME = 'This event has no time'
-// Lives in the pure schemas module so the calendar client can toast it.
+/** Lives in the pure schemas module so the calendar client can toast it. */
 export { SERIES_EDIT_FAILED }
 const MS_PER_SECOND = 1000
 const SECONDS_PER_MINUTE = 60
