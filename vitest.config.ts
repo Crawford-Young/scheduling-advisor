@@ -33,7 +33,6 @@ export default defineConfig({
         'src/lib/stripe.ts',
         'src/lib/chat/system-prompt.ts',
         'src/proxy.ts',
-        'src/trigger/**',
       ],
       thresholds: {
         statements: 99,
