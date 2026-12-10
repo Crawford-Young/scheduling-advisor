@@ -1,0 +1,272 @@
+// #334, #353: a chat Retry (useChat's regenerate) resends the trailing user
+// turn, which the first request already stored. The route against the REAL AI
+// SDK streamText and an offline mock model, over an in-memory messages table,
+// so each case counts the rows a pair of requests leaves behind. The SQL's
+// user and conversation scoping is held by tests/integration/chat-turns.pg.test.ts.
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { NextRequest } from 'next/server'
+import type { MockLanguageModelV4 } from 'ai/test'
+
+type StreamResult = Awaited<ReturnType<MockLanguageModelV4['doStream']>>
+type LanguageModelV4StreamPart = StreamResult['stream'] extends ReadableStream<infer P> ? P : never
+
+interface StoredRow {
+  readonly conversationId: string
+  readonly role: string
+  readonly content: unknown
+  readonly seq: number
+}
+
+const { store, model } = vi.hoisted(() => ({
+  // Rows in insert order; seq stands in for created_at.
+  store: { rows: [] as StoredRow[], seq: 0 },
+  // One entry per provider call: the parts it streams, or an error it throws.
+  model: { plan: [] as Array<{ parts?: unknown[]; throws?: Error }>, calls: 0 },
+}))
+
+// An in-memory db: the conversation guard always finds the caller's live
+// conversation; every messages read returns the newest rows first, as the
+// route's `orderBy(desc(createdAt))` asks.
+vi.mock('@/db', async () => {
+  const schema = await import('@/db/schema')
+  const newestFirst = (n: number, projection?: Record<string, unknown>): unknown[] =>
+    [...store.rows]
+      .sort((a, b) => b.seq - a.seq)
+      .slice(0, n)
+      .map((row) =>
+        projection ? { role: row.role, content: row.content } : { ...row, seq: undefined },
+      )
+  return {
+    db: {
+      query: { users: { findFirst: vi.fn().mockResolvedValue({ timezone: 'UTC' }) } },
+      insert: (table: unknown) => ({
+        values: async (row: Omit<StoredRow, 'seq'>) => {
+          if (table === schema.messages) store.rows.push({ ...row, seq: ++store.seq })
+          return []
+        },
+      }),
+      select: (projection?: Record<string, unknown>) => ({
+        from: (table: unknown) => {
+          if (table === schema.conversations) {
+            return { where: async () => [{ model: 'sonnet' }] }
+          }
+          const query = {
+            innerJoin: () => query,
+            where: () => query,
+            orderBy: () => query,
+            limit: async (n: number) => newestFirst(n, projection),
+          }
+          return query
+        },
+      }),
+    },
+  }
+})
+vi.mock('@/lib/ai', () => ({ tierModels: { sonnet: 'unused', opus: 'unused' } }))
+vi.mock('@/lib/chat/model-tiers', async () => {
+  const { MockLanguageModelV4, convertArrayToReadableStream } = await import('ai/test')
+  const mockModel = new MockLanguageModelV4({
+    doStream: async () => {
+      const step = model.plan[model.calls++]!
+      if (step.throws) throw step.throws
+      return { stream: convertArrayToReadableStream(step.parts as LanguageModelV4StreamPart[]) }
+    },
+  })
+  return {
+    MODEL_TIERS: {
+      sonnet: { tier: 'sonnet', model: mockModel, multiplier: 1, label: 'Sonnet' },
+      opus: { tier: 'opus', model: mockModel, multiplier: 2, label: 'Opus' },
+    },
+  }
+})
+vi.mock('ai', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('ai')>()
+  return { ...actual, streamText: vi.fn(actual.streamText) }
+})
+vi.mock('next/server', async () => {
+  const actual = await vi.importActual<typeof import('next/server')>('next/server')
+  return { ...actual, after: vi.fn() }
+})
+vi.mock('@/auth', () => ({ auth: vi.fn() }))
+vi.mock('@/server/actions/conversations', () => ({
+  bumpConversationExpiry: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/lib/redis', () => ({
+  ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
+}))
+vi.mock('@/server/queries/tokens', () => ({
+  getTokenBalance: vi.fn().mockResolvedValue(100),
+  deductTokens: vi.fn().mockResolvedValue(undefined),
+}))
+vi.mock('@/lib/chat/context-builder', () => ({
+  buildContextBlock: vi.fn().mockResolvedValue('test-context-block'),
+}))
+vi.mock('@/server/viewer-zone', () => ({
+  getViewerTimeZone: vi.fn().mockResolvedValue('UTC'),
+}))
+vi.mock('@/lib/chat/system-prompt', () => ({
+  buildSystemPrompt: vi.fn(() => 'test-system-prompt'),
+}))
+vi.mock('@/server/actions/events', () => ({
+  createEvent: vi.fn(),
+  updateEvent: vi.fn(),
+  deleteEvent: vi.fn(),
+}))
+vi.mock('@/server/actions/chat-mutations', () => ({ createEvents: vi.fn() }))
+vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure: vi.fn() }))
+vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
+
+import { streamText } from 'ai'
+import { auth } from '@/auth'
+import { deductTokens } from '@/server/queries/tokens'
+import { POST } from '@/app/api/chat/route'
+
+const CONVO_ID = '123e4567-e89b-12d3-a456-426614174000'
+const USAGE = {
+  inputTokens: { total: 1000, noCache: 1000, cacheRead: 0, cacheWrite: 0 },
+  outputTokens: { total: 200, text: 200, reasoning: 0 },
+}
+const ANSWERED_CHARGE = 1200
+
+function textStep(text: string, finish: { unified: string; raw: string }): { parts: unknown[] } {
+  return {
+    parts: [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 't1' },
+      { type: 'text-delta', id: 't1', delta: text },
+      { type: 'text-end', id: 't1' },
+      { type: 'finish', finishReason: finish, usage: USAGE },
+    ],
+  }
+}
+const ANSWERED = textStep('Here is your plan.', { unified: 'stop', raw: 'end_turn' })
+const REFUSED = textStep('I cannot', { unified: 'content-filter', raw: 'refusal' })
+// What @ai-sdk/anthropic enqueues for an SSE `error` event: an error part, no finish part.
+const FAILED_MID_STREAM = {
+  parts: [
+    { type: 'stream-start', warnings: [] },
+    { type: 'text-start', id: 't1' },
+    { type: 'text-delta', id: 't1', delta: 'Sure, here is the fir' },
+    { type: 'error', error: new Error('overloaded_error') },
+  ],
+}
+const FAILED_BEFORE_OUTPUT = { throws: new Error('overloaded_error') }
+
+type Trigger = 'submit-message' | 'regenerate-message'
+
+/** One request, its body drained so onEnd (and its stores) has run. */
+async function send(content: string, trigger?: Trigger): Promise<void> {
+  vi.mocked(auth).mockResolvedValue({ user: { id: 'u1' } } as never)
+  const res = await POST(
+    new NextRequest('http://localhost/api/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        messages: [{ role: 'user', content }],
+        conversationId: CONVO_ID,
+        ...(trigger ? { trigger } : {}),
+      }),
+      headers: { 'content-type': 'application/json' },
+    }),
+  )
+  await res.text()
+}
+
+function stored(): Array<{ role: string; content: unknown }> {
+  return store.rows.map(({ role, content }) => ({ role, content }))
+}
+
+/** The turns the model was given on the newest provider call. */
+function lastModelTurns(): unknown {
+  return vi.mocked(streamText).mock.calls.at(-1)?.[0].messages
+}
+
+describe('POST /api/chat Retry stores the user turn once (#334, #353)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    store.rows = []
+    store.seq = 0
+    model.calls = 0
+  })
+
+  it.each([
+    ['a refusal', REFUSED],
+    ['a provider error mid-stream', FAILED_MID_STREAM],
+    ['a provider call failing before any output', FAILED_BEFORE_OUTPUT],
+  ])('refuse or error → Retry: after %s, one user row and the answer', async (_, first) => {
+    model.plan = [first, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my week', 'regenerate-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Plan my week' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+    // Replay joins adjacent same-role rows, so a stored duplicate would reach
+    // the model as 'Plan my week\nPlan my week'.
+    expect(lastModelTurns()).toEqual([{ role: 'user', content: 'Plan my week' }])
+  })
+
+  it('a Retry is charged as any answered turn', async () => {
+    model.plan = [REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my week', 'regenerate-message')
+    expect(deductTokens).toHaveBeenCalledTimes(1)
+    expect(deductTokens).toHaveBeenCalledWith('u1', ANSWERED_CHARGE)
+  })
+
+  it('two Retries in a row still leave one user row', async () => {
+    model.plan = [REFUSED, REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my week', 'regenerate-message')
+    await send('Plan my week', 'regenerate-message')
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(1)
+  })
+
+  it('a new identical message after an assistant reply is stored', async () => {
+    model.plan = [ANSWERED, ANSWERED]
+    await send('Thanks', 'submit-message')
+    await send('Thanks', 'submit-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Thanks' },
+      { role: 'assistant', content: 'Here is your plan.' },
+      { role: 'user', content: 'Thanks' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+  })
+
+  it('a regenerate after a stored assistant reply stores its user turn', async () => {
+    model.plan = [ANSWERED, ANSWERED]
+    await send('Thanks', 'submit-message')
+    await send('Thanks', 'regenerate-message')
+    expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
+  })
+
+  it('a Retry of a turn the first request never stored stores it once', async () => {
+    model.plan = [ANSWERED]
+    await send('Plan my week', 'regenerate-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Plan my week' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+  })
+
+  it('a regenerate whose text differs from the stored trailing turn stores it', async () => {
+    model.plan = [REFUSED, ANSWERED]
+    await send('Plan my week', 'submit-message')
+    await send('Plan my month', 'regenerate-message')
+    expect(stored()).toEqual([
+      { role: 'user', content: 'Plan my week' },
+      { role: 'user', content: 'Plan my month' },
+      { role: 'assistant', content: 'Here is your plan.' },
+    ])
+  })
+
+  it.each([['submit-message' as const], [undefined]])(
+    'a typed send (trigger %s) after a refusal stores its turn, even with the same text',
+    async (trigger) => {
+      model.plan = [REFUSED, ANSWERED]
+      await send('Plan my week', 'submit-message')
+      await send('Plan my week', trigger)
+      expect(stored().filter((row) => row.role === 'user')).toHaveLength(2)
+    },
+  )
+})

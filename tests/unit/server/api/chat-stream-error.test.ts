@@ -356,6 +356,47 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
     )
   })
 
+  describe('a finished turn whose bookkeeping throws', () => {
+    beforeEach(() => {
+      model.plan = [
+        {
+          parts: [
+            { type: 'stream-start', warnings: [] },
+            { type: 'text-start', id: 't1' },
+            { type: 'text-delta', id: 't1', delta: 'All done.' },
+            { type: 'text-end', id: 't1' },
+            { type: 'finish', finishReason: { unified: 'stop', raw: 'end_turn' }, usage: USAGE },
+          ],
+        },
+      ]
+    })
+
+    it('an assistant row that fails to store is logged, and the turn is still charged', async () => {
+      const storeError = new Error('insert failed')
+      mockInsertValues
+        .mockResolvedValueOnce([]) // the user turn
+        .mockRejectedValueOnce(storeError) // the assistant reply
+      await runTurn()
+      expect(logger.error).toHaveBeenCalledWith(
+        { err: storeError, conversationId: CONVO_ID },
+        'Failed to persist assistant message',
+      )
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('an expiry bump that throws is logged after the charge', async () => {
+      const bumpError = new Error('bump failed')
+      vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(bumpError)
+      await runTurn()
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(logger.error).toHaveBeenCalledWith(
+        { err: bumpError, conversationId: CONVO_ID },
+        'Failed to bump conversation expiry',
+      )
+    })
+  })
+
   // #354: the client disconnecting mid-stream (the request's own signal) is
   // a turn the user cancelled. They pay for what they got: completed steps at
   // their exact weighted usage, the cut step's delivered text as an output

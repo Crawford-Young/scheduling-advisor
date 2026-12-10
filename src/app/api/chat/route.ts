@@ -23,6 +23,7 @@ import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
+import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
 import { getViewerTimeZone } from '@/server/viewer-zone'
 
@@ -91,7 +92,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   if (!parseResult.success) {
     return Response.json({ error: 'Invalid request' }, { status: 400 })
   }
-  const { messages: incomingMessages, conversationId } = parseResult.data
+  const { messages: incomingMessages, conversationId, trigger } = parseResult.data
 
   const user = await db.query.users.findFirst({ where: eq(users.id, session.user.id) })
   if (!user) return Response.json({ error: 'Unauthorized' }, { status: 401 })
@@ -123,11 +124,20 @@ export async function POST(req: NextRequest): Promise<Response> {
   // messages is guaranteed non-empty (schema `.min(1)`), so the last element is defined.
   // The schema admits user turns only; only that one user turn is stored.
   const lastMessage = incomingMessages[incomingMessages.length - 1]!
-  await db.insert(messages).values({
-    conversationId,
-    role: 'user',
-    content: lastMessage.content,
-  })
+  // A Retry after a refused or failed turn resends the user turn the first
+  // request stored; storing it again doubles the question (#334, #353). Only a
+  // Retry is checked, and only the newest row of the caller's own conversation
+  // counts, so a typed message, even with the same text, is always stored.
+  const alreadyStored =
+    trigger === 'regenerate-message' &&
+    (await isStoredTrailingUserTurn(userId, conversationId, lastMessage.content))
+  if (!alreadyStored) {
+    await db.insert(messages).values({
+      conversationId,
+      role: 'user',
+      content: lastMessage.content,
+    })
+  }
 
   const history = await db
     .select()
