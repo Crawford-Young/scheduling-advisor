@@ -16,6 +16,7 @@ vi.mock('server-only', () => ({}))
 import { and, eq, sql } from 'drizzle-orm'
 import { db } from '@/db'
 import { eventSeries, events, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { restoreImport } from '@/server/google-import/manage'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '0f000000-0000-4000-8000-00000000000f'
@@ -366,6 +367,43 @@ describe('google_event_links', () => {
     expect(await linkCount()).toBe(1)
   })
 
+  it('refuses a kind it does not know', async () => {
+    const unknownKind = db.execute(
+      sql`INSERT INTO google_event_links (user_id, calendar_id, google_event_id, kind, etag)
+          VALUES (${OWNER}, ${CALENDAR}, 'odd', 'future', '"1"')`,
+    )
+    expect(await sqlStateOf(unknownKind)).toBe(CHECK_VIOLATION)
+    expect(await linkCount()).toBe(0)
+  })
+
+  it("deleting an override's and an instance's event keeps both links, with no target", async () => {
+    await db.insert(googleEventLinks).values([
+      link({
+        googleEventId: INSTANCE,
+        kind: 'override',
+        eventId: await newEvent('Moved run'),
+        recurringEventId: MASTER,
+        originalStartAt: ORIGINAL_START,
+      }),
+      link({ googleEventId: 'fallback1', kind: 'fallback' }),
+      link({
+        googleEventId: 'fallback1_20261214T090000Z',
+        kind: 'instance',
+        eventId: await newEvent('Team sync'),
+        recurringEventId: 'fallback1',
+        originalStartAt: ORIGINAL_START,
+      }),
+    ])
+    // SET NULL is an UPDATE the kind-shape and target-count CHECKs see: both deletes pass.
+    await db.delete(events).where(eq(events.userId, OWNER))
+    expect(await linkOf(INSTANCE)).toMatchObject({ kind: 'override', eventId: null })
+    expect(await linkOf('fallback1_20261214T090000Z')).toMatchObject({
+      kind: 'instance',
+      eventId: null,
+    })
+    expect(await linkCount()).toBe(3)
+  })
+
   it('deleting the series keeps its master, cancelled and override links', async () => {
     const seriesId = await newSeries()
     const [kept] = await db
@@ -417,35 +455,33 @@ describe('google_event_links', () => {
     expect(await linkOf('a')).toMatchObject({ state: 'detached', eventId: null })
   })
 
-  it('restoring a calendar clears only its suppressed links', async () => {
+  it('restoring a calendar clears its suppressed and target-less links, and only its own', async () => {
     await db.insert(googleImportCalendars).values({
       userId: OWNER,
       calendarId: 'work@example.test',
       summary: 'Work',
       accessRole: 'owner',
     })
+    const deleted = await newEvent()
     await db.insert(googleEventLinks).values([
       link({ googleEventId: 'skip', kind: 'event', state: 'suppressed' }),
       link({ googleEventId: 'live', kind: 'event', eventId: await newEvent() }),
+      link({ googleEventId: 'deleted', kind: 'event', state: 'detached', eventId: deleted }),
+      link({ googleEventId: MASTER, kind: 'fallback', expandedThrough: EXPANDED_THROUGH }),
       {
         ...link({ googleEventId: 'other', kind: 'event', state: 'suppressed' }),
         calendarId: 'work@example.test',
       },
     ])
-    await db
-      .delete(googleEventLinks)
-      .where(
-        and(
-          eq(googleEventLinks.userId, OWNER),
-          eq(googleEventLinks.calendarId, CALENDAR),
-          eq(googleEventLinks.state, 'suppressed'),
-        ),
-      )
+    // The person deletes a detached link's event: target-less, not yet marked suppressed.
+    await db.delete(events).where(eq(events.id, deleted))
+    await restoreImport(OWNER, CALENDAR, new Date())
     const left = await db.select({ id: googleEventLinks.googleEventId }).from(googleEventLinks)
-    expect(left.map((row) => row.id).sort()).toEqual(['live', 'other'])
+    expect(left.map((row) => row.id).sort()).toEqual([MASTER, 'live', 'other'])
+    expect(await linkOf(MASTER)).toMatchObject({ kind: 'fallback', expandedThrough: null })
   })
 
-  it('a 410 resync re-upserts over suppressed and detached links, one row per Google id', async () => {
+  it('an upsert on the link key, as a 410 resync runs it, updates a suppressed or detached link in place', async () => {
     const eventId = await newEvent()
     await db
       .insert(googleEventLinks)
@@ -460,7 +496,7 @@ describe('google_event_links', () => {
     expect(await linkOf('kept')).toMatchObject({ state: 'detached', eventId, etag: '"2"' })
   })
 
-  it('goes with its owner, and leaves the Cybond rows to their own cascade', async () => {
+  it('goes with its owner: deleting the user removes its calendars and links', async () => {
     await db
       .insert(googleEventLinks)
       .values(link({ googleEventId: 'b', kind: 'event', eventId: await newEvent() }))
