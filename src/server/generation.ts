@@ -1,9 +1,9 @@
 // Plain module — deliberately NO 'use server' directive. Every export from a
 // 'use server' file is a client-callable POST endpoint; `generateEvents`
-// takes a caller-supplied `userId` and `generateEventsForSeries` trusts a
-// caller-supplied series row (its UPDATE has no ownership predicate, and
-// inserts stamp `userId` straight from the row) — either export reached as
-// an endpoint is arbitrary cross-user event injection. Import-only surface:
+// takes a caller-supplied `userId`, and `generateEventsForSeries` and
+// `planSeriesGeneration` trust a caller-supplied series row (no ownership
+// predicate on the mark UPDATE; rows stamp `userId` straight from the row) —
+// any of them reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
 // `safeGenerateEvents()` and the series CRUD actions (`src/server/actions/series.ts`,
 // A4) may call in.

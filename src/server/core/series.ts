@@ -325,7 +325,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * will be stored and the occurrences as the DELETE will leave them
  * (`replacing`); the batch then cannot read between its statements. A row
  * fixed after that read and before the batch is still kept by the DELETE's
- * WHERE, but its day was not skipped. A failure anywhere writes nothing.
+ * WHERE, but its day was not skipped; one un-fixed in that window is removed
+ * by the DELETE though its day was skipped. A failure anywhere writes nothing.
  */
 async function editRule(
   userId: string,
@@ -363,8 +364,8 @@ async function editRule(
       db.delete(events).where(removed),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
-    // A series gone since the read: the batch's INSERT, if any, was refused by
-    // the series FK, and the DELETE matched nothing.
+    // A series gone since the read with no rows planned: the UPDATE matched
+    // nothing. With rows, the series FK refuses the INSERT and the batch throws.
     return updated ? { data: updated } : { error: NOT_FOUND }
   } catch (err) {
     // The name only: a driver error holds the statement and its bound values.
