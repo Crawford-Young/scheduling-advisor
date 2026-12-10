@@ -95,7 +95,7 @@ describe('googleImportCalendars', () => {
     ])
   })
 
-  it('goes with its owner and serves the scheduled job by staleness', () => {
+  it('goes with its owner and is indexed by last sync and guarded by its checks', () => {
     expect(foreignKeysOf(googleImportCalendars)).toEqual([['user_id', 'id', users, 'cascade']])
     expect(indexesOf(googleImportCalendars)).toEqual([
       ['google_import_calendars_selected_idx', ['last_synced_at'], false, true],

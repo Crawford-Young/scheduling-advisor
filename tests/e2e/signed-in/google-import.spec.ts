@@ -1,5 +1,6 @@
 import { test as base, expect, type Locator, type Page } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { axeViolations } from '../support/axe'
 import {
   createSession,
@@ -234,7 +235,7 @@ for (const theme of THEMES) {
     const note = edit.getByTestId('google-import-note')
     await expect(note).toBeVisible()
     await expect(note).toContainText('Imported from Google Calendar')
-    const fixedSwitch = edit.getByRole('switch', { name: "Fixed (can't be moved)", exact: true })
+    const fixedSwitch = edit.getByRole('switch', { name: FIXED_SWITCH_LABEL, exact: true })
     await expect(fixedSwitch).toHaveAccessibleDescription(/Imported from Google Calendar/)
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,

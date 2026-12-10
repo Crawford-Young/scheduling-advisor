@@ -193,7 +193,18 @@ export async function updateSeriesOccurrencesFor(
       }
     }
   }
-  const rearm = fields.remindMinutesBefore !== undefined ? { reminderSentAt: null } : {}
+  // A new lead time re-arms only the targets whose lead time changes (#509),
+  // the test a series' reminder-only save uses (#490, `carriedOccurrenceValues`
+  // in src/server/core/series.ts): one already on it keeps its stamp. SET reads
+  // the row as it was, and IS DISTINCT FROM compares null and a number as
+  // different. A moved start has re-armed every target above.
+  const lead = fields.remindMinutesBefore
+  const rearm =
+    lead !== undefined && !('reminderSentAt' in time)
+      ? {
+          reminderSentAt: sql`case when ${events.remindMinutesBefore} is distinct from ${lead} then null else ${events.reminderSentAt} end`,
+        }
+      : {}
 
   const guarded = options.unlessFixed === true
   let writable = targets
