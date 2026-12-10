@@ -108,10 +108,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     MODEL_TIERS[conversation.model as ModelTier] ?? MODEL_TIERS.sonnet
 
   // messages is guaranteed non-empty (schema `.min(1)`), so the last element is defined.
+  // The schema admits user turns only; only that one user turn is stored.
   const lastMessage = incomingMessages[incomingMessages.length - 1]!
   await db.insert(messages).values({
     conversationId,
-    role: lastMessage.role,
+    role: 'user',
     content: lastMessage.content,
   })
 

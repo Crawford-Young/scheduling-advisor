@@ -88,10 +88,14 @@ export function ChatSurface({
       new DefaultChatTransport<UIMessage>({
         api: CHAT_API_ROUTE,
         body: { conversationId },
+        // Only the newest turn (the user's) goes on the wire: the route keeps the
+        // history itself and refuses any role but user (#332, #274).
         prepareSendMessagesRequest: ({ messages: outgoing, body }) => ({
           body: {
             ...body,
-            messages: outgoing.map((m) => ({ role: m.role, content: extractText(m.parts) })),
+            messages: outgoing
+              .slice(-1)
+              .map((m) => ({ role: m.role, content: extractText(m.parts) })),
           },
         }),
       }),
