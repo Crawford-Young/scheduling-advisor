@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm'
+import { sql, type SQL } from 'drizzle-orm'
 import {
   pgTable,
   text,
@@ -22,6 +22,7 @@ import { GEAR_GROUPS, MAX_GEAR_NAME_LENGTH } from '@/lib/gear'
 import type { CalendarDayOverrides } from '@/lib/schemas/calendar-prefs'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
+import type { McpScope } from '@/server/mcp/actor'
 
 // ── Auth.js v5 required tables ────────────────────────────────────────────────
 
@@ -686,5 +687,187 @@ export const friendships = pgTable(
     ),
     index('friendships_requester_id_idx').on(t.requesterId),
     index('friendships_addressee_id_idx').on(t.addresseeId),
+  ],
+)
+
+// ── MCP connector OAuth (cybond-specs#37) ────────────────────────────────────
+// Cybond is the OAuth authorization server for its hosted MCP connector.
+// Cybond-issued secrets (codes, access and refresh tokens) are stored ONLY as
+// SHA-256 hex hashes: never the plaintext, in any column. Every instant is a
+// timestamptz; every user_id cascades on account delete. The CHECK literals
+// below are schema: changing one needs its own migration.
+// tests/integration/oauth-schema.pg.test.ts holds the constraints on Postgres.
+const OAUTH_CLIENT_ID_MAX_LENGTH = 255
+const OAUTH_CLIENT_NAME_MAX_LENGTH = 80
+const OAUTH_REDIRECT_URIS_MAX = 5
+const OAUTH_CLIENT_KINDS = ['dcr', 'cimd'] as const
+const OAUTH_TOKEN_KINDS = ['access', 'refresh'] as const
+// Why a token stopped working. Refresh reuse detection reads `rotated`.
+const OAUTH_REVOKED_REASONS = [
+  'rotated',
+  'reuse',
+  'code_replay',
+  'client_revoked',
+  'user_revoked',
+] as const
+// Mirrors `ToolOutcome` (src/server/mcp/tool.ts); schema-oauth.test.ts pins the two equal.
+const MCP_AUDIT_OUTCOMES = [
+  'ok',
+  'plan_inactive',
+  'missing_scope',
+  'write_blocked',
+  'invalid_input',
+  'refused',
+  'error',
+] as const
+
+/** A fixed list as SQL string literals, for an IN (...) CHECK. Constants only, never input. */
+function sqlLiterals(values: readonly string[]): SQL {
+  return sql.raw(values.map((value) => `'${value}'`).join(','))
+}
+
+// A DCR client (`dcr_` + random) or a CIMD client, whose id is its https
+// metadata URL. Holds no secret: every client is public (PKCE S256).
+export const oauthClients = pgTable(
+  'oauth_clients',
+  {
+    id: text('id').primaryKey(),
+    kind: text('kind', { enum: OAUTH_CLIENT_KINDS }).notNull(),
+    clientName: text('client_name').notNull(), // sanitised: control and bidi characters stripped
+    redirectUris: jsonb('redirect_uris').$type<readonly string[]>().notNull(), // https or loopback http
+    clientUri: text('client_uri'), // shown as text, never fetched
+    // CIMD cache: when the metadata was last fetched, and until when it may be reused.
+    metadataFetchedAt: timestamp('metadata_fetched_at', { withTimezone: true, mode: 'date' }),
+    metadataExpiresAt: timestamp('metadata_expires_at', { withTimezone: true, mode: 'date' }),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('oauth_clients_kind_valid', sql`${t.kind} IN (${sqlLiterals(OAUTH_CLIENT_KINDS)})`),
+    check('oauth_clients_kind_matches_id', sql`(${t.kind} = 'cimd') = (${t.id} LIKE 'https://%')`),
+    check(
+      'oauth_clients_id_length',
+      sql`char_length(${t.id}) <= ${sql.raw(String(OAUTH_CLIENT_ID_MAX_LENGTH))}`,
+    ),
+    check(
+      'oauth_clients_client_name_length',
+      sql`char_length(${t.clientName}) BETWEEN 1 AND ${sql.raw(String(OAUTH_CLIENT_NAME_MAX_LENGTH))}`,
+    ),
+    check(
+      'oauth_clients_redirect_uris_count',
+      sql`CASE WHEN jsonb_typeof(${t.redirectUris}) = 'array' THEN jsonb_array_length(${t.redirectUris}) BETWEEN 1 AND ${sql.raw(String(OAUTH_REDIRECT_URIS_MAX))} ELSE false END`,
+    ),
+    index('oauth_clients_kind_created_idx').on(t.kind, t.createdAt),
+  ],
+)
+
+// One row per (user, client) connection: one "Connected apps" entry. A
+// revoke stamps `revoked_at`; a reconnect after it is a new row.
+export const oauthGrants = pgTable(
+  'oauth_grants',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientId: text('client_id')
+      .notNull()
+      .references(() => oauthClients.id, { onDelete: 'cascade' }),
+    clientNameSnapshot: text('client_name_snapshot').notNull(), // what the user approved
+    redirectHost: text('redirect_host').notNull(), // shown in Settings
+    scopes: jsonb('scopes').$type<readonly McpScope[]>().notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { withTimezone: true, mode: 'date' }),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [
+    // One LIVE connection per user and client; the consent upsert's ON CONFLICT target.
+    uniqueIndex('oauth_grants_user_client_live')
+      .on(t.userId, t.clientId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    index('oauth_grants_user_idx').on(t.userId),
+  ],
+)
+
+// An authorization code: 60 s, single use (`used_at` is set by the redeem UPDATE).
+export const oauthCodes = pgTable(
+  'oauth_codes',
+  {
+    codeHash: text('code_hash').primaryKey(), // SHA-256 hex of the code
+    grantId: uuid('grant_id')
+      .notNull()
+      .references(() => oauthGrants.id, { onDelete: 'cascade' }),
+    clientId: text('client_id').notNull(),
+    redirectUri: text('redirect_uri').notNull(), // compared exactly
+    codeChallenge: text('code_challenge').notNull(), // S256 only
+    resource: text('resource').notNull(),
+    scopes: jsonb('scopes').$type<readonly McpScope[]>().notNull(),
+    familyId: uuid('family_id').notNull(), // chosen in code; the tokens inherit it
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    usedAt: timestamp('used_at', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [index('oauth_codes_expires_idx').on(t.expiresAt)],
+)
+
+// Access and refresh tokens. `user_id` is denormalised from the grant for the
+// verifier's one-query hot path. `replaced_by` is NOT a foreign key: the
+// rotate UPDATE names the successor before the successor row is inserted.
+export const oauthTokens = pgTable(
+  'oauth_tokens',
+  {
+    id: uuid('id').primaryKey(), // chosen in code, before the insert
+    tokenHash: text('token_hash').notNull().unique('oauth_tokens_token_hash_unique'), // SHA-256 hex
+    kind: text('kind', { enum: OAUTH_TOKEN_KINDS }).notNull(),
+    grantId: uuid('grant_id')
+      .notNull()
+      .references(() => oauthGrants.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    clientId: text('client_id').notNull(),
+    familyId: uuid('family_id').notNull(),
+    scopes: jsonb('scopes').$type<readonly McpScope[]>().notNull(),
+    resource: text('resource').notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    // The family's absolute cap, copied on every rotation.
+    familyExpiresAt: timestamp('family_expires_at', { withTimezone: true, mode: 'date' }).notNull(),
+    revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'date' }),
+    revokedReason: text('revoked_reason', { enum: OAUTH_REVOKED_REASONS }),
+    replacedBy: uuid('replaced_by'),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('oauth_tokens_kind_valid', sql`${t.kind} IN (${sqlLiterals(OAUTH_TOKEN_KINDS)})`),
+    check(
+      'oauth_tokens_revoked_reason_valid',
+      sql`${t.revokedReason} IN (${sqlLiterals(OAUTH_REVOKED_REASONS)})`,
+    ),
+    index('oauth_tokens_family_idx').on(t.familyId),
+    index('oauth_tokens_grant_idx').on(t.grantId),
+    index('oauth_tokens_expires_idx').on(t.expiresAt),
+  ],
+)
+
+// One row per MCP write tool call, refusals included (the `afterWrite` hook).
+// `client_name` is a snapshot, so a row outlives its grant (`grant_id` set
+// null). `action` is server-built fixed vocabulary; an event's title is never
+// copied here, only joined live through `target_id`.
+export const mcpAuditLog = pgTable(
+  'mcp_audit_log',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    userId: text('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    grantId: uuid('grant_id').references(() => oauthGrants.id, { onDelete: 'set null' }),
+    clientName: text('client_name').notNull(),
+    tool: text('tool').notNull(),
+    targetId: uuid('target_id'), // event or series id
+    action: text('action').notNull(),
+    outcome: text('outcome', { enum: MCP_AUDIT_OUTCOMES }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true, mode: 'date' }).notNull().defaultNow(),
+  },
+  (t) => [
+    check('mcp_audit_log_outcome_valid', sql`${t.outcome} IN (${sqlLiterals(MCP_AUDIT_OUTCOMES)})`),
+    index('mcp_audit_user_created_idx').on(t.userId, t.createdAt),
   ],
 )

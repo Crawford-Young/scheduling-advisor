@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { mockLimit, mockReportError } = vi.hoisted(() => ({
   mockLimit: vi.fn(),
@@ -7,7 +7,12 @@ const { mockLimit, mockReportError } = vi.hoisted(() => ({
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
 vi.mock('@/lib/report-error', () => ({ reportError: mockReportError }))
 
-import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
+import {
+  checkRateLimit,
+  PEEK_TIMEOUT_MS,
+  peekRateLimit,
+  UNAVAILABLE_MESSAGE,
+} from '@/lib/rate-limit-guard'
 
 const OUTAGE = new Error('upstash unreachable')
 
@@ -70,5 +75,54 @@ describe('checkRateLimit', () => {
 
   it('has the shared unavailable copy', () => {
     expect(UNAVAILABLE_MESSAGE).toBe('Service unavailable, try again')
+  })
+})
+
+describe('peekRateLimit', () => {
+  const remaining = (left: number) => ({
+    getRemaining: vi.fn().mockResolvedValue({ remaining: left, reset: 0, limit: 10 }),
+    limit: vi.fn(),
+  })
+
+  beforeEach(() => vi.clearAllMocks())
+  afterEach(() => vi.useRealTimers())
+
+  it('reads the budget left on the identifier without spending any of it', async () => {
+    const limiter = remaining(3)
+    expect(await peekRateLimit('mcp:ip:1', { limiter })).toBe('ok')
+    expect(limiter.getRemaining).toHaveBeenCalledWith('mcp:ip:1')
+    expect(limiter.limit).not.toHaveBeenCalled()
+    expect(mockLimit).not.toHaveBeenCalled()
+  })
+
+  it('is "limited" once nothing remains, fail-open or fail-closed alike', async () => {
+    const limiter = remaining(0)
+    expect(await peekRateLimit('k', { limiter })).toBe('limited')
+    expect(await peekRateLimit('k', { limiter, failClosed: true })).toBe('limited')
+    expect(mockReportError).not.toHaveBeenCalled()
+  })
+
+  it('fails OPEN by default and CLOSED when asked, reporting the outage', async () => {
+    const limiter = { getRemaining: vi.fn().mockRejectedValue(OUTAGE) }
+    expect(await peekRateLimit('k', { limiter })).toBe('ok')
+    expect(await peekRateLimit('k', { limiter, failClosed: true })).toBe('unavailable')
+    expect(mockReportError).toHaveBeenCalledTimes(2)
+    expect(mockReportError).toHaveBeenCalledWith(OUTAGE)
+  })
+
+  it('treats a read that hangs past the timeout as an outage (the library races only limit)', async () => {
+    vi.useFakeTimers()
+    const limiter = { getRemaining: vi.fn(() => new Promise<never>(() => {})) }
+    const outcome = peekRateLimit('k', { limiter })
+    await vi.advanceTimersByTimeAsync(PEEK_TIMEOUT_MS)
+    expect(await outcome).toBe('ok')
+    expect(mockReportError).toHaveBeenCalledTimes(1)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('leaves no timer behind once the read answers', async () => {
+    vi.useFakeTimers()
+    expect(await peekRateLimit('k', { limiter: remaining(1) })).toBe('ok')
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

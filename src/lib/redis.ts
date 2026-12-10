@@ -22,3 +22,122 @@ export const redeemRatelimit = new Ratelimit({
   prefix: 'ratelimit:promo-redeem',
   analytics: true,
 })
+
+// The MCP authorization server (cybond-specs#37, design §9). Each has its own
+// prefix, so its windows stay apart from every other limiter's. The fail-open
+// or fail-closed posture of each lives with its caller (src/server/oauth/limits.ts).
+
+/** Token endpoint, per IP and per client: credential minting stays slow. */
+export const oauthTokenRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  prefix: 'ratelimit:oauth-token',
+  analytics: true,
+})
+
+/** Revocation endpoint, per IP. */
+export const oauthRevokeRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 m'),
+  prefix: 'ratelimit:oauth-revoke',
+  analytics: true,
+})
+
+/** Dynamic client registration, per IP. */
+export const oauthRegisterRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(10, '1 h'),
+  prefix: 'ratelimit:oauth-register',
+  analytics: true,
+})
+
+/** Outbound client metadata document fetches, per caller IP and per client id. */
+export const cimdFetchRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(30, '1 h'),
+  prefix: 'ratelimit:cimd-fetch',
+  analytics: true,
+})
+
+/** The consent decision (approve or deny), per user (fails closed in its seam). */
+export const oauthAuthorizeRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(20, '10 m'),
+  prefix: 'ratelimit:oauth-authorize',
+  analytics: true,
+})
+
+/**
+ * GET /oauth/authorize, per caller IP (fails closed in its seam). Never per
+ * user: a cross-site page can navigate a signed-in person there at will.
+ */
+export const oauthAuthorizePageRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(60, '10 m'),
+  prefix: 'ratelimit:oauth-authorize-page',
+  analytics: true,
+})
+
+/** Generous for one network of honest clients, tight for a bearer-guessing loop. */
+const MCP_IP_REQUESTS_PER_MINUTE = 120
+
+/**
+ * `/api/mcp`, one IP: peeked before the token lookup, spent only by failed
+ * bearers (fails open in its seam).
+ */
+export const mcpIpRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MCP_IP_REQUESTS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:mcp-ip',
+  analytics: true,
+})
+
+/**
+ * As many refusals as the per-token limit allows requests, so a token's
+ * lookups stay within twice its own limit.
+ */
+const MCP_BEARER_REFUSALS_PER_MINUTE = 60
+
+/**
+ * `/api/mcp`, one bearer (by its hash): peeked before the token lookup, spent
+ * only by a valid token its own limits refuse (fails open in its seam).
+ */
+export const mcpBearerRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MCP_BEARER_REFUSALS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:mcp-bearer',
+  // Off: the identifier is a per-token hash, kept out of Upstash analytics.
+  analytics: false,
+})
+
+/** `/api/mcp`, every user of one client together. */
+export const mcpClientRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(600, '1 m'),
+  prefix: 'ratelimit:mcp-client',
+  analytics: true,
+})
+
+/** `/api/mcp`, every request of one user (fails open in its seam). */
+export const mcpReadRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(60, '1 m'),
+  prefix: 'ratelimit:mcp-read',
+  analytics: true,
+})
+
+/** `/api/mcp`, every request made with one access token (fails open in its seam). */
+export const mcpTokenRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(60, '1 m'),
+  prefix: 'ratelimit:mcp-token',
+  analytics: true,
+})
+
+/** `/api/mcp`, every write tool call of one user (fails closed in its seam). */
+export const mcpWriteRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(20, '10 m'),
+  prefix: 'ratelimit:mcp-write',
+  analytics: true,
+})

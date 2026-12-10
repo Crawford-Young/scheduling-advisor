@@ -288,6 +288,13 @@
       "when": 1796783343651,
       "tag": "0040_user_gear",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796846308995,
+      "tag": "0041_mcp_oauth",
+      "breakpoints": true
     }
   ]
 }

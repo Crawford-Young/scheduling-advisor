@@ -424,6 +424,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       if ('outcome' in reply) return reply
       return { data: writtenEvent(actor, toMcpEvent(reply.data), input) }
     },
+    target: (_input, data) => data?.event.id,
   }),
   defineTool({
     ...WRITE_TOOL,
@@ -482,6 +483,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       if ('outcome' in reply) return reply
       return { data: { updated: reply.data.count, untrustedFields: [] } }
     },
+    target: (input) => input.id,
   }),
   defineTool({
     ...WRITE_TOOL,
@@ -516,6 +518,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       if ('outcome' in reply) return reply
       return { data: { success: reply.data.success, untrustedFields: [] } }
     },
+    target: (input) => input.id,
   }),
   defineTool({
     ...WRITE_TOOL,
@@ -554,6 +557,7 @@ export const WRITE_TOOLS: readonly McpTool[] = Object.freeze([
       if ('outcome' in reply) return reply
       return { data: { savedAt: reply.data.savedAt, untrustedFields: [] } }
     },
+    target: (input) => input.eventId,
   }),
   defineTool({
     ...WRITE_TOOL,
