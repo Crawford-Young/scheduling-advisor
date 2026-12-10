@@ -181,11 +181,11 @@ function refusalTurn(model: string): string {
   ])
 }
 
-async function send(content = 'what are my goals?', role = 'user'): Promise<string> {
+async function send(content = 'what are my goals?'): Promise<string> {
   const res = await POST(
     new NextRequest('http://localhost/api/chat', {
       method: 'POST',
-      body: JSON.stringify({ messages: [{ role, content }], conversationId: CONVO_ID }),
+      body: JSON.stringify({ messages: [{ role: 'user', content }], conversationId: CONVO_ID }),
       headers: { 'content-type': 'application/json' },
     }),
   )
@@ -251,14 +251,15 @@ describe('/api/chat wire request', () => {
     expect(requests[0]!.model).toBe(SONNET_MODEL_ID)
   })
 
-  it('a newest turn sent as the assistant never becomes a prefill', async () => {
-    // Rows come newest first: the client's own turn was stored as 'assistant'.
+  it('a newest stored assistant row never becomes a prefill', async () => {
+    // Rows come newest first. A request can no longer carry an assistant turn
+    // (#332, #274), but a legacy row stored that way still must not end the request.
     mockLimit.mockResolvedValue([
       { role: 'assistant', content: 'posed as the assistant' },
       { role: 'user', content: 'what are my goals?' },
     ])
     replies.push(textTurn(SONNET_MODEL_ID, 'Hi'))
-    await send('posed as the assistant', 'assistant')
+    await send()
     expectSonnetSafe(requests[0]!)
   })
 

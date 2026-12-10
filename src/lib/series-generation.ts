@@ -14,6 +14,7 @@ const MINUTES_PER_HOUR = 60
 const SECONDS_PER_MINUTE = 60
 const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = SECONDS_PER_MINUTE * MS_PER_SECOND
+const MS_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR * MS_PER_MINUTE
 
 /** Milliseconds in one week — the shared unit for window math. */
 const MS_PER_WEEK: number =
@@ -245,6 +246,18 @@ function offsetChangeInstant(timeZone: string, before: number, after: number): n
   return hi
 }
 
+// `found` is a real reading of the wall-clock `guess` (as UTC ms). Whether it
+// is the first or second of a fall-back's repeated hour depends on which side
+// of the change the guess lands (New York's 01:30Z is before it, Berlin's 02:30Z
+// after), so try the offset in force a day earlier: if it also maps back to
+// the wall-clock, that earlier instant is the first occurrence (#294).
+function firstReading(timeZone: string, guess: number, found: number): number {
+  const earlierOffset = zoneOffsetMs(timeZone, new Date(guess - MS_PER_DAY))
+  const earlier = guess - earlierOffset
+  if (earlier < found && zoneOffsetMs(timeZone, new Date(earlier)) === earlierOffset) return earlier
+  return found
+}
+
 // UTC instant whose LOCAL wall-clock in `timeZone` equals the given components.
 // Two-pass guess-and-correct: guess by treating the wall-clock as UTC, resolve
 // the offset at that guess, correct, then re-resolve once (handles a DST offset
@@ -255,7 +268,9 @@ function offsetChangeInstant(timeZone: string, before: number, after: number): n
 // evening before). When the gap ends the day (Nuuk: Saturday 23:00 → Sunday
 // 00:00) it moves back by the gap's length instead (23:15 → 22:15), so a slot
 // keeps its own day and week. A gap a whole day long (Apia 2011-12-30) leaves
-// neither on the date and keeps the first instant after the gap.
+// neither on the date and keeps the first instant after the gap. A wall-clock a
+// fall-back repeats names two instants; every zone takes the FIRST, the earlier
+// one still on the old offset (#294), as Temporal's 'compatible' does.
 export function wallClockToUtc(
   timeZone: string,
   year: number,
@@ -270,9 +285,11 @@ export function wallClockToUtc(
   const offset1 = zoneOffsetMs(timeZone, new Date(guess))
   const corrected = guess - offset1
   const offset2 = zoneOffsetMs(timeZone, new Date(corrected))
-  if (offset2 === offset1) return new Date(corrected)
+  if (offset2 === offset1) return new Date(firstReading(timeZone, guess, corrected))
   const recorrected = guess - offset2
-  if (zoneOffsetMs(timeZone, new Date(recorrected)) === offset2) return new Date(recorrected)
+  if (zoneOffsetMs(timeZone, new Date(recorrected)) === offset2) {
+    return new Date(firstReading(timeZone, guess, recorrected))
+  }
   // In a gap the offset grows, so the new (larger) one gives the instant before
   // the change — the wall time moved back by the gap's length, read on the old
   // offset — and the old (smaller) one an instant at or after it.
@@ -284,6 +301,35 @@ export function wallClockToUtc(
   if (gapEnd + newOffset < Date.UTC(year, month, day + 1)) return new Date(gapEnd)
   if (movedBack + oldOffset >= Date.UTC(year, month, day)) return new Date(movedBack)
   return new Date(gapEnd)
+}
+
+// A slot's end (#370): its wall-clock start plus `durationMin` minutes, resolved
+// through `wallClockToUtc` like the start, so a slot that itself spans a DST
+// change ends at the right local time (01:00 + 120 min is 03:00 on both change
+// nights). The wall-clock sum may roll into the next local day. When a gap
+// collapses a short slot onto its start, the end keeps the real length.
+function slotEnd(
+  timeZone: string,
+  day: { year: number; month: number; day: number },
+  hour: number,
+  minute: number,
+  durationMin: number,
+  start: Date,
+): Date {
+  const wall = new Date(Date.UTC(day.year, day.month, day.day, hour, minute + durationMin))
+  const end = wallClockToUtc(
+    timeZone,
+    wall.getUTCFullYear(),
+    wall.getUTCMonth(),
+    wall.getUTCDate(),
+    wall.getUTCHours(),
+    wall.getUTCMinutes(),
+    0,
+    0,
+  )
+  return end.getTime() > start.getTime()
+    ? end
+    : new Date(start.getTime() + durationMin * MS_PER_MINUTE)
 }
 
 // Weekday (0 = Sunday) of a local calendar date — Date.UTC as a pure calendar proxy.
@@ -419,7 +465,7 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           remindMinutesBefore: series.remindMinutesBefore,
           details: series.details,
           startAt: slotStart,
-          endAt: new Date(t + series.durationMin * MS_PER_MINUTE),
+          endAt: slotEnd(timeZone, cursor, hour, minute, series.durationMin, slotStart),
         })
       }
     }

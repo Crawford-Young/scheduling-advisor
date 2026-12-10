@@ -32,6 +32,7 @@ vi.mock('@/db/schema', () => ({
 vi.mock('drizzle-orm', () => ({
   eq: vi.fn((col: unknown, val: unknown) => ({ op: 'eq', col, val })),
   and: vi.fn((...conds: unknown[]) => ({ op: 'and', conds })),
+  or: vi.fn((...conds: unknown[]) => ({ op: 'or', conds })),
   gte: vi.fn((col: unknown, val: unknown) => ({ op: 'gte', col, val })),
   lt: vi.fn((col: unknown, val: unknown) => ({ op: 'lt', col, val })),
 }))
@@ -46,7 +47,7 @@ import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@
 import { resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, lt } from 'drizzle-orm'
+import { and, eq, gte, lt, or } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
@@ -395,16 +396,77 @@ describe('generateEventsForSeries', () => {
     expect(starts).not.toContain('2026-01-05T18:00:00.000Z')
     expect(starts[0]).toBe('2026-01-06T18:00:00.000Z')
     // The read: this user's occurrences of this series, of any status, that
-    // started on the window's first local day and before the window opens.
+    // started before the window opens, on the window's first local day or, all
+    // day, with a span still running when it opens (#301).
     expect(mockSelectWhere).toHaveBeenNthCalledWith(
       2,
       and(
         eq(events.userId, 'user-123'),
         eq(events.seriesId, 'series-1'),
-        gte(events.startAt, new Date('2026-01-05T00:00:00.000Z')),
         lt(events.startAt, now),
+        or(
+          gte(events.startAt, new Date('2026-01-05T00:00:00.000Z')),
+          and(eq(events.allDay, true), gte(events.endAt, now)),
+        ),
       ),
     )
+  })
+
+  // #301. An all-day occurrence saved in another zone starts before the
+  // series' local midnight, so "started today" alone never sees it while it runs.
+  it('with skipStartedDay, an all-day occurrence under way from before the day holds its span', async () => {
+    // 07:00 on New York's Jan 7, inside all of Tokyo's Jan 7 (15:00Z Jan 6 to 14:59Z Jan 7).
+    const now = new Date('2026-01-07T12:00:00.000Z')
+    const series = makeSeriesRow({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 8 * 60,
+      timeZone: 'America/New_York',
+      generatedThrough: now,
+    })
+    mockSelectWhere.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        startAt: new Date('2026-01-06T15:00:00.000Z'),
+        endAt: new Date('2026-01-07T14:59:00.000Z'),
+        allDay: true,
+      },
+    ])
+
+    await generateEventsForSeries(series, now, undefined, {
+      skipFixedDays: true,
+      skipStartedDay: true,
+    })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    const starts = insertedRows.map((r) => (r.startAt as Date).toISOString())
+    expect(starts).not.toContain('2026-01-07T13:00:00.000Z')
+    expect(starts[0]).toBe('2026-01-08T13:00:00.000Z')
+  })
+
+  it('with skipStartedDay, that span holds only itself: a later slot the same day is kept', async () => {
+    const now = new Date('2026-01-07T12:00:00.000Z')
+    // 10:00 in New York is 15:00Z, after the Tokyo span ends at 14:59Z.
+    const series = makeSeriesRow({
+      freq: 'daily',
+      weekdays: null,
+      startMinutes: 10 * 60,
+      timeZone: 'America/New_York',
+      generatedThrough: now,
+    })
+    mockSelectWhere.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        startAt: new Date('2026-01-06T15:00:00.000Z'),
+        endAt: new Date('2026-01-07T14:59:00.000Z'),
+        allDay: true,
+      },
+      // No end: the local-day rule, and its day (New York's Jan 6) is behind the window.
+      { startAt: new Date('2026-01-06T15:00:00.000Z'), endAt: null, allDay: true },
+    ])
+
+    await generateEventsForSeries(series, now, undefined, { skipStartedDay: true })
+
+    const insertedRows = mockInsertValues.mock.calls[0]![0] as Array<Record<string, unknown>>
+    expect((insertedRows[0]!.startAt as Date).toISOString()).toBe('2026-01-07T15:00:00.000Z')
   })
 
   it('with skipStartedDay, the day is read in the series’ own zone (#291)', async () => {

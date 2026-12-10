@@ -1,0 +1,31 @@
+import { db } from '@/db'
+import { conversations, messages } from '@/db/schema'
+import { and, desc, eq, isNull } from 'drizzle-orm'
+
+/**
+ * Whether the newest stored row of the user's own live conversation is a user
+ * turn with exactly this text. A chat Retry resends the trailing user turn,
+ * which the first request already stored (#334, #353). Newest by created_at,
+ * as the route's history read and the replay order both take it. Plain
+ * server module: the caller passes the userId it got from auth().
+ */
+export async function isStoredTrailingUserTurn(
+  userId: string,
+  conversationId: string,
+  content: string,
+): Promise<boolean> {
+  const [newest] = await db
+    .select({ role: messages.role, content: messages.content })
+    .from(messages)
+    .innerJoin(conversations, eq(conversations.id, messages.conversationId))
+    .where(
+      and(
+        eq(messages.conversationId, conversationId),
+        eq(conversations.userId, userId),
+        isNull(conversations.deletedAt),
+      ),
+    )
+    .orderBy(desc(messages.createdAt))
+    .limit(1)
+  return newest?.role === 'user' && newest.content === content
+}
