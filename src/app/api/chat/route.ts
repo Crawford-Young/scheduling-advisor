@@ -217,10 +217,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     }
   }
   // An info log on the settle path: a throw from it is logged by name and
-  // cannot skip the charge or the expiry bump after it (#433, #460).
-  const safeLogInfo = (message: string, fields: Readonly<Record<string, unknown>>): void => {
+  // cannot skip the charge or the expiry bump after it (#433, #460). Its
+  // fields are built inside the guard too, so a value that cannot be read
+  // (a step's usage, #523) costs only this log line.
+  const safeLogInfo = (
+    message: string,
+    buildFields: () => Readonly<Record<string, unknown>>,
+  ): void => {
     try {
-      logger.info(fields, message)
+      logger.info(buildFields(), message)
     } catch (err) {
       safeLogError(`Failed to log ${message}`, err)
     }
@@ -300,7 +305,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       })
     const total = Math.ceil(rawWeighted * tierConfig.multiplier)
     const settleAbort = async (): Promise<void> => {
-      safeLogInfo('chat token usage', {
+      safeLogInfo('chat token usage', () => ({
         completedStepUsage: steps.map((step) => step.usage),
         weighted: total,
         tier: tierConfig.tier,
@@ -312,14 +317,15 @@ export async function POST(req: NextRequest): Promise<Response> {
         estimated: true,
         cutStepChars,
         cutStepOutputTokens,
-      })
+      }))
       if (total > 0) await charge(total)
       await bumpExpiry()
     }
     // The work starts here, so it runs whether or not after() takes it; a
     // throw from after() costs only the freeze protection (#390). Nothing
     // holds the promise then, so its rejection is handled here (#433), before
-    // anything else in this catch can throw.
+    // anything else in this catch can throw. Every step of the work is
+    // guarded, so no known fault rejects it (#523): this is a backstop.
     const work = settleAbort()
     try {
       after(work)
@@ -354,9 +360,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     onLanguageModelCallEnd: () => {
       lastCallFinished = true
     },
+    // By name only, through the guard (#524). The SDK swallows a throw from
+    // this callback; the UI stream's onError below has no such catch.
     onError: ({ error }) => {
       streamErrored = true
-      logger.error({ error }, 'streamText error')
+      safeLogError('streamText error', error)
     },
     // A disconnect while a read is pending (#354).
     onAbort: ({ steps }) => {
@@ -371,7 +379,7 @@ export async function POST(req: NextRequest): Promise<Response> {
       // below as our cost. The balance and rate gates above ran as for any turn.
       const refused = finishReason === REFUSED_FINISH_REASON
       if (refused) {
-        safeLogInfo('chat turn refused', { conversationId, tier: tierConfig.tier })
+        safeLogInfo('chat turn refused', () => ({ conversationId, tier: tierConfig.tier }))
       }
       // A provider error mid-stream (#335) is a turn the user never got: like a
       // refusal it is neither stored nor charged, and its usage is still logged
@@ -388,16 +396,19 @@ export async function POST(req: NextRequest): Promise<Response> {
       // responseMessages aggregates every step, so multi-step tool turns still
       // yield their final assistant text. A reply that cannot be read is not
       // stored, and cannot skip the charge or the bump (#460).
-      let assistantText = ''
-      try {
-        assistantText = responseMessages
-          .filter((m) => m.role === 'assistant')
-          .map((m) => extractText(m.content))
-          .join('')
-          .trim()
-      } catch (err) {
-        safeLogError('Failed to read the assistant reply — not stored', err)
+      const readAssistantText = (): string => {
+        try {
+          return responseMessages
+            .filter((m) => m.role === 'assistant')
+            .map((m) => extractText(m.content))
+            .join('')
+            .trim()
+        } catch (err) {
+          safeLogError('Failed to read the assistant reply — not stored', err)
+          return ''
+        }
       }
+      const assistantText = readAssistantText()
       // Empty text (model only called the tool and said nothing) → skip the
       // insert; the [CONFIRMED]/[DENY] user message carries continuity.
       if (assistantText && !unanswered) {
@@ -419,7 +430,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         // single rounding step.
         const weight = weighFinishedTurn(usage)
         const total = Math.ceil(weight.raw * tierConfig.multiplier)
-        safeLogInfo('chat token usage', {
+        safeLogInfo('chat token usage', () => ({
           usage,
           weighted: total,
           tier: tierConfig.tier,
@@ -427,7 +438,7 @@ export async function POST(req: NextRequest): Promise<Response> {
           refused,
           failed,
           ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
-        })
+        }))
         if (!unanswered) await charge(total)
       }
 
@@ -454,9 +465,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream.pipeThrough(new TransformStream<StreamPart, StreamPart>(toClient)),
-      // The real error is logged here; the browser gets only a fixed plain line.
+      // The error is logged here by name only, through the guard (#524); the
+      // browser gets only a fixed plain line.
       onError: (error) => {
-        logger.error({ error }, 'chat stream error')
+        safeLogError('chat stream error', error)
         return CHAT_STREAM_ERROR_MESSAGE
       },
     }),
