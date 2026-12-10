@@ -211,7 +211,7 @@ describe('createSeries', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('validates, inserts, and generates (no anchor — generatedThrough null)', async () => {
+  it('validates, inserts marked through the window, and generates from no mark (#244)', async () => {
     const inserted = seriesRow({ id: 'series-new' })
     mockInsertReturning.mockResolvedValueOnce([inserted])
 
@@ -224,7 +224,7 @@ describe('createSeries', () => {
         title: 'Standup',
         freq: 'weekly',
         weekdays: [1, 3, 5],
-        generatedThrough: null,
+        generatedThrough: expect.any(Date),
         startsAt: null,
         tracked: false,
         weeklyTarget: null,
@@ -233,20 +233,28 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.not.objectContaining({ activityId: expect.anything() }),
     )
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: null },
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
+    )
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
   })
 
-  it('seeds generatedThrough at exactly anchorStartAt minus 1 minute', async () => {
+  it('generates from exactly anchorStartAt minus 1 minute', async () => {
     const anchor = new Date('2026-09-03T13:00:00.000Z')
     const expectedMark = new Date(anchor.getTime() - 60_000)
+    const inserted = seriesRow({ id: 'series-anchored' })
+    mockInsertReturning.mockResolvedValueOnce([inserted])
 
     await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
 
-    expect(mockInsertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ generatedThrough: expectedMark }),
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: expectedMark },
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
     )
   })
 
@@ -324,7 +332,11 @@ describe('createSeries', () => {
 
     await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ fixed: true }),
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
+    )
     // No separate occurrence write: the rows are born fixed.
     expect(mockUpdate).not.toHaveBeenCalled()
   })

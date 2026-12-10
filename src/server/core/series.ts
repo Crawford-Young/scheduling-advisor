@@ -14,7 +14,12 @@ import {
   keptFixedOccurrencesSchema,
   type CreateSeries,
 } from '@/lib/schemas/series'
-import { ruleEditWindow } from '@/lib/series-generation'
+import {
+  nextGeneratedThrough,
+  resolveGenerationWindow,
+  ruleEditWindow,
+  type GenerationWindow,
+} from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries } from '@/server/generation'
 import { resolveSharingFor } from '@/server/sharing-defaults'
@@ -35,14 +40,15 @@ export type SeriesResult = { data: SeriesRow } | { error: unknown }
 export type DeleteSeriesResult = { data: { success: boolean } } | { error: unknown }
 export type KeptFixedCountResult = { data: { count: number } } | { error: unknown }
 
-// `anchorStartAt - 1 minute` seeds `generatedThrough` so the sliding-window
-// sweep's strict `startAt > generatedThrough` check makes the anchor
+// `anchorStartAt - 1 minute` is the `generatedThrough` a create's generation
+// starts from, so generation's strict `startAt > generatedThrough` check makes the anchor
 // occurrence itself eligible — generation begins AT the anchor, not today.
 const ANCHOR_GENERATED_THROUGH_OFFSET_MS = 60_000
 const RULE_FLOOR_OFFSET_MS = 1
 
 export const NOT_FOUND = 'Not found'
 export const SERIES_FIXED = 'This series is fixed'
+export const CREATE_FAILED = "Couldn't create this series. Try again."
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -160,14 +166,18 @@ function anchorMark(anchor: Date): Date {
  * Inserts one series row for `userId` (already derived from a verified
  * identity by the caller). Shared by `createSeriesFor` and `createDaySeriesFor`. `anchor` (the
  * input's `anchorStartAt`, never itself a column) is stored as `startsAt`, so a
- * rule edit never regenerates before it (#202), and seeds `generatedThrough`
- * so generation begins AT it; null leaves both null.
+ * rule edit never regenerates before it (#202); null leaves it null.
+ * `generatedThrough` is the mark the row is stored with, required: both creates
+ * pass the mark their own generation will end at (#244), not the anchor mark it
+ * starts from, so a sweep that sees the row before that generation finishes
+ * finds nothing to add. The generation itself is handed a copy carrying the
+ * start mark (`createAndGenerate`).
  */
 async function insertSeries(
   userId: string,
   data: CreateSeries,
   anchor: Date | null,
-  generatedThrough: Date | null = anchor ? anchorMark(anchor) : null,
+  generatedThrough: Date,
 ): Promise<SeriesRow | undefined> {
   // Omitted visibility / location / description flags follow the caller's
   // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
@@ -206,23 +216,84 @@ async function insertSeries(
   return series
 }
 
+/**
+ * Undoes a create whose generation threw (no transactions on neon-http): the
+ * series' events first, because `events.series_id` is ON DELETE SET NULL and
+ * deleting the row first would keep them as one-offs, then the row, both bound
+ * to `userId`. A failure here is logged by name and never thrown; when the
+ * events' delete fails the row stays, so its events stay in a series.
+ */
+async function deleteCreatedSeries(seriesId: string, userId: string): Promise<void> {
+  try {
+    await db.delete(events).where(allOf(eq(events.seriesId, seriesId), eq(events.userId, userId)))
+    await db.delete(eventSeries).where(ownSeriesRow(seriesId, userId))
+  } catch (cleanupErr) {
+    logger.error(
+      { userId, seriesId, errorName: errorName(cleanupErr) },
+      'Series create cleanup failed',
+    )
+  }
+}
+
+/**
+ * Inserts the series stored with `storedMark` and generates it over `window`
+ * from `startMark`, all or nothing (#244). The row is visible to the
+ * calendar's sweep from its INSERT on: stored at the mark its generation
+ * starts from, that sweep would generate the same span while this call does,
+ * and both would insert it (six rows for three days). So it is stored already
+ * marked through what this call generates, and only this call, handed a copy
+ * carrying `startMark`, fills it. A throw while generating deletes what was
+ * written. What remains: a function killed mid-request (between the INSERT and
+ * the end of generation) can still leave a series row, marked, with some or
+ * none of its events.
+ */
+async function createAndGenerate(
+  userId: string,
+  data: CreateSeries,
+  anchor: Date | null,
+  marks: { readonly storedMark: Date; readonly startMark: Date | null },
+  window: GenerationWindow,
+  now: Date,
+): Promise<SeriesResult> {
+  const series = await insertSeries(userId, data, anchor, marks.storedMark)
+  if (!series) return { error: 'Insert failed' }
+
+  try {
+    await generateEventsForSeries({ ...series, generatedThrough: marks.startMark }, now, window)
+  } catch (err) {
+    logger.error({ userId, seriesId: series.id, errorName: errorName(err) }, 'Series create failed')
+    await deleteCreatedSeries(series.id, userId)
+    return { error: CREATE_FAILED }
+  }
+
+  revalidatePath('/calendar')
+  revalidatePath('/events')
+  return { data: series }
+}
+
 /** Validates `input`, inserts one series owned by `userId` and generates it. */
 export async function createSeriesFor(userId: string, input: unknown): Promise<SeriesResult> {
   const parsed = createSeriesSchema.safeParse(input)
   if (!parsed.success) return { error: z.flattenError(parsed.error) }
 
   const data = parsed.data
-
+  const anchor = data.anchorStartAt ?? null
+  const now = new Date()
+  const window = resolveGenerationWindow(now)
   // Start-anchor seeding: generation begins at the anchor, not today.
-  const series = await insertSeries(userId, data, data.anchorStartAt ?? null)
-  if (!series) return { error: 'Insert failed' }
+  const startMark = anchor ? anchorMark(anchor) : null
+  const storedMark = nextGeneratedThrough(window, data.until ?? null, startMark)
 
-  await generateEventsForSeries(series, new Date())
-
-  revalidatePath('/calendar')
-  revalidatePath('/events')
-  logger.info({ userId, seriesId: series.id }, 'Series created')
-  return { data: series }
+  const result = await createAndGenerate(
+    userId,
+    data,
+    anchor,
+    { storedMark, startMark },
+    window,
+    now,
+  )
+  if ('data' in result) logger.info({ userId, seriesId: result.data.id }, 'Series created')
+  return result
 }
 
 /**
@@ -240,28 +311,19 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
 
   const { anchorStartAt, ...rule } = parsed.data
 
-  // The row is visible to the calendar's sweep from its INSERT on. Marked at the
-  // anchor, that sweep would generate this span while we do, and both would
-  // insert it (#244: six rows for three days). So it is stored already marked
-  // through `until` (the sweep finds nothing after it) and only this call, given
-  // the anchor mark below, generates the span.
-  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorStartAt, rule.until)
-  if (!series) return { error: 'Insert failed' }
-
-  // `to` is exclusive and `until` inclusive: one past `until` covers the last day.
-  await generateEventsForSeries(
-    { ...series, generatedThrough: anchorMark(anchorStartAt) },
+  // Stored marked through `until` (a sweep finds nothing after it); generated
+  // from the anchor mark. `to` is exclusive and `until` inclusive: one past
+  // `until` covers the last day.
+  const result = await createAndGenerate(
+    userId,
+    { ...rule, freq: 'weekly' },
+    anchorStartAt,
+    { storedMark: rule.until, startMark: anchorMark(anchorStartAt) },
+    { from: anchorStartAt, to: new Date(rule.until.getTime() + 1) },
     new Date(),
-    {
-      from: anchorStartAt,
-      to: new Date(rule.until.getTime() + 1),
-    },
   )
-
-  revalidatePath('/calendar')
-  revalidatePath('/events')
-  logger.info({ userId, seriesId: series.id }, 'Day series created')
-  return { data: series }
+  if ('data' in result) logger.info({ userId, seriesId: result.data.id }, 'Day series created')
+  return result
 }
 
 /** Validates `input` and edits one whole series, only when `userId` owns it. */
