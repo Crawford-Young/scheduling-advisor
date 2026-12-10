@@ -74,6 +74,29 @@ function allOf(...conditions: readonly (SQL | undefined)[]): SQL {
   return condition
 }
 
+type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
+
+/**
+ * What a reminder-only or fixed-only series save writes onto the upcoming
+ * occurrences (#490). A new lead time clears `reminder_sent_at` only on rows
+ * whose lead time `IS DISTINCT FROM` it (null and a number differ), the same
+ * test the rule-edit path uses: a row already on the new lead time keeps its
+ * stamp.
+ */
+export function carriedOccurrenceValues(
+  now: Date,
+  change: { readonly fixed?: boolean; readonly lead?: { readonly value: number | null } },
+): CarriedValues {
+  const carried: CarriedValues = { updatedAt: now }
+  if (change.fixed !== undefined) carried.fixed = change.fixed
+  if (change.lead) {
+    const { value } = change.lead
+    carried.remindMinutesBefore = value
+    carried.reminderSentAt = sql`case when ${events.remindMinutesBefore} is distinct from ${value} then null else ${events.reminderSentAt} end`
+  }
+  return carried
+}
+
 /** This series' occurrences that have not happened yet and are not completed. */
 function futurePendingOccurrences(seriesId: string, userId: string, now: Date): SQL {
   return allOf(
@@ -606,22 +629,18 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   if (!ruleChanged && (fixedChanged || reminderChanged)) {
     // Owner ruling: marking a repeating series Fixed fixes the occurrences
     // already on the calendar too (and un-fixing frees them); a new reminder
-    // lead time reaches them the same way and re-arms each one
+    // lead time reaches them the same way and re-arms each one that changes
     // (cybond-specs#5). The only exceptions to the fill-field rule; past and
     // completed rows are untouched. No transactions on neon-http, so the
     // series row is written first; if this second write fails, the changed
     // series fields are put back so a re-save sees the change and retries.
-    const carried: Partial<EventInsert> = { updatedAt: now }
+    const carried = carriedOccurrenceValues(now, {
+      fixed: fixedChanged ? updated.fixed : undefined,
+      lead: reminderChanged ? { value: updated.remindMinutesBefore ?? null } : undefined,
+    })
     const revert: Partial<SeriesInsert> = {}
-    if (fixedChanged) {
-      carried.fixed = updated.fixed
-      revert.fixed = current.fixed
-    }
-    if (reminderChanged) {
-      carried.remindMinutesBefore = updated.remindMinutesBefore
-      carried.reminderSentAt = null
-      revert.remindMinutesBefore = current.remindMinutesBefore
-    }
+    if (fixedChanged) revert.fixed = current.fixed
+    if (reminderChanged) revert.remindMinutesBefore = current.remindMinutesBefore
     try {
       await db
         .update(events)
