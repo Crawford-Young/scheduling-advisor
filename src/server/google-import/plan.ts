@@ -414,6 +414,32 @@ export function planSync(state: SyncState): SyncPlan {
     ...changes,
   })
 
+  /** The link of this calendar that names each Cybond row, by event id. */
+  const rowLinks = new Map<string, string>()
+  for (const link of state.links.values()) {
+    if (link.eventId !== null) rowLinks.set(link.eventId, link.googleEventId)
+  }
+
+  /**
+   * The series' row at the first of `instants` (tried in order) that holds
+   * one, leaving out a row another link names (#513): an override Google moved
+   * there is its own link's to change. `ownId`'s link may name the row.
+   */
+  const seriesRowAt = (
+    seriesId: string,
+    instants: readonly Date[],
+    ownId: string,
+  ): TargetEvent | undefined => {
+    const rows = [...state.events.values()].filter(
+      (e) => e.seriesId === seriesId && (rowLinks.get(e.id) ?? ownId) === ownId,
+    )
+    for (const at of instants) {
+      const row = rows.find((e) => e.startAt?.getTime() === at.getTime())
+      if (row) return row
+    }
+    return undefined
+  }
+
   /** Deletes an event target when it is upcoming, pending and unfixed. */
   const removeEvent = (eventId: string | null): boolean => {
     const event = eventId === null ? undefined : state.events.get(eventId)
@@ -769,12 +795,11 @@ export function planSync(state: SyncState): SyncPlan {
     // The occurrence stands where the series' rows stand: moved by any "All in
     // series" move since Google last wrote it (#496), where the moved rule
     // generates it or, on a DST night, where the move's SQL put it (#504).
-    // The link keeps Google's own instant.
+    // The link keeps Google's own instant. Another link's row is never the
+    // occurrence (#513).
     const series = state.series.get(seriesId)
     const at = !original ? [] : series ? movedSeriesStarts(series, original) : [original]
-    const atSlot = [...state.events.values()].find(
-      (e) => e.seriesId === seriesId && at.some((d) => d.getTime() === e.startAt?.getTime()),
-    )
+    const atSlot = seriesRowAt(seriesId, at, item.id)
     const slotFree = !atSlot || removeEvent(atSlot.id)
     const base = { recurringEventId: masterId, originalStartAt: original }
     if (cancelled) {
@@ -787,6 +812,11 @@ export function planSync(state: SyncState): SyncPlan {
       return
     }
     createEvent(item, fields, 'override', base, seriesId)
+    // An override Google moved onto another slot takes that instant alone, as
+    // the first sync and a rebuild leave it (`keptStartAtMs`, #520): the loose
+    // occurrence there goes when it can, a fixed or linked row stays.
+    const atStart = seriesRowAt(seriesId, [fields.startAt!], item.id)
+    if (atStart) removeEvent(atStart.id)
   }
 
   /** One instance of a fallback master: a plain event of its own. */
@@ -886,33 +916,42 @@ export function planSync(state: SyncState): SyncPlan {
   }
 
   /**
-   * Where `seriesId`'s linked rows stand once the batch has run (#475): every
-   * pending row a link points at, which the series clear spares (as
-   * `notLinked()` does), unless this run deletes it, at the start this run moves it to; and
-   * every override this run inserts into the series. The plan of a series
+   * Where each series' linked rows stand once the batch has run (#475), by
+   * series id, worked out once per plan: every pending row a link of this
+   * calendar points at (`state.links`), which the series clear spares (as
+   * `notLinked()` does), unless this run deletes it, at the start this run
+   * moves it to; and every override this run inserts into a series. Pending
+   * only, as a rule edit's `linkedStartsAfter` reads them. The plan of a series
    * reads the rows as removed, so it is told these instants and puts no new
    * occurrence on one.
    */
-  const keptStarts = (seriesId: string): Set<number> => {
+  const keptStarts = (): Map<string, Set<number>> => {
     const moved = new Map(plan.eventUpdates.map((u) => [u.id, u.fields.startAt]))
-    const kept = new Set<number>()
+    const deleted = new Set(plan.eventDeletes)
+    const kept = new Map<string, Set<number>>()
+    const keep = (seriesId: string | null | undefined, startAt: Date | null | undefined): void => {
+      if (!seriesId || !startAt) return
+      const starts = kept.get(seriesId) ?? new Set<number>()
+      starts.add(startAt.getTime())
+      kept.set(seriesId, starts)
+    }
     for (const link of state.links.values()) {
       const event = link.eventId === null ? undefined : state.events.get(link.eventId)
-      if (event?.seriesId !== seriesId || event.status !== 'pending') continue
-      if (plan.eventDeletes.includes(event.id)) continue
-      const startAt = moved.get(event.id) ?? event.startAt
-      if (startAt) kept.add(startAt.getTime())
+      if (event?.status !== 'pending' || deleted.has(event.id)) continue
+      keep(event.seriesId, moved.get(event.id) ?? event.startAt)
     }
-    for (const row of plan.eventInserts) {
-      if (row.seriesId === seriesId && row.startAt) kept.add(row.startAt.getTime())
-    }
+    for (const row of plan.eventInserts) keep(row.seriesId, row.startAt)
     return kept
   }
 
+  const kept = keptStarts()
   plan.links.push(...written.values())
   return {
     ...plan,
-    generations: generations.map((g) => ({ ...g, keptStartAtMs: keptStarts(g.series.id) })),
+    generations: generations.map((g) => ({
+      ...g,
+      keptStartAtMs: kept.get(g.series.id) ?? new Set<number>(),
+    })),
     summary: { ...counts },
     unknownKinds,
   }
