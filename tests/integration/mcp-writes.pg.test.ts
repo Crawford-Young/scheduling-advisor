@@ -21,7 +21,6 @@ import { db } from '@/db'
 import { calendarPrefs, checkIns, dayRatings, events, eventSeries, goals, users } from '@/db/schema'
 import { SESSION_CHECK_IN_ERROR, WHOLE_EVENT_ITEM_ID } from '@/lib/day-check-in'
 import { FUTURE_DATE_ERROR, RATING_EDIT_DAYS_BACK, STALE_DATE_ERROR } from '@/lib/day-rating'
-import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
 import type { CheckInResults } from '@/lib/schemas/session-plan'
 import {
@@ -134,11 +133,15 @@ function dateDaysAgo(days: number): string {
 /** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
 const send = globalThis.fetch
 
-/** The SQL of a request the Neon driver is about to send; empty for any other request. */
+/**
+ * The SQL of a request the Neon driver is about to send, a batch's by its
+ * first statement; empty for any other request.
+ */
 function sqlOf(init: RequestInit | undefined): string {
   if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown }
-  return typeof body.query === 'string' ? body.query : ''
+  const body = JSON.parse(init.body) as { query?: unknown; queries?: { query?: unknown }[] }
+  const query = body.query ?? body.queries?.[0]?.query
+  return typeof query === 'string' ? query : ''
 }
 
 /**
@@ -1194,10 +1197,13 @@ describe('the fixed rule in the write’s own WHERE (the core, called with the t
   )
 })
 
-describe('a series row fixed between the two statements of a series write', () => {
-  // The occurrences' statement has run by then (the gap docs/agents/mcp-core.md
-  // lists as open); the series row's own WHERE is what keeps the fixed row.
-  it('update_event: the series row’s UPDATE writes nothing to the row fixed since', async () => {
+describe('a series row fixed before the statements of a series write', () => {
+  // update_event's two UPDATEs go in one batch, the series row's first (#446):
+  // the row fixed since the reads stops both, and nothing is written. A
+  // delete's two statements are separate: the occurrences' has run by then
+  // (the gap docs/agents/mcp-core.md lists as open), and the series row's own
+  // WHERE is what keeps the fixed row.
+  it('update_event: neither UPDATE writes once the series row is fixed since the reads', async () => {
     const id = await seedSeries()
     const named = await seedEvent({
       seriesId: id,
@@ -1213,10 +1219,10 @@ describe('a series row fixed between the two statements of a series write', () =
     const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
 
     expect(raced()).toBe(true)
-    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(fixed).toMatchObject({ title: 'Seeded series', fixed: true })
     expect(await seriesRowOf(id)).toEqual(fixed)
-    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+    expect(await eventRow(named.id)).toEqual(named)
   })
 
   it('delete_event: the series row’s DELETE keeps the row fixed since', async () => {
@@ -1242,9 +1248,9 @@ describe('a series row fixed between the two statements of a series write', () =
   })
 })
 
-describe('an occurrence fixed between the two statements of a series write', () => {
-  // A past occurrence, which the occurrences' statement never reaches: only
-  // the series row's no-fixed-occurrence condition sees it.
+describe('an occurrence fixed before the statements of a series write', () => {
+  // A past occurrence, which the occurrences' statement never reaches as a
+  // target: the no-fixed-occurrence condition of each statement sees it.
   async function seriesWithPast(): Promise<{ id: string; named: EventRow; past: EventRow }> {
     const id = await seedSeries()
     const named = await seedEvent({
@@ -1256,7 +1262,7 @@ describe('an occurrence fixed between the two statements of a series write', () 
     return { id, named, past }
   }
 
-  it('update_event: the series row’s UPDATE writes nothing once an occurrence is fixed', async () => {
+  it('update_event: neither UPDATE writes once an occurrence is fixed since the reads', async () => {
     const { id, named, past } = await seriesWithPast()
     const before = await seriesRowOf(id)
     const raced = justBefore(SERIES_ROW_UPDATE, () => changeEvent(past.id, { fixed: true }))
@@ -1264,10 +1270,10 @@ describe('an occurrence fixed between the two statements of a series write', () 
     const reply = await call('update_event', { id: named.id, scope: 'series', title: 'Changed' })
 
     expect(raced()).toBe(true)
-    expectRefused(reply, SERIES_UPDATE_ERROR)
+    expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(await seriesRowOf(id)).toEqual(before)
     expect(await eventRow(past.id)).toMatchObject({ title: 'Seeded', fixed: true })
-    expect(await eventRow(named.id)).toMatchObject({ title: 'Changed' })
+    expect(await eventRow(named.id)).toEqual(named)
   })
 
   it('delete_event: the series row’s DELETE keeps the row once an occurrence is fixed', async () => {

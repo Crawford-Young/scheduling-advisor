@@ -28,13 +28,19 @@ vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
-  return {
-    db: drizzle(async (sql: string, params: unknown[]) => {
-      const call = { sql, params }
-      proxy.calls.push(call)
-      return { rows: proxy.respond(call) }
-    }),
+  const db = drizzle(async (sql: string, params: unknown[]) => {
+    const call = { sql, params }
+    proxy.calls.push(call)
+    return { rows: proxy.respond(call) }
+  })
+  // pg-proxy has no batch: this one sends its statements in order, as
+  // neon-http's one transaction request does.
+  const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
+    const results: unknown[] = []
+    for (const query of queries) results.push(await query)
+    return results
   }
+  return { db: Object.assign(db, { batch }) }
 })
 
 import { SERIES_UPDATE_ERROR } from '@/lib/schemas/event-bulk'
@@ -229,7 +235,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     ])
   })
 
-  it('edit: the occurrences’ UPDATE refuses, and the series row is not written', async () => {
+  it('edit: both UPDATEs refuse when any occurrence or the series row is fixed', async () => {
     proxy.respond = fixedAfterTheRead
 
     const answer = await tool('update_event').run(ACTOR, {
@@ -238,8 +244,10 @@ describe('each series write carries the rule itself (a row fixed after the read)
       title: 'Renamed',
     })
 
+    // One batch, the series row's first (#446); each carries the condition.
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('update')).toEqual([
+      `update "event_series" set "title" = ?, "updated_at" = ? where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
       `update "events" set "title" = ?, "updated_at" = ? where (${EDIT_TARGETS} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
     ])
   })
@@ -248,7 +256,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     proxy.respond = (call) => {
       const read = readsOfAFreeSeries(call)
       if (read !== undefined) return read
-      // The occurrences changed; the series row was fixed before its own write ran.
+      // The series row's condition refused; a statement later the occurrences' wrote.
       return call.sql.startsWith('update "events"') ? [[NAMED]] : []
     }
 

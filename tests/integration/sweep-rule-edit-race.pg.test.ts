@@ -5,16 +5,18 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 // occurrences, then writes them in ONE statement conditional on the series row
 // it read (`writeGuardedGeneration`). Here that statement runs as SQL: a rule
 // edit, through the app's own `updateSeriesFor`, is committed between the
-// sweep's read and its write, and the rows are read back. Only `next/cache`
-// and `server-only` are mocked.
+// sweep's read and its write, and the rows are read back. The "All in series"
+// move (`updateSeriesOccurrencesFor`, #446) meets the sweep the same way. Only
+// `next/cache` and `server-only` are mocked.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, gt, gte } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, users } from '@/db/schema'
 import { updateSeriesFor } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { generateEvents } from '@/server/generation'
 import { resetDatabase } from '../e2e/support/database'
 
@@ -23,22 +25,29 @@ const MINUTES_PER_HOUR = 60
 const OLD_START_HOUR = 6
 const NEW_START_HOUR = 7
 const DURATION_MIN = 30
-const MS_PER_DAY = 24 * 60 * 60 * 1000
+const MS_PER_HOUR = 60 * 60 * 1000
+const MS_PER_DAY = 24 * MS_PER_HOUR
 /** The sweep's horizon is 8 weeks: a swept mark lies beyond 7. */
 const SEVEN_WEEKS_MS = 7 * 7 * MS_PER_DAY
 
 /** The sweep's write with occurrences to insert, and with none (the mark alone). */
 const GUARDED_INSERT = 'with claimed as'
 const CLAIM_ONLY = 'update "event_series"'
+/** The "All in series" move's write to the series row. */
+const SERIES_ROW_UPDATE = 'update "event_series"'
 
 /** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
 const send = globalThis.fetch
 
-/** The SQL of a request the Neon driver is about to send; empty for any other request. */
+/**
+ * The SQL of a request the Neon driver is about to send, a batch's by its
+ * first statement; empty for any other request.
+ */
 function sqlOf(init: RequestInit | undefined): string {
   if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown }
-  return typeof body.query === 'string' ? body.query.trimStart() : ''
+  const body = JSON.parse(init.body) as { query?: unknown; queries?: { query?: unknown }[] }
+  const query = body.query ?? body.queries?.[0]?.query
+  return typeof query === 'string' ? query.trimStart() : ''
 }
 
 /**
@@ -203,5 +212,65 @@ describe('the sweep against a rule edit', () => {
     expect(after.title).toBe('Morning jog')
     expect(after.generatedThrough).toEqual(edited!.generatedThrough)
     expect(after.updatedAt).toEqual(edited!.updatedAt)
+  })
+})
+
+describe('the sweep against an "All in series" move (#446)', () => {
+  /**
+   * A daily series swept once, then its last week taken back: the occurrences
+   * and the mark end 7 weeks out, so the next sweep has a week to fill.
+   */
+  async function seedSweptSeries(): Promise<string> {
+    const id = await seedUnsweptSeries()
+    await generateEvents(OWNER)
+    const mark = new Date(Date.now() + SEVEN_WEEKS_MS)
+    await db.delete(events).where(and(eq(events.seriesId, id), gte(events.startAt, mark)))
+    await db.update(eventSeries).set({ generatedThrough: mark }).where(eq(eventSeries.id, id))
+    return id
+  }
+
+  /** Moves the series' next occurrence, and so all of them, an hour later. */
+  async function moveAnHourLater(seriesId: string): Promise<void> {
+    const [next] = await db
+      .select({ id: events.id, startAt: events.startAt, endAt: events.endAt })
+      .from(events)
+      .where(and(eq(events.seriesId, seriesId), gt(events.startAt, new Date())))
+      .orderBy(asc(events.startAt))
+      .limit(1)
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: next!.id,
+      startAt: new Date(next!.startAt!.getTime() + MS_PER_HOUR).toISOString(),
+      endAt: new Date(next!.endAt!.getTime() + MS_PER_HOUR).toISOString(),
+    })
+    if (!('data' in result)) throw new Error('the move was refused')
+  }
+
+  it('leaves no old-time occurrence when a sweep runs before the series row is written', async () => {
+    const id = await seedSweptSeries()
+    let swept = 0
+    const sweep = justBefore(SERIES_ROW_UPDATE, async () => {
+      swept = await generateEvents(OWNER)
+    })
+
+    await moveAnHourLater(id)
+
+    expect(sweep()).toBe(true)
+    // The sweep did fill the week, at the hour the series row still held.
+    expect(swept).toBeGreaterThan(0)
+    const hours = await startHoursOf(id)
+    expect(new Set(hours)).toEqual(new Set([NEW_START_HOUR]))
+    const stored = await seriesOf(id)
+    expect(stored.startMinutes).toBe(NEW_START_HOUR * MINUTES_PER_HOUR)
+  })
+
+  it('turns away a sweep that read the series before the move', async () => {
+    const id = await seedSweptSeries()
+    const move = justBefore(GUARDED_INSERT, () => moveAnHourLater(id))
+
+    const total = await generateEvents(OWNER)
+
+    expect(move()).toBe(true)
+    expect(total).toBe(0)
+    expect(new Set(await startHoursOf(id))).toEqual(new Set([NEW_START_HOUR]))
   })
 })
