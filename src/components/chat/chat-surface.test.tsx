@@ -15,6 +15,7 @@ let useChatStatus: 'ready' | 'submitted' | 'streaming' | 'error' = 'ready'
 interface FinishOptions {
   readonly messages: UIMessage[]
   readonly finishReason?: 'stop' | 'content-filter' | 'error'
+  readonly isError?: boolean
 }
 let capturedOnFinish: ((options: FinishOptions) => Promise<void>) | undefined
 const sendMessageMock = vi.fn().mockResolvedValue(undefined)
@@ -594,6 +595,14 @@ describe('ChatSurface', () => {
       expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
     })
 
+    it('shows no refused row when a refusal leaves no message at all', async () => {
+      useChatMessages = []
+      renderSurface()
+      await finish([], 'content-filter')
+      expect(setMessagesMock).not.toHaveBeenCalled()
+      expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+
     it('leaves the messages alone when a refused reply is empty', async () => {
       useChatMessages = [asked]
       renderSurface()
@@ -637,6 +646,69 @@ describe('ChatSurface', () => {
       rerenderSurface(view)
       await finish([asked, reply], 'stop')
       expect(screen.queryByTestId('panel-error')).not.toBeInTheDocument()
+    })
+  })
+
+  // #335: a provider error mid-stream. useChat reports the error (status
+  // 'error') and calls onFinish with isError, the partial reply still in the
+  // list. The server stores none of it and charges nothing, so the surface
+  // drops it too and Retry resends the same user turn.
+  describe('failed reply', () => {
+    const asked = uiMessage('u1', 'user', 'Help me with this')
+    const partial = uiMessage('a1', 'assistant', 'Sure, first')
+
+    async function failPartWay(): Promise<ReturnType<typeof render>> {
+      useChatMessages = [asked, partial]
+      setMessagesMock.mockImplementation((next: UIMessage[]) => {
+        useChatMessages = next
+      })
+      const view = renderSurface()
+      useChatError = new Error("Cy couldn't respond.")
+      useChatStatus = 'error'
+      await act(async () => {
+        await capturedOnFinish?.({
+          messages: [asked, partial],
+          finishReason: undefined,
+          isError: true,
+        })
+      })
+      view.rerender(
+        <ChatSurface
+          conversation={existingConversation}
+          initialMessages={initialMessages}
+          initialTokenBalance={50}
+        />,
+      )
+      return view
+    }
+
+    it('removes the partial reply from the screen', async () => {
+      await failPartWay()
+      expect(setMessagesMock).toHaveBeenCalledWith([asked])
+      expect(screen.queryByText('Sure, first')).not.toBeInTheDocument()
+    })
+
+    it('shows the error row with Retry', async () => {
+      await failPartWay()
+      expect(screen.getByTestId('panel-error')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'panel-retry' })).toBeInTheDocument()
+    })
+
+    it('retries the same user turn without a second user bubble', async () => {
+      await failPartWay()
+      fireEvent.click(screen.getByRole('button', { name: 'panel-retry' }))
+      expect(regenerateMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageMock).not.toHaveBeenCalled()
+      expect(useChatMessages.filter((m) => m.role === 'user')).toHaveLength(1)
+    })
+
+    it('leaves the messages alone when the error came before any reply', async () => {
+      useChatMessages = [asked]
+      renderSurface()
+      await act(async () => {
+        await capturedOnFinish?.({ messages: [asked], finishReason: undefined, isError: true })
+      })
+      expect(setMessagesMock).not.toHaveBeenCalled()
     })
   })
 

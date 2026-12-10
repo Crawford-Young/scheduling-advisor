@@ -51,7 +51,7 @@ vi.mock('ai', async () => {
   const actual = await vi.importActual<typeof import('ai')>('ai')
   return {
     ...actual,
-    streamText: vi.fn().mockReturnValue({ stream: 'fake-stream' }),
+    streamText: vi.fn(() => ({ stream: new ReadableStream() })),
     // Tag the stop condition so tests can assert the maxSteps → stopWhen translation.
     isStepCount: vi.fn((n: number) => ({ __stepCount: n })),
     // Keep the response helpers inert: pass the stream through and return a plain Response.
@@ -100,6 +100,7 @@ import { ratelimit } from '@/lib/redis'
 import { streamText } from 'ai'
 import { logger } from '@/lib/logger'
 import { POST } from '@/app/api/chat/route'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 
 const VALID_UUID = '123e4567-e89b-12d3-a456-426614174000'
 const CONVO_ID = VALID_UUID
@@ -452,6 +453,135 @@ describe('POST /api/chat', () => {
         vi.mocked(streamText).mock.invocationCallOrder[0]!,
       )
     })
+  })
+
+  // #335: a provider error mid-stream ends the turn with finish reason 'error',
+  // the text streamed so far still in responseMessages. The user never pays
+  // for a turn they didn't get, and the turn is not stored.
+  describe('a failed turn', () => {
+    async function endFailed(): Promise<void> {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls.at(-1)![0]
+      mockInsertValues.mockClear()
+      await args.onEnd!({
+        finishReason: 'error',
+        responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'Sure, fir' }] }],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+          outputTokens: 200,
+        },
+      } as never)
+    }
+
+    it('stores no assistant row, not even the text before the error', async () => {
+      await endFailed()
+      expect(mockInsertValues).not.toHaveBeenCalled()
+    })
+
+    it('deducts no tokens', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      await endFailed()
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+
+    it('still logs the usage it reported, flagged failed', async () => {
+      await endFailed()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1280, tier: 'sonnet', failed: true, refused: false }),
+        'chat token usage',
+      )
+    })
+
+    it('still bumps the conversation expiry', async () => {
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      await endFailed()
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    // A later step's call failing before output: the error part fires
+    // onError, and onEnd sees the earlier step's finish reason.
+    it('treats a turn whose stream errored as failed whatever the finish reason', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      mockInsertValues.mockClear()
+      args.onError!({ error: new Error('overloaded') } as never)
+      await args.onEnd!({
+        finishReason: 'tool-calls',
+        responseMessages: [
+          { role: 'assistant', content: [{ type: 'text', text: 'Let me look.' }] },
+        ],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          outputTokens: 1,
+        },
+      } as never)
+      expect(mockInsertValues).not.toHaveBeenCalled()
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: true }),
+        'chat token usage',
+      )
+    })
+
+    it('a normal turn logs failed: false', async () => {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      await args.onEnd!({
+        finishReason: 'stop',
+        responseMessages: [],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+          outputTokens: 1,
+        },
+      } as never)
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ failed: false }),
+        'chat token usage',
+      )
+    })
+
+    // The guard against free retries: every attempt passes the gates again.
+    it('a retry after the error still meets the balance and rate gates', async () => {
+      const { getTokenBalance } = await import('@/server/queries/tokens')
+      await endFailed()
+      vi.mocked(getTokenBalance).mockResolvedValueOnce(0)
+      const broke = await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      expect(broke.status).toBe(402)
+      vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
+      const limited = await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      expect(limited.status).toBe(429)
+      expect(getTokenBalance).toHaveBeenCalledTimes(3)
+      expect(ratelimit.limit).toHaveBeenCalledTimes(2)
+      expect(streamText).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  // No provider or internal error text reaches the browser (#335).
+  it('sends the client a fixed plain error and logs the real one', async () => {
+    const { toUIMessageStream } = await import('ai')
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    const { onError } = vi.mocked(toUIMessageStream).mock.calls[0]![0]
+    const error = new Error('overloaded_error: internal detail')
+    expect(onError!(error)).toBe(CHAT_STREAM_ERROR_MESSAGE)
+    expect(onError!('raw string')).toBe(CHAT_STREAM_ERROR_MESSAGE)
+    expect(logger.error).toHaveBeenCalledWith({ error }, 'chat stream error')
   })
 
   it('onFinish persists NO assistant row when the response is all tool blocks (no text)', async () => {

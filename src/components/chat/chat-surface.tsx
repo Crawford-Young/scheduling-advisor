@@ -119,16 +119,19 @@ export function ChatSurface({
   const { messages, sendMessage, regenerate, setMessages, status, error } = useChat<UIMessage>({
     transport,
     messages: replayedMessages,
-    onFinish: async ({ messages: finished, finishReason }) => {
-      if (finishReason !== REFUSED_FINISH_REASON) {
-        setRefusedAfterId(null)
-      } else {
-        // The server discards a refused reply, so drop any partial text that
-        // streamed before the decline; Retry then resends the same user turn.
-        const kept = finished.at(-1)?.role === 'assistant' ? finished.slice(0, -1) : finished
-        if (kept.length !== finished.length) setMessages(kept)
-        setRefusedAfterId(kept.at(-1)?.id ?? null)
+    onFinish: async ({ messages: finished, finishReason, isError }) => {
+      const refusedNow = !isError && finishReason === REFUSED_FINISH_REASON
+      let kept = finished
+      if (isError || refusedNow) {
+        // The server stores neither a failed turn (#335) nor a refused one, so
+        // drop any partial text that streamed before it; Retry then resends the
+        // same user turn. A failure shows useChat's own error row.
+        if (finished.at(-1)?.role === 'assistant') {
+          kept = finished.slice(0, -1)
+          setMessages(kept)
+        }
       }
+      setRefusedAfterId(refusedNow ? (kept.at(-1)?.id ?? null) : null)
       try {
         const balance = await getTokenBalanceAction()
         setTokenBalance(balance)
