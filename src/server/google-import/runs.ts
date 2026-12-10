@@ -14,8 +14,9 @@ import { syncGoogleCalendar } from '@/server/google-import/sync'
 export const MAX_SYNC_NOW_CALENDARS = 20
 /**
  * How long an on-read sync may keep starting calendars, from its start. It runs
- * in `after()`, which lives only as long as the route's `maxDuration`; the
- * tightest reader is the MCP route's 30 seconds, so half of that is left to the
+ * in `after()`, which lives only as long as the route's `maxDuration`. Today the
+ * readers are the calendar page and Cy's `getWeekSchedule`; the MCP route joins
+ * them with #412, and 15 seconds stays under its 30, leaving the rest to the
  * calendar in flight. A run cut off there writes nothing (its writes are one
  * batch) and its lease lapses on its own.
  */
