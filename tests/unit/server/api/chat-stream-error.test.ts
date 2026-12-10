@@ -267,6 +267,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       // #531: an APICallError adds only its numeric status and retry flag, so
       // overload, rate-limit and auth failures can be told apart.
       const PROVIDER_BODY = 'upstream node 7: secret response body'
+      const PROVIDER_HEADER = 'upstream header secret'
+      const PROVIDER_DATA = 'upstream data secret'
+      const PROVIDER_CAUSE = 'upstream cause secret'
       const failWith = (error: unknown): void => {
         model.plan = [
           {
@@ -289,6 +292,9 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
             statusCode: 529,
             responseBody: PROVIDER_BODY,
             isRetryable: true,
+            responseHeaders: { 'x-upstream': PROVIDER_HEADER },
+            data: { detail: PROVIDER_DATA },
+            cause: new Error(PROVIDER_CAUSE),
           }),
         )
         await runTurn()
@@ -303,7 +309,15 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           })
         }
         const logged = JSON.stringify(vi.mocked(logger.error).mock.calls)
-        for (const text of [PROVIDER_ERROR_TEXT, PROVIDER_BODY, 'user text', 'api.example.test']) {
+        for (const text of [
+          PROVIDER_ERROR_TEXT,
+          PROVIDER_BODY,
+          PROVIDER_HEADER,
+          PROVIDER_DATA,
+          PROVIDER_CAUSE,
+          'user text',
+          'api.example.test',
+        ]) {
           expect(logged).not.toContain(text)
         }
       })
@@ -346,7 +360,10 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
         expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
         expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
-        expect(logger.error).toHaveBeenCalledWith(expect.anything(), 'chat stream error')
+        // The inner guard keeps the name: the provider's own error is still logged.
+        for (const message of STREAM_ERROR_LOGS) {
+          expect(errorLogs(message)).toContainEqual({ errorName: 'AI_APICallError' })
+        }
       })
 
       it('still bumps the expiry, charges nothing and sends the fixed error', async () => {
