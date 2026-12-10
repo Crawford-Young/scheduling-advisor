@@ -758,12 +758,60 @@ describe('wallClockToUtc — spring-forward gap (#150)', () => {
     )
     expect(wallClockToUtc(NY, 2026, 2, 8, 3, 0, 0, 0)).toEqual(new Date('2026-03-08T07:00:00.000Z'))
   })
+})
 
-  it('leaves a repeated fall-back wall time on its first occurrence', () => {
+// #294: a wall time a fall-back repeats names two instants. Every zone takes
+// the first (the earlier instant, still on the summer offset), as Temporal's
+// 'compatible' and 'earlier' disambiguation do.
+describe('wallClockToUtc — repeated fall-back hour (#294)', () => {
+  it('takes the first occurrence west of UTC', () => {
     // New York: 01:30 on 2026-11-01 happens at 05:30Z (EDT) and again at 06:30Z (EST).
     expect(wallClockToUtc(NY, 2026, 10, 1, 1, 30, 0, 0)).toEqual(
       new Date('2026-11-01T05:30:00.000Z'),
     )
+  })
+
+  it('takes the first occurrence east of UTC', () => {
+    // Berlin: 02:30 on 2026-10-25 happens at 00:30Z (CEST) and again at 01:30Z (CET).
+    expect(wallClockToUtc(BERLIN, 2026, 9, 25, 2, 30, 0, 0)).toEqual(
+      new Date('2026-10-25T00:30:00.000Z'),
+    )
+  })
+
+  it('takes the first occurrence of a 30-minute overlap', () => {
+    // Lord Howe: 01:45 on 2026-04-05 happens at 14:45Z (UTC+11) and again at
+    // 15:15Z (UTC+10:30).
+    expect(wallClockToUtc(LORD_HOWE, 2026, 3, 5, 1, 45, 0, 0)).toEqual(
+      new Date('2026-04-04T14:45:00.000Z'),
+    )
+  })
+
+  it('leaves the wall times either side of the repeated hour where they are', () => {
+    // Berlin 2026-10-25: 01:59 is only CEST, 03:00 and noon only CET.
+    expect(wallClockToUtc(BERLIN, 2026, 9, 25, 1, 59, 0, 0)).toEqual(
+      new Date('2026-10-24T23:59:00.000Z'),
+    )
+    expect(wallClockToUtc(BERLIN, 2026, 9, 25, 3, 0, 0, 0)).toEqual(
+      new Date('2026-10-25T02:00:00.000Z'),
+    )
+    expect(wallClockToUtc(BERLIN, 2026, 9, 25, 12, 0, 0, 0)).toEqual(
+      new Date('2026-10-25T11:00:00.000Z'),
+    )
+  })
+})
+
+describe('generateSeriesSeeds — a slot inside a repeated fall-back hour (#294)', () => {
+  it('places a daily 02:30 in Berlin on its first occurrence', () => {
+    const series = makeSeries({ freq: 'daily', timeZone: BERLIN, startMinutes: 2 * 60 + 30 })
+    const window: GenerationWindow = {
+      from: new Date('2026-10-24T00:00:00.000Z'),
+      to: new Date('2026-10-26T12:00:00.000Z'),
+    }
+    expect(starts(generateSeriesSeeds({ series, window }))).toEqual([
+      iso('2026-10-24T00:30:00.000Z'), // Saturday 02:30 CEST
+      iso('2026-10-25T00:30:00.000Z'), // Sunday's first 02:30, still CEST
+      iso('2026-10-26T01:30:00.000Z'), // Monday 02:30 CET
+    ])
   })
 })
 
