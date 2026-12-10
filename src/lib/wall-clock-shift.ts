@@ -108,8 +108,8 @@ export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
  * row's own wall clock (03:00 for a 02:30 rule on a spring-forward day) and
  * resolves the moved one as Postgres does: a repeated time as standard (the
  * second), a skipped one an hour later (#504, src/server/core/series-edit.ts).
- * It is the offset applied once; two moves that each crossed a change can
- * leave a row elsewhere on that one day.
+ * It is the offset applied once: a row an earlier move put in a skipped or
+ * repeated hour and a later move moved again can sit elsewhere (#435).
  */
 export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
   const generated = movedSeriesSlot(series, slot)
