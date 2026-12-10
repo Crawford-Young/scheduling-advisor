@@ -587,3 +587,155 @@ describe('a Google change to one instance after an "All in series" move (#496)',
     expect(onDayOf(rebuilt, overrideSlot).map((row) => row.startAt)).toEqual([overrideStart])
   })
 })
+
+// DST nights (#497, #504): a daily New York series moved an hour so that one
+// of its occurrences stands in the hour a DST change skips or repeats. A slot
+// Google skips must stay skipped wherever the moved rule generates it, and a
+// later cancellation must find the row the move's SQL moved.
+
+/** A daily New York series at `startMinutes`, created at `createdAt` (and `Date` left there). */
+async function createDaily(title: string, startMinutes: number, createdAt: Date): Promise<string> {
+  vi.useFakeTimers({ toFake: ['Date'], now: createdAt })
+  const created = await createSeriesFor(OWNER, {
+    title,
+    freq: 'daily',
+    startMinutes,
+    durationMin: DURATION_MIN,
+    timeZone: NEW_YORK,
+  })
+  if (!('data' in created)) throw new Error('the series was not created')
+  return created.data.id
+}
+
+/** "All in series" on the first upcoming occurrence, `ms` real time later (a plain day). */
+async function moveFirst(seriesId: string, ms: number): Promise<void> {
+  const [first] = await pendingOf(seriesId)
+  const moved = await updateSeriesOccurrencesFor(OWNER, {
+    eventId: first!.id,
+    startAt: new Date(first!.startAt.getTime() + ms).toISOString(),
+    endAt: new Date(first!.endAt.getTime() + ms).toISOString(),
+  })
+  expect(moved).toHaveProperty('data')
+}
+
+/** Every pending start of the series on the UTC day of `slot`, as ISO strings. */
+async function startsOnDayOf(seriesId: string, slot: Date): Promise<string[]> {
+  return onDayOf(await pendingOf(seriesId), slot).map((row) => row.startAt.toISOString())
+}
+
+/** The spring-forward day: a 02:00 or 02:30 rule generates at the gap's end, 03:00 EDT. */
+const SPRING_EXDATE = new Date('2027-03-14T07:00:00Z')
+/** The fall-back day: a 00:30 EDT rule's slot, moved an hour into the repeated 01:30. */
+const FALL_SLOT = new Date('2027-11-07T04:30:00Z')
+/** Created so the fall-back day lies past the mark (the EXDATE) or under it (the cancel). */
+const FALL_PAST_MARK_CREATED_AT = new Date('2027-09-04T12:00:00Z')
+const FALL_UNDER_MARK_CREATED_AT = new Date('2027-10-20T12:00:00Z')
+
+describe('an "All in series" move into a DST change keeps what Google holds (#497, #504)', () => {
+  it.each([
+    ['02:30', 'later', 2 * 60 + 30, MS_PER_HOUR, '2027-03-13T08:30:00Z', '2027-03-15T07:30:00Z'],
+    ['02:30', 'earlier', 2 * 60 + 30, -MS_PER_HOUR, '2027-03-13T06:30:00Z', '2027-03-15T05:30:00Z'],
+    ['02:00', 'later', 2 * 60, MS_PER_HOUR, '2027-03-13T08:00:00Z', '2027-03-15T07:00:00Z'],
+    ['02:00', 'earlier', 2 * 60, -MS_PER_HOUR, '2027-03-13T06:00:00Z', '2027-03-15T05:00:00Z'],
+  ] as const)(
+    'leaves the spring-forward day empty for a rule at %s moved an hour %s (#497)',
+    async (time, _way, startMinutes, ms, dayBefore, dayAfter) => {
+      const id = await createDaily(`Run at ${time}, ${ms}`, startMinutes, DST_CREATED_AT)
+      expect((await pendingOf(id)).at(-1)!.startAt.getTime()).toBeLessThan(SPRING_EXDATE.getTime())
+      await db.insert(googleEventLinks).values({
+        userId: OWNER,
+        calendarId: CAL,
+        etag: '"e1"',
+        googleEventId: `${MASTER}spring${startMinutes}${ms}`,
+        kind: 'series',
+        seriesId: id,
+        exdates: [SPRING_EXDATE.toISOString()],
+      })
+
+      await moveFirst(id, ms)
+      await sweepLater(DST_SWEEP_AFTER_MS)
+
+      expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual([])
+      expect(await startsOnDayOf(id, new Date(dayBefore))).toEqual([
+        new Date(dayBefore).toISOString(),
+      ])
+      expect(await startsOnDayOf(id, new Date(dayAfter))).toEqual([
+        new Date(dayAfter).toISOString(),
+      ])
+
+      // A rule edit rebuilds the day from the same moved slot.
+      await lengthen(id)
+      expect(await startsOnDayOf(id, SPRING_EXDATE)).toEqual([])
+    },
+  )
+
+  it('leaves the fall-back day empty when its EXDATE moves into the repeated hour (#504)', async () => {
+    const id = await createDaily('Run at 00:30, EXDATE', 30, FALL_PAST_MARK_CREATED_AT)
+    expect((await pendingOf(id)).at(-1)!.startAt.getTime()).toBeLessThan(FALL_SLOT.getTime())
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: `${MASTER}fallx`,
+      kind: 'series',
+      seriesId: id,
+      exdates: [FALL_SLOT.toISOString()],
+    })
+
+    await moveFirst(id, MS_PER_HOUR)
+    await sweepLater(DST_SWEEP_AFTER_MS)
+
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
+    // 01:30 EDT the day before, 01:30 EST the day after: the sweep passed the day.
+    expect(await startsOnDayOf(id, new Date('2027-11-06T05:30:00Z'))).toEqual([
+      '2027-11-06T05:30:00.000Z',
+    ])
+    expect(await startsOnDayOf(id, new Date('2027-11-08T06:30:00Z'))).toEqual([
+      '2027-11-08T06:30:00.000Z',
+    ])
+    await lengthen(id)
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
+  })
+
+  it('cancels the row the move put in the repeated hour, and the day stays empty (#504)', async () => {
+    const master = `${MASTER}fallc`
+    const id = await createDaily('Run at 00:30, cancelled', 30, FALL_UNDER_MARK_CREATED_AT)
+    await db.insert(googleEventLinks).values({
+      userId: OWNER,
+      calendarId: CAL,
+      etag: '"e1"',
+      googleEventId: master,
+      kind: 'series',
+      seriesId: id,
+    })
+    await db
+      .update(googleImportCalendars)
+      .set({ syncToken: SEEDED_SYNC_TOKEN })
+      .where(eq(googleImportCalendars.userId, OWNER))
+
+    await moveFirst(id, MS_PER_HOUR)
+    // Postgres read the moved 01:30 as standard time: 01:30 EST.
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual(['2027-11-07T06:30:00.000Z'])
+
+    read.listGoogleEvents.mockResolvedValueOnce({
+      kind: 'events',
+      events: [
+        {
+          id: `${master}_${icalUtc(FALL_SLOT)}`,
+          etag: '"c1"',
+          status: 'cancelled',
+          recurringEventId: master,
+          originalStartTime: { dateTime: '2027-11-07T00:30:00-04:00', timeZone: NEW_YORK },
+        },
+      ] satisfies GoogleEvent[],
+      nextSyncToken: 'token-after-fall-cancel',
+    })
+    read.listGoogleInstances.mockResolvedValue([])
+    expect(await syncGoogleCalendar(OWNER, CAL, new Date())).toMatchObject({ kind: 'synced' })
+
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
+    // A rule edit rebuilds the day at the moved rule's 01:30 EDT: Google's slot skips it.
+    await lengthen(id)
+    expect(await startsOnDayOf(id, FALL_SLOT)).toEqual([])
+  })
+})

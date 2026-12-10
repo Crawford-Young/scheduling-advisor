@@ -20,9 +20,9 @@ export interface SkipSlotRow extends MovedSeries {
 /**
  * Folds the joined rows into each series' skipped slot instants (epoch ms).
  * Google's slots are in Google's frame; a series moved in Cybond since has
- * them moved by its offset on its own wall clock (`movedSeriesSlot`), as the
- * move moved its occurrences and its rule, so each lands where the moved rule
- * generates.
+ * them moved by its offset on its own wall clock, from the rule's own time
+ * (`movedSeriesSlot`), as the move moved its rule, so each lands where the
+ * moved rule generates, a DST night included (#497).
  */
 export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<number>> {
   const slots = new Map<string, Set<number>>()
@@ -56,6 +56,7 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
       exdates: googleEventLinks.exdates,
       originalStartAt: child.originalStartAt,
       timeZone: eventSeries.timeZone,
+      startMinutes: eventSeries.startMinutes,
       importOffsetMin: eventSeries.importOffsetMin,
     })
     .from(googleEventLinks)

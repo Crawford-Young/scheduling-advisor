@@ -593,6 +593,51 @@ describe('planSync: Google changes', () => {
     })
   })
 
+  it('finds the occurrence the move put in the repeated hour of a fall-back night (#504)', () => {
+    // A 00:30 EDT rule moved to 01:30. The move's SQL read 01:30 as standard
+    // time (06:30Z); the moved rule would have generated the first (05:30Z).
+    const id = 'gym0001_20271107T043000Z'
+    const cancelledOn = (startAt: Date) =>
+      planSync(
+        state({
+          items: [
+            {
+              id,
+              etag: '"c"',
+              status: 'cancelled',
+              recurringEventId: 'gym0001',
+              originalStartTime: { dateTime: '2027-11-07T00:30:00-04:00' },
+            },
+          ],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+          ]),
+          series: map([
+            ['s1', seriesRow('s1', { startMinutes: 90, importOffsetMin: 60, timeZone: TZ })],
+          ]),
+          events: map([['mv', event('mv', { seriesId: 's1', startAt })]]),
+        }),
+      )
+
+    expect(cancelledOn(new Date('2027-11-07T06:30:00Z')).eventDeletes).toEqual(['mv'])
+    expect(cancelledOn(new Date('2027-11-07T05:30:00Z')).eventDeletes).toEqual(['mv'])
+  })
+
+  it('removes no occurrence for a cancellation that names no original start', () => {
+    const plan = planSync(
+      state({
+        items: [{ id: 'gym0001_x', etag: '"c"', status: 'cancelled', recurringEventId: 'gym0001' }],
+        links: map<LinkRow>([
+          ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+        ]),
+        series: map([['s1', seriesRow('s1', { importOffsetMin: 60 })]]),
+        events: map([['mv', event('mv', { seriesId: 's1' })]]),
+      }),
+    )
+    expect(plan.eventDeletes).toEqual([])
+    expect(linkOf(plan, 'gym0001_x')).toMatchObject({ kind: 'cancelled', originalStartAt: null })
+  })
+
   it('updates a live override, keeps a fixed slot (suppressed override), and detaches a fixed override', () => {
     const master = link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })
     const item = INCREMENTAL.find((i) => i.id === 'gym0001_20270115T120000Z')!

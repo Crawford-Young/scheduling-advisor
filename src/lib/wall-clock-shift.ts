@@ -2,6 +2,8 @@ import { wallClockToUtc, zonedWallClock } from '@/lib/series-generation'
 
 const MS_PER_SECOND = 1000
 const MS_PER_MINUTE = 60 * MS_PER_SECOND
+const MINUTES_PER_DAY = 24 * 60
+const MS_PER_DAY = MINUTES_PER_DAY * MS_PER_MINUTE
 
 // The wall clock of `instant` in `timeZone`, read as if it were UTC: a pure
 // calendar-and-time number that two readings can be subtracted on.
@@ -20,47 +22,101 @@ export function wallClockShiftSeconds(timeZone: string, from: Date, to: Date): n
   return (wallClockMs(timeZone, to) - wallClockMs(timeZone, from)) / MS_PER_SECOND
 }
 
-/**
- * `instant` moved `minutes` on the wall clock in `timeZone` (#474): the
- * instant whose wall clock there reads `minutes` later, resolved the way
- * generation resolves a slot (`wallClockToUtc`). Saturday 06:00 EST plus a day
- * is Sunday 06:00 EDT, 23 real hours later, as an "All in series" move puts
- * the occurrences. No shift is the instant itself.
- */
-export function shiftOnWallClock(timeZone: string, instant: Date, minutes: number): Date {
-  if (minutes === 0) return instant
-  const moved = new Date(
-    wallClockMs(timeZone, instant) + minutes * MS_PER_MINUTE + instant.getUTCMilliseconds(),
-  )
-  return wallClockToUtc(
-    timeZone,
-    moved.getUTCFullYear(),
-    moved.getUTCMonth(),
-    moved.getUTCDate(),
-    moved.getUTCHours(),
-    moved.getUTCMinutes(),
-    moved.getUTCSeconds(),
-    moved.getUTCMilliseconds(),
-  )
-}
-
 /** The zone a series with none is moved in, as "All in series" moves it. */
 const DEFAULT_SERIES_TIME_ZONE = 'UTC'
 
-/** What `movedSeriesSlot` reads of a series. */
+/** What `movedSeriesSlot` and `movedSeriesStarts` read of a series. */
 export interface MovedSeries {
   readonly timeZone: string | null
+  /** The rule's start, in minutes after local midnight, as moved. */
+  readonly startMinutes: number
   /** Minutes "All in series" moved the series since Google last wrote it (#474). */
   readonly importOffsetMin: number
+}
+
+function mod(n: number, m: number): number {
+  return ((n % m) + m) % m
+}
+
+// A wall clock (as UTC ms) to an instant as generation resolves it
+// (`wallClockToUtc`): a skipped time at the gap's end, a repeated one first.
+function generationInstant(timeZone: string, wall: number): Date {
+  const at = new Date(wall)
+  return wallClockToUtc(
+    timeZone,
+    at.getUTCFullYear(),
+    at.getUTCMonth(),
+    at.getUTCDate(),
+    at.getUTCHours(),
+    at.getUTCMinutes(),
+    at.getUTCSeconds(),
+    at.getUTCMilliseconds(),
+  )
+}
+
+// The offset (ms) of `timeZone` at `instant`: its wall clock minus the instant.
+function offsetMs(timeZone: string, instant: number): number {
+  const whole = Math.floor(instant / MS_PER_SECOND) * MS_PER_SECOND
+  return wallClockMs(timeZone, new Date(whole)) - whole
+}
+
+// A wall clock (as UTC ms) to an instant as Postgres' `timestamp AT TIME ZONE`
+// resolves it: a repeated time on the offset after the change (the second,
+// standard one), a skipped time on the offset before it (an hour later). The
+// offsets a day either side stand for the two sides of a change.
+function postgresInstant(timeZone: string, wall: number): Date {
+  const before = offsetMs(timeZone, wall - MS_PER_DAY)
+  const after = offsetMs(timeZone, wall + MS_PER_DAY)
+  const readings = [wall - before, wall - after].filter(
+    (instant) => wall - instant === offsetMs(timeZone, instant),
+  )
+  return new Date(readings.length > 0 ? Math.max(...readings) : wall - before)
+}
+
+// The wall clock (as UTC ms) Google's `slot` stands for: the rule's own time
+// before the moves when that resolves to the slot on its day (a 02:30 rule
+// stands at 03:00 on a spring-forward day, #497), else the slot's own.
+function ruleWallMs(timeZone: string, series: MovedSeries, slot: Date): number {
+  const own = wallClockMs(timeZone, slot) + slot.getUTCMilliseconds()
+  const ruleMinutes = mod(series.startMinutes - series.importOffsetMin, MINUTES_PER_DAY)
+  const rule = own - mod(own, MS_PER_DAY) + ruleMinutes * MS_PER_MINUTE
+  return generationInstant(timeZone, rule).getTime() === slot.getTime() ? rule : own
 }
 
 /**
  * Where a slot in Google's frame (an imported series' EXDATE, or the original
  * start of a cancelled or overridden instance) stands on a series moved in
- * Cybond since: moved by its `importOffsetMin` on its own wall clock, as the
- * move moved its occurrences and its rule. Both the skipped slots (#474) and
- * a later cancellation's or override's match (#496) read it here.
+ * Cybond since: where the moved rule generates it (#474, #497). Its wall clock
+ * (the rule's own time, even inside a spring-forward gap) moved by the
+ * series' `importOffsetMin`, resolved as generation resolves a slot, in the
+ * series' zone (UTC when it has none). Saturday 06:00 EST plus a day is Sunday
+ * 06:00 EDT, 23 real hours later. The skipped slots (#474) read it here: they
+ * keep generation off a slot.
  */
 export function movedSeriesSlot(series: MovedSeries, slot: Date): Date {
-  return shiftOnWallClock(series.timeZone ?? DEFAULT_SERIES_TIME_ZONE, slot, series.importOffsetMin)
+  if (series.importOffsetMin === 0) return slot
+  const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
+  const shift = series.importOffsetMin * MS_PER_MINUTE
+  return generationInstant(timeZone, ruleWallMs(timeZone, series, slot) + shift)
+}
+
+/**
+ * Every instant the occurrence of Google's `slot` can stand at on a series
+ * moved in Cybond since, for a cancellation's or an override's match (#496):
+ * where the moved rule generates it (`movedSeriesSlot`), and, when it differs,
+ * where the move's SQL put the row that stood at the slot. The SQL reads the
+ * row's own wall clock (03:00 for a 02:30 rule on a spring-forward day) and
+ * resolves the moved one as Postgres does: a repeated time as standard (the
+ * second), a skipped one an hour later (#504, src/server/core/series-edit.ts).
+ * It is the offset applied once: a row an earlier move put in a skipped or
+ * repeated hour and a later move moved again can sit elsewhere (#435).
+ */
+export function movedSeriesStarts(series: MovedSeries, slot: Date): Date[] {
+  const generated = movedSeriesSlot(series, slot)
+  if (series.importOffsetMin === 0) return [generated]
+  const timeZone = series.timeZone ?? DEFAULT_SERIES_TIME_ZONE
+  const wall =
+    wallClockMs(timeZone, slot) + slot.getUTCMilliseconds() + series.importOffsetMin * MS_PER_MINUTE
+  const moved = postgresInstant(timeZone, wall)
+  return moved.getTime() === generated.getTime() ? [generated] : [generated, moved]
 }
