@@ -42,12 +42,98 @@ beforeEach(() => {
 })
 
 describe('SessionReminders', () => {
-  it('keeps a polite live region mounted even with nothing due', async () => {
+  it('keeps a polite live region mounted, with no empty landmark, when nothing is due', async () => {
     fetchDueReminders.mockResolvedValue([])
-    render(<SessionReminders />)
+    const { container } = render(<SessionReminders />)
     await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(1))
-    expect(region()).toHaveAttribute('aria-live', 'polite')
+    expect(container.firstElementChild).toHaveAttribute('aria-live', 'polite')
+    expect(screen.queryByRole('region')).toBeNull()
     expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it('puts the labelled region inside the live region once a reminder shows', async () => {
+    const { container } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    expect(container.firstElementChild).toContainElement(region())
+  })
+
+  it('shows one card at a time, the earliest, with how many more wait', async () => {
+    fetchDueReminders.mockResolvedValue([
+      reminder(),
+      reminder({ id: 'event-2', title: 'Mobility' }),
+      reminder({ id: 'event-3', title: 'Run' }),
+    ])
+    render(<SessionReminders />)
+    expect(await screen.findByText('Strength')).toBeInTheDocument()
+    expect(screen.queryByText('Mobility')).toBeNull()
+    expect(screen.getByText('· +2 more')).toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /^Dismiss reminder/ })).toHaveLength(1)
+  })
+
+  it('moves on to the next card on dismiss, focusing its dismiss button', async () => {
+    fetchDueReminders.mockResolvedValue([
+      reminder(),
+      reminder({ id: 'event-2', title: 'Mobility' }),
+    ])
+    render(<SessionReminders />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }))
+    const next = screen.getByRole('button', { name: 'Dismiss reminder: Mobility' })
+    expect(next).toHaveFocus()
+    expect(screen.queryByText(/more$/)).toBeNull()
+  })
+
+  it('moves focus to main once the last card is dismissed, never to body', async () => {
+    const main = document.createElement('main')
+    document.body.appendChild(main)
+    try {
+      render(<SessionReminders />)
+      await userEvent.click(
+        await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }),
+      )
+      expect(main).toHaveFocus()
+      expect(main).toHaveAttribute('tabindex', '-1')
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('keeps an existing tabindex on main, and does nothing without a main', async () => {
+    const { unmount } = render(<SessionReminders />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Strength' }))
+    expect(document.activeElement?.tagName).not.toBe('MAIN')
+    unmount()
+    const main = document.createElement('main')
+    main.tabIndex = 0
+    document.body.appendChild(main)
+    try {
+      fetchDueReminders.mockResolvedValue([reminder({ id: 'event-9', title: 'Swim' })])
+      render(<SessionReminders />)
+      await userEvent.click(await screen.findByRole('button', { name: 'Dismiss reminder: Swim' }))
+      expect(main).toHaveFocus()
+      expect(main).toHaveAttribute('tabindex', '0')
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('fetches again when the page becomes visible, not when it is hidden', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const state = vi.spyOn(document, 'visibilityState', 'get')
+    try {
+      state.mockReturnValue('hidden')
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+      state.mockReturnValue('visible')
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+    } finally {
+      state.mockRestore()
+    }
   })
 
   it('shows a due reminder linking to its session', async () => {

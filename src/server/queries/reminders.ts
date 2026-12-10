@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNotNull, isNull, lte } from 'drizzle-orm'
+import { and, asc, eq, gt, isNotNull, isNull, lte, sql } from 'drizzle-orm'
 import { auth } from '@/auth'
 import { db } from '@/db'
 import { calendarPrefs, checkIns, events } from '@/db/schema'
@@ -9,8 +9,12 @@ import {
   type DueReminder,
 } from '@/lib/session-reminders'
 
-/** At most this many reminders at once; more would not fit the shell. */
-export const MAX_DUE_REMINDERS = 5
+/**
+ * At most this many rows per read. The shell shows one card at a time, but
+ * rows this device already dismissed still count here (dismissals live only
+ * in the browser), so the cap leaves room for those.
+ */
+export const MAX_DUE_REMINDERS = 10
 
 const MS_PER_MINUTE = 60_000
 
@@ -21,9 +25,10 @@ const MS_PER_MINUTE = 60_000
  *
  * SQL keeps the session user's own rows with the Reminders switch on
  * (`calendar_prefs.reminders_enabled`), pending, timed (not all-day, a
- * start), with a lead time, not ended, starting within the longest lead, and
- * with no check-in (a done or skipped session). `isReminderDue` then applies
- * each row's own window. Reads only; `reminder_sent_at` is left for push.
+ * start), with a lead time, not ended, whose own lead window has opened
+ * (`start_at - lead <= now`, so a row not yet open never takes a slot), and
+ * with no check-in (a done or skipped session). `isReminderDue` re-checks
+ * each row as the pure rule. Reads only; `reminder_sent_at` is left for push.
  */
 export async function getDueReminders(now: Date = new Date()): Promise<readonly DueReminder[]> {
   const session = await auth()
@@ -53,6 +58,7 @@ export async function getDueReminders(now: Date = new Date()): Promise<readonly 
         isNotNull(events.startAt),
         isNotNull(events.remindMinutesBefore),
         lte(events.startAt, horizon),
+        lte(sql`${events.startAt} - ${events.remindMinutesBefore} * interval '1 minute'`, now),
         gt(events.endAt, now),
         isNull(checkIns.id),
       ),

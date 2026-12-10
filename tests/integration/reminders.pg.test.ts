@@ -16,7 +16,7 @@ import { calendarPrefs, events, users } from '@/db/schema'
 import { saveDayCheckInFor } from '@/server/core/check-ins'
 import { deleteEventFor, updateEventFor } from '@/server/core/events'
 import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
-import { getDueReminders } from '@/server/queries/reminders'
+import { MAX_DUE_REMINDERS, getDueReminders } from '@/server/queries/reminders'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '5a000000-0000-4000-8000-00000000005a'
@@ -107,6 +107,15 @@ describe('getDueReminders against Postgres', () => {
     await seedEvent({ startAt: minutesFromNow(-90), endAt: minutesFromNow(-1) })
     await seedEvent({ startAt: minutesFromNow(LEAD + 5) })
     expect(await dueIds()).toEqual([])
+  })
+
+  it('keeps rows whose window has not opened out of the capped list', async () => {
+    // More not-yet-open rows than the cap, all starting before the due one.
+    for (let i = 0; i < MAX_DUE_REMINDERS + 1; i += 1) {
+      await seedEvent({ startAt: minutesFromNow(20), remindMinutesBefore: 0 })
+    }
+    const id = await seedEvent({ startAt: minutesFromNow(25), remindMinutesBefore: 30 })
+    expect(await dueIds()).toEqual([id])
   })
 
   it('shows a moved event at its new time, and drops it once moved out of its window', async () => {

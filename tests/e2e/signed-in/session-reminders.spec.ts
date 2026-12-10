@@ -3,6 +3,7 @@ import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
 import {
   REMINDER_EVENT_TITLE,
+  REMINDER_SECOND_TITLE,
   createSession,
   deleteSession,
   deleteUser,
@@ -17,7 +18,7 @@ import {
 
 // cybond-specs#5 phase A: the in-app session reminder in the app shell. Each
 // test signs in as its OWN fresh user (seedReminderUser: Reminders on, one
-// event starting in 5 minutes with a 10-minute lead), so the reminder never
+// events starting in 5 and 8 minutes with a 10-minute lead), so the reminder never
 // shows on the shared seeded user's pages. Time-sensitive: the zone is pinned.
 const test = base.extend<{ readonly reminderUser: { readonly eventId: string } }>({
   timezoneId: E2E_TIMEZONE,
@@ -49,6 +50,7 @@ const VIEWPORTS = [
 const THEMES = ['light', 'dark'] as const
 const COLD_ROUTE_TIMEOUT_MS = 90_000
 const SETTLE_TIMEOUT_MS = 10_000
+const FIRST_FETCH_TIMEOUT_MS = 30_000
 const DISMISS_NAME = `Dismiss reminder: ${REMINDER_EVENT_TITLE}`
 const OPEN_NAME = `Open session: ${REMINDER_EVENT_TITLE}`
 const MIN_TARGET_PX = 44
@@ -66,8 +68,11 @@ for (const theme of THEMES) {
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
 
       const reminders = page.getByRole('region', { name: 'Session reminders' })
-      await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeVisible()
-      await expect(reminders).toHaveAttribute('aria-live', 'polite')
+      // The first due read may wait on a cold dev compile of the action.
+      await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeVisible({
+        timeout: FIRST_FETCH_TIMEOUT_MS,
+      })
+      await expect(reminders.locator('xpath=..')).toHaveAttribute('aria-live', 'polite')
       const dismiss = reminders.getByRole('button', { name: DISMISS_NAME })
       const box = await dismiss.boundingBox()
       expect(box?.width).toBeGreaterThanOrEqual(MIN_TARGET_PX)
@@ -83,18 +88,40 @@ for (const theme of THEMES) {
         })
       }
 
-      // Retried: a click before hydration does nothing.
+      // One card at a time: the earliest, with the other counted.
+      await expect(reminders.getByText(REMINDER_SECOND_TITLE)).toBeHidden()
+      await expect(reminders.getByText('+1 more')).toBeVisible()
+
+      // Retried: a click before hydration does nothing. Dismiss moves on to
+      // the next card and hands it focus.
       await expect(async () => {
         await dismiss.click()
         await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeHidden({ timeout: 1_000 })
       }).toPass()
+      const next = reminders.getByRole('button', {
+        name: `Dismiss reminder: ${REMINDER_SECOND_TITLE}`,
+      })
+      await expect(next).toBeFocused()
+      await expect(reminders.getByText('+1 more')).toBeHidden()
+      await next.click()
+      await expect(reminders).toBeHidden()
+      await expect(page.locator('main')).toBeFocused()
 
-      // Remembered on this device: a reload and a focus refetch keep it hidden.
+      // Remembered on this device: after a reload, wait for the due read's
+      // answer (a server action POST still naming both events: dismissals
+      // never reach the server), let React render it, then nothing shows.
+      const answered = page.waitForResponse(
+        async (response) =>
+          response.request().headers()['next-action'] !== undefined &&
+          (await response.text()).includes(REMINDER_SECOND_TITLE),
+      )
       await page.reload()
+      await answered
+      await page.evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      )
       await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-      await page.waitForLoadState('networkidle')
-      await expect(reminders.getByText(REMINDER_EVENT_TITLE)).toBeHidden()
+      await expect(page.getByRole('region', { name: 'Session reminders' })).toHaveCount(0)
     })
   }
 }

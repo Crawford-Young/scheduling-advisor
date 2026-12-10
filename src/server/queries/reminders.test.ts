@@ -35,6 +35,11 @@ vi.mock('drizzle-orm', () => ({
   isNull: vi.fn((col: unknown) => ({ op: 'isNull', col })),
   isNotNull: vi.fn((col: unknown) => ({ op: 'isNotNull', col })),
   asc: vi.fn((col: unknown) => ({ op: 'asc', col })),
+  sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
+    op: 'sql',
+    text: strings.join('?'),
+    values,
+  })),
 }))
 
 import { auth } from '@/auth'
@@ -137,6 +142,19 @@ describe('getDueReminders', () => {
       op: 'lte',
       col: 'events.startAt',
       val: new Date(NOW.getTime() + 60 * MS_PER_MINUTE),
+    })
+  })
+
+  it('applies each row’s own lead window in SQL, before the limit', async () => {
+    await getDueReminders(NOW)
+    expect(whereConditions()).toContainEqual({
+      op: 'lte',
+      col: {
+        op: 'sql',
+        text: "? - ? * interval '1 minute'",
+        values: ['events.startAt', 'events.remindMinutesBefore'],
+      },
+      val: NOW,
     })
   })
 
