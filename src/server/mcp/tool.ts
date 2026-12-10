@@ -53,6 +53,12 @@ export interface McpTool {
   readonly scope: McpScope
   /** A write passes through the server's write hooks; a read never does. */
   readonly kind: 'read' | 'write'
+  /**
+   * A read that lists the person's schedule: once it has answered, the
+   * server calls its read hook (`ReadHooks`), which the route uses to refresh
+   * a stale calendar import. Left out by every other tool.
+   */
+  readonly listsSchedule?: true
   readonly annotations: ToolAnnotations
   /** The fixed text a call answers when it fails for a reason that is not the caller's. */
   readonly failure: string
