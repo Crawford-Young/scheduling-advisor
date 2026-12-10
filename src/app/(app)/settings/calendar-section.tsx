@@ -17,6 +17,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
 import { SettingsSection } from './settings-section'
 
 export const WEEKDAYS = [
@@ -34,6 +35,11 @@ const TTL_MAX_DAYS = 365
 const DEFAULT_TTL_DAYS = 30
 
 const SHARE_DETAILS_HELP_ID = 'share-details-by-default-help'
+
+/** A zone name as a person reads it: `America/New_York` shows as `America/New York`. */
+function zoneLabel(zone: string): string {
+  return zone.replaceAll('_', ' ')
+}
 
 export interface DayHours {
   readonly wake: number
@@ -109,9 +115,19 @@ export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
 interface CalendarSectionProps {
   readonly draft: CalendarDraft
   readonly onChange: (next: CalendarDraft) => void
+  /** The stored `users.timezone` draft (#362), empty while unset; it saves through its own action. */
+  readonly timeZone: string
+  readonly timeZoneOptions: readonly string[]
+  readonly onTimeZoneChange: (next: string) => void
 }
 
-export function CalendarSection({ draft, onChange }: CalendarSectionProps): React.JSX.Element {
+export function CalendarSection({
+  draft,
+  onChange,
+  timeZone,
+  timeZoneOptions,
+  onTimeZoneChange,
+}: CalendarSectionProps): React.JSX.Element {
   function update(patch: Partial<CalendarDraft>): void {
     onChange({ ...draft, ...patch })
   }
@@ -119,6 +135,26 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
   return (
     <SettingsSection id="calendar" title="Calendar">
       <div className="divide-border divide-y">
+        <Row
+          label="Time zone"
+          htmlFor="time-zone"
+          description="Connected apps read your days in this zone."
+          trailing={
+            <Select value={timeZone} onValueChange={onTimeZoneChange}>
+              <SelectTrigger id="time-zone" aria-label="Time zone" className="w-44">
+                {/* An unset zone is read as UTC, and shown so. */}
+                <SelectValue placeholder={DEFAULT_USER_TIME_ZONE} />
+              </SelectTrigger>
+              <SelectContent>
+                {timeZoneOptions.map((zone) => (
+                  <SelectItem key={zone} value={zone}>
+                    {zoneLabel(zone)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+        />
         <Row
           label="Default hours"
           htmlFor="day-hours"

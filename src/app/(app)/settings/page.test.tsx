@@ -43,6 +43,7 @@ vi.mock('@/server/queries/google-calendar-connection', () => ({
 }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
+vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 vi.mock('@/server/actions/calendar-prefs', () => ({
   setCalendarWindow: vi.fn(),
   setRemindersEnabled: vi.fn(),
@@ -119,6 +120,25 @@ describe('SettingsPage', () => {
     await renderPage({ massUnit: 'lb', distanceUnit: 'mi' })
     expect(screen.getByRole('combobox', { name: 'Weight unit' })).toHaveTextContent('lb')
     expect(screen.getByRole('combobox', { name: 'Distance unit' })).toHaveTextContent('mi')
+  })
+
+  // #362: the stored users.timezone, not the browser's tz cookie.
+  it('shows the stored time zone in its canonical spelling', async () => {
+    await renderPage({ timezone: 'Asia/Calcutta' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Asia/Kolkata')
+  })
+
+  it.each(['UTC', 'Etc/UTC'])(
+    'shows UTC for the stored %s, the unset default or a chosen UTC',
+    async (timezone) => {
+      await renderPage({ timezone })
+      expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    },
+  )
+
+  it('shows UTC when the stored zone names none', async () => {
+    await renderPage({ timezone: '+02:00' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
   })
 
   it('falls back to kg and km with no user row', async () => {
