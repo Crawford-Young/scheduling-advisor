@@ -1,0 +1,322 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { axe } from 'jest-axe'
+import type { ImportCalendarView } from '@/lib/google-import'
+
+const mockConnectImport = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/google-calendar', () => ({
+  connectGoogleCalendarImport: mockConnectImport,
+}))
+const mockRefreshList = vi.hoisted(() => vi.fn())
+const mockSelect = vi.hoisted(() => vi.fn())
+const mockSyncNow = vi.hoisted(() => vi.fn())
+const mockRestore = vi.hoisted(() => vi.fn())
+vi.mock('@/server/actions/google-import', () => ({
+  refreshGoogleImportCalendars: mockRefreshList,
+  setGoogleImportCalendarSelected: mockSelect,
+  syncGoogleImportNow: mockSyncNow,
+  restoreGoogleImport: mockRestore,
+}))
+const mockRouterRefresh = vi.hoisted(() => vi.fn())
+vi.mock('next/navigation', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('next/navigation')>()),
+  useRouter: () => ({ refresh: mockRouterRefresh }),
+}))
+
+import { redirect } from 'next/navigation'
+import { GoogleImportSection } from '@/app/(app)/settings/google-import-section'
+
+const PRIMARY: ImportCalendarView = {
+  calendarId: 'ada@example.test',
+  summary: 'Ada Lovelace',
+  accessRole: 'owner',
+  isPrimary: true,
+  selected: true,
+  lastSyncedAt: new Date('2026-12-10T15:00:00Z'),
+  lastError: null,
+  lastSummary: { created: 3, updated: 1, removed: 0, fallbackEvents: 0, fallbackMasters: 0 },
+}
+const TEAM: ImportCalendarView = {
+  calendarId: 'team@group.calendar.google.com',
+  summary: 'Team',
+  accessRole: 'writer',
+  isPrimary: false,
+  selected: false,
+  lastSyncedAt: null,
+  lastError: null,
+  lastSummary: null,
+}
+const BROKEN: ImportCalendarView = {
+  ...TEAM,
+  calendarId: 'broken@group.calendar.google.com',
+  summary: 'Broken',
+  selected: true,
+  lastSyncedAt: new Date('2026-12-09T08:00:00Z'),
+  lastError: 'list:GaxiosError',
+}
+const BUSY: ImportCalendarView = {
+  ...TEAM,
+  calendarId: 'busy@group.calendar.google.com',
+  summary: 'Busy times',
+  accessRole: 'freeBusyReader',
+}
+const ROWS = [PRIMARY, TEAM, BROKEN, BUSY] as const
+
+const CLOCK = { timeZone: 'UTC', use24h: false } as const
+const GENERIC_ERROR = 'Something went wrong. Try again.'
+
+function renderSection(
+  calendars: readonly ImportCalendarView[] = ROWS,
+  importAllowed = true,
+): ReturnType<typeof render> {
+  return render(
+    <GoogleImportSection importAllowed={importAllowed} calendars={calendars} {...CLOCK} />,
+  )
+}
+
+function statusLine(): HTMLElement {
+  return screen.getByRole('status')
+}
+
+/** The error a server action's redirect (here, to Google's consent page) rejects with. */
+function redirectError(): unknown {
+  try {
+    redirect('https://accounts.google.com/o/oauth2/v2/auth')
+  } catch (err) {
+    return err
+  }
+}
+
+describe('GoogleImportSection', () => {
+  beforeEach(() => vi.clearAllMocks())
+  afterEach(() => {
+    document.documentElement.className = ''
+  })
+
+  it('is a section anchored at #google-import', () => {
+    renderSection()
+    const section = screen.getByRole('region', { name: 'Import from Google Calendar' })
+    expect(section).toHaveAttribute('id', 'google-import')
+  })
+
+  describe('before the import scopes are granted', () => {
+    it('asks to allow import and sends the person back to this section', async () => {
+      mockConnectImport.mockRejectedValue(redirectError())
+      renderSection([], false)
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Allow import' }))
+      await waitFor(() => expect(mockConnectImport).toHaveBeenCalledWith('/settings#google-import'))
+      // The redirect is rethrown for Next to follow; no failure copy shows.
+      expect(screen.queryByText(GENERIC_ERROR)).not.toBeInTheDocument()
+    })
+
+    it('hides the calendar list even when rows are stored', () => {
+      renderSection(ROWS, false)
+      expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+    })
+
+    it('says so generically when the connect fails', async () => {
+      mockConnectImport.mockRejectedValue(new Error('Too many requests'))
+      renderSection([], false)
+      await userEvent.click(screen.getByRole('button', { name: 'Allow import' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent(GENERIC_ERROR))
+    })
+  })
+
+  describe('with the scopes and no calendars yet', () => {
+    it('loads the calendar list, then refreshes the page', async () => {
+      mockRefreshList.mockResolvedValue({ data: { calendars: 3 } })
+      renderSection([])
+      await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent('Found 3 calendars.'))
+      expect(mockRefreshList).toHaveBeenCalledWith()
+      expect(mockRouterRefresh).toHaveBeenCalled()
+    })
+
+    it("shows the action's refusal", async () => {
+      mockRefreshList.mockResolvedValue({
+        error: 'Allow import from Google Calendar first',
+        code: 'not_connected',
+      })
+      renderSection([])
+      await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+      await waitFor(() =>
+        expect(statusLine()).toHaveTextContent('Allow import from Google Calendar first'),
+      )
+    })
+
+    it('shows a generic error when the action throws', async () => {
+      mockRefreshList.mockRejectedValue(new Error('network'))
+      renderSection([])
+      await userEvent.click(screen.getByRole('button', { name: 'Load calendars' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent(GENERIC_ERROR))
+      expect(mockRouterRefresh).toHaveBeenCalled()
+    })
+  })
+
+  describe('with calendars', () => {
+    it('lists one checkbox per calendar, ticked when selected', () => {
+      renderSection()
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'Team' })).not.toBeChecked()
+      expect(screen.getByRole('checkbox', { name: 'Broken' })).toBeChecked()
+    })
+
+    it('disables a free/busy calendar and says why', () => {
+      renderSection()
+      const busy = screen.getByRole('checkbox', { name: 'Busy times' })
+      expect(busy).toBeDisabled()
+      expect(busy).toHaveAccessibleDescription(
+        "Shows only free and busy times, so its events can't be imported.",
+      )
+    })
+
+    it("describes each calendar's last sync", () => {
+      renderSection()
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
+        'Primary · Synced Dec 10, 2026, 3:00 PM · 3 added, 1 updated',
+      )
+      expect(screen.getByRole('checkbox', { name: 'Team' })).toHaveAccessibleDescription(
+        'Not imported',
+      )
+      expect(screen.getByRole('checkbox', { name: 'Broken' })).toHaveAccessibleDescription(
+        'The last sync failed. Try Sync now.',
+      )
+    })
+
+    it('says a picked calendar has not synced yet, in 24-hour time once it has', () => {
+      render(
+        <GoogleImportSection
+          importAllowed
+          calendars={[
+            { ...TEAM, selected: true },
+            { ...PRIMARY, lastSummary: null },
+          ]}
+          timeZone="UTC"
+          use24h
+        />,
+      )
+      expect(screen.getByRole('checkbox', { name: 'Team' })).toHaveAccessibleDescription(
+        'Not synced yet',
+      )
+      expect(screen.getByRole('checkbox', { name: 'Ada Lovelace' })).toHaveAccessibleDescription(
+        'Primary · Synced Dec 10, 2026, 15:00',
+      )
+    })
+
+    it('picks a calendar on its own save, then refreshes the page', async () => {
+      mockSelect.mockResolvedValue({ data: null })
+      renderSection()
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Team' }))
+      await waitFor(() => expect(mockRouterRefresh).toHaveBeenCalled())
+      expect(mockSelect).toHaveBeenCalledWith({ calendarId: TEAM.calendarId, selected: true })
+      expect(statusLine()).toHaveTextContent('')
+    })
+
+    it('unpicks a calendar', async () => {
+      mockSelect.mockResolvedValue({ data: null })
+      renderSection()
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Ada Lovelace' }))
+      await waitFor(() => expect(mockRouterRefresh).toHaveBeenCalled())
+      expect(mockSelect).toHaveBeenCalledWith({ calendarId: PRIMARY.calendarId, selected: false })
+    })
+
+    it("shows a refused pick's reason", async () => {
+      mockSelect.mockResolvedValue({
+        error: 'Could not save your choice, try again',
+        code: 'failed',
+      })
+      renderSection()
+      await userEvent.click(screen.getByRole('checkbox', { name: 'Team' }))
+      await waitFor(() =>
+        expect(statusLine()).toHaveTextContent('Could not save your choice, try again'),
+      )
+    })
+
+    it('offers Restore only for a calendar that has synced', () => {
+      renderSection()
+      expect(
+        screen.getByRole('button', { name: 'Restore removed events from Ada Lovelace' }),
+      ).toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: 'Restore removed events from Team' }),
+      ).not.toBeInTheDocument()
+    })
+
+    it('restores one calendar and says when the events come back', async () => {
+      mockRestore.mockResolvedValue({ data: null })
+      renderSection()
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Restore removed events from Ada Lovelace' }),
+      )
+      await waitFor(() =>
+        expect(statusLine()).toHaveTextContent(
+          'Events removed from Ada Lovelace come back at the next sync.',
+        ),
+      )
+      expect(mockRestore).toHaveBeenCalledWith({ calendarId: PRIMARY.calendarId })
+      expect(mockRouterRefresh).toHaveBeenCalled()
+    })
+
+    it("shows a refused restore's reason", async () => {
+      mockRestore.mockResolvedValue({ error: 'Restore failed, try again', code: 'failed' })
+      renderSection()
+      await userEvent.click(
+        screen.getByRole('button', { name: 'Restore removed events from Ada Lovelace' }),
+      )
+      await waitFor(() => expect(statusLine()).toHaveTextContent('Restore failed, try again'))
+    })
+
+    it('syncs now and reports the tally', async () => {
+      mockSyncNow.mockResolvedValue({ data: { synced: 2, failed: 1, skipped: 0, lostLease: 0 } })
+      renderSection()
+      await userEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent('2 calendars synced, 1 failed.'))
+      expect(mockSyncNow).toHaveBeenCalledWith()
+      expect(mockRouterRefresh).toHaveBeenCalled()
+    })
+
+    it("shows a refused sync's reason", async () => {
+      mockSyncNow.mockResolvedValue({
+        error: 'Too many requests, try again shortly',
+        code: 'rate_limited',
+      })
+      renderSection()
+      await userEvent.click(screen.getByRole('button', { name: 'Sync now' }))
+      await waitFor(() =>
+        expect(statusLine()).toHaveTextContent('Too many requests, try again shortly'),
+      )
+    })
+
+    it('refreshes the list from Google', async () => {
+      mockRefreshList.mockResolvedValue({ data: { calendars: 1 } })
+      renderSection()
+      await userEvent.click(screen.getByRole('button', { name: 'Refresh list' }))
+      await waitFor(() => expect(statusLine()).toHaveTextContent('Found 1 calendar.'))
+    })
+
+    it('keeps the buttons in one group under the list', () => {
+      renderSection()
+      const list = screen.getByRole('list', { name: 'Google calendars' })
+      expect(within(list).getAllByRole('listitem')).toHaveLength(ROWS.length)
+      expect(within(list).queryByRole('button', { name: 'Sync now' })).not.toBeInTheDocument()
+    })
+  })
+
+  it('has no axe violations in dark and light themes, listed, empty and before consent', async () => {
+    for (const [calendars, allowed] of [
+      [ROWS, true],
+      [[], true],
+      [[], false],
+    ] as const) {
+      const { unmount } = renderSection(calendars, allowed)
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        expect(await axe(document.body)).toHaveNoViolations()
+      }
+      unmount()
+    }
+  })
+})

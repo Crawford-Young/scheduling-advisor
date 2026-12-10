@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
 const mockConnect = vi.hoisted(() => vi.fn())
@@ -112,6 +112,68 @@ describe('IntegrationsSection', () => {
     expect(row).toHaveClass('min-h-12')
     expect(row).toHaveTextContent('Google Calendar')
     expect(row.parentElement).toHaveClass('divide-y')
+  })
+
+  // cybond-specs#44: with imported calendars, Disconnect asks what happens to their events.
+  describe('Disconnect with imported calendars', () => {
+    function openDisconnect(): Promise<void> {
+      render(<IntegrationsSection {...PROPS} status="connected" hasImportedCalendars />)
+      return userEvent.click(screen.getByRole('button', { name: 'Disconnect' }))
+    }
+
+    function dialog(): HTMLElement {
+      return screen.getByRole('alertdialog', { name: 'Disconnect Google Calendar?' })
+    }
+
+    it('asks first and keeps the imported events by default', async () => {
+      mockDisconnect.mockResolvedValue(undefined)
+      await openDisconnect()
+      expect(mockDisconnect).not.toHaveBeenCalled()
+      const choice = within(dialog()).getByRole('radiogroup', { name: 'Imported events' })
+      expect(within(choice).getByRole('radio', { name: 'Keep them in Cybond' })).toBeChecked()
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(mockRefresh).toHaveBeenCalled())
+      expect(mockDisconnect).toHaveBeenCalledWith({ imported: 'keep' })
+    })
+
+    it('removes the upcoming imported events when chosen, keeping fixed and past ones', async () => {
+      mockDisconnect.mockResolvedValue(undefined)
+      await openDisconnect()
+      const remove = within(dialog()).getByRole('radio', { name: 'Remove upcoming ones' })
+      expect(remove).toHaveAccessibleDescription(
+        'Events you marked fixed, or that already happened, stay.',
+      )
+      await userEvent.click(remove)
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(mockDisconnect).toHaveBeenCalledWith({ imported: 'remove' }))
+    })
+
+    it('does nothing on Cancel', async () => {
+      await openDisconnect()
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Cancel' }))
+      expect(mockDisconnect).not.toHaveBeenCalled()
+    })
+
+    it('toasts a generic error when the disconnect fails, then refreshes', async () => {
+      mockDisconnect.mockRejectedValue(new Error('db down'))
+      await openDisconnect()
+      await userEvent.click(within(dialog()).getByRole('button', { name: 'Disconnect' }))
+      await waitFor(() => expect(mockToastError).toHaveBeenCalledWith(DISCONNECT_ERROR))
+      expect(mockRefresh).toHaveBeenCalled()
+    })
+
+    it('has no axe violations with the dialog open, in dark and light themes', async () => {
+      await openDisconnect()
+      const { axe } = await import('jest-axe')
+      for (const theme of ['dark', 'light']) {
+        document.documentElement.className = theme
+        // Radix's focus-guard sentinels are aria-hidden + tabindex=0 by design.
+        expect(
+          await axe(document.body, { rules: { 'aria-hidden-focus': { enabled: false } } }),
+        ).toHaveNoViolations()
+      }
+      document.documentElement.className = ''
+    })
   })
 
   it('axe clean', async () => {

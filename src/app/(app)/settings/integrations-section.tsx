@@ -1,13 +1,30 @@
 'use client'
 import * as React from 'react'
-import { useTransition } from 'react'
+import { useId, useState, useTransition } from 'react'
 import { unstable_rethrow, useRouter } from 'next/navigation'
-import { Button, toast } from '@/lib/ui'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+  Button,
+  Label,
+  RadioGroup,
+  RadioGroupItem,
+  toast,
+} from '@/lib/ui'
 import { Row } from '@/components/ui-shims/row'
 import { InstallAppRow } from '@/components/install/install-app-row'
 import { RemindersRow } from '@/components/reminders/reminders-row'
 import { connectGoogleCalendar, disconnectGoogleCalendar } from '@/server/actions/google-calendar'
 import type { CalendarConnectionStatus } from '@/server/queries/google-calendar-connection'
+import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
+import type { ImportDisconnectMode } from '@/lib/google-import'
 import { SettingsSection } from './settings-section'
 
 // Generic on purpose: an action's own error text never reaches the page.
@@ -18,12 +35,15 @@ interface IntegrationsSectionProps {
   readonly status: CalendarConnectionStatus
   readonly remindersEnabled: boolean
   readonly vapidPublicKey: string
+  /** The person has Google calendars in the import picker: Disconnect asks about their events. */
+  readonly hasImportedCalendars?: boolean
 }
 
 export function IntegrationsSection({
   status,
   remindersEnabled,
   vapidPublicKey,
+  hasImportedCalendars = false,
 }: IntegrationsSectionProps): React.JSX.Element {
   const router = useRouter()
   const [isPending, startTransition] = useTransition()
@@ -42,10 +62,10 @@ export function IntegrationsSection({
     })
   }
 
-  function handleDisconnect(): void {
+  function handleDisconnect(imported?: ImportDisconnectMode): void {
     startTransition(async () => {
       try {
-        await disconnectGoogleCalendar()
+        await (imported ? disconnectGoogleCalendar({ imported }) : disconnectGoogleCalendar())
       } catch {
         toast.error(DISCONNECT_ERROR)
       }
@@ -63,9 +83,13 @@ export function IntegrationsSection({
           description={`${connected ? 'Connected' : 'Not connected'}. Cy uses your Google Calendar to add events you accept.`}
           trailing={
             connected ? (
-              <Button variant="outline" onClick={handleDisconnect} disabled={isPending}>
-                Disconnect
-              </Button>
+              hasImportedCalendars ? (
+                <DisconnectWithImport onDisconnect={handleDisconnect} disabled={isPending} />
+              ) : (
+                <Button variant="outline" onClick={() => handleDisconnect()} disabled={isPending}>
+                  Disconnect
+                </Button>
+              )
             ) : (
               <Button onClick={handleConnect} disabled={isPending}>
                 Connect
@@ -77,5 +101,73 @@ export function IntegrationsSection({
         <RemindersRow initialEnabled={remindersEnabled} vapidPublicKey={vapidPublicKey} />
       </div>
     </SettingsSection>
+  )
+}
+
+interface DisconnectWithImportProps {
+  readonly onDisconnect: (imported: ImportDisconnectMode) => void
+  readonly disabled: boolean
+}
+
+/** Disconnect for a person importing from Google: keep (the default) or remove its events. */
+function DisconnectWithImport({
+  onDisconnect,
+  disabled,
+}: DisconnectWithImportProps): React.JSX.Element {
+  const id = useId()
+  const [imported, setImported] = useState<ImportDisconnectMode>('keep')
+  return (
+    <AlertDialog onOpenChange={(open) => (open ? setImported('keep') : undefined)}>
+      <AlertDialogTrigger asChild>
+        <Button variant="outline" disabled={disabled}>
+          Disconnect
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent className={DIALOG_GUTTER_CLASS}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Disconnect Google Calendar?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Cy stops adding events to Google, and nothing more is imported from it.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <div className="space-y-2">
+          <p id={`${id}-label`} className="text-foreground text-sm font-medium">
+            Imported events
+          </p>
+          <RadioGroup
+            aria-labelledby={`${id}-label`}
+            value={imported}
+            onValueChange={(value) => setImported(value === 'remove' ? 'remove' : 'keep')}
+          >
+            <div className="flex items-center gap-2">
+              <RadioGroupItem id={`${id}-keep`} value="keep" />
+              <Label htmlFor={`${id}-keep`} className="flex min-h-10 items-center">
+                Keep them in Cybond
+              </Label>
+            </div>
+            <div className="flex items-start gap-2">
+              <RadioGroupItem
+                id={`${id}-remove`}
+                value="remove"
+                aria-describedby={`${id}-remove-note`}
+                className="mt-3"
+              />
+              <div>
+                <Label htmlFor={`${id}-remove`} className="flex min-h-10 items-center">
+                  Remove upcoming ones
+                </Label>
+                <p id={`${id}-remove-note`} className="text-muted-foreground text-xs">
+                  Events you marked fixed, or that already happened, stay.
+                </p>
+              </div>
+            </div>
+          </RadioGroup>
+        </div>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogAction onClick={() => onDisconnect(imported)}>Disconnect</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
   )
 }
