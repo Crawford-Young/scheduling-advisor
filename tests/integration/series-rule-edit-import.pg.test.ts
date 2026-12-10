@@ -504,13 +504,14 @@ describe('the kept count of an imported series (#481)', () => {
         planted(seeded.id, 'Fixed itself', 2, { userId: OWNER, status: 'pending', fixed: true }),
       )
       .returning({ id: events.id })
-    await db
+    const [, , notMine] = await db
       .insert(events)
       .values([
         planted(seeded.id, 'Free', 3, { userId: OWNER, status: 'pending', fixed: false }),
         planted(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed', fixed: true }),
         planted(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending', fixed: true }),
       ])
+      .returning({ id: events.id })
 
     // The override (linked and fixed) and the fixed one: two rows kept.
     expect(await countKeptFixedOccurrencesFor(OWNER, { id: seeded.id, kind: 'edit' })).toEqual({
@@ -521,9 +522,10 @@ describe('the kept count of an imported series (#481)', () => {
     const kept = (await upcomingOf(seeded.id)).filter(
       (row) => lengthMinutes(row) === OLD_DURATION_MIN,
     )
-    const keptIds = kept.map((row) => row.id)
-    expect(keptIds).toContain(seeded.overrideId)
-    expect(keptIds).toContain(ownFixed!.id)
+    // Exactly those two of the owner's, plus another person's row the edit never touches.
+    expect(kept.map((row) => row.id).sort()).toEqual(
+      [seeded.overrideId, ownFixed!.id, notMine!.id].sort(),
+    )
   })
 
   it('counts an un-fixed linked row, and only the linked ones when the series is fixed', async () => {
