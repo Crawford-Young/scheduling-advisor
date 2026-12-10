@@ -15,6 +15,8 @@ const getActiveSignupDealMock = vi.fn()
 const getDayReflectionMock = vi.fn()
 const getDayNoteMock = vi.fn()
 const getViewerTimeZoneMock = vi.fn()
+const getMyTemplatesMock = vi.fn()
+const saveEventAsTemplateMock = vi.hoisted(() => vi.fn())
 
 vi.mock('react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('react')>()
@@ -99,6 +101,14 @@ vi.mock('@/server/viewer-zone', () => ({
   getViewerTimeZone: () => getViewerTimeZoneMock(),
 }))
 
+vi.mock('@/server/queries/event-templates', () => ({
+  getMyTemplates: () => getMyTemplatesMock(),
+}))
+
+vi.mock('@/server/actions/event-templates', () => ({
+  saveEventAsTemplate: saveEventAsTemplateMock,
+}))
+
 vi.mock('@/components/calendar/check-in-prompt', () => ({
   CheckInPrompt: (props: Record<string, unknown>) => (
     <div data-testid="check-in-prompt" data-props={JSON.stringify(props)} />
@@ -136,6 +146,8 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     sessionSummaries,
     detailViews,
     shareDetailsByDefault,
+    myTemplates,
+    saveEventAsTemplate,
     ...rest
   }: {
     view?: string
@@ -144,9 +156,13 @@ vi.mock('@/components/calendar/calendar-client', () => ({
     events: readonly MockClientEvent[]
     sessionSummaries?: Readonly<Record<string, string>>
     detailViews?: Readonly<Record<string, readonly unknown[]>>
+    myTemplates?: readonly { readonly name: string }[]
+    saveEventAsTemplate?: unknown
   }) => (
     <div
       data-testid="calendar-client"
+      data-my-templates={JSON.stringify(myTemplates?.map((t) => t.name) ?? null)}
+      data-save-is-the-action={String(saveEventAsTemplate === saveEventAsTemplateMock)}
       data-session-summaries={JSON.stringify(sessionSummaries ?? null)}
       data-detail-views={JSON.stringify(detailViews ?? null)}
       data-event-details={JSON.stringify(events.map((e) => e.details ?? null))}
@@ -208,6 +224,22 @@ describe('CalendarPage', () => {
     getDayReflectionMock.mockReset().mockResolvedValue(null)
     getDayNoteMock.mockReset().mockResolvedValue(null)
     getViewerTimeZoneMock.mockReset().mockResolvedValue('America/New_York')
+    getMyTemplatesMock.mockReset().mockResolvedValue([])
+  })
+
+  // cybond-specs#31: My templates reach both calendar dialogs, and Save as
+  // template is the server action itself, handed down as a prop.
+  it("passes the owner's templates and the save action to the calendar", async () => {
+    getMyTemplatesMock.mockResolvedValue([{ id: 't1', name: 'Leg day' }])
+    const { getByTestId } = render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-my-templates', '["Leg day"]')
+    expect(getByTestId('calendar-client')).toHaveAttribute('data-save-is-the-action', 'true')
+  })
+
+  it('reads no templates for the first run (slice 1 offers them in the calendar only)', async () => {
+    getPendingFirstRunMock.mockResolvedValue({ name: 'A' })
+    render(await CalendarPage({ searchParams: Promise.resolve({}) }))
+    expect(getMyTemplatesMock).not.toHaveBeenCalled()
   })
 
   it('sweeps TTL then generation before reading events', async () => {

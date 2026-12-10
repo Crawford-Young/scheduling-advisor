@@ -59,6 +59,12 @@ vi.mock('@/server/oauth/store', () => ({
 }))
 vi.mock('@/server/actions/oauth-connections', () => ({ revokeConnection: vi.fn() }))
 vi.mock('@/server/viewer-zone', () => ({ getViewerTimeZone: async () => 'America/Los_Angeles' }))
+const getMyTemplatesMock = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []))
+vi.mock('@/server/queries/event-templates', () => ({ getMyTemplates: () => getMyTemplatesMock() }))
+vi.mock('@/server/actions/event-templates', () => ({
+  renameTemplate: vi.fn(),
+  deleteTemplate: vi.fn(),
+}))
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -155,7 +161,7 @@ describe('SettingsPage', () => {
 
   it('titles each section one level under the page heading', async () => {
     await renderPage()
-    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps']) {
+    for (const name of ['Profile', 'Calendar', 'Integrations', 'Connected apps', 'My templates']) {
       expect(screen.getByRole('heading', { level: 2, name })).toBeInTheDocument()
     }
   })
@@ -191,6 +197,24 @@ describe('SettingsPage', () => {
     const section = document.getElementById('connected-apps') as HTMLElement
     expect(section).toHaveTextContent('Claude')
     expect(section).toHaveTextContent('Connected Nov 30, 2026')
+    expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
+  })
+
+  // cybond-specs#31: rename and delete save on their own, outside the sticky Save.
+  it("lists the session user's own templates", async () => {
+    getMyTemplatesMock.mockResolvedValueOnce([
+      {
+        id: '0b000000-0000-4000-8000-00000000000b',
+        name: 'Leg day',
+        title: 'Legs',
+        durationMinutes: 60,
+        color: null,
+        details: [],
+      },
+    ])
+    await renderPage()
+    const section = document.getElementById('templates') as HTMLElement
+    expect(within(section).getByRole('button', { name: 'Rename Leg day' })).toBeInTheDocument()
     expect(screen.queryByRole('group', { name: 'Unsaved changes' })).toBeNull()
   })
 

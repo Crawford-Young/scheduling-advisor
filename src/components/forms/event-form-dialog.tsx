@@ -37,7 +37,9 @@ import { keptFixedLine } from '@/lib/kept-fixed-line'
 import { cn } from '@/lib/utils'
 import { DIALOG_GUTTER_CLASS } from '@/lib/dialog-gutter'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
+import { templateEndTime, type EventTemplate, type SaveTemplateResult } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
+import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
 
@@ -179,6 +181,18 @@ export interface EventFormDialogProps {
    * its count is loading or failed.
    */
   readonly keptFixedCount?: number
+  /**
+   * The person's own templates (cybond-specs#31), listed above the built-in
+   * four in "Add from template". Picking one fills title, duration, color and
+   * fresh-id blocks; nothing is written until Save.
+   */
+  readonly myTemplates?: readonly EventTemplate[]
+  /**
+   * Saves the STORED event as a template under the given name ("Save as
+   * template", edit mode only); the caller binds the event id. Omit it for an
+   * event not yet saved: the action re-reads the event by id.
+   */
+  readonly onSaveAsTemplate?: (name: string) => Promise<SaveTemplateResult>
 }
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -534,6 +548,8 @@ export function EventFormDialog({
   defaultVisibility,
   shareDetailsByDefault = false,
   keptFixedCount = 0,
+  myTemplates,
+  onSaveAsTemplate,
 }: EventFormDialogProps): React.JSX.Element {
   const [title, setTitle] = React.useState(initialValues?.title ?? '')
 
@@ -612,6 +628,18 @@ export function EventFormDialog({
     setDetails(next)
     // Any edit hides a stale error: it named the list as it was at the failed save.
     setDetailsError(null)
+  }
+
+  /** A picked template of mine: its blocks were appended by the editor; fill the rest. */
+  function applyTemplate(template: EventTemplate): void {
+    setTitle(template.title)
+    setColor((template.color as CalendarEventColor | null) ?? DEFAULT_COLOR)
+    // An all-day event keeps its whole day; a timed one takes the template's length,
+    // unless it is stored fixed and Fixed is still on: Save then sends no time, so
+    // the read-only fields keep showing the stored one.
+    if (!allDay && !(storedFixed && fixed)) {
+      setEndTime(templateEndTime(startTime, template.durationMinutes))
+    }
   }
 
   function handleTargetChange(value: number | undefined): void {
@@ -1274,7 +1302,13 @@ export function EventFormDialog({
           error={detailsError}
           sharedSeed={shareDetailsByDefault}
           sharingHintId={sharingDisabledHintId}
+          myTemplates={myTemplates}
+          onApplyTemplate={applyTemplate}
         />
+
+        {mode === 'edit' && onSaveAsTemplate !== undefined && (
+          <SaveAsTemplate onSave={onSaveAsTemplate} defaultName={initialValues?.title ?? ''} />
+        )}
       </div>
     </FormDialog>
   )
