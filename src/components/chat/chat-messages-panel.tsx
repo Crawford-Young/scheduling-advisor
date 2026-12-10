@@ -1,5 +1,6 @@
 'use client'
 import * as React from 'react'
+import Link from 'next/link'
 import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { Send } from 'lucide-react'
@@ -50,11 +51,14 @@ const RETRY_LABEL = 'Retry'
 // the caller's): a Retry resends the same request and fails the same way (#383).
 const HTTP_BAD_REQUEST = 400
 const HTTP_FORBIDDEN = 403
+// Out of tokens: the balance gate answers this until the balance changes (#464).
+const HTTP_PAYMENT_REQUIRED = 402
 
-/** The one way on an error row offers in place of Retry. */
+/** The one way on an error row offers in place of Retry: a click handler or a link. */
 interface RecoveryAction {
   readonly label: string
-  readonly run: () => void
+  readonly run?: () => void
+  readonly href?: string
 }
 
 /** What the error row says and the one way on it offers; no `action` means Retry. */
@@ -85,11 +89,19 @@ const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   action: { label: 'Sign in again', run: signInAgain },
 }
 
+/** Same wording and destination as the zero-balance composer in `ChatSurface`. */
+const OUT_OF_TOKENS_RECOVERY: ErrorRecovery = {
+  message: "You're out of tokens.",
+  action: { label: 'Get tokens', href: '/tokens' },
+}
+
 function recoveryFor(error: Error): ErrorRecovery {
   if (!APICallError.isInstance(error)) return RETRY_RECOVERY
   switch (error.statusCode) {
     case HTTP_UNAUTHORIZED:
       return SIGNED_OUT_RECOVERY
+    case HTTP_PAYMENT_REQUIRED:
+      return OUT_OF_TOKENS_RECOVERY
     case HTTP_BAD_REQUEST:
     case HTTP_FORBIDDEN:
       return REFUSED_RECOVERY
@@ -274,14 +286,21 @@ export function ChatMessagesPanel({
               <p role="alert" className="text-destructive-text text-sm">
                 {recovery.message}
               </p>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={recovery.action?.run ?? onRetry}
-              >
-                {recovery.action?.label ?? RETRY_LABEL}
-              </Button>
+              {recovery.action?.href ? (
+                <Button asChild variant="ghost" size="sm">
+                  <Link href={recovery.action.href}>{recovery.action.label}</Link>
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  // Bare calls: the click event must never reach regenerate (#486).
+                  onClick={() => (recovery.action?.run ?? onRetry)?.()}
+                >
+                  {recovery.action?.label ?? RETRY_LABEL}
+                </Button>
+              )}
             </div>
           </div>
         ) : (

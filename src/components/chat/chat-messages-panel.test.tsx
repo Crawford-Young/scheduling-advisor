@@ -1,3 +1,4 @@
+import { isValidElement } from 'react'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
@@ -34,9 +35,13 @@ vi.mock('@/lib/ui', () => ({
   }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) => (
     <textarea value={value} onChange={onChange} onKeyDown={onKeyDown} {...rest} />
   ),
-  Button: ({ children, ...rest }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-    <button {...rest}>{children}</button>
-  ),
+  // Like the real Button, `asChild` renders the one child element instead of a <button>.
+  Button: ({
+    children,
+    asChild,
+    ...rest
+  }: React.ButtonHTMLAttributes<HTMLButtonElement> & { readonly asChild?: boolean }) =>
+    asChild && isValidElement(children) ? children : <button {...rest}>{children}</button>,
 }))
 
 let capturedRendererProps: Record<string, unknown> | undefined
@@ -403,6 +408,35 @@ describe('ChatMessagesPanel', () => {
       } finally {
         reload.mockRestore()
       }
+    })
+
+    // #464: a 402 (out of tokens) fails every Retry until the balance changes, so the
+    // row points at /tokens, the same destination as the zero-balance composer.
+    it('offers a Get tokens link, not Retry, after a 402, and passes no click to onRetry', async () => {
+      const onRetry = vi.fn()
+      const { container } = render(
+        <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(402)} onRetry={onRetry} />,
+      )
+      expect(screen.getByRole('alert')).toHaveTextContent("You're out of tokens.")
+      expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Get tokens' })).toHaveAttribute('href', '/tokens')
+      expect(onRetry).not.toHaveBeenCalled()
+      expect(await axe(container)).toHaveNoViolations()
+    })
+
+    // #486: Retry is wired bare, so the click event is never passed to regenerate.
+    it('calls onRetry with no arguments when Retry is clicked', () => {
+      const onRetry = vi.fn()
+      render(
+        <ChatMessagesPanel
+          messages={[]}
+          {...noopFns}
+          error={new Error('boom')}
+          onRetry={onRetry}
+        />,
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+      expect(onRetry).toHaveBeenCalledExactlyOnceWith()
     })
 
     it.each([
