@@ -31,7 +31,7 @@ export interface GuardedGenerationResult {
 
 /**
  * The series row is still the one the sweep read (#386): same `updated_at`,
- * which every series write stamps, and same mark. Both are compared to the
+ * which every series write but a mark-only claim stamps (#529), and same mark. Both are compared to the
  * millisecond, because a `Date` read back holds no more: a row stamped by
  * Postgres's own `now()` carries microseconds and would otherwise never match.
  */
