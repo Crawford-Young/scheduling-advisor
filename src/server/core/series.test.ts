@@ -206,6 +206,34 @@ describe('createDaySeriesFor', () => {
     )
     expect(mockAuth).not.toHaveBeenCalled()
   })
+
+  // #244: the row is visible to a concurrent calendar sweep from its INSERT on. A
+  // mark at the anchor lets that sweep generate the same span in parallel (both
+  // read "none yet", both insert: six rows for three days). So it is inserted
+  // already marked through `until`, and only its own generation starts at the anchor.
+  it('inserts the series marked through until, so a concurrent sweep generates nothing', async () => {
+    const row = seriesRow({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createDaySeriesFor(USER_B, {
+      title: 'Span',
+      weekdays: [1, 2, 3],
+      startMinutes: 540,
+      durationMin: 60,
+      timeZone: 'America/New_York',
+      anchorStartAt: '2026-01-05T14:00:00.000Z',
+      until: '2026-01-08T04:59:59.999Z',
+    })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-05T13:59:00.000Z') }),
+      expect.any(Date),
+      { from: new Date('2026-01-05T14:00:00.000Z'), to: new Date('2026-01-08T05:00:00.000Z') },
+    )
+  })
 })
 
 describe('updateSeriesFor', () => {

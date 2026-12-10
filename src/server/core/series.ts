@@ -167,6 +167,7 @@ async function insertSeries(
   userId: string,
   data: CreateSeries,
   anchor: Date | null,
+  generatedThrough: Date | null = anchor ? anchorMark(anchor) : null,
 ): Promise<SeriesRow | undefined> {
   // Omitted visibility / location / description flags follow the caller's
   // calendarPrefs (cybond-specs#8), shared with createEvent and createEvents.
@@ -199,7 +200,7 @@ async function insertSeries(
       timeZone: data.timeZone ?? null,
       until: data.until ?? null,
       startsAt: anchor,
-      generatedThrough: anchor ? anchorMark(anchor) : null,
+      generatedThrough,
     })
     .returning()
   return series
@@ -239,14 +240,23 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
 
   const { anchorStartAt, ...rule } = parsed.data
 
-  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorStartAt)
+  // The row is visible to the calendar's sweep from its INSERT on. Marked at the
+  // anchor, that sweep would generate this span while we do, and both would
+  // insert it (#244: six rows for three days). So it is stored already marked
+  // through `until` (the sweep finds nothing after it) and only this call, given
+  // the anchor mark below, generates the span.
+  const series = await insertSeries(userId, { ...rule, freq: 'weekly' }, anchorStartAt, rule.until)
   if (!series) return { error: 'Insert failed' }
 
   // `to` is exclusive and `until` inclusive: one past `until` covers the last day.
-  await generateEventsForSeries(series, new Date(), {
-    from: anchorStartAt,
-    to: new Date(rule.until.getTime() + 1),
-  })
+  await generateEventsForSeries(
+    { ...series, generatedThrough: anchorMark(anchorStartAt) },
+    new Date(),
+    {
+      from: anchorStartAt,
+      to: new Date(rule.until.getTime() + 1),
+    },
+  )
 
   revalidatePath('/calendar')
   revalidatePath('/events')

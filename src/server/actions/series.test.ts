@@ -493,7 +493,9 @@ describe('createDaySeries', () => {
         // The first dragged start is stored, so a rule edit never regenerates
         // before it (#202).
         startsAt: new Date(DAY_ANCHOR),
-        generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000),
+        // Stored already marked through `until`, so a concurrent calendar sweep
+        // generates nothing beside this call's own generation (#244).
+        generatedThrough: new Date(DAY_UNTIL),
       }),
     )
     const values = mockInsertValues.mock.calls[0]![0] as Record<string, unknown>
@@ -509,10 +511,12 @@ describe('createDaySeries', () => {
 
     await createDaySeries(VALID_DAY_SERIES)
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date), {
-      from: new Date(DAY_ANCHOR),
-      to: new Date(Date.parse(DAY_UNTIL) + 1),
-    })
+    // Generated with the mark at the anchor, though stored marked through `until`.
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000) },
+      expect.any(Date),
+      { from: new Date(DAY_ANCHOR), to: new Date(Date.parse(DAY_UNTIL) + 1) },
+    )
   })
 
   it('follows calendarPrefs.defaultVisibility when visibility is omitted', async () => {
