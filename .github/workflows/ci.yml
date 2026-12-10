@@ -114,7 +114,21 @@ jobs:
       - run: just e2e --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
-          AUTH_SECRET: ${{ secrets.AUTH_SECRET || 'playwright-test-secret-at-least-32-chars-long' }}
+          # A placeholder only, never a repo secret: this repo is public and the
+          # failure artifact below uploads the browser's report and traces.
+          AUTH_SECRET: playwright-test-secret-at-least-32-chars-long
+      # Failure only, unique per shard, one week. Playwright's HTML report
+      # (reporter 'html' -> playwright-report/) and its output directory
+      # (default test-results/, where traces from trace 'on-first-retry' land).
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: playwright-e2e-shard-${{ matrix.shard }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Branch protection requires a check named exactly `e2e`. This job is that
   # check: it runs even when a job it needs failed, was cancelled or was
