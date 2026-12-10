@@ -30,7 +30,8 @@ async function waitForShim(shim: ChildProcess): Promise<void> {
 
 /**
  * Stops the shim and answers once its process has gone, so the port is free:
- * the e2e run starts its own shim on the same port right after this suite.
+ * a later run on the same machine (a local `just integration` then `just e2e`)
+ * starts its own shim on this port. In CI each job has its own container.
  */
 function stopped(shim: ChildProcess): Promise<void> {
   if (shim.exitCode !== null || shim.signalCode !== null) return Promise.resolve()

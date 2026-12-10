@@ -35,7 +35,7 @@ jobs:
     # Same container and service as the browser shards, so E2E_PG_URL names
     # host `postgres` here too.
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
     services:
       postgres:
         image: postgres:16
@@ -80,7 +80,7 @@ jobs:
     # @playwright/test version in package.json, which is pinned exactly so a
     # lockfile refresh cannot move it past the image.
     container:
-      image: mcr.microsoft.com/playwright:v1.65.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
     # Database for the signed-in Playwright project, one per shard: every
     # shard wipes, migrates and seeds its own. The job runs in a container, so
     # the service is reached by its name on the job network (`postgres:5432`),
@@ -129,10 +129,7 @@ jobs:
     steps:
       - name: Require the integration job and every e2e shard
         env:
-          INTEGRATION_RESULT: ${{ needs.integration.result }}
-          SHARDS_RESULT: ${{ needs.e2e-shard.result }}
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          echo "integration: $INTEGRATION_RESULT"
-          echo "e2e-shard: $SHARDS_RESULT"
-          test "$INTEGRATION_RESULT" = success
-          test "$SHARDS_RESULT" = success
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
