@@ -123,6 +123,7 @@ import { reportError } from '@/lib/report-error'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import { events, eventSeries, calendarPrefs } from '@/db/schema'
 import { eq, exists, gt, or } from 'drizzle-orm'
+import { SERIES_STAMP } from '@/server/series-stamp'
 
 const OCCURRENCES_UPDATE_ERROR =
   "Couldn't update this series' upcoming events. Save again to retry."
@@ -648,7 +649,9 @@ describe('updateSeries', () => {
 
     const result = await updateSeries({ id: VALID_ID, title: 'Renamed' })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(expect.objectContaining({ title: 'Renamed' }))
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ title: 'Renamed', updatedAt: SERIES_STAMP }),
+    )
     expect(mockUpdateSet).toHaveBeenCalledWith(
       expect.not.objectContaining({ generatedThrough: expect.anything() }),
     )
@@ -825,7 +828,7 @@ describe('updateSeries', () => {
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
         fixed: false,
-        updatedAt: expect.any(Date),
+        updatedAt: SERIES_STAMP,
       })
       const revertArgs = whereArgs(2)
       expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.id, val: VALID_ID })
@@ -859,7 +862,7 @@ describe('updateSeries', () => {
       expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
         fixed: true,
-        updatedAt: expect.any(Date),
+        updatedAt: SERIES_STAMP,
       })
     })
   })
@@ -995,7 +998,7 @@ describe('updateSeries', () => {
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
       expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
         remindMinutesBefore: 10,
-        updatedAt: expect.any(Date),
+        updatedAt: SERIES_STAMP,
       })
     })
 

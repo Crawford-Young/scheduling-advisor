@@ -845,7 +845,8 @@ describe('the batch', () => {
     expect(statements.map((sql) => sql.split(' where ')[0]!.split(' (')[0])).toEqual([
       'with "guard" as',
       'insert into "event_series"',
-      'update "event_series" set "title" = ?',
+      // The stamp moves on monotonically, as every series write's does (#473).
+      `update "event_series" set "title" = ?, "updated_at" = greatest(now() at time zone 'utc', "event_series"."updated_at" + interval '1 millisecond')`,
       'delete from "events"',
       'delete from "events"',
       'insert into "events"',

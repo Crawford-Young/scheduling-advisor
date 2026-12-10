@@ -30,6 +30,8 @@ vi.mock('@/lib/redis', () => ({
   ratelimit: { limit: vi.fn().mockResolvedValue({ success: true }) },
 }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+// The series stamp's SQL needs the real `sql`, which the drizzle mock above leaves out (#473).
+vi.mock('@/server/series-stamp', () => ({ SERIES_STAMP: { op: 'seriesStamp' } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/db', () => ({
   db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },

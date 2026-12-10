@@ -16,6 +16,7 @@ import { shiftSeriesRule } from '@/lib/series-rule-shift'
 import { wallClockShiftSeconds } from '@/lib/wall-clock-shift'
 import type { WriteOptions } from '@/server/core/events'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { SERIES_STAMP } from '@/server/series-stamp'
 
 // The "All in series" occurrence edit core (cybond-specs#37,
 // docs/agents/mcp-core.md). A PLAIN module, never 'use server' and never
@@ -245,7 +246,7 @@ export async function updateSeriesOccurrencesFor(
       // read the old row before it fails its guarded claim on the new
       // `updated_at`, and one that claimed it first has committed its rows
       // before the occurrences' UPDATE reads, so they move with the rest.
-      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: now })
+      const write = db.update(eventSeries).set({ ...seriesValues, updatedAt: SERIES_STAMP })
       if (guarded) {
         const [written, moved] = await db.batch([
           write.where(seriesWritable).returning({ id: eventSeries.id }),

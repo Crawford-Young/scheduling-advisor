@@ -475,7 +475,7 @@ export function planSync(state: SyncState): SyncPlan {
     if (series.fixed) return false
     if (series.until !== null && series.until.getTime() <= now.getTime()) return true
     clearSeries(series.id)
-    plan.seriesUpdates.push({ id: series.id, fields: { until: now, updatedAt: now } })
+    plan.seriesUpdates.push({ id: series.id, fields: { until: now } })
     counts.removed++
     return true
   }
@@ -676,7 +676,7 @@ export function planSync(state: SyncState): SyncPlan {
     generate(updated, item.id, mapped, true)
     plan.seriesUpdates.push({
       id: current.id,
-      fields: { ...seriesFields(item, mapped), updatedAt: now },
+      fields: seriesFields(item, mapped),
     })
     counts.updated++
     write(linkWrite(link, { exdates: mapped.exdates.map((d) => d.toISOString()) }, item.etag))

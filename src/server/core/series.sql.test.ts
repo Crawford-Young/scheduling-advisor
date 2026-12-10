@@ -354,6 +354,63 @@ describe('the rule change is one batch (#295)', () => {
   })
 })
 
+/**
+ * The stamp every series row write stores (#473): the database's clock, and a
+ * step past the stamp the row holds, so the sweep's millisecond guard (#386)
+ * sees every write, two in one millisecond and a revert included (#456).
+ */
+const MONOTONIC_STAMP =
+  '"updated_at" = greatest(now() at time zone \'utc\', "event_series"."updated_at" + interval \'1 millisecond\')'
+
+describe('every series row write stamps `updated_at` monotonically (#473)', () => {
+  function seriesWrites(): Call[] {
+    return proxy.calls.filter((call) => call.sql.startsWith('update "event_series"'))
+  }
+
+  it('the rule change’s series UPDATE, in its batch', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
+
+    const [write] = seriesWrites()
+    expect(write!.sql).toContain(MONOTONIC_STAMP)
+    expect(write!.params).not.toContain(NOW.toISOString())
+  })
+
+  it('a fill-field edit', async () => {
+    proxy.respond = ({ sql }) =>
+      sql.startsWith('select') || sql.startsWith('update "event_series"')
+        ? seriesAnswer({ title: sql.startsWith('update') ? 'Run' : 'Gym' })
+        : []
+
+    await updateSeriesFor(USER, { id: SERIES, title: 'Run' })
+
+    expect(seriesWrites()).toHaveLength(1)
+    expect(seriesWrites()[0]!.sql).toContain(MONOTONIC_STAMP)
+    expect(seriesWrites()[0]!.params).not.toContain(NOW.toISOString())
+  })
+
+  it('the revert after a failed carry, on the same frozen clock (#456)', async () => {
+    proxy.respond = ({ sql }) => {
+      if (sql.startsWith('update "events"')) throw new Error('the carry failed')
+      if (sql.startsWith('select') || sql.startsWith('update "event_series"')) {
+        return seriesAnswer({ remindMinutesBefore: sql.startsWith('update') ? 30 : null })
+      }
+      return []
+    }
+
+    const result = await updateSeriesFor(USER, { id: SERIES, remindMinutesBefore: 30 })
+
+    expect(result).toEqual({ error: expect.any(String) })
+    const [write, revert] = seriesWrites()
+    expect(write!.sql).toContain(MONOTONIC_STAMP)
+    expect(shape(revert!.sql)).toBe(
+      `update "event_series" set "remind_minutes_before" = ?, ${MONOTONIC_STAMP} where ${OWN_SERIES_ROW}`,
+    )
+    expect(revert!.params).toEqual([null, SERIES, USER])
+  })
+})
+
 describe('deleteSeriesFor’s DELETEs (#291)', () => {
   it('"delete future": a row goes when it is not fixed itself or the series row is', async () => {
     proxy.respond = ({ sql }) => (sql.startsWith('delete from "event_series"') ? [[SERIES]] : [])

@@ -118,6 +118,7 @@ import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import { SERIES_DELETE_FAILED } from '@/lib/schemas/event-bulk'
 import type { WriteOptions } from '@/server/core/events'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   CREATE_FAILED,
   SERIES_FIXED,
@@ -980,54 +981,25 @@ describe('updateSeriesFor when the occurrences’ write fails', () => {
 
     // Series row, occurrences, then the revert of the series row.
     expect(mockUpdateSet).toHaveBeenCalledTimes(3)
-    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: expect.any(Date) })
+    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: SERIES_STAMP })
   })
 
-  it('stamps the revert strictly after the first write, even on a frozen clock (#456)', async () => {
-    const NOW = new Date('2026-03-01T12:00:00.000Z')
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(NOW)
-    try {
-      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
-      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-      mockUpdateWhere
-        .mockReturnValueOnce({ returning: mockUpdateReturning })
-        .mockRejectedValueOnce(failure('db down'))
+  // #456, #473: both writes take the database's monotonic stamp, so the revert
+  // lands a step past the write it undoes whatever the app's clock reads.
+  // tests/integration/series-stamp.pg.test.ts holds it on Postgres.
+  it('stamps the series write and its revert with the monotonic stamp (#456, #473)', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateWhere
+      .mockReturnValueOnce({ returning: mockUpdateReturning })
+      .mockRejectedValueOnce(failure('db down'))
 
-      await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+    await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
 
-      const first = (mockUpdateSet.mock.calls[0]![0] as { updatedAt: Date }).updatedAt
-      const reverted = (mockUpdateSet.mock.calls[2]![0] as { updatedAt: Date }).updatedAt
-      expect(first.getTime()).toBe(NOW.getTime())
-      // The sweep's guard compares milliseconds, so one later is the least that it sees.
-      expect(reverted.getTime()).toBe(NOW.getTime() + 1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
-  it('stamps the revert at the clock when the clock has already moved past the first write', async () => {
-    const NOW = new Date('2026-03-01T12:00:00.000Z')
-    const LATER = new Date('2026-03-01T12:00:05.000Z')
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(NOW)
-    try {
-      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
-      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
-      mockUpdateWhere
-        .mockReturnValueOnce({ returning: mockUpdateReturning })
-        .mockImplementationOnce(() => {
-          vi.setSystemTime(LATER)
-          return Promise.reject(failure('db down'))
-        })
-
-      await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
-
-      const reverted = (mockUpdateSet.mock.calls[2]![0] as { updatedAt: Date }).updatedAt
-      expect(reverted.getTime()).toBe(LATER.getTime())
-    } finally {
-      vi.useRealTimers()
-    }
+    expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
+      expect.objectContaining({ fixed: true, updatedAt: SERIES_STAMP }),
+    )
+    expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: SERIES_STAMP })
   })
 })
 

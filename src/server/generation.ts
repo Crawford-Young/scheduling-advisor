@@ -16,6 +16,7 @@ import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import { writeGuardedGeneration } from '@/server/guarded-generation'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -118,7 +119,7 @@ export async function generateEventsForSeries(
 
   await db
     .update(eventSeries)
-    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
     .where(eq(eventSeries.id, series.id))
 
   return plan.rows.length

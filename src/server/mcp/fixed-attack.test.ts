@@ -58,6 +58,10 @@ import {
   WRITE_TOOLS,
 } from '@/server/mcp/write-tools'
 
+/** The monotonic series stamp every series write stores (#473). */
+const SERIES_STAMP_SQL =
+  'greatest(now() at time zone \'utc\', "event_series"."updated_at" + interval \'1 millisecond\')'
+
 const USER = '0a000000-0000-4000-8000-00000000000a'
 /** The event the agent names: an occurrence of the series that is not fixed. */
 const NAMED = '11111111-1111-4111-8111-111111111111'
@@ -248,7 +252,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
     // One batch, the series row's first (#446); each carries the condition.
     expect(answer).toEqual({ outcome: 'refused', message: FIXED_EVENT_MESSAGE })
     expect(statements('update')).toEqual([
-      `update "event_series" set "title" = ?, "updated_at" = ? where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+      `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
       `update "events" set "title" = ?, "updated_at" = ? where (${EDIT_TARGETS} and "events"."fixed" = ? and ${NO_FIXED_SERIES_ROW} and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
     ])
   })
@@ -269,7 +273,7 @@ describe('each series write carries the rule itself (a row fixed after the read)
 
     expect(answer).toEqual({ outcome: 'error', message: SERIES_UPDATE_ERROR })
     expect(statements('update "event_series"')).toEqual([
-      `update "event_series" set "title" = ?, "updated_at" = ? where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
+      `update "event_series" set "title" = ?, "updated_at" = ${SERIES_STAMP_SQL} where (("event_series"."id" = ? and "event_series"."user_id" = ?) and "event_series"."fixed" = ? and ${NO_FIXED_OCCURRENCE_IN_EDIT}) returning "id"`,
     ])
   })
 })

@@ -30,6 +30,7 @@ import {
   notLinked,
 } from '@/server/google-import/skip-slots'
 import { rearmedReminderSentAt } from '@/server/reminder-rearm'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -149,28 +150,23 @@ function untilEqual(a: Date | null | undefined, b: Date | null | undefined): boo
   return (a?.getTime() ?? null) === (b?.getTime() ?? null)
 }
 
-// The sweep's guard truncates updated_at to milliseconds: one is the least step it sees.
-const REVERT_STAMP_STEP_MS = 1
-
 /**
  * Puts series fields back after the write that follows the series row's own
  * failed (no transactions on neon-http), so a re-save sees the change again
- * and retries it. It stamps `updated_at` as every series edit does (#441),
- * strictly after `firstWrite` (the stamp of the write it undoes) so the sweep's
- * millisecond guard always sees a change (#456). A failure here is logged by
- * name and never thrown.
+ * and retries it. It stamps `updated_at` as every series edit does (#441), with
+ * the monotonic `SERIES_STAMP`, so it lands at least a millisecond after the
+ * write it undoes and the sweep's millisecond guard always sees a change (#456,
+ * #473). A failure here is logged by name and never thrown.
  */
 async function revertSeries(
   seriesId: string,
   userId: string,
   revert: Partial<SeriesInsert>,
-  firstWrite: Date,
 ): Promise<void> {
-  const stamp = new Date(Math.max(Date.now(), firstWrite.getTime() + REVERT_STAMP_STEP_MS))
   try {
     await db
       .update(eventSeries)
-      .set({ ...revert, updatedAt: stamp })
+      .set({ ...revert, updatedAt: SERIES_STAMP })
       .where(ownSeriesRow(seriesId, userId))
   } catch (revertErr) {
     logger.error({ userId, seriesId, errorName: errorName(revertErr) }, 'Series revert failed')
@@ -433,7 +429,7 @@ async function editRule(
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
-        .set({ ...values, generatedThrough: plan.generatedThrough })
+        .set({ ...values, generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
@@ -610,7 +606,6 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
     durationMin: merged.durationMin,
     timeZone: merged.timeZone ?? null,
     until: merged.until ?? null,
-    updatedAt: now,
   }
   let updated: SeriesRow
   if (ruleChanged) {
@@ -620,7 +615,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
   } else {
     const [row] = await db
       .update(eventSeries)
-      .set(updateValues)
+      .set({ ...updateValues, updatedAt: SERIES_STAMP })
       .where(ownSeriesRow(id, userId))
       .returning()
     if (!row) return { error: NOT_FOUND }
@@ -653,7 +648,7 @@ export async function updateSeriesFor(userId: string, input: unknown): Promise<S
         { userId, seriesId: id, errorName: errorName(err) },
         'Series occurrences update failed',
       )
-      await revertSeries(id, userId, revert, now)
+      await revertSeries(id, userId, revert)
       revalidatePath('/calendar')
       revalidatePath('/events')
       return { error: OCCURRENCES_UPDATE_ERROR }

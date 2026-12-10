@@ -40,6 +40,8 @@ const DURATION_MIN = 60
 const MASTER = 'm1'
 const FIXED_MASTER = 'm2'
 const FALLBACK = 'f1'
+/** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
+const STAMP_STEP_MS = 1
 
 type NewLink = typeof googleEventLinks.$inferInsert
 type NewEvent = Partial<typeof events.$inferInsert>
@@ -267,6 +269,22 @@ describe('disconnectImport', () => {
     expect(await linkOf(FALLBACK)).toBeNull()
     // The person's own event, never linked, is untouched.
     expect(await eventExists(ids.mine)).toBe(true)
+  })
+
+  // #473: the sweep's guard compares `updated_at` to the millisecond, so the
+  // series' end moves its stamp on even when the stamp stands ahead of `now`.
+  it('remove: stamps the ended series a step past the stamp it had', async () => {
+    const ids = await seedImport()
+    const ahead = new Date(NOW.getTime() + HOUR_MS)
+    await db.update(eventSeries).set({ updatedAt: ahead }).where(eq(eventSeries.id, ids.series))
+
+    await disconnectImport(OWNER, 'remove', NOW)
+
+    const [row] = await db
+      .select({ updatedAt: eventSeries.updatedAt })
+      .from(eventSeries)
+      .where(eq(eventSeries.id, ids.series))
+    expect(row!.updatedAt).toEqual(new Date(ahead.getTime() + STAMP_STEP_MS))
   })
 
   it("never touches another person's calendars, links or rows", async () => {

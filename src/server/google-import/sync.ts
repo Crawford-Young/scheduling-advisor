@@ -31,6 +31,7 @@ import {
   type TargetEvent,
 } from '@/server/google-import/plan'
 import { notLinked } from '@/server/google-import/skip-slots'
+import { SERIES_STAMP } from '@/server/series-stamp'
 import {
   listGoogleEvents,
   listGoogleInstances,
@@ -360,7 +361,7 @@ function batchOf(
     writes.push(
       db
         .update(eventSeries)
-        .set(fields)
+        .set({ ...fields, updatedAt: SERIES_STAMP })
         .where(
           and(eq(eventSeries.id, id), eq(eventSeries.userId, userId), eq(eventSeries.fixed, false)),
         ),

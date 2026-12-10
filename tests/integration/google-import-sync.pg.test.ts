@@ -45,6 +45,8 @@ const OVERRIDE_ID = 'gym0001_20270113T120000Z'
 const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
 const LEASE_HELD_MS = 60_000
 const REFUSED = 'link write refused by the test trigger'
+/** One millisecond: the least step SERIES_STAMP moves a stamp past the one the row held (#473). */
+const STAMP_STEP_MS = 1
 /** `google_event_links_kind_shape` as migration 0043 creates it, word for word. */
 const KIND_SHAPE_0043 = [
   'ALTER TABLE google_event_links ADD CONSTRAINT "google_event_links_kind_shape" CHECK (CASE "google_event_links"."kind"',
@@ -313,6 +315,29 @@ describe('incremental sync', () => {
     expect(starts).not.toContain('2027-01-15T12:00:00.000Z')
     expect(starts.filter((s) => s === '2027-01-08T12:00:00.000Z')).toHaveLength(1)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, firstSyncedAt: NOW })
+  })
+
+  // #473: the sweep's guard compares `updated_at` to the millisecond, so a
+  // rule change from Google moves the series' stamp on even when the stamp
+  // stands ahead of the run's `now`.
+  it('stamps a changed series a step past the stamp it had', async () => {
+    await firstSync()
+    const master = await linkOf('gym0001')
+    const ahead = new Date(LATER.getTime() + LEASE_HELD_MS)
+    await db
+      .update(eventSeries)
+      .set({ updatedAt: ahead })
+      .where(eq(eventSeries.id, master!.seriesId!))
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    const [series] = await db
+      .select({ updatedAt: eventSeries.updatedAt, until: eventSeries.until })
+      .from(eventSeries)
+      .where(eq(eventSeries.id, master!.seriesId!))
+    expect(series!.until).toEqual(new Date('2027-03-31T03:59:59Z'))
+    expect(series!.updatedAt).toEqual(new Date(ahead.getTime() + STAMP_STEP_MS))
   })
 
   it('a cancelled override drops its event and becomes a cancelled slot', async () => {

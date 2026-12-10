@@ -5,6 +5,7 @@ import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { getTableColumns, sql, type SQL } from 'drizzle-orm'
 import type { PgColumn } from 'drizzle-orm/pg-core'
+import { SERIES_STAMP } from '@/server/series-stamp'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
@@ -91,7 +92,7 @@ export async function writeGuardedGeneration(
 
   const claim = db
     .update(eventSeries)
-    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: SERIES_STAMP })
     .where(unchanged(series))
     .returning({ id: eventSeries.id })
 
