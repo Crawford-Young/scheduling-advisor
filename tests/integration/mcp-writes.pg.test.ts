@@ -912,12 +912,15 @@ const STORED_ZONES: readonly StoredZone[] = [
   { stored: 'UTC+2', used: 'UTC', onDay: READ_AS_UTC },
   { stored: 'Not/AZone', used: 'UTC', onDay: READ_AS_UTC },
   { stored: '', used: 'UTC', onDay: READ_AS_UTC },
+  // A UTC picked in Settings (#362), kept apart from the unset default 'UTC'.
+  { stored: 'Etc/UTC', used: 'UTC', onDay: READ_AS_UTC },
 ]
 
 describe('a stored zone that is a raw offset or no zone (users.timezone)', () => {
-  // Nothing writes users.timezone yet (#264). Intl reads a raw offset with
-  // the ISO sign and refuses the rest, which fall back to UTC; no read
-  // crashes, and the stored value never reaches SQL.
+  // The time zone actions (#362) store only canonical names: 'UTC' while
+  // unset, 'Etc/UTC' for a chosen UTC. Older or hand-written rows may hold
+  // anything: Intl reads a raw offset with the ISO sign and refuses the rest,
+  // which fall back to UTC; no read crashes, and the value never reaches SQL.
   const ids: string[] = []
 
   beforeAll(async () => {
