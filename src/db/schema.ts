@@ -718,9 +718,9 @@ const GOOGLE_PRIMARY_ALIAS = sql.raw(`'primary'`)
 // selected row is synced. `sync_token` is Google's nextSyncToken (null = the
 // next run is a full list; a 410 clears it). `first_synced_at` stays set after a
 // 410, so the title-and-start match against existing Cybond events runs on the
-// first full sync only. `sync_locked_until` is a lease: the scheduled job and
-// "Sync now" claim it with one conditional UPDATE, so two runs never import the
-// same calendar at once. `calendar_id` is the calendarList id, never the
+// first full sync only. `sync_locked_until` is a lease: the on-read sync (a
+// calendar page, Cy or MCP schedule read) and "Sync now" claim it with one
+// conditional UPDATE, so two runs never import the same calendar at once. `calendar_id` is the calendarList id, never the
 // `primary` alias (CHECKed). Deselect and disconnect keep the row (selected =
 // false) and detach its links. Account deletion cascades; deleting a row drops
 // its links (the Cybond rows stay, as plain rows).
