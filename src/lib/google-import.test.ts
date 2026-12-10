@@ -166,6 +166,7 @@ describe('eventFollowsGoogle', () => {
   const LATER = new Date('2027-01-05T12:00:00.001Z')
   const TARGETS: ImportedTargets = {
     eventIds: new Set(['evt-linked']),
+    keptEventIds: new Set(['ovr-kept']),
     seriesIds: new Set(['ser-open', 'ser-fixed']),
     unfixedSeriesIds: new Set(['ser-open']),
   }
@@ -188,6 +189,21 @@ describe('eventFollowsGoogle', () => {
     expect(eventFollowsGoogle(event({ id: 'occ-2', seriesId: 'ser-fixed' }), TARGETS, NOW)).toBe(
       false,
     )
+  })
+
+  // scheduling-advisor#450: an override carries its series id, but the sync
+  // never writes a detached link and the series clear skips a linked event.
+  it('is false for an override the sync keeps, though its series is imported and not fixed', () => {
+    expect(eventFollowsGoogle(event({ id: 'ovr-kept', seriesId: 'ser-open' }), TARGETS, NOW)).toBe(
+      false,
+    )
+  })
+
+  it('is false for a kept event of a series that is no longer imported', () => {
+    expect(eventFollowsGoogle(event({ id: 'ovr-kept', seriesId: 'ser-own' }), TARGETS, NOW)).toBe(
+      false,
+    )
+    expect(eventFollowsGoogle(event({ id: 'ovr-kept' }), TARGETS, NOW)).toBe(false)
   })
 
   it('is false for an event with no link and no imported series', () => {

@@ -115,7 +115,7 @@ interface AppCalendarEvent {
    * A Google change would rewrite this event while it is not fixed (#444); the
    * edit dialog then says so. The only fact of the import the client gets.
    */
-  readonly imported?: boolean
+  readonly imported: boolean
 }
 
 // ─── Mapping (app → library) ──────────────────────────────────────────────────

@@ -93,6 +93,7 @@ export function seriesActionsRow(overrides: Partial<SeriesActionsRow> = {}): Ser
     until: null,
     details: [],
     remindMinutesBefore: null,
+    imported: false,
     ...overrides,
   }
 }
@@ -114,6 +115,7 @@ export function eventActionsRow(overrides: Partial<EventActionsRow> = {}): Event
     fixed: false,
     details: [],
     remindMinutesBefore: null,
+    imported: false,
     ...overrides,
   }
 }

@@ -80,6 +80,7 @@ const events = [
     description: 'cardio',
     status: 'pending' as const,
     visibility: 'public' as const,
+    imported: false,
   },
   {
     id: 'e2',
@@ -89,6 +90,7 @@ const events = [
     color: 'violet',
     status: 'completed' as const,
     visibility: 'private' as const,
+    imported: false,
   },
   {
     id: 'e3',
@@ -98,6 +100,7 @@ const events = [
     status: 'pending' as const,
     fixed: true,
     visibility: 'busy' as const,
+    imported: false,
   },
 ]
 

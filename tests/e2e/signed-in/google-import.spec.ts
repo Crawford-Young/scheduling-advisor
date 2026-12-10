@@ -56,6 +56,8 @@ const SETTLE_TIMEOUT_MS = 15_000
 const THEMES = ['light', 'dark'] as const
 const DAY_MS = 86_400_000
 const SYNCED_BOTH = '2 calendars synced.'
+/** Clear of the chip's left edge, where a press is a click and never a resize. */
+const CHIP_GRIP_INSET_PX = 12
 
 function importSection(page: Page): Locator {
   return page.getByRole('region', { name: 'Import from Google Calendar' })
@@ -111,6 +113,34 @@ async function teamEvents(userId: string): Promise<StoredUserEvent[]> {
 
 function titlesOf(rows: readonly StoredUserEvent[]): string[] {
   return rows.map((row) => row.title)
+}
+
+/** Tomorrow's day view (UTC), where the fake Google's Team events land. */
+async function openTomorrow(page: Page, title: string): Promise<Locator> {
+  const tomorrow = new Date(Date.now() + DAY_MS).toISOString().slice(0, 10)
+  await page.goto(`/calendar?view=day&date=${tomorrow}`)
+  // The chip's name is the title, a space, then the start time.
+  const chip = page.getByRole('button', { name: new RegExp(`^${title} \\d`) })
+  await expect(chip).toBeVisible()
+  // The route's reveal is a view transition; while it runs every press hits <html>.
+  await page.waitForFunction(
+    () => (document as { activeViewTransition?: unknown }).activeViewTransition == null,
+  )
+  await page.waitForLoadState('networkidle')
+  return chip
+}
+
+/** Opens the app's full edit dialog: the chip's popover, its Edit, then its short form's Save. */
+async function openEditDialog(page: Page, chip: Locator, title: string): Promise<Locator> {
+  const box = await chip.boundingBox()
+  if (box === null) throw new Error(`${title} has no box`)
+  await page.mouse.click(box.x + CHIP_GRIP_INSET_PX, box.y + box.height / 2)
+  const popover = page.getByRole('dialog', { name: title, exact: true })
+  await popover.getByRole('button', { name: 'Edit', exact: true }).click()
+  await popover.getByRole('button', { name: 'Save', exact: true }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit event' })
+  await expect(edit).toBeVisible()
+  return edit
 }
 
 test('pick, sync, delete, reselect and disconnect with remove', async ({ page, userId }) => {
@@ -179,5 +209,39 @@ for (const theme of THEMES) {
     await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
       timeout: SETTLE_TIMEOUT_MS,
     })
+  })
+}
+
+// scheduling-advisor#444, #452: the whole chain, from the link the sync wrote
+// to the note in the edit dialog. The event is tomorrow's, pending and not
+// fixed, so a Google change would rewrite it.
+for (const theme of THEMES) {
+  test(`an imported event's edit dialog says a Google change replaces it, with no axe violations in the ${theme} theme`, async ({
+    page,
+    userId,
+  }) => {
+    test.setTimeout(120_000)
+    await page.addInitScript((value) => window.localStorage.setItem('theme', value), theme)
+    await openSettings(page)
+    await expect(page.locator('html')).toHaveClass(new RegExp(`\\b${theme}\\b`))
+    await loadCalendars(page)
+    await setPicked(page, FAKE_GOOGLE_TEAM.summary, true)
+    await pickSynced(userId, FAKE_GOOGLE_TEAM.id, 0)
+
+    const [{ summary }] = FAKE_GOOGLE_TEAM_EVENTS as [(typeof FAKE_GOOGLE_TEAM_EVENTS)[number]]
+    const chip = await openTomorrow(page, summary)
+    const edit = await openEditDialog(page, chip, summary)
+    const note = edit.getByTestId('google-import-note')
+    await expect(note).toBeVisible()
+    await expect(note).toContainText('Imported from Google Calendar')
+    const fixedSwitch = edit.getByRole('switch', { name: 'Fixed', exact: true })
+    await expect(fixedSwitch).toHaveAccessibleDescription(/Imported from Google Calendar/)
+    await expect(async () => expect(await axeViolations(page)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+
+    // Fixed on: the sync leaves a fixed row alone, so the note goes.
+    await fixedSwitch.click()
+    await expect(note).toBeEmpty()
   })
 }

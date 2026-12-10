@@ -57,7 +57,7 @@ export default async function EventsPage({
     getViewerTimeZone(),
     parsedEdit.success ? getSeriesByIdForUser(userId, parsedEdit.data) : Promise.resolve(null),
     getGoalLabelsBySeries(),
-    importedTargets(userId),
+    importedTargets(userId, now),
   ])
   const use24h = prefs?.use24h ?? false
   // Seeds the Shared toggles of every dialog on the page (cybond-specs#8).
