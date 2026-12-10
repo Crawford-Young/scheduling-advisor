@@ -50,7 +50,10 @@ test('a signed-out page request is redirected to /login with its address as call
 })
 
 test('a page address the login page would refuse is not carried', async ({ request, baseURL }) => {
-  const response = await request.get('/calendar?next=https://evil.example', { maxRedirects: 0 })
+  // An encoded backslash in the path survives every client's URL serialising,
+  // unlike a raw `//` in the query, which the request client percent-encodes
+  // into a harmless query the login page accepts (the unit tests hold that case).
+  const response = await request.get('/calendar/a%5Cb', { maxRedirects: 0 })
   expect(response.status()).toBe(HTTP_TEMPORARY_REDIRECT)
   const location = new URL(response.headers()['location'] ?? '', baseURL)
   expect(location.pathname).toBe('/login')
