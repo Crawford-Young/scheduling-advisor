@@ -14,6 +14,7 @@ import type { ChatAppendMessage } from '@/components/chat/event-proposal-card'
 import { CyAvatar } from '@/components/chat/cy-avatar'
 import { rendersToolResult } from '@/components/chat/drawn-tool-results'
 import { extractText } from '@/lib/chat/message-content'
+import { HTTP_UNAUTHORIZED, redirectToLogin } from '@/lib/login-callback'
 import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 import { cn } from '@/lib/utils'
 
@@ -49,25 +50,39 @@ const RETRY_LABEL = 'Retry'
 // the caller's): a Retry resends the same request and fails the same way (#383).
 const HTTP_BAD_REQUEST = 400
 const HTTP_FORBIDDEN = 403
-// The session ended (#422): a Retry is refused again, while a reload takes the
-// signed-out person through sign-in.
-const HTTP_UNAUTHORIZED = 401
 
-/** What the error row says and the one way on it offers; no `reloadLabel` means Retry. */
+/** The one way on an error row offers in place of Retry. */
+interface RecoveryAction {
+  readonly label: string
+  readonly run: () => void
+}
+
+/** What the error row says and the one way on it offers; no `action` means Retry. */
 interface ErrorRecovery {
   readonly message: string
-  readonly reloadLabel?: string
+  readonly action?: RecoveryAction
+}
+
+function reloadPage(): void {
+  window.location.reload()
+}
+
+// The session ended (HTTP_UNAUTHORIZED, #422): a Retry is refused again, so the
+// row sends the person to /login, carrying this page back as callbackUrl (#461).
+// Called bare, so the click event is never passed in as the location.
+function signInAgain(): void {
+  redirectToLogin()
 }
 
 const RETRY_RECOVERY: ErrorRecovery = { message: "Cy couldn't respond. Try again." }
 /** A refused request: only a reload (fresh history and conversation) can move on. */
 const REFUSED_RECOVERY: ErrorRecovery = {
   message: "Cy can't continue this chat.",
-  reloadLabel: 'Reload to continue',
+  action: { label: 'Reload to continue', run: reloadPage },
 }
 const SIGNED_OUT_RECOVERY: ErrorRecovery = {
   message: 'You are signed out.',
-  reloadLabel: 'Reload to sign in',
+  action: { label: 'Sign in again', run: signInAgain },
 }
 
 function recoveryFor(error: Error): ErrorRecovery {
@@ -81,10 +96,6 @@ function recoveryFor(error: Error): ErrorRecovery {
     default:
       return RETRY_RECOVERY
   }
-}
-
-function reloadPage(): void {
-  window.location.reload()
 }
 
 // The composer stops at the length /api/chat accepts (#422), and shows how
@@ -267,9 +278,9 @@ export function ChatMessagesPanel({
                 type="button"
                 variant="ghost"
                 size="sm"
-                onClick={recovery.reloadLabel ? reloadPage : onRetry}
+                onClick={recovery.action?.run ?? onRetry}
               >
-                {recovery.reloadLabel ?? RETRY_LABEL}
+                {recovery.action?.label ?? RETRY_LABEL}
               </Button>
             </div>
           </div>

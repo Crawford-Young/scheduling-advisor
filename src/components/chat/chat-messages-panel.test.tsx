@@ -19,6 +19,12 @@ function toolMessage(
   return { id, role: 'assistant', parts: [part as UIMessage['parts'][number]] }
 }
 
+const redirectToLoginMock = vi.hoisted(() => vi.fn())
+vi.mock('@/lib/login-callback', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/login-callback')>()),
+  redirectToLogin: redirectToLoginMock,
+}))
+
 vi.mock('@/lib/ui', () => ({
   Textarea: ({
     value,
@@ -377,11 +383,12 @@ describe('ChatMessagesPanel', () => {
       }
     })
 
-    // #422: an expired session (401) cannot be retried either; a reload sends
-    // the signed-out person through sign-in.
-    it('offers a reload to sign in, not Retry, after a 401', () => {
+    // #422, #461: an expired session (401) cannot be retried either; the row
+    // sends the person to sign-in, to come back to this page.
+    it('offers sign-in, not Retry, after a 401, and goes to /login with this page', () => {
       const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
       const onRetry = vi.fn()
+      redirectToLoginMock.mockReset()
       try {
         render(
           <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(401)} onRetry={onRetry} />,
@@ -389,8 +396,9 @@ describe('ChatMessagesPanel', () => {
         expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
         expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Reload to continue' })).not.toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Reload to sign in' }))
-        expect(reload).toHaveBeenCalledTimes(1)
+        fireEvent.click(screen.getByRole('button', { name: 'Sign in again' }))
+        expect(redirectToLoginMock).toHaveBeenCalledExactlyOnceWith()
+        expect(reload).not.toHaveBeenCalled()
         expect(onRetry).not.toHaveBeenCalled()
       } finally {
         reload.mockRestore()
