@@ -14,6 +14,8 @@ import { GlobalSearch } from '@/components/search/global-search'
 import { getTokenBalance } from '@/server/queries/tokens'
 import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
+import { TimeZoneCapture } from '@/components/layout/time-zone-capture'
+import { getStoredTimeZone } from '@/server/queries/user-time-zone'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
@@ -41,9 +43,10 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
 
   // The deal is named in the chat popup's out-of-tokens note (cybond-specs#21);
   // getActiveSignupDeal never throws.
-  const [tokenBalance, signupDeal] = await Promise.all([
+  const [tokenBalance, signupDeal, storedTimeZone] = await Promise.all([
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
+    getStoredTimeZone(session.user.id),
   ])
   // Lazy path for users created before generated usernames (cybond-specs#15):
   // a null username gets one here, on the first signed-in page they open.
@@ -183,6 +186,8 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       <SharingSetupGate />
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
+      {/* Stores the browser's zone while users.timezone is the default (#362). */}
+      <TimeZoneCapture storedTimeZone={storedTimeZone} />
       {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
       <PwaBootstrap />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />

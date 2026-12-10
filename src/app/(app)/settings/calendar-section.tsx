@@ -35,6 +35,11 @@ const DEFAULT_TTL_DAYS = 30
 
 const SHARE_DETAILS_HELP_ID = 'share-details-by-default-help'
 
+/** A zone name as a person reads it: `America/New_York` shows as `America/New York`. */
+function zoneLabel(zone: string): string {
+  return zone.replaceAll('_', ' ')
+}
+
 export interface DayHours {
   readonly wake: number
   readonly sleep: number
@@ -109,9 +114,19 @@ export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
 interface CalendarSectionProps {
   readonly draft: CalendarDraft
   readonly onChange: (next: CalendarDraft) => void
+  /** The stored `users.timezone` draft (#362); it saves through its own action. */
+  readonly timeZone: string
+  readonly timeZoneOptions: readonly string[]
+  readonly onTimeZoneChange: (next: string) => void
 }
 
-export function CalendarSection({ draft, onChange }: CalendarSectionProps): React.JSX.Element {
+export function CalendarSection({
+  draft,
+  onChange,
+  timeZone,
+  timeZoneOptions,
+  onTimeZoneChange,
+}: CalendarSectionProps): React.JSX.Element {
   function update(patch: Partial<CalendarDraft>): void {
     onChange({ ...draft, ...patch })
   }
@@ -119,6 +134,25 @@ export function CalendarSection({ draft, onChange }: CalendarSectionProps): Reac
   return (
     <SettingsSection id="calendar" title="Calendar">
       <div className="divide-border divide-y">
+        <Row
+          label="Time zone"
+          htmlFor="time-zone"
+          description="Connected apps read your days in this zone."
+          trailing={
+            <Select value={timeZone} onValueChange={onTimeZoneChange}>
+              <SelectTrigger id="time-zone" aria-label="Time zone" className="w-44">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {timeZoneOptions.map((zone) => (
+                  <SelectItem key={zone} value={zone}>
+                    {zoneLabel(zone)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          }
+        />
         <Row
           label="Default hours"
           htmlFor="day-hours"

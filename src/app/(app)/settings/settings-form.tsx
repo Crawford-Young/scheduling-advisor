@@ -8,6 +8,7 @@ import { StickyActionBar } from '@/components/ui-shims/sticky-action-bar'
 import { setCalendarWindow } from '@/server/actions/calendar-prefs'
 import { setUsername, updateProfile } from '@/server/actions/profile'
 import { setBirthYear } from '@/server/actions/day-ratings'
+import { setTimeZone } from '@/server/actions/time-zone'
 import { parseBirthYearInput } from '@/lib/day-rating'
 import { mapUsernameError, USERNAME_ERROR_FALLBACK } from '@/lib/username-errors'
 import type { DistanceUnit, MassUnit } from '@/lib/units'
@@ -24,12 +25,14 @@ import { ProfileSection, type ProfileDraft } from './profile-section'
 const PROFILE_ERROR = 'Could not save profile — try again.'
 const CALENDAR_ERROR = 'Could not save calendar settings — try again.'
 const BIRTH_YEAR_ERROR = 'Could not save birth year — try again.'
+const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
 const USERNAME_ERROR_ID = 'username-error'
 const BIRTH_YEAR_ERROR_ID = 'birth-year-error'
 
 interface SettingsDraft {
   readonly profile: ProfileDraft
   readonly calendar: CalendarDraft
+  readonly timeZone: string
 }
 
 interface SaveErrors {
@@ -37,6 +40,7 @@ interface SaveErrors {
   readonly username?: string
   readonly birthYear?: string
   readonly calendar?: string
+  readonly timeZone?: string
 }
 
 interface ErrorLine {
@@ -51,6 +55,10 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialBirthYear: number | null
   readonly initialMassUnit: MassUnit
   readonly initialDistanceUnit: DistanceUnit
+  /** The stored `users.timezone`, canonical (#362). */
+  readonly initialTimeZone: string
+  /** The zones the Time zone select offers; holds `initialTimeZone`. */
+  readonly timeZoneOptions: readonly string[]
   /** Sections that save on their own (Integrations), rendered after Calendar. */
   readonly children?: React.ReactNode
 }
@@ -72,6 +80,8 @@ export function SettingsForm({
   initialBirthYear,
   initialMassUnit,
   initialDistanceUnit,
+  initialTimeZone,
+  timeZoneOptions,
   children,
   ...calendarInitial
 }: SettingsFormProps): React.JSX.Element {
@@ -86,6 +96,7 @@ export function SettingsForm({
       distanceUnit: initialDistanceUnit,
     },
     calendar: buildCalendarDraft(calendarInitial),
+    timeZone: initialTimeZone,
   }))
   const [draft, setDraft] = useState<SettingsDraft>(baseline)
   const [errors, setErrors] = useState<SaveErrors>({})
@@ -103,7 +114,8 @@ export function SettingsForm({
   const usernameDirty = draft.profile.username !== baseline.profile.username
   const birthYearDirty = draft.profile.birthYear !== baseline.profile.birthYear
   const calendarDirty = calendarKey(draft.calendar) !== calendarKey(baseline.calendar)
-  const dirty = profileDirty || usernameDirty || birthYearDirty || calendarDirty
+  const timeZoneDirty = draft.timeZone !== baseline.timeZone
+  const dirty = profileDirty || usernameDirty || birthYearDirty || calendarDirty || timeZoneDirty
 
   // The bar holds the focused Save/Discard; when it unmounts focus would fall
   // to <body>, so hand it to the form container instead.
@@ -187,6 +199,18 @@ export function SettingsForm({
           failed.calendar = CALENDAR_ERROR
         }
       }
+      if (timeZoneDirty) {
+        try {
+          const result = await setTimeZone({ timeZone: sent.timeZone })
+          if ('data' in result) {
+            saved = { ...saved, timeZone: sent.timeZone }
+          } else {
+            failed.timeZone = TIME_ZONE_ERROR
+          }
+        } catch {
+          failed.timeZone = TIME_ZONE_ERROR
+        }
+      }
       setBaseline(saved)
       setErrors(failed)
       if (Object.keys(failed).length === 0) toast.success('Settings saved.')
@@ -202,6 +226,7 @@ export function SettingsForm({
     errors.username && { id: USERNAME_ERROR_ID, text: errors.username },
     errors.birthYear && { id: BIRTH_YEAR_ERROR_ID, text: errors.birthYear },
     errors.calendar && { id: 'calendar-error', text: errors.calendar },
+    errors.timeZone && { id: 'time-zone-error', text: errors.timeZone },
   ].filter((line): line is ErrorLine => Boolean(line))
 
   return (
@@ -214,7 +239,13 @@ export function SettingsForm({
           usernameErrorId={errors.username ? USERNAME_ERROR_ID : undefined}
           birthYearErrorId={errors.birthYear ? BIRTH_YEAR_ERROR_ID : undefined}
         />
-        <CalendarSection draft={draft.calendar} onChange={(calendar) => edit({ calendar })} />
+        <CalendarSection
+          draft={draft.calendar}
+          onChange={(calendar) => edit({ calendar })}
+          timeZone={draft.timeZone}
+          timeZoneOptions={timeZoneOptions}
+          onTimeZoneChange={(timeZone) => edit({ timeZone })}
+        />
         <DayOverridesSection
           overrides={draft.calendar.dayOverrides}
           defaults={{ wake: draft.calendar.wake, sleep: draft.calendar.sleep }}
