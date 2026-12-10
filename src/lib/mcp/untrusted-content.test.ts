@@ -7,6 +7,8 @@ import {
   UNTRUSTED_NOTE_MAX,
   UNTRUSTED_TITLE_MAX,
   sanitizeUntrusted,
+  sanitizeUntrustedMultiline,
+  sanitizeUntrustedMultilineOrNull,
   sanitizeUntrustedOrNull,
   showsSomething,
 } from '@/lib/mcp/untrusted-content'
@@ -42,6 +44,9 @@ describe('the untrusted-content envelope', () => {
     ['a C1 control is removed', 'a\u009bb', 'ab'],
     ['a newline becomes one space', 'line one\nline two', 'line one line two'],
     ['CRLF and tabs become one space', 'a\r\n\tb', 'a b'],
+    ['a title with a newline is still flattened', 'Leg day\nat 6', 'Leg day at 6'],
+    ['a vertical tab and a form feed become one space', 'a\v\fb', 'a b'],
+    ['a run of blank lines becomes one space', 'a\n\n\n\nb', 'a b'],
     ['NEL becomes a space', 'a\u0085b', 'a b'],
     ['U+2028 becomes a space', `a${cp(0x2028)}b`, 'a b'],
     ['U+2029 becomes a space', `a${cp(0x2029)}b`, 'a b'],
@@ -181,6 +186,101 @@ describe('the untrusted-content envelope', () => {
   it('keeps null as null and cleans a string', () => {
     expect(sanitizeUntrustedOrNull(null, CAP)).toBeNull()
     expect(sanitizeUntrustedOrNull(`a${cp(0x202e)}b`, CAP)).toBe('ab')
+  })
+})
+
+describe('sanitizeUntrustedMultiline: a description or a check-in note keeps its lines', () => {
+  it('reads a description back with its line break', () => {
+    expect(sanitizeUntrustedMultiline('Line one\nLine two', UNTRUSTED_DESCRIPTION_MAX)).toBe(
+      'Line one\nLine two',
+    )
+  })
+
+  it.each([
+    ['CRLF becomes LF', 'a\r\nb', 'a\nb'],
+    ['a lone CR becomes LF', 'a\rb', 'a\nb'],
+    ['a vertical tab becomes LF', 'a\vb', 'a\nb'],
+    ['a form feed becomes LF', 'a\fb', 'a\nb'],
+    ['NEL becomes LF', 'a\u0085b', 'a\nb'],
+    ['U+2028 becomes LF', `a${cp(0x2028)}b`, 'a\nb'],
+    ['U+2029 becomes LF', `a${cp(0x2029)}b`, 'a\nb'],
+    ['one blank line is kept', 'a\n\nb', 'a\n\nb'],
+    ['three breaks collapse to two', 'a\n\n\nb', 'a\n\nb'],
+    ['a long run of breaks collapses to two', `a${'\n'.repeat(40)}b`, 'a\n\nb'],
+    ['a run of CRLFs collapses to two', 'a\r\n\r\n\r\nb', 'a\n\nb'],
+    ['a run with spaces and tabs between collapses to two', 'a\n \t\n\t \n  b', 'a\n\nb'],
+    ['a run of mixed breaks collapses to two', `a\r${cp(0x2028)}\v${cp(0x2029)}b`, 'a\n\nb'],
+    ['spaces and tabs around each line are trimmed', '  a \t\n\t b  \n c', 'a\nb\nc'],
+    ['a tab inside a line becomes one space', 'Sets\t3', 'Sets 3'],
+    ['spaces inside a line are kept', 'a  b', 'a  b'],
+    ['breaks at the ends are trimmed', '\n\r\n  a\nb \n\n', 'a\nb'],
+    ['other control characters are still removed', 'a\u0000\u001b\u0007\u009b\nb\u007f', 'a\nb'],
+    ['bidi controls are still removed', `a${cp(0x202e)}\n${cp(0x2066)}b`, 'a\nb'],
+    [
+      'an invisible line does not hold a run apart',
+      `a\n${cp(0x200b)}\n\n${cp(0xe0041)}\nb`,
+      'a\n\nb',
+    ],
+    ['text of only breaks and stripped characters is empty', `\n${cp(0x202e)}\r\n\u0000\n`, ''],
+  ])('%s', (_name, input, expected) => {
+    expect(sanitizeUntrustedMultiline(input, CAP)).toBe(expected)
+  })
+
+  it('counts the cap in code points, a line break as one, and ends a cut with the ellipsis', () => {
+    expect(sanitizeUntrustedMultiline('ab\ncd', 5)).toBe('ab\ncd')
+    const cut = sanitizeUntrustedMultiline('ab\ncd', 4)
+    expect(cut).toBe(`ab\n${ELLIPSIS}`)
+    expect(Array.from(cut)).toHaveLength(4)
+    expect(sanitizeUntrustedMultiline(`😀\n${'😀'.repeat(CAP)}`, CAP)).toBe(
+      `😀\n${'😀'.repeat(CAP - 3)}${ELLIPSIS}`,
+    )
+  })
+
+  it('counts the cap after a run collapses, so blank lines cannot pad it', () => {
+    expect(sanitizeUntrustedMultiline(`a${'\n'.repeat(CAP)}b`, 4)).toBe('a\n\nb')
+  })
+
+  it('cuts a note at 1000 with the ellipsis', () => {
+    const cut = sanitizeUntrustedMultiline('n\n'.repeat(3000), UNTRUSTED_NOTE_MAX)
+    expect(Array.from(cut)).toHaveLength(UNTRUSTED_NOTE_MAX)
+    expect(cut.endsWith(ELLIPSIS)).toBe(true)
+  })
+
+  it.each([
+    ['zero', 0],
+    ['a cap that floors to zero', 0.9],
+    ['NaN', Number.NaN],
+  ])('answers the empty string for %s', (_name, max) => {
+    expect(sanitizeUntrustedMultiline('a\nb', max)).toBe('')
+  })
+
+  it('keeps null as null and cleans a string, line breaks kept', () => {
+    expect(sanitizeUntrustedMultilineOrNull(null, CAP)).toBeNull()
+    expect(sanitizeUntrustedMultilineOrNull(`a${cp(0x202e)}\r\nb`, CAP)).toBe('a\nb')
+  })
+
+  // The two variants share one strip, so they differ only on line breaks
+  // and tabs. Every code point is tried between two letters.
+  it('treats every character the way the single-line read does, except line breaks and tabs', () => {
+    const LAST_CODE_POINT = 0x10ffff
+    const FIRST_SURROGATE = 0xd800
+    const LAST_SURROGATE = 0xdfff
+    const KEPT_AS_BREAKS = [0x0a, 0x0b, 0x0c, 0x0d, 0x85, 0x2028, 0x2029]
+    const TAB = 0x09
+    const drifted: string[] = []
+    for (let point = 0; point <= LAST_CODE_POINT; point += 1) {
+      if (point >= FIRST_SURROGATE && point <= LAST_SURROGATE) continue
+      const text = `a${cp(point)}b`
+      const expected = KEPT_AS_BREAKS.includes(point)
+        ? 'a\nb'
+        : point === TAB
+          ? 'a b'
+          : sanitizeUntrusted(text, CAP)
+      if (sanitizeUntrustedMultiline(text, CAP) !== expected) {
+        drifted.push(`U+${point.toString(16).toUpperCase()}`)
+      }
+    }
+    expect(drifted).toEqual([])
   })
 })
 

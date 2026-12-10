@@ -28,6 +28,8 @@ import {
   UNTRUSTED_NOTE_MAX,
   UNTRUSTED_TITLE_MAX,
   sanitizeUntrusted,
+  sanitizeUntrustedMultiline,
+  sanitizeUntrustedMultilineOrNull,
   sanitizeUntrustedOrNull,
 } from '@/lib/mcp/untrusted-content'
 import { reportMessage } from '@/lib/report-error'
@@ -47,10 +49,11 @@ import { getSeriesForUser } from '@/server/queries/series'
 // identity. Every query binds `user_id = userId`; an id the caller does not
 // own answers `Not found`, the same as an id that does not exist. Results are
 // built field by field (never a row spread), every user-written string goes
-// through `sanitizeUntrusted`, and each result names those fields in
-// `untrustedFields`. Nothing here reads a friend's data, a profile, an email,
-// a birth year or a token balance. tests/unit/server-core-boundary.test.ts
-// enforces the boundary.
+// through `sanitizeUntrusted` (descriptions and notes through
+// `sanitizeUntrustedMultiline`, which keeps their line breaks), and each
+// result names those fields in `untrustedFields`. Nothing here reads a
+// friend's data, a profile, an email, a birth year or a token balance.
+// tests/unit/server-core-boundary.test.ts enforces the boundary.
 //
 // A read never throws. Input that does not parse answers `{ error }` before
 // any query, and a failure while reading (the database, above all) is logged
@@ -328,7 +331,7 @@ export function toMcpEvent(row: McpEventRow): McpEvent {
     tracked: row.tracked,
     seriesId: row.seriesId,
     location: sanitizeUntrustedOrNull(row.location, UNTRUSTED_LOCATION_MAX),
-    description: sanitizeUntrustedOrNull(row.description, UNTRUSTED_DESCRIPTION_MAX),
+    description: sanitizeUntrustedMultilineOrNull(row.description, UNTRUSTED_DESCRIPTION_MAX),
     details: summarizeStoredDetails(row.details, MAX_DETAIL_LINES_PER_EVENT).map((line) =>
       sanitizeUntrusted(line, UNTRUSTED_DETAIL_MAX),
     ),
@@ -542,7 +545,7 @@ async function checkInFor(userId: string, eventId: string): Promise<McpCheckIn |
   }
   const whole = readWholeEventCheckIn(row.routeId, results.data)
   if (whole === null) return { answer: sessionAnswer(results.data), note: '' }
-  return { answer: whole.answer, note: sanitizeUntrusted(whole.note, UNTRUSTED_NOTE_MAX) }
+  return { answer: whole.answer, note: sanitizeUntrustedMultiline(whole.note, UNTRUSTED_NOTE_MAX) }
 }
 
 /**

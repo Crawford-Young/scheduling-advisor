@@ -386,6 +386,26 @@ describe('a write with a hook that allows it', () => {
     },
   )
 
+  it('create_event echoes a multi-line description with its line breaks, and flattens the title', async () => {
+    const sent = { title: 'Dentist\nvisit', description: 'Line one\r\nLine two\n\n\n\nLine three' }
+    cores.createEventFor.mockResolvedValue({ data: { ...ROW, ...sent } } as never)
+    const reply = await callTool('create_event', sent, allowAll())
+
+    const event = {
+      ...EVENT,
+      title: 'Dentist visit',
+      description: 'Line one\nLine two\n\nLine three',
+    }
+    expect(reply.isError).toBeUndefined()
+    expect(reply.structuredContent).toStrictEqual({ event, untrustedFields: EVENT_FIELDS })
+    expect(reply.content).toEqual([
+      {
+        type: 'text',
+        text: `${UNTRUSTED_CONTENT_NOTICE}\n\n${JSON.stringify({ event, untrustedFields: EVENT_FIELDS })}`,
+      },
+    ])
+  })
+
   it('asks the hook before the first read an update makes, not only before the write', async () => {
     target(null)
     const hooks = allowAll()

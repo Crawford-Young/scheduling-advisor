@@ -732,6 +732,23 @@ describe('getScheduleFor', () => {
     expect(event!.details).toEqual(['Bring shoes'])
   })
 
+  it('keeps line breaks in a description only, and flattens them in every one-line field', async () => {
+    fake.tables.events = [
+      eventRow({
+        title: 'Leg\nday',
+        description: 'Line one\r\nLine two\n \n\n\tLine three',
+        location: 'Main\nSt',
+        // The detail summary cuts at LF itself, so the break the read sees is U+2028.
+        details: [{ id: 'n1', kind: 'note', text: 'Bring\u2028shoes' }],
+      }),
+    ]
+    const [event] = data(await getScheduleFor(USER_A, DAY)).events
+    expect(event!.description).toBe('Line one\nLine two\n\nLine three')
+    expect(event!.title).toBe('Leg day')
+    expect(event!.location).toBe('Main St')
+    expect(event!.details).toEqual(['Bring shoes'])
+  })
+
   it('accepts 31 days and refuses 32, a backwards range, a bad date and an unknown zone', async () => {
     expect(await getScheduleFor(USER_A, { from: '2026-12-01', to: '2026-12-31' })).toHaveProperty(
       'data',
@@ -971,6 +988,20 @@ describe('getEventFor', () => {
     const { event } = data(await getEventFor(USER_A, { id: A_EVENT }))
     expect(event.checkIn).toEqual({ answer: 'didnt', note: 'Too tired' })
     expect(Object.keys(event.checkIn!).sort()).toEqual(['answer', 'note'])
+  })
+
+  it('reads back a check-in note with its line breaks', async () => {
+    fake.tables.checkIns = [
+      {
+        id: 'c1',
+        userId: USER_A,
+        eventId: A_EVENT,
+        routeId: null,
+        results: wholeEventResults('did', `Felt good.${RLO}\r\n\n\nKnee sore.`),
+      },
+    ]
+    const { event } = data(await getEventFor(USER_A, { id: A_EVENT }))
+    expect(event.checkIn).toEqual({ answer: 'did', note: 'Felt good.\n\nKnee sore.' })
   })
 
   it('reads a session check-in as its overall answer with no note', async () => {
