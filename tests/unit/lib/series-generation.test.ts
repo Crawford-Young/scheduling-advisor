@@ -680,6 +680,70 @@ describe('generateSeriesSeeds — DST (America/New_York)', () => {
   })
 })
 
+// #370: an occurrence's end is its start's wall-clock plus `durationMin`,
+// resolved like the start, so an occurrence that itself spans a change ends at
+// the right local time instead of an hour off.
+describe('generateSeriesSeeds — end times across a DST change (#370)', () => {
+  function endsOn(
+    startMinutes: number,
+    durationMin: number,
+    from: string,
+    to: string,
+  ): { start: string; end: string }[] {
+    const series = makeSeries({ freq: 'daily', timeZone: NY, startMinutes, durationMin })
+    const seeds = generateSeriesSeeds({
+      series,
+      window: { from: new Date(from), to: new Date(to) },
+    })
+    return seeds.map((s) => ({ start: s.startAt.toISOString(), end: s.endAt.toISOString() }))
+  }
+
+  it('ends 01:00 + 120 min at 03:00 EST on a fall-back night, not 02:00', () => {
+    expect(endsOn(60, 120, '2026-10-31T00:00:00.000Z', '2026-11-02T12:00:00.000Z')).toEqual([
+      { start: iso('2026-10-31T05:00:00.000Z'), end: iso('2026-10-31T07:00:00.000Z') },
+      { start: iso('2026-11-01T05:00:00.000Z'), end: iso('2026-11-01T08:00:00.000Z') }, // 03:00 EST
+      { start: iso('2026-11-02T06:00:00.000Z'), end: iso('2026-11-02T08:00:00.000Z') },
+    ])
+  })
+
+  it('ends 01:00 + 120 min at 03:00 EDT on a spring-forward night, not 04:00', () => {
+    expect(endsOn(60, 120, '2026-03-07T00:00:00.000Z', '2026-03-09T12:00:00.000Z')).toEqual([
+      { start: iso('2026-03-07T06:00:00.000Z'), end: iso('2026-03-07T08:00:00.000Z') },
+      { start: iso('2026-03-08T06:00:00.000Z'), end: iso('2026-03-08T07:00:00.000Z') }, // 03:00 EDT
+      { start: iso('2026-03-09T05:00:00.000Z'), end: iso('2026-03-09T07:00:00.000Z') },
+    ])
+  })
+
+  it('ends an occurrence crossing midnight into a fall-back day at 02:00 EST', () => {
+    // Sat 23:00 EDT + 180 min = Sun 02:00 on the wall clock = 07:00Z (EST).
+    expect(endsOn(23 * 60, 180, '2026-10-31T12:00:00.000Z', '2026-11-01T12:00:00.000Z')).toEqual([
+      { start: iso('2026-11-01T03:00:00.000Z'), end: iso('2026-11-01T07:00:00.000Z') },
+    ])
+  })
+
+  it('ends an occurrence crossing midnight into a spring-forward day at 03:00 EDT', () => {
+    // Sat 23:00 EST + 240 min = Sun 03:00 on the wall clock = 07:00Z (EDT).
+    expect(endsOn(23 * 60, 240, '2026-03-07T12:00:00.000Z', '2026-03-08T12:00:00.000Z')).toEqual([
+      { start: iso('2026-03-08T04:00:00.000Z'), end: iso('2026-03-08T07:00:00.000Z') },
+    ])
+  })
+
+  it('resolves an end inside the spring-forward gap to the first instant after it', () => {
+    // 23:00 EST + 180 min = Sun 02:00, which does not exist: 03:00 EDT = 07:00Z.
+    expect(endsOn(23 * 60, 180, '2026-03-07T12:00:00.000Z', '2026-03-08T12:00:00.000Z')).toEqual([
+      { start: iso('2026-03-08T04:00:00.000Z'), end: iso('2026-03-08T07:00:00.000Z') },
+    ])
+  })
+
+  it('never ends at or before its start when a gap collapses a short slot', () => {
+    // 02:50 + 10 min: both ends sit in the gap and resolve to 03:00 EDT (07:00Z).
+    // The slot keeps its real length instead of becoming empty.
+    expect(endsOn(2 * 60 + 50, 10, '2026-03-08T00:00:00.000Z', '2026-03-09T00:00:00.000Z')).toEqual(
+      [{ start: iso('2026-03-08T07:00:00.000Z'), end: iso('2026-03-08T07:10:00.000Z') }],
+    )
+  })
+})
+
 // #150: a wall time a spring-forward skips names no instant. It resolves to
 // the first instant after the gap while that is still on the requested local
 // date; when the gap ends the day, it moves back by the gap's length instead.
