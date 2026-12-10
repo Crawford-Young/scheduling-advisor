@@ -92,6 +92,13 @@ vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
+// A rule edit's import reads (#416): no series here is imported. The core's own
+// test (src/server/core/series.test.ts) pins what an imported one gets.
+vi.mock('@/server/google-import/skip-slots', () => ({
+  importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+  linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
+  notLinked: () => ({ op: 'notLinked' }),
+}))
 
 import {
   countKeptFixedOccurrences,
@@ -161,10 +168,13 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
 const REBUILD = {
   skipFixedDays: true,
   skipStartedDay: true,
-  replacing: { after: expect.any(Date), keepFixed: true },
+  replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
 }
 /** The same, when the call un-fixes a fixed series: its DELETE takes every upcoming row. */
-const REBUILD_ALL = { ...REBUILD, replacing: { after: expect.any(Date), keepFixed: false } }
+const REBUILD_ALL = {
+  ...REBUILD,
+  replacing: { after: expect.any(Date), keepFixed: false, keptStartAtMs: new Set() },
+}
 
 describe('module export shape', () => {
   it('every export from series is a function (use server contract)', async () => {
@@ -756,7 +766,7 @@ describe('updateSeries', () => {
       expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
     })
 
-    it('a rule edit that also changes fixed rebuilds occurrences from the new series row, with no separate flag write', async () => {
+    it('a rule edit that un-fixes rebuilds occurrences from the new series row and frees the kept ones in its batch', async () => {
       mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
       const updatedRow = seriesRow({ fixed: false, startMinutes: 600 })
       mockUpdateReturning.mockResolvedValueOnce([updatedRow])
@@ -773,7 +783,15 @@ describe('updateSeries', () => {
         REBUILD_ALL,
       )
       expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
-      expect(mockUpdate).toHaveBeenCalledTimes(1)
+      // No write after the batch: the series row, then the flag of the
+      // occurrences the DELETE keeps (linked to Google, #416), both inside it.
+      expect(mockUpdate).toHaveBeenCalledTimes(2)
+      expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+      expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+        fixed: false,
+        updatedAt: expect.any(Date),
+      })
+      expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
     })
 
     it('reports a failed occurrence write, reverts the series flag so a re-save retries, and returns an error', async () => {

@@ -48,6 +48,17 @@ vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
   planSeriesGeneration: mockPlanSeriesGeneration,
 }))
+// The import's own reads (docs/agents/google-import.md): which slots Google
+// does not hold, the condition that leaves a linked event out of a DELETE, and
+// where the linked events that DELETE keeps stand.
+const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
+const mockLinkedStartsAfter = vi.hoisted(() => vi.fn().mockResolvedValue(new Set()))
+const NOT_LINKED = vi.hoisted(() => ({ op: 'notLinked' }))
+vi.mock('@/server/google-import/skip-slots', () => ({
+  importedSkipSlots: mockImportedSkipSlots,
+  linkedStartsAfter: mockLinkedStartsAfter,
+  notLinked: () => NOT_LINKED,
+}))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
     visibility: 'private',
@@ -458,7 +469,7 @@ describe('updateSeriesFor', () => {
 
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
     })
   })
 
@@ -472,7 +483,7 @@ describe('updateSeriesFor', () => {
     expect(mockDeleteWhere).toHaveBeenCalledTimes(1)
     expect(mockDeleteWhere).toHaveBeenCalledWith({
       op: 'and',
-      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
     })
     // Nothing is read here to decide which rows stay: the one read is the series row.
     expect(mockSelect).toHaveBeenCalledTimes(1)
@@ -485,7 +496,7 @@ describe('updateSeriesFor', () => {
       {
         skipFixedDays: true,
         skipStartedDay: true,
-        replacing: { after: expect.any(Date), keepFixed: true },
+        replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
       },
     )
     expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
@@ -535,12 +546,17 @@ describe('updateSeriesFor', () => {
 
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
 
-    expect(mockDeleteWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+    expect(mockDeleteWhere).toHaveBeenCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+    })
     expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ fixed: false }),
       expect.any(Date),
       expect.anything(),
-      expect.objectContaining({ replacing: { after: expect.any(Date), keepFixed: false } }),
+      expect.objectContaining({
+        replacing: { after: expect.any(Date), keepFixed: false, keptStartAtMs: new Set() },
+      }),
     )
   })
 
@@ -563,6 +579,234 @@ describe('updateSeriesFor', () => {
 
     expect(result).toHaveProperty('error')
     expect(mockUpdate).not.toHaveBeenCalled()
+  })
+})
+
+describe('updateSeriesFor: a rule change on an imported series (#416)', () => {
+  const SLOTS = new Set([Date.parse('2026-03-04T09:00:00.000Z')])
+
+  function ruleEdit(input: Record<string, unknown> = { startMinutes: 600 }): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    return updateSeriesFor(USER_B, { id: SERIES_ID, ...input })
+  }
+
+  it('plans with the slots Google does not hold, read for the given user', async () => {
+    mockImportedSkipSlots.mockResolvedValueOnce(
+      new Map([
+        [SERIES_ID, SLOTS],
+        ['another-series', new Set([1])],
+      ]),
+    )
+
+    await ruleEdit()
+
+    expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith(USER_B)
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3]).toEqual({
+      skipFixedDays: true,
+      skipStartedDay: true,
+      replacing: { after: expect.any(Date), keepFixed: true, keptStartAtMs: new Set() },
+      skipStartAtMs: SLOTS,
+    })
+  })
+
+  it('plans with the instants of the linked events its DELETE keeps, read for this user and series', async () => {
+    const kept = new Set([Date.parse('2026-03-06T11:00:00.000Z')])
+    mockLinkedStartsAfter.mockResolvedValueOnce(kept)
+
+    await ruleEdit()
+
+    expect(mockLinkedStartsAfter).toHaveBeenCalledTimes(1)
+    expect(mockLinkedStartsAfter).toHaveBeenCalledWith(USER_B, SERIES_ID, expect.any(Date))
+    const { replacing } = mockPlanSeriesGeneration.mock.calls[0]![3]
+    expect(replacing.keptStartAtMs).toBe(kept)
+    // One `now`: the read looks past the instant the plan and the DELETE look past.
+    expect(mockLinkedStartsAfter.mock.calls[0]![2]).toBe(replacing.after)
+  })
+
+  it('hands the plan the kept instants when the same call un-fixes the series too', async () => {
+    const kept = new Set([Date.parse('2026-03-06T11:00:00.000Z')])
+    mockLinkedStartsAfter.mockResolvedValueOnce(kept)
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3].replacing).toEqual({
+      after: expect.any(Date),
+      keepFixed: false,
+      keptStartAtMs: kept,
+    })
+  })
+
+  it('plans a series that is not imported with no skipped slot, as before', async () => {
+    mockImportedSkipSlots.mockResolvedValueOnce(new Map([['another-series', SLOTS]]))
+
+    await ruleEdit()
+
+    expect(mockPlanSeriesGeneration.mock.calls[0]![3].skipStartAtMs).toBeUndefined()
+  })
+
+  it('reads the slots before the plan, and the plan before the one batch', async () => {
+    await ruleEdit()
+
+    const order = [mockImportedSkipSlots, mockPlanSeriesGeneration, mockBatch].map(
+      (mock) => mock.mock.invocationCallOrder[0]!,
+    )
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(mockLinkedStartsAfter.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockPlanSeriesGeneration.mock.invocationCallOrder[0]!,
+    )
+  })
+
+  it('never removes a linked event: the DELETE leaves it out, fixed series or not', async () => {
+    await ruleEdit()
+    expect(mockDeleteWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF, NOT_LINKED],
+    })
+
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+    expect(mockDeleteWhere).toHaveBeenLastCalledWith({
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, NOT_LINKED],
+    })
+  })
+
+  it('sends nothing when the slots’ read fails, and logs it by name', async () => {
+    mockImportedSkipSlots.mockRejectedValueOnce(
+      Object.assign(new Error('Failed query: select ... params: person@example.com'), {
+        name: 'DrizzleQueryError',
+      }),
+    )
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series rule edit failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('example.com')
+  })
+
+  it('sends nothing when the kept linked events’ read fails, and logs it by name', async () => {
+    mockLinkedStartsAfter.mockRejectedValueOnce(
+      Object.assign(new Error('Failed query: select ... params: person@example.com'), {
+        name: 'DrizzleQueryError',
+      }),
+    )
+
+    const result = await ruleEdit()
+
+    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockPlanSeriesGeneration).not.toHaveBeenCalled()
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series rule edit failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('example.com')
+  })
+
+  it('reads no slots for an edit that leaves the rule alone', async () => {
+    await ruleEdit({ startMinutes: undefined, title: 'Renamed' })
+
+    expect(mockImportedSkipSlots).not.toHaveBeenCalled()
+    expect(mockLinkedStartsAfter).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+})
+
+// The DELETE of a fixed series' un-fixing edit keeps a linked event, stored
+// fixed because the series was: the same batch frees it (#416, cybond-specs#9).
+describe('updateSeriesFor: a rule change that un-fixes the series frees its kept occurrences', () => {
+  /** The un-fix: this series' upcoming pending occurrences that are still fixed. */
+  const STILL_FIXED_UPCOMING_OF_B = {
+    op: 'and',
+    args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: true }],
+  }
+
+  function unfixingRuleEdit(): Promise<unknown> {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: true })])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+    return updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+  }
+
+  it('sets fixed = false on the given user’s upcoming pending occurrences of the series', async () => {
+    const result = await unfixingRuleEdit()
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(1, eventSeries)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: false, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, STILL_FIXED_UPCOMING_OF_B)
+  })
+
+  it('sends it in the one batch, after the DELETE and before the rebuilt rows', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+
+    await unfixingRuleEdit()
+
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(4)
+    const order = [
+      mockDeleteWhere.mock.invocationCallOrder[0]!,
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+      mockInsertValues.mock.invocationCallOrder[0]!,
+      mockBatch.mock.invocationCallOrder[0]!,
+    ]
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  // The mirror (#416): the DELETE of an edit that FIXES the series keeps a
+  // linked event stored not fixed; the same statement, the other way, fixes it.
+  it('a rule change that fixes the series sets fixed = true on its upcoming pending occurrences still free', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600, fixed: true })])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: true })
+
+    expect(result).toHaveProperty('data')
+    expect(mockUpdate).toHaveBeenCalledTimes(2)
+    expect(mockUpdate).toHaveBeenNthCalledWith(2, events)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { fixed: true, updatedAt: expect.any(Date) })
+    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, {
+      op: 'and',
+      args: [FUTURE_PENDING_OF_B, { op: 'eq', col: 'events.fixed', val: false }],
+    })
+    // In the one batch, after the DELETE: series row, DELETE, the flag.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockDeleteWhere.mock.invocationCallOrder[0]!).toBeLessThan(
+      mockUpdateWhere.mock.invocationCallOrder[1]!,
+    )
+  })
+
+  it('writes no occurrence flag when the call sends the stored fixed value again', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('writes no occurrence flag when the series was not fixed', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
+
+    await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(mockUpdate).toHaveBeenCalledTimes(1)
+    expect(mockUpdate).toHaveBeenCalledWith(eventSeries)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
   })
 })
 

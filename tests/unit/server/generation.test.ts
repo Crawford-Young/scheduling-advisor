@@ -634,6 +634,57 @@ describe('planSeriesGeneration', () => {
 
     expect(startsOf(plan.rows)).not.toContain('2026-01-12T10:00:00.000Z')
   })
+
+  // #416: a rule edit's DELETE also keeps every event a Google link points at,
+  // which the read here cannot tell from a row it removes.
+  it('with replacing, a kept linked row’s instant is taken though its row reads as removed', async () => {
+    const kept = new Date('2026-01-12T10:00:00.000Z')
+    mockSelectWhere.mockResolvedValueOnce([
+      // The linked row itself: pending, after `after`, not fixed.
+      { startAt: kept, fixed: false },
+      // Removed by the edit: its slot is generated again.
+      { startAt: new Date('2026-01-19T10:00:00.000Z'), fixed: false },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: true, keptStartAtMs: new Set([kept.getTime()]) },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  it('a kept linked row holds its instant only, never its day, fixed or not', async () => {
+    // A fixed series un-fixed by the edit (keepFixed false): the linked row is
+    // still stored fixed, and the same batch frees it.
+    const kept = new Date('2026-01-12T12:00:00.000Z')
+    mockSelectWhere.mockResolvedValueOnce([{ startAt: kept, fixed: true }])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: false, keptStartAtMs: new Set([kept.getTime()]) },
+    })
+
+    // The rule's own slot that day (10:00) is another instant, so it is generated.
+    expect(startsOf(plan.rows)).toContain('2026-01-12T10:00:00.000Z')
+  })
+
+  it('takes a kept instant alongside the skipped slots, each from its own set', async () => {
+    const skipped = new Date('2026-01-12T10:00:00.000Z')
+    const kept = new Date('2026-01-19T10:00:00.000Z')
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      replacing: { after: now, keepFixed: true, keptStartAtMs: new Set([kept.getTime()]) },
+      skipStartAtMs: new Set([skipped.getTime()]),
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).not.toContain(skipped.toISOString())
+    expect(starts).not.toContain(kept.toISOString())
+    expect(starts).toContain('2026-01-26T10:00:00.000Z')
+  })
 })
 
 interface GuardedPlan {

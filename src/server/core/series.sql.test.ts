@@ -28,6 +28,16 @@ vi.mock('@/server/generation', () => ({
   planSeriesGeneration: vi.fn(),
 }))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
+// The import's condition is pinned as text in its own test
+// (src/server/google-import/skip-slots.test.ts); here a stand-in shows where it sits.
+vi.mock('@/server/google-import/skip-slots', async () => {
+  const { sql } = await import('drizzle-orm')
+  return {
+    importedSkipSlots: vi.fn().mockResolvedValue(new Map()),
+    linkedStartsAfter: vi.fn().mockResolvedValue(new Set()),
+    notLinked: () => sql.raw('not linked'),
+  }
+})
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
   const db = drizzle(async (sql: string, params: unknown[]) => {
@@ -62,6 +72,8 @@ const UPCOMING_PENDING = [
 ].join('')
 /** What `UPCOMING_PENDING` binds, in order: series, user, status, the time bound. */
 const UPCOMING_PENDING_PARAMS = [SERIES, USER, 'pending', NOW.toISOString()]
+/** The stand-in for the import's "no link points at this event" condition (mocked above). */
+const NOT_LINKED = 'not linked'
 const OWN_SERIES_ROW = '("event_series"."id" = ? and "event_series"."user_id" = ?)'
 const FIXED_SERIES_ROW = `select "id" from "event_series" where (${OWN_SERIES_ROW} and "event_series"."fixed" = ?)`
 const NO_FIXED_OCCURRENCE = [
@@ -136,7 +148,7 @@ describe('the rule change’s DELETE (#291)', () => {
     expect(result).toHaveProperty('data')
     expect(deletes()).toEqual([
       {
-        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        sql: `delete from "events" where (${UPCOMING_PENDING} and "events"."fixed" = ? and ${NOT_LINKED})`,
         params: [...UPCOMING_PENDING_PARAMS, false],
       },
     ])
@@ -148,8 +160,78 @@ describe('the rule change’s DELETE (#291)', () => {
     await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: false })
 
     expect(deletes()).toEqual([
-      { sql: `delete from "events" where ${UPCOMING_PENDING}`, params: UPCOMING_PENDING_PARAMS },
+      {
+        sql: `delete from "events" where (${UPCOMING_PENDING} and ${NOT_LINKED})`,
+        params: UPCOMING_PENDING_PARAMS,
+      },
     ])
+  })
+})
+
+// A fixed series' un-fixing edit keeps its linked occurrences, stored fixed
+// because the series was: the batch frees them, in a statement of its own (#416).
+describe('the un-fixing rule change’s occurrence UPDATE (#416)', () => {
+  function occurrenceUpdates(): Call[] {
+    return proxy.calls
+      .filter((call) => call.sql.startsWith('update "events"'))
+      .map((call) => ({ sql: shape(call.sql), params: call.params }))
+  }
+
+  it('names the user, the series, pending, the time bound and fixed = true, and sets only the flag', async () => {
+    proxy.respond = ruleChangeOf({ fixed: true })
+
+    const result = await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: false })
+
+    expect(result).toHaveProperty('data')
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "fixed" = ?, "updated_at" = ? where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        params: [false, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS, true],
+      },
+    ])
+  })
+
+  it('goes in the batch after the DELETE, so only the rows that DELETE kept are left to match', async () => {
+    proxy.respond = ruleChangeOf({ fixed: true })
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: false })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ').slice(0, 2).join(' '))).toEqual([
+      'select "id",',
+      BATCH,
+      'update "event_series"',
+      'delete from',
+      'update "events"',
+    ])
+  })
+
+  it('the other way, for an edit that fixes the series: fixed = true where it is still false', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    const result = await updateSeriesFor(USER, { id: SERIES, startMinutes: 600, fixed: true })
+
+    expect(result).toHaveProperty('data')
+    expect(occurrenceUpdates()).toEqual([
+      {
+        sql: `update "events" set "fixed" = ?, "updated_at" = ? where (${UPCOMING_PENDING} and "events"."fixed" = ?)`,
+        params: [true, NOW.toISOString(), ...UPCOMING_PENDING_PARAMS, false],
+      },
+    ])
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ')[0])).toEqual([
+      'select',
+      BATCH.split(' ')[0],
+      'update',
+      'delete',
+      'update',
+    ])
+  })
+
+  it('is not sent for a series that was not fixed', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
+
+    expect(occurrenceUpdates()).toEqual([])
   })
 })
 

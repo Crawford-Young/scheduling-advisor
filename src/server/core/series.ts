@@ -22,6 +22,7 @@ import {
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
+import { importedSkipSlots, linkedStartsAfter, notLinked } from '@/server/google-import/skip-slots'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -330,7 +331,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * rebuild skips the local day it sits on (`skipFixedDays`), as it skips today
  * when today's occurrence has already started (`skipStartedDay`, #291). A
  * series that was fixed itself reaches here only when this call un-fixes it,
- * which frees its upcoming occurrences (cybond-specs#9): all are rebuilt.
+ * which frees its upcoming occurrences (cybond-specs#9): all are rebuilt,
+ * but for the events a link points at (below).
  *
  * The rows are worked out first (`planSeriesGeneration`), from the row as it
  * will be stored and the occurrences as the DELETE will leave them
@@ -338,6 +340,22 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * fixed after that read and before the batch is still kept by the DELETE's
  * WHERE, but its day was not skipped; one un-fixed in that window is removed
  * by the DELETE though its day was skipped. A failure anywhere writes nothing.
+ *
+ * An imported series keeps what Google holds (#416, docs/agents/google-import.md):
+ * the rebuild skips the slots Google does not hold (`importedSkipSlots`, the
+ * sweep's own read: the master's EXDATEs and the original slots of its
+ * cancelled and overridden instances), and the DELETE never removes an event
+ * a link points at (`notLinked`, as the sync's series clear), so an override's
+ * event stays, with its link. The plan is told where those kept events stand
+ * (`linkedStartsAfter`, as `replacing.keptStartAtMs`) and puts no new
+ * occurrence on one's instant. A kept event still carries the series' old
+ * `fixed` when this call changes it (stored fixed when the call un-fixes the
+ * series, free when it fixes one): the batch gives it the new value after the
+ * DELETE, when only kept rows are left to match, as a `fixed` change with no
+ * rule change reaches every upcoming occurrence (cybond-specs#9). A series
+ * that was never imported has none of this. A skipped slot is matched by its
+ * exact instant, so an edit that moves the series' time fills a skipped day
+ * at the new time (#475).
  */
 async function editRule(
   userId: string,
@@ -355,17 +373,22 @@ async function editRule(
     : editWindow.from
   try {
     const upcoming = futurePendingOccurrences(seriesId, userId, now)
-    const removed = current.fixed ? upcoming : allOf(upcoming, eq(events.fixed, false))
-    const plan = await planSeriesGeneration(
-      { ...current, ...values, generatedThrough: resetMark } as SeriesRow,
-      now,
-      editWindow,
-      {
-        skipFixedDays: true,
-        skipStartedDay: true,
-        replacing: { after: now, keepFixed: !current.fixed },
-      },
-    )
+    const removed = current.fixed
+      ? allOf(upcoming, notLinked())
+      : allOf(upcoming, eq(events.fixed, false), notLinked())
+    const next = { ...current, ...values, generatedThrough: resetMark } as SeriesRow
+    const stale =
+      next.fixed === current.fixed ? null : allOf(upcoming, eq(events.fixed, current.fixed))
+    const [skipSlots, keptStartAtMs] = await Promise.all([
+      importedSkipSlots(userId),
+      linkedStartsAfter(userId, seriesId, now),
+    ])
+    const plan = await planSeriesGeneration(next, now, editWindow, {
+      skipFixedDays: true,
+      skipStartedDay: true,
+      replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
+      skipStartAtMs: skipSlots.get(seriesId),
+    })
     const [[updated]] = await db.batch([
       db
         .update(eventSeries)
@@ -373,6 +396,7 @@ async function editRule(
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
+      ...(stale ? [db.update(events).set({ fixed: next.fixed, updatedAt: now }).where(stale)] : []),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched
