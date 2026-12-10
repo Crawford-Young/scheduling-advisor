@@ -51,6 +51,8 @@ vi.mock('@/db/schema', () => ({
     startAt: 'events.startAt',
     endAt: 'events.endAt',
     allDay: 'events.allDay',
+    remindMinutesBefore: 'events.remindMinutesBefore',
+    reminderSentAt: 'events.reminderSentAt',
   },
   eventSeries: {
     _: 'eventSeries',
@@ -195,6 +197,14 @@ function movedEnd(zone: string, shift: number, length: number): unknown {
 /** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
 function wallClockShifted(column: string, zone: string, secs: number): unknown {
   return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
+}
+
+/** `reminder_sent_at` cleared only where the row's lead time differs from `lead` (#509). */
+function rearmedIfChanged(lead: number | null): unknown {
+  return expect.objectContaining({
+    op: 'sql',
+    values: ['events.remindMinutesBefore', lead, 'events.reminderSentAt'],
+  })
 }
 
 /** The series' offset from Google's frame, plus a move's `minutes` (#474). */
@@ -752,14 +762,46 @@ describe('updateSeriesOccurrences — fields', () => {
     })
   })
 
-  it('re-arms the reminders when the lead time changes', async () => {
+  // #509: like a series' reminder-only save (#490), a lead-time edit re-arms
+  // only the targets whose lead time changes; one already on it keeps its stamp.
+  it.each([
+    ['a number', 10],
+    ['off (null)', null],
+  ])('re-arms only the targets whose lead time changes, to %s', async (_, lead: number | null) => {
     reads()
-    await updateSeriesOccurrences({ eventId: EVENT, fields: { remindMinutesBefore: 10 } })
+    await updateSeriesOccurrences({ eventId: EVENT, fields: { remindMinutesBefore: lead } })
     expect(mockUpdateSet).toHaveBeenNthCalledWith(1, {
-      remindMinutesBefore: 10,
-      reminderSentAt: null,
+      remindMinutesBefore: lead,
+      reminderSentAt: rearmedIfChanged(lead),
       updatedAt: NOW,
     })
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, { remindMinutesBefore: 10, updatedAt: NOW })
+    const rearm = mockUpdateSet.mock.calls[0]![0].reminderSentAt as { text: string }
+    expect(rearm.text).toMatch(/case when \? is distinct from \? then null else \? end/)
+    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, {
+      remindMinutesBefore: lead,
+      updatedAt: NOW,
+    })
+  })
+
+  it('re-arms every target when the same edit moves the start', async () => {
+    reads()
+    await updateSeriesOccurrences({ ...MOVE, fields: { remindMinutesBefore: 10 } })
+    // A moved start re-arms each reminder whatever its lead time.
+    expect(mockUpdateSet.mock.calls[0]![0]).toMatchObject({
+      remindMinutesBefore: 10,
+      reminderSentAt: null,
+    })
+  })
+
+  it('keeps the stamps of a resize that changes the lead time only where it changes', async () => {
+    reads()
+    await updateSeriesOccurrences({
+      ...MOVE,
+      startAt: STORED_START,
+      fields: { remindMinutesBefore: 30 },
+    })
+    expect(mockUpdateSet.mock.calls[0]![0]).toMatchObject({
+      reminderSentAt: rearmedIfChanged(30),
+    })
   })
 })
