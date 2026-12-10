@@ -26,23 +26,67 @@ jobs:
       - run: just test
       - run: pnpm audit --audit-level=high
 
-  e2e:
+  # The MCP write statements against a real Postgres, through the Neon shim.
+  # Its own job so no browser shard waits on it (it wipes its database).
+  integration:
     runs-on: ubuntu-latest
-    # The suite (500+ tests on 2 workers) runs about 19 minutes; 20 left no
-    # headroom and cancelled green runs.
-    timeout-minutes: 30
+    timeout-minutes: 15
     needs: check
+    # Same container and service as the browser shards, so E2E_PG_URL names
+    # host `postgres` here too.
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: e2e
+          POSTGRES_PASSWORD: e2e
+          POSTGRES_DB: e2e
+        options: >-
+          --health-cmd "pg_isready -U e2e -d e2e"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      # pnpm version comes from package.json's packageManager field
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: pnpm }
+      - uses: extractions/setup-just@v4
+      - run: pnpm install --frozen-lockfile
+      - run: just integration
+        env:
+          E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
+
+  # The browser suite, split with Playwright's --shard. Unsharded it ran about
+  # 19 minutes (500+ tests on 2 workers) and kept outgrowing its timeout; a
+  # third of it plus setup is meant to stay under 12. Add a shard to the list
+  # when one job nears that. The check names are `e2e-shard (n/total)`, so
+  # they never collide with the required `e2e` check below.
+  e2e-shard:
+    name: e2e-shard (${{ matrix.shard }}/${{ strategy.job-total }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: check
+    strategy:
+      # Let every shard finish, so one failure does not hide another's.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     # Preinstalled browsers; `playwright install` hangs reproducibly on the
     # bare runner after the chromium download completes. Tag must match the
     # @playwright/test version in package.json, which is pinned exactly so a
     # lockfile refresh cannot move it past the image.
     container:
       image: mcr.microsoft.com/playwright:v1.65.1-noble
-    # Database for the signed-in Playwright project. The job runs in a
-    # container, so the service is reached by its name on the job network
-    # (`postgres:5432`), not via localhost; nothing is published to the host.
-    # The Neon shim, fake Upstash and dev server all run inside the job
-    # container and talk over its own loopback.
+    # Database for the signed-in Playwright project, one per shard: every
+    # shard wipes, migrates and seeds its own. The job runs in a container, so
+    # the service is reached by its name on the job network (`postgres:5432`),
+    # not via localhost; nothing is published to the host. The Neon shim, fake
+    # Upstash and dev server all run inside the job container and talk over
+    # its own loopback.
     services:
       postgres:
         image: postgres:16
@@ -67,12 +111,28 @@ jobs:
       # points the app's DATABASE_URL at the local Neon shim itself. The URL
       # must name host `postgres` and a database containing "e2e", or the
       # disposable-database guard refuses it.
-      # The MCP write statements against the same Postgres service, through
-      # the same Neon shim, before the browser suite (which wipes it again).
-      - run: just integration
-        env:
-          E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
-      - run: just e2e
+      - run: just e2e --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           E2E_PG_URL: postgresql://e2e:e2e@postgres:5432/e2e
           AUTH_SECRET: ${{ secrets.AUTH_SECRET || 'playwright-test-secret-at-least-32-chars-long' }}
+
+  # Branch protection requires a check named exactly `e2e`. This job is that
+  # check: it runs even when a job it needs failed, was cancelled or was
+  # skipped, and passes only when the integration job and every shard
+  # succeeded. Without `always()` it would be skipped, and a skipped required
+  # check lets the merge through.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [integration, e2e-shard]
+    if: always()
+    steps:
+      - name: Require the integration job and every e2e shard
+        env:
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          SHARDS_RESULT: ${{ needs.e2e-shard.result }}
+        run: |
+          echo "integration: $INTEGRATION_RESULT"
+          echo "e2e-shard: $SHARDS_RESULT"
+          test "$INTEGRATION_RESULT" = success
+          test "$SHARDS_RESULT" = success

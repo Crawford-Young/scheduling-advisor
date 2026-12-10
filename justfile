@@ -10,9 +10,10 @@ dev:
 test:
     pnpm exec vitest run --coverage
 
-# Run E2E tests
-e2e:
-    pnpm exec playwright test
+# Run E2E tests; extra arguments go to Playwright (CI passes --shard=n/total)
+[positional-arguments]
+e2e *args:
+    pnpm exec playwright test "$@"
 
 # Run the Postgres integration tests (needs E2E_PG_URL: a disposable local database, wiped)
 integration:
