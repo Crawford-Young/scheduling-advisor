@@ -12,6 +12,7 @@ import { MODEL_TIERS, type ModelTier, type ModelTierConfig } from '@/lib/chat/mo
 import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
+import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
@@ -20,6 +21,9 @@ import { getViewerTimeZone } from '@/server/viewer-zone'
 const MIN_CREDITS = 1
 // The AI SDK's finish reason for an Anthropic `refusal` stop reason.
 const REFUSED_FINISH_REASON = 'content-filter'
+// The AI SDK's finish reason for a step whose provider stream errored, which
+// may come after part of a reply has streamed.
+const FAILED_FINISH_REASON = 'error'
 
 export async function POST(req: NextRequest): Promise<Response> {
   const session = await auth()
@@ -118,6 +122,11 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (refused) {
         logger.info({ conversationId, tier: tierConfig.tier }, 'chat turn refused')
       }
+      // A provider error mid-stream (#335) is a turn the user never got: like a
+      // refusal it is neither stored nor charged, and its usage is still logged
+      // as our cost. When the call fails before any output, onEnd never runs.
+      const failed = finishReason === FAILED_FINISH_REASON
+      const unanswered = refused || failed
       // Persist assistant TEXT only. A proposeEvent turn yields a multi-part
       // response (assistant tool-call + tool-result + optional final text);
       // storing those blocks persists a dangling tool_use that breaks replay.
@@ -132,7 +141,7 @@ export async function POST(req: NextRequest): Promise<Response> {
         .trim()
       // Empty text (model only called the tool and said nothing) → skip the
       // insert; the [CONFIRMED]/[DENY] user message carries continuity.
-      if (assistantText && !refused) {
+      if (assistantText && !unanswered) {
         try {
           await db.insert(messages).values({
             conversationId,
@@ -157,10 +166,10 @@ export async function POST(req: NextRequest): Promise<Response> {
         })
         const total = Math.ceil(rawWeighted * tierConfig.multiplier)
         logger.info(
-          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused },
+          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused, failed },
           'chat token usage',
         )
-        if (!refused) {
+        if (!unanswered) {
           try {
             await deductTokens(userId, total)
           } catch (err) {
@@ -180,9 +189,10 @@ export async function POST(req: NextRequest): Promise<Response> {
   return createUIMessageStreamResponse({
     stream: toUIMessageStream({
       stream: result.stream,
+      // The real error is logged here; the browser gets only a fixed plain line.
       onError: (error) => {
         logger.error({ error }, 'chat stream error')
-        return error instanceof Error ? error.message : String(error)
+        return CHAT_STREAM_ERROR_MESSAGE
       },
     }),
   })
