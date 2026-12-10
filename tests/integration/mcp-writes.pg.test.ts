@@ -133,28 +133,37 @@ function dateDaysAgo(days: number): string {
 /** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
 const send = globalThis.fetch
 
-/**
- * The SQL of a request the Neon driver is about to send, a batch's by its
- * first statement; empty for any other request.
- */
+/** The SQL of a request the Neon driver is about to send; empty for any other request. */
 function sqlOf(init: RequestInit | undefined): string {
   if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown; queries?: { query?: unknown }[] }
-  const query = body.query ?? body.queries?.[0]?.query
-  return typeof query === 'string' ? query : ''
+  const body = JSON.parse(init.body) as { query?: unknown }
+  return typeof body.query === 'string' ? body.query : ''
+}
+
+/** The SQL of each statement in a request: one for a query, each of a batch's in order. */
+function statementsOf(init: RequestInit | undefined): string[] {
+  if (typeof init?.body !== 'string') return []
+  const body = JSON.parse(init.body) as { queries?: unknown }
+  if (!Array.isArray(body.queries)) return [sqlOf(init)]
+  return (body.queries as unknown[]).flatMap((query) => {
+    const text = (query as { query?: unknown } | null)?.query
+    return typeof text === 'string' ? [text] : []
+  })
 }
 
 /**
  * Plays the race a write's own WHERE is there for (neon-http has no
  * transactions): `change` runs once, after every read in front of the write
- * has answered and just before the first statement that begins with
- * `statement` is sent. That statement then reaches Postgres exactly as the
- * core built it; nothing of it is mocked. Answers whether the change ran.
+ * has answered and just before the first request holding a statement that
+ * begins with `statement` is sent, alone or in a batch (a batch is one
+ * transaction: nothing lands between its statements from here). That request
+ * then reaches Postgres exactly as the core built it; nothing of it is mocked.
+ * Answers whether the change ran.
  */
 function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
   let ran = false
   globalThis.fetch = async (input, init) => {
-    if (sqlOf(init).startsWith(statement)) {
+    if (statementsOf(init).some((sql) => sql.startsWith(statement))) {
       // Back to the plain fetch first: the change's own statements pass through.
       globalThis.fetch = send
       await change()
@@ -169,7 +178,7 @@ function justBefore(statement: string, change: () => Promise<unknown>): () => bo
 function recordSql(): string[] {
   const sent: string[] = []
   globalThis.fetch = async (input, init) => {
-    sent.push(sqlOf(init))
+    sent.push(...statementsOf(init))
     return send(input, init)
   }
   return sent
@@ -1198,10 +1207,7 @@ describe('the fixed rule in the write’s own WHERE (the core, called with the t
 
 describe('a series row fixed before the statements of a series write', () => {
   // update_event's two UPDATEs go in one batch, the series row's first (#446):
-  // the row fixed since the reads stops both, and nothing is written. A
-  // delete's two statements are separate: the occurrences' has run by then
-  // (the gap docs/agents/mcp-core.md lists as open), and the series row's own
-  // WHERE is what keeps the fixed row.
+  // the row fixed since the reads stops both, and nothing is written.
   it('update_event: neither UPDATE writes once the series row is fixed since the reads', async () => {
     const id = await seedSeries()
     const named = await seedEvent({
@@ -1224,7 +1230,9 @@ describe('a series row fixed before the statements of a series write', () => {
     expect(await eventRow(named.id)).toEqual(named)
   })
 
-  it('delete_event: the series row’s DELETE keeps the row fixed since', async () => {
+  // The delete's two DELETEs go in one batch (#447): the series row is fixed
+  // after the reads and before the batch, and both statements keep their rows.
+  it('delete_event: the batch’s DELETEs keep the series row fixed just before it', async () => {
     const id = await seedSeries()
     const named = await seedEvent({
       seriesId: id,
@@ -1243,7 +1251,7 @@ describe('a series row fixed before the statements of a series write', () => {
     expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(fixed).toMatchObject({ fixed: true })
     expect(await seriesRowOf(id)).toEqual(fixed)
-    expect(await eventRow(named.id)).toBeUndefined()
+    expect(await eventRow(named.id)).toEqual(named)
   })
 })
 
@@ -1275,7 +1283,9 @@ describe('an occurrence fixed before the statements of a series write', () => {
     expect(await eventRow(named.id)).toEqual(named)
   })
 
-  it('delete_event: the series row’s DELETE keeps the row once an occurrence is fixed', async () => {
+  // The delete's batch (#447): the occurrence is fixed just before it, and
+  // both of its statements keep their rows.
+  it('delete_event: the batch’s DELETEs keep every row once an occurrence is fixed', async () => {
     const { id, named, past } = await seriesWithPast()
     const before = await seriesRowOf(id)
     const raced = justBefore(SERIES_ROW_DELETE, () => changeEvent(past.id, { fixed: true }))
@@ -1286,7 +1296,7 @@ describe('an occurrence fixed before the statements of a series write', () => {
     expectRefused(reply, FIXED_EVENT_MESSAGE)
     expect(await seriesRowOf(id)).toEqual(before)
     expect(await eventRow(past.id)).toMatchObject({ seriesId: id, fixed: true })
-    expect(await eventRow(named.id)).toBeUndefined()
+    expect(await eventRow(named.id)).toEqual(named)
   })
 })
 

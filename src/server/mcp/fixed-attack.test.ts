@@ -34,7 +34,8 @@ vi.mock('@/db', async () => {
     return { rows: proxy.respond(call) }
   })
   // pg-proxy has no batch: this one sends its statements in order, as
-  // neon-http's one transaction request does.
+  // neon-http's one transaction request does (the series move, #446, and the
+  // series delete, #447).
   const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
     const results: unknown[] = []
     for (const query of queries) results.push(await query)
