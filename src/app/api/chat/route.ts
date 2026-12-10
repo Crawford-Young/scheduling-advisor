@@ -360,8 +360,8 @@ export async function POST(req: NextRequest): Promise<Response> {
     onLanguageModelCallEnd: () => {
       lastCallFinished = true
     },
-    // By name only, through the guard: a logger that throws here would break
-    // the stream before onEnd, which bumps the expiry (#524).
+    // By name only, through the guard (#524). The SDK swallows a throw from
+    // this callback; the UI stream's onError below has no such catch.
     onError: ({ error }) => {
       streamErrored = true
       safeLogError('streamText error', error)
