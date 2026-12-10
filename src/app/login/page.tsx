@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { signIn } from '@/auth'
 import { BrandCrest } from '@/components/layout/brand-mark'
 import { LoginAmbient } from '@/components/login/login-ambient'
+import { loginCallbackTarget } from '@/lib/login-callback'
 import { publicPageMetadata } from '@/lib/public-page-metadata'
 import { MagneticButton } from '@/lib/ui'
 
@@ -33,7 +34,19 @@ const POLICY_LINK_CLASS = 'inline-flex min-h-11 items-center underline-offset-4 
  * for a crawler reading the raw page) the heading, the sign-in button and the
  * policy links were invisible. No block here may start hidden.
  */
-export default function LoginPage(): React.JSX.Element {
+interface LoginPageProps {
+  readonly searchParams: Promise<Record<string, string | string[] | undefined>>
+}
+
+/**
+ * `callbackUrl` is honoured only for the OAuth authorize endpoint
+ * (`loginCallbackTarget`, cybond-specs#37). It rides in a hidden field, and
+ * the action checks it again: a forged POST can put anything there.
+ */
+export default async function LoginPage({
+  searchParams,
+}: LoginPageProps): Promise<React.JSX.Element> {
+  const callbackUrl = loginCallbackTarget((await searchParams).callbackUrl)
   return (
     <main className="bg-background relative flex min-h-dvh flex-col items-center justify-center px-4">
       <LoginAmbient />
@@ -58,11 +71,15 @@ export default function LoginPage(): React.JSX.Element {
 
         <form
           className="flex w-full flex-col items-center gap-3"
-          action={async () => {
+          action={async (formData: FormData) => {
             'use server'
-            await signIn('google', { redirectTo: '/' })
+            const back = formData.get('callbackUrl')
+            await signIn('google', {
+              redirectTo: loginCallbackTarget(typeof back === 'string' ? back : undefined),
+            })
           }}
         >
+          <input type="hidden" name="callbackUrl" value={callbackUrl} />
           <MagneticButton
             type="submit"
             variant="outline"

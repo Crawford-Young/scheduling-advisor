@@ -29,7 +29,8 @@ export default auth((req) => {
  * `ads.txt`. Anything not listed here now falls through to Next, which means
  * public files are served and unknown paths return a real 404.
  *
- * The segments are the contents of `src/app/(app)/` plus `/upgrade`; keep this
+ * The segments are the contents of `src/app/(app)/` plus `/upgrade` and the
+ * OAuth consent page (cybond-specs#37); keep this
  * list and the `disallow` list in `src/app/robots.ts` describing the same set.
  * `/` is deliberately absent: it is the public home page, and `src/app/page.tsx`
  * itself sends a signed-in visitor on to `/calendar`.
@@ -39,9 +40,16 @@ export default auth((req) => {
 export const config = {
   matcher: [
     '/(calendar|chat|events|friends|goals|me|reflections|sessions|settings|tokens|u|upgrade)(/.*)?',
+    // The OAuth consent page. `/oauth/authorize` is deliberately absent: it
+    // calls auth() itself, so a signed-out person reaches /login WITH a
+    // callbackUrl back to the request (cybond-specs#37).
+    '/oauth/consent',
     // Every API route except the public browser-error sink, which signed-out
-    // visitors post to. Excluded here rather than exempted in the handler, so
-    // Auth.js never does a session lookup for it.
-    '/api/((?!client-errors$).*)',
+    // visitors post to, and the MCP route and OAuth endpoints, whose machine
+    // clients have no session and must get an OAuth answer, not a /login
+    // redirect. Excluded here rather than exempted in the handler, so Auth.js
+    // never does a session lookup for them. `/.well-known/*` and
+    // `/oauth/authorize` are not listed above, so they stay out too.
+    '/api/((?!client-errors$|mcp$|oauth/).*)',
   ],
 }

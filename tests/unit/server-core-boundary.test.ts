@@ -387,6 +387,59 @@ describe('src/server/mcp boundary', () => {
   })
 })
 
+// cybond-specs#37: src/server/oauth is the authorization server's store and
+// token service. Like the core it takes the caller's userId as a parameter
+// (`revokeConnection`), and it mints, hashes and compares every secret. So it
+// is a plain server-only module: never a server-action module (each export
+// would become a client-callable endpoint) and never bundled into the browser.
+const OAUTH_DIR = path.join(SRC, 'server', 'oauth')
+const isOAuth = (file: string): boolean => file.startsWith(OAUTH_DIR + path.sep)
+const oauthFiles = existsSync(OAUTH_DIR) ? sourceFiles(OAUTH_DIR) : []
+
+describe('src/server/oauth boundary', () => {
+  it('the scan is not vacuous', () => {
+    expect(oauthFiles.map(relative)).toEqual(
+      expect.arrayContaining(['src/server/oauth/store.ts', 'src/server/oauth/tokens.ts']),
+    )
+  })
+
+  it('isOAuth names the files under src/server/oauth and no others', () => {
+    expect(oauthFiles.every(isOAuth)).toBe(true)
+    expect(isOAuth(OAUTH_DIR)).toBe(false)
+    expect(isOAuth(`${OAUTH_DIR}-other${path.sep}store.ts`)).toBe(false)
+    expect(isOAuth(path.join(CORE_DIR, 'events.ts'))).toBe(false)
+  })
+
+  it('no OAuth file is a server-action or a client module', () => {
+    const offending = oauthFiles.filter(
+      (file) => hasDirective(read(file), 'use server') || hasDirective(read(file), 'use client'),
+    )
+    expect(offending.map(relative)).toEqual([])
+  })
+
+  it('no client module reaches src/server/oauth through value imports', () => {
+    const offending = clientFiles.flatMap((file) =>
+      [...walkFrom(file).bundled]
+        .filter(isOAuth)
+        .map((reached) => `${relative(file)} -> ${relative(reached)}`),
+    )
+    expect(offending).toEqual([])
+  })
+
+  // Settings → Connected apps types its rows from the store and calls the
+  // Disconnect action: the walk must stop at the action and skip the type
+  // import, so the store's userId-taking revokeConnection never ships.
+  it('the Connected apps section reaches the store only through its server action', () => {
+    const section = path.join(SRC, 'app', '(app)', 'settings', 'connected-apps-section.tsx')
+    expect(clientFiles).toContain(section)
+    const walk = walkFrom(section)
+    expect([...walk.serverReferences].map(relative)).toContain(
+      'src/server/actions/oauth-connections.ts',
+    )
+    expect([...walk.bundled].filter(isOAuth)).toEqual([])
+  })
+})
+
 const PROFILE_QUERIES = path.join(SRC, 'server', 'queries', 'profile.ts')
 const MCP_SERVER = path.join(MCP_DIR, 'server.ts')
 const SERVICES_DIR = path.join(SRC, 'server', 'services')
@@ -2878,6 +2931,22 @@ const MCP_IMPORTS: Readonly<Record<string, readonly string[]>> = {
   'src/lib/mcp/answer-budget.ts': ['@/lib/mcp/untrusted-content'],
   'src/lib/mcp/untrusted-content.ts': [],
   'src/server/mcp/actor.ts': ['zod'],
+  'src/server/mcp/endpoint.ts': [
+    '@/lib/client-ip',
+    '@/lib/log-error',
+    '@/lib/logger',
+    '@/lib/plan',
+    '@modelcontextprotocol/server',
+    '@/server/mcp/actor',
+    '@/server/mcp/server',
+    '@/server/oauth/config',
+    '@/server/oauth/http',
+    '@/server/oauth/limits',
+    '@/server/oauth/report',
+    '@/server/oauth/store',
+    '@/server/oauth/tokens',
+    'next/server',
+  ],
   'src/server/mcp/read-tools.ts': [
     '@/lib/mcp/answer-budget',
     '@/lib/schemas/search',

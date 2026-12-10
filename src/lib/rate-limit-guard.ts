@@ -12,9 +12,11 @@ export type RateLimitOutcome = 'ok' | 'limited' | 'unavailable'
 
 interface RateLimitOptions {
   /**
-   * Refuse (`unavailable`) when the limiter throws. Only for work that costs AI
-   * or money (the Cy chat and Stripe checkout/portal routes): without a limiter
-   * it could run unbounded.
+   * Refuse (`unavailable`) when the limiter throws. Only for work that costs
+   * AI or money (the Cy chat and Stripe checkout/portal routes), MCP writes,
+   * and credential minting (the OAuth token endpoint, client registration and
+   * the outbound client metadata fetch, `src/server/oauth/limits.ts`): without
+   * a limiter it could run unbounded.
    * Everything else fails OPEN: the limiter is abuse protection, and its outage
    * must not stop a person saving their own data.
    */
@@ -51,5 +53,49 @@ export async function checkRateLimit(
   } catch (error) {
     reportError(error)
     return options.failClosed === true ? 'unavailable' : 'ok'
+  }
+}
+
+/** The read-only method of `@upstash/ratelimit`'s `Ratelimit` that `peekRateLimit` calls. */
+export interface RemainingReader {
+  getRemaining(identifier: string): Promise<{ readonly remaining: number }>
+}
+
+interface PeekOptions {
+  /** As in `checkRateLimit`: refuse (`unavailable`) when the read fails. */
+  readonly failClosed?: boolean
+  readonly limiter: RemainingReader
+}
+
+/**
+ * How long a budget read may take before it counts as an outage. The library
+ * races `limit` against its own 5 s timeout, but not `getRemaining`.
+ */
+export const PEEK_TIMEOUT_MS = 5000
+
+/**
+ * Whether `identifier` still has budget, WITHOUT spending any: `limited` once
+ * none remains. For a site that spends only on some outcomes (on `/api/mcp`,
+ * the IP bucket spends only on a failed bearer check, the bearer bucket only
+ * on a valid token its limits refuse).
+ * Same outage rules as `checkRateLimit`, and a read that hangs is an outage
+ * too. Never throws.
+ */
+export async function peekRateLimit(
+  identifier: string,
+  options: PeekOptions,
+): Promise<RateLimitOutcome> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('Rate limiter timed out')), PEEK_TIMEOUT_MS)
+  })
+  try {
+    const { remaining } = await Promise.race([options.limiter.getRemaining(identifier), timeout])
+    return remaining > 0 ? 'ok' : 'limited'
+  } catch (error) {
+    reportError(error)
+    return options.failClosed === true ? 'unavailable' : 'ok'
+  } finally {
+    clearTimeout(timer)
   }
 }
