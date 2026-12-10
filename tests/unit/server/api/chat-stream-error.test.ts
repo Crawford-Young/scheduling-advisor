@@ -143,7 +143,7 @@ vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure:
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
-import { APICallError, streamText } from 'ai'
+import { APICallError, RetryError, StreamProviderError, streamText } from 'ai'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
@@ -364,6 +364,203 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         for (const message of STREAM_ERROR_LOGS) {
           expect(errorLogs(message)).toContainEqual({ errorName: 'AI_APICallError' })
         }
+      })
+
+      // #540: what ai@7 surfaces after its retries (an AI_RetryError) and for a
+      // provider error mid-stream (an AI_StreamProviderError).
+      const HOSTILE_TEXTS = [
+        PROVIDER_ERROR_TEXT,
+        PROVIDER_BODY,
+        PROVIDER_HEADER,
+        PROVIDER_DATA,
+        PROVIDER_CAUSE,
+        'user text',
+        'api.example.test',
+      ]
+      const expectNoProviderText = (): void => {
+        const logged = JSON.stringify(vi.mocked(logger.error).mock.calls)
+        for (const text of HOSTILE_TEXTS) expect(logged).not.toContain(text)
+      }
+      // The provider's own error is logged, and every log (the SDK's generic
+      // wrapper included) is a name alone.
+      const expectNameOnly = (errorName: string): void => {
+        const logs = errorLogs('chat stream error')
+        expect(logs).toContainEqual({ errorName })
+        for (const log of logs) expect(Object.keys(log as object)).toEqual(['errorName'])
+      }
+      const hostileCallError = (statusCode: unknown, isRetryable: unknown): APICallError =>
+        new APICallError({
+          message: PROVIDER_ERROR_TEXT,
+          url: 'https://api.example.test/v1/messages',
+          requestBodyValues: { secret: 'user text' },
+          statusCode: statusCode as number,
+          responseBody: PROVIDER_BODY,
+          isRetryable: isRetryable as boolean,
+          responseHeaders: { 'x-upstream': PROVIDER_HEADER },
+          data: { detail: PROVIDER_DATA },
+          cause: new Error(PROVIDER_CAUSE),
+        })
+      // As the SDK's retry builds it: the message quotes the last error's text.
+      const retryError = (errors: unknown[]): RetryError =>
+        new RetryError({
+          message: `Failed after ${errors.length} attempts. Last error: ${PROVIDER_ERROR_TEXT}`,
+          reason: 'maxRetriesExceeded',
+          errors,
+        })
+
+      describe('an AI_RetryError (#540)', () => {
+        it("adds its last APICallError's status and retry flag, and nothing else", async () => {
+          failWith(retryError([hostileCallError(429, true), hostileCallError(529, true)]))
+          await runTurn()
+          for (const message of STREAM_ERROR_LOGS) {
+            const logs = errorLogs(message)
+            expect(logs).toContainEqual({
+              errorName: 'AI_RetryError',
+              statusCode: 529,
+              isRetryable: true,
+            })
+            // The earlier attempt's status, the reason and the count stay out.
+            expect(JSON.stringify(logs)).not.toMatch(/429|maxRetriesExceeded|reason|errors/)
+          }
+          expectNoProviderText()
+        })
+
+        it('a first call that fails after its retries logs the same fields', async () => {
+          model.plan = [{ throws: retryError([hostileCallError(503, true)]) }]
+          await runTurn()
+          for (const message of STREAM_ERROR_LOGS) {
+            expect(errorLogs(message)).toContainEqual({
+              errorName: 'AI_RetryError',
+              statusCode: 503,
+              isRetryable: true,
+            })
+          }
+          expectNoProviderText()
+        })
+
+        it('a last error that is not an APICallError logs the name only', async () => {
+          const lookalike = Object.assign(new Error(PROVIDER_ERROR_TEXT), {
+            statusCode: 529,
+            isRetryable: true,
+          })
+          failWith(retryError([lookalike]))
+          await runTurn()
+          expectNameOnly('AI_RetryError')
+          expectNoProviderText()
+        })
+
+        it("a last APICallError's fields of the wrong type are left out", async () => {
+          failWith(retryError([hostileCallError('529', 'yes')]))
+          await runTurn()
+          expectNameOnly('AI_RetryError')
+        })
+
+        it('a lastError getter that throws is contained: the name alone, the turn ends', async () => {
+          const error = retryError([hostileCallError(529, true)])
+          Object.defineProperty(error, 'lastError', {
+            get(): never {
+              throw new TypeError('getter secret detail')
+            },
+          })
+          failWith(error)
+          const body = await runTurn()
+          expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+          expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
+          expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+          for (const message of STREAM_ERROR_LOGS) {
+            expect(errorLogs(message)).toContainEqual({ errorName: 'AI_RetryError' })
+          }
+        })
+
+        it('another error carrying a lastError logs the name only', async () => {
+          failWith(
+            Object.assign(new Error(PROVIDER_ERROR_TEXT), {
+              lastError: hostileCallError(529, true),
+            }),
+          )
+          await runTurn()
+          expectNameOnly('Error')
+          expectNoProviderText()
+        })
+      })
+
+      describe('an AI_StreamProviderError (#540)', () => {
+        const streamProviderError = (type: unknown): StreamProviderError =>
+          new StreamProviderError({
+            message: PROVIDER_ERROR_TEXT,
+            type: type as string,
+            code: PROVIDER_DATA,
+            statusCode: 529,
+            isRetryable: true,
+            data: { detail: PROVIDER_DATA, header: PROVIDER_HEADER, body: PROVIDER_BODY },
+            cause: new Error(PROVIDER_CAUSE),
+          })
+
+        it('adds only its known error type: no status, flag, code, data or text', async () => {
+          failWith(streamProviderError('overloaded_error'))
+          await runTurn()
+          for (const message of STREAM_ERROR_LOGS) {
+            const logs = errorLogs(message)
+            expect(logs).toContainEqual({
+              errorName: 'AI_StreamProviderError',
+              errorType: 'overloaded_error',
+            })
+            expect(JSON.stringify(logs)).not.toMatch(/statusCode|isRetryable|529/)
+          }
+          expectNoProviderText()
+        })
+
+        it("a provider's raw SSE error payload, normalized by the SDK, logs its type", async () => {
+          failWith({
+            type: 'rate_limit_error',
+            message: PROVIDER_ERROR_TEXT,
+            detail: PROVIDER_DATA,
+          })
+          await runTurn()
+          for (const message of STREAM_ERROR_LOGS) {
+            expect(errorLogs(message)).toContainEqual({
+              errorName: 'AI_StreamProviderError',
+              errorType: 'rate_limit_error',
+            })
+          }
+          expectNoProviderText()
+        })
+
+        it.each([
+          ['free text', `overloaded_error: ${PROVIDER_ERROR_TEXT}`],
+          ['an unknown type', 'upstream_secret_error'],
+          ['a number', 529],
+          ['no type', undefined],
+        ])('a type that is %s is left out', async (_case, type) => {
+          failWith(streamProviderError(type))
+          await runTurn()
+          expectNameOnly('AI_StreamProviderError')
+          expectNoProviderText()
+          expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('upstream')
+        })
+
+        it('another error carrying a known type logs the name only', async () => {
+          failWith(Object.assign(new Error(PROVIDER_ERROR_TEXT), { type: 'overloaded_error' }))
+          await runTurn()
+          expectNameOnly('Error')
+        })
+
+        it('a type getter that throws is contained: the name alone, the turn ends', async () => {
+          const error = streamProviderError('overloaded_error')
+          Object.defineProperty(error, 'type', {
+            get(): never {
+              throw new TypeError('getter secret detail')
+            },
+          })
+          failWith(error)
+          const body = await runTurn()
+          expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+          expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
+          expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+          for (const message of STREAM_ERROR_LOGS) {
+            expect(errorLogs(message)).toContainEqual({ errorName: 'AI_StreamProviderError' })
+          }
+        })
       })
 
       it('still bumps the expiry, charges nothing and sends the fixed error', async () => {

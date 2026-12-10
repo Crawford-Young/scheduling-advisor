@@ -6,6 +6,8 @@ import { eq, desc, and, isNull } from 'drizzle-orm'
 import { checkRateLimit, UNAVAILABLE_MESSAGE } from '@/lib/rate-limit-guard'
 import {
   APICallError,
+  RetryError,
+  StreamProviderError,
   streamText,
   isStepCount,
   toUIMessageStream,
@@ -44,6 +46,28 @@ const CHARS_PER_ESTIMATED_TOKEN = 4
 // A refused or failed step is a reply the user never got: never charged.
 const unpaidFinish = (finishReason: string): boolean =>
   finishReason === REFUSED_FINISH_REASON || finishReason === FAILED_FINISH_REASON
+
+// The stream error types @ai-sdk/anthropic maps to a status (#540). A stream
+// error's `type` is logged only when it is one of these, never free text.
+const PROVIDER_ERROR_TYPES: ReadonlySet<unknown> = new Set([
+  'api_error',
+  'overloaded_error',
+  'rate_limit_error',
+  'request_too_large',
+  'authentication_error',
+  'permission_error',
+  'not_found_error',
+  'billing_error',
+  'invalid_request_error',
+])
+const isProviderErrorType = (value: unknown): value is string => PROVIDER_ERROR_TYPES.has(value)
+
+// What a stream error log may add to the error name: typed values only.
+interface StreamErrorFields {
+  statusCode?: number
+  isRetryable?: boolean
+  errorType?: string
+}
 
 // WHATWG Streams call a transformer's cancel when its readable side is
 // cancelled (Node 22+ runs it; the AI SDK's own UI stream relies on it), but
@@ -219,17 +243,25 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
   // The two stream onError logs (#531): the error name plus, for the AI SDK's
   // APICallError only, its numeric status and retry flag, so overload,
-  // rate-limit and auth failures can be told apart. Never its message, body,
-  // url or request values (provider text). The fields are read inside the
-  // guard, so a getter that throws costs only these two fields.
+  // rate-limit and auth failures can be told apart. An AI_RetryError (what a
+  // call that failed after its retries throws) adds the same two from its last
+  // error when that is an APICallError; an AI_StreamProviderError (a provider
+  // error mid-stream) adds only its `type`, when it is a known one (#540).
+  // Never a message, body, data, code, headers, cause, url or request values
+  // (provider text). The fields are read inside the guard, so a getter that
+  // throws costs only these fields.
   const safeLogStreamError = (message: string, err: unknown): void => {
     try {
-      const fields: { statusCode?: number; isRetryable?: boolean } = {}
+      const fields: StreamErrorFields = {}
       try {
-        if (APICallError.isInstance(err)) {
-          const { statusCode, isRetryable } = err
+        const callError = RetryError.isInstance(err) ? err.lastError : err
+        if (APICallError.isInstance(callError)) {
+          const { statusCode, isRetryable } = callError
           if (typeof statusCode === 'number') fields.statusCode = statusCode
           if (typeof isRetryable === 'boolean') fields.isRetryable = isRetryable
+        } else if (StreamProviderError.isInstance(err)) {
+          const { type } = err
+          if (isProviderErrorType(type)) fields.errorType = type
         }
       } catch {
         // Unreadable fields: log the name alone.
