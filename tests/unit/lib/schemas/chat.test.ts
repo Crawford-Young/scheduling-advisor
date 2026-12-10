@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { chatRequestSchema } from '@/lib/schemas/chat'
+import {
+  chatRequestSchema,
+  MAX_CHAT_REQUEST_MESSAGES,
+  MAX_CHAT_MESSAGE_LENGTH,
+} from '@/lib/schemas/chat'
+import { buildReflectionPrompt, MAX_DAY_EVENTS } from '@/lib/day-check-in'
+import { MAX_TITLE_LENGTH } from '@/lib/schemas/event'
+import { MAX_NOTE_LENGTH } from '@/lib/schemas/session-plan'
 
 const msg = [{ role: 'user', content: 'hi' }]
 
@@ -39,6 +46,68 @@ describe('chatRequestSchema', () => {
         trigger: 'resume-stream',
       }).success,
     ).toBe(false)
+  })
+  // #382: the request body is bounded, both in turns and in each turn's length.
+  const turns = (count: number): { role: 'user'; content: string }[] =>
+    Array.from({ length: count }, () => ({ role: 'user', content: 'hi' }))
+  it('accepts the most turns a request may carry', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: turns(MAX_CHAT_REQUEST_MESSAGES),
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(true)
+  })
+  it('rejects one turn more than the cap', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: turns(MAX_CHAT_REQUEST_MESSAGES + 1),
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(false)
+  })
+  it('accepts a turn exactly at the length cap', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: [{ role: 'user', content: 'a'.repeat(MAX_CHAT_MESSAGE_LENGTH) }],
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(true)
+  })
+  it('rejects a turn one character over the length cap', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: [{ role: 'user', content: 'a'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1) }],
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(false)
+  })
+  it('rejects a request whose earlier turn is over the length cap', () => {
+    expect(
+      chatRequestSchema.safeParse({
+        messages: [{ role: 'user', content: 'a'.repeat(MAX_CHAT_MESSAGE_LENGTH + 1) }, ...msg],
+        conversationId: crypto.randomUUID(),
+      }).success,
+    ).toBe(false)
+  })
+  // The day reflection prefill is the longest text the app itself puts in the
+  // composer: its worst case must still pass, or the first send would 400.
+  it('fits the longest day reflection prompt under the length cap', () => {
+    const longest = buildReflectionPrompt({
+      dayLabel: 'Wednesday, September 30, 2026',
+      date: '2026-09-30',
+      rating: null,
+      events: Array.from({ length: MAX_DAY_EVENTS }, (_, i) => ({
+        id: String(i),
+        title: 'x'.repeat(MAX_TITLE_LENGTH),
+        timeLabel: '12:30 PM',
+        answer: 'didnt' as const,
+        note: 'y'.repeat(MAX_NOTE_LENGTH),
+        checkedIn: true,
+        sessionCheckIn: false,
+      })),
+    })
+    expect(longest.length).toBeLessThanOrEqual(MAX_CHAT_MESSAGE_LENGTH)
   })
   it('rejects a non-user turn anywhere in the request, not only the last', () => {
     expect(

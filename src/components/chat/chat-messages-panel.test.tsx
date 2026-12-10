@@ -2,7 +2,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
-import type { UIMessage } from 'ai'
+import { APICallError, type UIMessage } from 'ai'
 
 // ai@7 UIMessage builders — messages are `parts` arrays, not a flat `content`
 // string, and tool calls are `tool-<name>` parts gated on `state`.
@@ -342,6 +342,50 @@ describe('ChatMessagesPanel', () => {
     it('does not render loading dots when an error is present', () => {
       render(<ChatMessagesPanel messages={[]} {...noopFns} isLoading error={new Error('boom')} />)
       expect(screen.queryByTestId('loading-dots')).not.toBeInTheDocument()
+    })
+
+    // #383: a request the route refuses (400, 403) fails the same way on every
+    // Retry, so the row offers a reload instead; other failures keep Retry.
+    const httpError = (statusCode: number): APICallError =>
+      new APICallError({
+        message: '{"error":"x"}',
+        url: '/api/chat',
+        requestBodyValues: undefined,
+        statusCode,
+      })
+
+    it.each([400, 403])('offers a reload, not Retry, after a %i', (statusCode) => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        render(
+          <ChatMessagesPanel
+            messages={[]}
+            {...noopFns}
+            error={httpError(statusCode)}
+            onRetry={onRetry}
+          />,
+        )
+        expect(screen.getByRole('alert')).toHaveTextContent("Cy can't continue this chat.")
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to continue' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
+    it.each([
+      ['a 429', httpError(429)],
+      ['a 500', httpError(500)],
+      ['a 503', httpError(503)],
+      ['a network failure', new TypeError('Failed to fetch')],
+    ])('keeps Retry after %s', (_, error) => {
+      render(<ChatMessagesPanel messages={[]} {...noopFns} error={error} />)
+      expect(screen.getByRole('alert')).toHaveTextContent("Cy couldn't respond. Try again.")
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Reload to continue' })).not.toBeInTheDocument()
     })
   })
 

@@ -80,6 +80,7 @@ export async function POST(req: NextRequest): Promise<Response> {
   }
 
   // Fail CLOSED: this route spends model credits, so no limiter means no run.
+  // Checked BEFORE the body parse on purpose (#383): a malformed body still pays a slot.
   const limit = await checkRateLimit(session.user.id, { failClosed: true })
   if (limit === 'unavailable') {
     return Response.json({ error: UNAVAILABLE_MESSAGE }, { status: 503 })

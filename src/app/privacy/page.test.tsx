@@ -4,6 +4,16 @@ import { describe, expect, it } from 'vitest'
 
 import PrivacyPage, { metadata } from './page'
 
+/** The "Google user data" section of the rendered page. */
+function googleSection(): HTMLElement {
+  return screen.getByRole('heading', { name: 'Google user data' }).parentElement!
+}
+
+/** The whole text of the Google user data bullet that starts with `label`. */
+function bullet(label: string): string {
+  return within(googleSection()).getByText(label).closest('li')!.textContent!
+}
+
 describe('PrivacyPage', () => {
   it('renders the policy heading', () => {
     render(<PrivacyPage />)
@@ -96,7 +106,6 @@ describe('PrivacyPage', () => {
 
   it('states the Google data commitments', () => {
     render(<PrivacyPage />)
-    expect(screen.getAllByText(/one permission/i).length).toBeGreaterThan(0)
     expect(
       screen.getAllByText(/see, create, change, and delete events on Google calendars you own/i)
         .length,
@@ -104,9 +113,163 @@ describe('PrivacyPage', () => {
     expect(document.body.textContent).not.toMatch(/see and edit events/i)
     expect(screen.getAllByText(/not used for advertising/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/encrypted/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/does not store copies/i).length).toBeGreaterThan(0)
-    expect(screen.getAllByText(/not transferred to third parties/i).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/train AI models/i).length).toBeGreaterThan(0)
+  })
+
+  it('names who receives Google data, with no open-ended feature exception', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(
+      /Google user data is not sold or used for advertising\. Apart from Anthropic, apps you connect yourself, and the providers that host Cybond's servers and database, your Google Calendar data is not sent to anyone else, except to comply with the law or as part of a merger or acquisition with notice to you/i,
+    )
+    expect(document.body.textContent).not.toMatch(/where needed to provide the feature/i)
+    expect(document.body.textContent).not.toMatch(/not transferred to third parties/i)
+  })
+
+  it('no longer claims one permission or that no calendar events are stored', () => {
+    render(<PrivacyPage />)
+    const text = document.body.textContent
+    expect(text).not.toMatch(/one permission/i)
+    expect(text).not.toMatch(/does not store copies/i)
+    expect(text).not.toMatch(/does not copy/i)
+  })
+
+  it('names the import and its two read-only permissions under Data accessed', () => {
+    render(<PrivacyPage />)
+    const section = googleSection()
+    expect(section.textContent).toMatch(/when you choose to import events from it/i)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(/two more permissions, both read-only/i)
+    expect(accessed).toMatch(/view events on all your calendars/i)
+    expect(accessed).toMatch(/see the list of Google calendars you're subscribed to/i)
+  })
+
+  it('says which calendars are read and which event fields are copied', () => {
+    render(<PrivacyPage />)
+    const accessed = bullet('Data accessed.')
+    expect(accessed).toMatch(/reads events only from the calendars you pick/i)
+    expect(accessed).toMatch(/your primary calendar is picked for you; you can untick it/i)
+    expect(accessed).toMatch(
+      /copies each event's title, start and end time, location, and description, and for a repeating event its repeat pattern/i,
+    )
+    expect(accessed).toMatch(
+      /Google returns other fields too, such as guests, the organizer, and meeting links; Cybond does not store them/i,
+    )
+  })
+
+  it('describes when the import syncs, without promising a schedule', () => {
+    render(<PrivacyPage />)
+    const used = bullet('How it is used.')
+    expect(used).toMatch(/copying events from the calendars you picked into your Cybond calendar/i)
+    expect(used).toMatch(/when you open your calendar or Cy reads your schedule/i)
+    expect(used).toMatch(
+      /when you first load the calendar list and it picks your primary calendar/i,
+    )
+    expect(used).toMatch(/no background schedule/i)
+    expect(document.body.textContent).not.toMatch(/hourly|every hour/i)
+  })
+
+  it('keeps imported events private to their owner and names who else can read them', () => {
+    render(<PrivacyPage />)
+    const shared = bullet('Who it is shared with.')
+    expect(shared).toMatch(/stored as your own Cybond events, set to private/i)
+    expect(shared).toMatch(/unless you change an event's visibility yourself/i)
+    expect(shared).toMatch(/Anthropic, the AI provider that runs Cy/i)
+    expect(shared).toMatch(
+      /when you send Cy a message, your events for the current week \(title, start time, whether each is fixed or completed, and a summary of any details you added\)/i,
+    )
+    expect(shared).toMatch(
+      /including any imported from Google Calendar, are sent to Anthropic, the AI provider that runs Cy, so Cy can answer with your schedule in view/i,
+    )
+    expect(shared).toMatch(/when Cy looks up your schedule, the events it reads also include/i)
+    expect(shared).toMatch(/location and description/i)
+    expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
+    expect(shared).toMatch(/read, change, and delete your events, imported ones included/i)
+    expect(shared).toMatch(/remove those apps under Connected apps in Settings/i)
+  })
+
+  it('says what the import stores', () => {
+    render(<PrivacyPage />)
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/stores a copy of the fields listed above for each imported event/i)
+    expect(stored).toMatch(
+      /for every calendar on your Google calendar list, not only the ones you pick/i,
+    )
+    expect(stored).toMatch(/name, time zone, and your access level/i)
+    expect(stored).toMatch(/Google's identifier for each imported event/i)
+  })
+
+  it("discloses stored calendar identifiers, the primary one being the person's email address", () => {
+    render(<PrivacyPage />)
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/Google's identifier for the calendar/i)
+    expect(stored).toMatch(/for your primary calendar, that identifier is your email address/i)
+    expect(stored).toMatch(/whether it is your primary calendar/i)
+    expect(stored).toMatch(
+      /a marker Google gives Cybond to fetch only what changed, when it last synced, whether the last sync failed, and how many events it imported/i,
+    )
+  })
+
+  it('describes the disconnect choice and what happens to imported events', () => {
+    render(<PrivacyPage />)
+    const retained = bullet('Retention and deletion.')
+    expect(retained).toMatch(/stops the import/i)
+    expect(retained).toMatch(/asks whether to keep them or remove the upcoming ones/i)
+    expect(retained).toMatch(/marked fixed or completed, and any that already happened, stay/i)
+    expect(retained).toMatch(/Unticking a calendar stops its import and keeps its events/i)
+    expect(retained).toMatch(/until you delete them or your account is deleted/i)
+    expect(retained).toMatch(
+      /the identifiers of events you kept, or deleted yourself, stay with your account after you disconnect/i,
+    )
+    expect(retained).toMatch(
+      /an event you deleted is not imported again and an event you kept is not imported twice/i,
+    )
+    expect(retained).toMatch(
+      /identifiers of the events removed at disconnect are generally deleted with them, so those events can be imported again/i,
+    )
+  })
+
+  it('discloses the repeating series every Cy message carries', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Who it is shared with.')).toMatch(
+      /up to 20 of your repeating series \(title, repeat pattern, time, length, and end date, ended ones too\)/i,
+    )
+  })
+
+  it('says the sign-in name and image are shown to other users, and bounds only the first import to 30 days', () => {
+    render(<PrivacyPage />)
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(
+      /your name and profile image also appear on your Cybond profile, in user search, and to your friends/i,
+    )
+    expect(text).toMatch(
+      /The first import reaches back 30 days; later syncs pick up the events Google reports as new or changed/i,
+    )
+    expect(text).not.toMatch(/from the past 30 days onward/i)
+  })
+
+  it('names the first-sync match, the kept series record, Restore and kept unimported ids', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Data accessed.')).toMatch(
+      /on the first sync, a one-time event whose title and start time exactly match one of your Cybond events is not copied/i,
+    )
+    const stored = bullet('Storage and protection.')
+    expect(stored).toMatch(/also for events it did not import/i)
+    const retained = bullet('Retention and deletion.')
+    expect(retained).toMatch(
+      /an imported repeating series keeps its own record \(title, description, location, and repeat pattern\), ended at that moment/i,
+    )
+    expect(retained).toMatch(/generally deleted with them/i)
+    expect(retained).toMatch(
+      /Restore in Settings clears these identifiers, so events you deleted, and first-sync matches, are imported again at the next sync of a calendar you still pick/i,
+    )
+  })
+
+  it('keeps the Limited Use statement word for word', () => {
+    render(<PrivacyPage />)
+    expect(bullet('Limited Use.')).toBe(
+      "Limited Use. Cybond's use and transfer of information received from Google APIs to any other app adheres to the Google API Services User Data Policy, including the Limited Use requirements.",
+    )
   })
 
   it('names each Google user data disclosure: accessed, used, shared, protected, retained', () => {
@@ -140,9 +303,17 @@ describe('PrivacyPage', () => {
     ).toHaveAttribute('href', 'https://developers.google.com/terms/api-services-user-data-policy')
   })
 
-  it('is effective December 4, 2026', () => {
+  it('is effective December 10, 2026', () => {
     render(<PrivacyPage />)
-    expect(screen.getByText(/Effective December 4, 2026/)).toBeInTheDocument()
+    expect(screen.getByText(/Effective December 10, 2026/)).toBeInTheDocument()
+  })
+
+  it('says disconnecting keeps the rest of the data unless upcoming imported events are removed', () => {
+    render(<PrivacyPage />)
+    const deletion = screen.getByRole('heading', { name: 'Data deletion' }).parentElement!
+    expect(deletion.textContent).toMatch(
+      /leaves the rest of your data in place, unless you choose to remove upcoming imported events/i,
+    )
   })
 
   it('passes axe accessibility check', async () => {

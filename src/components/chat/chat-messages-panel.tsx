@@ -1,6 +1,6 @@
 'use client'
 import * as React from 'react'
-import { getToolName, isToolUIPart, type UIMessage } from 'ai'
+import { APICallError, getToolName, isToolUIPart, type UIMessage } from 'ai'
 import { Textarea, Button } from '@/lib/ui'
 import { Send } from 'lucide-react'
 import { ProposeEventResult, ToolResultRenderer } from '@/components/chat/tool-result-renderer'
@@ -44,6 +44,24 @@ function scrollBehavior(): ScrollBehavior {
   return window.matchMedia(REDUCED_MOTION_QUERY).matches ? 'auto' : 'smooth'
 }
 const RETRY_LABEL = 'Retry'
+// /api/chat refuses the request itself with these (bad body, conversation not
+// the caller's): a Retry resends the same request and fails the same way (#383).
+const HTTP_BAD_REQUEST = 400
+const HTTP_FORBIDDEN = 403
+const REFUSED_REQUEST_MESSAGE = "Cy can't continue this chat."
+const RELOAD_LABEL = 'Reload to continue'
+
+/** A refused request: only a reload (fresh history and conversation) can move on. */
+function isRefusedRequest(error: Error): boolean {
+  return (
+    APICallError.isInstance(error) &&
+    (error.statusCode === HTTP_BAD_REQUEST || error.statusCode === HTTP_FORBIDDEN)
+  )
+}
+
+function reloadPage(): void {
+  window.location.reload()
+}
 // Beside an assistant row: a step up from the header's size-6, top-aligned
 // with the first line of the bubble.
 const ROW_AVATAR_CLASS = 'size-7 mt-0.5'
@@ -96,6 +114,7 @@ export function ChatMessagesPanel({
 }: ChatMessagesPanelProps): React.JSX.Element {
   const bottomRef = React.useRef<HTMLDivElement>(null)
   const composerRef = React.useRef<HTMLTextAreaElement>(null)
+  const refusedRequest = error !== undefined && isRefusedRequest(error)
 
   // The composer grows with its text (max-h-32 then caps it and it scrolls),
   // and shrinks back to the 44px CSS floor when a send clears it. Measured before paint, so a new
@@ -199,10 +218,15 @@ export function ChatMessagesPanel({
             <CyAvatar size="sm" className={ROW_AVATAR_CLASS} />
             <div className="bg-surface-raised flex items-center gap-2 rounded-lg px-3 py-2">
               <p role="alert" className="text-destructive-text text-sm">
-                {CHAT_ERROR_MESSAGE}
+                {refusedRequest ? REFUSED_REQUEST_MESSAGE : CHAT_ERROR_MESSAGE}
               </p>
-              <Button type="button" variant="ghost" size="sm" onClick={onRetry}>
-                {RETRY_LABEL}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={refusedRequest ? reloadPage : onRetry}
+              >
+                {refusedRequest ? RELOAD_LABEL : RETRY_LABEL}
               </Button>
             </div>
           </div>
