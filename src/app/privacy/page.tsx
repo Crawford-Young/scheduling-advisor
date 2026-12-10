@@ -140,10 +140,10 @@ export default function PrivacyPage(): React.JSX.Element {
               turn on the import, copying events from the calendars you picked into your Cybond
               calendar. The import checks Google for changes when you pick a calendar, when you
               first load the calendar list and it picks your primary calendar, when you press Sync
-              now, and when you open your calendar or Cy reads your schedule and the last sync is
-              more than an hour old. There is no background schedule: while you are not using
-              Cybond, nothing is synced. Google user data is not used for advertising, and it is not
-              used to develop or train AI models.
+              now, and when you open your calendar, or Cy or an app you connected reads your
+              schedule, and the last sync is more than an hour old. There is no background schedule:
+              while you are not using Cybond, nothing is synced. Google user data is not used for
+              advertising, and it is not used to develop or train AI models.
             </li>
             <li>
               <strong className="text-foreground">Who it is shared with.</strong> Imported events
