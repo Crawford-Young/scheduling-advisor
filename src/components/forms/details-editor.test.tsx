@@ -7,6 +7,7 @@ import {
   MAX_DETAIL_BLOCKS,
   type DetailBlock,
 } from '@/lib/schemas/detail-blocks'
+import type { EventTemplate } from '@/lib/event-templates'
 import { DetailsEditor, type DetailsEditorError } from './details-editor'
 
 // Radix menus rely on pointer-capture + scrollIntoView DOM APIs happy-dom lacks.
@@ -379,5 +380,86 @@ describe('DetailsEditor — error', () => {
       'Link 1: enter an https:// address',
     )
     expect(screen.getByRole('group', { name: 'Note 1' })).not.toHaveAttribute('aria-describedby')
+  })
+})
+
+describe('DetailsEditor — My templates', () => {
+  const MINE: EventTemplate = {
+    id: 'tpl-1',
+    name: 'Leg day',
+    title: 'Gym',
+    durationMinutes: 90,
+    color: 'green',
+    details: [NOTE, CHECKLIST],
+  }
+
+  function MineHarness({
+    onChange = vi.fn(),
+    onApplyTemplate = vi.fn(),
+    initial = [],
+  }: {
+    readonly onChange?: (blocks: DetailBlock[]) => void
+    readonly onApplyTemplate?: (template: EventTemplate) => void
+    readonly initial?: readonly DetailBlock[]
+  }): React.JSX.Element {
+    const [blocks, setBlocks] = React.useState<readonly DetailBlock[]>(initial)
+    return (
+      <DetailsEditor
+        blocks={blocks}
+        error={null}
+        myTemplates={[MINE]}
+        onApplyTemplate={onApplyTemplate}
+        onChange={(next) => {
+          setBlocks(next)
+          onChange(next)
+        }}
+      />
+    )
+  }
+
+  it('lists My templates above the built-in four, each group labelled', async () => {
+    const user = userEvent.setup()
+    render(<MineHarness />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    const items = await screen.findAllByRole('menuitem')
+    expect(items.map((i) => i.textContent)).toEqual([
+      'Leg day',
+      'Meeting',
+      'Class',
+      'Appointment',
+      'Errand',
+    ])
+    const mine = screen.getByRole('group', { name: 'My templates' })
+    expect(within(mine).getByRole('menuitem', { name: 'Leg day' })).toBeInTheDocument()
+    const builtIn = screen.getByRole('group', { name: 'Built-in' })
+    expect(within(builtIn).getAllByRole('menuitem')).toHaveLength(4)
+  })
+
+  it('picking one appends its blocks with fresh ids and hands the template up', async () => {
+    const onChange = vi.fn()
+    const onApplyTemplate = vi.fn()
+    const user = userEvent.setup()
+    render(<MineHarness onChange={onChange} onApplyTemplate={onApplyTemplate} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Leg day' }))
+    const blocks = lastBlocks(onChange)
+    expect(blocks.map((b) => b.kind)).toEqual(['note', 'checklist'])
+    expect(blocks[0]).toMatchObject({ text: 'Hello' })
+    expect(blocks.map((b) => b.id)).not.toContain(NOTE.id)
+    expect(onApplyTemplate).toHaveBeenCalledWith(MINE)
+  })
+
+  it('disables a template of mine whose blocks would pass the cap', async () => {
+    const user = userEvent.setup()
+    const almostFull = Array.from({ length: MAX_DETAIL_BLOCKS - 1 }, (_, i) => ({
+      ...NOTE,
+      id: `n${i}`,
+    }))
+    render(<MineHarness initial={almostFull} />)
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    expect(await screen.findByRole('menuitem', { name: 'Leg day' })).toHaveAttribute(
+      'aria-disabled',
+      'true',
+    )
   })
 })

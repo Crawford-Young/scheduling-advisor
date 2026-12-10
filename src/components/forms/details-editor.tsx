@@ -7,7 +7,10 @@ import {
   Checkbox,
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Input,
   Textarea,
@@ -26,6 +29,7 @@ import {
   type NoteBlock,
 } from '@/lib/schemas/detail-blocks'
 import { DETAIL_TEMPLATES } from '@/lib/detail-templates'
+import { freshTemplateBlocks, type EventTemplate } from '@/lib/event-templates'
 import {
   detailBlockNames,
   newChecklistBlock,
@@ -69,6 +73,10 @@ export interface DetailsEditorProps {
   readonly sharedSeed?: boolean
   /** Id of the dialog's one "sharing does not apply" hint, or null while it applies. */
   readonly sharingHintId?: string | null
+  /** The person's own templates (cybond-specs#31), listed above the built-in four. */
+  readonly myTemplates?: readonly EventTemplate[]
+  /** Called with a picked template of mine, after its blocks are appended, so the dialog fills the rest. */
+  readonly onApplyTemplate?: (template: EventTemplate) => void
 }
 
 type MoveDirection = 'up' | 'down'
@@ -318,9 +326,13 @@ export function DetailsEditor({
   error,
   sharedSeed = false,
   sharingHintId = null,
+  myTemplates = [],
+  onApplyTemplate,
 }: DetailsEditorProps): React.JSX.Element {
   const baseId = React.useId()
   const headingId = `${baseId}-heading`
+  const myTemplatesLabelId = `${baseId}-my-templates`
+  const builtInLabelId = `${baseId}-built-in`
   const errorId = `${baseId}-error`
   const headingRef = React.useRef<HTMLHeadingElement>(null)
   const names = detailBlockNames(blocks)
@@ -388,6 +400,16 @@ export function DetailsEditor({
     focusHeadingAfterFill.current = next.length >= MAX_DETAIL_BLOCKS
     onChange(next)
   }
+
+  const builtInItems = DETAIL_TEMPLATES.map((template) => (
+    <DropdownMenuItem
+      key={template.key}
+      disabled={TEMPLATE_SIZES.get(template.key)! > room}
+      onSelect={() => append(template.build(sharedSeed))}
+    >
+      {template.label}
+    </DropdownMenuItem>
+  ))
 
   return (
     <section
@@ -459,15 +481,32 @@ export function DetailsEditor({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start">
-              {DETAIL_TEMPLATES.map((template) => (
-                <DropdownMenuItem
-                  key={template.key}
-                  disabled={TEMPLATE_SIZES.get(template.key)! > room}
-                  onSelect={() => append(template.build(sharedSeed))}
-                >
-                  {template.label}
-                </DropdownMenuItem>
-              ))}
+              {myTemplates.length > 0 ? (
+                <>
+                  <DropdownMenuGroup aria-labelledby={myTemplatesLabelId}>
+                    <DropdownMenuLabel id={myTemplatesLabelId}>My templates</DropdownMenuLabel>
+                    {myTemplates.map((template) => (
+                      <DropdownMenuItem
+                        key={template.id}
+                        disabled={template.details.length > room}
+                        onSelect={() => {
+                          append(freshTemplateBlocks(template.details))
+                          onApplyTemplate?.(template)
+                        }}
+                      >
+                        {template.name}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup aria-labelledby={builtInLabelId}>
+                    <DropdownMenuLabel id={builtInLabelId}>Built-in</DropdownMenuLabel>
+                    {builtInItems}
+                  </DropdownMenuGroup>
+                </>
+              ) : (
+                builtInItems
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
           <Button
