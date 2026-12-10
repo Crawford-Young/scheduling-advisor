@@ -134,3 +134,40 @@ export async function listGoogleEvents(
     hasImportScopes,
   )
 }
+
+export interface ListGoogleInstancesArgs {
+  readonly calendarId: string
+  /** The recurring master's id. */
+  readonly eventId: string
+  readonly timeMin: Date
+  readonly timeMax: Date
+}
+
+/**
+ * One recurring master's instances in `[timeMin, timeMax)`, as Google expands
+ * them (`events.instances`), every page. The import uses it for a master whose
+ * rule Cybond cannot repeat yet: each instance becomes one plain event.
+ */
+export async function listGoogleInstances(
+  userId: string,
+  { calendarId, eventId, timeMin, timeMax }: ListGoogleInstancesArgs,
+): Promise<GoogleEvent[]> {
+  return callCalendar(
+    userId,
+    async (calendar) => {
+      const { items } = await allPages(async (pageToken) => {
+        const res = await calendar.events.instances({
+          calendarId,
+          eventId,
+          timeMin: timeMin.toISOString(),
+          timeMax: timeMax.toISOString(),
+          maxResults: EVENTS_PAGE_SIZE,
+          pageToken,
+        })
+        return { items: res.data.items ?? [], nextPageToken: res.data.nextPageToken }
+      })
+      return items
+    },
+    hasImportScopes,
+  )
+}

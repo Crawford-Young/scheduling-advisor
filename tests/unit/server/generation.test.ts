@@ -39,7 +39,11 @@ vi.mock('drizzle-orm', () => ({
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
-import { generateEventsForSeries, generateEvents } from '@/server/generation'
+const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
+vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
+
+import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
+import { nextGeneratedThrough, resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt } from 'drizzle-orm'
@@ -527,6 +531,70 @@ describe('generateEvents', () => {
     expect(second).toBe(0)
     expect(mockInsert).not.toHaveBeenCalled()
 
+    vi.useRealTimers()
+  })
+})
+
+// cybond-specs#44: an imported series skips the slots Google cancelled, moved
+// (an override's original slot) or EXDATEd. The sync and the sweep pass them in.
+describe('planSeriesGeneration', () => {
+  const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+  const firstSlot = new Date('2026-01-05T10:00:00.000Z')
+
+  it('plans the seeds as event rows and the mark, writing nothing', () => {
+    const window = resolveGenerationWindow(now)
+    const plan = planSeriesGeneration(makeSeriesRow(), window, [])
+    expect(plan.rows[0]).toMatchObject({
+      userId: 'user-123',
+      seriesId: 'series-1',
+      status: 'pending',
+      startAt: firstSlot,
+    })
+    expect(plan.generatedThrough).toEqual(nextGeneratedThrough(window, null, null))
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('skips the given slot instants', () => {
+    const window = resolveGenerationWindow(now)
+    const all = planSeriesGeneration(makeSeriesRow(), window, [])
+    const skipped = planSeriesGeneration(makeSeriesRow(), window, [], {
+      skipStartAtMs: new Set([firstSlot.getTime()]),
+    })
+    expect(skipped.rows).toHaveLength(all.rows.length - 1)
+    expect(skipped.rows.map((r) => r.startAt)).not.toContainEqual(firstSlot)
+  })
+})
+
+describe('imported series skip slots', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('generateEventsForSeries leaves out a skipped slot', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z')
+    const slot = new Date('2026-01-05T10:00:00.000Z')
+    await generateEventsForSeries(makeSeriesRow(), now, undefined, {
+      skipStartAtMs: new Set([slot.getTime()]),
+    })
+    const rows = mockInsertValues.mock.calls[0]![0] as Array<{ startAt: Date }>
+    expect(rows.map((r) => r.startAt)).not.toContainEqual(slot)
+  })
+
+  it("the sweep reads the user's imported skip slots once and hands each series its own", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const slot = new Date('2026-01-05T10:00:00.000Z')
+    mockImportedSkipSlots.mockResolvedValueOnce(new Map([['s1', new Set([slot.getTime()])]]))
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 's1' }),
+      makeSeriesRow({ id: 's2' }),
+    ])
+    await generateEvents('user-123')
+    expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
+    expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123')
+    const first = mockInsertValues.mock.calls[0]![0] as Array<{ startAt: Date; seriesId: string }>
+    const second = mockInsertValues.mock.calls[1]![0] as Array<{ startAt: Date; seriesId: string }>
+    expect(first.map((r) => r.startAt)).not.toContainEqual(slot)
+    expect(second.map((r) => r.startAt)).toContainEqual(slot)
     vi.useRealTimers()
   })
 })

@@ -5,13 +5,15 @@
 // inserts stamp `userId` straight from the row) — either export reached as
 // an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
-// `safeGenerateEvents()` and the series CRUD actions (`src/server/actions/series.ts`,
-// A4) may call in.
+// `safeGenerateEvents()`, the series CRUD actions (`src/server/actions/series.ts`,
+// A4) and the Google import sync (plain, server-only, src/server/google-import)
+// may call in.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
+import { importedSkipSlots } from '@/server/google-import/skip-slots'
 import {
   generateSeriesSeeds,
   localDayStart,
@@ -22,6 +24,7 @@ import {
 } from '@/lib/series-generation'
 
 type SeriesRow = (typeof eventSeries)['$inferSelect']
+type EventInsert = (typeof events)['$inferInsert']
 
 export interface GenerationOptions {
   /**
@@ -40,6 +43,13 @@ export interface GenerationOptions {
    * not. Off for the sweep, whose mark already covers the day.
    */
   readonly skipStartedDay?: boolean
+  /**
+   * An imported series' slots Google does not hold (cybond-specs#44): its
+   * EXDATEs and the original slots of its cancelled and overridden instances,
+   * as epoch milliseconds. A slot exactly on one gets no occurrence. Read from
+   * `google_event_links` by `importedSkipSlots` for the sweep, and by the sync.
+   */
+  readonly skipStartAtMs?: ReadonlySet<number>
 }
 
 /**
@@ -87,19 +97,7 @@ export async function generateEventsForSeries(
         eq(events.seriesId, series.id),
       ),
     )
-  const existingStartAtMs = new Set<number>()
-  const keptStartAts: Date[] = []
-  const keptAllDaySpans: KeptSpan[] = []
-  for (const row of existingRows) {
-    if (row.startAt === null) continue
-    existingStartAtMs.add(row.startAt.getTime())
-    if (options.skipFixedDays !== true || !row.fixed) continue
-    if (row.allDay && row.endAt !== null) {
-      keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
-    } else {
-      keptStartAts.push(row.startAt)
-    }
-  }
+  const startedStartAts: Date[] = []
   if (options.skipStartedDay === true) {
     const startedRows = await db
       .select({ startAt: events.startAt })
@@ -113,7 +111,61 @@ export async function generateEventsForSeries(
         ),
       )
     for (const row of startedRows) {
-      if (row.startAt !== null) keptStartAts.push(row.startAt)
+      if (row.startAt !== null) startedStartAts.push(row.startAt)
+    }
+  }
+
+  const plan = planSeriesGeneration(series, window, existingRows, options, startedStartAts)
+  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
+
+  await db
+    .update(eventSeries)
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .where(eq(eventSeries.id, series.id))
+
+  return plan.rows.length
+}
+
+/** A series' pending occurrence in the window, as generation reads it. */
+export interface ExistingOccurrence {
+  readonly startAt: Date | null
+  readonly endAt: Date | null
+  readonly allDay: boolean
+  readonly fixed: boolean
+}
+
+/** What one generation pass would write: the event rows and the series' next mark. */
+export interface SeriesGenerationPlan {
+  readonly rows: EventInsert[]
+  readonly generatedThrough: Date
+}
+
+/**
+ * The pure half of `generateEventsForSeries`: the rows it would insert and the
+ * mark it would store, from rows the caller already read, writing nothing. The
+ * Google import (src/server/google-import/sync.ts) puts them in its own
+ * `db.batch`, so a new imported series, its link and its occurrences land
+ * together or not at all. `startedStartAts` are the starts the
+ * `skipStartedDay` read found.
+ */
+export function planSeriesGeneration(
+  series: SeriesRow,
+  window: GenerationWindow,
+  existingRows: readonly ExistingOccurrence[],
+  options: GenerationOptions = {},
+  startedStartAts: readonly Date[] = [],
+): SeriesGenerationPlan {
+  const existingStartAtMs = new Set<number>(options.skipStartAtMs)
+  const keptStartAts: Date[] = [...startedStartAts]
+  const keptAllDaySpans: KeptSpan[] = []
+  for (const row of existingRows) {
+    if (row.startAt === null) continue
+    existingStartAtMs.add(row.startAt.getTime())
+    if (options.skipFixedDays !== true || !row.fixed) continue
+    if (row.allDay && row.endAt !== null) {
+      keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
+    } else {
+      keptStartAts.push(row.startAt)
     }
   }
 
@@ -128,39 +180,28 @@ export async function generateEventsForSeries(
     keptAllDaySpans,
   })
 
-  if (seeds.length > 0) {
-    await db.insert(events).values(
-      seeds.map((seed) => ({
-        userId: series.userId,
-        seriesId: series.id,
-        title: seed.title,
-        description: seed.description,
-        location: seed.location,
-        color: seed.color,
-        visibility: seed.visibility,
-        locationVisible: seed.locationVisible,
-        descriptionVisible: seed.descriptionVisible,
-        tracked: seed.tracked,
-        weeklyTarget: seed.weeklyTarget,
-        fixed: seed.fixed,
-        remindMinutesBefore: seed.remindMinutesBefore,
-        details: seed.details,
-        startAt: seed.startAt,
-        endAt: seed.endAt,
-        status: 'pending' as const,
-      })),
-    )
+  return {
+    rows: seeds.map((seed) => ({
+      userId: series.userId,
+      seriesId: series.id,
+      title: seed.title,
+      description: seed.description,
+      location: seed.location,
+      color: seed.color,
+      visibility: seed.visibility,
+      locationVisible: seed.locationVisible,
+      descriptionVisible: seed.descriptionVisible,
+      tracked: seed.tracked,
+      weeklyTarget: seed.weeklyTarget,
+      fixed: seed.fixed,
+      remindMinutesBefore: seed.remindMinutesBefore,
+      details: seed.details,
+      startAt: seed.startAt,
+      endAt: seed.endAt,
+      status: 'pending' as const,
+    })),
+    generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
   }
-
-  await db
-    .update(eventSeries)
-    .set({
-      generatedThrough: nextGeneratedThrough(window, series.until, series.generatedThrough),
-      updatedAt: new Date(),
-    })
-    .where(eq(eventSeries.id, series.id))
-
-  return seeds.length
 }
 
 /**
@@ -173,10 +214,13 @@ export async function generateEventsForSeries(
 export async function generateEvents(userId: string): Promise<number> {
   const now = new Date()
   const rows = await db.select().from(eventSeries).where(eq(eventSeries.userId, userId))
+  const skipSlots = await importedSkipSlots(userId)
 
   let total = 0
   for (const series of rows) {
-    total += await generateEventsForSeries(series, now)
+    total += await generateEventsForSeries(series, now, undefined, {
+      skipStartAtMs: skipSlots.get(series.id),
+    })
   }
 
   logger.info({ userId, series: rows.length, generated: total }, 'Events generation swept')

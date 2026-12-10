@@ -11,6 +11,7 @@ vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn(), warn: 
 
 const mockEventsList = vi.hoisted(() => vi.fn())
 const mockCalendarListList = vi.hoisted(() => vi.fn())
+const mockEventsInstances = vi.hoisted(() => vi.fn())
 
 vi.mock('googleapis', () => {
   function MockOAuth2() {}
@@ -20,7 +21,7 @@ vi.mock('googleapis', () => {
     google: {
       auth: { OAuth2: MockOAuth2 },
       calendar: vi.fn().mockReturnValue({
-        events: { list: mockEventsList },
+        events: { list: mockEventsList, instances: mockEventsInstances },
         calendarList: { list: mockCalendarListList },
       }),
     },
@@ -43,6 +44,7 @@ import {
   MAX_LIST_PAGES,
   listGoogleCalendars,
   listGoogleEvents,
+  listGoogleInstances,
 } from '@/server/services/impl/google-calendar-read'
 import { CalendarNotConnectedError } from '@/server/services/errors'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
@@ -253,6 +255,41 @@ describe('google-calendar-read', () => {
         'more than',
       )
       expect(mockEventsList).toHaveBeenCalledTimes(MAX_LIST_PAGES)
+    })
+  })
+
+  describe('listGoogleInstances', () => {
+    const timeMin = new Date('2027-01-01T00:00:00Z')
+    const timeMax = new Date('2027-03-01T00:00:00Z')
+
+    it("pages one master's expanded instances in the window", async () => {
+      const a = { id: 'm_1', recurringEventId: 'm' }
+      const b = { id: 'm_2', recurringEventId: 'm' }
+      mockEventsInstances
+        .mockResolvedValueOnce({ data: { items: [a], nextPageToken: 'p2' } })
+        .mockResolvedValueOnce({ data: { items: [b] } })
+      const result = await listGoogleInstances(userId, {
+        calendarId,
+        eventId: 'm',
+        timeMin,
+        timeMax,
+      })
+      expect(result).toEqual([a, b])
+      expect(mockEventsInstances.mock.calls[1]![0]).toEqual({
+        calendarId,
+        eventId: 'm',
+        timeMin: timeMin.toISOString(),
+        timeMax: timeMax.toISOString(),
+        maxResults: EVENTS_PAGE_SIZE,
+        pageToken: 'p2',
+      })
+    })
+
+    it('reads a page with no items as empty', async () => {
+      mockEventsInstances.mockResolvedValueOnce({ data: {} })
+      expect(
+        await listGoogleInstances(userId, { calendarId, eventId: 'm', timeMin, timeMax }),
+      ).toEqual([])
     })
   })
 })
