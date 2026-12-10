@@ -24,7 +24,10 @@ import type { OAuthClient } from './store'
 // nobody registered. (2) Every other check redirects to that URI with error,
 // state and iss. (3) Signed out → /login with a callbackUrl back here.
 // (4) The per-IP limiter (fail closed). (5) The signed consent cookie, then consent.
-// Every Location on this host is built from ISSUER, never the request's host.
+// Every Location on this host is a bare path, never built from the request's
+// host: the browser resolves it against the origin it is on, which is the one
+// the `__Host-` cookie was just set for (an absolute ISSUER sent dev, e2e and
+// any alias host to production without the cookie).
 
 export const MAX_STATE_LENGTH = 512
 /** Browsers drop a cookie over 4096 bytes with its attributes; stay well clear. */
@@ -162,9 +165,7 @@ function loginRedirect(url: URL): Response {
   // Re-serialised: every `/`, `:` and `\` in a value is percent-encoded, so
   // the callbackUrl passes /login's open-redirect rule (`loginCallbackTarget`).
   const callback = `/oauth/authorize?${new URLSearchParams(url.searchParams).toString()}`
-  const login = new URL('/login', ISSUER)
-  login.searchParams.set('callbackUrl', callback)
-  return seeOther(login.href)
+  return seeOther(`/login?${new URLSearchParams({ callbackUrl: callback }).toString()}`)
 }
 
 export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Response> {
@@ -198,5 +199,5 @@ export async function handleAuthorize(url: URL, deps: AuthorizeDeps): Promise<Re
   }
   const sealed = sealConsent(newConsentTicket(request, userId, deps.nowSeconds()), deps.consentKey)
   if (sealed.length > MAX_CONSENT_COOKIE_LENGTH) return back('invalid_request')
-  return seeOther(new URL('/oauth/consent', ISSUER).href, consentCookieHeader(sealed))
+  return seeOther('/oauth/consent', consentCookieHeader(sealed))
 }

@@ -67,6 +67,14 @@ function locationOf(response: Response): URL {
   return new URL(response.headers.get('location')!)
 }
 
+/**
+ * A Location on this host, resolved as the browser does: against the URL it
+ * requested, which the server never reads.
+ */
+function hostLocationOf(response: Response, requested: URL = withParams({})): URL {
+  return new URL(response.headers.get('location')!, requested)
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   resolveClient.mockResolvedValue(CLIENT)
@@ -222,22 +230,25 @@ describe('after the redirect is proven, errors go back to it with state and iss'
 })
 
 describe('Location origin', () => {
-  // Built from the configured issuer, never the request URL's host.
+  // A Location on this host is a bare path: it names no host at all, so a
+  // forged Host header cannot steer it, and it stays on whichever origin the
+  // browser is on (the issuer in production, localhost in dev and e2e), the
+  // one the `__Host-` consent cookie was set for.
   const foreign = (): URL => {
     const url = withParams({})
     return new URL(`https://attacker.example${url.pathname}${url.search}`)
   }
 
-  it('sends a signed-out person to the issuer /login, whatever host the request named', async () => {
+  it('sends a signed-out person to /login on this host, never a named one', async () => {
     sessionUserId.mockResolvedValue(null)
-    const location = locationOf(await handleAuthorize(foreign(), deps))
-    expect(location.origin).toBe(ORIGIN)
-    expect(location.pathname).toBe('/login')
+    const location = (await handleAuthorize(foreign(), deps)).headers.get('location')!
+    expect(location.startsWith('/login?')).toBe(true)
+    expect(location).not.toContain('attacker.example')
   })
 
-  it('sends a signed-in person to the issuer consent page, whatever host the request named', async () => {
+  it('sends a signed-in person to /oauth/consent on this host, never a named one', async () => {
     const response = await handleAuthorize(foreign(), deps)
-    expect(locationOf(response).href).toBe(`${ORIGIN}/oauth/consent`)
+    expect(response.headers.get('location')).toBe('/oauth/consent')
   })
 })
 
@@ -246,7 +257,7 @@ describe('signed out', () => {
     sessionUserId.mockResolvedValue(null)
     const response = await handleAuthorize(withParams({}), deps)
     expect(response.status).toBe(303)
-    const location = locationOf(response)
+    const location = hostLocationOf(response)
     expect(location.origin).toBe(ORIGIN)
     expect(location.pathname).toBe('/login')
     const back = location.searchParams.get('callbackUrl')!
@@ -264,7 +275,7 @@ describe('signed in', () => {
   it('writes the signed cookie bound to the user and sends them to consent', async () => {
     const response = await handleAuthorize(withParams({}), deps)
     expect(response.status).toBe(303)
-    expect(locationOf(response).href).toBe(`${ORIGIN}/oauth/consent`)
+    expect(response.headers.get('location')).toBe('/oauth/consent')
     expect(response.headers.get('cache-control')).toBe('no-store')
     const cookie = response.headers.get('set-cookie')!
     expect(cookie).toMatch(
@@ -310,7 +321,7 @@ describe('signed in', () => {
       withParams({ resource: 'HTTPS://CYBOND.crawfordyoung.dev/api/mcp' }),
       deps,
     )
-    expect(locationOf(response).pathname).toBe('/oauth/consent')
+    expect(hostLocationOf(response).pathname).toBe('/oauth/consent')
   })
 
   it('accepts a loopback redirect the client registered', async () => {
@@ -318,7 +329,7 @@ describe('signed in', () => {
       withParams({ redirect_uri: 'http://127.0.0.1:33418/callback' }),
       deps,
     )
-    expect(locationOf(response).pathname).toBe('/oauth/consent')
+    expect(hostLocationOf(response).pathname).toBe('/oauth/consent')
   })
 
   it.each([
