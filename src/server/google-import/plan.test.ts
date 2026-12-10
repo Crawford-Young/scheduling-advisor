@@ -116,6 +116,7 @@ function seriesRow(id: string, fields: Partial<SeriesRow> = {}): SeriesRow {
     until: null,
     startsAt: new Date('2026-11-02T12:00:00Z'),
     generatedThrough: null,
+    importOffsetMin: 0,
     createdAt: NOW,
     updatedAt: NOW,
     ...fields,
@@ -237,6 +238,7 @@ describe('planSync: first sync', () => {
     const [series] = plan.seriesInserts
     expect(series).toMatchObject({ title: 'Gym', freq: 'weekly', weekdays: [1, 3, 5] })
     expect(series).toMatchObject({ visibility: 'private', fixed: false, tracked: false })
+    expect(series).toMatchObject({ importOffsetMin: 0 })
     expect(linkOf(plan, 'gym0001')).toMatchObject({
       kind: 'series',
       seriesId: series!.id,
@@ -427,7 +429,8 @@ describe('planSync: Google changes', () => {
             }),
           ],
         ]),
-        series: map([['s1', seriesRow('s1')]]),
+        // Moved an hour in Cybond since the last sync (#474).
+        series: map([['s1', seriesRow('s1', { importOffsetMin: 60 })]]),
         events: map([
           ['ov', event('ov', { seriesId: 's1', startAt: new Date('2027-01-13T23:00:00Z') })],
           [
@@ -446,16 +449,22 @@ describe('planSync: Google changes', () => {
       }),
     )
     expect(p.seriesClears).toEqual(['s1'])
+    // Written from Google again, the series is back in Google's frame: no offset (#474).
     expect(p.seriesUpdates[0]).toMatchObject({
       id: 's1',
-      fields: { until: new Date('2027-03-31T03:59:59Z') },
+      fields: { until: new Date('2027-03-31T03:59:59Z'), importOffsetMin: 0 },
     })
     expect(p.eventDeletes).toEqual(['slot15'])
     expect(p.generations).toHaveLength(1)
     const [generation] = p.generations
     expect(generation).toMatchObject({
       rebuild: true,
-      series: { id: 's1', generatedThrough: null, until: new Date('2027-03-31T03:59:59Z') },
+      series: {
+        id: 's1',
+        generatedThrough: null,
+        until: new Date('2027-03-31T03:59:59Z'),
+        importOffsetMin: 0,
+      },
     })
     for (const skipped of ['13', '15']) {
       expect(generation!.skipStartAtMs.has(Date.parse(`2027-01-${skipped}T12:00:00.000Z`))).toBe(

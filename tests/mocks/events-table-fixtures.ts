@@ -35,6 +35,7 @@ export function seriesRowDb(overrides: Partial<SeriesRowDb> = {}): SeriesRowDb {
     startsAt: null,
     until: null,
     generatedThrough: null,
+    importOffsetMin: 0,
     createdAt: CREATED,
     updatedAt: CREATED,
     ...overrides,

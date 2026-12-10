@@ -1,30 +1,48 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, exists, gt, inArray, isNotNull, notExists, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
-import { events, googleEventLinks } from '@/db/schema'
+import { events, eventSeries, googleEventLinks } from '@/db/schema'
+import { shiftOnWallClock } from '@/lib/wall-clock-shift'
 
-/** One master link joined to one of its `override` or `cancelled` children (or none). */
+/** The zone a series with none is moved in, as "All in series" moves it. */
+const DEFAULT_TIME_ZONE = 'UTC'
+
+/**
+ * One master link joined to its series and to one of its `override` or
+ * `cancelled` children (or none).
+ */
 export interface SkipSlotRow {
-  readonly seriesId: string | null
+  readonly seriesId: string
   readonly exdates: unknown
   readonly originalStartAt: Date | null
+  readonly timeZone: string | null
+  /** Minutes "All in series" moved the series since Google last wrote it (#474). */
+  readonly importOffsetMin: number
 }
 
-/** Folds the joined rows into each series' skipped slot instants (epoch ms). */
+/**
+ * Folds the joined rows into each series' skipped slot instants (epoch ms).
+ * Google's slots are in Google's frame; a series moved in Cybond since has
+ * them moved by its offset on its own wall clock, as the move moved its
+ * occurrences and its rule, so each lands where the moved rule generates.
+ */
 export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<number>> {
   const slots = new Map<string, Set<number>>()
   for (const row of rows) {
-    if (row.seriesId === null) continue
     const set = slots.get(row.seriesId) ?? new Set<number>()
     slots.set(row.seriesId, set)
+    const zone = row.timeZone ?? DEFAULT_TIME_ZONE
+    const add = (ms: number): void => {
+      set.add(shiftOnWallClock(zone, new Date(ms), row.importOffsetMin).getTime())
+    }
     for (const exdate of Array.isArray(row.exdates) ? row.exdates : []) {
       const ms = typeof exdate === 'string' ? Date.parse(exdate) : Number.NaN
-      if (!Number.isNaN(ms)) set.add(ms)
+      if (!Number.isNaN(ms)) add(ms)
     }
-    if (row.originalStartAt !== null) set.add(row.originalStartAt.getTime())
+    if (row.originalStartAt !== null) add(row.originalStartAt.getTime())
   }
   return slots
 }
@@ -32,18 +50,29 @@ export function foldSkipSlots(rows: readonly SkipSlotRow[]): Map<string, Set<num
 /**
  * Every imported series of `userId` with the slots Google does not hold: the
  * master's EXDATEs, and the original slots of its cancelled and overridden
- * instances (an override's event stands in for its slot). One query for the
- * whole sweep, keyed by series id; a series with no master link is absent.
+ * instances (an override's event stands in for its slot), moved by the
+ * series' `importOffsetMin` (`foldSkipSlots`). One query for the whole sweep,
+ * keyed by series id; a series with no master link is absent.
  */
 export async function importedSkipSlots(userId: string): Promise<Map<string, Set<number>>> {
   const child = alias(googleEventLinks, 'child')
   const rows = await db
     .select({
-      seriesId: googleEventLinks.seriesId,
+      seriesId: eventSeries.id,
       exdates: googleEventLinks.exdates,
       originalStartAt: child.originalStartAt,
+      timeZone: eventSeries.timeZone,
+      importOffsetMin: eventSeries.importOffsetMin,
     })
     .from(googleEventLinks)
+    // The link's own user's series: a link never surfaces another person's row.
+    .innerJoin(
+      eventSeries,
+      and(
+        eq(eventSeries.id, googleEventLinks.seriesId),
+        eq(eventSeries.userId, googleEventLinks.userId),
+      ),
+    )
     .leftJoin(
       child,
       and(
@@ -53,13 +82,7 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
         inArray(child.kind, ['override', 'cancelled']),
       ),
     )
-    .where(
-      and(
-        eq(googleEventLinks.userId, userId),
-        eq(googleEventLinks.kind, 'series'),
-        isNotNull(googleEventLinks.seriesId),
-      ),
-    )
+    .where(and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.kind, 'series')))
   return foldSkipSlots(rows)
 }
 
