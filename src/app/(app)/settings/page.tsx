@@ -15,6 +15,7 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
+import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
 import { getMyTemplates } from '@/server/queries/event-templates'
 import {
   DEFAULT_WAKE_MINUTES,
@@ -33,6 +34,8 @@ export default async function SettingsPage() {
     getViewerTimeZone(),
     getMyTemplates(),
   ])
+  // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
+  const storedTimeZone = settingsTimeZone(user?.timezone)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">
@@ -57,6 +60,8 @@ export default async function SettingsPage() {
           initialTtlDays={prefs?.ttlDays ?? null}
           initialDefaultVisibility={prefs?.defaultVisibility ?? 'private'}
           initialShareDetailsByDefault={prefs?.shareDetailsByDefault ?? false}
+          initialTimeZone={storedTimeZone}
+          timeZoneOptions={timeZoneOptions(storedTimeZone)}
         >
           {/* Rename and delete save on their own: nothing here joins the sticky Save. */}
           <TemplatesSection templates={templates} />
