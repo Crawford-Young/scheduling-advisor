@@ -68,6 +68,7 @@ vi.mock('@/db/schema', () => ({
     until: 'eventSeries.until',
     startsAt: 'eventSeries.startsAt',
     generatedThrough: 'eventSeries.generatedThrough',
+    importOffsetMin: 'eventSeries.importOffsetMin',
   },
 }))
 vi.mock('drizzle-orm', () => ({
@@ -194,6 +195,11 @@ function movedEnd(zone: string, shift: number, length: number): unknown {
 /** `column` moved by `secs` on the wall clock in `zone`, as every occurrence is. */
 function wallClockShifted(column: string, zone: string, secs: number): unknown {
   return expect.objectContaining({ op: 'sql', values: [column, zone, secs, zone] })
+}
+
+/** The series' offset from Google's frame, plus a move's `minutes` (#474). */
+function offsetAdded(minutes: number): unknown {
+  return { op: 'sql', text: '? + ?', values: ['eventSeries.importOffsetMin', minutes] }
 }
 
 const MOVE = {
@@ -495,6 +501,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         'America/New_York',
         HOUR_S,
       ),
+      importOffsetMin: offsetAdded(60),
       updatedAt: NOW,
     })
     expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_WHERE)
@@ -522,6 +529,20 @@ describe('updateSeriesOccurrences — the series rule', () => {
       text: occurrence.text,
       values: ['eventSeries.startsAt', 'UTC', -HOUR_S, 'UTC'],
     })
+    expect(series.importOffsetMin).toEqual(offsetAdded(-60))
+  })
+
+  it("adds the move's minutes to the series' offset from Google's frame, as the rule rounds them", async () => {
+    // #474: Google's skipped slots follow the series by this offset. 40 s
+    // past the hour rounds to a minute, as the rule's start does.
+    reads(edited(), null)
+    await updateSeriesOccurrences({
+      eventId: EVENT,
+      startAt: '2026-01-05T10:00:40.000Z',
+      endAt: '2026-01-05T11:00:40.000Z',
+    })
+    const series = mockUpdateSet.mock.calls[1]![0] as Record<string, unknown>
+    expect(series).toMatchObject({ startMinutes: 301, importOffsetMin: offsetAdded(61) })
   })
 
   it("moves the rule's weekdays when the move changes the day, in the series' zone", async () => {
@@ -542,6 +563,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         'America/New_York',
         28 * HOUR_S,
       ),
+      importOffsetMin: offsetAdded(28 * 60),
       updatedAt: NOW,
     })
   })
@@ -560,6 +582,7 @@ describe('updateSeriesOccurrences — the series rule', () => {
         'America/New_York',
         HOUR_S,
       ),
+      importOffsetMin: offsetAdded(60),
       updatedAt: NOW,
     })
   })
@@ -646,6 +669,7 @@ describe('updateSeriesOccurrences — monthly and yearly series', () => {
         'America/New_York',
         HOUR_S,
       ),
+      importOffsetMin: offsetAdded(60),
       updatedAt: NOW,
     })
   })

@@ -550,6 +550,9 @@ export function planSync(state: SyncState): SyncPlan {
       timeZone: mapped.timeZone,
       until: mapped.until,
       startsAt: mapped.startsAt,
+      // Google's own frame: a move made in Cybond since is undone, so its
+      // skipped slots need no offset any more (#474).
+      importOffsetMin: 0,
     }
   }
 

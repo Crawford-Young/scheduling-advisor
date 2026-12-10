@@ -32,6 +32,7 @@ export const NO_TIME = 'This event has no time'
 /** The batch threw: neither the series row nor its occurrences changed. */
 export const SERIES_EDIT_FAILED = "Couldn't update this series' events. Save again to retry."
 const MS_PER_SECOND = 1000
+const SECONDS_PER_MINUTE = 60
 
 // A timestamptz column moved by `shift` seconds on the wall clock in `zone`:
 // AT TIME ZONE gives the wall clock, + the shift, back to an instant. 9:00 →
@@ -178,11 +179,14 @@ export async function updateSeriesOccurrencesFor(
       rule = {
         ...rulePatch,
         // The series' first start and its high-water mark move with the
-        // occurrences, so generation picks up where they left off.
+        // occurrences, so generation picks up where they left off. Google's
+        // skipped slots follow by the offset, in minutes as the rule rounds
+        // them (#474, `importedSkipSlots`); a sync from Google sets it to 0.
         ...(shift !== 0
           ? {
               startsAt: wallClockShifted(eventSeries.startsAt, zone, shift),
               generatedThrough: wallClockShifted(eventSeries.generatedThrough, zone, shift),
+              importOffsetMin: sql`${eventSeries.importOffsetMin} + ${Math.round(shift / SECONDS_PER_MINUTE)}`,
             }
           : {}),
       }
