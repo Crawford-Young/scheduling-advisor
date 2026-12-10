@@ -866,6 +866,9 @@ describe('updateSeries', () => {
   // Owner-delegated decision (cybond-specs#5): a series' reminder change carries
   // to its future pending occurrences the way `fixed` does, and re-arms them.
   describe('reminder propagation to upcoming occurrences', () => {
+    // #490: only rows whose lead time IS DISTINCT FROM the new one are re-armed.
+    const REARM_CASE = 'case when ? is distinct from ? then null else ? end'
+
     afterEach(() => {
       mockUpdateWhere.mockReset()
       mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning })
@@ -891,7 +894,7 @@ describe('updateSeries', () => {
         expect(mockUpdate.mock.calls[1]![0]).toBe(events)
         expect(mockUpdateSet.mock.calls[1]![0]).toEqual({
           remindMinutesBefore: next,
-          reminderSentAt: null,
+          reminderSentAt: expect.objectContaining({ op: 'sql', text: REARM_CASE }),
           updatedAt: expect.any(Date),
         })
         const clause = mockUpdateWhere.mock.calls[1]![0] as { args: unknown[] }
@@ -917,7 +920,7 @@ describe('updateSeries', () => {
       expect(mockUpdateSet.mock.calls[1]![0]).toEqual({
         fixed: true,
         remindMinutesBefore: 0,
-        reminderSentAt: null,
+        reminderSentAt: expect.objectContaining({ op: 'sql', text: REARM_CASE }),
         updatedAt: expect.any(Date),
       })
     })

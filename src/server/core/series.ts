@@ -79,8 +79,8 @@ type CarriedValues = { [K in keyof EventInsert]?: EventInsert[K] | SQL }
  * What a reminder-only or fixed-only series save writes onto the upcoming
  * occurrences (#490). A new lead time clears `reminder_sent_at` only on rows
  * whose lead time `IS DISTINCT FROM` it (null and a number differ), the same
- * test the rule-edit path and `updateEventFor` use: a row already on the new
- * lead time keeps its stamp.
+ * test the rule-edit path uses: a row already on the new lead time keeps its
+ * stamp.
  */
 export function carriedOccurrenceValues(
   now: Date,
