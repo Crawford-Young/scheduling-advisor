@@ -14,6 +14,8 @@ vi.mock('next/navigation', () => ({ usePathname: () => pathname }))
 import { SessionReminders } from './session-reminders'
 
 const SOON = new Date(Date.now() + 5 * 60_000)
+// Past the window in which a focus or visibility refetch is skipped.
+const PAST_DEDUPE_MS = 1_001
 const LATER = new Date(Date.now() + 65 * 60_000)
 
 function reminder(overrides: Partial<DueReminder> = {}): DueReminder {
@@ -28,6 +30,18 @@ function reminder(overrides: Partial<DueReminder> = {}): DueReminder {
 
 function region(): HTMLElement {
   return screen.getByRole('region', { name: 'Session reminders' })
+}
+
+/** Moves the clock past the dedupe window; the caller restores the spy. */
+function pastDedupeWindow(): { mockRestore: () => void } {
+  const later = Date.now() + PAST_DEDUPE_MS
+  return vi.spyOn(Date, 'now').mockReturnValue(later)
+}
+
+function addMain(): HTMLElement {
+  const main = document.createElement('main')
+  document.body.appendChild(main)
+  return main
 }
 
 function openLink(title = 'Strength'): HTMLElement {
@@ -120,6 +134,7 @@ describe('SessionReminders', () => {
     render(<SessionReminders />)
     await screen.findByText('Strength')
     const state = vi.spyOn(document, 'visibilityState', 'get')
+    const clock = pastDedupeWindow()
     try {
       state.mockReturnValue('hidden')
       act(() => {
@@ -133,6 +148,7 @@ describe('SessionReminders', () => {
       await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
     } finally {
       state.mockRestore()
+      clock.mockRestore()
     }
   })
 
@@ -197,11 +213,92 @@ describe('SessionReminders', () => {
     render(<SessionReminders />)
     await screen.findByText('Strength')
     fetchDueReminders.mockResolvedValue([])
+    const clock = pastDedupeWindow()
+    try {
+      act(() => {
+        fireEvent.focus(window)
+      })
+      await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
+      expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('fetches once when focus and visibility fire together', async () => {
+    render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const clock = pastDedupeWindow()
+    try {
+      act(() => {
+        fireEvent.focus(window)
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('skips a focus fetch just after another, but always fetches on navigation', async () => {
+    const { rerender } = render(<SessionReminders />)
+    await screen.findByText('Strength')
     act(() => {
       fireEvent.focus(window)
     })
-    await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
-    expect(fetchDueReminders).toHaveBeenCalledTimes(2)
+    expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+    pathname = '/events'
+    rerender(<SessionReminders />)
+    await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+  })
+
+  it.each([
+    ['removes', []],
+    ['replaces', [reminder({ id: 'event-2', title: 'Mobility' })]],
+  ])('hands focus to main when a refetch %s the focused card', async (_, next) => {
+    const main = addMain()
+    try {
+      const { rerender } = render(<SessionReminders />)
+      const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })
+      dismiss.focus()
+      fetchDueReminders.mockResolvedValue(next)
+      pathname = '/events'
+      rerender(<SessionReminders />)
+      await waitFor(() => expect(main).toHaveFocus())
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('leaves focus alone when a refetch keeps the card, or focus is elsewhere', async () => {
+    const main = addMain()
+    const outside = document.createElement('button')
+    document.body.appendChild(outside)
+    try {
+      const { rerender } = render(<SessionReminders />)
+      const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })
+      dismiss.focus()
+      pathname = '/events'
+      rerender(<SessionReminders />)
+      await waitFor(() => expect(fetchDueReminders).toHaveBeenCalledTimes(2))
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(dismiss).toHaveFocus()
+      outside.focus()
+      fetchDueReminders.mockResolvedValue([])
+      pathname = '/goals'
+      rerender(<SessionReminders />)
+      await waitFor(() => expect(screen.queryByText('Strength')).toBeNull())
+      expect(outside).toHaveFocus()
+    } finally {
+      main.remove()
+      outside.remove()
+    }
   })
 
   it('stops listening for focus once unmounted', async () => {
@@ -249,6 +346,15 @@ describe('SessionReminders', () => {
       expect(await axe(container)).toHaveNoViolations()
     },
   )
+
+  it('docks at the bottom, above the tab bar on phones and the fab from md', async () => {
+    const { container } = render(<SessionReminders />)
+    await screen.findByText('Strength')
+    const dock = (container.firstElementChild as HTMLElement).className
+    expect(dock).not.toMatch(/(^|\s)top-/)
+    expect(dock).toMatch(/max-md:bottom-\S*--tab-bar-clearance/)
+    expect(dock).toMatch(/md:bottom-\S*--fab-clearance/)
+  })
 
   it('gives the dismiss control a 44px target', async () => {
     render(<SessionReminders />)

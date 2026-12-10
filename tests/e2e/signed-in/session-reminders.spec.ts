@@ -1,6 +1,7 @@
 import { test as base, expect } from '@playwright/test'
 import { INTRO_STORAGE_KEY } from '@/lib/intro-preference'
 import { axeViolations } from '../support/axe'
+import { coveredBy } from '../support/fab-overlap'
 import {
   REMINDER_EVENT_TITLE,
   REMINDER_SECOND_TITLE,
@@ -16,11 +17,16 @@ import {
   SIGNED_IN_SKIP_REASON,
 } from '../support/e2e-config'
 
+interface ReminderUser {
+  readonly id: string
+  readonly eventId: string
+}
+
 // cybond-specs#5 phase A: the in-app session reminder in the app shell. Each
-// test signs in as its OWN fresh user (seedReminderUser: Reminders on, one
+// test signs in as its OWN fresh user (seedReminderUser: Reminders on, two
 // events starting in 5 and 8 minutes with a 10-minute lead), so the reminder never
 // shows on the shared seeded user's pages. Time-sensitive: the zone is pinned.
-const test = base.extend<{ readonly reminderUser: { readonly eventId: string } }>({
+const test = base.extend<{ readonly reminderUser: ReminderUser }>({
   timezoneId: E2E_TIMEZONE,
   reminderUser: [
     async ({ context, baseURL }, use, testInfo) => {
@@ -55,6 +61,18 @@ const DISMISS_NAME = `Dismiss reminder: ${REMINDER_EVENT_TITLE}`
 const OPEN_NAME = `Open session: ${REMINDER_EVENT_TITLE}`
 const MIN_TARGET_PX = 44
 const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR
+const CARD = 'section[aria-label="Session reminders"]'
+// What the card must never cover: the top bar, the quote line, the calendar's
+// view-header row (the row holding its Previous step), the phone tab bar, the
+// Cy fab and the session page's action bar.
+const CHROME = [
+  'header',
+  '[data-quote-line]',
+  'main div:has(> div > button[aria-label^="Previous "])',
+  'nav[aria-label="Main"]',
+  '[data-testid="chat-fab-wrapper"]',
+  '[role="group"][aria-label="Session actions"]',
+] as const
 
 for (const theme of THEMES) {
   for (const viewport of VIEWPORTS) {
@@ -124,6 +142,42 @@ for (const theme of THEMES) {
       await expect(page.getByRole('region', { name: 'Session reminders' })).toHaveCount(0)
     })
   }
+}
+
+const today = (): string => new Date().toISOString().slice(0, 10)
+const calendarRoute = (): string => `/calendar?view=week&date=${today()}`
+const sessionRoute = (user: ReminderUser): string => `/sessions/${user.eventId}`
+const CLEARANCE_CASES = [
+  { viewport: VIEWPORTS[0], name: 'calendar', route: calendarRoute },
+  { viewport: VIEWPORTS[0], name: 'session', route: sessionRoute },
+  { viewport: VIEWPORTS[0], name: 'chat-list', route: (): string => '/chat' },
+  { viewport: VIEWPORTS[1], name: 'calendar', route: calendarRoute },
+  { viewport: VIEWPORTS[1], name: 'session', route: sessionRoute },
+] as const
+
+for (const { viewport, name, route } of CLEARANCE_CASES) {
+  test(`the card covers no page chrome (${viewport.name}, ${name})`, async ({
+    page,
+    reminderUser,
+  }) => {
+    test.setTimeout(COLD_ROUTE_TIMEOUT_MS)
+    await page.setViewportSize({ width: viewport.width, height: viewport.height })
+    await page.goto(await route(reminderUser))
+    await expect(page.locator(CARD).getByText(REMINDER_EVENT_TITLE)).toBeVisible({
+      timeout: FIRST_FETCH_TIMEOUT_MS,
+    })
+    // Measured once the route's reveal and the page's own bars have settled.
+    await expect(async () => expect(await coveredBy(page, CARD, CHROME)).toEqual([])).toPass({
+      timeout: SETTLE_TIMEOUT_MS,
+    })
+    if (SCREENSHOT_DIR) {
+      await page.waitForLoadState('networkidle')
+      await page.screenshot({
+        path: `${SCREENSHOT_DIR}/clearance-${viewport.width}-${name}.png`,
+        caret: 'initial',
+      })
+    }
+  })
 }
 
 test('opening a reminder goes to its session and hides it', async ({ page, reminderUser }) => {

@@ -12,6 +12,30 @@ import { fetchDueReminders } from '@/server/actions/reminders'
 
 const TIME_FORMAT: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' }
 
+/**
+ * Coming back to the app fires window `focus` and `visibilitychange` together:
+ * one of them refetches, the other is skipped when it starts this soon after
+ * the last fetch. Navigation fetches always run.
+ */
+const EVENT_REFETCH_DEDUPE_MS = 1_000
+
+/**
+ * The card docks at the bottom, never over the top bar, the quote line or a
+ * page's own header row. Phones: above the tab bar (as the toasts clear it,
+ * `TOAST_MOBILE_BOTTOM`) and above a page's sticky action bar, with a 0.5rem
+ * gap (the Cy fab is hidden below md). From md: bottom right, above the Cy
+ * fab's `--fab-clearance` (its 3.5rem, the 1.5rem inset and a 1rem gap), at
+ * the fab's own 1.5rem inset, lifted with it over a sticky action bar.
+ */
+const DOCK_CLASS =
+  'inset-x-4 max-md:bottom-[calc(var(--tab-bar-clearance)+var(--sticky-action-bar-height,0px)+--spacing(2))] md:right-6 md:bottom-[calc(var(--fab-clearance)+var(--sticky-action-bar-height,0px))] md:left-auto md:w-md'
+
+/** Which card shows for a due list: the earliest not dismissed on this device. */
+function shownKey(reminders: readonly DueReminder[]): string | undefined {
+  const first = reminders.find((r) => !isReminderDismissed(r))
+  return first === undefined ? undefined : `${first.id}@${first.startAt}`
+}
+
 /** "Starts at 10:00" or "Started at 10:00", in the viewer's own zone and locale. */
 function whenLabel(startAt: string): string {
   const start = new Date(startAt)
@@ -30,11 +54,15 @@ function focusMain(): void {
 /**
  * In-app session reminders (cybond-specs#5, phase A): the session user's due
  * reminders, fetched on every navigation, on window focus and when the page
- * becomes visible again (no poll). ONE card shows at a time, the earliest due,
- * with "+N more" when others wait, so the stack never covers the page's own
- * controls. Dismissing or opening it hides it on this device only
- * (`reminder-dismissals`) and moves focus to the next card's dismiss button,
- * or to `main` when none is left. A failed fetch shows nothing.
+ * becomes visible again (no poll; a focus and a visibility change together
+ * fetch once). ONE card shows at a time, the earliest due, with "+N more"
+ * when others wait, docked at the bottom (`DOCK_CLASS`) clear of the top bar,
+ * the quote line, page header rows, the tab bar and the Cy fab; like a toast
+ * it may float over the page's scrolling content. Dismissing or opening it
+ * hides it on this device only (`reminder-dismissals`) and moves focus to the
+ * next card's dismiss button, or to `main` when none is left; a refetch that
+ * removes or replaces the card while focus is in it also hands focus to
+ * `main`. A failed fetch shows nothing.
  */
 export function SessionReminders(): React.JSX.Element {
   const pathname = usePathname()
@@ -42,18 +70,27 @@ export function SessionReminders(): React.JSX.Element {
   // Bumped on a dismissal so the list re-reads this device's dismissals.
   const [dismissals, setDismissals] = useState(0)
   const latestRequest = useRef(0)
+  const lastStarted = useRef(0)
+  const wrapperRef = useRef<HTMLDivElement>(null)
   const dismissRef = useRef<HTMLButtonElement>(null)
   const moveFocus = useRef(false)
+  const shown = useRef<string | undefined>(undefined)
+  const focusMainOnChange = useRef(false)
 
   const refresh = useCallback(async (): Promise<void> => {
     const request = ++latestRequest.current
+    lastStarted.current = Date.now()
     let next: readonly DueReminder[]
     try {
       next = await fetchDueReminders()
     } catch {
       next = []
     }
-    if (request === latestRequest.current) setReminders(next)
+    if (request !== latestRequest.current) return
+    // The card is about to go or change under the reader's focus.
+    const focusInside = wrapperRef.current?.contains(document.activeElement) === true
+    if (focusInside && shownKey(next) !== shown.current) focusMainOnChange.current = true
+    setReminders(next)
   }, [])
 
   useEffect(() => {
@@ -61,12 +98,15 @@ export function SessionReminders(): React.JSX.Element {
   }, [pathname, refresh])
 
   useEffect(() => {
+    function refreshUnlessRecent(): void {
+      if (Date.now() - lastStarted.current >= EVENT_REFETCH_DEDUPE_MS) void refresh()
+    }
     function handleFocus(): void {
-      void refresh()
+      refreshUnlessRecent()
     }
     // An installed app coming back to the front may fire no window focus.
     function handleVisibility(): void {
-      if (document.visibilityState === 'visible') void refresh()
+      if (document.visibilityState === 'visible') refreshUnlessRecent()
     }
     window.addEventListener('focus', handleFocus)
     document.addEventListener('visibilitychange', handleVisibility)
@@ -92,13 +132,22 @@ export function SessionReminders(): React.JSX.Element {
   const visible = reminders.filter((r) => !isReminderDismissed(r))
   const current = visible[0]
   const more = visible.length - 1
+  const currentKey = current === undefined ? undefined : `${current.id}@${current.startAt}`
+
+  useEffect(() => {
+    shown.current = currentKey
+    if (!focusMainOnChange.current) return
+    focusMainOnChange.current = false
+    focusMain()
+  }, [currentKey])
 
   // The live region is always mounted; the labelled section exists only with
   // a card in it, so there is never an empty landmark.
   return (
     <div
+      ref={wrapperRef}
       aria-live="polite"
-      className="pointer-events-none fixed inset-x-4 top-[calc(env(safe-area-inset-top)+3.5rem)] z-40 mx-auto max-w-md md:left-auto md:w-md"
+      className={`pointer-events-none fixed z-40 mx-auto max-w-md ${DOCK_CLASS}`}
     >
       {current !== undefined && (
         <section aria-label="Session reminders">
