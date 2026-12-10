@@ -65,6 +65,10 @@ const PUBLIC_PATHS = [
   '/api/oauth/revoke',
   '/api/oauth/register',
   '/api/mcp',
+  // Vercel Cron (#405): the cron runner has no session; each route checks the
+  // CRON_SECRET bearer itself, so a /login redirect would only break the job.
+  '/api/cron/oauth-sweep',
+  '/api/cron/cleanup-conversations',
 ]
 
 const PROTECTED_PATHS = [
@@ -98,6 +102,9 @@ const PROTECTED_PATHS = [
   '/api/mcpx',
   '/api/oauth',
   '/api/oauthx/token',
+  // Only the cron/ subtree is let through.
+  '/api/cron',
+  '/api/cronx/oauth-sweep',
 ]
 
 function matches(pathname: string): boolean {

@@ -8,5 +8,9 @@
       "main": true
     }
   },
+  "crons": [
+    { "path": "/api/cron/oauth-sweep", "schedule": "30 3 * * *" },
+    { "path": "/api/cron/cleanup-conversations", "schedule": "0 3 * * 0" }
+  ],
   "ignoreCommand": "[ -n \"$VERCEL_GIT_COMMIT_REF\" ] && [ \"$VERCEL_GIT_COMMIT_REF\" != \"main\" ]"
 }
