@@ -10,9 +10,10 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 // override's day is the override's own instant, which must hold one row. The
 // sync also gets a new override in the same run as the rule change, whose row
 // the batch inserts. A sync that brings only a new override, moved onto the
-// next day's regular slot, leaves that slot to the override alone (#520). Only `next/cache`, `server-only` and the Google read
-// client are mocked; the series, the calendar and the links are seeded as the
-// sync stores them.
+// next day's regular slot, leaves that slot to the override alone (#520), and
+// so does one that moves an existing override there (#525). Only `next/cache`,
+// `server-only` and the Google read client are mocked; the series, the
+// calendar and the links are seeded as the sync stores them.
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
@@ -290,5 +291,41 @@ describe('a rebuild that spares a linked override leaves its instant to it (#475
     expect(idsAt(after, nextSlot)).toEqual([link!.eventId])
     expect(idsAt(after, seeded.laterSlot)).toEqual([])
     expect(idsAt(after, seeded.overrideStart)).toEqual([seeded.overrideId])
+  })
+
+  it('a sync moving an existing override onto the next slot leaves one row (#525)', async () => {
+    const title = 'Gym, override moved again'
+    const seeded = await seedImported(title, `${MASTER}e`)
+    const original = new Date(seeded.overrideStart.getTime() - OVERRIDE_MOVE_MS)
+    const nextSlot = new Date(original.getTime() + MS_PER_DAY)
+    expect(idsAt(await pendingOf(seeded.id), nextSlot)).toHaveLength(1)
+
+    await sync([
+      {
+        id: `${seeded.master}_override`,
+        etag: '"e2"',
+        status: 'confirmed',
+        summary: `${title} (moved)`,
+        recurringEventId: seeded.master,
+        originalStartTime: utc(original),
+        start: utc(nextSlot),
+        end: utc(new Date(nextSlot.getTime() + DURATION_MIN * MS_PER_MINUTE)),
+      },
+    ])
+
+    const after = await pendingOf(seeded.id)
+    expect(idsAt(after, nextSlot)).toEqual([seeded.overrideId])
+    expect(idsAt(after, seeded.overrideStart)).toEqual([])
+    expect(idsAt(after, original)).toEqual([])
+    const [link] = await db
+      .select({ eventId: googleEventLinks.eventId, state: googleEventLinks.state })
+      .from(googleEventLinks)
+      .where(
+        and(
+          eq(googleEventLinks.userId, OWNER),
+          eq(googleEventLinks.googleEventId, `${seeded.master}_override`),
+        ),
+      )
+    expect(link).toEqual({ state: 'active', eventId: seeded.overrideId })
   })
 })

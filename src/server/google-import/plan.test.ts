@@ -757,6 +757,153 @@ describe('planSync: Google changes', () => {
       expect(p.eventDeletes).toEqual(['wed'])
       expect(p.eventInserts).toHaveLength(1)
     })
+
+    it("keeps another link's row when it is the only row there (#525)", () => {
+      const p = syncWith(
+        [['linked', event('linked', { seriesId: 's1', startAt: friday })]],
+        [['elsewhere', link('elsewhere', { kind: 'override', eventId: 'linked' })]],
+      )
+      expect(p.eventDeletes).toEqual(['wed'])
+    })
+
+    it('removes the loose row behind a fixed row at the same start (#525)', () => {
+      const p = syncWith([
+        ['fix', event('fix', { seriesId: 's1', startAt: friday, fixed: true })],
+        ['fri', event('fri', { seriesId: 's1', startAt: friday })],
+      ])
+      expect(p.eventDeletes).toEqual(['wed', 'fri'])
+    })
+
+    it('removes every loose row there, a duplicate included (#525)', () => {
+      const p = syncWith([
+        ['fri', event('fri', { seriesId: 's1', startAt: friday })],
+        ['fri2', event('fri2', { seriesId: 's1', startAt: friday })],
+      ])
+      expect(p.eventDeletes).toEqual(['wed', 'fri', 'fri2'])
+      expect(p.summary).toMatchObject({ created: 1, removed: 3 })
+    })
+  })
+
+  describe('an updated override moved onto a regular slot leaves one row there (#525)', () => {
+    // Google had moved Wednesday's Gym to 10:00 EST; it now moves the same
+    // override onto Friday's 07:00 EST slot, and the master is unchanged.
+    const id = 'gym0001_20270113T120000Z'
+    const wednesday = new Date('2027-01-13T12:00:00Z')
+    const friday = new Date('2027-01-15T12:00:00Z')
+    const overrideLink = link(id, {
+      kind: 'override',
+      eventId: 'ov',
+      recurringEventId: 'gym0001',
+      originalStartAt: wednesday,
+      etag: '"o1"',
+    })
+    const movedTo = (start: Date): GoogleEvent => ({
+      id,
+      etag: '"o2"',
+      status: 'confirmed',
+      summary: 'Gym (moved)',
+      recurringEventId: 'gym0001',
+      originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+      start: { dateTime: start.toISOString() },
+      end: { dateTime: new Date(start.getTime() + 60 * 60_000).toISOString() },
+    })
+    const syncWith = (
+      rows: [string, TargetEvent][],
+      links: [string, LinkRow][] = [],
+      ov: Partial<TargetEvent> = {},
+      start: Date = friday,
+    ) =>
+      planSync(
+        state({
+          firstSync: false,
+          items: [movedTo(start)],
+          links: map<LinkRow>([
+            ['gym0001', link('gym0001', { kind: 'series', seriesId: 's1', etag: GYM.etag! })],
+            [id, overrideLink],
+            ...links,
+          ]),
+          series: map([['s1', seriesRow('s1')]]),
+          events: map([
+            [
+              'ov',
+              event('ov', { seriesId: 's1', startAt: new Date('2027-01-13T15:00:00Z'), ...ov }),
+            ],
+            ...rows,
+          ]),
+        }),
+      )
+
+    it('moves the override and removes the loose occurrence at its new start', () => {
+      const p = syncWith([['fri', event('fri', { seriesId: 's1', startAt: friday })]])
+      expect(p.eventUpdates).toEqual([
+        { id: 'ov', fields: expect.objectContaining({ startAt: friday }) },
+      ])
+      expect(p.eventDeletes).toEqual(['fri'])
+      expect(linkOf(p, id)).toMatchObject({ kind: 'override', state: 'active', etag: '"o2"' })
+      expect(p.summary).toMatchObject({ updated: 1, removed: 1 })
+    })
+
+    it('removes every loose row there: behind a fixed row, and a duplicate', () => {
+      const p = syncWith([
+        ['fix', event('fix', { seriesId: 's1', startAt: friday, fixed: true })],
+        ['fri', event('fri', { seriesId: 's1', startAt: friday })],
+        ['fri2', event('fri2', { seriesId: 's1', startAt: friday })],
+      ])
+      expect(p.eventDeletes).toEqual(['fri', 'fri2'])
+    })
+
+    it("keeps another link's row when it is the only row there", () => {
+      const p = syncWith(
+        [['linked', event('linked', { seriesId: 's1', startAt: friday })]],
+        [['elsewhere', link('elsewhere', { kind: 'override', eventId: 'linked' })]],
+      )
+      expect(p.eventDeletes).toEqual([])
+      expect(p.eventUpdates).toHaveLength(1)
+    })
+
+    it("keeps another series' row and a completed row there", () => {
+      const p = syncWith([
+        ['s2-row', event('s2-row', { seriesId: 's2', startAt: friday })],
+        ['done', event('done', { seriesId: 's1', startAt: friday, status: 'completed' })],
+      ])
+      expect(p.eventDeletes).toEqual([])
+    })
+
+    it('never removes its own row when it stays at its start', () => {
+      const p = syncWith([], [], { startAt: friday })
+      expect(p.eventUpdates).toHaveLength(1)
+      expect(p.eventDeletes).toEqual([])
+    })
+
+    describe('a loose row the person moved beside the override in Cybond', () => {
+      const userMoved: [string, TargetEvent] = [
+        'userMoved',
+        event('userMoved', { seriesId: 's1', startAt: friday }),
+      ]
+
+      it('stays on an edit that leaves the override where it stands', () => {
+        const p = syncWith([userMoved], [], { startAt: friday })
+        expect(p.eventUpdates).toEqual([
+          { id: 'ov', fields: expect.objectContaining({ title: 'Gym (moved)', startAt: friday }) },
+        ])
+        expect(p.eventDeletes).toEqual([])
+        expect(p.summary).toMatchObject({ updated: 1, removed: 0 })
+      })
+
+      it('goes when Google moves the override onto it', () => {
+        const p = syncWith([userMoved])
+        expect(p.eventDeletes).toEqual(['userMoved'])
+      })
+    })
+
+    it('removes nothing when the override itself stays (fixed): its link detaches', () => {
+      const p = syncWith([['fri', event('fri', { seriesId: 's1', startAt: friday })]], [], {
+        fixed: true,
+      })
+      expect(p.eventUpdates).toEqual([])
+      expect(p.eventDeletes).toEqual([])
+      expect(linkOf(p, id)).toMatchObject({ state: 'detached' })
+    })
   })
 
   it('removes no occurrence for a cancellation that names no original start', () => {
