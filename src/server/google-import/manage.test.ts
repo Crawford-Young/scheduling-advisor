@@ -58,14 +58,15 @@ beforeEach(() => {
 })
 
 describe('disconnectImport', () => {
-  it('keep: deselects every calendar, clears its token, detaches, resets fallback expansion', async () => {
+  it('keep: deselects every calendar, clears its token and lease, detaches, resets fallback expansion', async () => {
     await disconnectImport(USER, 'keep', NOW)
     const [deselect, detach, reset, ...rest] = batchStatements()
     expect(rest).toEqual([])
+    // Freeing the lease makes an in-flight run end as lost-lease (review m1).
     expect(deselect!.sql).toMatch(
-      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "updated_at" = \$3 where "google_import_calendars"\."user_id" = \$4$/,
+      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where "google_import_calendars"\."user_id" = \$5$/,
     )
-    expect(deselect!.params).toEqual([false, null, NOW.toISOString(), USER])
+    expect(deselect!.params).toEqual([false, null, null, NOW.toISOString(), USER])
     expect(detach!.sql).toMatch(
       /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \("google_event_links"\."user_id" = \$3 and "google_event_links"\."state" = \$4\)$/,
     )
@@ -253,14 +254,14 @@ describe('setImportCalendarSelected', () => {
     expect(select!.params).toEqual([true, NOW.toISOString(), USER, CAL, 'freeBusyReader'])
   })
 
-  it("deselect: one batch that stops this calendar's sync and detaches only its links", async () => {
+  it("deselect: one batch that stops this calendar's sync, frees its lease and detaches only its links", async () => {
     await setImportCalendarSelected(USER, CAL, false, NOW)
     const [deselect, detach, reset, ...rest] = batchStatements()
     expect(rest).toEqual([])
     expect(deselect!.sql).toMatch(
-      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "updated_at" = \$3 where \("google_import_calendars"\."user_id" = \$4 and "google_import_calendars"\."calendar_id" = \$5\)$/,
+      /^update "google_import_calendars" set "selected" = \$1, "sync_token" = \$2, "sync_locked_until" = \$3, "updated_at" = \$4 where \("google_import_calendars"\."user_id" = \$5 and "google_import_calendars"\."calendar_id" = \$6\)$/,
     )
-    expect(deselect!.params).toEqual([false, null, NOW.toISOString(), USER, CAL])
+    expect(deselect!.params).toEqual([false, null, null, NOW.toISOString(), USER, CAL])
     expect(detach!.sql).toMatch(
       /^update "google_event_links" set "state" = \$1, "updated_at" = \$2 where \(\("google_event_links"\."user_id" = \$3 and "google_event_links"\."calendar_id" = \$4\) and "google_event_links"\."state" = \$5\)$/,
     )

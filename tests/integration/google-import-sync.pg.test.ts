@@ -1087,4 +1087,35 @@ describe('deselect and reselect (slice 3b)', () => {
     expect(await firstSync()).toMatchObject({ kind: 'synced' })
     expect((await counts()).events).toBeGreaterThan(0)
   })
+
+  // PR #376 review m1: the deselect frees the lease, as Restore does, so a run
+  // in flight across a deselect and a re-select still ends as lost-lease.
+  for (const [how, deselect] of [
+    ['a deselect', () => setImportCalendarSelected(OWNER, CAL, false, LATER)],
+    ['a disconnect', () => disconnectImport(OWNER, 'keep', LATER)],
+  ] as const) {
+    it(`${how} and a re-select mid-run: the run ends as lost-lease, the next one lists in full`, async () => {
+      await firstSync()
+      const dentist = FIRST.find((item) => item.id === 'dentist0001')!
+      read.listGoogleEvents.mockImplementationOnce(async () => {
+        expect((await calendarState()).syncLockedUntil).not.toBeNull()
+        await deselect()
+        await setImportCalendarSelected(OWNER, CAL, true, LATER)
+        return listed([{ ...dentist, etag: '"stale"', summary: 'Stale edit' }], TOKEN_2)
+      })
+
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toEqual({ kind: 'lost-lease' })
+      expect(await calendarState()).toMatchObject({
+        selected: true,
+        syncToken: null,
+        syncLockedUntil: null,
+      })
+      expect(await linkOf('dentist0001')).toMatchObject({ etag: dentist.etag })
+
+      // The re-select's first sync is the full list the deselect asked for.
+      read.listGoogleEvents.mockResolvedValueOnce(listed([], TOKEN_2))
+      expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+      expect(read.listGoogleEvents.mock.calls.at(-1)![1]).toMatchObject({ syncToken: null })
+    })
+  }
 })

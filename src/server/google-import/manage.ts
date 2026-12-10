@@ -142,7 +142,9 @@ export async function refreshImportCalendars(userId: string, now: Date): Promise
  * detached, so a row kept at the deselect stays a plain Cybond row and is never
  * imported twice. Deselect is disconnect's "keep" for one calendar: one batch
  * that deselects it, clears its token, detaches its active links and resets its
- * fallback masters' expansion. An in-flight sync's lease guard then rolls back.
+ * fallback masters' expansion. It also frees the lease, as Restore does, so an
+ * in-flight sync's guard matches no row and rolls back (lost-lease) even after
+ * a re-select: it never stores a stale token or stale updates.
  */
 export async function setImportCalendarSelected(
   userId: string,
@@ -164,7 +166,7 @@ export async function setImportCalendarSelected(
   await db.batch([
     db
       .update(googleImportCalendars)
-      .set({ selected: false, syncToken: null, updatedAt: now })
+      .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
       .where(own),
     ...detachAll(userId, now, calendarId),
   ])
@@ -349,7 +351,8 @@ function removeRows(userId: string, now: Date): BatchItem<'pg'>[] {
 
 /**
  * Stops `userId`'s import on disconnect. Both answers deselect every calendar
- * (an in-flight sync's guard then rolls its batch back), clear its sync token,
+ * and free its lease (an in-flight sync's guard then rolls its batch back, even
+ * after a reconnect and a re-select), clear its sync token,
  * detach the active links and reset each fallback master's `expanded_through`.
  * `remove` first deletes the imported rows the sync could delete and their
  * links, and the master links of the fallback masters and of the series it
@@ -363,7 +366,7 @@ export async function disconnectImport(
 ): Promise<void> {
   const deselect = db
     .update(googleImportCalendars)
-    .set({ selected: false, syncToken: null, updatedAt: now })
+    .set({ selected: false, syncToken: null, syncLockedUntil: null, updatedAt: now })
     .where(eq(googleImportCalendars.userId, userId))
   const removal = mode === 'remove' ? removeRows(userId, now) : []
   await db.batch([deselect, ...removal, ...detachAll(userId, now)])
