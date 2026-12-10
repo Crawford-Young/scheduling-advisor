@@ -43,6 +43,15 @@ vi.mock('@/components/chat/chat-popup', () => ({
 }))
 vi.mock('@/components/feedback/feedback-slot', () => ({ FeedbackSlot: () => null }))
 vi.mock('@/components/sharing/sharing-setup-gate', () => ({ SharingSetupGate: () => null }))
+const storedZoneMock = vi.hoisted(() => vi.fn())
+vi.mock('@/server/queries/user-time-zone', () => ({
+  getStoredTimeZone: (userId: string) => storedZoneMock(userId),
+}))
+vi.mock('@/components/layout/time-zone-capture', () => ({
+  TimeZoneCapture: ({ storedTimeZone }: { readonly storedTimeZone: string }) => (
+    <span data-testid="time-zone-capture">{storedTimeZone}</span>
+  ),
+}))
 vi.mock('@/components/layout/pwa-bootstrap', () => ({
   PwaBootstrap: () => <span data-testid="pwa-bootstrap" />,
 }))
@@ -80,6 +89,7 @@ async function renderLayout(): Promise<void> {
 
 beforeEach(() => {
   dealMock.mockReset().mockResolvedValue(null)
+  storedZoneMock.mockReset().mockResolvedValue('UTC')
   document.documentElement.removeAttribute('data-intro')
   localStorage.clear()
   resetResponsiveSidebarForTests()
@@ -90,6 +100,25 @@ describe('AppLayout installable app (cybond-specs#5)', () => {
   it('mounts the service worker and install-prompt bootstrap in the app shell', async () => {
     await renderLayout()
     expect(screen.getByTestId('pwa-bootstrap')).toBeInTheDocument()
+  })
+})
+
+describe('AppLayout stored time zone (#362)', () => {
+  it('still renders, with no capture, when the stored zone cannot be read', async () => {
+    const failure = new Error('db down')
+    storedZoneMock.mockRejectedValueOnce(failure)
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await renderLayout()
+    expect(report).toHaveBeenCalledWith(failure)
+    expect(screen.getByText('page body')).toBeInTheDocument()
+    expect(screen.queryByTestId('time-zone-capture')).toBeNull()
+  })
+
+  it("hands the session user's stored zone to the capture", async () => {
+    storedZoneMock.mockResolvedValueOnce('Europe/Paris')
+    await renderLayout()
+    expect(storedZoneMock).toHaveBeenCalledExactlyOnceWith('user-1')
+    expect(screen.getByTestId('time-zone-capture')).toHaveTextContent('Europe/Paris')
   })
 })
 
