@@ -614,6 +614,53 @@ describe('updateSeriesFor when the occurrences’ write fails', () => {
     expect(mockUpdateSet).toHaveBeenCalledTimes(3)
     expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false, updatedAt: expect.any(Date) })
   })
+
+  it('stamps the revert strictly after the first write, even on a frozen clock (#456)', async () => {
+    const NOW = new Date('2026-03-01T12:00:00.000Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    try {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateWhere
+        .mockReturnValueOnce({ returning: mockUpdateReturning })
+        .mockRejectedValueOnce(failure('db down'))
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+
+      const first = (mockUpdateSet.mock.calls[0]![0] as { updatedAt: Date }).updatedAt
+      const reverted = (mockUpdateSet.mock.calls[2]![0] as { updatedAt: Date }).updatedAt
+      expect(first.getTime()).toBe(NOW.getTime())
+      // The sweep's guard compares milliseconds, so one later is the least that it sees.
+      expect(reverted.getTime()).toBe(NOW.getTime() + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stamps the revert at the clock when the clock has already moved past the first write', async () => {
+    const NOW = new Date('2026-03-01T12:00:00.000Z')
+    const LATER = new Date('2026-03-01T12:00:05.000Z')
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+    try {
+      mockSelectLimit.mockResolvedValueOnce([seriesRow({ fixed: false })])
+      mockUpdateReturning.mockResolvedValueOnce([seriesRow({ fixed: true })])
+      mockUpdateWhere
+        .mockReturnValueOnce({ returning: mockUpdateReturning })
+        .mockImplementationOnce(() => {
+          vi.setSystemTime(LATER)
+          return Promise.reject(failure('db down'))
+        })
+
+      await updateSeriesFor(USER_B, { id: SERIES_ID, fixed: true })
+
+      const reverted = (mockUpdateSet.mock.calls[2]![0] as { updatedAt: Date }).updatedAt
+      expect(reverted.getTime()).toBe(LATER.getTime())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('updateSeriesFor when a rule change fails (#295)', () => {
