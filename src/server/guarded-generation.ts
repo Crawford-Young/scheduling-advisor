@@ -11,7 +11,11 @@ type EventInsert = (typeof events)['$inferInsert']
 type EventColumnKey = keyof EventInsert & keyof ReturnType<typeof getTableColumns<typeof events>>
 
 /** The version of a series row a sweep read: what its write is conditional on. */
-export type SeriesVersion = Pick<SeriesRow, 'id' | 'updatedAt' | 'generatedThrough'>
+export interface SeriesVersion {
+  readonly id: SeriesRow['id']
+  readonly updatedAt: SeriesRow['updatedAt']
+  readonly generatedThrough: SeriesRow['generatedThrough']
+}
 
 /** What a sweep writes for one series: its occurrences and the mark they reach. */
 export interface GuardedGeneration {
