@@ -7,6 +7,7 @@ import { db } from '@/db'
 import { accounts } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
+import { sameOriginPathOr } from '@/lib/same-origin-path'
 import { decryptToken } from '@/lib/token-crypto'
 import {
   CALENDAR_CONNECT_SCOPE,
@@ -17,10 +18,6 @@ import { disconnectImportSchema } from '@/lib/google-import'
 import { disconnectImport } from '@/server/google-import/manage'
 import { googleRevokeUrl } from '@/server/services/impl/google-api-root'
 
-function safeRedirect(redirectTo: string): string {
-  return redirectTo.startsWith('/') && !redirectTo.startsWith('//') ? redirectTo : '/'
-}
-
 // Not exported: a 'use server' file exports only its async actions.
 async function connectWithScope(redirectTo: string, scope: string): Promise<void> {
   const session = await auth()
@@ -30,7 +27,7 @@ async function connectWithScope(redirectTo: string, scope: string): Promise<void
 
   await signIn(
     'google',
-    { redirectTo: safeRedirect(redirectTo) },
+    { redirectTo: sameOriginPathOr(redirectTo, '/') },
     {
       scope,
       access_type: 'offline',
