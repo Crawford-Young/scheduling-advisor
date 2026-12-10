@@ -30,7 +30,6 @@
     "@modelcontextprotocol/server": "2.4.0",
     "@neondatabase/serverless": "^1.2.2",
     "@t3-oss/env-nextjs": "^0.13.11",
-    "@trigger.dev/sdk": "4.9.3",
     "@upstash/ratelimit": "^2.2.4",
     "@upstash/redis": "^1.41.1",
     "@vercel/analytics": "^2.0.1",

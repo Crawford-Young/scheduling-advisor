@@ -1,10 +1,16 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
+interface VercelCron {
+  readonly path: string
+  readonly schedule: string
+}
+
 interface VercelConfig {
   readonly ignoreCommand: string
+  readonly crons: readonly VercelCron[]
   readonly git: {
     readonly deploymentEnabled: Readonly<Record<string, boolean>>
   }
@@ -62,5 +68,20 @@ describe('vercel.json git.deploymentEnabled', () => {
 
   it('keeps the ignore command as a second guard', () => {
     expect(config.ignoreCommand).toContain('VERCEL_GIT_COMMIT_REF')
+  })
+})
+
+describe('vercel.json crons (#405)', () => {
+  it('schedules the daily OAuth sweep and the weekly conversation clean-up, nothing else', () => {
+    expect(config.crons).toEqual([
+      { path: '/api/cron/oauth-sweep', schedule: '30 3 * * *' },
+      { path: '/api/cron/cleanup-conversations', schedule: '0 3 * * 0' },
+    ])
+  })
+
+  it('points every cron at a route handler that exists', () => {
+    for (const { path } of config.crons) {
+      expect(existsSync(resolve(process.cwd(), 'src/app', `.${path}`, 'route.ts'))).toBe(true)
+    }
   })
 })
