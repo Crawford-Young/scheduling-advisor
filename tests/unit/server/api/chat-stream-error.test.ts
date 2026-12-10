@@ -238,6 +238,56 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
       expect(body).not.toContain(PROVIDER_ERROR_TEXT)
       expect(logger.error).toHaveBeenCalledWith(expect.anything(), 'chat stream error')
     })
+
+    // #524: both stream onError handlers log by error name only, through the
+    // guard, so a logger that throws there cannot cut the turn short before
+    // onEnd, which bumps the expiry.
+    describe('when the stream error logs throw (#524)', () => {
+      const STREAM_ERROR_LOGS = ['streamText error', 'chat stream error']
+      const errorLogs = (message: string): unknown[] =>
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === message)
+          .map(([fields]) => fields)
+
+      it('logs each by error name only, never the provider text', async () => {
+        await runTurn()
+        // How often the SDK reports the error is its own business; each
+        // report is the name alone.
+        for (const message of STREAM_ERROR_LOGS) {
+          const logs = errorLogs(message)
+          expect(logs.length).toBeGreaterThan(0)
+          expect(logs).toEqual(logs.map(() => ({ errorName: 'Error' })))
+        }
+        expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(
+          PROVIDER_ERROR_TEXT,
+        )
+      })
+
+      it('still bumps the expiry, charges nothing and sends the fixed error', async () => {
+        vi.mocked(logger.error).mockImplementation((_fields: unknown, msg?: unknown) => {
+          if (STREAM_ERROR_LOGS.includes(msg as string)) {
+            throw new EvalError('log transport down: secret detail')
+          }
+        })
+        let body: string
+        try {
+          body = await runTurn()
+        } finally {
+          vi.mocked(logger.error).mockReset()
+        }
+        expect(bumpConversationExpiry).toHaveBeenCalledTimes(1)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+        expect(deductTokens).not.toHaveBeenCalled()
+        expect(assistantInserts()).toEqual([])
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.objectContaining({ failed: true, refused: false }),
+          'chat token usage',
+        )
+        expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
+        expect(body).not.toContain(PROVIDER_ERROR_TEXT)
+      })
+    })
   })
 
   it('a first provider call that fails before any output never reaches onEnd: nothing stored or charged', async () => {
@@ -763,6 +813,39 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(deductTokens).toHaveBeenCalledTimes(1)
         expect(bumpConversationExpiry).toHaveBeenCalledTimes(1)
       })
+    })
+
+    // #523: the usage log reads each completed step's usage. That read ran
+    // before the log's guard, so a step whose usage getter throws rejected the
+    // work and skipped the charge and the bump.
+    describe('a step whose usage cannot be read (#523)', () => {
+      const errorLogs = (message: string): unknown[] =>
+        vi
+          .mocked(logger.error)
+          .mock.calls.filter(([, msg]) => msg === message)
+          .map(([fields]) => fields)
+      const unreadableStep = (finishReason: string): object => ({
+        get usage(): never {
+          throw new TypeError('usage unreadable: secret detail')
+        },
+        finishReason,
+      })
+
+      it.each(['tool-calls', 'content-filter'])(
+        "a '%s' step: the usage log is lost by name, the rest charged once, the expiry bumped",
+        async (finishReason) => {
+          await abortUnsettledTurn([
+            { usage: STEP_USAGE, finishReason: 'tool-calls' },
+            unreadableStep(finishReason),
+          ])
+          expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'TypeError' }])
+          expect(deductTokens).toHaveBeenCalledTimes(1)
+          expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+          expect(bumpConversationExpiry).toHaveBeenCalledTimes(1)
+          expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+          expect(errorLogs('Cancelled-turn settle failed')).toEqual([])
+        },
+      )
     })
 
     // #433 follow-up: the guards log what they caught, and a logger that

@@ -1053,17 +1053,55 @@ describe('POST /api/chat', () => {
   })
 
   // No provider or internal error text reaches the browser (#335).
-  it('sends the client a fixed plain error and logs the real one', async () => {
+  // #524: the server log names the error and carries none of its text.
+  it('sends the client a fixed plain error and logs the error by name only', async () => {
     const { toUIMessageStream } = await import('ai')
     mockAuthed()
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
     )
     const { onError } = vi.mocked(toUIMessageStream).mock.calls[0]![0]
-    const error = new Error('overloaded_error: internal detail')
+    const error = new RangeError('overloaded_error: internal detail')
     expect(onError!(error)).toBe(CHAT_STREAM_ERROR_MESSAGE)
     expect(onError!('raw string')).toBe(CHAT_STREAM_ERROR_MESSAGE)
-    expect(logger.error).toHaveBeenCalledWith({ error }, 'chat stream error')
+    expect(logger.error).toHaveBeenCalledWith({ errorName: 'RangeError' }, 'chat stream error')
+    expect(logger.error).toHaveBeenCalledWith({ errorName: 'unknown' }, 'chat stream error')
+  })
+
+  // #524: a logger that throws in either onError cannot break the stream.
+  it('stream onError handlers whose log throws still flag the turn and answer the client', async () => {
+    const { toUIMessageStream } = await import('ai')
+    mockAuthed()
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+    )
+    vi.mocked(logger.error).mockImplementation(() => {
+      throw new EvalError('log transport down')
+    })
+    const args = vi.mocked(streamText).mock.calls[0]![0]
+    try {
+      expect(() => args.onError!({ error: new Error('overloaded') } as never)).not.toThrow()
+      const { onError } = vi.mocked(toUIMessageStream).mock.calls[0]![0]
+      expect(onError!(new Error('overloaded'))).toBe(CHAT_STREAM_ERROR_MESSAGE)
+    } finally {
+      vi.mocked(logger.error).mockReset()
+    }
+    const { deductTokens } = await import('@/server/queries/tokens')
+    const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+    await args.onEnd!({
+      finishReason: 'stop',
+      responseMessages: [],
+      usage: {
+        inputTokenDetails: { noCacheTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        outputTokens: 1,
+      },
+    } as never)
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ failed: true }),
+      'chat token usage',
+    )
+    expect(deductTokens).not.toHaveBeenCalled()
+    expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
   })
 
   it('onFinish persists NO assistant row when the response is all tool blocks (no text)', async () => {
