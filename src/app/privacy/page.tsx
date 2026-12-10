@@ -124,24 +124,26 @@ export default function PrivacyPage(): React.JSX.Element {
               pick which ones to import, and reads events only from the calendars you pick. When you
               first load the list, your primary calendar is picked for you; you can untick it. From
               each calendar you pick, Cybond copies each event&apos;s title, start and end time,
-              location, and description, and for a repeating event its repeat pattern, from the past
-              30 days onward. On the first sync, an event whose title and start time exactly match
+              location, and description, and for a repeating event its repeat pattern. The first
+              import reaches back 30 days; later syncs pick up the events Google reports as new or
+              changed. On the first sync, a one-time event whose title and start time exactly match
               one of your Cybond events is not copied. Google returns other fields too, such as
               guests, the organizer, and meeting links; Cybond does not store them. Cybond does not
               access your contacts, email, files, or any other Google data.
             </li>
             <li>
               <strong className="text-foreground">How it is used.</strong> Your name, email address,
-              and profile image identify your account and are shown to you in the app. Cybond uses
-              calendar access only to provide features you can see in the app: adding an event to
-              your primary Google Calendar when you accept a suggested time, and, if you turn on the
-              import, copying events from the calendars you picked into your Cybond calendar. The
-              import checks Google for changes when you pick a calendar, when you first load the
-              calendar list and it picks your primary calendar, when you press Sync now, and when
-              you open your calendar or Cy reads your schedule and the last sync is more than an
-              hour old. There is no background schedule: while you are not using Cybond, nothing is
-              synced. Google user data is not used for advertising, and it is not used to develop or
-              train AI models.
+              and profile image identify your account and are shown to you in the app; your name and
+              profile image also appear on your Cybond profile, in user search, and to your friends.
+              Cybond uses calendar access only to provide features you can see in the app: adding an
+              event to your primary Google Calendar when you accept a suggested time, and, if you
+              turn on the import, copying events from the calendars you picked into your Cybond
+              calendar. The import checks Google for changes when you pick a calendar, when you
+              first load the calendar list and it picks your primary calendar, when you press Sync
+              now, and when you open your calendar or Cy reads your schedule and the last sync is
+              more than an hour old. There is no background schedule: while you are not using
+              Cybond, nothing is synced. Google user data is not used for advertising, and it is not
+              used to develop or train AI models.
             </li>
             <li>
               <strong className="text-foreground">Who it is shared with.</strong> Imported events
@@ -154,11 +156,12 @@ export default function PrivacyPage(): React.JSX.Element {
               provider that runs Cy, so Cy can answer with your schedule in view. When Cy looks up
               your schedule, the events it reads also include their end time, location and
               description. If you connect an app to your Cybond account yourself, it can read,
-              change, and delete them as it can your other events, within the permissions you give
-              it; you can see and remove those apps under Connected apps in Settings. Apart from
-              Anthropic and apps you connect yourself, Google user data is not sent to anyone else,
-              sold, or used for advertising, except to comply with the law or as part of a merger or
-              acquisition with notice to you.
+              change, and delete your events, imported ones included, within the permissions you
+              give it; you can see and remove those apps under Connected apps in Settings. Google
+              user data is not sold or used for advertising. Apart from Anthropic, apps you connect
+              yourself, and the providers that host Cybond&apos;s servers and database, your Google
+              Calendar data is not sent to anyone else, except to comply with the law or as part of
+              a merger or acquisition with notice to you.
             </li>
             <li>
               <strong className="text-foreground">Storage and protection.</strong> Cybond stores
@@ -193,9 +196,10 @@ export default function PrivacyPage(): React.JSX.Element {
               with your account after you disconnect, so if you reconnect, an event you deleted is
               not imported again and an event you kept is not imported twice. The identifiers of the
               events removed at disconnect are generally deleted with them, so those events can be
-              imported again if you pick their calendar again. Restore in Settings brings events you
-              deleted back at the next sync. All of it is deleted with your account. To have your
-              account and everything stored against it deleted, email <ContactLink />.
+              imported again if you pick their calendar again. Restore in Settings clears these
+              identifiers, so events you deleted, and first-sync matches, are imported again at the
+              next sync of a calendar you still pick. All of it is deleted with your account. To
+              have your account and everything stored against it deleted, email <ContactLink />.
             </li>
             <li>
               <strong className="text-foreground">Limited Use.</strong> Cybond&apos;s use and

@@ -120,7 +120,7 @@ describe('PrivacyPage', () => {
     render(<PrivacyPage />)
     const shared = bullet('Who it is shared with.')
     expect(shared).toMatch(
-      /Apart from Anthropic and apps you connect yourself, Google user data is not sent to anyone else, sold, or used for advertising, except to comply with the law or as part of a merger or acquisition with notice to you/i,
+      /Google user data is not sold or used for advertising\. Apart from Anthropic, apps you connect yourself, and the providers that host Cybond's servers and database, your Google Calendar data is not sent to anyone else, except to comply with the law or as part of a merger or acquisition with notice to you/i,
     )
     expect(document.body.textContent).not.toMatch(/where needed to provide the feature/i)
     expect(document.body.textContent).not.toMatch(/not transferred to third parties/i)
@@ -184,7 +184,7 @@ describe('PrivacyPage', () => {
     expect(shared).toMatch(/when Cy looks up your schedule, the events it reads also include/i)
     expect(shared).toMatch(/location and description/i)
     expect(shared).toMatch(/if you connect an app to your Cybond account yourself/i)
-    expect(shared).toMatch(/read, change, and delete them as it can your other events/i)
+    expect(shared).toMatch(/read, change, and delete your events, imported ones included/i)
     expect(shared).toMatch(/remove those apps under Connected apps in Settings/i)
   })
 
@@ -236,10 +236,22 @@ describe('PrivacyPage', () => {
     )
   })
 
+  it('says the sign-in name and image are shown to other users, and bounds only the first import to 30 days', () => {
+    render(<PrivacyPage />)
+    const text = document.body.textContent ?? ''
+    expect(text).toMatch(
+      /your name and profile image also appear on your Cybond profile, in user search, and to your friends/i,
+    )
+    expect(text).toMatch(
+      /The first import reaches back 30 days; later syncs pick up the events Google reports as new or changed/i,
+    )
+    expect(text).not.toMatch(/from the past 30 days onward/i)
+  })
+
   it('names the first-sync match, the kept series record, Restore and kept unimported ids', () => {
     render(<PrivacyPage />)
     expect(bullet('Data accessed.')).toMatch(
-      /on the first sync, an event whose title and start time exactly match one of your Cybond events is not copied/i,
+      /on the first sync, a one-time event whose title and start time exactly match one of your Cybond events is not copied/i,
     )
     const stored = bullet('Storage and protection.')
     expect(stored).toMatch(/also for events it did not import/i)
@@ -248,7 +260,9 @@ describe('PrivacyPage', () => {
       /an imported repeating series keeps its own record \(title, description, location, and repeat pattern\), ended at that moment/i,
     )
     expect(retained).toMatch(/generally deleted with them/i)
-    expect(retained).toMatch(/Restore in Settings brings events you deleted back at the next sync/i)
+    expect(retained).toMatch(
+      /Restore in Settings clears these identifiers, so events you deleted, and first-sync matches, are imported again at the next sync of a calendar you still pick/i,
+    )
   })
 
   it('keeps the Limited Use statement word for word', () => {
