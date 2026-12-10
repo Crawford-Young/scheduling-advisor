@@ -451,6 +451,20 @@ export function planSync(state: SyncState): SyncPlan {
   }
 
   /**
+   * An override Google moved onto another slot takes that instant alone, as
+   * the first sync and a rebuild leave it (`keptStartAtMs`, #520, #525): every
+   * loose occurrence of the series there goes (upcoming, pending, unfixed and
+   * named by no link), whatever row stands beside it; a fixed or linked row,
+   * the override's own included, stays.
+   */
+  const clearSlot = (seriesId: string, startAt: Date): void => {
+    for (const row of state.events.values()) {
+      if (row.seriesId !== seriesId || rowLinks.has(row.id)) continue
+      if (row.startAt?.getTime() === startAt.getTime()) removeEvent(row.id)
+    }
+  }
+
+  /**
    * Ends a series: its upcoming occurrences go, its past ones stay. A series
    * that already ended (`until` at or before `now`) is left as it is, so an
    * ended series never moves forward. False for a fixed one.
@@ -545,17 +559,18 @@ export function planSync(state: SyncState): SyncPlan {
 
   /**
    * Rewrites a live event link's target, or detaches the link when the target
-   * must stay (fixed, past or completed: `changeable`).
+   * must stay (fixed, past or completed: `changeable`). True when rewritten.
    */
-  const updateEvent = (link: LinkRow, item: Item, fields: EventFields): void => {
+  const updateEvent = (link: LinkRow, item: Item, fields: EventFields): boolean => {
     const event = state.events.get(link.eventId!)
     if (!event || !changeable(event, now)) {
       write(linkWrite(link, { state: event ? 'detached' : 'suppressed' }, item.etag))
-      return
+      return false
     }
     plan.eventUpdates.push({ id: event.id, fields: { ...fields } })
     counts.updated++
     write(linkWrite(link, {}, item.etag))
+    return true
   }
 
   /** Slots of a series master that Google does not hold: EXDATEs, cancelled and moved instances. */
@@ -785,7 +800,7 @@ export function planSync(state: SyncState): SyncPlan {
     const seriesId = master.seriesId
     if (link && !cancelled && link.kind === 'override') {
       const fields = eventFields(item, timeZone)
-      if (fields) updateEvent(link, item, fields)
+      if (fields && updateEvent(link, item, fields)) clearSlot(seriesId, fields.startAt!)
       return
     }
     if (link && !retire(link)) {
@@ -812,11 +827,7 @@ export function planSync(state: SyncState): SyncPlan {
       return
     }
     createEvent(item, fields, 'override', base, seriesId)
-    // An override Google moved onto another slot takes that instant alone, as
-    // the first sync and a rebuild leave it (`keptStartAtMs`, #520): the loose
-    // occurrence there goes when it can, a fixed or linked row stays.
-    const atStart = seriesRowAt(seriesId, [fields.startAt!], item.id)
-    if (atStart) removeEvent(atStart.id)
+    clearSlot(seriesId, fields.startAt!)
   }
 
   /** One instance of a fallback master: a plain event of its own. */
