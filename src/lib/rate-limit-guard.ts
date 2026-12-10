@@ -75,8 +75,9 @@ export const PEEK_TIMEOUT_MS = 5000
 
 /**
  * Whether `identifier` still has budget, WITHOUT spending any: `limited` once
- * none remains. For a site that spends only on some outcomes (the `/api/mcp`
- * IP bucket spends only on a failed bearer check or a refused valid one).
+ * none remains. For a site that spends only on some outcomes (on `/api/mcp`,
+ * the IP bucket spends only on a failed bearer check, the bearer bucket only
+ * on a valid token its limits refuse).
  * Same outage rules as `checkRateLimit`, and a read that hangs is an outage
  * too. Never throws.
  */

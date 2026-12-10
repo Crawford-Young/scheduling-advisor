@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const limiters = vi.hoisted(() => ({
   mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
+  mcpBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
@@ -161,12 +162,15 @@ async function runAfterTasks(): Promise<void> {
 
 const outage = (): Promise<never> => Promise.reject(new Error('upstash down'))
 const IP_BUDGET_LEFT = { remaining: 120, reset: 0, limit: 120 }
+const BEARER_BUDGET_LEFT = { remaining: 60, reset: 0, limit: 60 }
+const BEARER_KEY = `mcp:th:${hashSecret(TOKEN)}`
 
 beforeEach(() => {
   vi.clearAllMocks()
   afterTasks.length = 0
   for (const limiter of Object.values(limiters)) limiter.limit.mockResolvedValue({ success: true })
   limiters.mcpIpRatelimit.getRemaining.mockResolvedValue(IP_BUDGET_LEFT)
+  limiters.mcpBearerRatelimit.getRemaining.mockResolvedValue(BEARER_BUDGET_LEFT)
   store.findAccessToken.mockResolvedValue(RECORD)
   store.touchGrant.mockResolvedValue(true)
   store.reserveAuditRow.mockResolvedValue('audit-row-1')
@@ -377,10 +381,12 @@ describe('rate limits (design §9)', () => {
 })
 
 describe('limiter order: user, then token, then the shared client bucket', () => {
-  it('peeks the caller IP, then checks the user, then the token, then the client', async () => {
+  it('peeks the caller IP, then the bearer, then checks the user, token and client', async () => {
     await handleMcp(mcpRequest(toolCall('get_habits', {})))
     const order = [
       limiters.mcpIpRatelimit.getRemaining,
+      limiters.mcpBearerRatelimit.getRemaining,
+      store.findAccessToken,
       limiters.mcpReadRatelimit.limit,
       limiters.mcpTokenRatelimit.limit,
       limiters.mcpClientRatelimit.limit,
@@ -428,33 +434,46 @@ describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups',
     expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
   })
 
-  // A valid token over its own limits would otherwise buy a token lookup per
-  // request from one IP forever: the refusal drains that IP's pre-auth budget.
+  // Hosted clients share egress IPs: a valid token its own limits refuse
+  // spends only its own pre-lookup bucket, never the IP's.
   it.each([
     ['user', limiters.mcpReadRatelimit],
     ['token', limiters.mcpTokenRatelimit],
     ['client', limiters.mcpClientRatelimit],
-  ])('valid token over its %s limit spends the IP bucket', async (_, limiter) => {
+  ])('valid token over its %s limit spends its bearer bucket, not the IP', async (_, limiter) => {
     limiter.limit.mockResolvedValueOnce({ success: false })
     expect((await handleMcp(fromIp())).status).toBe(HTTP_TOO_MANY_REQUESTS)
-    expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+    expect(limiters.mcpBearerRatelimit.limit.mock.calls).toEqual([[BEARER_KEY]])
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
     expect(limiter.limit.mock.invocationCallOrder[0]).toBeLessThan(
-      limiters.mcpIpRatelimit.limit.mock.invocationCallOrder[0] ?? Number.NaN,
+      limiters.mcpBearerRatelimit.limit.mock.invocationCallOrder[0] ?? Number.NaN,
     )
   })
 
   it('fails open on that spend: a refused valid token still gets its 429', async () => {
     limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
-    limiters.mcpIpRatelimit.limit.mockImplementation(outage)
+    limiters.mcpBearerRatelimit.limit.mockImplementation(outage)
     const response = await handleMcp(fromIp())
     expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
     expect(response.headers.get('Retry-After')).toBe('60')
+    expect(limiters.mcpBearerRatelimit.limit).toHaveBeenCalledWith(BEARER_KEY)
+    expect(reportError).toHaveBeenCalledOnce()
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
   })
 
   it('an unknown token spends one unit of the IP budget', async () => {
     store.findAccessToken.mockResolvedValueOnce(null)
     expect((await handleMcp(fromIp())).status).toBe(HTTP_UNAUTHORIZED)
     expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+    expect(limiters.mcpBearerRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('a bare "Bearer" header is a failed bearer: 401, IP spent, no lookup', async () => {
+    const response = await handleMcp(fromIp({ authorization: 'Bearer' }))
+    expect(response.status).toBe(HTTP_UNAUTHORIZED)
+    expect(store.findAccessToken).not.toHaveBeenCalled()
+    expect(limiters.mcpIpRatelimit.limit.mock.calls).toEqual([[`mcp:ip:${IP}`]])
+    expect(limiters.mcpBearerRatelimit.limit).not.toHaveBeenCalled()
   })
 
   it('a malformed bearer spends one unit of the IP budget without a lookup', async () => {
@@ -492,6 +511,63 @@ describe('pre-auth IP limit: random bearers cannot buy unlimited token lookups',
     expect((await handleMcp(request)).status).toBe(HTTP_UNAUTHORIZED)
     expect(limiters.mcpIpRatelimit.getRemaining).not.toHaveBeenCalled()
     expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+    expect(limiters.mcpBearerRatelimit.getRemaining).not.toHaveBeenCalled()
+  })
+})
+
+describe('pre-lookup bearer limit: a refused valid token cannot buy unbounded lookups', () => {
+  const IP = '203.0.113.7'
+  const OTHER_TOKEN = `cyb_at_${'c'.repeat(43)}`
+  const fromIp = (token = TOKEN): Request =>
+    mcpRequest(toolCall('get_habits', {}), {
+      headers: { 'x-forwarded-for': IP, authorization: `Bearer ${token}` },
+    })
+  const drained = (key: string): typeof BEARER_BUDGET_LEFT =>
+    key === BEARER_KEY ? { ...BEARER_BUDGET_LEFT, remaining: 0 } : BEARER_BUDGET_LEFT
+
+  it('answers 429 with Retry-After 60 before any token lookup once the bearer is spent', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockImplementation(async (key: string) => drained(key))
+    const response = await handleMcp(fromIp())
+    expect(response.status).toBe(HTTP_TOO_MANY_REQUESTS)
+    expect(response.headers.get('Retry-After')).toBe('60')
+    expect((await replyOf(response)).error?.message).toBeTruthy()
+    expect(limiters.mcpBearerRatelimit.getRemaining.mock.calls).toEqual([[BEARER_KEY]])
+    expect(store.findAccessToken).not.toHaveBeenCalled()
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+    expect(afterTasks).toHaveLength(0)
+  })
+
+  it('another token from the same IP is unaffected by a drained bearer bucket', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockImplementation(async (key: string) => drained(key))
+    const response = await handleMcp(fromIp(OTHER_TOKEN))
+    expect(response.status).toBe(HTTP_OK)
+    expect(limiters.mcpBearerRatelimit.getRemaining).toHaveBeenCalledWith(
+      `mcp:th:${hashSecret(OTHER_TOKEN)}`,
+    )
+    expect(store.findAccessToken).toHaveBeenCalledWith(hashSecret(OTHER_TOKEN), MCP_RESOURCE)
+    expect(getHabitsFor).toHaveBeenCalledWith(USER, expect.anything())
+  })
+
+  it('fails open: a bearer limiter outage still looks the token up and serves the read', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockImplementation(outage)
+    const response = await handleMcp(fromIp())
+    expect(response.status).toBe(HTTP_OK)
+    expect(limiters.mcpBearerRatelimit.getRemaining).toHaveBeenCalledWith(BEARER_KEY)
+    expect(reportError).toHaveBeenCalledOnce()
+    expect(store.findAccessToken).toHaveBeenCalled()
+  })
+
+  it('never puts the raw token in any limiter key', async () => {
+    limiters.mcpReadRatelimit.limit.mockResolvedValueOnce({ success: false })
+    await handleMcp(fromIp())
+    store.findAccessToken.mockResolvedValueOnce(null)
+    await handleMcp(fromIp())
+    const keys = Object.values(limiters).flatMap((limiter) => [
+      ...limiter.limit.mock.calls,
+      ...('getRemaining' in limiter ? limiter.getRemaining.mock.calls : []),
+    ])
+    expect(keys.length).toBeGreaterThan(0)
+    for (const [key] of keys) expect(String(key)).not.toContain(TOKEN.slice('cyb_at_'.length))
   })
 })
 

@@ -82,13 +82,30 @@ export const oauthAuthorizePageRatelimit = new Ratelimit({
 const MCP_IP_REQUESTS_PER_MINUTE = 120
 
 /**
- * `/api/mcp`, one IP: peeked before the token lookup, spent by failed bearers
- * and by valid ones their own limits refuse (fails open in its seam).
+ * `/api/mcp`, one IP: peeked before the token lookup, spent only by failed
+ * bearers (fails open in its seam).
  */
 export const mcpIpRatelimit = new Ratelimit({
   redis,
   limiter: Ratelimit.slidingWindow(MCP_IP_REQUESTS_PER_MINUTE, '1 m'),
   prefix: 'ratelimit:mcp-ip',
+  analytics: true,
+})
+
+/**
+ * As many refusals as the per-token limit allows requests, so a token's
+ * lookups stay within twice its own limit.
+ */
+const MCP_BEARER_REFUSALS_PER_MINUTE = 60
+
+/**
+ * `/api/mcp`, one bearer (by its hash): peeked before the token lookup, spent
+ * only by a valid token its own limits refuse (fails open in its seam).
+ */
+export const mcpBearerRatelimit = new Ratelimit({
+  redis,
+  limiter: Ratelimit.slidingWindow(MCP_BEARER_REFUSALS_PER_MINUTE, '1 m'),
+  prefix: 'ratelimit:mcp-bearer',
   analytics: true,
 })
 

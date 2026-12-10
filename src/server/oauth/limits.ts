@@ -1,5 +1,6 @@
 import {
   cimdFetchRatelimit,
+  mcpBearerRatelimit,
   mcpClientRatelimit,
   mcpIpRatelimit,
   mcpReadRatelimit,
@@ -10,12 +11,14 @@ import {
   oauthTokenRatelimit,
 } from '@/lib/redis'
 import { checkRateLimit, peekRateLimit, type RateLimitOutcome } from '@/lib/rate-limit-guard'
+import { hashSecret } from '@/server/oauth/crypto'
 
 // The authorization server's rate-limit seams (design §9,
 // docs/agents/mcp-oauth.md). A plain server-only module. Each seam names its
 // key and its posture on a limiter outage in ONE place: minting, registering
 // and outbound fetches fail CLOSED, and so do MCP writes; revoking, MCP reads
-// and the per-IP, per-client and per-token MCP limits fail OPEN (rulings).
+// and the per-IP, per-bearer, per-client and per-token MCP limits fail OPEN
+// (rulings).
 
 /**
  * Token endpoint, per caller IP. Fails closed. Never keyed on the body's
@@ -50,22 +53,41 @@ export function revokeLimit(ip: string): Promise<RateLimitOutcome> {
 
 /**
  * `/api/mcp`, one caller IP, read before its bearer is looked up and spent
- * only by a bearer that fails or a valid one its own limits refuse
- * (`mcpIpSpend`): no bearer, random or valid, buys unbounded database reads,
- * and one busy user of a shared egress IP cannot lock out the others, whose
- * valid tokens within their limits never spend it. Fails open.
+ * only by a bearer that fails (`mcpIpSpend`): random bearers cannot buy
+ * unbounded database reads, and no valid token, refused or not, spends it,
+ * so one busy user of a shared egress IP cannot lock out the others. Fails open.
  */
 export function mcpIpPeek(ip: string): Promise<RateLimitOutcome> {
   return peekRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
 }
 
-/** Spends one unit of the `mcpIpPeek` bucket: a failed bearer, or a valid one over its limits. Fails open. */
+/** Spends one unit of the `mcpIpPeek` bucket: a failed bearer check. Fails open. */
 export function mcpIpSpend(ip: string): Promise<RateLimitOutcome> {
   return checkRateLimit(mcpIpKey(ip), { limiter: mcpIpRatelimit })
 }
 
 function mcpIpKey(ip: string): string {
   return `mcp:ip:${ip}`
+}
+
+/**
+ * `/api/mcp`, one bearer, read before it is looked up and spent only by a
+ * valid token its own limits refuse (`mcpBearerSpend`): a refused token
+ * cannot buy unbounded database reads, and it drains only its own bucket,
+ * never one its IP shares. Keyed by the token's SHA-256 (`hashSecret`), never
+ * the token. Fails open.
+ */
+export function mcpBearerPeek(token: string): Promise<RateLimitOutcome> {
+  return peekRateLimit(mcpBearerKey(token), { limiter: mcpBearerRatelimit })
+}
+
+/** Spends one unit of the `mcpBearerPeek` bucket: a valid token over its limits. Fails open. */
+export function mcpBearerSpend(token: string): Promise<RateLimitOutcome> {
+  return checkRateLimit(mcpBearerKey(token), { limiter: mcpBearerRatelimit })
+}
+
+function mcpBearerKey(token: string): string {
+  return `mcp:th:${hashSecret(token)}`
 }
 
 /** `/api/mcp`, every user of one client together. Fails open (ruling). */

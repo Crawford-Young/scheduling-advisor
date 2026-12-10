@@ -17,6 +17,8 @@ import { isActivePlan } from '@/lib/plan'
 import { MCP_RESOURCE } from '@/server/oauth/config'
 import { readCappedText } from '@/server/oauth/http'
 import {
+  mcpBearerPeek,
+  mcpBearerSpend,
   mcpClientLimit,
   mcpIpPeek,
   mcpIpSpend,
@@ -38,9 +40,9 @@ import { createMcpServer, type WriteHooks } from '@/server/mcp/server'
 // POST /api/mcp, the bearer-token resource server (cybond-specs#37, design
 // §2.6, docs/agents/mcp-oauth.md "The /api/mcp route"). A plain server-only
 // module: the route file only delegates. The order is fixed: Origin, declared
-// size, query token, bearer present, caller IP budget (read; a failed bearer,
-// or a valid one the limits refuse, spends it), bearer, claims, limits, body,
-// serve. The claims come from the verified token row and from nothing the
+// size, query token, bearer present, caller IP budget (read; a failed bearer
+// spends it), bearer budget (read; a valid token the limits refuse spends it),
+// bearer, claims, limits, body, serve. The claims come from the verified token row and from nothing the
 // caller sends; `createMcpServer` makes the actor from them (`checkedActor`),
 // so no actor is made here.
 
@@ -145,9 +147,9 @@ async function authenticate(
     })
     return { record: verified.record!, authInfo }
   } catch (error) {
-    // A failed bearer spends the caller IP's budget; a valid one within its
-    // limits never does, so users sharing a client's egress IP cannot lock
-    // each other out. A store fault is not a bad token: report it (redacted:
+    // A failed bearer spends the caller IP's budget; a valid one never does,
+    // even when its limits refuse it, so users sharing a client's egress IP
+    // cannot lock each other out. A store fault is not a bad token: report it (redacted:
     // the query holds the token hash) before the SDK's generic 500.
     if (error instanceof OAuthError) await mcpIpSpend(ip)
     else reportRedacted(error, 'MCP bearer check')
@@ -232,14 +234,19 @@ export async function handleMcp(req: Request): Promise<Response> {
   // budget refuses without one. Read only; fails open.
   const ip = clientIp(req)
   if ((await mcpIpPeek(ip)) !== 'ok') return rateLimited()
+  // The bearer as the SDK splits it from the header, so a token that verifies
+  // is this string; its spent budget refuses without a lookup. Fails open.
+  const bearer = authorization.split(' ')[1] ?? ''
+  if ((await mcpBearerPeek(bearer)) !== 'ok') return rateLimited()
   const authenticated = await authenticate(authorization, ip)
   if (authenticated instanceof Response) return authenticated
   const { record, authInfo } = authenticated
 
-  // A valid token over its own limits spends its IP's pre-auth budget too, so
-  // a flood from one IP is refused at the peek, before any lookup. Fails open.
+  // A valid token over its own limits spends its own pre-lookup budget, never
+  // its IP's, so its flood is refused at the bearer peek, before any lookup,
+  // and other users behind the same IP are untouched. Fails open.
   if (await limited(record)) {
-    await mcpIpSpend(ip)
+    await mcpBearerSpend(bearer)
     return rateLimited()
   }
 

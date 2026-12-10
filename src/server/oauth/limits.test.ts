@@ -13,6 +13,7 @@ const limiters = vi.hoisted(() => ({
   cimdFetchRatelimit: { limit: vi.fn() },
   mcpClientRatelimit: { limit: vi.fn() },
   mcpIpRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
+  mcpBearerRatelimit: { limit: vi.fn(), getRemaining: vi.fn() },
   mcpReadRatelimit: { limit: vi.fn() },
   mcpTokenRatelimit: { limit: vi.fn() },
   mcpWriteRatelimit: { limit: vi.fn() },
@@ -23,8 +24,11 @@ const reportError = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/redis', () => limiters)
 vi.mock('@/lib/report-error', () => ({ reportError }))
 
+import { hashSecret } from './crypto'
 import {
   cimdFetchLimit,
+  mcpBearerPeek,
+  mcpBearerSpend,
   mcpClientLimit,
   mcpIpPeek,
   mcpIpSpend,
@@ -143,7 +147,7 @@ describe('revokeLimit', () => {
   })
 })
 
-describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent only by endpoint refusals', () => {
+describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent only by failed bearers', () => {
   const IP = '203.0.113.7'
 
   it('peeks the caller IP bucket read-only: nothing is spent', async () => {
@@ -179,6 +183,50 @@ describe('mcpIpPeek and mcpIpSpend: one /api/mcp IP bucket, spent only by endpoi
     limiters.mcpIpRatelimit.limit.mockImplementation(outage)
     expect(await mcpIpPeek(IP)).toBe('ok')
     expect(await mcpIpSpend(IP)).toBe('ok')
+    expect(reportError).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('mcpBearerPeek and mcpBearerSpend: one bucket per bearer, keyed by its hash', () => {
+  const TOKEN = `cyb_at_${'b'.repeat(43)}`
+  const KEY = `mcp:th:${hashSecret(TOKEN)}`
+
+  it('peeks the bearer bucket read-only under its SHA-256 hash, never the raw token', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockResolvedValueOnce({
+      remaining: 5,
+      reset: 0,
+      limit: 60,
+    })
+    expect(await mcpBearerPeek(TOKEN)).toBe('ok')
+    expect(limiters.mcpBearerRatelimit.getRemaining.mock.calls).toEqual([[KEY]])
+    expect(KEY).not.toContain(TOKEN)
+    expect(limiters.mcpBearerRatelimit.limit).not.toHaveBeenCalled()
+    expect(limiters.mcpIpRatelimit.getRemaining).not.toHaveBeenCalled()
+  })
+
+  it('peeks "limited" once the bucket is empty', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockResolvedValueOnce({
+      remaining: 0,
+      reset: 0,
+      limit: 60,
+    })
+    expect(await mcpBearerPeek(TOKEN)).toBe('limited')
+  })
+
+  it('spends one unit from the SAME key the peek reads, and never the IP bucket', async () => {
+    limiters.mcpBearerRatelimit.limit.mockResolvedValueOnce(OVER)
+    expect(await mcpBearerSpend(TOKEN)).toBe('limited')
+    expect(limiters.mcpBearerRatelimit.limit.mock.calls).toEqual([[KEY]])
+    expect(limiters.mcpIpRatelimit.limit).not.toHaveBeenCalled()
+  })
+
+  it('both fail OPEN when the limiter is down (MCP reads fail open)', async () => {
+    limiters.mcpBearerRatelimit.getRemaining.mockImplementation(outage)
+    limiters.mcpBearerRatelimit.limit.mockImplementation(outage)
+    expect(await mcpBearerPeek(TOKEN)).toBe('ok')
+    expect(await mcpBearerSpend(TOKEN)).toBe('ok')
+    expect(limiters.mcpBearerRatelimit.getRemaining).toHaveBeenCalledWith(KEY)
+    expect(limiters.mcpBearerRatelimit.limit).toHaveBeenCalledWith(KEY)
     expect(reportError).toHaveBeenCalledTimes(2)
   })
 })
