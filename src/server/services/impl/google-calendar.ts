@@ -8,6 +8,7 @@ import { hasCalendarScopes, stripCalendarScopes } from '@/lib/google-calendar-sc
 import { CYBOND_EVENT_ID_PROPERTY, NO_CYBOND_EVENT } from '@/lib/google-import'
 import { CalendarNotConnectedError } from '../errors'
 import type { CalendarService } from '../interfaces/calendar'
+import { googleApiRootOverride } from './google-api-root'
 
 const MS_PER_SECOND = 1000
 
@@ -86,7 +87,9 @@ async function getClient(userId: string, hasScopes: ScopeCheck) {
       logger.error({ err, userId }, 'Failed to persist refreshed Google tokens'),
     )
   })
-  return google.calendar({ version: 'v3', auth: oauth2Client })
+  // The e2e fake Google's root when the test-only override is set; otherwise the googleapis default.
+  const rootUrl = googleApiRootOverride()
+  return google.calendar({ version: 'v3', auth: oauth2Client, ...(rootUrl ? { rootUrl } : {}) })
 }
 
 export type CalendarClient = Awaited<ReturnType<typeof getClient>>

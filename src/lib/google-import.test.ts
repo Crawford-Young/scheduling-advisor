@@ -2,8 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   CYBOND_EVENT_ID_PROPERTY,
   NO_CYBOND_EVENT,
+  canImportCalendar,
   hasCybondEventRow,
+  importSummaryText,
   isCybondInserted,
+  selectImportCalendarSchema,
+  syncTallyText,
 } from '@/lib/google-import'
 
 describe('isCybondInserted', () => {
@@ -51,5 +55,101 @@ describe('hasCybondEventRow', () => {
 
   it('is false with no marker', () => {
     expect(hasCybondEventRow({})).toBe(false)
+  })
+})
+
+describe('selectImportCalendarSchema', () => {
+  it('takes a calendar id and a boolean, nothing else', () => {
+    const input = { calendarId: 'team@example.com', selected: true }
+    expect(selectImportCalendarSchema.parse(input)).toEqual(input)
+    expect(selectImportCalendarSchema.safeParse({ ...input, userId: 'u2' }).success).toBe(false)
+    expect(selectImportCalendarSchema.safeParse({ calendarId: 'x', selected: 'yes' }).success).toBe(
+      false,
+    )
+    expect(selectImportCalendarSchema.safeParse({ calendarId: '', selected: true }).success).toBe(
+      false,
+    )
+  })
+
+  it('refuses the primary alias: the stored key is the address', () => {
+    expect(
+      selectImportCalendarSchema.safeParse({ calendarId: 'primary', selected: true }).success,
+    ).toBe(false)
+  })
+})
+
+describe('canImportCalendar', () => {
+  it('refuses only a free/busy calendar, whose events cannot be listed', () => {
+    expect(canImportCalendar('owner')).toBe(true)
+    expect(canImportCalendar('writer')).toBe(true)
+    expect(canImportCalendar('reader')).toBe(true)
+    expect(canImportCalendar('freeBusyReader')).toBe(false)
+  })
+})
+
+describe('syncTallyText', () => {
+  it('says how many calendars synced, in plain words', () => {
+    expect(syncTallyText({ synced: 1, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+      '1 calendar synced.',
+    )
+    expect(syncTallyText({ synced: 2, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+      '2 calendars synced.',
+    )
+  })
+
+  it('adds each other outcome only when it happened', () => {
+    expect(syncTallyText({ synced: 1, failed: 2, skipped: 1, lostLease: 1 })).toBe(
+      '1 calendar synced, 2 failed, 1 skipped (already syncing), 1 interrupted.',
+    )
+    expect(syncTallyText({ synced: 0, failed: 1, skipped: 0, lostLease: 0 })).toBe(
+      '0 calendars synced, 1 failed.',
+    )
+  })
+
+  it('says so when nothing is selected', () => {
+    expect(syncTallyText({ synced: 0, failed: 0, skipped: 0, lostLease: 0 })).toBe(
+      'No calendars are selected.',
+    )
+  })
+})
+
+describe('importSummaryText', () => {
+  it('reads a last sync summary as counts, with the repeating items Cybond cannot repeat', () => {
+    expect(
+      importSummaryText({
+        created: 12,
+        updated: 1,
+        removed: 0,
+        fallbackEvents: 0,
+        fallbackMasters: 0,
+      }),
+    ).toBe('12 added, 1 updated')
+    expect(
+      importSummaryText({
+        created: 0,
+        updated: 0,
+        removed: 1,
+        fallbackEvents: 12,
+        fallbackMasters: 2,
+      }),
+    ).toBe("1 removed, 12 events from 2 repeating items Cybond can't repeat yet")
+    expect(
+      importSummaryText({
+        created: 0,
+        updated: 0,
+        removed: 0,
+        fallbackEvents: 1,
+        fallbackMasters: 1,
+      }),
+    ).toBe("1 event from 1 repeating item Cybond can't repeat yet")
+    expect(
+      importSummaryText({
+        created: 0,
+        updated: 0,
+        removed: 0,
+        fallbackEvents: 0,
+        fallbackMasters: 0,
+      }),
+    ).toBe('No changes')
   })
 })

@@ -1,35 +1,185 @@
-// Disconnect (keep or remove) and Restore for the Google import (cybond-specs#44,
+// The picker (refresh the calendar list, select, deselect), disconnect (keep or
+// remove) and Restore for the Google import (cybond-specs#44,
 // docs/agents/google-import.md). Plain server-only, never 'use server' and never
 // client-reachable: each takes the caller's `userId` and scopes every statement
-// by it; the 'use server' actions pass `auth()`'s id. Each is ONE `db.batch`
-// (one Neon transaction), so a failure applies nothing.
-import { and, eq, gt, inArray, isNull, ne, notExists, or, type SQL } from 'drizzle-orm'
+// by it; the 'use server' actions pass `auth()`'s id. Each multi-statement
+// write is ONE `db.batch` (one Neon transaction), so a failure applies nothing.
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
-import type { ImportDisconnectMode } from '@/lib/google-import'
+import {
+  GOOGLE_CALENDAR_ACCESS_ROLES,
+  MAX_CALENDAR_ID_LENGTH,
+  type GoogleCalendarAccessRole,
+  type ImportCalendarView,
+  type ImportDisconnectMode,
+} from '@/lib/google-import'
+import {
+  listGoogleCalendars,
+  type GoogleCalendarListEntry,
+} from '@/server/services/impl/google-calendar-read'
 
 /** The link states that still hold their target: the ones "remove" may follow. */
 const HELD_STATES = ['active', 'detached'] as const
 /** The kinds whose target is an event row. */
 const EVENT_KINDS = ['event', 'override', 'instance'] as const
 
-function userLinks(userId: string): SQL {
-  return eq(googleEventLinks.userId, userId)
+/** The stored name of a calendar Google lists with none. */
+const UNTITLED_CALENDAR = 'Untitled calendar'
+/** The roles a pre-selected primary may have: never a subscribed or read-only one. */
+const PRESELECT_ROLES: readonly GoogleCalendarAccessRole[] = ['owner', 'writer']
+const PRIMARY_ALIAS = 'primary'
+
+function userLinks(userId: string, calendarId?: string): SQL {
+  const own = eq(googleEventLinks.userId, userId)
+  return calendarId === undefined ? own : and(own, eq(googleEventLinks.calendarId, calendarId))!
 }
 
-/** The statements both answers share: stop the sync, detach, and let a reselect expand afresh. */
-function detachAll(userId: string, now: Date): BatchItem<'pg'>[] {
+/**
+ * The statements a disconnect (every calendar) and a deselect (one) share: detach
+ * the active links and let a reselect expand fallback masters afresh.
+ */
+function detachAll(userId: string, now: Date, calendarId?: string): BatchItem<'pg'>[] {
   return [
     db
       .update(googleEventLinks)
       .set({ state: 'detached', updatedAt: now })
-      .where(and(userLinks(userId), eq(googleEventLinks.state, 'active'))),
+      .where(and(userLinks(userId, calendarId), eq(googleEventLinks.state, 'active'))),
     db
       .update(googleEventLinks)
       .set({ expandedThrough: null, updatedAt: now })
-      .where(and(userLinks(userId), eq(googleEventLinks.kind, 'fallback'))),
+      .where(and(userLinks(userId, calendarId), eq(googleEventLinks.kind, 'fallback'))),
   ]
+}
+
+function isAccessRole(value: unknown): value is GoogleCalendarAccessRole {
+  return (GOOGLE_CALENDAR_ACCESS_ROLES as readonly unknown[]).includes(value)
+}
+
+type CalendarRow = typeof googleImportCalendars.$inferInsert
+
+/** One listed calendar as a state row, or null when it cannot be stored. */
+function calendarRow(userId: string, entry: GoogleCalendarListEntry): CalendarRow | null {
+  const calendarId = entry.id
+  if (!calendarId || calendarId === PRIMARY_ALIAS || calendarId.length > MAX_CALENDAR_ID_LENGTH) {
+    return null
+  }
+  if (!isAccessRole(entry.accessRole)) return null
+  const isPrimary = entry.primary === true
+  return {
+    userId,
+    calendarId,
+    summary: entry.summaryOverride || entry.summary || UNTITLED_CALENDAR,
+    timeZone: entry.timeZone ?? null,
+    accessRole: entry.accessRole,
+    isPrimary,
+    // Only on insert: the conflict update below never touches `selected`.
+    selected: isPrimary && PRESELECT_ROLES.includes(entry.accessRole),
+  }
+}
+
+/**
+ * Refreshes `userId`'s calendar list from Google (`calendarList`) into the state
+ * rows: a new calendar is added unselected, except an owned or writable primary
+ * (the default is primary only); a known one gets its name, zone, role and
+ * primary flag updated and keeps the person's choice. A calendar Google no
+ * longer lists keeps its row (its links and kept rows with it). Returns how
+ * many calendars were stored.
+ */
+export async function refreshImportCalendars(userId: string, now: Date): Promise<number> {
+  const listed = await listGoogleCalendars(userId)
+  const rows = new Map<string, CalendarRow>()
+  for (const entry of listed) {
+    const row = calendarRow(userId, entry)
+    if (row && !rows.has(row.calendarId)) rows.set(row.calendarId, row)
+  }
+  if (rows.size === 0) return 0
+  await db
+    .insert(googleImportCalendars)
+    .values([...rows.values()])
+    .onConflictDoUpdate({
+      target: [googleImportCalendars.userId, googleImportCalendars.calendarId],
+      set: {
+        summary: sql.raw('excluded.summary'),
+        timeZone: sql.raw('excluded.time_zone'),
+        accessRole: sql.raw('excluded.access_role'),
+        isPrimary: sql.raw('excluded.is_primary'),
+        updatedAt: now,
+      },
+    })
+  return rows.size
+}
+
+/**
+ * Selects or deselects one of `userId`'s calendars. Select only flips
+ * `selected` (never on a free/busy calendar, whose events cannot be listed) and
+ * leaves every link as it is: a suppressed link keeps blocking, so nothing the
+ * person deleted or the first sync matched comes back, and a detached link stays
+ * detached, so a row kept at the deselect stays a plain Cybond row and is never
+ * imported twice. Deselect is disconnect's "keep" for one calendar: one batch
+ * that deselects it, clears its token, detaches its active links and resets its
+ * fallback masters' expansion. An in-flight sync's lease guard then rolls back.
+ */
+export async function setImportCalendarSelected(
+  userId: string,
+  calendarId: string,
+  selected: boolean,
+  now: Date,
+): Promise<void> {
+  const own = and(
+    eq(googleImportCalendars.userId, userId),
+    eq(googleImportCalendars.calendarId, calendarId),
+  )
+  if (selected) {
+    await db
+      .update(googleImportCalendars)
+      .set({ selected: true, updatedAt: now })
+      .where(and(own, ne(googleImportCalendars.accessRole, 'freeBusyReader')))
+    return
+  }
+  await db.batch([
+    db
+      .update(googleImportCalendars)
+      .set({ selected: false, syncToken: null, updatedAt: now })
+      .where(own),
+    ...detachAll(userId, now, calendarId),
+  ])
+}
+
+/** `userId`'s calendars for the Settings picker, primary first. No token or lease leaves here. */
+export async function listImportCalendars(userId: string): Promise<ImportCalendarView[]> {
+  return db
+    .select({
+      calendarId: googleImportCalendars.calendarId,
+      summary: googleImportCalendars.summary,
+      accessRole: googleImportCalendars.accessRole,
+      isPrimary: googleImportCalendars.isPrimary,
+      selected: googleImportCalendars.selected,
+      lastSyncedAt: googleImportCalendars.lastSyncedAt,
+      lastError: googleImportCalendars.lastError,
+      lastSummary: googleImportCalendars.lastSummary,
+    })
+    .from(googleImportCalendars)
+    .where(eq(googleImportCalendars.userId, userId))
+    .orderBy(
+      desc(googleImportCalendars.isPrimary),
+      asc(googleImportCalendars.summary),
+      asc(googleImportCalendars.calendarId),
+    )
 }
 
 /**

@@ -7,13 +7,18 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 vi.mock('server-only', () => ({}))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-const read = vi.hoisted(() => ({ listGoogleEvents: vi.fn(), listGoogleInstances: vi.fn() }))
+const read = vi.hoisted(() => ({
+  listGoogleCalendars: vi.fn(),
+  listGoogleEvents: vi.fn(),
+  listGoogleInstances: vi.fn(),
+}))
 vi.mock('@/server/services/impl/google-calendar-read', () => read)
 
 import { and, eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
 import { FIRST_SYNC_PAST_DAYS } from '@/lib/google-import'
+import { setImportCalendarSelected } from '@/server/google-import/manage'
 import { SYNC_LEASE_MS, syncGoogleCalendar } from '@/server/google-import/sync'
 import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
 import page1 from '../fixtures/google/events.first-sync.page-1.json'
@@ -706,5 +711,76 @@ describe('the review fixes (M2, M3, m4, m6)', () => {
     expect(claimed!.getTime()).toBeGreaterThanOrEqual(start + SYNC_LEASE_MS - CLOCK_SKEW_MS)
     expect(claimed!.getTime()).toBeLessThanOrEqual(Date.now() + SYNC_LEASE_MS + CLOCK_SKEW_MS)
     expect(await calendarState()).toMatchObject({ syncToken: TOKEN_1, syncLockedUntil: null })
+  })
+})
+
+describe('deselect and reselect (slice 3b)', () => {
+  const NEW_ITEM: GoogleEvent = {
+    id: 'newafterreselect0001',
+    etag: '"n1"',
+    status: 'confirmed',
+    summary: 'New after reselect',
+    start: { dateTime: '2027-01-09T10:00:00Z' },
+    end: { dateTime: '2027-01-09T11:00:00Z' },
+  }
+
+  it('keeps every row; a reselect brings back nothing deleted, matched or kept, only what is new', async () => {
+    await db.insert(events).values({
+      userId: OWNER,
+      title: 'Dentist',
+      startAt: DENTIST_START,
+      endAt: new Date('2027-01-07T21:00:00Z'),
+    })
+    await firstSync()
+    const deleted = await eventById((await linkOf('cybondinsert0001'))!.eventId)
+    await db.delete(events).where(eq(events.id, deleted!.id))
+    const before = await counts()
+    const keptConference = (await linkOf('conference0001'))!
+
+    await setImportCalendarSelected(OWNER, CAL, false, LATER)
+
+    expect(await calendarState()).toMatchObject({ selected: false, syncToken: null })
+    expect(await counts()).toEqual(before)
+    expect(await linkOf('conference0001')).toMatchObject({
+      state: 'detached',
+      eventId: keptConference.eventId,
+    })
+    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+
+    await setImportCalendarSelected(OWNER, CAL, true, LATER)
+    expect(await calendarState()).toMatchObject({ selected: true })
+    read.listGoogleEvents.mockResolvedValueOnce(listed([...FIRST, NEW_ITEM], TOKEN_2))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, LATER)).toMatchObject({ kind: 'synced' })
+
+    // A full list (the deselect cleared the token): only the new item is imported.
+    expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+      calendarId: CAL,
+      syncToken: null,
+      now: LATER,
+    })
+    const all = await eventsOf()
+    expect(all.filter((e) => e.title === deleted!.title)).toEqual([])
+    expect(all.filter((e) => e.title === 'Dentist')).toHaveLength(1)
+    expect(all.filter((e) => e.title === 'Conference')).toHaveLength(1)
+    expect(all.filter((e) => e.title === 'New after reselect')).toHaveLength(1)
+    expect(await counts()).toMatchObject({ events: before.events + 1, series: before.series })
+    expect(await linkOf('cybondinsert0001')).toMatchObject({ eventId: null })
+    expect((await linkOf('cybondinsert0001'))!.state).not.toBe('active')
+    expect(await linkOf('conference0001')).toMatchObject({
+      state: 'detached',
+      eventId: keptConference.eventId,
+    })
+    expect(await linkOf(NEW_ITEM.id!)).toMatchObject({ kind: 'event', state: 'active' })
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, lastError: null })
+  })
+
+  it('a deselect mid-run rolls the run back; the next selected run imports normally', async () => {
+    await setImportCalendarSelected(OWNER, CAL, false, NOW)
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toMatchObject({ kind: 'skipped' })
+    expect(read.listGoogleEvents).not.toHaveBeenCalled()
+    await setImportCalendarSelected(OWNER, CAL, true, NOW)
+    expect(await firstSync()).toMatchObject({ kind: 'synced' })
+    expect((await counts()).events).toBeGreaterThan(0)
   })
 })

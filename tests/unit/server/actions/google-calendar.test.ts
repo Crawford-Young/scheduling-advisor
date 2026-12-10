@@ -148,6 +148,14 @@ describe('google-calendar actions', () => {
         scope: 'openid email profile',
       })
     })
+    it('revokes at the e2e fake Google when the test-only root is set', async () => {
+      vi.stubEnv('E2E_GOOGLE_API_ROOT', 'http://127.0.0.1:4794/')
+      mockFindFirst.mockResolvedValue({ refresh_token: encryptToken('rt'), scope: 'openid' })
+      await disconnectGoogleCalendar()
+      const [request] = mockFetch.mock.calls[0]! as [Request]
+      expect(request.url).toBe('http://127.0.0.1:4794/revoke')
+      vi.unstubAllEnvs()
+    })
     it('strips the import read scopes too, so a disconnect stops import', async () => {
       mockFindFirst.mockResolvedValue({
         refresh_token: encryptToken('rt'),

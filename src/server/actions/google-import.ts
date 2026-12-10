@@ -3,20 +3,28 @@ import { revalidatePath } from 'next/cache'
 import { auth } from '@/auth'
 import {
   restoreImportSchema,
+  selectImportCalendarSchema,
   type GoogleImportActionError,
+  type RefreshCalendarsResult,
   type RestoreImportResult,
+  type SelectImportCalendarResult,
   type SyncNowResult,
 } from '@/lib/google-import'
 import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
-import { restoreImport } from '@/server/google-import/manage'
+import {
+  refreshImportCalendars,
+  restoreImport,
+  setImportCalendarSelected,
+} from '@/server/google-import/manage'
 import { syncUserCalendars } from '@/server/google-import/runs'
+import { CalendarNotConnectedError } from '@/server/services/errors'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function and no export takes a userId;
-// the client supplies at most a calendar id, parsed by a strict schema, so an
-// extra key such as a user id is refused. The cores (src/server/google-import,
+// the client supplies at most a calendar id (and, to pick one, a boolean),
+// parsed by a strict schema, so an extra key such as a user id is refused. The cores (src/server/google-import,
 // plain server-only) scope every statement to the session user, so another
 // person's calendar id matches nothing. Rate-limited, failing OPEN: not a Cy,
 // AI or money path. Logs carry the user id and an error's class name only,
@@ -62,6 +70,61 @@ export async function restoreGoogleImport(input: unknown): Promise<RestoreImport
   } catch (err) {
     logger.error({ userId: who.userId, errorName: errorName(err) }, 'Google import restore failed')
     return { error: 'Restore failed, try again', code: 'failed' }
+  }
+  revalidatePath('/settings')
+  return { data: null }
+}
+
+/**
+ * Refreshes the caller's Google calendar list into the picker: a new primary
+ * calendar is pre-selected, every other new one is not, and a known one keeps
+ * the caller's choice. `not_connected` when the grant lacks the import scopes.
+ */
+export async function refreshGoogleImportCalendars(): Promise<RefreshCalendarsResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  let calendars: number
+  try {
+    calendars = await refreshImportCalendars(who.userId, new Date())
+  } catch (err) {
+    if (err instanceof CalendarNotConnectedError) {
+      return { error: 'Allow import from Google Calendar first', code: 'not_connected' }
+    }
+    logger.error(
+      { userId: who.userId, errorName: errorName(err) },
+      'Google import calendar refresh failed',
+    )
+    return { error: 'Could not load your calendars, try again', code: 'failed' }
+  }
+  revalidatePath('/settings')
+  return { data: { calendars } }
+}
+
+/**
+ * Picks or unpicks one of the caller's calendars. Deselect keeps every
+ * imported row; reselect never brings back what the caller deleted or what the
+ * first sync matched to their own event (docs/agents/google-import.md).
+ */
+export async function setGoogleImportCalendarSelected(
+  input: unknown,
+): Promise<SelectImportCalendarResult> {
+  const who = await caller()
+  if ('error' in who) return who
+  const parsed = selectImportCalendarSchema.safeParse(input)
+  if (!parsed.success) return { error: 'Choose a calendar', code: 'invalid' }
+  try {
+    await setImportCalendarSelected(
+      who.userId,
+      parsed.data.calendarId,
+      parsed.data.selected,
+      new Date(),
+    )
+  } catch (err) {
+    logger.error(
+      { userId: who.userId, errorName: errorName(err) },
+      'Google import calendar select failed',
+    )
+    return { error: 'Could not save your choice, try again', code: 'failed' }
   }
   revalidatePath('/settings')
   return { data: null }

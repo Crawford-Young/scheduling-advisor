@@ -11,14 +11,24 @@ const mockLimit = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/redis', () => ({ ratelimit: { limit: mockLimit } }))
 const runs = vi.hoisted(() => ({ syncUserCalendars: vi.fn() }))
 vi.mock('@/server/google-import/runs', () => runs)
-const manage = vi.hoisted(() => ({ restoreImport: vi.fn() }))
+const manage = vi.hoisted(() => ({
+  restoreImport: vi.fn(),
+  refreshImportCalendars: vi.fn(),
+  setImportCalendarSelected: vi.fn(),
+}))
 vi.mock('@/server/google-import/manage', () => manage)
 const logger = vi.hoisted(() => ({ info: vi.fn(), error: vi.fn() }))
 vi.mock('@/lib/logger', () => ({ logger }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 
 import { revalidatePath } from 'next/cache'
-import { restoreGoogleImport, syncGoogleImportNow } from '@/server/actions/google-import'
+import {
+  refreshGoogleImportCalendars,
+  restoreGoogleImport,
+  setGoogleImportCalendarSelected,
+  syncGoogleImportNow,
+} from '@/server/actions/google-import'
+import { CalendarNotConnectedError } from '@/server/services/errors'
 
 const CAL = 'person@example.com'
 const TALLY = { synced: 2, failed: 0, skipped: 1, lostLease: 0 }
@@ -29,6 +39,8 @@ beforeEach(() => {
   mockLimit.mockResolvedValue({ success: true })
   runs.syncUserCalendars.mockResolvedValue(TALLY)
   manage.restoreImport.mockResolvedValue(undefined)
+  manage.refreshImportCalendars.mockResolvedValue(3)
+  manage.setImportCalendarSelected.mockResolvedValue(undefined)
 })
 
 describe('syncGoogleImportNow', () => {
@@ -108,6 +120,83 @@ describe('restoreGoogleImport', () => {
     expect(logger.error).toHaveBeenCalledWith(
       { userId: 'u1', errorName: 'TypeError' },
       'Google import restore failed',
+    )
+  })
+})
+
+describe('refreshGoogleImportCalendars', () => {
+  it("refreshes the session user's calendar list and says how many Google listed", async () => {
+    expect(await refreshGoogleImportCalendars()).toEqual({ data: { calendars: 3 } })
+    expect(manage.refreshImportCalendars).toHaveBeenCalledWith('u1', expect.any(Date))
+    expect(mockLimit).toHaveBeenCalledWith('u1')
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it('refuses a signed-out caller and one over the rate limit', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'unauthorized' })
+    mockLimit.mockResolvedValueOnce({ success: false })
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'rate_limited' })
+    expect(manage.refreshImportCalendars).not.toHaveBeenCalled()
+  })
+
+  it('answers not_connected when the grant lacks the import scopes', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(new CalendarNotConnectedError())
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'not_connected' })
+  })
+
+  it('answers failed on any other error, logging only the error name', async () => {
+    manage.refreshImportCalendars.mockRejectedValueOnce(
+      Object.assign(new Error(`params: ${CAL}`), { name: 'GaxiosError' }),
+    )
+    expect(await refreshGoogleImportCalendars()).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'GaxiosError' },
+      'Google import calendar refresh failed',
+    )
+    expect(JSON.stringify(logger.error.mock.calls)).not.toContain(CAL)
+  })
+})
+
+describe('setGoogleImportCalendarSelected', () => {
+  it.each([true, false])("sets selected = %s on the session user's calendar", async (selected) => {
+    expect(await setGoogleImportCalendarSelected({ calendarId: CAL, selected })).toEqual({
+      data: null,
+    })
+    expect(manage.setImportCalendarSelected).toHaveBeenCalledWith(
+      'u1',
+      CAL,
+      selected,
+      expect.any(Date),
+    )
+    expect(revalidatePath).toHaveBeenCalledWith('/settings')
+  })
+
+  it.each([
+    ['no object', undefined],
+    ['a missing flag', { calendarId: CAL }],
+    ["Google's primary alias", { calendarId: 'primary', selected: true }],
+    ['an extra key such as a user id', { calendarId: CAL, selected: true, userId: 'u2' }],
+  ])('refuses %s', async (_label, input) => {
+    expect(await setGoogleImportCalendarSelected(input)).toMatchObject({ code: 'invalid' })
+    expect(manage.setImportCalendarSelected).not.toHaveBeenCalled()
+  })
+
+  it('refuses a signed-out caller', async () => {
+    mockAuth.mockResolvedValueOnce(null)
+    expect(
+      await setGoogleImportCalendarSelected({ calendarId: CAL, selected: true }),
+    ).toMatchObject({ code: 'unauthorized' })
+  })
+
+  it('answers failed when the write throws, logging only the error name', async () => {
+    manage.setImportCalendarSelected.mockRejectedValueOnce(new TypeError(`params: ${CAL}`))
+    expect(
+      await setGoogleImportCalendarSelected({ calendarId: CAL, selected: false }),
+    ).toMatchObject({ code: 'failed' })
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: 'u1', errorName: 'TypeError' },
+      'Google import calendar select failed',
     )
   })
 })
