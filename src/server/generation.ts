@@ -9,7 +9,7 @@
 // A4) may call in.
 import { db } from '@/db'
 import { events, eventSeries } from '@/db/schema'
-import { and, eq, gte, lt } from 'drizzle-orm'
+import { and, eq, gte, lt, or } from 'drizzle-orm'
 import { logger } from '@/lib/logger'
 import { parseStoredDetails } from '@/lib/schemas/detail-blocks'
 import {
@@ -37,7 +37,9 @@ export interface GenerationOptions {
    * and the read below both look past `now`, so that occurrence is neither
    * removed nor seen, and the new rule's slot later the same day would land
    * beside it. Any status counts: a series holds one occurrence a day, done or
-   * not. Off for the sweep, whose mark already covers the day.
+   * not. An all-day one that began before that day and is still under way
+   * holds its own span instead (#301). Off for the sweep, whose mark already
+   * covers the day.
    */
   readonly skipStartedDay?: boolean
 }
@@ -101,19 +103,31 @@ export async function generateEventsForSeries(
     }
   }
   if (options.skipStartedDay === true) {
+    // An all-day occurrence saved in another zone can start before the series'
+    // local midnight and still be under way when the window opens (#301): it
+    // is read too, and holds its own span rather than a local day.
+    const dayStart = localDayStart(series.timeZone, window.from)
     const startedRows = await db
-      .select({ startAt: events.startAt })
+      .select({ startAt: events.startAt, endAt: events.endAt })
       .from(events)
       .where(
         and(
           eq(events.userId, series.userId),
           eq(events.seriesId, series.id),
-          gte(events.startAt, localDayStart(series.timeZone, window.from)),
           lt(events.startAt, window.from),
+          or(
+            gte(events.startAt, dayStart),
+            and(eq(events.allDay, true), gte(events.endAt, window.from)),
+          ),
         ),
       )
     for (const row of startedRows) {
-      if (row.startAt !== null) keptStartAts.push(row.startAt)
+      if (row.startAt === null) continue
+      if (row.startAt.getTime() < dayStart.getTime() && row.endAt !== null) {
+        keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
+      } else {
+        keptStartAts.push(row.startAt)
+      }
     }
   }
 
