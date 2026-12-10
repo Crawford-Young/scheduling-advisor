@@ -120,6 +120,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
   defineTool({
     ...READ_TOOL,
     name: 'get_schedule',
+    listsSchedule: true,
     title: 'Get schedule',
     description: `Lists the person's timed events that start on the local dates from to to (both included, at most ${MAX_SCHEDULE_DAYS} days), in start order. The dates are read in ${ZONE_RULE}. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',
@@ -150,6 +151,7 @@ export const READ_TOOLS: readonly McpTool[] = Object.freeze([
   defineTool({
     ...READ_TOOL,
     name: 'search_events',
+    listsSchedule: true,
     title: 'Search events',
     description: `Finds the person's events whose title, description or location contains query (any letter case, at most ${SEARCH_QUERY_MAX_LENGTH} characters), nearest upcoming first, as summaries; get_event reads the rest of one. ${PAGE_RULE} ${UNTRUSTED_REMINDER}`,
     scope: 'cybond.read',

@@ -161,7 +161,9 @@ describe('PrivacyPage', () => {
     render(<PrivacyPage />)
     const used = bullet('How it is used.')
     expect(used).toMatch(/copying events from the calendars you picked into your Cybond calendar/i)
-    expect(used).toMatch(/when you open your calendar or Cy reads your schedule/i)
+    expect(used).toMatch(
+      /when you open your calendar, or Cy or an app you connected reads your\s+schedule, and the last sync is more than an hour old/i,
+    )
     expect(used).toMatch(
       /when you first load the calendar list and it picks your primary calendar/i,
     )
