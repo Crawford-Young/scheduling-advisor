@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
 import { ChatMessagesPanel } from './chat-messages-panel'
 import { APICallError, type UIMessage } from 'ai'
+import { MAX_CHAT_MESSAGE_LENGTH } from '@/lib/schemas/chat'
 
 // ai@7 UIMessage builders — messages are `parts` arrays, not a flat `content`
 // string, and tool calls are `tool-<name>` parts gated on `state`.
@@ -376,6 +377,26 @@ describe('ChatMessagesPanel', () => {
       }
     })
 
+    // #422: an expired session (401) cannot be retried either; a reload sends
+    // the signed-out person through sign-in.
+    it('offers a reload to sign in, not Retry, after a 401', () => {
+      const reload = vi.spyOn(window.location, 'reload').mockImplementation(() => {})
+      const onRetry = vi.fn()
+      try {
+        render(
+          <ChatMessagesPanel messages={[]} {...noopFns} error={httpError(401)} onRetry={onRetry} />,
+        )
+        expect(screen.getByRole('alert')).toHaveTextContent('You are signed out.')
+        expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Reload to continue' })).not.toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Reload to sign in' }))
+        expect(reload).toHaveBeenCalledTimes(1)
+        expect(onRetry).not.toHaveBeenCalled()
+      } finally {
+        reload.mockRestore()
+      }
+    })
+
     it.each([
       ['a 429', httpError(429)],
       ['a 500', httpError(500)],
@@ -491,6 +512,60 @@ describe('ChatMessagesPanel', () => {
           />
         </main>,
       )
+      expect(await axe(document.body)).toHaveNoViolations()
+    })
+  })
+
+  // #422: the composer stops at the length /api/chat accepts, so typed text
+  // is never lost to a 400.
+  describe('composer length limit', () => {
+    const COUNTER_FROM_RATIO = 0.9
+    const COUNTER_FROM = MAX_CHAT_MESSAGE_LENGTH * COUNTER_FROM_RATIO
+    const composer = (): HTMLElement => screen.getByRole('textbox', { name: 'Message Cy' })
+    const withInput = (length: number): React.JSX.Element => (
+      <main>
+        <ChatMessagesPanel messages={[]} {...noopFns} input={'a'.repeat(length)} />
+      </main>
+    )
+
+    it("caps the composer at the route's own message length", () => {
+      render(withInput(0))
+      expect(composer()).toHaveAttribute('maxlength', String(MAX_CHAT_MESSAGE_LENGTH))
+    })
+
+    it('shows no counter, and announces nothing, below 90% of the limit', () => {
+      render(withInput(COUNTER_FROM - 1))
+      expect(screen.queryByText(/\/ 50,000/)).not.toBeInTheDocument()
+      expect(screen.getByRole('status')).toBeEmptyDOMElement()
+      expect(composer()).not.toHaveAttribute('aria-describedby')
+    })
+
+    it('shows the count against the limit from 90% on, described on the composer', () => {
+      render(withInput(COUNTER_FROM))
+      const counter = screen.getByText('45,000 / 50,000')
+      expect(counter).toHaveClass('text-muted-foreground')
+      expect(composer()).toHaveAttribute('aria-describedby', counter.id)
+    })
+
+    it('announces politely that the limit is near, once, not on every keystroke', () => {
+      const { rerender } = render(withInput(COUNTER_FROM))
+      const status = screen.getByRole('status')
+      expect(status).toHaveAttribute('aria-live', 'polite')
+      expect(status).toHaveTextContent('Approaching the 50,000 character limit.')
+      rerender(withInput(COUNTER_FROM + 1))
+      expect(screen.getByRole('status')).toBe(status)
+      expect(status).toHaveTextContent('Approaching the 50,000 character limit.')
+    })
+
+    it('marks and announces the limit once it is reached', () => {
+      render(withInput(MAX_CHAT_MESSAGE_LENGTH))
+      expect(screen.getByText('50,000 / 50,000')).toHaveClass('text-destructive-text')
+      expect(screen.getByRole('status')).toHaveTextContent('Character limit reached.')
+    })
+
+    it('has no axe violations with the counter showing', async () => {
+      render(withInput(MAX_CHAT_MESSAGE_LENGTH))
+      expect(screen.getByText('50,000 / 50,000')).toBeInTheDocument()
       expect(await axe(document.body)).toHaveNoViolations()
     })
   })
