@@ -100,15 +100,30 @@ function apiRoutes(): string[] {
 /** Request paths for the Auth.js catch-all: the actions a signed-out browser really calls. */
 const AUTH_ACTIONS = ['session', 'csrf', 'providers', 'signin/google', 'callback/google', 'signout']
 
+/**
+ * A dynamic segment can take an exempt name, so its samples include every
+ * exemption's spelling: a future `/api/[x]` is then reached as `/api/mcp` or
+ * `/api/client-errors` and reported, rather than only as a harmless sample.
+ */
+const SEGMENT_SAMPLES = [
+  'sample',
+  '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c',
+  'mcp',
+  'client-errors',
+  'health',
+  'auth-x',
+]
+const CATCH_ALL_SAMPLES = [...SEGMENT_SAMPLES, 'sample/deeper', 'oauth/x', 'cron/x', 'auth/x']
+
 /** Real request paths for a route: each dynamic segment gets sample values. */
 function samplePaths(route: string): string[] {
   let paths = ['']
   for (const segment of route.split('/').filter((part) => part !== '')) {
     let values: readonly string[]
     if (segment === '[...nextauth]') values = AUTH_ACTIONS
-    else if (/^\[\[\.\.\..+\]\]$/.test(segment)) values = ['', 'sample', 'sample/deeper']
-    else if (/^\[\.\.\..+\]$/.test(segment)) values = ['sample', 'sample/deeper']
-    else if (/^\[.+\]$/.test(segment)) values = ['sample', '7d1f0c2e-4b8a-4e7a-9c3b-2f6d5e4a1b0c']
+    else if (/^\[\[\.\.\..+\]\]$/.test(segment)) values = ['', ...CATCH_ALL_SAMPLES]
+    else if (/^\[\.\.\..+\]$/.test(segment)) values = CATCH_ALL_SAMPLES
+    else if (/^\[.+\]$/.test(segment)) values = SEGMENT_SAMPLES
     else values = [segment]
     paths = paths.flatMap((prefix) =>
       values.map((value) => (value === '' ? prefix : `${prefix}/${value}`)),
@@ -206,6 +221,9 @@ describe('API auth gate', () => {
     '/api/oauth/new-endpoint',
     '/api/auth-extras',
     '/api/auth-extras/[id]',
+    '/api/[slug]',
+    '/api/[...rest]',
+    '/api/[[...rest]]',
   ])('reports the unlisted route %s, which a signed-out request would reach', async (route) => {
     expect(EXEMPT[route]).toBeUndefined()
     const problems = await gateProblems(route)

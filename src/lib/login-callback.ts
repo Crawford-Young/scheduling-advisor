@@ -56,7 +56,9 @@ export function loginCallbackTarget(raw: string | readonly string[] | undefined)
   if (pathname.split('/').some((segment) => DOT_SEGMENT.test(segment))) {
     return DEFAULT_LOGIN_REDIRECT
   }
-  if (NON_PAGE_ROOTS.some((root) => isUnder(pathname, root))) return DEFAULT_LOGIN_REDIRECT
+  // Case-blind, so `/API/...` or `/Login` is refused too, whatever the router does with it.
+  const folded = pathname.toLowerCase()
+  if (NON_PAGE_ROOTS.some((root) => isUnder(folded, root))) return DEFAULT_LOGIN_REDIRECT
   return raw
 }
 

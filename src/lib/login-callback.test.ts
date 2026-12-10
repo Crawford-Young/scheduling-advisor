@@ -94,6 +94,8 @@ describe('loginCallbackTarget', () => {
     ['the Auth.js sign-out route', '/api/auth/signout'],
     ['the API root', '/api'],
     ['the login page', '/login'],
+    ['an API route in another case', '/API/auth/signout'],
+    ['the login page in another case', '/Login'],
     ['the login page with its own callback', '/login?callbackUrl=%2Fcalendar'],
     ['a path under the login page', '/login/again'],
   ])('refuses %s and falls back to the home page', (_name, raw) => {
