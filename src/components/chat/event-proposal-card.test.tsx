@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { describe, expect, it, vi, beforeEach, afterEach, afterAll } from 'vitest'
 import { axe } from 'jest-axe'
 import { EventProposalCard } from './event-proposal-card'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
@@ -675,5 +675,51 @@ describe('EventProposalCard', () => {
       )
       expect(screen.getByRole('button', { name: /add anyway/i })).toBeInTheDocument()
     })
+  })
+})
+
+// #379: a recurring proposal stores its slot's wall-clock length (#294 rule).
+describe('EventProposalCard — series length on a DST night (#379)', () => {
+  const ORIGINAL_TZ = process.env['TZ']
+
+  beforeEach(() => {
+    process.env['TZ'] = 'America/New_York'
+    createSeriesMock.mockReset()
+    createSeriesMock.mockResolvedValue({
+      data: { id: 'series-1', title: 'Standup' },
+    } as CreateSeriesResult)
+  })
+
+  afterEach(() => {
+    process.env['TZ'] = 'America/New_York'
+  })
+
+  afterAll(() => {
+    if (ORIGINAL_TZ === undefined) delete process.env['TZ']
+    else process.env['TZ'] = ORIGINAL_TZ
+  })
+
+  async function storedDuration(date: string, start: string, end: string): Promise<unknown> {
+    render(
+      <EventProposalCard
+        {...baseProps()}
+        date={date}
+        start={start}
+        end={end}
+        dayRange={localDayRange(date)}
+        recurrence="daily"
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /confirm/i }))
+    await waitFor(() => expect(createSeriesMock).toHaveBeenCalled())
+    return (createSeriesMock.mock.calls[0]![0] as { durationMin: unknown }).durationMin
+  }
+
+  it('stores 60 for 01:00-02:00 on a fall-back night, not the 120 real minutes', async () => {
+    expect(await storedDuration('2026-11-01', '01:00', '02:00')).toBe(60)
+  })
+
+  it('stores 120 for 01:00-03:00 across a spring-forward, not the 60 real minutes', async () => {
+    expect(await storedDuration('2026-03-08', '01:00', '03:00')).toBe(120)
   })
 })

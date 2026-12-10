@@ -303,6 +303,35 @@ export function wallClockToUtc(
   return new Date(gapEnd)
 }
 
+// A slot's end (#370): its wall-clock start plus `durationMin` minutes, resolved
+// through `wallClockToUtc` like the start, so a slot that itself spans a DST
+// change ends at the right local time (01:00 + 120 min is 03:00 on both change
+// nights). The wall-clock sum may roll into the next local day. When a gap
+// collapses a short slot onto its start, the end keeps the real length.
+function slotEnd(
+  timeZone: string,
+  day: { year: number; month: number; day: number },
+  hour: number,
+  minute: number,
+  durationMin: number,
+  start: Date,
+): Date {
+  const wall = new Date(Date.UTC(day.year, day.month, day.day, hour, minute + durationMin))
+  const end = wallClockToUtc(
+    timeZone,
+    wall.getUTCFullYear(),
+    wall.getUTCMonth(),
+    wall.getUTCDate(),
+    wall.getUTCHours(),
+    wall.getUTCMinutes(),
+    0,
+    0,
+  )
+  return end.getTime() > start.getTime()
+    ? end
+    : new Date(start.getTime() + durationMin * MS_PER_MINUTE)
+}
+
 // Weekday (0 = Sunday) of a local calendar date — Date.UTC as a pure calendar proxy.
 export function localWeekday(year: number, month: number, day: number): number {
   return new Date(Date.UTC(year, month, day)).getUTCDay()
@@ -431,7 +460,7 @@ export function generateSeriesSeeds(args: GenerateSeriesSeedsArgs): GeneratedEve
           remindMinutesBefore: series.remindMinutesBefore,
           details: series.details,
           startAt: slotStart,
-          endAt: new Date(t + series.durationMin * MS_PER_MINUTE),
+          endAt: slotEnd(timeZone, cursor, hour, minute, series.durationMin, slotStart),
         })
       }
     }

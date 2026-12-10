@@ -11,6 +11,7 @@ import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
+import { localWallClockMinutes } from '@/components/forms/event-form-submit'
 import {
   ACCEPTED_BADGE_CLASS,
   CONFIRM_BUTTON_CLASS,
@@ -87,7 +88,6 @@ function buildRecurrenceSummary(
 // freq's rule shape).
 
 const MINUTES_PER_HOUR = 60
-const MS_PER_MINUTE = 60 * 1000
 // A local `YYYY-MM-DD` `until` date's END OF DAY, inclusive — the series stops
 // generating occurrences after this local instant.
 const UNTIL_END_HOUR = 23
@@ -297,7 +297,7 @@ export function EventProposalCard({
                 ...(recurrenceCount !== undefined && { recurrenceCount }),
               },
               anchorStart,
-              (anchorEnd.getTime() - anchorStart.getTime()) / MS_PER_MINUTE,
+              localWallClockMinutes(anchorStart.toISOString(), anchorEnd.toISOString()),
             ),
           )
         : await createEvent({
