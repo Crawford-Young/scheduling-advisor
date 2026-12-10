@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DueReminder } from '@/lib/session-reminders'
 import { REMINDER_DISMISSALS_KEY } from '@/lib/reminder-dismissals'
 
@@ -53,6 +53,10 @@ beforeEach(() => {
   window.localStorage.clear()
   pathname = '/calendar'
   fetchDueReminders.mockResolvedValue([reminder()])
+})
+
+afterEach(() => {
+  vi.useRealTimers()
 })
 
 describe('SessionReminders', () => {
@@ -165,6 +169,121 @@ describe('SessionReminders', () => {
     ])
     render(<SessionReminders />)
     expect(await screen.findByText(/^Started at /)).toBeInTheDocument()
+  })
+
+  it('leaves focus to the destination after a keyboard Open session', async () => {
+    fetchDueReminders.mockResolvedValue([
+      reminder(),
+      reminder({ id: 'event-2', title: 'Mobility' }),
+    ])
+    const main = addMain()
+    try {
+      render(<SessionReminders />)
+      await screen.findByText('Strength')
+      const link = openLink()
+      link.addEventListener('click', (e) => e.preventDefault())
+      link.focus()
+      await userEvent.keyboard('{Enter}')
+      const next = screen.getByRole('button', { name: 'Dismiss reminder: Mobility' })
+      expect(next).not.toHaveFocus()
+      expect(main).not.toHaveFocus()
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('keeps focus off body when the opened session is the page already showing', async () => {
+    pathname = '/sessions/event-1'
+    const main = addMain()
+    try {
+      render(<SessionReminders />)
+      await screen.findByText('Strength')
+      const link = openLink()
+      link.addEventListener('click', (e) => e.preventDefault())
+      link.focus()
+      await userEvent.keyboard('{Enter}')
+      expect(screen.queryByText('Strength')).toBeNull()
+      expect(main).toHaveFocus()
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('moves focus to main when a route change to a data-no-fab page hides the card', async () => {
+    const main = addMain()
+    const chat = document.createElement('div')
+    try {
+      const { rerender } = render(<SessionReminders />)
+      const dismiss = await screen.findByRole('button', { name: 'Dismiss reminder: Strength' })
+      dismiss.focus()
+      chat.setAttribute('data-no-fab', '')
+      main.appendChild(chat)
+      pathname = '/chat/conversation-1'
+      rerender(<SessionReminders />)
+      expect(main).toHaveFocus()
+      expect(main).toHaveAttribute('tabindex', '-1')
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('leaves focus alone on a data-no-fab route when it is outside the card', async () => {
+    const main = addMain()
+    const outside = document.createElement('button')
+    main.appendChild(outside)
+    main.setAttribute('data-no-fab', '')
+    try {
+      const { rerender } = render(<SessionReminders />)
+      await screen.findByText('Strength')
+      outside.focus()
+      pathname = '/chat'
+      rerender(<SessionReminders />)
+      expect(outside).toHaveFocus()
+    } finally {
+      main.remove()
+    }
+  })
+
+  it('flips Starts at to Started at when the start time arrives, with no re-fetch', async () => {
+    vi.useFakeTimers()
+    const lead = 2 * 60_000
+    fetchDueReminders.mockResolvedValue([
+      reminder({ startAt: new Date(Date.now() + lead).toISOString() }),
+    ])
+    render(<SessionReminders />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByText(/^Starts at /)).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(lead - 1)
+    })
+    expect(screen.getByText(/^Starts at /)).toBeInTheDocument()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1)
+    })
+    expect(screen.getByText(/^Started at /)).toBeInTheDocument()
+    expect(fetchDueReminders).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears the start timer on unmount, and sets none for a started event', async () => {
+    vi.useFakeTimers()
+    const { unmount } = render(<SessionReminders />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(vi.getTimerCount()).toBe(1)
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
+    fetchDueReminders.mockResolvedValue([
+      reminder({ startAt: new Date(Date.now() - 60_000).toISOString() }),
+    ])
+    render(<SessionReminders />)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(screen.getByText(/^Started at /)).toBeInTheDocument()
+    expect(vi.getTimerCount()).toBe(0)
   })
 
   it('hides a dismissed reminder and remembers it on this device', async () => {
