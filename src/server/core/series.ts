@@ -751,8 +751,9 @@ export async function deleteSeriesFor(
     // Either mode can meet an import sync in a deadlock (#494): the sync locks
     // event rows, then needs a KEY SHARE on their series row, which this write
     // holds while it waits on those rows. Postgres aborts one of the two; when
-    // it is this one, its transaction rolled back and nothing was deleted. The
-    // name only: a driver error holds the statement and its bound values.
+    // it is this one, its transaction rolled back (unless the reply was lost
+    // after a commit, when a retry finds nothing to delete). The name only: a
+    // driver error holds the statement and its bound values.
     logger.error({ userId, seriesId: id, errorName: errorName(err) }, 'Series delete failed')
     return { error: SERIES_DELETE_FAILED }
   }
