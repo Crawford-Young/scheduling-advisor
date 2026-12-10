@@ -11,7 +11,7 @@ import { computeUntilFromCount } from '@/lib/chat/proposal-until'
 import { overlapsFixed } from '@/lib/chat/overlaps-fixed'
 import { WEEKDAY_ORDER, type DayOfWeek, type RecurrenceFrequency } from '@/lib/chat/weekdays'
 import { cn } from '@/lib/utils'
-import { localWallClockMinutes } from '@/components/forms/event-form-submit'
+import { localWallClockMinutes } from '@/lib/local-wall-clock'
 import {
   ACCEPTED_BADGE_CLASS,
   CONFIRM_BUTTON_CLASS,

@@ -1,7 +1,7 @@
 import * as React from 'react'
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi, beforeEach, beforeAll, afterAll } from 'vitest'
+import { describe, expect, it, vi, beforeEach, beforeAll, afterAll, afterEach } from 'vitest'
 import {
   useEventActions,
   useSeriesActions,
@@ -1103,5 +1103,60 @@ describe('useSeriesActions', () => {
     await user.click(screen.getByRole('button', { name: 'Keep events' }))
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalledWith('Could not delete series'))
     expect(refreshMock).not.toHaveBeenCalled()
+  })
+})
+
+// #393: the series dialog seeds and stores the slot's WALL-CLOCK length. The
+// anchor for a weekly series is today, so on a DST change day the real length
+// differs from the shown one. TZ is America/New_York for this whole file.
+describe('useSeriesActions across a DST change (#393)', () => {
+  beforeEach(() => {
+    updateSeriesMock.mockClear().mockResolvedValue({ data: {} })
+    vi.useFakeTimers({ toFake: ['Date'] })
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  async function seedAndSave(
+    now: string,
+    durationMin: number,
+  ): Promise<{ start: Date; end: Date; payload: Record<string, unknown> }> {
+    vi.setSystemTime(new Date(now))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ startMinutes: 60, durationMin })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    const start = new Date(screen.getByTestId('evt-start').textContent!)
+    const end = new Date(screen.getByTestId('evt-end').textContent!)
+    await user.click(screen.getByRole('button', { name: 'event-save-untouched' }))
+    await waitFor(() => expect(updateSeriesMock).toHaveBeenCalledTimes(1))
+    return { start, end, payload: updateSeriesMock.mock.calls[0]![0] as Record<string, unknown> }
+  }
+
+  it('seeds 01:00 + 120 min as 01:00–03:00 on the spring-forward day and stores 120', async () => {
+    // Sunday 2026-03-08, 10:00 local. 01:00–03:00 is only 60 real minutes.
+    const { start, end, payload } = await seedAndSave('2026-03-08T14:00:00.000Z', 120)
+    expect(start.toISOString()).toBe('2026-03-08T06:00:00.000Z')
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([8, 3, 0])
+    expect(end.toISOString()).toBe('2026-03-08T07:00:00.000Z')
+    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 120 })
+  })
+
+  it('seeds 01:00 + 60 min as 01:00–02:00 on the fall-back day and stores 60', async () => {
+    // Sunday 2026-11-01, 10:00 local. 01:00–02:00 is 120 real minutes.
+    const { start, end, payload } = await seedAndSave('2026-11-01T15:00:00.000Z', 60)
+    expect(start.toISOString()).toBe('2026-11-01T05:00:00.000Z')
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([1, 2, 0])
+    expect(end.toISOString()).toBe('2026-11-01T07:00:00.000Z')
+    expect(payload).toMatchObject({ startMinutes: 60, durationMin: 60 })
+  })
+
+  it('seeds a slot that crosses midnight onto the next local day', async () => {
+    vi.setSystemTime(new Date('2026-07-01T15:00:00.000Z'))
+    const user = userEvent.setup()
+    render(<SeriesHarness series={makeSeries({ startMinutes: 1410, durationMin: 60 })} />)
+    await user.click(screen.getByRole('button', { name: 'edit-series' }))
+    const end = new Date(screen.getByTestId('evt-end').textContent!)
+    expect([end.getDate(), end.getHours(), end.getMinutes()]).toEqual([2, 0, 30])
   })
 })

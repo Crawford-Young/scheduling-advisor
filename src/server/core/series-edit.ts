@@ -49,7 +49,8 @@ function revalidateCalendar(): void {
  * now`, not completed), for the session user only; past and completed
  * occurrences and other series are never touched. A new time travels as a
  * wall-clock shift in the series' zone (9:00 → 10:00 stays 10:00 across DST)
- * plus the edited event's new length, in ONE statement (neon-http has no
+ * plus the edited event's new wall-clock length in that zone (#393: each end
+ * is the row's wall-clock start plus shift plus length), in ONE statement (neon-http has no
  * transactions, so one statement is the only all-or-nothing write); a resize
  * with no shift leaves each start as stored. `fields` are written as given, to
  * those rows and to the series row, and a time change moves the series' rule
@@ -135,7 +136,11 @@ export async function updateSeriesOccurrencesFor(
       if (edited.startAt === null) return { error: NO_TIME }
       const zone = series.timeZone ?? 'UTC'
       const shift = wallClockShiftSeconds(zone, edited.startAt, start)
-      const length = (end.getTime() - start.getTime()) / MS_PER_SECOND
+      // The new length as shown in the series' zone (#393), so every row
+      // ends at the same wall-clock time on a DST night too. An end in a
+      // repeated hour can read at or before its start; that keeps real time.
+      const wallLength = wallClockShiftSeconds(zone, start, end)
+      const length = wallLength > 0 ? wallLength : (end.getTime() - start.getTime()) / MS_PER_SECOND
       const rulePatch = shiftSeriesRule(series, { shiftSeconds: shift, lengthSeconds: length })
       // A monthly or yearly rule cannot follow a move to another day.
       if (rulePatch === null) return { error: SERIES_DAYS_ERROR }
@@ -151,12 +156,12 @@ export async function updateSeriesOccurrencesFor(
       if (shift === 0) {
         // A plain resize never rewrites start_at through AT TIME ZONE: Postgres
         // reads an ambiguous fall-back hour as standard time and would move it.
-        time = { endAt: sql`${events.startAt} + make_interval(secs => ${length})` }
+        // The end is the start's wall clock plus the length, on the wall clock.
+        time = { endAt: wallClockShifted(events.startAt, zone, length) }
       } else {
-        const newStart = wallClockShifted(events.startAt, zone, shift)
         time = {
-          startAt: newStart,
-          endAt: sql`${newStart} + make_interval(secs => ${length})`,
+          startAt: wallClockShifted(events.startAt, zone, shift),
+          endAt: wallClockShifted(events.startAt, zone, shift + length),
           // A moved start re-arms the reminder, as moveEvents and updateEvent do.
           reminderSentAt: null,
         }
