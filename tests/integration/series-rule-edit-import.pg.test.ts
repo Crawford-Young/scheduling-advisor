@@ -442,6 +442,82 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     }
   })
 
+  it('keeps the stamp of a kept row already on the new lead time (#490)', async () => {
+    const seeded = await seedImported('Gym, same lead', `${MASTER}i`)
+    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const [ownFixed] = await db
+      .insert(events)
+      .values({
+        ...planted(seeded.id, 'Fixed itself', 2, {
+          userId: OWNER,
+          status: 'pending',
+          fixed: true,
+        }),
+        remindMinutesBefore: REMIND_10_MIN_BEFORE,
+        reminderSentAt: sentAt,
+      })
+      .returning({ id: events.id })
+    await db.update(events).set({ reminderSentAt: sentAt }).where(eq(events.id, seeded.overrideId))
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      durationMin: NEW_DURATION_MIN,
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(ownFixed!.id)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: sentAt,
+    })
+    // The override's event was on another lead time, so it is re-armed.
+    expect(await reminderOf(seeded.overrideId)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: null,
+    })
+  })
+
+  it('re-arms only the rows whose lead time changes on a reminder-only save (#490)', async () => {
+    const seeded = await seedImported('Gym, reminder only', `${MASTER}j`)
+    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const base = { userId: OWNER, status: 'pending', fixed: false } as const
+    const rows = await db
+      .insert(events)
+      .values([
+        {
+          ...planted(seeded.id, 'Already 10', 2, base),
+          remindMinutesBefore: REMIND_10_MIN_BEFORE,
+          reminderSentAt: sentAt,
+        },
+        {
+          ...planted(seeded.id, 'Was 30', 3, base),
+          remindMinutesBefore: REMIND_30_MIN_BEFORE,
+          reminderSentAt: sentAt,
+        },
+        { ...planted(seeded.id, 'Was off', 4, base), reminderSentAt: sentAt },
+      ])
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(rows[0]!.id)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: sentAt,
+    })
+    expect(await reminderOf(rows[1]!.id)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: null,
+    })
+    expect(await reminderOf(rows[2]!.id)).toEqual({
+      remindMinutesBefore: REMIND_10_MIN_BEFORE,
+      reminderSentAt: null,
+    })
+  })
+
   it('turns the kept rows’ reminder off when the same save turns it off, and no other row', async () => {
     const seeded = await seedImported('Gym, reminder off', `${MASTER}h`)
     // A reminder-only save reaches every upcoming occurrence, the override's event too.
