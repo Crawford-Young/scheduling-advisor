@@ -240,20 +240,30 @@ describe('first sync', () => {
     expect(await eventById(instance!.eventId)).toMatchObject({ title: 'Team sync', seriesId: null })
   })
 
-  it('imports an event once per calendar: a copy linked on another calendar is no match', async () => {
+  it('#377: imports a Google item once per person: a second calendar skips its copy', async () => {
     await addCalendar(OTHER_CAL)
     const dentist = FIRST.filter((i) => i.id === 'dentist0001')
     read.listGoogleEvents.mockResolvedValueOnce(listed(dentist, TOKEN_1))
     await syncGoogleCalendar(OWNER, CAL, NOW)
     read.listGoogleEvents.mockResolvedValueOnce(listed(dentist, TOKEN_1))
-    await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
 
-    const first = await linkOf('dentist0001', CAL)
-    const second = await linkOf('dentist0001', OTHER_CAL)
-    expect(first).toMatchObject({ state: 'active' })
-    expect(second).toMatchObject({ state: 'active' })
-    expect(second!.eventId).not.toBe(first!.eventId)
-    expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(2)
+    expect(await linkOf('dentist0001', CAL)).toMatchObject({ state: 'active' })
+    expect(await linkOf('dentist0001', OTHER_CAL)).toBeUndefined()
+    expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(1)
+  })
+
+  it('#377: a whole calendar listed again in a second calendar adds no row, series or link', async () => {
+    await firstSync()
+    const before = await counts()
+    read.listGoogleInstances.mockClear()
+    await addCalendar(OTHER_CAL)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_1))
+    expect(await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)).toMatchObject({ kind: 'synced' })
+
+    expect(await counts()).toEqual(before)
+    // Its fallback masters are copies too: their instances are never fetched again.
+    expect(read.listGoogleInstances).not.toHaveBeenCalled()
   })
 })
 

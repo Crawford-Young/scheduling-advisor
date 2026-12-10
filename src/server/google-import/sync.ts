@@ -5,7 +5,20 @@
 // reads the state, and sends every write as ONE `db.batch` (neon-http runs it
 // as one transaction, all or nothing). State machine: docs/agents/google-import.md.
 import { randomUUID } from 'node:crypto'
-import { and, eq, gt, gte, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm'
+import {
+  and,
+  eq,
+  gt,
+  gte,
+  inArray,
+  isNull,
+  lt,
+  ne,
+  notExists,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm'
 import type { BatchItem } from 'drizzle-orm/batch'
 import { DrizzleQueryError } from 'drizzle-orm/errors'
 import { db } from '@/db'
@@ -163,7 +176,9 @@ async function readMatches(
           [...starts].map((ms) => new Date(ms)),
         ),
         // Any calendar's link: an event imported from another calendar is not
-        // the person's own, so that calendar's copy is imported here too.
+        // the person's own. A copy of that same Google item never gets here
+        // (`withoutCopies`), so this only keeps a different Google item at the
+        // same title and start from matching it.
         notExists(
           db
             .select({ id: googleEventLinks.id })
@@ -173,6 +188,50 @@ async function readMatches(
       ),
     )
   return new Map(rows.map((row) => [matchKey(row.title, row.startAt!), row.id]))
+}
+
+/**
+ * The listed Google ids (and their masters' ids) that another of the person's
+ * calendars already links, in any state. Google gives an event the same id in
+ * every calendar it sits in, so this is how a second calendar finds its copy.
+ */
+async function readCopies(
+  userId: string,
+  calendarId: string,
+  items: readonly GoogleEvent[],
+): Promise<Set<string>> {
+  const ids = new Set<string>()
+  for (const item of items) {
+    for (const id of [item.id, item.recurringEventId]) if (id != null) ids.add(id)
+  }
+  if (ids.size === 0) return new Set()
+  const rows = await db
+    .select({ googleEventId: googleEventLinks.googleEventId })
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, userId),
+        ne(googleEventLinks.calendarId, calendarId),
+        inArray(googleEventLinks.googleEventId, [...ids]),
+      ),
+    )
+  return new Set(rows.map((row) => row.googleEventId))
+}
+
+/**
+ * One import per Google item per person: an item another calendar already
+ * links is skipped here (never imported twice), as is an instance whose master
+ * is. An item this calendar links itself keeps syncing, so a copy imported
+ * before this rule is never orphaned. The first calendar to import an item owns it.
+ */
+function withoutCopies(
+  items: readonly GoogleEvent[],
+  links: ReadonlyMap<string, LinkRow>,
+  copies: ReadonlySet<string>,
+): GoogleEvent[] {
+  const elsewhere = (id: string | null | undefined): boolean =>
+    id != null && copies.has(id) && !links.has(id)
+  return items.filter((item) => ![item.id, item.recurringEventId].some(elsewhere))
 }
 
 /** The calendar's links and every Cybond row the plan may touch. */
@@ -407,16 +466,18 @@ async function run(
 ): Promise<GoogleImportSummary> {
   const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
   const firstSync = claimed.firstSyncedAt === null
-  const { items, nextSyncToken, fullList } = await listChanges(
-    userId,
-    calendarId,
-    claimed.syncToken,
-    now,
-  )
-  const state = await at('read', async () => ({
-    ...(await readState(userId, calendarId, now)),
-    matches: firstSync ? await readMatches(userId, items, timeZone) : new Map<string, string>(),
-  }))
+  const listedChanges = await listChanges(userId, calendarId, claimed.syncToken, now)
+  const { nextSyncToken, fullList } = listedChanges
+  const { items, ...state } = await at('read', async () => {
+    const stored = await readState(userId, calendarId, now)
+    const copies = await readCopies(userId, calendarId, listedChanges.items)
+    const kept = withoutCopies(listedChanges.items, stored.links, copies)
+    return {
+      ...stored,
+      items: kept,
+      matches: firstSync ? await readMatches(userId, kept, timeZone) : new Map<string, string>(),
+    }
+  })
   const expansions: FetchedExpansion[] = await at('expand', async () => {
     const out: FetchedExpansion[] = []
     for (const expansion of fallbackExpansions(items, state.links, timeZone, now, fullList)) {
@@ -450,7 +511,8 @@ async function run(
   logger.info(
     {
       userId,
-      items: items.length,
+      items: listedChanges.items.length,
+      copies: listedChanges.items.length - items.length,
       expansions: expansions.length,
       links: plan.links.length,
       unknownKinds: plan.unknownKinds,

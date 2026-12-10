@@ -150,6 +150,8 @@ interface Scenario {
   readonly series?: unknown[][]
   readonly occurrences?: unknown[][]
   readonly matches?: unknown[][]
+  /** Google ids another of the person's calendars links. */
+  readonly copies?: unknown[][]
   /** Throws for the first statement that matches. */
   readonly fail?: { readonly on: RegExp; readonly error: Error }
 }
@@ -161,6 +163,7 @@ const TARGET_READ = /^select .* from "google_event_links" inner join "events" /
 const SERIES_READ = /^select .* from "google_event_links" inner join "event_series" /
 const OCCURRENCE_READ = /^select .* from "events" where .*"events"\."series_id" in /
 const MATCH_READ = /^select "id", "title", "start_at" from "events" where /
+const COPY_READ = /^select "google_event_id" from "google_event_links" where /
 const GUARD = /^with "guard" as \(update "google_import_calendars" /
 
 function play(scenario: Scenario): void {
@@ -178,6 +181,7 @@ function play(scenario: Scenario): void {
     if (SERIES_READ.test(call.sql)) return scenario.series ?? []
     if (OCCURRENCE_READ.test(call.sql)) return scenario.occurrences ?? []
     if (MATCH_READ.test(call.sql)) return scenario.matches ?? []
+    if (COPY_READ.test(call.sql)) return scenario.copies ?? []
     if (GUARD.test(call.sql)) return [[1]]
     return []
   }
@@ -662,6 +666,62 @@ describe('the state read', () => {
     })
     expect(state.events.get(EVENT)).toMatchObject({ id: EVENT, status: 'pending', fixed: false })
     expect(callsMatching(/^update "events"/)).toHaveLength(1)
+  })
+})
+
+describe('the same Google item in two calendars', () => {
+  const GYM_OVERRIDE: GoogleEvent = {
+    ...FALLBACK_INSTANCE,
+    id: 'gym_20260107T140000Z',
+    recurringEventId: 'gym',
+  }
+
+  it('skips an item another of the person’s calendars links, with its master’s instances', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST, DAILY_MASTER, GYM_OVERRIDE]))
+    play({ claimed: FIRST_RUN, copies: [['dentist'], ['gym']] })
+
+    const outcome = await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(outcome).toEqual({ kind: 'synced', summary: EMPTY_SUMMARY })
+    const [copy] = callsMatching(COPY_READ)
+    expect(shape(copy!.sql)).toBe(
+      'select "google_event_id" from "google_event_links" where ("google_event_links"."user_id" = ?' +
+        ' and "google_event_links"."calendar_id" <> ?' +
+        ' and "google_event_links"."google_event_id" in (?, ?, ?))',
+    )
+    expect(copy!.params).toEqual([USER, CAL, 'dentist', 'gym', 'gym_20260107T140000Z'])
+    // Nothing is imported, matched or linked for a copy: the other calendar owns it.
+    expect(vi.mocked(planSync).mock.calls[0]![0].items).toEqual([])
+    expect(callsMatching(MATCH_READ)).toEqual([])
+    expect(callsMatching(/^insert into /)).toEqual([])
+    expect(logger.info).toHaveBeenCalledWith(
+      expect.objectContaining({ userId: USER, items: 3, copies: 3 }),
+      'Google calendar synced',
+    )
+  })
+
+  it('keeps syncing an item, or a master’s instance, this calendar already links', async () => {
+    read.listGoogleEvents.mockResolvedValueOnce(listed([DENTIST, GYM_OVERRIDE]))
+    play({
+      links: [
+        ['dentist', 'event', 'active', EVENT, null, null, null, '"old"', '[]', null],
+        ['gym', 'series', 'active', null, SERIES, null, null, '"gym"', '[]', null],
+      ],
+      copies: [['dentist'], ['gym']],
+    })
+
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(vi.mocked(planSync).mock.calls[0]![0].items.map((item) => item.id)).toEqual([
+      'dentist',
+      'gym_20260107T140000Z',
+    ])
+  })
+
+  it('sends no copy read when the list is empty', async () => {
+    await syncGoogleCalendar(USER, CAL, NOW)
+
+    expect(callsMatching(COPY_READ)).toEqual([])
   })
 })
 
