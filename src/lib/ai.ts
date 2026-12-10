@@ -9,6 +9,6 @@ const anthropic = createAnthropic({ apiKey: env.ANTHROPIC_API_KEY })
 // token counts surface on usage.inputTokenDetails, so weighted billing keeps
 // working without an opt-in flag.
 export const tierModels = {
-  sonnet: anthropic('claude-sonnet-4-6'),
+  sonnet: anthropic('claude-sonnet-5-5'),
   opus: anthropic('claude-opus-4-8'),
 } as const

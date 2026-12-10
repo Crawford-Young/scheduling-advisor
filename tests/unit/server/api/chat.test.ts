@@ -373,6 +373,87 @@ describe('POST /api/chat', () => {
     )
   })
 
+  // #275: a refusal (Anthropic stop_reason 'refusal', the AI SDK's finish reason
+  // 'content-filter') is no answer, even when text streamed before the decline.
+  describe('a refused turn', () => {
+    async function endRefused(): Promise<void> {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      mockInsertValues.mockClear()
+      await args.onEnd!({
+        finishReason: 'content-filter',
+        responseMessages: [{ role: 'assistant', content: [{ type: 'text', text: 'Sure, fir' }] }],
+        usage: {
+          inputTokenDetails: { noCacheTokens: 1000, cacheReadTokens: 800, cacheWriteTokens: 0 },
+          outputTokens: 200,
+        },
+      } as never)
+    }
+
+    it('stores no assistant row, not even the text before the decline', async () => {
+      await endRefused()
+      expect(mockInsertValues).not.toHaveBeenCalled()
+    })
+
+    it('logs the refusal with its tier', async () => {
+      await endRefused()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationId: CONVO_ID, tier: 'sonnet' }),
+        'chat turn refused',
+      )
+    })
+
+    // Owner ruling (#275): a refused turn charges the user nothing.
+    it('deducts no tokens', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      await endRefused()
+      expect(deductTokens).not.toHaveBeenCalled()
+    })
+
+    it('still logs the usage it reported, as our cost', async () => {
+      await endRefused()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ weighted: 1280, tier: 'sonnet', refused: true }),
+        'chat token usage',
+      )
+    })
+
+    it('deducts nothing and still logs the refusal when no usage is reported', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      const args = vi.mocked(streamText).mock.calls[0]![0]
+      await args.onEnd!({
+        finishReason: 'content-filter',
+        responseMessages: [],
+        usage: undefined,
+      } as never)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(logger.info).toHaveBeenCalledWith(
+        expect.objectContaining({ conversationId: CONVO_ID }),
+        'chat turn refused',
+      )
+    })
+
+    it('went through the balance and rate gates before the model call', async () => {
+      const { getTokenBalance } = await import('@/server/queries/tokens')
+      await endRefused()
+      expect(getTokenBalance).toHaveBeenCalledWith('u1')
+      expect(ratelimit.limit).toHaveBeenCalled()
+      expect(vi.mocked(getTokenBalance).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(streamText).mock.invocationCallOrder[0]!,
+      )
+      expect(vi.mocked(ratelimit.limit).mock.invocationCallOrder[0]).toBeLessThan(
+        vi.mocked(streamText).mock.invocationCallOrder[0]!,
+      )
+    })
+  })
+
   it('onFinish persists NO assistant row when the response is all tool blocks (no text)', async () => {
     mockAuthed()
     await POST(
@@ -409,6 +490,7 @@ describe('POST /api/chat', () => {
     // production history always has the just-inserted current user message
     // ahead of any earlier row in the chronological order.
     mockLimit.mockResolvedValueOnce([
+      { role: 'user', content: 'follow up' },
       {
         role: 'assistant',
         content: [

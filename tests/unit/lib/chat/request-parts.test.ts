@@ -33,10 +33,12 @@ describe('toModelTurns', () => {
         { role: 'assistant', content: [{ type: 'tool-call', toolName: 'proposeEvent' }] },
         { role: 'user', content: 'second' },
         { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+        { role: 'user', content: 'third' },
       ]),
     ).toEqual([
       { role: 'user', content: 'first\nsecond' },
       { role: 'assistant', content: 'done' },
+      { role: 'user', content: 'third' },
     ])
   })
 
@@ -47,6 +49,24 @@ describe('toModelTurns', () => {
         { role: 'user', content: 'question' },
       ]),
     ).toEqual([{ role: 'user', content: 'question' }])
+  })
+
+  it('drops trailing assistant turns so the request never ends on an assistant prefill', () => {
+    // A final assistant message is a prefill, which the Claude 4.6+ models
+    // reject with a 400. The newest stored row is the client's turn, and the
+    // body's role is any string, so it can be 'assistant'.
+    expect(
+      toModelTurns([
+        { role: 'user', content: 'question' },
+        { role: 'assistant', content: 'answer' },
+        { role: 'user', content: 'follow-up' },
+        { role: 'assistant', content: 'posed as the assistant' },
+      ]),
+    ).toEqual([
+      { role: 'user', content: 'question' },
+      { role: 'assistant', content: 'answer' },
+      { role: 'user', content: 'follow-up' },
+    ])
   })
 
   it('returns no turns for an empty history', () => {
