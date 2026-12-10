@@ -132,10 +132,24 @@ describe('setTimeZone', () => {
     expect(revalidatePath).toHaveBeenCalledWith('/settings')
   })
 
-  it('takes UTC back on purpose', async () => {
-    mockReturning.mockResolvedValueOnce([{ timezone: 'UTC' }])
-    expect(await setTimeZone({ timeZone: 'UTC' })).toEqual({ data: { timeZone: 'UTC' } })
-    expect(mockUpdateSet).toHaveBeenCalledExactlyOnceWith({ timezone: 'UTC' })
+  it.each(['UTC', 'Etc/UTC', 'GMT'])(
+    "stores a picked UTC (%s) as 'Etc/UTC', never the unset default 'UTC'",
+    async (timeZone) => {
+      mockReturning.mockResolvedValueOnce([{ timezone: 'Etc/UTC' }])
+      expect(await setTimeZone({ timeZone })).toEqual({ data: { timeZone: 'Etc/UTC' } })
+      expect(mockUpdateSet).toHaveBeenCalledExactlyOnceWith({ timezone: 'Etc/UTC' })
+    },
+  )
+
+  it('keeps a chosen UTC from the capture: its guard only matches the unset default', async () => {
+    await setTimeZone({ timeZone: 'UTC' })
+    const [{ timezone: stored }] = mockUpdateSet.mock.calls[0]! as [{ timezone: string }]
+    mockReturning.mockResolvedValueOnce([])
+    await captureTimeZone({ timeZone: 'America/New_York' })
+    const capture = dialect.sqlToQuery(mockUpdateWhere.mock.calls[1]![0] as SQL)
+    const guard = capture.params[1]
+    expect(guard).toBe('UTC')
+    expect(stored).not.toBe(guard)
   })
 
   it('answers an error when the user row is gone', async () => {

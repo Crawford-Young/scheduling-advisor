@@ -1008,6 +1008,32 @@ describe('time zone', () => {
     expect(screen.getByRole('alert')).toHaveTextContent(TIME_ZONE_ERROR)
   })
 
+  // The unset default and a chosen UTC both read as UTC; only a choice is saved
+  // as one, so picking UTC over the unset default is a change (#362).
+  it('shows an unset zone as UTC, and picking UTC saves it as a choice', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({
+      data: { timeZone: 'Etc/UTC' },
+    })
+    renderForm({ initialTimeZone: '' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    expect(bar()).toBeNull()
+    await selectOption(user, 'Time zone', 'UTC')
+    expect(bar()).not.toBeNull()
+    await save(user)
+    expect(timeZoneActions.setTimeZone).toHaveBeenCalledExactlyOnceWith({ timeZone: 'UTC' })
+    expect(bar()).toBeNull()
+  })
+
+  it('Discard puts an unset zone back', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialTimeZone: '' })
+    await selectOption(user, 'Time zone', 'Europe/Paris')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    expect(bar()).toBeNull()
+  })
+
   it('Discard puts the stored zone back', async () => {
     const user = userEvent.setup()
     renderForm()

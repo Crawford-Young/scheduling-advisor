@@ -16,6 +16,7 @@ import { SharingSetupGate } from '@/components/sharing/sharing-setup-gate'
 import { ViewerTimeZoneSync } from '@/components/layout/viewer-time-zone-sync'
 import { TimeZoneCapture } from '@/components/layout/time-zone-capture'
 import { getStoredTimeZone } from '@/server/queries/user-time-zone'
+import { reportError } from '@/lib/report-error'
 import { PwaBootstrap } from '@/components/layout/pwa-bootstrap'
 import { ensureDefaultUsername } from '@/server/default-username'
 import { getActiveSignupDeal } from '@/server/promotions'
@@ -46,7 +47,11 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
   const [tokenBalance, signupDeal, storedTimeZone] = await Promise.all([
     getTokenBalance(session.user.id),
     getActiveSignupDeal(),
-    getStoredTimeZone(session.user.id),
+    // Fails soft: without the stored zone the page renders and skips the capture.
+    getStoredTimeZone(session.user.id).catch((error: unknown) => {
+      reportError(error)
+      return null
+    }),
   ])
   // Lazy path for users created before generated usernames (cybond-specs#15):
   // a null username gets one here, on the first signed-in page they open.
@@ -187,7 +192,7 @@ export default async function AppLayout({ children }: AppLayoutProps): Promise<R
       {/* Writes the tz cookie the server's week maths reads (#85). */}
       <ViewerTimeZoneSync />
       {/* Stores the browser's zone while users.timezone is the default (#362). */}
-      <TimeZoneCapture storedTimeZone={storedTimeZone} />
+      {storedTimeZone !== null && <TimeZoneCapture storedTimeZone={storedTimeZone} />}
       {/* Push service worker + the install prompt Settings offers (cybond-specs#5). */}
       <PwaBootstrap />
       <Toaster mobileOffset={{ bottom: TOAST_MOBILE_BOTTOM }} />

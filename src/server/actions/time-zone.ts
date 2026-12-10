@@ -6,7 +6,8 @@ import { auth } from '@/auth'
 import { db } from '@/db'
 import { users } from '@/db/schema'
 import { checkRateLimit } from '@/lib/rate-limit-guard'
-import { DEFAULT_USER_TIME_ZONE, userTimeZoneSchema } from '@/lib/user-time-zone'
+import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
+import { storedZoneFor, userTimeZoneSchema } from '@/lib/user-time-zone'
 
 // THREAT MODEL: every export here is a client-callable POST endpoint. Identity
 // comes ONLY from auth() inside each function; the client supplies one zone,
@@ -14,6 +15,8 @@ import { DEFAULT_USER_TIME_ZONE, userTimeZoneSchema } from '@/lib/user-time-zone
 // is refused), and every write is bound to the session user's row. The stored
 // zone is a canonical IANA name (`canonicalSeriesTimeZone`), never an offset,
 // so the MCP reads and any later `AT TIME ZONE` read it as Intl does (#362).
+// `UTC` is the unset default the capture may replace; a picked UTC is stored
+// as `Etc/UTC`, which the capture's guard never matches.
 
 type Failure = { error: unknown }
 type CaptureTimeZoneResult = { data: { written: boolean } } | Failure
@@ -54,13 +57,16 @@ export async function captureTimeZone(input: unknown): Promise<CaptureTimeZoneRe
   return { data: { written: rows.length > 0 } }
 }
 
-/** Stores the zone the person picked in Settings, over whatever was stored. */
+/**
+ * Stores the zone the person picked in Settings, over whatever was stored. A
+ * picked UTC is stored as `Etc/UTC`, so the capture never takes it for unset.
+ */
 export async function setTimeZone(input: unknown): Promise<SetTimeZoneResult> {
   const caller = await signedInZone(input)
   if ('error' in caller) return caller
   const [row] = await db
     .update(users)
-    .set({ timezone: caller.timeZone })
+    .set({ timezone: storedZoneFor(caller.timeZone) })
     .where(eq(users.id, caller.userId))
     .returning({ timezone: users.timezone })
   if (!row) return NOT_FOUND

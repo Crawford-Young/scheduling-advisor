@@ -2,7 +2,7 @@
 
 import * as React from 'react'
 import { captureTimeZone } from '@/server/actions/time-zone'
-import { zoneToCapture } from '@/lib/user-time-zone'
+import { zoneToCapture } from '@/lib/stored-time-zone'
 
 /** Session flag: the capture was tried in this tab's session. */
 export const CAPTURE_TRIED_KEY = 'cybond.time-zone-capture'

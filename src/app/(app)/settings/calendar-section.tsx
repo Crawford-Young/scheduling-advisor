@@ -17,6 +17,7 @@ import type { Visibility } from '@/lib/schemas/visibility'
 import { MAX_DISPLAY_MINUTES } from '@/lib/calendar-windows'
 import { VISIBILITY_OPTIONS } from '@/lib/visibility-options'
 import { minutesToTimeString, timeStringToMinutes } from '@/lib/time-of-day'
+import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
 import { SettingsSection } from './settings-section'
 
 export const WEEKDAYS = [
@@ -114,7 +115,7 @@ export function toCalendarPayload(draft: CalendarDraft): UpdateWakeSleep {
 interface CalendarSectionProps {
   readonly draft: CalendarDraft
   readonly onChange: (next: CalendarDraft) => void
-  /** The stored `users.timezone` draft (#362); it saves through its own action. */
+  /** The stored `users.timezone` draft (#362), empty while unset; it saves through its own action. */
   readonly timeZone: string
   readonly timeZoneOptions: readonly string[]
   readonly onTimeZoneChange: (next: string) => void
@@ -141,7 +142,8 @@ export function CalendarSection({
           trailing={
             <Select value={timeZone} onValueChange={onTimeZoneChange}>
               <SelectTrigger id="time-zone" aria-label="Time zone" className="w-44">
-                <SelectValue />
+                {/* An unset zone is read as UTC, and shown so. */}
+                <SelectValue placeholder={DEFAULT_USER_TIME_ZONE} />
               </SelectTrigger>
               <SelectContent>
                 {timeZoneOptions.map((zone) => (

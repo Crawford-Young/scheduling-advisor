@@ -14,7 +14,7 @@ import { getCalendarPrefs } from '@/server/queries/calendar-prefs'
 import { getCalendarConnection } from '@/server/queries/google-calendar-connection'
 import { listConnections } from '@/server/oauth/store'
 import { getViewerTimeZone } from '@/server/viewer-zone'
-import { storedUserTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
+import { settingsTimeZone, timeZoneOptions } from '@/lib/user-time-zone'
 import {
   DEFAULT_WAKE_MINUTES,
   DEFAULT_SLEEP_MINUTES,
@@ -32,7 +32,7 @@ export default async function SettingsPage() {
     getViewerTimeZone(),
   ])
   // The stored zone the MCP reads (#362), not the browser's `tz` cookie.
-  const storedTimeZone = storedUserTimeZone(user?.timezone)
+  const storedTimeZone = settingsTimeZone(user?.timezone)
 
   return (
     <ViewTransition enter="reveal-enter" default="none">

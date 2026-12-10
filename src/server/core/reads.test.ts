@@ -710,6 +710,12 @@ describe('getScheduleFor', () => {
 
   // #362: a person whose zone was never captured or chosen still holds the
   // column default, and the answer names it.
+  it('answers in UTC for a chosen UTC, stored as Etc/UTC', async () => {
+    fake.tables.users![0]!.timezone = 'Etc/UTC'
+    const result = data(await getScheduleFor(USER_A, DAY))
+    expect(result.timeZone).toBe('UTC')
+  })
+
   it('answers in UTC, and names it, while the stored zone is still the default', async () => {
     fake.tables.users![0]!.timezone = 'UTC'
     const result = data(await getScheduleFor(USER_A, DAY))

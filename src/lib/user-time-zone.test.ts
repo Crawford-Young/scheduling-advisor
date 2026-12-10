@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CHOSEN_UTC_TIME_ZONE, DEFAULT_USER_TIME_ZONE } from './stored-time-zone'
 import {
-  DEFAULT_USER_TIME_ZONE,
-  storedUserTimeZone,
+  settingsTimeZone,
+  storedZoneFor,
   timeZoneOptions,
+  UNSET_TIME_ZONE,
   userTimeZoneSchema,
-  zoneToCapture,
 } from './user-time-zone'
 
 describe('userTimeZoneSchema', () => {
@@ -34,33 +35,29 @@ describe('userTimeZoneSchema', () => {
   })
 })
 
-describe('zoneToCapture', () => {
-  it('captures the browser zone while the stored zone is the default', () => {
-    expect(DEFAULT_USER_TIME_ZONE).toBe('UTC')
-    expect(zoneToCapture('UTC', 'America/New_York')).toBe('America/New_York')
-    expect(zoneToCapture('UTC', 'Asia/Calcutta')).toBe('Asia/Kolkata')
+describe('storedZoneFor', () => {
+  it("stores a picked UTC as 'Etc/UTC', so the capture never takes it for unset", () => {
+    expect(storedZoneFor('UTC')).toBe(CHOSEN_UTC_TIME_ZONE)
+    expect(storedZoneFor('Europe/Paris')).toBe('Europe/Paris')
   })
-
-  it('never replaces a zone the person already has', () => {
-    expect(zoneToCapture('Europe/Paris', 'America/New_York')).toBeNull()
-  })
-
-  it.each([undefined, '', 'UTC', 'Etc/UTC', 'Mars/Phobos', '+02:00'])(
-    'skips a browser zone of %j: no zone, or the default itself',
-    (browser) => {
-      expect(zoneToCapture('UTC', browser)).toBeNull()
-    },
-  )
 })
 
-describe('storedUserTimeZone', () => {
-  it('reads a stored zone in its canonical spelling, the default when it names none', () => {
-    expect(storedUserTimeZone('America/New_York')).toBe('America/New_York')
-    expect(storedUserTimeZone('Asia/Calcutta')).toBe('Asia/Kolkata')
-    expect(storedUserTimeZone('Mars/Phobos')).toBe('UTC')
-    expect(storedUserTimeZone('+02:00')).toBe('UTC')
-    expect(storedUserTimeZone(undefined)).toBe('UTC')
+describe('settingsTimeZone', () => {
+  it('reads a stored zone in its canonical spelling', () => {
+    expect(settingsTimeZone('America/New_York')).toBe('America/New_York')
+    expect(settingsTimeZone('Asia/Calcutta')).toBe('Asia/Kolkata')
   })
+
+  it("shows a chosen UTC ('Etc/UTC') as UTC", () => {
+    expect(settingsTimeZone(CHOSEN_UTC_TIME_ZONE)).toBe('UTC')
+  })
+
+  it.each([DEFAULT_USER_TIME_ZONE, 'Mars/Phobos', '+02:00', undefined])(
+    'reads %j as unset, so picking UTC still saves a choice',
+    (value) => {
+      expect(settingsTimeZone(value)).toBe(UNSET_TIME_ZONE)
+    },
+  )
 })
 
 describe('timeZoneOptions', () => {
@@ -84,5 +81,10 @@ describe('timeZoneOptions', () => {
 
   it('keeps the current zone even when Intl does not list it', () => {
     expect(timeZoneOptions('Etc/GMT-2')).toContain('Etc/GMT-2')
+  })
+
+  it('adds no option for an unset zone', () => {
+    vi.spyOn(Intl, 'supportedValuesOf').mockReturnValueOnce(['Europe/Paris'])
+    expect(timeZoneOptions(UNSET_TIME_ZONE)).toEqual(['Europe/Paris', 'UTC'])
   })
 })

@@ -4,10 +4,11 @@
 // (`canonicalSeriesTimeZone`; the writer rules are in docs/agents/mcp-core.md).
 import { z } from 'zod'
 import { canonicalSeriesTimeZone } from '@/lib/schemas/series'
-import { FALLBACK_TIME_ZONE, MAX_TIME_ZONE_LENGTH } from '@/lib/viewer-time-zone'
+import { MAX_TIME_ZONE_LENGTH } from '@/lib/viewer-time-zone'
+import { CHOSEN_UTC_TIME_ZONE, DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
 
-/** The `users.timezone` column default: a person who never set a zone. */
-export const DEFAULT_USER_TIME_ZONE = FALLBACK_TIME_ZONE
+/** The Settings value of a zone that was never set: the select shows its UTC placeholder. */
+export const UNSET_TIME_ZONE = ''
 
 /** The input of both time zone actions: one zone, stored in its canonical spelling. */
 export const userTimeZoneSchema = z.strictObject({
@@ -24,24 +25,25 @@ export const userTimeZoneSchema = z.strictObject({
     }),
 })
 
-/**
- * The browser zone to store, or null: only while the stored zone is still the
- * default, and never the default itself or a value that names no zone.
- */
-export function zoneToCapture(stored: string, browser: string | undefined): string | null {
-  if (stored !== DEFAULT_USER_TIME_ZONE || browser === undefined) return null
-  const zone = canonicalSeriesTimeZone(browser)
-  return zone === DEFAULT_USER_TIME_ZONE ? null : zone
+/** What `setTimeZone` stores for a picked zone: a picked UTC is stored as `Etc/UTC`. */
+export function storedZoneFor(zone: string): string {
+  return zone === DEFAULT_USER_TIME_ZONE ? CHOSEN_UTC_TIME_ZONE : zone
 }
 
-/** A stored value in its canonical spelling, or the default when it names no zone. */
-export function storedUserTimeZone(value: string | undefined): string {
-  return (value === undefined ? null : canonicalSeriesTimeZone(value)) ?? DEFAULT_USER_TIME_ZONE
+/**
+ * A stored value as the Settings select reads it: its canonical spelling (a
+ * chosen `Etc/UTC` reads as `UTC`), or unset for the default `UTC` and a value
+ * that names no zone, so picking UTC over the default is still a change.
+ */
+export function settingsTimeZone(value: string | undefined): string {
+  if (value === undefined || value === DEFAULT_USER_TIME_ZONE) return UNSET_TIME_ZONE
+  return canonicalSeriesTimeZone(value) ?? UNSET_TIME_ZONE
 }
 
 /** The zones Settings offers: Intl's list in canonical spelling, UTC and `current`, sorted. */
 export function timeZoneOptions(current: string): readonly string[] {
-  const zones = new Set([DEFAULT_USER_TIME_ZONE, current])
+  const zones = new Set([DEFAULT_USER_TIME_ZONE])
+  if (current !== UNSET_TIME_ZONE) zones.add(current)
   for (const zone of Intl.supportedValuesOf('timeZone')) {
     const canonical = canonicalSeriesTimeZone(zone)
     if (canonical !== null) zones.add(canonical)

@@ -3,7 +3,7 @@
 import { eq } from 'drizzle-orm'
 import { db } from '@/db'
 import { users } from '@/db/schema'
-import { DEFAULT_USER_TIME_ZONE } from '@/lib/user-time-zone'
+import { DEFAULT_USER_TIME_ZONE } from '@/lib/stored-time-zone'
 
 /** The user's stored `users.timezone` as is; the default when the row is gone. */
 export async function getStoredTimeZone(userId: string): Promise<string> {

@@ -2,8 +2,17 @@ import * as React from 'react'
 import { render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+// The spy only records calls. The reply comes from a plain function: a vi.fn
+// attaches its own handlers to a promise it returns, which would hide a
+// rejection the component leaves unhandled.
 const captureTimeZone = vi.hoisted(() => vi.fn())
-vi.mock('@/server/actions/time-zone', () => ({ captureTimeZone }))
+const reply = vi.hoisted(() => ({ next: (): Promise<unknown> => Promise.resolve() }))
+vi.mock('@/server/actions/time-zone', () => ({
+  captureTimeZone: (input: unknown) => {
+    captureTimeZone(input)
+    return reply.next()
+  },
+}))
 
 import { CAPTURE_TRIED_KEY, TimeZoneCapture } from './time-zone-capture'
 
@@ -27,7 +36,7 @@ function browserZone(timeZone: string): void {
 describe('TimeZoneCapture', () => {
   beforeEach(() => {
     captureTimeZone.mockReset()
-    captureTimeZone.mockResolvedValue({ data: { written: true } })
+    reply.next = () => Promise.resolve({ data: { written: true } })
     window.sessionStorage.clear()
   })
 
@@ -71,22 +80,45 @@ describe('TimeZoneCapture', () => {
     },
   )
 
+  it('never calls over a chosen UTC (Etc/UTC)', () => {
+    browserZone(NEW_YORK)
+    render(<TimeZoneCapture storedTimeZone="Etc/UTC" />)
+    expect(captureTimeZone).not.toHaveBeenCalled()
+  })
+
   it('still captures, without throwing, when session storage is blocked', () => {
     browserZone(NEW_YORK)
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
-      throw new Error('SecurityError')
+    // A blocked storage throws on the property read itself (a SecurityError).
+    const own = Object.getOwnPropertyDescriptor(window, 'sessionStorage')
+    Object.defineProperty(window, 'sessionStorage', {
+      configurable: true,
+      get: () => {
+        throw new DOMException('blocked', 'SecurityError')
+      },
     })
-    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
-      throw new Error('SecurityError')
-    })
-    render(<TimeZoneCapture storedTimeZone="UTC" />)
+    try {
+      expect(() => window.sessionStorage).toThrow('blocked')
+      render(<TimeZoneCapture storedTimeZone="UTC" />)
+    } finally {
+      if (own) Object.defineProperty(window, 'sessionStorage', own)
+      else Reflect.deleteProperty(window, 'sessionStorage')
+    }
     expect(captureTimeZone).toHaveBeenCalledExactlyOnceWith({ timeZone: NEW_YORK })
   })
 
-  it('swallows a failed call: the zone is a best effort, retried next session', async () => {
+  it('swallows a failed call: no unhandled rejection, retried next session', async () => {
     browserZone(NEW_YORK)
-    captureTimeZone.mockRejectedValueOnce(new Error('network'))
-    render(<TimeZoneCapture storedTimeZone="UTC" />)
-    await expect(captureTimeZone.mock.results[0]!.value).rejects.toThrow('network')
+    const unhandled = vi.fn()
+    process.on('unhandledRejection', unhandled)
+    try {
+      reply.next = () => Promise.reject(new Error('network'))
+      render(<TimeZoneCapture storedTimeZone="UTC" />)
+      expect(captureTimeZone).toHaveBeenCalledTimes(1)
+      // Node reports an unhandled rejection once the microtasks drain.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(unhandled).not.toHaveBeenCalled()
+    } finally {
+      process.off('unhandledRejection', unhandled)
+    }
   })
 })

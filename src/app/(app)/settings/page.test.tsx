@@ -122,6 +122,14 @@ describe('SettingsPage', () => {
     expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('Asia/Kolkata')
   })
 
+  it.each(['UTC', 'Etc/UTC'])(
+    'shows UTC for the stored %s, the unset default or a chosen UTC',
+    async (timezone) => {
+      await renderPage({ timezone })
+      expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    },
+  )
+
   it('shows UTC when the stored zone names none', async () => {
     await renderPage({ timezone: '+02:00' })
     expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')

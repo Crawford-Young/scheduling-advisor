@@ -55,9 +55,9 @@ interface SettingsFormProps extends CalendarInitial {
   readonly initialBirthYear: number | null
   readonly initialMassUnit: MassUnit
   readonly initialDistanceUnit: DistanceUnit
-  /** The stored `users.timezone`, canonical (#362). */
+  /** The stored `users.timezone` as `settingsTimeZone` reads it: canonical, empty while unset (#362). */
   readonly initialTimeZone: string
-  /** The zones the Time zone select offers; holds `initialTimeZone`. */
+  /** The zones the Time zone select offers; holds a set `initialTimeZone`. */
   readonly timeZoneOptions: readonly string[]
   /** Sections that save on their own (Integrations), rendered after Calendar. */
   readonly children?: React.ReactNode

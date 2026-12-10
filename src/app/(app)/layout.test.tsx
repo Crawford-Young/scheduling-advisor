@@ -104,6 +104,16 @@ describe('AppLayout installable app (cybond-specs#5)', () => {
 })
 
 describe('AppLayout stored time zone (#362)', () => {
+  it('still renders, with no capture, when the stored zone cannot be read', async () => {
+    const failure = new Error('db down')
+    storedZoneMock.mockRejectedValueOnce(failure)
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    await renderLayout()
+    expect(report).toHaveBeenCalledWith(failure)
+    expect(screen.getByText('page body')).toBeInTheDocument()
+    expect(screen.queryByTestId('time-zone-capture')).toBeNull()
+  })
+
   it("hands the session user's stored zone to the capture", async () => {
     storedZoneMock.mockResolvedValueOnce('Europe/Paris')
     await renderLayout()
