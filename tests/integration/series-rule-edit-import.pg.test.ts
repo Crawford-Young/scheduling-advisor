@@ -21,6 +21,7 @@ import {
   deleteSeriesFor,
   updateSeriesFor,
 } from '@/server/core/series'
+import { updateSeriesOccurrencesFor } from '@/server/core/series-edit'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '4c000000-0000-4000-8000-00000000004c'
@@ -40,6 +41,8 @@ const CANCELLED_INDEX = 5
 const OVERRIDE_INDEX = 7
 /** Google moved the overridden instance two hours later. */
 const OVERRIDE_MOVE_MS = 120 * MS_PER_MINUTE
+/** An "All in series" move: every occurrence an hour later. */
+const SERIES_MOVE_MS = 60 * MS_PER_MINUTE
 /** The edit that moves the series onto the override's own time of day. */
 const OVERRIDE_START_MINUTES = START_MINUTES + OVERRIDE_MOVE_MS / MS_PER_MINUTE
 /** A time of day no rule here generates on, for rows planted beside the series. */
@@ -518,6 +521,37 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     })
   })
 
+  // #508: the scoped re-arm CASE with a null bound parameter.
+  it('re-arms only the rows not already off on a reminder-only save that turns it off', async () => {
+    const seeded = await seedImported('Gym, reminder only off', `${MASTER}o`)
+    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    const base = { userId: OWNER, status: 'pending', fixed: false } as const
+    await updateSeriesFor(OWNER, { id: seeded.id, remindMinutesBefore: REMIND_30_MIN_BEFORE })
+    const rows = await db
+      .insert(events)
+      .values([
+        { ...planted(seeded.id, 'Already off', 2, base), reminderSentAt: sentAt },
+        {
+          ...planted(seeded.id, 'Was 30', 3, base),
+          remindMinutesBefore: REMIND_30_MIN_BEFORE,
+          reminderSentAt: sentAt,
+        },
+      ])
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, { id: seeded.id, remindMinutesBefore: null })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(rows[0]!.id)).toEqual({
+      remindMinutesBefore: null,
+      reminderSentAt: sentAt,
+    })
+    expect(await reminderOf(rows[1]!.id)).toEqual({
+      remindMinutesBefore: null,
+      reminderSentAt: null,
+    })
+  })
+
   it('turns the kept rows’ reminder off when the same save turns it off, and no other row', async () => {
     const seeded = await seedImported('Gym, reminder off', `${MASTER}h`)
     // A reminder-only save reaches every upcoming occurrence, the override's event too.
@@ -566,6 +600,86 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     )
     expect(atOverride.map((row) => row.id)).toEqual([seeded.overrideId])
     expect(await fixedOf(seeded.overrideId)).toBe(false)
+  })
+})
+
+// #509: an "All in series" lead-time edit (`updateSeriesOccurrencesFor`) re-arms
+// only the targets whose lead time changes, as a series' reminder-only save
+// does (#490); a moved start still re-arms every target.
+describe('an "All in series" lead-time edit (#509)', () => {
+  async function seedReminded(title: string) {
+    const created = await createSeriesFor(OWNER, {
+      title,
+      freq: 'daily',
+      startMinutes: START_MINUTES,
+      durationMin: OLD_DURATION_MIN,
+      timeZone: 'UTC',
+    })
+    if (!('data' in created)) throw new Error('the series was not created')
+    const [first, second, third] = await upcomingOf(created.data.id)
+    const sentAt = new Date(Date.now() - MS_PER_DAY)
+    await db
+      .update(events)
+      .set({ remindMinutesBefore: REMIND_10_MIN_BEFORE, reminderSentAt: sentAt })
+      .where(eq(events.id, first!.id))
+    await db
+      .update(events)
+      .set({ remindMinutesBefore: REMIND_30_MIN_BEFORE, reminderSentAt: sentAt })
+      .where(eq(events.id, second!.id))
+    await db.update(events).set({ reminderSentAt: sentAt }).where(eq(events.id, third!.id))
+    return { ids: [first!.id, second!.id, third!.id] as const, sentAt }
+  }
+
+  it('keeps the stamp of a target already on the new lead time', async () => {
+    const { ids, sentAt } = await seedReminded('Gym, all in series 10')
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: ids[1],
+      fields: { remindMinutesBefore: REMIND_10_MIN_BEFORE },
+    })
+
+    expect(result).toHaveProperty('data')
+    const on10 = { remindMinutesBefore: REMIND_10_MIN_BEFORE }
+    expect(await reminderOf(ids[0])).toEqual({ ...on10, reminderSentAt: sentAt })
+    expect(await reminderOf(ids[1])).toEqual({ ...on10, reminderSentAt: null })
+    expect(await reminderOf(ids[2])).toEqual({ ...on10, reminderSentAt: null })
+  })
+
+  it('keeps the stamp of a target already off when the edit turns it off', async () => {
+    const { ids, sentAt } = await seedReminded('Gym, all in series off')
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: ids[0],
+      fields: { remindMinutesBefore: null },
+    })
+
+    expect(result).toHaveProperty('data')
+    expect(await reminderOf(ids[0])).toEqual({ remindMinutesBefore: null, reminderSentAt: null })
+    expect(await reminderOf(ids[1])).toEqual({ remindMinutesBefore: null, reminderSentAt: null })
+    expect(await reminderOf(ids[2])).toEqual({ remindMinutesBefore: null, reminderSentAt: sentAt })
+  })
+
+  it('re-arms every target when the same edit moves the start', async () => {
+    const { ids } = await seedReminded('Gym, all in series moved')
+    const [edited] = await db
+      .select({ startAt: events.startAt, endAt: events.endAt })
+      .from(events)
+      .where(eq(events.id, ids[0]))
+
+    const result = await updateSeriesOccurrencesFor(OWNER, {
+      eventId: ids[0],
+      startAt: new Date(edited!.startAt!.getTime() + SERIES_MOVE_MS).toISOString(),
+      endAt: new Date(edited!.endAt!.getTime() + SERIES_MOVE_MS).toISOString(),
+      fields: { remindMinutesBefore: REMIND_10_MIN_BEFORE },
+    })
+
+    expect(result).toHaveProperty('data')
+    for (const id of ids) {
+      expect(await reminderOf(id)).toEqual({
+        remindMinutesBefore: REMIND_10_MIN_BEFORE,
+        reminderSentAt: null,
+      })
+    }
   })
 })
 

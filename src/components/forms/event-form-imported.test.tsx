@@ -2,6 +2,7 @@ import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog } from './event-form-dialog'
 import type { EventFormDialogProps } from './event-form-dialog'
 
@@ -24,7 +25,7 @@ afterEach(() => {
 const NOTE_TEST_ID = 'google-import-note'
 const NOTE =
   'Imported from Google Calendar. A change to it there replaces the title, time, location and description here.'
-const FIXED_LABEL = "Fixed (can't be moved)"
+const FIXED_LABEL = FIXED_SWITCH_LABEL
 const TIMED = {
   title: 'Standup',
   startAt: '2027-01-11T09:00:00.000Z',

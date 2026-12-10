@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { axe } from 'jest-axe'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 import { EventFormDialog } from './event-form-dialog'
 import { HIT_AREA_CLASS } from '@/lib/hit-area'
 import type { EventFormDialogProps, EventFormValues } from './event-form-dialog'
@@ -1830,7 +1831,7 @@ describe('details', () => {
 describe('fixed switch', () => {
   const START_AT = '2025-06-18T14:00:00.000Z'
   const END_AT = '2025-06-18T15:00:00.000Z'
-  const FIXED_LABEL = "Fixed (can't be moved)"
+  const FIXED_LABEL = FIXED_SWITCH_LABEL
   const HINT = /turn off fixed to change the time/i
   const ORIGINAL_TZ = process.env['TZ']
 

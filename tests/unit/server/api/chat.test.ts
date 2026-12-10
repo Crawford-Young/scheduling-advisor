@@ -630,6 +630,232 @@ describe('POST /api/chat', () => {
     })
   })
 
+  // #460: the settle's older logs, and the reply text read before the charge,
+  // ran outside the #433 guards, so a throw there skipped the charge or the
+  // expiry bump. Each now goes through them, logging the error's name only.
+  describe('a finished turn whose older settle logs throw (#460)', () => {
+    const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    const REPLY = [{ role: 'assistant', content: [{ type: 'text', text: 'All done.' }] }]
+    const errorLogs = (message: string): unknown[] =>
+      vi
+        .mocked(logger.error)
+        .mock.calls.filter(([, msg]) => msg === message)
+        .map(([fields]) => fields)
+    const assistantRows = (): unknown[] =>
+      mockInsertValues.mock.calls.filter(([row]) => (row as { role: string }).role === 'assistant')
+    const startedTurn = async (): Promise<Parameters<typeof streamText>[0]> => {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      return vi.mocked(streamText).mock.calls[0]![0]
+    }
+    const breakErrorLog = (): void => {
+      vi.mocked(logger.error).mockImplementation(() => {
+        throw new EvalError('log transport down: secret detail')
+      })
+    }
+    const breakInfoLog = (message: string): void => {
+      vi.mocked(logger.info).mockImplementation((_fields: unknown, msg?: unknown) => {
+        if (msg === message) throw new RangeError('log transport down: secret detail')
+      })
+    }
+    const restoreLogs = (): void => {
+      vi.mocked(logger.error).mockReset()
+      vi.mocked(logger.info).mockReset()
+    }
+
+    it('a failed deduction is logged by name and the user id only', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const args = await startedTurn()
+      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down: secret detail'))
+      await args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never)
+      expect(errorLogs('Failed to deduct tokens — user may have free usage')).toEqual([
+        { errorName: 'Error', userId: 'u1' },
+      ])
+    })
+
+    it('a failed expiry bump is logged by name and the conversation id only', async () => {
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('db down: secret detail'))
+      await args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never)
+      expect(errorLogs('Failed to bump conversation expiry')).toEqual([
+        { errorName: 'Error', conversationId: CONVO_ID },
+      ])
+    })
+
+    it('a failed deduction whose log throws: charged once, the expiry still bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      vi.mocked(deductTokens).mockRejectedValueOnce(new Error('db down'))
+      try {
+        breakErrorLog()
+        await expect(
+          args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never),
+        ).resolves.toBeUndefined()
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a failed expiry bump whose log throws: the turn still settles without a throw', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      vi.mocked(bumpConversationExpiry).mockRejectedValueOnce(new Error('bump failed'))
+      try {
+        breakErrorLog()
+        await expect(
+          args.onEnd!({ responseMessages: [], usage: STEP_USAGE, finishReason: 'stop' } as never),
+        ).resolves.toBeUndefined()
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(bumpConversationExpiry).toHaveBeenCalledTimes(1)
+    })
+
+    it('a failed assistant row whose log throws: charged once, the expiry still bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      mockInsertValues.mockRejectedValueOnce(new Error('insert failed'))
+      try {
+        breakErrorLog()
+        await expect(
+          args.onEnd!({
+            responseMessages: REPLY,
+            usage: STEP_USAGE,
+            finishReason: 'stop',
+          } as never),
+        ).resolves.toBeUndefined()
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a failed assistant row is logged by name and the conversation id only', async () => {
+      const args = await startedTurn()
+      mockInsertValues.mockRejectedValueOnce(new Error('insert failed: All done.'))
+      await args.onEnd!({
+        responseMessages: REPLY,
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to persist assistant message')).toEqual([
+        { errorName: 'Error', conversationId: CONVO_ID },
+      ])
+    })
+
+    it('a reply that cannot be read is logged by name: nothing stored, charged once, bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      mockInsertValues.mockClear()
+      // A null message: reading its role throws a TypeError.
+      await args.onEnd!({
+        responseMessages: [null],
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to read the assistant reply — not stored')).toEqual([
+        { errorName: 'TypeError' },
+      ])
+      expect(assistantRows()).toEqual([])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a reply that cannot be read, and an error log that throws: charged once, bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      try {
+        breakErrorLog()
+        await expect(
+          args.onEnd!({
+            responseMessages: [null],
+            usage: STEP_USAGE,
+            finishReason: 'stop',
+          } as never),
+        ).resolves.toBeUndefined()
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it.each(['content-filter', 'error'])(
+      "a '%s' turn whose reply cannot be read stays uncharged, and is bumped",
+      async (finishReason) => {
+        const { deductTokens } = await import('@/server/queries/tokens')
+        const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+        const args = await startedTurn()
+        await args.onEnd!({ responseMessages: [null], usage: STEP_USAGE, finishReason } as never)
+        expect(deductTokens).not.toHaveBeenCalled()
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      },
+    )
+
+    it('a refused-turn log that throws is logged by name: uncharged, usage logged, bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      try {
+        breakInfoLog('chat turn refused')
+        await args.onEnd!({
+          responseMessages: REPLY,
+          usage: STEP_USAGE,
+          finishReason: 'content-filter',
+        } as never)
+        expect(errorLogs('Failed to log chat turn refused')).toEqual([{ errorName: 'RangeError' }])
+        expect(logger.info).toHaveBeenCalledWith(
+          expect.objectContaining({ weighted: 1200, refused: true }),
+          'chat token usage',
+        )
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(assistantRows()).toEqual([])
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a refused turn whose every log throws: uncharged, the expiry still bumped', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      try {
+        breakErrorLog()
+        vi.mocked(logger.info).mockImplementation(() => {
+          throw new RangeError('log transport down')
+        })
+        await expect(
+          args.onEnd!({
+            responseMessages: REPLY,
+            usage: STEP_USAGE,
+            finishReason: 'content-filter',
+          } as never),
+        ).resolves.toBeUndefined()
+      } finally {
+        restoreLogs()
+      }
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+  })
+
   // #275: a refusal (Anthropic stop_reason 'refusal', the AI SDK's finish reason
   // 'content-filter') is no answer, even when text streamed before the decline.
   describe('a refused turn', () => {
