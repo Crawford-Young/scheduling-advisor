@@ -25,7 +25,10 @@ const EPSILON_PX = 1
 // Connected apps joined after Integrations (cybond-specs#37), measured in CI
 // 2026-12-10 at 375x812: 2.31 screens (2.16 without it), +~110px for its
 // heading, one-line description and "No apps are connected." Headroom of about 4%.
-const MAX_SCREENS = 2.4
+// Time zone row joined Calendar (#362), measured 2026-12-10 at 375x812: 2.44
+// screens (about 2.37 without it), +~60px for one row with a description line.
+// Headroom of about 3%.
+const MAX_SCREENS = 2.5
 
 test.use({ viewport: PHONE_VIEWPORT })
 
