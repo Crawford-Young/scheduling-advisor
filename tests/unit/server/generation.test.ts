@@ -38,6 +38,12 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn() } }))
+
+// The sweep's one conditional write (#386); its SQL is pinned in
+// src/server/guarded-generation.sql.test.ts. Here it claims every series
+// unless a test says the series changed since the sweep read it.
+const mockWriteGuarded = vi.hoisted(() => vi.fn())
+vi.mock('@/server/guarded-generation', () => ({ writeGuardedGeneration: mockWriteGuarded }))
 vi.mock('@/lib/report-error', () => ({ reportMessage: vi.fn() }))
 
 const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map()))
@@ -46,6 +52,7 @@ vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImp
 import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
 import { resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
+import { logger } from '@/lib/logger'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt, or } from 'drizzle-orm'
 import type { SessionPlan } from '@/lib/schemas/session-plan'
@@ -629,8 +636,29 @@ describe('planSeriesGeneration', () => {
   })
 })
 
+interface GuardedPlan {
+  readonly rows: ReadonlyArray<{ startAt: Date; seriesId: string }>
+  readonly generatedThrough: Date
+}
+
+/** The plan the sweep handed the guarded write on its `call`-th series. */
+function guardedPlan(call: number): GuardedPlan {
+  return mockWriteGuarded.mock.calls[call]![1] as GuardedPlan
+}
+
+/** The guarded write taking the series row: every planned row is inserted. */
+function claimEverySeries(): void {
+  mockWriteGuarded.mockImplementation(async (_series: unknown, plan: GuardedPlan) => ({
+    claimed: true,
+    inserted: plan.rows.length,
+  }))
+}
+
 describe('generateEvents', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    claimEverySeries()
+  })
 
   it('sweeps all of a user series rows and sums seed counts', async () => {
     mockSelectWhere.mockResolvedValueOnce([
@@ -641,8 +669,57 @@ describe('generateEvents', () => {
     const total = await generateEvents('user-123')
 
     expect(total).toBeGreaterThan(0)
+    expect(total).toBe(guardedPlan(0).rows.length + guardedPlan(1).rows.length)
     expect(mockSelectFrom).toHaveBeenNthCalledWith(1, eventSeries)
     expect(mockSelect).toHaveBeenCalled()
+  })
+
+  // #386: a rule edit can land between the sweep's read of a series and its
+  // write. The sweep's only write is the one conditional on the row it read.
+  it('writes each series only through the guarded write, with the row as it was read', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-05T00:00:00.000Z'))
+    const series = makeSeriesRow({
+      id: 's1',
+      updatedAt: new Date('2026-01-02T03:04:05.678Z'),
+      generatedThrough: new Date('2026-01-04T00:00:00.000Z'),
+    })
+    mockSelectWhere.mockResolvedValueOnce([series])
+
+    await generateEvents('user-123')
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(1)
+    expect(mockWriteGuarded.mock.calls[0]![0]).toBe(series)
+    const plan = guardedPlan(0)
+    expect(plan.rows.length).toBeGreaterThan(0)
+    expect(plan.rows.every((row) => row.seriesId === 's1')).toBe(true)
+    expect(plan.generatedThrough).toEqual(
+      resolveGenerationWindow(new Date('2026-01-05T00:00:00.000Z')).to,
+    )
+    // No unguarded INSERT and no id-only mark UPDATE.
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it('counts nothing for a series that changed since it was read, and still sweeps the rest', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      makeSeriesRow({ id: 'edited' }),
+      makeSeriesRow({ id: 'steady' }),
+    ])
+    mockWriteGuarded.mockResolvedValueOnce({ claimed: false, inserted: 0 })
+
+    const total = await generateEvents('user-123')
+
+    expect(mockWriteGuarded).toHaveBeenCalledTimes(2)
+    expect(total).toBe(guardedPlan(1).rows.length)
+    expect(total).toBeGreaterThan(0)
+    expect(logger.info).toHaveBeenCalledWith(
+      { userId: 'user-123', seriesId: 'edited' },
+      'Series generation skipped: the series changed since the sweep read it',
+    )
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('second sweep at the same instant inserts zero (idempotent)', async () => {
@@ -655,14 +732,13 @@ describe('generateEvents', () => {
     const first = await generateEvents('user-123')
     expect(first).toBeGreaterThan(0)
 
-    const advancedThrough = mockUpdateSet.mock.calls[0]![0].generatedThrough as Date
+    const advancedThrough = guardedPlan(0).generatedThrough
     mockSelectWhere.mockResolvedValueOnce([{ ...series, generatedThrough: advancedThrough }])
-    mockInsert.mockClear()
 
     const second = await generateEvents('user-123')
 
     expect(second).toBe(0)
-    expect(mockInsert).not.toHaveBeenCalled()
+    expect(guardedPlan(1).rows).toEqual([])
 
     vi.useRealTimers()
   })
@@ -690,7 +766,10 @@ describe('planSeriesGeneration skip slots', () => {
 })
 
 describe('imported series skip slots', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    claimEverySeries()
+  })
 
   it('generateEventsForSeries leaves out a skipped slot', async () => {
     const now = new Date('2026-01-05T00:00:00.000Z')
@@ -714,8 +793,8 @@ describe('imported series skip slots', () => {
     await generateEvents('user-123')
     expect(mockImportedSkipSlots).toHaveBeenCalledTimes(1)
     expect(mockImportedSkipSlots).toHaveBeenCalledWith('user-123')
-    const first = mockInsertValues.mock.calls[0]![0] as Array<{ startAt: Date; seriesId: string }>
-    const second = mockInsertValues.mock.calls[1]![0] as Array<{ startAt: Date; seriesId: string }>
+    const first = guardedPlan(0).rows
+    const second = guardedPlan(1).rows
     expect(first.map((r) => r.startAt)).not.toContainEqual(slot)
     expect(second.map((r) => r.startAt)).toContainEqual(slot)
     vi.useRealTimers()
