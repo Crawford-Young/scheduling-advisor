@@ -42,6 +42,7 @@ import { DetailsEditor, type DetailsEditorError } from './details-editor'
 import { SaveAsTemplate } from './save-as-template'
 import { SHARING_DISABLED_HINT, SharedToggle } from './shared-toggle'
 import { RepeatOnDays } from './repeat-on-days'
+import { FIXED_SWITCH_LABEL } from '@/lib/fixed-label'
 
 // ─── Public types ─────────────────────────────────────────────────────────────
 
@@ -975,7 +976,7 @@ export function EventFormDialog({
                 ) : (
                   <LockOpen className="text-muted-foreground size-4" aria-hidden="true" />
                 )}
-                Fixed (can&apos;t be moved)
+                {FIXED_SWITCH_LABEL}
               </Label>
             </div>
             {/* Always mounted (empty, no height, while Fixed is off) so it is a live
