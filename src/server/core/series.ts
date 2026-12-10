@@ -22,7 +22,7 @@ import {
 } from '@/lib/series-generation'
 import type { WriteOptions } from '@/server/core/events'
 import { generateEventsForSeries, planSeriesGeneration } from '@/server/generation'
-import { importedSkipSlots, notLinked } from '@/server/google-import/skip-slots'
+import { importedSkipSlots, linkedStartsAfter, notLinked } from '@/server/google-import/skip-slots'
 import { resolveSharingFor } from '@/server/sharing-defaults'
 
 // The series core (cybond-specs#37, docs/agents/mcp-core.md): create, the
@@ -324,7 +324,8 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * rebuild skips the local day it sits on (`skipFixedDays`), as it skips today
  * when today's occurrence has already started (`skipStartedDay`, #291). A
  * series that was fixed itself reaches here only when this call un-fixes it,
- * which frees its upcoming occurrences (cybond-specs#9): all are rebuilt.
+ * which frees its upcoming occurrences (cybond-specs#9): all are rebuilt,
+ * but for the events a link points at (below).
  *
  * The rows are worked out first (`planSeriesGeneration`), from the row as it
  * will be stored and the occurrences as the DELETE will leave them
@@ -338,7 +339,14 @@ export async function createDaySeriesFor(userId: string, input: unknown): Promis
  * sweep's own read: the master's EXDATEs and the original slots of its
  * cancelled and overridden instances), and the DELETE never removes an event
  * a link points at (`notLinked`, as the sync's series clear), so an override's
- * event stays, with its link. A series that was never imported has neither.
+ * event stays, with its link. The plan is told where those kept events stand
+ * (`linkedStartsAfter`, as `replacing.keptStartAtMs`) and puts no new
+ * occurrence on one's instant. A kept event of a series that was fixed is
+ * stored fixed, as every upcoming occurrence of a fixed series is: the batch
+ * frees it after the DELETE, when only kept rows are left to match. A series
+ * that was never imported has none of this. A skipped slot is matched by its
+ * exact instant, so an edit that moves the series' time fills a skipped day
+ * at the new time (#475).
  */
 async function editRule(
   userId: string,
@@ -359,7 +367,11 @@ async function editRule(
     const removed = current.fixed
       ? allOf(upcoming, notLinked())
       : allOf(upcoming, eq(events.fixed, false), notLinked())
-    const skipSlots = await importedSkipSlots(userId)
+    const freed = current.fixed ? allOf(upcoming, eq(events.fixed, true)) : null
+    const [skipSlots, keptStartAtMs] = await Promise.all([
+      importedSkipSlots(userId),
+      linkedStartsAfter(userId, seriesId, now),
+    ])
     const plan = await planSeriesGeneration(
       { ...current, ...values, generatedThrough: resetMark } as SeriesRow,
       now,
@@ -367,7 +379,7 @@ async function editRule(
       {
         skipFixedDays: true,
         skipStartedDay: true,
-        replacing: { after: now, keepFixed: !current.fixed },
+        replacing: { after: now, keepFixed: !current.fixed, keptStartAtMs },
         skipStartAtMs: skipSlots.get(seriesId),
       },
     )
@@ -378,6 +390,7 @@ async function editRule(
         .where(ownSeriesRow(seriesId, userId))
         .returning(),
       db.delete(events).where(removed),
+      ...(freed ? [db.update(events).set({ fixed: false, updatedAt: now }).where(freed)] : []),
       ...(plan.rows.length > 0 ? [db.insert(events).values(plan.rows)] : []),
     ])
     // A series gone since the read with no rows planned: the UPDATE matched

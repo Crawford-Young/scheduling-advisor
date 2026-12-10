@@ -18,9 +18,12 @@ import { createSeriesFor, updateSeriesFor } from '@/server/core/series'
 import { resetDatabase } from '../e2e/support/database'
 
 const OWNER = '4c000000-0000-4000-8000-00000000004c'
+/** Another person, whose rows no edit of OWNER's may reach. */
+const OTHER = '4d000000-0000-4000-8000-00000000004d'
 const CAL = 'person@example.com'
 const MASTER = 'gym0416'
 const MS_PER_MINUTE = 60_000
+const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE
 const START_MINUTES = 6 * 60
 const OLD_DURATION_MIN = 30
 /** The edit: a longer session at the same time, so every slot keeps its instant. */
@@ -31,6 +34,10 @@ const CANCELLED_INDEX = 5
 const OVERRIDE_INDEX = 7
 /** Google moved the overridden instance two hours later. */
 const OVERRIDE_MOVE_MS = 120 * MS_PER_MINUTE
+/** The edit that moves the series onto the override's own time of day. */
+const OVERRIDE_START_MINUTES = START_MINUTES + OVERRIDE_MOVE_MS / MS_PER_MINUTE
+/** A time of day no rule here generates on, for rows planted beside the series. */
+const OFF_SLOT_MS = 13 * 60 * MS_PER_MINUTE
 
 interface Seeded {
   readonly id: string
@@ -43,9 +50,10 @@ interface Seeded {
 
 beforeAll(async () => {
   await resetDatabase()
-  await db
-    .insert(users)
-    .values({ id: OWNER, email: 'pg-import@example.test', name: 'Owner', username: 'pg_import' })
+  await db.insert(users).values([
+    { id: OWNER, email: 'pg-import@example.test', name: 'Owner', username: 'pg_import' },
+    { id: OTHER, email: 'pg-other@example.test', name: 'Other', username: 'pg_other' },
+  ])
   await db.insert(googleImportCalendars).values({
     userId: OWNER,
     calendarId: CAL,
@@ -156,6 +164,30 @@ function lengthMinutes(row: { startAt: Date | null; endAt: Date | null }): numbe
   return (row.endAt!.getTime() - row.startAt!.getTime()) / MS_PER_MINUTE
 }
 
+/** A fixed row of the series at an instant no rule generates on, `daysAhead` from today. */
+function plantedFixed(
+  seriesId: string,
+  title: string,
+  daysAhead: number,
+  owner: { readonly userId: string; readonly status: 'pending' | 'completed' },
+) {
+  const midnight = Math.floor(Date.now() / MS_PER_DAY) * MS_PER_DAY
+  const startAt = new Date(midnight + daysAhead * MS_PER_DAY + OFF_SLOT_MS)
+  return {
+    ...owner,
+    seriesId,
+    title,
+    fixed: true,
+    startAt,
+    endAt: new Date(startAt.getTime() + OLD_DURATION_MIN * MS_PER_MINUTE),
+  }
+}
+
+async function fixedOf(id: string): Promise<boolean> {
+  const [row] = await db.select({ fixed: events.fixed }).from(events).where(eq(events.id, id))
+  return row!.fixed
+}
+
 describe('a rule edit on an imported series keeps what Google holds (#416)', () => {
   it('leaves every slot Google skips empty, and rebuilds the rest on the new rule', async () => {
     const seeded = await seedImported('Gym, skipped slots', `${MASTER}a`)
@@ -217,5 +249,93 @@ describe('a rule edit on an imported series keeps what Google holds (#416)', () 
     for (const row of after) expect(lengthMinutes(row)).toBe(NEW_DURATION_MIN)
     const keptIds = new Set(before.map((row) => row.id))
     expect(after.filter((row) => keptIds.has(row.id))).toEqual([])
+  })
+
+  it('frees the kept override when the same save un-fixes the series, and no other row', async () => {
+    const master = `${MASTER}c`
+    const seeded = await seedImported('Gym, un-fixed', master)
+    // Fixing the series fixes its upcoming occurrences, the override's event too.
+    await updateSeriesFor(OWNER, { id: seeded.id, fixed: true })
+    expect(await fixedOf(seeded.overrideId)).toBe(true)
+    // Rows the un-fix must leave fixed: one that has started, one completed,
+    // and another person's (the series id alone must never be enough).
+    const planted = await db
+      .insert(events)
+      .values([
+        plantedFixed(seeded.id, 'Started', -1, { userId: OWNER, status: 'pending' }),
+        plantedFixed(seeded.id, 'Done', 2, { userId: OWNER, status: 'completed' }),
+        plantedFixed(seeded.id, 'Not mine', 2, { userId: OTHER, status: 'pending' }),
+      ])
+      .returning({ id: events.id })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      fixed: false,
+      durationMin: NEW_DURATION_MIN,
+    })
+
+    expect(result).toHaveProperty('data')
+    const [series] = await db.select().from(eventSeries).where(eq(eventSeries.id, seeded.id))
+    expect(series).toMatchObject({ fixed: false, durationMin: NEW_DURATION_MIN })
+    // The override's event is kept as Google moved it, linked, and no longer fixed.
+    const [kept] = await db.select().from(events).where(eq(events.id, seeded.overrideId))
+    expect(kept).toMatchObject({ startAt: seeded.overrideStart, status: 'pending', fixed: false })
+    expect(await overrideLinkOf(master)).toMatchObject({ state: 'active', eventId: kept!.id })
+    const stillFixed = await db
+      .select({ id: events.id })
+      .from(events)
+      .where(
+        and(
+          eq(events.seriesId, seeded.id),
+          eq(events.userId, OWNER),
+          eq(events.status, 'pending'),
+          gt(events.startAt, new Date()),
+          eq(events.fixed, true),
+        ),
+      )
+    expect(stillFixed).toEqual([])
+    for (const row of planted) expect(await fixedOf(row.id)).toBe(true)
+  })
+
+  it('puts no new occurrence on the instant of the override it keeps', async () => {
+    const seeded = await seedImported('Gym, moved onto the override', `${MASTER}d`)
+
+    // 06:00 to 08:00: the new rule's slot on the override's day is the
+    // override's own instant.
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      startMinutes: OVERRIDE_START_MINUTES,
+    })
+
+    expect(result).toHaveProperty('data')
+    const after = await upcomingOf(seeded.id)
+    const atOverride = after.filter(
+      (row) => row.startAt!.getTime() === seeded.overrideStart.getTime(),
+    )
+    expect(atOverride.map((row) => row.id)).toEqual([seeded.overrideId])
+    // The edit did move the series: the days around the override hold the new time.
+    const starts = after.map((row) => row.startAt!.getTime())
+    expect(starts).toContain(seeded.overrideStart.getTime() - MS_PER_DAY)
+    expect(starts).toContain(seeded.overrideStart.getTime() + MS_PER_DAY)
+    expect(new Set(starts).size).toBe(starts.length)
+  })
+
+  it('does the same when the save also un-fixes the series: one free row on that instant', async () => {
+    const seeded = await seedImported('Gym, un-fixed onto the override', `${MASTER}e`)
+    await updateSeriesFor(OWNER, { id: seeded.id, fixed: true })
+
+    const result = await updateSeriesFor(OWNER, {
+      id: seeded.id,
+      fixed: false,
+      startMinutes: OVERRIDE_START_MINUTES,
+    })
+
+    expect(result).toHaveProperty('data')
+    const after = await upcomingOf(seeded.id)
+    const atOverride = after.filter(
+      (row) => row.startAt!.getTime() === seeded.overrideStart.getTime(),
+    )
+    expect(atOverride.map((row) => row.id)).toEqual([seeded.overrideId])
+    expect(await fixedOf(seeded.overrideId)).toBe(false)
   })
 })

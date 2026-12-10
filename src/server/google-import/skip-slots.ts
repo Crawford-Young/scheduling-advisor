@@ -1,7 +1,7 @@
 // Google Calendar import (cybond-specs#44): the slots an imported series must
 // never generate into. A plain server-only module, never 'use server' and never
 // client-reachable: it takes the caller's `userId`. Model: docs/agents/google-import.md.
-import { and, eq, inArray, isNotNull, notExists, type SQL } from 'drizzle-orm'
+import { and, eq, exists, gt, inArray, isNotNull, notExists, type SQL } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import { db } from '@/db'
 import { events, googleEventLinks } from '@/db/schema'
@@ -64,18 +64,57 @@ export async function importedSkipSlots(userId: string): Promise<Map<string, Set
 }
 
 /**
+ * A link to the row of the `events` statement it sits in, whatever the link's
+ * kind, state or calendar: the subquery of an EXISTS or NOT EXISTS. It names
+ * the row's own user too, as `freeMasters` does (manage.ts): a link and its
+ * event always share one, so this narrows nothing and holds if that ever fails.
+ */
+function linkToEvent() {
+  return db
+    .select({ id: googleEventLinks.id })
+    .from(googleEventLinks)
+    .where(and(eq(googleEventLinks.userId, events.userId), eq(googleEventLinks.eventId, events.id)))
+}
+
+/**
  * The condition of an `events` statement that leaves out every row a link
- * points at, whatever the link's kind, state or calendar: an imported event
- * (in a series, an `override`'s kept occurrence) is the import's to remove,
- * never a bulk rebuild's. The sync's own series clear carries the same
- * condition; a rule edit in Cybond (`editRule`, src/server/core/series.ts)
- * takes it from here (#416), since only this directory may name the table.
+ * points at: an imported event (in a series, an `override`'s kept occurrence)
+ * is the import's to remove, never a bulk rebuild's. The sync's own series
+ * clear has the same rule; a rule edit in Cybond (`editRule`,
+ * src/server/core/series.ts) takes it from here (#416), since only this
+ * directory may name the table.
  */
 export function notLinked(): SQL {
-  return notExists(
-    db
-      .select({ id: googleEventLinks.id })
-      .from(googleEventLinks)
-      .where(eq(googleEventLinks.eventId, events.id)),
-  )
+  return notExists(linkToEvent())
+}
+
+/**
+ * Where the rows `notLinked()` keeps out of a rule edit's DELETE stand: the
+ * start instants (epoch ms) of `seriesId`'s pending events after `after` that
+ * a link points at, `userId`'s only. The edit's plan reads those rows as
+ * removed, so it is told their instants and puts no new occurrence on one
+ * (`replacing.keptStartAtMs`, src/server/generation.ts).
+ */
+export async function linkedStartsAfter(
+  userId: string,
+  seriesId: string,
+  after: Date,
+): Promise<Set<number>> {
+  const rows = await db
+    .select({ startAt: events.startAt })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        eq(events.seriesId, seriesId),
+        eq(events.status, 'pending'),
+        gt(events.startAt, after),
+        exists(linkToEvent()),
+      ),
+    )
+  const starts = new Set<number>()
+  for (const row of rows) {
+    if (row.startAt !== null) starts.add(row.startAt.getTime())
+  }
+  return starts
 }

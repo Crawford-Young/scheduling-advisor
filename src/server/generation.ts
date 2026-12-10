@@ -58,8 +58,18 @@ export interface GenerationOptions {
    * write's DELETE will leave them. A pending row starting after `after` is
    * removed, unless it is fixed and `keepFixed` (the series row is not fixed
    * itself), so it neither dedupes its slot nor holds its day.
+   *
+   * `keptStartAtMs` (#416): the instants, as epoch milliseconds, of the rows
+   * that DELETE keeps for a reason the read here cannot see. A rule edit keeps
+   * every event a Google link points at (`linkedStartsAfter`,
+   * src/server/google-import/skip-slots.ts). Each still takes its own instant,
+   * so no new occurrence lands on it, and holds no day.
    */
-  readonly replacing?: { readonly after: Date; readonly keepFixed: boolean }
+  readonly replacing?: {
+    readonly after: Date
+    readonly keepFixed: boolean
+    readonly keptStartAtMs?: ReadonlySet<number>
+  }
   /**
    * An imported series' slots Google does not hold (cybond-specs#44): its
    * EXDATEs and the original slots of its cancelled and overridden instances,
@@ -141,10 +151,11 @@ export async function planSeriesGeneration(
         eq(events.seriesId, series.id),
       ),
     )
+  const replacing = options.replacing
   const existingStartAtMs = new Set<number>(options.skipStartAtMs)
+  for (const ms of replacing?.keptStartAtMs ?? []) existingStartAtMs.add(ms)
   const keptStartAts: Date[] = []
   const keptAllDaySpans: KeptSpan[] = []
-  const replacing = options.replacing
   for (const row of existingRows) {
     if (row.startAt === null) continue
     if (
