@@ -1,0 +1,464 @@
+// Google Calendar import (cybond-specs#44): one calendar's sync run. A plain
+// server-only module, never 'use server' and never client-reachable: it takes
+// the caller's `userId`, and every read and write below is scoped by it. The
+// decisions are plan.ts's (pure); this file claims the lease, lists Google,
+// reads the state, and sends every write as ONE `db.batch` (neon-http runs it
+// as one transaction, all or nothing). State machine: docs/agents/google-import.md.
+import { randomUUID } from 'node:crypto'
+import { and, eq, gte, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm'
+import type { BatchItem } from 'drizzle-orm/batch'
+import { db } from '@/db'
+import { events, eventSeries, googleEventLinks, googleImportCalendars } from '@/db/schema'
+import {
+  FIRST_SYNC_PAST_DAYS,
+  MAX_IMPORT_ERROR_LENGTH,
+  type GoogleImportSummary,
+} from '@/lib/google-import'
+import { errorName } from '@/lib/log-error'
+import { logger } from '@/lib/logger'
+import { planSeriesGeneration, type GenerationPlan } from '@/server/generation'
+import {
+  eventFields,
+  fallbackExpansions,
+  generationOptions,
+  matchKey,
+  planSync,
+  withGenerations,
+  type FetchedExpansion,
+  type LinkRow,
+  type SyncPlan,
+  type TargetEvent,
+} from '@/server/google-import/plan'
+import {
+  listGoogleEvents,
+  listGoogleInstances,
+  type GoogleEvent,
+} from '@/server/services/impl/google-calendar-read'
+
+/** How long one run holds a calendar: past it, another run may claim it. */
+export const SYNC_LEASE_MS = 10 * 60_000
+/** A calendar with no zone of its own reads all-day dates in UTC. */
+const FALLBACK_TIME_ZONE = 'UTC'
+const MS_PER_DAY = 86_400_000
+/** Rows per multi-row INSERT, well under Postgres' bound-parameter limit. */
+const INSERT_CHUNK = 500
+
+export type SyncOutcome =
+  | { readonly kind: 'skipped' }
+  | { readonly kind: 'synced'; readonly summary: GoogleImportSummary }
+  | { readonly kind: 'failed'; readonly error: string }
+
+/** A stage name for `last_error`: where the run stopped, never what it read. */
+type Stage = 'list' | 'resync' | 'read' | 'expand' | 'generate' | 'write'
+
+/** The run failed at `stage`; `cause` is never logged or stored, only its class name. */
+class StageError extends Error {
+  constructor(
+    readonly stage: Stage,
+    readonly original: unknown,
+  ) {
+    super(stage)
+  }
+}
+
+async function at<T>(stage: Stage, run: () => Promise<T>): Promise<T> {
+  try {
+    return await run()
+  } catch (err) {
+    throw new StageError(stage, err)
+  }
+}
+
+function chunks<T>(rows: readonly T[]): T[][] {
+  const out: T[][] = []
+  for (let i = 0; i < rows.length; i += INSERT_CHUNK) out.push(rows.slice(i, i + INSERT_CHUNK))
+  return out
+}
+
+/** The calendar's own row, scoped to its owner. */
+function ownCalendar(userId: string, calendarId: string): SQL {
+  return and(
+    eq(googleImportCalendars.userId, userId),
+    eq(googleImportCalendars.calendarId, calendarId),
+  )!
+}
+
+/** Every link of the calendar, scoped to its owner. */
+function ownLinks(userId: string, calendarId: string): SQL {
+  return and(eq(googleEventLinks.userId, userId), eq(googleEventLinks.calendarId, calendarId))!
+}
+
+/**
+ * Lists the calendar's changes since its token. A 410 Gone runs exactly one
+ * full list (`syncToken: null`); the read client rethrows a 410 on a full list,
+ * so this can never loop.
+ */
+async function listChanges(
+  userId: string,
+  calendarId: string,
+  syncToken: string | null,
+  now: Date,
+): Promise<{ readonly items: readonly GoogleEvent[]; readonly nextSyncToken: string }> {
+  const first = await at('list', () => listGoogleEvents(userId, { calendarId, syncToken, now }))
+  if (first.kind === 'events') return { items: first.events, nextSyncToken: first.nextSyncToken }
+  const full = await at('resync', () =>
+    listGoogleEvents(userId, { calendarId, syncToken: null, now }),
+  )
+  if (full.kind !== 'events') throw new StageError('resync', new Error('SyncTokenExpired'))
+  return { items: full.events, nextSyncToken: full.nextSyncToken }
+}
+
+/** The first sync's candidates: the person's unlinked events at a listed one-off's start. */
+async function readMatches(
+  userId: string,
+  items: readonly GoogleEvent[],
+  timeZone: string,
+): Promise<Map<string, string>> {
+  const starts = new Set<number>()
+  for (const item of items) {
+    if (item.recurringEventId || (item.recurrence?.length ?? 0) > 0) continue
+    const fields = eventFields(item, timeZone)
+    if (fields?.startAt) starts.add(fields.startAt.getTime())
+  }
+  if (starts.size === 0) return new Map()
+  const rows = await db
+    .select({ id: events.id, title: events.title, startAt: events.startAt })
+    .from(events)
+    .where(
+      and(
+        eq(events.userId, userId),
+        inArray(
+          events.startAt,
+          [...starts].map((ms) => new Date(ms)),
+        ),
+        // Any calendar's link: an event imported from another calendar is not
+        // the person's own, so that calendar's copy is imported here too.
+        notExists(
+          db
+            .select({ id: googleEventLinks.id })
+            .from(googleEventLinks)
+            .where(eq(googleEventLinks.eventId, events.id)),
+        ),
+      ),
+    )
+  return new Map(rows.map((row) => [matchKey(row.title, row.startAt!), row.id]))
+}
+
+/** The calendar's links and every Cybond row the plan may touch. */
+async function readState(userId: string, calendarId: string, now: Date) {
+  const linkRows = await db
+    .select({
+      googleEventId: googleEventLinks.googleEventId,
+      kind: googleEventLinks.kind,
+      state: googleEventLinks.state,
+      eventId: googleEventLinks.eventId,
+      seriesId: googleEventLinks.seriesId,
+      recurringEventId: googleEventLinks.recurringEventId,
+      originalStartAt: googleEventLinks.originalStartAt,
+      etag: googleEventLinks.etag,
+      exdates: googleEventLinks.exdates,
+      expandedThrough: googleEventLinks.expandedThrough,
+    })
+    .from(googleEventLinks)
+    .where(ownLinks(userId, calendarId))
+  const eventColumns = {
+    id: events.id,
+    seriesId: events.seriesId,
+    startAt: events.startAt,
+    endAt: events.endAt,
+    allDay: events.allDay,
+    status: events.status,
+    fixed: events.fixed,
+  }
+  // Every join is on id AND user_id: a link never surfaces another person's row.
+  const targets = await db
+    .select(eventColumns)
+    .from(googleEventLinks)
+    .innerJoin(
+      events,
+      and(eq(events.id, googleEventLinks.eventId), eq(events.userId, googleEventLinks.userId)),
+    )
+    .where(ownLinks(userId, calendarId))
+  const seriesRows = await db
+    .select({ series: eventSeries })
+    .from(googleEventLinks)
+    .innerJoin(
+      eventSeries,
+      and(
+        eq(eventSeries.id, googleEventLinks.seriesId),
+        eq(eventSeries.userId, googleEventLinks.userId),
+      ),
+    )
+    .where(and(ownLinks(userId, calendarId), eq(googleEventLinks.kind, 'series')))
+  const seriesIds = seriesRows.map((row) => row.series.id)
+  const occurrences =
+    seriesIds.length === 0
+      ? []
+      : await db
+          .select(eventColumns)
+          .from(events)
+          .where(
+            and(
+              eq(events.userId, userId),
+              inArray(events.seriesId, seriesIds),
+              eq(events.status, 'pending'),
+              gte(events.startAt, new Date(now.getTime() - FIRST_SYNC_PAST_DAYS * MS_PER_DAY)),
+            ),
+          )
+  return {
+    links: new Map<string, LinkRow>(linkRows.map((row) => [row.googleEventId, row])),
+    events: new Map<string, TargetEvent>(
+      [...targets, ...occurrences].map((row) => [row.id, row as TargetEvent]),
+    ),
+    series: new Map(seriesRows.map((row) => [row.series.id, row.series])),
+  }
+}
+
+/** Each planned series' occurrences, read and planned by generation.ts, written by the batch. */
+async function generate(plan: SyncPlan, now: Date): Promise<Map<string, GenerationPlan>> {
+  const results = new Map<string, GenerationPlan>()
+  for (const generation of plan.generations) {
+    const result = await planSeriesGeneration(
+      generation.series,
+      now,
+      generation.window,
+      generationOptions(generation, now),
+    )
+    results.set(generation.series.id, result)
+  }
+  return results
+}
+
+/**
+ * The run's one batch, in order. First the lease guard: the state UPDATE
+ * matches only while this run still holds the lease, as a data-modifying CTE
+ * whose SELECT divides by the rows it returned, so a lost lease raises
+ * `division_by_zero` and nothing below applies (src/server/goal-writes.ts).
+ */
+function batchOf(
+  userId: string,
+  calendarId: string,
+  lease: Date,
+  now: Date,
+  nextSyncToken: string,
+  plan: SyncPlan,
+): [BatchItem<'pg'>, ...BatchItem<'pg'>[]] {
+  const own = ownCalendar(userId, calendarId)
+  const guard = db.$with('guard').as(
+    db
+      .update(googleImportCalendars)
+      .set({
+        syncToken: nextSyncToken,
+        firstSyncedAt: sql`coalesce(${googleImportCalendars.firstSyncedAt}, ${now})`,
+        lastSyncedAt: now,
+        lastSummary: plan.summary,
+        lastError: null,
+        lastErrorAt: null,
+        updatedAt: now,
+      })
+      .where(and(own, eq(googleImportCalendars.syncLockedUntil, lease)))
+      .returning({ userId: googleImportCalendars.userId }),
+  )
+  const writes: BatchItem<'pg'>[] = []
+  for (const rows of chunks(plan.seriesInserts)) writes.push(db.insert(eventSeries).values(rows))
+  for (const { id, fields } of plan.seriesUpdates) {
+    writes.push(
+      db
+        .update(eventSeries)
+        .set(fields)
+        .where(
+          and(eq(eventSeries.id, id), eq(eventSeries.userId, userId), eq(eventSeries.fixed, false)),
+        ),
+    )
+  }
+  if (plan.seriesClears.length > 0) {
+    writes.push(
+      db
+        .delete(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            inArray(events.seriesId, plan.seriesClears),
+            eq(events.status, 'pending'),
+            gte(events.startAt, now),
+            eq(events.fixed, false),
+            notExists(
+              db
+                .select({ id: googleEventLinks.id })
+                .from(googleEventLinks)
+                .where(eq(googleEventLinks.eventId, events.id)),
+            ),
+          ),
+        ),
+    )
+  }
+  if (plan.eventDeletes.length > 0) {
+    writes.push(
+      db
+        .delete(events)
+        .where(
+          and(
+            eq(events.userId, userId),
+            inArray(events.id, plan.eventDeletes),
+            eq(events.fixed, false),
+            eq(events.status, 'pending'),
+            gte(events.startAt, now),
+          ),
+        ),
+    )
+  }
+  for (const rows of chunks(plan.eventInserts)) writes.push(db.insert(events).values(rows))
+  for (const { id, fields } of plan.eventUpdates) {
+    writes.push(
+      db
+        .update(events)
+        .set({ ...fields, updatedAt: now })
+        .where(and(eq(events.id, id), eq(events.userId, userId), eq(events.fixed, false))),
+    )
+  }
+  for (const rows of chunks(plan.links)) {
+    writes.push(
+      db
+        .insert(googleEventLinks)
+        .values(rows.map((link) => ({ ...link, exdates: [...link.exdates], userId, calendarId })))
+        .onConflictDoUpdate({
+          target: [
+            googleEventLinks.userId,
+            googleEventLinks.calendarId,
+            googleEventLinks.googleEventId,
+          ],
+          set: {
+            kind: sql`excluded.kind`,
+            state: sql`excluded.state`,
+            eventId: sql`excluded.event_id`,
+            seriesId: sql`excluded.series_id`,
+            recurringEventId: sql`excluded.recurring_event_id`,
+            originalStartAt: sql`excluded.original_start_at`,
+            etag: sql`excluded.etag`,
+            exdates: sql`excluded.exdates`,
+            expandedThrough: sql`excluded.expanded_through`,
+            updatedAt: now,
+          },
+        }),
+    )
+  }
+  return [
+    db
+      .with(guard)
+      .select({ matched: sql<number>`1 / count(*)` })
+      .from(guard),
+    ...writes,
+  ]
+}
+
+/** The run after its claim: list, read, expand, plan, write. */
+async function run(
+  userId: string,
+  calendarId: string,
+  lease: Date,
+  now: Date,
+  claimed: {
+    readonly syncToken: string | null
+    readonly firstSyncedAt: Date | null
+    readonly timeZone: string | null
+  },
+): Promise<GoogleImportSummary> {
+  const timeZone = claimed.timeZone ?? FALLBACK_TIME_ZONE
+  const firstSync = claimed.firstSyncedAt === null
+  const { items, nextSyncToken } = await listChanges(userId, calendarId, claimed.syncToken, now)
+  const state = await at('read', async () => ({
+    ...(await readState(userId, calendarId, now)),
+    matches: firstSync ? await readMatches(userId, items, timeZone) : new Map<string, string>(),
+  }))
+  const expansions: FetchedExpansion[] = await at('expand', async () => {
+    const out: FetchedExpansion[] = []
+    for (const expansion of fallbackExpansions(items, state.links, timeZone, now)) {
+      const instances = await listGoogleInstances(userId, {
+        calendarId,
+        eventId: expansion.masterId,
+        timeMin: expansion.from,
+        timeMax: expansion.through,
+      })
+      out.push({ ...expansion, instances })
+    }
+    return out
+  })
+  const planned = planSync({
+    userId,
+    calendarId,
+    now,
+    timeZone,
+    firstSync,
+    items,
+    ...state,
+    expansions,
+    newId: randomUUID,
+  })
+  const plan = withGenerations(planned, await at('generate', () => generate(planned, now)))
+  await at('write', () => db.batch(batchOf(userId, calendarId, lease, now, nextSyncToken, plan)))
+  logger.info(
+    {
+      userId,
+      items: items.length,
+      expansions: expansions.length,
+      links: plan.links.length,
+      unknownKinds: plan.unknownKinds,
+      ...plan.summary,
+    },
+    'Google calendar synced',
+  )
+  return plan.summary
+}
+
+/**
+ * Syncs one of `userId`'s selected Google calendars into Cybond, once. Claims
+ * the calendar's lease first (a held lease or an unselected calendar skips the
+ * run); on a failure records `stage:errorName` in `last_error` and keeps the
+ * old token; always releases the lease it claimed, and only that one.
+ */
+export async function syncGoogleCalendar(
+  userId: string,
+  calendarId: string,
+  now: Date,
+): Promise<SyncOutcome> {
+  const lease = new Date(now.getTime() + SYNC_LEASE_MS)
+  const own = ownCalendar(userId, calendarId)
+  const [claimed] = await db
+    .update(googleImportCalendars)
+    .set({ syncLockedUntil: lease })
+    .where(
+      and(
+        own,
+        eq(googleImportCalendars.selected, true),
+        or(
+          isNull(googleImportCalendars.syncLockedUntil),
+          lt(googleImportCalendars.syncLockedUntil, now),
+        ),
+      ),
+    )
+    .returning({
+      syncToken: googleImportCalendars.syncToken,
+      firstSyncedAt: googleImportCalendars.firstSyncedAt,
+      timeZone: googleImportCalendars.timeZone,
+    })
+  if (!claimed) {
+    logger.info({ userId }, 'Google calendar sync skipped: not selected or leased')
+    return { kind: 'skipped' }
+  }
+  const held = and(own, eq(googleImportCalendars.syncLockedUntil, lease))
+  try {
+    return { kind: 'synced', summary: await run(userId, calendarId, lease, now, claimed) }
+  } catch (err) {
+    const stage = err instanceof StageError ? err.stage : 'write'
+    const name = errorName(err instanceof StageError ? err.original : err)
+    const error = `${stage}:${name}`.slice(0, MAX_IMPORT_ERROR_LENGTH)
+    logger.error({ userId, stage, errorName: name }, 'Google calendar sync failed')
+    await db
+      .update(googleImportCalendars)
+      .set({ lastError: error, lastErrorAt: now, updatedAt: now })
+      .where(held)
+    return { kind: 'failed', error }
+  } finally {
+    await db.update(googleImportCalendars).set({ syncLockedUntil: null }).where(held)
+  }
+}

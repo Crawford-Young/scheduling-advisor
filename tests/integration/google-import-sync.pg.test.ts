@@ -1,0 +1,487 @@
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The Google import sync against a real Postgres (cybond-specs#44,
+// docs/agents/google-import.md "Sync engine (slice 2)"). Only the Google read
+// client is mocked: it answers the hand-written fixtures in tests/fixtures/google.
+// Every write goes to Neon as the app's own ONE `db.batch`.
+
+vi.mock('server-only', () => ({}))
+vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
+const read = vi.hoisted(() => ({ listGoogleEvents: vi.fn(), listGoogleInstances: vi.fn() }))
+vi.mock('@/server/services/impl/google-calendar-read', () => read)
+
+import { and, eq } from 'drizzle-orm'
+import { db } from '@/db'
+import { events, eventSeries, googleEventLinks, googleImportCalendars, users } from '@/db/schema'
+import { syncGoogleCalendar } from '@/server/google-import/sync'
+import type { GoogleEvent } from '@/server/services/impl/google-calendar-read'
+import page1 from '../fixtures/google/events.first-sync.page-1.json'
+import page2 from '../fixtures/google/events.first-sync.page-2.json'
+import incremental from '../fixtures/google/events.incremental.json'
+import { executeRaw, resetDatabase } from '../e2e/support/database'
+
+const OWNER = '6a000000-0000-4000-8000-00000000006a'
+const CAL = 'person@example.com'
+const OTHER_CAL = 'team@example.com'
+const NOW = new Date('2027-01-05T12:00:00Z')
+const LATER = new Date('2027-01-05T13:00:00Z')
+const FIRST = [...page1.items, ...page2.items] as GoogleEvent[]
+const INCREMENTAL = incremental.items as GoogleEvent[]
+const TOKEN_1 = 'token-1'
+const TOKEN_2 = 'token-2'
+const DENTIST_START = new Date('2027-01-07T20:30:00Z')
+const OVERRIDE_ID = 'gym0001_20270113T120000Z'
+const TEAM_INSTANCE_ID = 'teamsync0001_20270112T150000Z'
+const LEASE_HELD_MS = 60_000
+const REFUSED = 'link write refused by the test trigger'
+
+const TEAM_INSTANCES: GoogleEvent[] = [
+  {
+    id: TEAM_INSTANCE_ID,
+    etag: '"i1"',
+    status: 'confirmed',
+    summary: 'Team sync',
+    recurringEventId: 'teamsync0001',
+    originalStartTime: { dateTime: '2027-01-12T10:00:00-05:00' },
+    start: { dateTime: '2027-01-12T10:00:00-05:00' },
+    end: { dateTime: '2027-01-12T10:30:00-05:00' },
+  },
+]
+
+function listed(items: readonly GoogleEvent[], nextSyncToken: string) {
+  return { kind: 'events', events: items, nextSyncToken } as const
+}
+
+function gone(): Error {
+  return Object.assign(new Error('Gone'), { name: 'GaxiosError' })
+}
+
+async function addCalendar(calendarId: string): Promise<void> {
+  await db.insert(googleImportCalendars).values({
+    userId: OWNER,
+    calendarId,
+    summary: calendarId,
+    timeZone: 'America/New_York',
+    accessRole: 'owner',
+    selected: true,
+  })
+}
+
+async function calendarState(calendarId = CAL) {
+  const [row] = await db
+    .select()
+    .from(googleImportCalendars)
+    .where(
+      and(
+        eq(googleImportCalendars.userId, OWNER),
+        eq(googleImportCalendars.calendarId, calendarId),
+      ),
+    )
+  return row!
+}
+
+async function linkOf(googleEventId: string, calendarId = CAL) {
+  const [row] = await db
+    .select()
+    .from(googleEventLinks)
+    .where(
+      and(
+        eq(googleEventLinks.userId, OWNER),
+        eq(googleEventLinks.calendarId, calendarId),
+        eq(googleEventLinks.googleEventId, googleEventId),
+      ),
+    )
+  return row
+}
+
+async function eventsOf() {
+  return db.select().from(events).where(eq(events.userId, OWNER))
+}
+
+async function eventById(id: string | null) {
+  const [row] = await db
+    .select()
+    .from(events)
+    .where(eq(events.id, id ?? ''))
+  return row
+}
+
+async function counts() {
+  const [linkRows, eventRows, seriesRows] = await Promise.all([
+    db.select().from(googleEventLinks).where(eq(googleEventLinks.userId, OWNER)),
+    eventsOf(),
+    db.select().from(eventSeries).where(eq(eventSeries.userId, OWNER)),
+  ])
+  return { links: linkRows.length, events: eventRows.length, series: seriesRows.length }
+}
+
+/** A first sync of the fixture calendar at NOW, answered with `TOKEN_1`. */
+async function firstSync() {
+  read.listGoogleEvents.mockResolvedValueOnce(listed(FIRST, TOKEN_1))
+  return syncGoogleCalendar(OWNER, CAL, NOW)
+}
+
+beforeAll(async () => {
+  await resetDatabase()
+  await db
+    .insert(users)
+    .values({ id: OWNER, email: 'pg-import@example.test', name: 'Owner', username: 'pg_import' })
+  await executeRaw(
+    `CREATE FUNCTION refuse_link_write() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION '${REFUSED}'; END $$`,
+  )
+})
+
+beforeEach(async () => {
+  vi.clearAllMocks()
+  read.listGoogleInstances.mockImplementation(async (_userId: string, args: { eventId: string }) =>
+    args.eventId === 'teamsync0001' ? TEAM_INSTANCES : [],
+  )
+  await db.delete(googleImportCalendars).where(eq(googleImportCalendars.userId, OWNER))
+  await db.delete(events).where(eq(events.userId, OWNER))
+  await db.delete(eventSeries).where(eq(eventSeries.userId, OWNER))
+  await addCalendar(CAL)
+})
+
+afterEach(async () => {
+  await executeRaw('DROP TRIGGER IF EXISTS refuse_link_write ON google_event_links')
+})
+
+describe('first sync', () => {
+  it('imports the calendar, suppresses a title-and-start match and leaves that event alone', async () => {
+    const [mine] = await db
+      .insert(events)
+      .values({
+        userId: OWNER,
+        title: 'Dentist',
+        startAt: DENTIST_START,
+        endAt: new Date('2027-01-07T21:00:00Z'),
+      })
+      .returning()
+
+    const outcome = await firstSync()
+
+    expect(outcome).toMatchObject({ kind: 'synced' })
+    expect(read.listGoogleEvents).toHaveBeenCalledWith(OWNER, {
+      calendarId: CAL,
+      syncToken: null,
+      now: NOW,
+    })
+    expect(await linkOf('dentist0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await eventById(mine!.id)).toEqual(mine)
+    const all = await eventsOf()
+    expect(all.filter((e) => e.title === 'Dentist')).toHaveLength(1)
+
+    // The 'none'-marked card insert IS imported; the all-day one-off too.
+    expect(await linkOf('cybondinsert0001')).toMatchObject({ kind: 'event', state: 'active' })
+    expect(await linkOf('conference0001')).toMatchObject({ kind: 'event', state: 'active' })
+
+    const state = await calendarState()
+    expect(state).toMatchObject({
+      syncToken: TOKEN_1,
+      firstSyncedAt: NOW,
+      lastSyncedAt: NOW,
+      lastError: null,
+      syncLockedUntil: null,
+    })
+    expect(state.lastSummary).toMatchObject({ fallbackMasters: 2, fallbackEvents: 1 })
+  })
+
+  it('makes the supported master a series that skips its EXDATE, cancelled and moved slots', async () => {
+    await firstSync()
+    const master = await linkOf('gym0001')
+    expect(master).toMatchObject({ kind: 'series', exdates: ['2026-12-25T12:00:00.000Z'] })
+    const [series] = await db
+      .select()
+      .from(eventSeries)
+      .where(eq(eventSeries.id, master!.seriesId!))
+    expect(series).toMatchObject({ title: 'Gym', freq: 'weekly', fixed: false })
+    expect(series!.generatedThrough).not.toBeNull()
+
+    const starts = (await eventsOf())
+      .filter((e) => e.seriesId === series!.id)
+      .map((e) => e.startAt!.toISOString())
+    expect(starts).toContain('2027-01-08T12:00:00.000Z')
+    expect(starts).not.toContain('2027-01-11T12:00:00.000Z')
+    expect(starts).not.toContain('2027-01-13T12:00:00.000Z')
+
+    expect(await linkOf('gym0001_20270111T120000Z')).toMatchObject({
+      kind: 'cancelled',
+      seriesId: series!.id,
+    })
+    const override = await linkOf(OVERRIDE_ID)
+    expect(await eventById(override!.eventId)).toMatchObject({
+      seriesId: series!.id,
+      startAt: new Date('2027-01-13T23:00:00Z'),
+    })
+  })
+
+  it('expands a master Cybond cannot repeat into plain events', async () => {
+    await firstSync()
+    expect(read.listGoogleInstances).toHaveBeenCalledWith(
+      OWNER,
+      expect.objectContaining({ calendarId: CAL, eventId: 'teamsync0001' }),
+    )
+    const master = await linkOf('teamsync0001')
+    expect(master).toMatchObject({ kind: 'fallback', eventId: null, seriesId: null })
+    expect(master!.expandedThrough).not.toBeNull()
+    const instance = await linkOf(TEAM_INSTANCE_ID)
+    expect(instance).toMatchObject({ kind: 'instance', recurringEventId: 'teamsync0001' })
+    expect(await eventById(instance!.eventId)).toMatchObject({ title: 'Team sync', seriesId: null })
+  })
+
+  it('imports an event once per calendar: a copy linked on another calendar is no match', async () => {
+    await addCalendar(OTHER_CAL)
+    const dentist = FIRST.filter((i) => i.id === 'dentist0001')
+    read.listGoogleEvents.mockResolvedValueOnce(listed(dentist, TOKEN_1))
+    await syncGoogleCalendar(OWNER, CAL, NOW)
+    read.listGoogleEvents.mockResolvedValueOnce(listed(dentist, TOKEN_1))
+    await syncGoogleCalendar(OWNER, OTHER_CAL, NOW)
+
+    const first = await linkOf('dentist0001', CAL)
+    const second = await linkOf('dentist0001', OTHER_CAL)
+    expect(first).toMatchObject({ state: 'active' })
+    expect(second).toMatchObject({ state: 'active' })
+    expect(second!.eventId).not.toBe(first!.eventId)
+    expect((await eventsOf()).filter((e) => e.title === 'Dentist')).toHaveLength(2)
+  })
+})
+
+describe('incremental sync', () => {
+  it('applies an edit, a delete, a rule change and a new override with the stored token', async () => {
+    await firstSync()
+    const conference = await linkOf('conference0001')
+    read.listGoogleEvents.mockResolvedValueOnce(listed(INCREMENTAL, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+      calendarId: CAL,
+      syncToken: TOKEN_1,
+      now: LATER,
+    })
+    expect(await eventById(conference!.eventId)).toBeUndefined()
+    expect(await linkOf('conference0001')).toMatchObject({ state: 'suppressed', eventId: null })
+    const dentist = await linkOf('dentist0001')
+    expect(await eventById(dentist!.eventId)).toMatchObject({
+      startAt: new Date('2027-01-08T16:00:00Z'),
+    })
+    const master = await linkOf('gym0001')
+    const [series] = await db
+      .select()
+      .from(eventSeries)
+      .where(eq(eventSeries.id, master!.seriesId!))
+    expect(series!.until).toEqual(new Date('2027-03-31T03:59:59Z'))
+    const moved = await linkOf('gym0001_20270115T120000Z')
+    expect(await eventById(moved!.eventId)).toMatchObject({
+      seriesId: series!.id,
+      startAt: new Date('2027-01-15T12:30:00Z'),
+    })
+    const starts = (await eventsOf())
+      .filter((e) => e.seriesId === series!.id)
+      .map((e) => e.startAt!.toISOString())
+    expect(starts).not.toContain('2027-01-15T12:00:00.000Z')
+    expect(starts.filter((s) => s === '2027-01-08T12:00:00.000Z')).toHaveLength(1)
+    expect(await calendarState()).toMatchObject({ syncToken: TOKEN_2, firstSyncedAt: NOW })
+  })
+
+  it('a cancelled override drops its event and becomes a cancelled slot', async () => {
+    await firstSync()
+    const override = await linkOf(OVERRIDE_ID)
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed(
+        [
+          {
+            id: OVERRIDE_ID,
+            etag: '"cancelled"',
+            status: 'cancelled',
+            recurringEventId: 'gym0001',
+            originalStartTime: { dateTime: '2027-01-13T07:00:00-05:00' },
+          },
+        ],
+        TOKEN_2,
+      ),
+    )
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await eventById(override!.eventId)).toBeUndefined()
+    expect(await linkOf(OVERRIDE_ID)).toMatchObject({
+      kind: 'cancelled',
+      eventId: null,
+      seriesId: (await linkOf('gym0001'))!.seriesId,
+    })
+  })
+
+  it('never writes a suppressed link', async () => {
+    await firstSync()
+    await db
+      .update(googleEventLinks)
+      .set({ state: 'suppressed', eventId: null })
+      .where(eq(googleEventLinks.googleEventId, 'cybondinsert0001'))
+    const before = await linkOf('cybondinsert0001')
+    const edited = FIRST.find((i) => i.id === 'cybondinsert0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed([{ ...edited, etag: '"edited"', summary: 'Edited' }], TOKEN_2),
+    )
+    const total = (await counts()).events
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf('cybondinsert0001')).toEqual(before)
+    expect((await counts()).events).toBe(total)
+  })
+
+  it('never moves or deletes a fixed event: its link is detached instead', async () => {
+    await firstSync()
+    const conference = await linkOf('conference0001')
+    const insert = await linkOf('cybondinsert0001')
+    await db.update(events).set({ fixed: true }).where(eq(events.userId, OWNER))
+    const fixedConference = await eventById(conference!.eventId)
+    const fixedInsert = await eventById(insert!.eventId)
+    const edited = FIRST.find((i) => i.id === 'cybondinsert0001')!
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed(
+        [
+          INCREMENTAL.find((i) => i.id === 'conference0001')!,
+          { ...edited, etag: '"moved"', start: { dateTime: '2027-01-06T14:00:00Z' } },
+        ],
+        TOKEN_2,
+      ),
+    )
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await eventById(conference!.eventId)).toEqual(fixedConference)
+    expect(await eventById(insert!.eventId)).toEqual(fixedInsert)
+    expect(await linkOf('conference0001')).toMatchObject({
+      state: 'detached',
+      eventId: conference!.eventId,
+    })
+    expect(await linkOf('cybondinsert0001')).toMatchObject({ state: 'detached' })
+  })
+
+  it('#377: an override or instance whose event the person deleted is suppressed, not re-imported', async () => {
+    await firstSync()
+    const override = await linkOf(OVERRIDE_ID)
+    const instance = await linkOf(TEAM_INSTANCE_ID)
+    await db.delete(events).where(eq(events.id, override!.eventId!))
+    await db.delete(events).where(eq(events.id, instance!.eventId!))
+    const total = (await counts()).events
+    read.listGoogleEvents.mockResolvedValueOnce(
+      listed(
+        [
+          { ...FIRST.find((i) => i.id === OVERRIDE_ID)!, etag: '"re-edited"' },
+          { ...TEAM_INSTANCES[0]!, etag: '"re-edited"' },
+        ],
+        TOKEN_2,
+      ),
+    )
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+    expect(await linkOf(OVERRIDE_ID)).toMatchObject({ state: 'suppressed', eventId: null })
+    expect(await linkOf(TEAM_INSTANCE_ID)).toMatchObject({ state: 'suppressed', eventId: null })
+    expect((await counts()).events).toBe(total)
+  })
+
+  it('#377: a link of a kind this code does not know is left alone', async () => {
+    await firstSync()
+    await executeRaw(
+      'ALTER TABLE google_event_links DROP CONSTRAINT google_event_links_kind_valid, DROP CONSTRAINT google_event_links_kind_shape',
+    )
+    try {
+      await executeRaw(
+        `UPDATE google_event_links SET kind = 'future', event_id = NULL WHERE google_event_id = 'dentist0001'`,
+      )
+      const before = await linkOf('dentist0001')
+      read.listGoogleEvents.mockResolvedValueOnce(
+        listed([INCREMENTAL.find((i) => i.id === 'dentist0001')!], TOKEN_2),
+      )
+      const total = (await counts()).events
+      await syncGoogleCalendar(OWNER, CAL, LATER)
+      expect(await linkOf('dentist0001')).toEqual(before)
+      expect((await counts()).events).toBe(total)
+    } finally {
+      await executeRaw(`DELETE FROM google_event_links WHERE kind = 'future'`)
+      await executeRaw(
+        `ALTER TABLE google_event_links ADD CONSTRAINT google_event_links_kind_valid CHECK (kind IN ('event','series','override','instance','cancelled','fallback'))`,
+      )
+    }
+  })
+})
+
+describe('the 410 resync', () => {
+  it('runs one full list and imports nothing twice', async () => {
+    await firstSync()
+    const before = await counts()
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockResolvedValueOnce(listed(FIRST, TOKEN_2))
+
+    await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(3)
+    expect(read.listGoogleEvents).toHaveBeenLastCalledWith(OWNER, {
+      calendarId: CAL,
+      syncToken: null,
+      now: LATER,
+    })
+    expect(await counts()).toEqual(before)
+    expect(await calendarState()).toMatchObject({
+      syncToken: TOKEN_2,
+      firstSyncedAt: NOW,
+      lastError: null,
+    })
+  })
+
+  it('records the error and stops when the full list fails too: no loop, old token kept', async () => {
+    await firstSync()
+    read.listGoogleEvents
+      .mockResolvedValueOnce({ kind: 'syncTokenExpired' })
+      .mockRejectedValue(gone())
+
+    const outcome = await syncGoogleCalendar(OWNER, CAL, LATER)
+
+    expect(outcome).toEqual({ kind: 'failed', error: 'resync:GaxiosError' })
+    expect(read.listGoogleEvents).toHaveBeenCalledTimes(3)
+    expect(await calendarState()).toMatchObject({
+      syncToken: TOKEN_1,
+      lastError: 'resync:GaxiosError',
+      lastErrorAt: LATER,
+      syncLockedUntil: null,
+    })
+  })
+})
+
+describe('the lease and the one batch', () => {
+  it('skips a calendar whose lease another run holds', async () => {
+    const held = new Date(NOW.getTime() + LEASE_HELD_MS)
+    await db
+      .update(googleImportCalendars)
+      .set({ syncLockedUntil: held })
+      .where(eq(googleImportCalendars.userId, OWNER))
+
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toEqual({ kind: 'skipped' })
+    expect(read.listGoogleEvents).not.toHaveBeenCalled()
+    expect((await calendarState()).syncLockedUntil).toEqual(held)
+  })
+
+  it('skips a calendar that is not selected', async () => {
+    await db
+      .update(googleImportCalendars)
+      .set({ selected: false })
+      .where(eq(googleImportCalendars.userId, OWNER))
+    expect(await syncGoogleCalendar(OWNER, CAL, NOW)).toEqual({ kind: 'skipped' })
+    expect(read.listGoogleEvents).not.toHaveBeenCalled()
+  })
+
+  it('a failure mid-batch writes nothing and keeps the old token', async () => {
+    await executeRaw(
+      'CREATE TRIGGER refuse_link_write BEFORE INSERT ON google_event_links FOR EACH ROW EXECUTE FUNCTION refuse_link_write()',
+    )
+    const outcome = await firstSync()
+
+    expect(outcome).toMatchObject({ kind: 'failed' })
+    expect((outcome as { error: string }).error).toMatch(/^write:/)
+    expect(await counts()).toEqual({ links: 0, events: 0, series: 0 })
+    expect(await calendarState()).toMatchObject({
+      syncToken: null,
+      firstSyncedAt: null,
+      lastSyncedAt: null,
+      syncLockedUntil: null,
+    })
+    expect((await calendarState()).lastError).toMatch(/^write:/)
+  })
+})
