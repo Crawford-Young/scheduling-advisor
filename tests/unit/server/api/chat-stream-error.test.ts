@@ -510,6 +510,28 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
           expectNoProviderText()
         })
 
+        it.each([
+          'api_error',
+          'overloaded_error',
+          'rate_limit_error',
+          'request_too_large',
+          'authentication_error',
+          'permission_error',
+          'not_found_error',
+          'billing_error',
+          'invalid_request_error',
+        ])('logs the known error type %s', async (type) => {
+          failWith(streamProviderError(type))
+          await runTurn()
+          for (const message of STREAM_ERROR_LOGS) {
+            expect(errorLogs(message)).toContainEqual({
+              errorName: 'AI_StreamProviderError',
+              errorType: type,
+            })
+          }
+          expectNoProviderText()
+        })
+
         it("a provider's raw SSE error payload, normalized by the SDK, logs its type", async () => {
           failWith({
             type: 'rate_limit_error',
