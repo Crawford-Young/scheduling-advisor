@@ -27,7 +27,7 @@ const CONTROL_CHARACTERS = /\p{Cc}/u
 
 export const TEMPLATE_NAME_EMPTY_ERROR = 'Enter a name'
 export const TEMPLATE_NAME_TOO_LONG_ERROR = `Keep it to ${MAX_TEMPLATE_NAME_LENGTH} characters or fewer`
-export const TEMPLATE_NAME_CHARACTERS_ERROR = 'Use letters, numbers and spaces'
+export const TEMPLATE_NAME_CHARACTERS_ERROR = 'Remove line breaks and hidden characters'
 export const TEMPLATE_CAP_ERROR = `You can keep up to ${MAX_TEMPLATES} templates`
 
 /** A saved template as the owner's own reads and the dialog see it. */

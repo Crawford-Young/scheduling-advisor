@@ -120,6 +120,21 @@ describe('TemplatesSection', () => {
     expect(field).toHaveAccessibleDescription('Enter a name')
   })
 
+  it('moves focus back to the field when Save name finds it empty', async () => {
+    const user = userEvent.setup()
+    renderSection()
+
+    await user.click(screen.getByRole('button', { name: 'Rename Leg day' }))
+    const field = screen.getByRole('textbox', { name: 'Template name' })
+    await user.clear(field)
+    await user.click(screen.getByRole('button', { name: 'Save name' }))
+
+    expect(renameMock).not.toHaveBeenCalled()
+    expect(field).toHaveFocus()
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(field).toHaveAccessibleDescription('Enter a name')
+  })
+
   it('ignores keys other than Enter and Escape in the field', async () => {
     const user = userEvent.setup()
     renderSection()

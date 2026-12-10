@@ -1,8 +1,8 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { axe } from 'jest-axe'
-import type { EventTemplate } from '@/lib/event-templates'
+import { MAX_TEMPLATE_NAME_LENGTH, type EventTemplate } from '@/lib/event-templates'
 import type { DetailBlock } from '@/lib/schemas/detail-blocks'
 
 // cybond-specs#31 slice 1 (My templates), written from the Done-when: the
@@ -115,6 +115,38 @@ describe('creating from one of my templates', () => {
   })
 })
 
+describe('picking a template while Fixed holds the time', () => {
+  const FIXED_EDIT = {
+    mode: 'edit' as const,
+    use24h: true,
+    initialValues: { ...TIMED, fixed: true },
+  }
+
+  function endMinute(): string {
+    return (screen.getByRole('spinbutton', { name: 'End time minute' }) as HTMLInputElement).value
+  }
+
+  it('leaves a stored-fixed event its stored end time while Fixed stays on', async () => {
+    const user = userEvent.setup()
+    renderDialog(FIXED_EDIT)
+    expect(endMinute()).toBe('00')
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Leg day' }))
+    // Save sends no time for a stored-fixed event, so the shown end time stays the stored one.
+    expect(screen.getByRole('textbox', { name: /title/i })).toHaveValue('Gym')
+    expect(endMinute()).toBe('00')
+  })
+
+  it('takes the template length once Fixed is switched off', async () => {
+    const user = userEvent.setup()
+    renderDialog(FIXED_EDIT)
+    await user.click(screen.getByRole('switch', { name: /fixed/i }))
+    await user.click(screen.getByRole('button', { name: 'Add from template' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Leg day' }))
+    expect(endMinute()).toBe('30')
+  })
+})
+
 describe('Save as template', () => {
   it('is offered only for an existing event', () => {
     renderDialog()
@@ -153,6 +185,30 @@ describe('Save as template', () => {
     await user.type(screen.getByRole('textbox', { name: 'Template name' }), '{Enter}')
     expect(saveEventAsTemplate).toHaveBeenCalledWith('Standup')
     expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it('keeps Enter in the name field from reaching the event form', async () => {
+    saveEventAsTemplate.mockResolvedValue({ data: MINE })
+    const user = userEvent.setup()
+    renderDialog({ mode: 'edit', onSaveAsTemplate: saveEventAsTemplate })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    const name = screen.getByRole('textbox', { name: 'Template name' })
+    // fireEvent answers false when a handler called preventDefault().
+    expect(fireEvent.keyDown(name, { key: 'Enter' })).toBe(false)
+    await waitFor(() => expect(saveEventAsTemplate).toHaveBeenCalledWith('Standup'))
+  })
+
+  it('cuts a long title to the name cap for the default name', async () => {
+    const user = userEvent.setup()
+    renderDialog({
+      mode: 'edit',
+      onSaveAsTemplate: saveEventAsTemplate,
+      initialValues: { ...TIMED, title: '😀'.repeat(MAX_TEMPLATE_NAME_LENGTH + 10) },
+    })
+    await user.click(screen.getByRole('button', { name: 'Save as template' }))
+    expect(screen.getByRole('textbox', { name: 'Template name' })).toHaveValue(
+      '😀'.repeat(MAX_TEMPLATE_NAME_LENGTH),
+    )
   })
 
   it('shows the action message for the cap and a generic one for anything else', async () => {

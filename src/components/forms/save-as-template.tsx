@@ -2,7 +2,11 @@
 
 import * as React from 'react'
 import { Button, Input, Label } from '@/lib/ui'
-import { templateNameSchema, type SaveTemplateResult } from '@/lib/event-templates'
+import {
+  MAX_TEMPLATE_NAME_LENGTH,
+  templateNameSchema,
+  type SaveTemplateResult,
+} from '@/lib/event-templates'
 
 // "Save as template" (cybond-specs#31 slice 1) inside the event dialog. It
 // saves the event AS STORED (the caller's action re-reads it by id), not the
@@ -16,7 +20,7 @@ const SHOWN_CODES: ReadonlySet<string> = new Set(['invalid', 'cap', 'not_found']
 interface SaveAsTemplateProps {
   /** Saves the stored event under this name (the caller binds the event id). */
   readonly onSave: (name: string) => Promise<SaveTemplateResult>
-  /** The name the field starts with: the event's title. */
+  /** The event's title; the field starts with it, cut to the name cap. */
   readonly defaultName: string
 }
 
@@ -31,7 +35,9 @@ export function SaveAsTemplate({ onSave, defaultName }: SaveAsTemplateProps): Re
   const fieldErrorId = `${baseId}-field-error`
   const hintId = `${baseId}-hint`
   const [open, setOpen] = React.useState(false)
-  const [name, setName] = React.useState(defaultName)
+  const [name, setName] = React.useState(() =>
+    Array.from(defaultName).slice(0, MAX_TEMPLATE_NAME_LENGTH).join(''),
+  )
   const [fieldError, setFieldError] = React.useState<string | null>(null)
   const [alert, setAlert] = React.useState<Alert | null>(null)
   const [saved, setSaved] = React.useState<string | null>(null)

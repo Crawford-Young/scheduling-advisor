@@ -44,6 +44,7 @@ const NEW_EVENT_START_HOUR = 9
 const CHIP_GRIP_INSET_PX = 12
 
 const SOURCE_TITLE = 'Leg day session'
+const UNSAVED_TITLE = 'Not saved yet'
 const TEMPLATE_NAME = 'Leg day'
 const RENAMED = 'Leg day, short'
 const NOTE_TEXT = 'Warm up for ten minutes'
@@ -231,13 +232,15 @@ test.describe('at 1280px', () => {
     const sourceId = await seedSourceEvent()
     await openSourceDay(page)
 
-    // Save as template: the name starts as the event's title.
+    // Save as template: the name starts as the event's title. An unsaved title
+    // edit shows whether Enter in the name field also submitted the event form.
     const edit = await openEditDialog(page)
+    await edit.getByRole('textbox', { name: 'Title' }).fill(UNSAVED_TITLE)
     await edit.getByRole('button', { name: 'Save as template' }).click()
     const name = edit.getByRole('textbox', { name: 'Template name' })
     await expect(name).toHaveValue(SOURCE_TITLE)
     await name.fill(TEMPLATE_NAME)
-    await edit.getByRole('button', { name: 'Save template' }).click()
+    await name.press('Enter')
     await expect(edit.getByTestId('save-template-status')).toHaveText(
       `Saved "${TEMPLATE_NAME}" to My templates`,
     )
@@ -252,10 +255,13 @@ test.describe('at 1280px', () => {
           details: SOURCE_DETAILS,
         },
       ])
-    // Saving a template writes nothing to the event.
+    // Saving a template writes nothing to the event: Enter saved the template only.
+    await expect(edit).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(edit).toBeHidden()
-    expect((await eventsWithDetailsOf(me())).map((event) => event.id)).toEqual([sourceId])
+    expect(
+      (await eventsWithDetailsOf(me())).map((event) => ({ id: event.id, title: event.title })),
+    ).toEqual([{ id: sourceId, title: SOURCE_TITLE }])
 
     // A new event from it: title, length and blocks filled in, nothing saved until Save.
     const dialog = await openNewEventDialog(page)

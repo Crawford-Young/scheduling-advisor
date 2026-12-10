@@ -76,7 +76,7 @@ import { checkRateLimit } from '@/lib/rate-limit-guard'
 import { logger } from '@/lib/logger'
 import { revalidatePath } from 'next/cache'
 import { eventTemplates, events, users } from '@/db/schema'
-import { MAX_TEMPLATES, TEMPLATE_CAP_ERROR } from '@/lib/event-templates'
+import { MAX_TEMPLATES, MAX_TEMPLATE_TITLE_LENGTH, TEMPLATE_CAP_ERROR } from '@/lib/event-templates'
 import { deleteTemplate, renameTemplate, saveEventAsTemplate } from './event-templates'
 
 const USER_ID = 'user-1'
@@ -260,6 +260,13 @@ describe('saveEventAsTemplate', () => {
     mockSelectWhere.mockResolvedValue([{ ...STORED_EVENT, title: '   ' }])
     await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })
     expect(insertedSelect().fields.title?.values).toEqual(['Leg day'])
+  })
+
+  it('keeps a title over the cap cut to the cap, counted in code points', async () => {
+    const over = '😀'.repeat(MAX_TEMPLATE_TITLE_LENGTH + 5)
+    mockSelectWhere.mockResolvedValue([{ ...STORED_EVENT, title: over }])
+    await saveEventAsTemplate({ eventId: EVENT_ID, name: 'Leg day' })
+    expect(insertedSelect().fields.title?.values).toEqual(['😀'.repeat(MAX_TEMPLATE_TITLE_LENGTH)])
   })
 
   it('refuses another person event, or a missing one, without a write', async () => {

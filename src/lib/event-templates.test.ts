@@ -68,7 +68,7 @@ describe('template name', () => {
 
   it('refuses control characters', () => {
     const result = renameTemplateSchema.safeParse({ id: ID, name: 'a\nb' })
-    expect(result.error?.issues[0]?.message).toBe('Use letters, numbers and spaces')
+    expect(result.error?.issues[0]?.message).toBe('Remove line breaks and hidden characters')
   })
 
   it('refuses a raw value far past the cap before counting it', () => {
@@ -82,6 +82,7 @@ describe('strict inputs', () => {
       saveEventAsTemplateSchema.safeParse({ eventId: ID, name: 'x', userId: 'u' }).success,
     ).toBe(false)
     expect(deleteTemplateSchema.safeParse({ id: ID, userId: 'u' }).success).toBe(false)
+    expect(renameTemplateSchema.safeParse({ id: ID, name: 'x', userId: 'u' }).success).toBe(false)
   })
 
   it('refuses an id that is not a uuid', () => {

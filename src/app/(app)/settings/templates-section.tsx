@@ -229,6 +229,7 @@ function RenameRow({
   const [fieldError, setFieldError] = React.useState<string | null>(null)
   const [pending, setPending] = React.useState(false)
   const pendingRef = React.useRef(false)
+  const fieldRef = React.useRef<HTMLInputElement>(null)
 
   async function save(): Promise<void> {
     if (pendingRef.current) return
@@ -236,6 +237,7 @@ function RenameRow({
     const parsed = templateNameSchema.safeParse(name)
     if (!parsed.success) {
       setFieldError(parsed.error.issues[0]!.message)
+      fieldRef.current?.focus()
       return
     }
     setFieldError(null)
@@ -259,6 +261,7 @@ function RenameRow({
     <Row label="Template name" htmlFor={fieldId}>
       <div className="flex flex-wrap gap-2">
         <Input
+          ref={fieldRef}
           id={fieldId}
           autoFocus
           value={name}
