@@ -21,6 +21,7 @@ import { chatRequestSchema } from '@/lib/schemas/chat'
 import { extractText } from '@/lib/chat/message-content'
 import { buildChatInstructions, toModelTurns } from '@/lib/chat/request-parts'
 import { CHAT_STREAM_ERROR_MESSAGE } from '@/lib/chat/stream-error'
+import { errorName } from '@/lib/log-error'
 import { logger } from '@/lib/logger'
 import { getTokenBalance, deductTokens } from '@/server/queries/tokens'
 import { isStoredTrailingUserTurn } from '@/server/queries/chat-turns'
@@ -197,6 +198,21 @@ export async function POST(req: NextRequest): Promise<Response> {
       logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
     }
   }
+  // #390: the turn is already marked settled when its steps are weighed, so a
+  // step whose usage cannot be weighed must not take the whole charge with it.
+  // That step alone goes uncharged (an under-charge, never an over-charge) and
+  // is logged by error name only; the rest of the turn is still charged.
+  const weighCancelledStep = (step: CompletedStep): number => {
+    try {
+      return weighUsage(step.usage)
+    } catch (err) {
+      logger.error(
+        { errorName: errorName(err) },
+        'Failed to weigh a cancelled step — step not charged',
+      )
+      return 0
+    }
+  }
   // #354: the user cancelled. Completed steps are charged their exact
   // weighted usage, except a refused or failed one (#275, #335), which is
   // only logged; the cut step has none, so its delivered text is charged
@@ -215,7 +231,7 @@ export async function POST(req: NextRequest): Promise<Response> {
     const rawWeighted =
       steps
         .filter((step) => !unpaidFinish(step.finishReason))
-        .reduce((sum, step) => sum + weighUsage(step.usage), 0) +
+        .reduce((sum, step) => sum + weighCancelledStep(step), 0) +
       computeWeightedTokens({
         promptTokens: 0,
         completionTokens: cutStepOutputTokens,
@@ -243,7 +259,17 @@ export async function POST(req: NextRequest): Promise<Response> {
       if (total > 0) await charge(total)
       await bumpExpiry()
     }
-    after(settleAbort())
+    // The work starts here, so it runs whether or not after() takes it; a
+    // throw from after() costs only the freeze protection (#390).
+    const work = settleAbort()
+    try {
+      after(work)
+    } catch (err) {
+      logger.error(
+        { errorName: errorName(err) },
+        'Failed to register cancelled-turn settle with after()',
+      )
+    }
   }
   const result = streamText({
     model: tierConfig.model,
