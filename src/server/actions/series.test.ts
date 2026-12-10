@@ -25,6 +25,14 @@ const mockDeleteWhere = vi.hoisted(() =>
 const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteWhere }))
 
 const mockGenerateEventsForSeries = vi.hoisted(() => vi.fn().mockResolvedValue(0))
+/** What a rule edit's plan answers by default: nothing to insert, and the mark it ends at. */
+const PLANNED = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  generatedThrough: new Date('2026-03-01T00:00:00.000Z'),
+}))
+const mockPlanSeriesGeneration = vi.hoisted(() => vi.fn())
+// db.batch sends its statements as one transaction; here each one simply settles.
+const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(queries)))
 
 vi.mock('@/auth', () => ({
   auth: vi.fn().mockResolvedValue({ user: { id: 'user-123' } }),
@@ -41,7 +49,13 @@ vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
 vi.mock('@/lib/report-error', () => ({ reportError: vi.fn(), reportMessage: vi.fn() }))
 
 vi.mock('@/db', () => ({
-  db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
+  db: {
+    insert: mockInsert,
+    select: mockSelect,
+    update: mockUpdate,
+    delete: mockDelete,
+    batch: mockBatch,
+  },
 }))
 
 vi.mock('@/db/schema', () => ({
@@ -76,6 +90,7 @@ vi.mock('drizzle-orm', () => ({
 
 vi.mock('@/server/generation', () => ({
   generateEventsForSeries: mockGenerateEventsForSeries,
+  planSeriesGeneration: mockPlanSeriesGeneration,
 }))
 
 import {
@@ -139,8 +154,17 @@ function seriesRow(overrides: Record<string, unknown> = {}): Record<string, unkn
   }
 }
 
-/** A rule edit's rebuild leaves a day that holds a kept fixed occurrence alone (#285). */
-const REBUILD = { skipFixedDays: true, skipStartedDay: true }
+/**
+ * A rule edit's rebuild leaves a day that holds a kept fixed occurrence alone
+ * (#285), planned before its one write against the rows its DELETE leaves (#295).
+ */
+const REBUILD = {
+  skipFixedDays: true,
+  skipStartedDay: true,
+  replacing: { after: expect.any(Date), keepFixed: true },
+}
+/** The same, when the call un-fixes a fixed series: its DELETE takes every upcoming row. */
+const REBUILD_ALL = { ...REBUILD, replacing: { after: expect.any(Date), keepFixed: false } }
 
 describe('module export shape', () => {
   it('every export from series is a function (use server contract)', async () => {
@@ -211,7 +235,7 @@ describe('createSeries', () => {
     expect(mockInsert).not.toHaveBeenCalled()
   })
 
-  it('validates, inserts, and generates (no anchor — generatedThrough null)', async () => {
+  it('validates, inserts marked through the window, and generates from no mark (#244)', async () => {
     const inserted = seriesRow({ id: 'series-new' })
     mockInsertReturning.mockResolvedValueOnce([inserted])
 
@@ -224,7 +248,7 @@ describe('createSeries', () => {
         title: 'Standup',
         freq: 'weekly',
         weekdays: [1, 3, 5],
-        generatedThrough: null,
+        generatedThrough: expect.any(Date),
         startsAt: null,
         tracked: false,
         weeklyTarget: null,
@@ -233,20 +257,28 @@ describe('createSeries', () => {
     expect(mockInsertValues).toHaveBeenCalledWith(
       expect.not.objectContaining({ activityId: expect.anything() }),
     )
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: null },
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
+    )
     expect(revalidatePath).toHaveBeenCalledWith('/calendar')
     expect(revalidatePath).toHaveBeenCalledWith('/events')
     expect(result).toEqual({ data: inserted })
   })
 
-  it('seeds generatedThrough at exactly anchorStartAt minus 1 minute', async () => {
+  it('generates from exactly anchorStartAt minus 1 minute', async () => {
     const anchor = new Date('2026-09-03T13:00:00.000Z')
     const expectedMark = new Date(anchor.getTime() - 60_000)
+    const inserted = seriesRow({ id: 'series-anchored' })
+    mockInsertReturning.mockResolvedValueOnce([inserted])
 
     await createSeries({ ...VALID_WEEKLY_CREATE, anchorStartAt: anchor.toISOString() })
 
-    expect(mockInsertValues).toHaveBeenCalledWith(
-      expect.objectContaining({ generatedThrough: expectedMark }),
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: expectedMark },
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
     )
   })
 
@@ -324,7 +356,11 @@ describe('createSeries', () => {
 
     await createSeries({ ...VALID_WEEKLY_CREATE, fixed: true })
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ fixed: true }),
+      expect.any(Date),
+      { from: expect.any(Date), to: expect.any(Date) },
+    )
     // No separate occurrence write: the rows are born fixed.
     expect(mockUpdate).not.toHaveBeenCalled()
   })
@@ -493,7 +529,9 @@ describe('createDaySeries', () => {
         // The first dragged start is stored, so a rule edit never regenerates
         // before it (#202).
         startsAt: new Date(DAY_ANCHOR),
-        generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000),
+        // Stored already marked through `until`, so a concurrent calendar sweep
+        // generates nothing beside this call's own generation (#244).
+        generatedThrough: new Date(DAY_UNTIL),
       }),
     )
     const values = mockInsertValues.mock.calls[0]![0] as Record<string, unknown>
@@ -509,10 +547,12 @@ describe('createDaySeries', () => {
 
     await createDaySeries(VALID_DAY_SERIES)
 
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(inserted, expect.any(Date), {
-      from: new Date(DAY_ANCHOR),
-      to: new Date(Date.parse(DAY_UNTIL) + 1),
-    })
+    // Generated with the mark at the anchor, though stored marked through `until`.
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...inserted, generatedThrough: new Date(Date.parse(DAY_ANCHOR) - 60_000) },
+      expect.any(Date),
+      { from: new Date(DAY_ANCHOR), to: new Date(Date.parse(DAY_UNTIL) + 1) },
+    )
   })
 
   it('follows calendarPrefs.defaultVisibility when visibility is omitted', async () => {
@@ -539,6 +579,7 @@ describe('updateSeries', () => {
     mockSelectLimit.mockResolvedValue([seriesRow()])
     mockUpdateReturning.mockResolvedValue([seriesRow()])
     mockGenerateEventsForSeries.mockResolvedValue(0)
+    mockPlanSeriesGeneration.mockResolvedValue(PLANNED)
   })
 
   it('returns Unauthorized when no session', async () => {
@@ -724,13 +765,14 @@ describe('updateSeries', () => {
 
       expect(result).toEqual({ data: updatedRow })
       expect(mockDelete).toHaveBeenCalledWith(events)
-      // Generation stamps the series' (new) fixed flag onto every rebuilt row.
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-        updatedRow,
+      // The plan stamps the series' (new) fixed flag onto every rebuilt row.
+      expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+        expect.objectContaining({ fixed: false, startMinutes: 600 }),
         expect.any(Date),
         SLIDING_WINDOW,
-        REBUILD,
+        REBUILD_ALL,
       )
+      expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
       expect(mockUpdate).toHaveBeenCalledTimes(1)
     })
 
@@ -878,8 +920,8 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, startMinutes: 600, remindMinutesBefore: 10 })
 
       expect(mockDelete).toHaveBeenCalledWith(events)
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-        updatedRow,
+      expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+        expect.objectContaining({ remindMinutesBefore: 10, startMinutes: 600 }),
         expect.any(Date),
         SLIDING_WINDOW,
         REBUILD,
@@ -960,7 +1002,8 @@ describe('updateSeries', () => {
       expect(mockUpdateSet).toHaveBeenCalledWith(
         expect.objectContaining({ startMinutes: 600, fixed: false }),
       )
-      expect(mockGenerateEventsForSeries).toHaveBeenCalled()
+      expect(mockPlanSeriesGeneration).toHaveBeenCalled()
+      expect(mockBatch).toHaveBeenCalledTimes(1)
     })
 
     it('allows a fill-only edit of a fixed series', async () => {
@@ -1191,28 +1234,49 @@ describe('updateSeries', () => {
     expect(result).toEqual({ data: seriesRow({ location: 'Room 2' }) })
   })
 
-  it('rule edit (weekdays change) deletes future-pending-only occurrences, resets the mark, and regenerates', async () => {
+  it('rule edit (weekdays change) sends the rule, the future-pending DELETE and the rebuilt rows in ONE batch (#295)', async () => {
     const current = seriesRow({ weekdays: [1, 3, 5] })
     mockSelectLimit.mockResolvedValueOnce([current])
     const updatedRow = seriesRow({ weekdays: [2, 4] })
     mockUpdateReturning.mockResolvedValueOnce([updatedRow])
+    const rebuilt = [{ seriesId: VALID_ID, startAt: new Date('2026-03-03T09:00:00.000Z') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ ...PLANNED, rows: rebuilt })
 
     const result = await updateSeries({ id: VALID_ID, weekdays: [2, 4] })
 
-    expect(mockUpdateSet).toHaveBeenCalledWith(
+    // The rows are worked out first, from the row as it will be stored, with
+    // the mark reset to the edit window's floor; the stored mark is the plan's.
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
       expect.objectContaining({ weekdays: [2, 4], generatedThrough: expect.any(Date) }),
+      expect.any(Date),
+      SLIDING_WINDOW,
+      REBUILD,
+    )
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ weekdays: [2, 4], generatedThrough: PLANNED.generatedThrough }),
     )
     expect(mockDelete).toHaveBeenCalledWith(events)
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.seriesId, VALID_ID])
     expect(vi.mocked(eq).mock.calls).toContainEqual([events.status, 'pending'])
     expect(vi.mocked(gt).mock.calls).toContainEqual([events.startAt, expect.any(Date)])
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      updatedRow,
-      expect.any(Date),
-      SLIDING_WINDOW,
-      REBUILD,
-    )
+    expect(mockInsert).toHaveBeenCalledWith(events)
+    expect(mockInsertValues).toHaveBeenCalledWith(rebuilt)
+    // One batch: the series row, the DELETE, the INSERT. Nothing is written by generation.
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
     expect(result).toEqual({ data: updatedRow })
+  })
+
+  it('a rule edit whose batch fails has written nothing: no revert, no revalidation, a retry error (#295)', async () => {
+    mockBatch.mockRejectedValueOnce(new Error('db down'))
+
+    const result = await updateSeries({ id: VALID_ID, startMinutes: 600 })
+
+    expect(result).toEqual({ error: OCCURRENCES_UPDATE_ERROR })
+    // The batch's own series write is the only one: nothing to put back.
+    expect(mockUpdateSet).toHaveBeenCalledTimes(1)
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
   it('rule edit (freq change, daily → weekly) also deletes future-pending-only and regenerates', async () => {
@@ -1229,12 +1293,15 @@ describe('updateSeries', () => {
 
     expect(result).toEqual({ data: updatedRow })
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      updatedRow,
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ freq: 'weekly', weekdays: [2, 4] }),
       expect.any(Date),
       SLIDING_WINDOW,
       REBUILD,
     )
+    // Nothing to rebuild: the batch is the series row and the DELETE.
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(2)
+    expect(mockInsert).not.toHaveBeenCalled()
   })
 
   it('preserves current visibility through a freq-change edit that omits it (V3)', async () => {
@@ -1253,8 +1320,8 @@ describe('updateSeries', () => {
       expect.objectContaining({ visibility: 'public', freq: 'weekly', weekdays: [2, 4] }),
     )
     expect(mockDelete).toHaveBeenCalledWith(events)
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      updatedRow,
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ visibility: 'public', freq: 'weekly' }),
       expect.any(Date),
       SLIDING_WINDOW,
       REBUILD,
@@ -1375,18 +1442,21 @@ describe('updateSeries', () => {
       await updateSeries({ id: VALID_ID, startMinutes: 480 })
 
       const firstDay = new Date('2026-01-05T05:00:00.000Z') // Mon 00:00 New York
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-        updatedRow,
+      // The plan starts from the floor (1 ms before it, so a 00:00 first slot
+      // stays), never before the first day.
+      expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          startMinutes: 480,
+          generatedThrough: new Date(firstDay.getTime() - 1),
+        }),
         NOW,
         { from: firstDay, to: new Date(firstDay.getTime() + EIGHT_WEEKS_MS) },
         REBUILD,
       )
       // The edit never moves the stored start.
       expect(mockUpdateSet.mock.calls[0]![0]).not.toHaveProperty('startsAt')
-      // The stored mark carries the floor too, so a failed regeneration cannot
-      // let a later sweep generate before the first day.
       expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
-        expect.objectContaining({ generatedThrough: new Date(firstDay.getTime() - 1) }),
+        expect.objectContaining({ generatedThrough: PLANNED.generatedThrough }),
       )
     })
 
@@ -1396,14 +1466,11 @@ describe('updateSeries', () => {
 
       await updateSeries({ id: VALID_ID, startMinutes: 600 })
 
-      expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-        updatedRow,
+      expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+        expect.objectContaining({ startMinutes: 600, generatedThrough: NOW }),
         NOW,
         { from: NOW, to: new Date(NOW.getTime() + EIGHT_WEEKS_MS) },
         REBUILD,
-      )
-      expect(mockUpdateSet.mock.calls[0]![0]).toEqual(
-        expect.objectContaining({ generatedThrough: NOW }),
       )
     })
   })

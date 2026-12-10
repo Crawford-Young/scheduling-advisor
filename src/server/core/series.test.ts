@@ -32,12 +32,22 @@ const mockDelete = vi.hoisted(() => vi.fn().mockReturnValue({ where: mockDeleteW
 const mockAuth = vi.hoisted(() => vi.fn())
 const mockCheckRateLimit = vi.hoisted(() => vi.fn())
 const mockGenerateEventsForSeries = vi.hoisted(() => vi.fn().mockResolvedValue(0))
+/** The mark a rule edit's plan answers by default, with nothing to insert. */
+const PLANNED_MARK = vi.hoisted(() => new Date('2026-03-01T00:00:00.000Z'))
+const mockPlanSeriesGeneration = vi.hoisted(() =>
+  vi.fn().mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK }),
+)
+// db.batch sends its statements as one transaction; here each one simply settles.
+const mockBatch = vi.hoisted(() => vi.fn((queries: unknown[]) => Promise.all(queries)))
 
 vi.mock('@/auth', () => ({ auth: mockAuth }))
 vi.mock('@/lib/rate-limit-guard', () => ({ checkRateLimit: mockCheckRateLimit }))
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: mockGenerateEventsForSeries }))
+vi.mock('@/server/generation', () => ({
+  generateEventsForSeries: mockGenerateEventsForSeries,
+  planSeriesGeneration: mockPlanSeriesGeneration,
+}))
 vi.mock('@/server/sharing-defaults', () => ({
   resolveSharingFor: vi.fn().mockResolvedValue({
     visibility: 'private',
@@ -47,7 +57,13 @@ vi.mock('@/server/sharing-defaults', () => ({
 }))
 
 vi.mock('@/db', () => ({
-  db: { insert: mockInsert, select: mockSelect, update: mockUpdate, delete: mockDelete },
+  db: {
+    insert: mockInsert,
+    select: mockSelect,
+    update: mockUpdate,
+    delete: mockDelete,
+    batch: mockBatch,
+  },
 }))
 
 vi.mock('@/db/schema', () => ({
@@ -73,8 +89,11 @@ vi.mock('drizzle-orm', () => ({
 }))
 
 import { and, or } from 'drizzle-orm'
+import { revalidatePath } from 'next/cache'
+import { events, eventSeries } from '@/db/schema'
 import { logger } from '@/lib/logger'
 import {
+  CREATE_FAILED,
   SERIES_FIXED,
   countKeptFixedOccurrencesFor,
   createDaySeriesFor,
@@ -172,7 +191,10 @@ describe('createSeriesFor', () => {
 
     expect(result).toEqual({ data: row })
     expect(mockInsertValues).toHaveBeenCalledWith(expect.objectContaining({ userId: USER_B }))
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(row, expect.any(Date))
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(row, expect.any(Date), {
+      from: expect.any(Date),
+      to: expect.any(Date),
+    })
     expect(mockAuth).not.toHaveBeenCalled()
     expect(mockCheckRateLimit).not.toHaveBeenCalled()
   })
@@ -205,6 +227,193 @@ describe('createDaySeriesFor', () => {
       expect.objectContaining({ userId: USER_B, freq: 'weekly' }),
     )
     expect(mockAuth).not.toHaveBeenCalled()
+  })
+
+  // #244: the row is visible to a concurrent calendar sweep from its INSERT on. A
+  // mark at the anchor lets that sweep generate the same span in parallel (both
+  // read "none yet", both insert: six rows for three days). So it is inserted
+  // already marked through `until`, and only its own generation starts at the anchor.
+  it('inserts the series marked through until, so a concurrent sweep generates nothing', async () => {
+    const row = seriesRow({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createDaySeriesFor(USER_B, {
+      title: 'Span',
+      weekdays: [1, 2, 3],
+      startMinutes: 540,
+      durationMin: 60,
+      timeZone: 'America/New_York',
+      anchorStartAt: '2026-01-05T14:00:00.000Z',
+      until: '2026-01-08T04:59:59.999Z',
+    })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-08T04:59:59.999Z') }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: new Date('2026-01-05T13:59:00.000Z') }),
+      expect.any(Date),
+      { from: new Date('2026-01-05T14:00:00.000Z'), to: new Date('2026-01-08T05:00:00.000Z') },
+    )
+  })
+})
+
+// #244, the sliding-window create: the same race as the Shift drag. The row is
+// stored already marked through what this call generates (the window's end,
+// capped at `until`, never behind the anchor mark), and only this call's
+// generation, handed the old mark and the same window, fills it.
+describe('createSeriesFor marks the row before a sweep can see it (#244)', () => {
+  const NOW = new Date('2026-03-01T12:00:00.000Z')
+  // Eight weeks on: the sliding window's end.
+  const WINDOW_END = new Date('2026-04-26T12:00:00.000Z')
+  const WINDOW = { from: NOW, to: WINDOW_END }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(NOW)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('without an anchor: stores the window end, generates with no mark over that window', async () => {
+    const row = seriesRow({ generatedThrough: WINDOW_END })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createSeriesFor(USER_B, WEEKLY)
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: WINDOW_END, startsAt: null }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...row, generatedThrough: null },
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an anchor behind now: stores the window end, generates from the anchor mark', async () => {
+    const anchor = new Date('2026-02-20T09:00:00.000Z')
+    const row = seriesRow({ generatedThrough: WINDOW_END, startsAt: anchor })
+    mockInsertReturning.mockResolvedValueOnce([row])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, anchorStartAt: anchor.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: WINDOW_END, startsAt: anchor }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      { ...row, generatedThrough: new Date('2026-02-20T08:59:00.000Z') },
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an anchor past the horizon: stores the anchor mark, which the window never passes', async () => {
+    const anchor = new Date('2026-06-01T09:00:00.000Z')
+    const mark = new Date('2026-06-01T08:59:00.000Z')
+    mockInsertReturning.mockResolvedValueOnce([seriesRow({ generatedThrough: mark })])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, anchorStartAt: anchor.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: mark }),
+    )
+    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: mark }),
+      NOW,
+      WINDOW,
+    )
+  })
+
+  it('with an until inside the window: stores the until', async () => {
+    const until = new Date('2026-03-10T00:00:00.000Z')
+    mockInsertReturning.mockResolvedValueOnce([seriesRow({ until })])
+
+    await createSeriesFor(USER_B, { ...WEEKLY, until: until.toISOString() })
+
+    expect(mockInsertValues).toHaveBeenCalledWith(
+      expect.objectContaining({ generatedThrough: until }),
+    )
+  })
+})
+
+// No transactions on neon-http: a create whose generation throws would leave a
+// series row with some or none of its events, already marked as generated, so
+// no sweep would ever fill it. The call undoes itself instead: this series'
+// events first (events.series_id is ON DELETE SET NULL, so deleting the row
+// first would turn them into one-offs), then the row, both owner-bound.
+describe.each([
+  ['createSeriesFor', () => createSeriesFor(USER_B, WEEKLY)],
+  [
+    'createDaySeriesFor',
+    () =>
+      createDaySeriesFor(USER_B, {
+        title: 'Span',
+        weekdays: [1, 2, 3],
+        startMinutes: 540,
+        durationMin: 60,
+        timeZone: 'America/New_York',
+        anchorStartAt: '2026-01-05T14:00:00.000Z',
+        until: '2026-01-08T04:59:59.999Z',
+      }),
+  ],
+])('%s is all or nothing', (_name, create) => {
+  const failure = Object.assign(new Error('Failed query: insert ... params: a secret value'), {
+    name: 'DrizzleQueryError',
+  })
+  const EVENTS_OF_SERIES_OF_B = {
+    op: 'and',
+    args: [
+      { op: 'eq', col: 'events.seriesId', val: SERIES_ID },
+      { op: 'eq', col: 'events.userId', val: USER_B },
+    ],
+  }
+
+  beforeEach(() => {
+    mockInsertReturning.mockResolvedValueOnce([seriesRow()])
+  })
+
+  it('deletes nothing when generation succeeds', async () => {
+    const result = await create()
+
+    expect(result).toHaveProperty('data')
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('on a generation throw deletes the series’ events, then the series, owner-bound', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+
+    const result = await create()
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(mockDelete).toHaveBeenCalledTimes(2)
+    expect(mockDelete).toHaveBeenNthCalledWith(1, events)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(1, EVENTS_OF_SERIES_OF_B)
+    expect(mockDelete).toHaveBeenNthCalledWith(2, eventSeries)
+    expect(mockDeleteWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(revalidatePath).not.toHaveBeenCalled()
+    expect(logger.error).toHaveBeenCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
+      'Series create failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+  })
+
+  it('keeps the row when its events’ delete fails, still answers the error, logs by name', async () => {
+    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+    mockDeleteWhere.mockRejectedValueOnce('another secret value')
+
+    const result = await create()
+
+    expect(result).toEqual({ error: CREATE_FAILED })
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenLastCalledWith(
+      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
+      'Series create cleanup failed',
+    )
+    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
   })
 })
 
@@ -265,15 +474,57 @@ describe('updateSeriesFor', () => {
       op: 'and',
       args: [FUTURE_PENDING_OF_B, NOT_FIXED_ITSELF],
     })
-    // Nothing is read to decide which rows stay: the one read is the series row.
+    // Nothing is read here to decide which rows stay: the one read is the series row.
     expect(mockSelect).toHaveBeenCalledTimes(1)
-    // The rebuild leaves a kept occurrence's day alone.
-    expect(mockGenerateEventsForSeries).toHaveBeenCalledWith(
-      updated,
+    // The rebuild is planned before the write, against the rows the DELETE
+    // leaves, and leaves a kept occurrence's day alone.
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ id: SERIES_ID, userId: USER_B, weekdays: [2, 4] }),
       expect.any(Date),
       expect.anything(),
-      { skipFixedDays: true, skipStartedDay: true },
+      {
+        skipFixedDays: true,
+        skipStartedDay: true,
+        replacing: { after: expect.any(Date), keepFixed: true },
+      },
     )
+    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
+  })
+
+  it('writes the rule, the DELETE and the rebuilt rows in ONE batch, with the plan’s mark (#295)', async () => {
+    const rows = [{ seriesId: SERIES_ID, userId: USER_B, startAt: new Date('2026-03-03') }]
+    mockPlanSeriesGeneration.mockResolvedValueOnce({ rows, generatedThrough: PLANNED_MARK })
+    const updated = seriesRow({ startMinutes: 600, generatedThrough: PLANNED_MARK })
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([updated])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(result).toEqual({ data: updated })
+    expect(mockUpdateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ startMinutes: 600, generatedThrough: PLANNED_MARK }),
+    )
+    expect(mockInsertValues).toHaveBeenCalledWith(rows)
+    // The plan's reads come first; then one batch: series row, DELETE, INSERT.
+    expect(mockBatch).toHaveBeenCalledTimes(1)
+    expect(mockBatch.mock.calls[0]![0]).toHaveLength(3)
+    const order = [
+      mockPlanSeriesGeneration,
+      mockUpdateReturning,
+      mockDeleteWhere,
+      mockInsertValues,
+      mockBatch,
+    ].map((mock) => mock.mock.invocationCallOrder[0]!)
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+  })
+
+  it('answers Not found when the batch’s series write matched no row', async () => {
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
+    mockUpdateReturning.mockResolvedValueOnce([])
+
+    const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
+
+    expect(result).toEqual({ error: 'Not found' })
   })
 
   it('rebuilds every upcoming occurrence when the same call un-fixes a fixed series', async () => {
@@ -285,6 +536,12 @@ describe('updateSeriesFor', () => {
     await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600, fixed: false })
 
     expect(mockDeleteWhere).toHaveBeenCalledWith(FUTURE_PENDING_OF_B)
+    expect(mockPlanSeriesGeneration).toHaveBeenCalledWith(
+      expect.objectContaining({ fixed: false }),
+      expect.any(Date),
+      expect.anything(),
+      expect.objectContaining({ replacing: { after: expect.any(Date), keepFixed: false } }),
+    )
   })
 
   it('still saves other fields of a series whose stored zone predates #299 and keeps that zone', async () => {
@@ -345,78 +602,46 @@ describe('updateSeriesFor when the occurrences’ write fails', () => {
   })
 })
 
-describe('updateSeriesFor when a rule change’s delete or rebuild fails (#291)', () => {
-  // The series row is written first, with the new rule and its mark reset to
-  // the edit window's floor. Left like that, the next plain sweep would fill
-  // the window without the rule edit's fixed-day skip, and put a new
-  // occurrence beside each kept one (tests/unit/server/generation.test.ts,
-  // "without skipFixedDays"). So a failure puts the stored rule and mark back.
-  const STORED_MARK = new Date('2026-03-01T00:00:00.000Z')
-  const stored = seriesRow({ generatedThrough: STORED_MARK })
+describe('updateSeriesFor when a rule change fails (#295)', () => {
+  // The rule, the DELETE, the rebuilt rows and the mark go in one batch (one
+  // transaction), so a failure anywhere leaves the series and its occurrences
+  // as they were: nothing is put back, because nothing was written.
   const failure = Object.assign(new Error('Failed query: insert ... params: a secret value'), {
     name: 'DrizzleQueryError',
   })
-  const STORED_RULE = {
-    freq: 'weekly',
-    weekdays: [1, 3, 5],
-    dayOfMonth: null,
-    nthOrdinal: null,
-    nthWeekday: null,
-    month: null,
-    startMinutes: 540,
-    durationMin: 30,
-    timeZone: null,
-    until: null,
-    fixed: false,
-    generatedThrough: STORED_MARK,
-  }
 
   function ruleEdit(): Promise<unknown> {
-    mockSelectLimit.mockResolvedValueOnce([stored])
+    mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
     return updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
   }
 
-  it('puts the stored rule and mark back when the rebuild fails, and answers a retry error', async () => {
-    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
+  it('answers a retry error when the batch fails, puts nothing back, logs by name', async () => {
+    mockBatch.mockRejectedValueOnce(failure)
 
     const result = await ruleEdit()
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    expect(mockUpdateSet).toHaveBeenCalledTimes(2)
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, STORED_RULE)
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    // The batch's own series write only: no second, reverting UPDATE.
+    expect(mockUpdateSet).toHaveBeenCalledTimes(1)
+    expect(logger.error).toHaveBeenCalledTimes(1)
     expect(logger.error).toHaveBeenCalledWith(
       { userId: USER_B, seriesId: SERIES_ID, errorName: 'DrizzleQueryError' },
-      'Series rebuild failed',
+      'Series rule edit failed',
     )
     expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(revalidatePath).not.toHaveBeenCalled()
   })
 
-  it('puts them back when the DELETE fails, before anything is rebuilt', async () => {
-    mockDeleteWhere.mockRejectedValueOnce(failure)
+  it('sends nothing when working out the rebuilt rows fails', async () => {
+    mockPlanSeriesGeneration.mockRejectedValueOnce(failure)
 
     const result = await ruleEdit()
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
-    expect(mockUpdateSet).toHaveBeenNthCalledWith(2, STORED_RULE)
-  })
-
-  it('still answers the retry error when putting them back fails too, and logs both by name', async () => {
-    mockGenerateEventsForSeries.mockRejectedValueOnce(failure)
-    mockUpdateWhere
-      .mockReturnValueOnce({ returning: mockUpdateReturning })
-      .mockRejectedValueOnce('another secret value')
-
-    const result = await ruleEdit()
-
-    expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
-    expect(logger.error).toHaveBeenLastCalledWith(
-      { userId: USER_B, seriesId: SERIES_ID, errorName: 'unknown' },
-      'Series revert failed',
-    )
-    expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+    expect(mockBatch).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+    expect(mockDelete).not.toHaveBeenCalled()
   })
 })
 
@@ -662,7 +887,7 @@ describe('a series write never runs without its whole condition (#291)', () => {
     expect(mockDelete).not.toHaveBeenCalled()
   })
 
-  it('updateSeriesFor: a rule change deletes nothing, puts the rule back and asks for a retry', async () => {
+  it('updateSeriesFor: a rule change sends nothing at all and asks for a retry', async () => {
     loseUpcomingCondition()
     mockSelectLimit.mockResolvedValueOnce([seriesRow()])
     mockUpdateReturning.mockResolvedValueOnce([seriesRow({ startMinutes: 600 })])
@@ -670,11 +895,9 @@ describe('a series write never runs without its whole condition (#291)', () => {
     const result = await updateSeriesFor(USER_B, { id: SERIES_ID, startMinutes: 600 })
 
     expect(result).toEqual({ error: expect.stringContaining('Save again to retry') })
+    expect(mockBatch).not.toHaveBeenCalled()
     expect(mockDelete).not.toHaveBeenCalled()
-    expect(mockGenerateEventsForSeries).not.toHaveBeenCalled()
-    // The series row's own write, then the revert: both bound to the owner.
-    expect(mockUpdateWhere).toHaveBeenCalledTimes(2)
-    expect(mockUpdateWhere).toHaveBeenNthCalledWith(2, SERIES_OWNED_BY_B)
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 
   it('updateSeriesFor: a fixed change updates no occurrence and asks for a retry', async () => {

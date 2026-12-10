@@ -13,6 +13,9 @@ interface Call {
   readonly params: readonly unknown[]
 }
 
+/** Where a batch begins in the recorded calls. */
+const BATCH = vi.hoisted(() => '-- batch')
+
 const proxy = vi.hoisted(() => ({
   calls: [] as Call[],
   respond: (() => []) as (call: Call) => unknown[][],
@@ -20,22 +23,33 @@ const proxy = vi.hoisted(() => ({
 
 vi.mock('@/lib/logger', () => ({ logger: { info: vi.fn(), error: vi.fn() } }))
 vi.mock('next/cache', () => ({ revalidatePath: vi.fn() }))
-vi.mock('@/server/generation', () => ({ generateEventsForSeries: vi.fn() }))
+vi.mock('@/server/generation', () => ({
+  generateEventsForSeries: vi.fn(),
+  planSeriesGeneration: vi.fn(),
+}))
 vi.mock('@/server/sharing-defaults', () => ({ resolveSharingFor: vi.fn() }))
 vi.mock('@/db', async () => {
   const { drizzle } = await import('drizzle-orm/pg-proxy')
-  return {
-    db: drizzle(async (sql: string, params: unknown[]) => {
-      const call = { sql, params }
-      proxy.calls.push(call)
-      return { rows: proxy.respond(call) }
-    }),
+  const db = drizzle(async (sql: string, params: unknown[]) => {
+    const call = { sql, params }
+    proxy.calls.push(call)
+    return { rows: proxy.respond(call) }
+  })
+  // pg-proxy has no batch: this one marks where it begins, then sends its
+  // statements in order, as neon-http's one transaction request does.
+  const batch = async (queries: readonly PromiseLike<unknown>[]): Promise<unknown[]> => {
+    proxy.calls.push({ sql: BATCH, params: [] })
+    const results: unknown[] = []
+    for (const query of queries) results.push(await query)
+    return results
   }
+  return { db: Object.assign(db, { batch }) }
 })
 
 import { getTableColumns } from 'drizzle-orm'
 import { eventSeries } from '@/db/schema'
 import { deleteSeriesFor, updateSeriesFor } from '@/server/core/series'
+import { planSeriesGeneration } from '@/server/generation'
 
 const USER = 'user-a'
 const SERIES = '11111111-1111-4111-8111-aaaaaaaaaaaa'
@@ -99,10 +113,14 @@ function ruleChangeOf(stored: Record<string, unknown>) {
   }
 }
 
+/** The mark the plan answers: where the rebuilt rows end. */
+const PLANNED_MARK = new Date('2026-03-02T00:00:00.000Z')
+
 beforeEach(() => {
   vi.useFakeTimers({ now: NOW })
   proxy.calls.length = 0
   proxy.respond = () => []
+  vi.mocked(planSeriesGeneration).mockResolvedValue({ rows: [], generatedThrough: PLANNED_MARK })
 })
 
 afterEach(() => {
@@ -131,6 +149,56 @@ describe('the rule change’s DELETE (#291)', () => {
 
     expect(deletes()).toEqual([
       { sql: `delete from "events" where ${UPCOMING_PENDING}`, params: UPCOMING_PENDING_PARAMS },
+    ])
+  })
+})
+
+describe('the rule change is one batch (#295)', () => {
+  it('sends the series row, the DELETE and the rebuilt rows together, after the one read', async () => {
+    proxy.respond = ruleChangeOf({})
+    vi.mocked(planSeriesGeneration).mockResolvedValueOnce({
+      rows: [
+        {
+          userId: USER,
+          seriesId: SERIES,
+          title: 'Gym',
+          startAt: new Date('2026-01-06T10:00:00.000Z'),
+          endAt: new Date('2026-01-06T10:30:00.000Z'),
+          status: 'pending',
+        },
+      ],
+      generatedThrough: PLANNED_MARK,
+    })
+
+    const result = await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
+
+    expect(result).toHaveProperty('data')
+    const sent = proxy.calls.map((call) => shape(call.sql))
+    expect(sent).toHaveLength(5)
+    expect(sent[0]).toMatch(/^select .* from "event_series" where /)
+    expect(sent.slice(1, 3)).toEqual([
+      BATCH,
+      expect.stringMatching(
+        /^update "event_series" set .* where \("event_series"\."id" = \? and "event_series"\."user_id" = \?\) returning /,
+      ),
+    ])
+    expect(sent[3]).toMatch(/^delete from "events" where /)
+    expect(sent[4]).toMatch(/^insert into "events" /)
+    // The stored mark is the plan's: where the rows inserted in the same batch end.
+    expect(proxy.calls[2]!.params).toContain(PLANNED_MARK.toISOString())
+    expect(proxy.calls[4]!.params).toEqual(expect.arrayContaining([SERIES, USER, 'Gym']))
+  })
+
+  it('with nothing to rebuild, the batch is the series row and the DELETE', async () => {
+    proxy.respond = ruleChangeOf({})
+
+    await updateSeriesFor(USER, { id: SERIES, startMinutes: 600 })
+
+    expect(proxy.calls.map((call) => shape(call.sql).split(' ')[0])).toEqual([
+      'select',
+      BATCH.split(' ')[0],
+      'update',
+      'delete',
     ])
   })
 })

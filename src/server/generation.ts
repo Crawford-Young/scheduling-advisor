@@ -1,9 +1,9 @@
 // Plain module — deliberately NO 'use server' directive. Every export from a
 // 'use server' file is a client-callable POST endpoint; `generateEvents`
-// takes a caller-supplied `userId` and `generateEventsForSeries` trusts a
-// caller-supplied series row (its UPDATE has no ownership predicate, and
-// inserts stamp `userId` straight from the row) — either export reached as
-// an endpoint is arbitrary cross-user event injection. Import-only surface:
+// takes a caller-supplied `userId`, and `generateEventsForSeries` and
+// `planSeriesGeneration` trust a caller-supplied series row (no ownership
+// predicate on the mark UPDATE; rows stamp `userId` straight from the row) —
+// any of them reached as an endpoint is arbitrary cross-user event injection. Import-only surface:
 // only `src/server/actions/event-generation.ts`'s zero-arg, auth-derived
 // `safeGenerateEvents()`, the series CRUD actions (`src/server/actions/series.ts`,
 // A4) and the Google import sync (plain, server-only, src/server/google-import)
@@ -26,6 +26,12 @@ import {
 type SeriesRow = (typeof eventSeries)['$inferSelect']
 type EventInsert = (typeof events)['$inferInsert']
 
+/** The rows a generation inserts and the mark it leaves, worked out before any write. */
+export interface GenerationPlan {
+  readonly rows: EventInsert[]
+  readonly generatedThrough: Date
+}
+
 export interface GenerationOptions {
   /**
    * A rule edit's rebuild (#285): a local day that still holds a FIXED pending
@@ -43,6 +49,13 @@ export interface GenerationOptions {
    * not. Off for the sweep, whose mark already covers the day.
    */
   readonly skipStartedDay?: boolean
+  /**
+   * A rule edit planned before its one write (#295): the rows are read as that
+   * write's DELETE will leave them. A pending row starting after `after` is
+   * removed, unless it is fixed and `keepFixed` (the series row is not fixed
+   * itself), so it neither dedupes its slot nor holds its day.
+   */
+  readonly replacing?: { readonly after: Date; readonly keepFixed: boolean }
   /**
    * An imported series' slots Google does not hold (cybond-specs#44): its
    * EXDATEs and the original slots of its cancelled and overridden instances,
@@ -80,6 +93,29 @@ export async function generateEventsForSeries(
   window: GenerationWindow = resolveGenerationWindow(now),
   options: GenerationOptions = {},
 ): Promise<number> {
+  const plan = await planSeriesGeneration(series, now, window, options)
+
+  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
+
+  await db
+    .update(eventSeries)
+    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
+    .where(eq(eventSeries.id, series.id))
+
+  return plan.rows.length
+}
+
+/**
+ * What `generateEventsForSeries` would write, read but not written: the rows
+ * to insert and the mark to store. A rule edit (src/server/core/series.ts)
+ * sends both in one batch with its own series UPDATE and DELETE (#295).
+ */
+export async function planSeriesGeneration(
+  series: SeriesRow,
+  now: Date,
+  window: GenerationWindow = resolveGenerationWindow(now),
+  options: GenerationOptions = {},
+): Promise<GenerationPlan> {
   const existingRows = await db
     .select({
       startAt: events.startAt,
@@ -97,7 +133,27 @@ export async function generateEventsForSeries(
         eq(events.seriesId, series.id),
       ),
     )
-  const startedStartAts: Date[] = []
+  const existingStartAtMs = new Set<number>(options.skipStartAtMs)
+  const keptStartAts: Date[] = []
+  const keptAllDaySpans: KeptSpan[] = []
+  const replacing = options.replacing
+  for (const row of existingRows) {
+    if (row.startAt === null) continue
+    if (
+      replacing !== undefined &&
+      row.startAt > replacing.after &&
+      !(replacing.keepFixed && row.fixed)
+    ) {
+      continue
+    }
+    existingStartAtMs.add(row.startAt.getTime())
+    if (options.skipFixedDays !== true || !row.fixed) continue
+    if (row.allDay && row.endAt !== null) {
+      keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
+    } else {
+      keptStartAts.push(row.startAt)
+    }
+  }
   if (options.skipStartedDay === true) {
     const startedRows = await db
       .select({ startAt: events.startAt })
@@ -111,61 +167,7 @@ export async function generateEventsForSeries(
         ),
       )
     for (const row of startedRows) {
-      if (row.startAt !== null) startedStartAts.push(row.startAt)
-    }
-  }
-
-  const plan = planSeriesGeneration(series, window, existingRows, options, startedStartAts)
-  if (plan.rows.length > 0) await db.insert(events).values(plan.rows)
-
-  await db
-    .update(eventSeries)
-    .set({ generatedThrough: plan.generatedThrough, updatedAt: new Date() })
-    .where(eq(eventSeries.id, series.id))
-
-  return plan.rows.length
-}
-
-/** A series' pending occurrence in the window, as generation reads it. */
-export interface ExistingOccurrence {
-  readonly startAt: Date | null
-  readonly endAt: Date | null
-  readonly allDay: boolean
-  readonly fixed: boolean
-}
-
-/** What one generation pass would write: the event rows and the series' next mark. */
-export interface SeriesGenerationPlan {
-  readonly rows: EventInsert[]
-  readonly generatedThrough: Date
-}
-
-/**
- * The pure half of `generateEventsForSeries`: the rows it would insert and the
- * mark it would store, from rows the caller already read, writing nothing. The
- * Google import (src/server/google-import/sync.ts) puts them in its own
- * `db.batch`, so a new imported series, its link and its occurrences land
- * together or not at all. `startedStartAts` are the starts the
- * `skipStartedDay` read found.
- */
-export function planSeriesGeneration(
-  series: SeriesRow,
-  window: GenerationWindow,
-  existingRows: readonly ExistingOccurrence[],
-  options: GenerationOptions = {},
-  startedStartAts: readonly Date[] = [],
-): SeriesGenerationPlan {
-  const existingStartAtMs = new Set<number>(options.skipStartAtMs)
-  const keptStartAts: Date[] = [...startedStartAts]
-  const keptAllDaySpans: KeptSpan[] = []
-  for (const row of existingRows) {
-    if (row.startAt === null) continue
-    existingStartAtMs.add(row.startAt.getTime())
-    if (options.skipFixedDays !== true || !row.fixed) continue
-    if (row.allDay && row.endAt !== null) {
-      keptAllDaySpans.push({ startAt: row.startAt, endAt: row.endAt })
-    } else {
-      keptStartAts.push(row.startAt)
+      if (row.startAt !== null) keptStartAts.push(row.startAt)
     }
   }
 

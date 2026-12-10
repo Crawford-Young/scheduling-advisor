@@ -6,10 +6,12 @@ import { SettingsForm } from './settings-form'
 import * as calendarActions from '@/server/actions/calendar-prefs'
 import * as profileActions from '@/server/actions/profile'
 import * as dayRatingActions from '@/server/actions/day-ratings'
+import * as timeZoneActions from '@/server/actions/time-zone'
 
 vi.mock('@/server/actions/calendar-prefs', () => ({ setCalendarWindow: vi.fn() }))
 vi.mock('@/server/actions/profile', () => ({ updateProfile: vi.fn(), setUsername: vi.fn() }))
 vi.mock('@/server/actions/day-ratings', () => ({ setBirthYear: vi.fn() }))
+vi.mock('@/server/actions/time-zone', () => ({ setTimeZone: vi.fn() }))
 
 const mockRefresh = vi.hoisted(() => vi.fn())
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mockRefresh }) }))
@@ -53,6 +55,8 @@ const DEFAULTS = {
   initialTtlDays: null,
   initialDefaultVisibility: 'private',
   initialShareDetailsByDefault: false,
+  initialTimeZone: 'UTC',
+  timeZoneOptions: ['America/New_York', 'Asia/Kolkata', 'Europe/Paris', 'UTC'],
 } as const
 
 const CALENDAR_PAYLOAD = {
@@ -122,6 +126,7 @@ beforeEach(() => {
   vi.mocked(profileActions.updateProfile).mockReset()
   vi.mocked(profileActions.setUsername).mockReset()
   vi.mocked(dayRatingActions.setBirthYear).mockReset()
+  vi.mocked(timeZoneActions.setTimeZone).mockReset()
   mockRefresh.mockReset()
   mockToastSuccess.mockReset()
 })
@@ -951,7 +956,126 @@ describe('Day overrides section', () => {
   })
 })
 
+// #362: the stored zone the MCP reads, changed through the one sticky Save.
+describe('time zone', () => {
+  const TIME_ZONE_ERROR = 'Could not save time zone — try again.'
+
+  it('shows the stored zone, readable, with a line on what it is for', () => {
+    renderForm({ initialTimeZone: 'America/New_York' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent(
+      'America/New York',
+    )
+    expect(screen.getByText(/Connected apps read your days in this zone/)).toBeInTheDocument()
+    expect(bar()).toBeNull()
+  })
+
+  it('saves a picked zone through its own action alone, then refreshes', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({
+      data: { timeZone: 'Europe/Paris' },
+    })
+    renderForm()
+    await selectOption(user, 'Time zone', 'Europe/Paris')
+    expect(bar()).not.toBeNull()
+    await save(user)
+    expect(timeZoneActions.setTimeZone).toHaveBeenCalledExactlyOnceWith({
+      timeZone: 'Europe/Paris',
+    })
+    expect(calendarActions.setCalendarWindow).not.toHaveBeenCalled()
+    expect(profileActions.updateProfile).not.toHaveBeenCalled()
+    expect(mockToastSuccess).toHaveBeenCalledWith('Settings saved.')
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+    expect(bar()).toBeNull()
+  })
+
+  it('keeps the bar and names the failure when the action refuses', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({ error: 'Unauthorized' })
+    renderForm()
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    await save(user)
+    expect(screen.getByRole('alert')).toHaveTextContent(TIME_ZONE_ERROR)
+    expect(mockToastSuccess).not.toHaveBeenCalled()
+    expect(bar()).not.toBeNull()
+  })
+
+  it('names the failure when the action throws', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockRejectedValueOnce(new Error('network'))
+    renderForm()
+    await selectOption(user, 'Time zone', 'Asia/Kolkata')
+    await save(user)
+    expect(screen.getByRole('alert')).toHaveTextContent(TIME_ZONE_ERROR)
+  })
+
+  // The unset default and a chosen UTC both read as UTC; only a choice is saved
+  // as one, so picking UTC over the unset default is a change (#362).
+  it('shows an unset zone as UTC, and picking UTC saves it as a choice', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({
+      data: { timeZone: 'Etc/UTC' },
+    })
+    renderForm({ initialTimeZone: '' })
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    expect(bar()).toBeNull()
+    await selectOption(user, 'Time zone', 'UTC')
+    expect(bar()).not.toBeNull()
+    await save(user)
+    expect(timeZoneActions.setTimeZone).toHaveBeenCalledExactlyOnceWith({ timeZone: 'UTC' })
+    expect(bar()).toBeNull()
+  })
+
+  it('Discard puts an unset zone back', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialTimeZone: '' })
+    await selectOption(user, 'Time zone', 'Europe/Paris')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    expect(bar()).toBeNull()
+  })
+
+  it('Discard puts the stored zone back', async () => {
+    const user = userEvent.setup()
+    renderForm()
+    await selectOption(user, 'Time zone', 'Europe/Paris')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(screen.getByRole('combobox', { name: 'Time zone' })).toHaveTextContent('UTC')
+    expect(timeZoneActions.setTimeZone).not.toHaveBeenCalled()
+  })
+})
+
 describe('accessibility', () => {
+  // The list itself: while it is open, Radix's modal Select aria-hides the
+  // page behind it and adds focus guards, which axe flags in happy-dom for
+  // every Radix overlay (see details-a11y.test.tsx). The closed control is in
+  // the whole-page checks above.
+  it('has no axe violations in either theme in the open time zone list', async () => {
+    const user = userEvent.setup()
+    renderForm({ initialTimeZone: 'America/New_York' })
+    await user.click(screen.getByRole('combobox', { name: 'Time zone' }))
+    const listbox = await screen.findByRole('listbox')
+    expect(within(listbox).getByRole('option', { name: 'America/New York' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    )
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(listbox)).toHaveNoViolations()
+    }
+  })
+
+  it('has no axe violations in either theme with a time zone save error', async () => {
+    const user = userEvent.setup()
+    vi.mocked(timeZoneActions.setTimeZone).mockResolvedValueOnce({ error: 'Unauthorized' })
+    renderForm()
+    await selectOption(user, 'Time zone', 'Europe/Paris')
+    await save(user)
+    for (const theme of ['dark', 'light']) {
+      document.documentElement.className = theme
+      expect(await axe(document.body)).toHaveNoViolations()
+    }
+  })
+
   it('has no axe violations in either theme with an error in the bar', async () => {
     const user = userEvent.setup()
     vi.mocked(profileActions.setUsername).mockResolvedValueOnce({ error: 'Username unavailable' })

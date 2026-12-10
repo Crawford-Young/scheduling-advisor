@@ -43,7 +43,7 @@ const mockImportedSkipSlots = vi.hoisted(() => vi.fn().mockResolvedValue(new Map
 vi.mock('@/server/google-import/skip-slots', () => ({ importedSkipSlots: mockImportedSkipSlots }))
 
 import { generateEventsForSeries, generateEvents, planSeriesGeneration } from '@/server/generation'
-import { nextGeneratedThrough, resolveGenerationWindow } from '@/lib/series-generation'
+import { resolveGenerationWindow } from '@/lib/series-generation'
 import { reportMessage } from '@/lib/report-error'
 import { events, eventSeries } from '@/db/schema'
 import { and, eq, gte, lt } from 'drizzle-orm'
@@ -496,6 +496,77 @@ describe('generateEventsForSeries', () => {
   })
 })
 
+// A rule edit works out its rows before its one write (#295): the plan reads,
+// never writes, and with `replacing` reads the rows as the edit's DELETE will
+// leave them.
+describe('planSeriesGeneration', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+
+  function startsOf(rows: readonly { readonly startAt?: Date | null }[]): string[] {
+    return rows.map((row) => row.startAt!.toISOString())
+  }
+
+  it('answers the rows and the mark generation would write, and writes nothing', async () => {
+    const plan = await planSeriesGeneration(makeSeriesRow({ visibility: 'public' }), now)
+
+    expect(startsOf(plan.rows)).toContain('2026-01-05T10:00:00.000Z')
+    expect(plan.rows[0]).toMatchObject({
+      userId: 'user-123',
+      seriesId: 'series-1',
+      status: 'pending',
+      visibility: 'public',
+    })
+    expect(plan.generatedThrough).toEqual(new Date('2026-03-02T00:00:00.000Z'))
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
+  })
+
+  it('with replacing, a row the DELETE removes counts as gone and a kept fixed one holds its day', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      // Removed by the edit: its slot is generated again.
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: false },
+      // Kept (fixed on its own): its day gets no new occurrence.
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: true },
+    })
+
+    const starts = startsOf(plan.rows)
+    expect(starts).toContain('2026-01-12T10:00:00.000Z')
+    expect(starts).not.toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  it('with replacing and keepFixed false, a fixed row is removed too: its day is rebuilt', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-19T09:00:00.000Z'), fixed: true },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      skipFixedDays: true,
+      replacing: { after: now, keepFixed: false },
+    })
+
+    expect(startsOf(plan.rows)).toContain('2026-01-19T10:00:00.000Z')
+  })
+
+  it('with replacing, a row starting at or before `after` stays and still dedupes its slot', async () => {
+    mockSelectWhere.mockResolvedValueOnce([
+      { startAt: new Date('2026-01-12T10:00:00.000Z'), fixed: false },
+    ])
+
+    const plan = await planSeriesGeneration(makeSeriesRow(), now, undefined, {
+      replacing: { after: new Date('2026-01-12T10:00:00.000Z'), keepFixed: true },
+    })
+
+    expect(startsOf(plan.rows)).not.toContain('2026-01-12T10:00:00.000Z')
+  })
+})
+
 describe('generateEvents', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -537,32 +608,22 @@ describe('generateEvents', () => {
 
 // cybond-specs#44: an imported series skips the slots Google cancelled, moved
 // (an override's original slot) or EXDATEd. The sync and the sweep pass them in.
-describe('planSeriesGeneration', () => {
-  const now = new Date('2026-01-05T00:00:00.000Z') // Monday
-  const firstSlot = new Date('2026-01-05T10:00:00.000Z')
+describe('planSeriesGeneration skip slots', () => {
+  beforeEach(() => vi.clearAllMocks())
 
-  it('plans the seeds as event rows and the mark, writing nothing', () => {
+  it('skips the given slot instants, writing nothing', async () => {
+    const now = new Date('2026-01-05T00:00:00.000Z') // Monday
+    const firstSlot = new Date('2026-01-05T10:00:00.000Z')
     const window = resolveGenerationWindow(now)
-    const plan = planSeriesGeneration(makeSeriesRow(), window, [])
-    expect(plan.rows[0]).toMatchObject({
-      userId: 'user-123',
-      seriesId: 'series-1',
-      status: 'pending',
-      startAt: firstSlot,
-    })
-    expect(plan.generatedThrough).toEqual(nextGeneratedThrough(window, null, null))
-    expect(mockInsert).not.toHaveBeenCalled()
-    expect(mockUpdate).not.toHaveBeenCalled()
-  })
-
-  it('skips the given slot instants', () => {
-    const window = resolveGenerationWindow(now)
-    const all = planSeriesGeneration(makeSeriesRow(), window, [])
-    const skipped = planSeriesGeneration(makeSeriesRow(), window, [], {
+    const all = await planSeriesGeneration(makeSeriesRow(), now, window)
+    const skipped = await planSeriesGeneration(makeSeriesRow(), now, window, {
       skipStartAtMs: new Set([firstSlot.getTime()]),
     })
+    expect(all.rows.map((r) => r.startAt)).toContainEqual(firstSlot)
     expect(skipped.rows).toHaveLength(all.rows.length - 1)
     expect(skipped.rows.map((r) => r.startAt)).not.toContainEqual(firstSlot)
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(mockUpdate).not.toHaveBeenCalled()
   })
 })
 
