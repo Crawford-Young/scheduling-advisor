@@ -8,7 +8,8 @@ beforeAll(() => {
 })
 
 afterAll(() => {
-  process.env.TZ = ORIGINAL_TZ
+  if (ORIGINAL_TZ === undefined) delete process.env.TZ
+  else process.env.TZ = ORIGINAL_TZ
 })
 
 // Wednesday Jan 7 2026 (local) — the local week runs Jan 4 .. Jan 11. The

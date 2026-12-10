@@ -23,7 +23,8 @@ beforeAll(() => {
   process.env.TZ = 'America/New_York'
 })
 afterAll(() => {
-  process.env.TZ = ORIGINAL_TZ
+  if (ORIGINAL_TZ === undefined) delete process.env.TZ
+  else process.env.TZ = ORIGINAL_TZ
 })
 
 vi.mock('next/navigation', () => ({
