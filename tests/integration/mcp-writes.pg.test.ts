@@ -859,19 +859,18 @@ describe('update_event with scope series', () => {
 
   it('a move shifts every upcoming occurrence, and the series rule, by the same amount', async () => {
     const id = await seedSeries()
-    const named = await seedEvent({
-      seriesId: id,
-      startAt: hoursFromNow(24),
-      endAt: hoursFromNow(25),
-    })
-    const second = await seedEvent({
-      seriesId: id,
-      startAt: hoursFromNow(48),
-      endAt: hoursFromNow(49),
-    })
-    const past = await seedEvent({ seriesId: id, status: 'completed' })
     const later = (from: Date, hours: number): Date =>
       new Date(from.getTime() + hours * MS_PER_HOUR)
+    // One clock read, so both occurrences are exactly an hour long: the move gives
+    // every occurrence the named one's new length, to the millisecond.
+    const base = hoursFromNow(24)
+    const named = await seedEvent({ seriesId: id, startAt: base, endAt: later(base, 1) })
+    const second = await seedEvent({
+      seriesId: id,
+      startAt: later(base, 24),
+      endAt: later(base, 25),
+    })
+    const past = await seedEvent({ seriesId: id, status: 'completed' })
 
     // An hour later, and half an hour longer.
     const reply = await call('update_event', {
