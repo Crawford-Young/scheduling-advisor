@@ -231,9 +231,13 @@ function readRuleParts(rrule: string): Outcome<Map<string, string>> {
   return parts
 }
 
-function parseIcalTime(
-  value: string,
-): { day: CalendarDay; time: number[] | null; utc: boolean } | null {
+interface IcalTime {
+  readonly day: CalendarDay
+  readonly time: readonly number[] | null
+  readonly utc: boolean
+}
+
+function parseIcalTime(value: string): IcalTime | null {
   const m = ICAL_TIME.exec(value)
   if (!m) return null
   const [year, month, day] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])]
@@ -347,7 +351,10 @@ function yearlyRule(parts: ReadonlyMap<string, string>, start: CalendarDay): Out
   if (parts.has('BYDAY')) return 'rule-part'
   const byMonth = parts.get('BYMONTH')
   if (byMonth?.includes(',')) return 'several-months'
-  // RFC 5545: a missing BYMONTH or BYMONTHDAY comes from the start date.
+  // RFC 5545 expands a yearly BYMONTHDAY across every month when BYMONTH is absent
+  // (12 occurrences a year, COUNT in months); Cybond holds one month, so never approximate.
+  if (byMonth === undefined && parts.has('BYMONTHDAY')) return 'rule-part'
+  // A missing BYMONTH (with no BYMONTHDAY) or BYMONTHDAY comes from the start date.
   const month = byMonth === undefined ? start.month + 1 : positiveInt(byMonth)
   if (month === null || month > MONTHS_PER_YEAR) return 'malformed'
   const day = monthDay(parts.get('BYMONTHDAY') ?? String(start.day), MAX_DAY)
@@ -390,7 +397,12 @@ function startsOnRule(rule: GoogleSeriesRule, start: CalendarDay): boolean {
   }
 }
 
-function addMonths(day: CalendarDay, n: number): { year: number; month: number } {
+interface YearMonth {
+  readonly year: number
+  readonly month: number
+}
+
+function addMonths(day: CalendarDay, n: number): YearMonth {
   const total = day.month + n
   return {
     year: day.year + Math.floor(total / MONTHS_PER_YEAR),
@@ -464,7 +476,7 @@ function exdatesFor(
       exdates.push(instant)
     }
   }
-  return exdates
+  return exdates.sort((a, b) => a.getTime() - b.getTime())
 }
 
 function wallClockMs(zone: string, instant: Date): number {
