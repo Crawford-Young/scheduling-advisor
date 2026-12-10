@@ -143,7 +143,7 @@ vi.mock('@/server/queries/cy-goals', () => ({ getCyGoals: vi.fn(), getCyMeasure:
 vi.mock('@/lib/logger', () => ({ logger: { error: vi.fn(), info: vi.fn() } }))
 vi.mock('drizzle-orm', () => ({ eq: vi.fn(), desc: vi.fn(), and: vi.fn(), isNull: vi.fn() }))
 
-import { streamText } from 'ai'
+import { APICallError, streamText } from 'ai'
 import { auth } from '@/auth'
 import { deductTokens } from '@/server/queries/tokens'
 import { bumpConversationExpiry } from '@/server/actions/conversations'
@@ -262,6 +262,91 @@ describe('POST /api/chat with the real AI SDK stream (#335)', () => {
         expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain(
           PROVIDER_ERROR_TEXT,
         )
+      })
+
+      // #531: an APICallError adds only its numeric status and retry flag, so
+      // overload, rate-limit and auth failures can be told apart.
+      const PROVIDER_BODY = 'upstream node 7: secret response body'
+      const failWith = (error: unknown): void => {
+        model.plan = [
+          {
+            parts: [
+              { type: 'stream-start', warnings: [] },
+              { type: 'text-start', id: 't1' },
+              { type: 'text-delta', id: 't1', delta: 'Sure' },
+              { type: 'error', error },
+            ],
+          },
+        ]
+      }
+
+      it('an APICallError logs its status and retry flag, and no provider text', async () => {
+        failWith(
+          new APICallError({
+            message: PROVIDER_ERROR_TEXT,
+            url: 'https://api.example.test/v1/messages',
+            requestBodyValues: { secret: 'user text' },
+            statusCode: 529,
+            responseBody: PROVIDER_BODY,
+            isRetryable: true,
+          }),
+        )
+        await runTurn()
+        // The SDK may also report a generic wrapper error after the provider's
+        // own; that one is the name alone. The provider's error carries the two.
+        for (const message of STREAM_ERROR_LOGS) {
+          const logs = errorLogs(message)
+          expect(logs).toContainEqual({
+            errorName: 'AI_APICallError',
+            statusCode: 529,
+            isRetryable: true,
+          })
+        }
+        const logged = JSON.stringify(vi.mocked(logger.error).mock.calls)
+        for (const text of [PROVIDER_ERROR_TEXT, PROVIDER_BODY, 'user text', 'api.example.test']) {
+          expect(logged).not.toContain(text)
+        }
+      })
+
+      it('a non-APICallError with the same fields logs the name only', async () => {
+        failWith(
+          Object.assign(new Error(PROVIDER_ERROR_TEXT), { statusCode: 529, isRetryable: true }),
+        )
+        await runTurn()
+        const logs = errorLogs('chat stream error')
+        expect(logs.length).toBeGreaterThan(0)
+        expect(logs).toEqual(logs.map(() => ({ errorName: 'Error' })))
+      })
+
+      it('fields of the wrong type are left out', async () => {
+        failWith(
+          new APICallError({
+            message: 'm',
+            url: 'u',
+            requestBodyValues: {},
+            statusCode: '529' as never,
+            isRetryable: 'yes' as never,
+          }),
+        )
+        await runTurn()
+        const logs = errorLogs('chat stream error')
+        expect(logs).toContainEqual({ errorName: 'AI_APICallError' })
+        expect(JSON.stringify(logs)).not.toMatch(/statusCode|isRetryable/)
+      })
+
+      it('a getter that throws is contained: the turn still ends and bumps the expiry', async () => {
+        const error = new APICallError({ message: 'm', url: 'u', requestBodyValues: {} })
+        Object.defineProperty(error, 'statusCode', {
+          get(): never {
+            throw new TypeError('getter secret detail')
+          },
+        })
+        failWith(error)
+        const body = await runTurn()
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+        expect(body).toContain(JSON.stringify(CHAT_STREAM_ERROR_MESSAGE))
+        expect(JSON.stringify(vi.mocked(logger.error).mock.calls)).not.toContain('secret')
+        expect(logger.error).toHaveBeenCalledWith(expect.anything(), 'chat stream error')
       })
 
       it('still bumps the expiry, charges nothing and sends the fixed error', async () => {
