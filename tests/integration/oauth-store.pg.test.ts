@@ -49,6 +49,7 @@ import {
   type TokenResult,
 } from '@/server/oauth/tokens'
 import { resetDatabase } from '../e2e/support/database'
+import { justBefore, restoreFetch, statementsOf } from './support/race'
 
 const OWNER = '1a000000-0000-4000-8000-00000000001a'
 const OTHER = '1b000000-0000-4000-8000-00000000001b'
@@ -77,36 +78,6 @@ const INVALID_GRANT: TokenResult = { ok: false, error: 'invalid_grant' }
 type TokenRow = typeof oauthTokens.$inferSelect
 type NewToken = typeof oauthTokens.$inferInsert
 
-/** The fetch every statement leaves through: the Neon driver's, sent on to the shim. */
-const send = globalThis.fetch
-
-/** The SQL of a request the Neon driver is about to send, without its leading indent. */
-function sqlOf(init: RequestInit | undefined): string {
-  if (typeof init?.body !== 'string') return ''
-  const body = JSON.parse(init.body) as { query?: unknown }
-  return typeof body.query === 'string' ? body.query.trimStart() : ''
-}
-
-/**
- * Plays a race (neon-http has no transactions): `change` runs once, after
- * every read in front of the write has answered and just before the first
- * statement that begins with `statement` is sent. That statement then reaches
- * Postgres exactly as the store built it. Answers whether the change ran.
- */
-function justBefore(statement: string, change: () => Promise<unknown>): () => boolean {
-  let ran = false
-  globalThis.fetch = async (input, init) => {
-    if (sqlOf(init).startsWith(statement)) {
-      // Back to the plain fetch first: the change's own statements pass through.
-      globalThis.fetch = send
-      await change()
-      ran = true
-    }
-    return send(input, init)
-  }
-  return () => ran
-}
-
 /**
  * Makes a race real: holds every statement that begins with `statement` until
  * `count` of them are waiting, then sends them all at once. So each caller's
@@ -115,10 +86,12 @@ function justBefore(statement: string, change: () => Promise<unknown>): () => bo
  * Answers how many were sent.
  */
 function heldUntil(statement: string, count: number): () => number {
+  // The plain fetch: every case ends by putting it back (`restoreFetch`).
+  const send = globalThis.fetch
   let waiting: (() => void)[] = []
   let sent = 0
   globalThis.fetch = async (input, init) => {
-    if (sqlOf(init).startsWith(statement)) {
+    if (statementsOf(init).some((sql) => sql.startsWith(statement))) {
       await new Promise<void>((release) => {
         waiting.push(release)
         if (waiting.length === count) {
@@ -134,7 +107,7 @@ function heldUntil(statement: string, count: number): () => number {
 }
 
 afterEach(() => {
-  globalThis.fetch = send
+  restoreFetch()
   vi.mocked(mintRefreshToken).mockClear()
 })
 
