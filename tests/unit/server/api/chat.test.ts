@@ -157,6 +157,24 @@ describe('POST /api/chat', () => {
     expect(res.status).toBe(400)
   })
 
+  // #425: a body that is not JSON is the caller's mistake, a 400 and never a
+  // 500. The limiter still ran first (#383), so it paid a slot.
+  it('returns 400 for a body that is not JSON, after the rate limit, with no model call', async () => {
+    mockAuthed()
+    const res = await POST(
+      new NextRequest('http://localhost/api/chat', {
+        method: 'POST',
+        body: '{"messages": [',
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: 'Invalid request' })
+    expect(ratelimit.limit).toHaveBeenCalledTimes(1)
+    expect(mockInsert).not.toHaveBeenCalled()
+    expect(streamText).not.toHaveBeenCalled()
+  })
+
   it('returns 429 when rate limited', async () => {
     vi.mocked(auth).mockResolvedValue({ user: { id: 'u1', plan: 'pro' } } as never)
     vi.mocked(ratelimit.limit).mockResolvedValueOnce({ success: false } as never)
@@ -423,6 +441,193 @@ describe('POST /api/chat', () => {
         conversationId: CONVO_ID,
       }),
     )
+  })
+
+  // #433: the turn is already marked settled when its usage is weighed and
+  // logged, so a throw there must not lose the charge or the expiry bump.
+  describe('a finished turn whose settle bookkeeping throws (#433)', () => {
+    const STEP_USAGE = { inputTokenDetails: { noCacheTokens: 1000 }, outputTokens: 200 }
+    // No inputTokenDetails: weighing this usage throws a TypeError.
+    const UNWEIGHABLE_USAGE = { outputTokens: 50 }
+    const errorLogs = (message: string): unknown[] =>
+      vi
+        .mocked(logger.error)
+        .mock.calls.filter(([, msg]) => msg === message)
+        .map(([fields]) => fields)
+    const startedTurn = async (): Promise<Parameters<typeof streamText>[0]> => {
+      mockAuthed()
+      await POST(
+        makeRequest({ messages: [{ role: 'user', content: 'hi' }], conversationId: CONVO_ID }),
+      )
+      return vi.mocked(streamText).mock.calls[0]![0]
+    }
+
+    it('usage that cannot be weighed is logged by name, and the completed steps are still charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to weigh a turn — charging its completed steps')).toEqual([
+        { errorName: 'TypeError' },
+      ])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    // A ruling recorded on #433: the step-sum charge stays, and the usage log
+    // says when it was used.
+    it('flags the usage log when the charge was weighed from the steps', async () => {
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(logger.info).toHaveBeenCalledWith(
+        {
+          usage: UNWEIGHABLE_USAGE,
+          weighted: 1200,
+          tier: 'sonnet',
+          mode: 'advisor',
+          refused: false,
+          failed: false,
+          weighedFrom: 'steps',
+        },
+        'chat token usage',
+      )
+    })
+
+    it('leaves the flag off the usage log when the total was weighed', async () => {
+      const args = await startedTurn()
+      await args.onEnd!({
+        responseMessages: [],
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(logger.info).toHaveBeenCalledWith(
+        {
+          usage: STEP_USAGE,
+          weighted: 1200,
+          tier: 'sonnet',
+          mode: 'advisor',
+          refused: false,
+          failed: false,
+        },
+        'chat token usage',
+      )
+    })
+
+    it('a step that cannot be weighed either is skipped alone, and the bump still runs', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
+      args.onStepEnd!({ usage: UNWEIGHABLE_USAGE, finishReason: 'stop' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'stop',
+      } as never)
+      // A finished turn's step is never called a cancelled one in the log.
+      expect(errorLogs('Failed to weigh a finished step — step not charged')).toEqual([
+        { errorName: 'TypeError' },
+      ])
+      expect(errorLogs('Failed to weigh a cancelled step — step not charged')).toEqual([])
+      expect(deductTokens).toHaveBeenCalledTimes(1)
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    // The guards log what they caught; a logger that throws there too must
+    // not undo them.
+    describe('when the error log throws as well', () => {
+      const breakErrorLog = (): void => {
+        vi.mocked(logger.error).mockImplementation(() => {
+          throw new EvalError('log transport down: secret detail')
+        })
+      }
+
+      it('usage that cannot be weighed: the steps are still charged once and the expiry bumped', async () => {
+        const { deductTokens } = await import('@/server/queries/tokens')
+        const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+        const args = await startedTurn()
+        try {
+          breakErrorLog()
+          args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'tool-calls' } as never)
+          args.onStepEnd!({ usage: UNWEIGHABLE_USAGE, finishReason: 'stop' } as never)
+          await args.onEnd!({
+            responseMessages: [],
+            usage: UNWEIGHABLE_USAGE,
+            finishReason: 'stop',
+          } as never)
+        } finally {
+          vi.mocked(logger.error).mockReset()
+        }
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      })
+
+      it('a usage log that throws: the turn is still charged once and the expiry bumped', async () => {
+        const { deductTokens } = await import('@/server/queries/tokens')
+        const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+        const args = await startedTurn()
+        try {
+          breakErrorLog()
+          vi.mocked(logger.info).mockImplementationOnce(() => {
+            throw new RangeError('log transport down')
+          })
+          await args.onEnd!({
+            responseMessages: [],
+            usage: STEP_USAGE,
+            finishReason: 'stop',
+          } as never)
+        } finally {
+          vi.mocked(logger.error).mockReset()
+        }
+        expect(deductTokens).toHaveBeenCalledTimes(1)
+        expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+        expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+      })
+    })
+
+    it('a refused turn whose usage cannot be weighed is still not charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      args.onStepEnd!({ usage: STEP_USAGE, finishReason: 'content-filter' } as never)
+      await args.onEnd!({
+        responseMessages: [],
+        usage: UNWEIGHABLE_USAGE,
+        finishReason: 'content-filter',
+      } as never)
+      expect(deductTokens).not.toHaveBeenCalled()
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
+
+    it('a usage log that throws is logged by name, and the turn is still charged', async () => {
+      const { deductTokens } = await import('@/server/queries/tokens')
+      const { bumpConversationExpiry } = await import('@/server/actions/conversations')
+      const args = await startedTurn()
+      vi.mocked(logger.info).mockImplementationOnce(() => {
+        throw new RangeError('log transport down: secret detail')
+      })
+      await args.onEnd!({
+        responseMessages: [],
+        usage: STEP_USAGE,
+        finishReason: 'stop',
+      } as never)
+      expect(errorLogs('Failed to log chat token usage')).toEqual([{ errorName: 'RangeError' }])
+      expect(deductTokens).toHaveBeenCalledWith('u1', 1200)
+      expect(bumpConversationExpiry).toHaveBeenCalledWith(CONVO_ID)
+    })
   })
 
   // #275: a refusal (Anthropic stop_reason 'refusal', the AI SDK's finish reason

@@ -23,7 +23,8 @@ describe('useDayEvents', () => {
   })
 
   afterEach(() => {
-    process.env.TZ = ORIGINAL_TZ
+    if (ORIGINAL_TZ === undefined) delete process.env.TZ
+    else process.env.TZ = ORIGINAL_TZ
   })
 
   it("looks up the browser's local day as instants, not a date string (Chicago)", async () => {

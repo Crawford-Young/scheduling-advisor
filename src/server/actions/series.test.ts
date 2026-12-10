@@ -794,7 +794,10 @@ describe('updateSeries', () => {
       expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdate).toHaveBeenCalledTimes(3)
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: false })
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
+        fixed: false,
+        updatedAt: expect.any(Date),
+      })
       const revertArgs = whereArgs(2)
       expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.id, val: VALID_ID })
       expect(revertArgs).toContainEqual({ op: 'eq', col: eventSeries.userId, val: 'user-123' })
@@ -825,7 +828,10 @@ describe('updateSeries', () => {
         'Series revert failed',
       )
       expect(reportError).not.toHaveBeenCalled()
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ fixed: true })
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
+        fixed: true,
+        updatedAt: expect.any(Date),
+      })
     })
   })
 
@@ -946,7 +952,10 @@ describe('updateSeries', () => {
       )
       expect(reportError).not.toHaveBeenCalled()
       expect(mockUpdate.mock.calls[2]![0]).toBe(eventSeries)
-      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({ remindMinutesBefore: 10 })
+      expect(mockUpdateSet.mock.calls[2]![0]).toEqual({
+        remindMinutesBefore: 10,
+        updatedAt: expect.any(Date),
+      })
     })
 
     it('rejects a lead time that is not one of the offered choices before writing', async () => {

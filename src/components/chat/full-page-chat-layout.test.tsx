@@ -620,7 +620,8 @@ describe('FullPageChatLayout', () => {
       expect(capturedScheduleState?.events[0]?.start).toBe('2026-12-03T00:00:00')
     } finally {
       vi.useRealTimers()
-      process.env.TZ = originalTz
+      if (originalTz === undefined) delete process.env.TZ
+      else process.env.TZ = originalTz
     }
   })
 

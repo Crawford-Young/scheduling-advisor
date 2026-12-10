@@ -1,7 +1,7 @@
 // Google Calendar import (cybond-specs#44): the read side. A plain server-only
 // module, never 'use server' and never client-reachable: every function takes
-// the caller's `userId`, which must come from a verified identity (the sync job
-// or an auth-gated action). Tokens are read and refreshed through the insert
+// the caller's `userId`, which must come from a verified identity (the on-read
+// sync after a signed-in read, or an auth-gated action). Tokens are read and refreshed through the insert
 // service's `callCalendar`, so they stay encrypted at rest; they travel only in
 // the Authorization header, never in a URL. Model: docs/agents/google-import.md.
 import type { calendar_v3 } from 'googleapis'

@@ -57,6 +57,15 @@ interface CompletedStep {
   readonly finishReason: string
 }
 
+// A finished turn's weighted usage before the tier multiplier, and whether it
+// had to be summed from the completed steps because the total would not weigh.
+interface FinishedTurnWeight {
+  readonly raw: number
+  readonly fromSteps: boolean
+}
+// The usage log's `weighedFrom` value on that fallback; the field is absent otherwise.
+const WEIGHED_FROM_STEPS = 'steps'
+
 // Cache weighting only; the caller applies the tier multiplier and the single
 // Math.ceil. v7 usage carries the cache-class split in inputTokenDetails;
 // noCacheTokens is the net-of-cache input (mirrors the old promptTokens).
@@ -90,7 +99,15 @@ export async function POST(req: NextRequest): Promise<Response> {
     return Response.json({ error: 'Rate limited' }, { status: 429 })
   }
 
-  const parseResult = chatRequestSchema.safeParse(await req.json())
+  // A body that is not JSON is the caller's mistake: a 400 like any other
+  // invalid request, not a 500 (#425).
+  let body: unknown
+  try {
+    body = await req.json()
+  } catch {
+    return Response.json({ error: 'Invalid request' }, { status: 400 })
+  }
+  const parseResult = chatRequestSchema.safeParse(body)
   if (!parseResult.success) {
     return Response.json({ error: 'Invalid request' }, { status: 400 })
   }
@@ -198,19 +215,51 @@ export async function POST(req: NextRequest): Promise<Response> {
       logger.error({ err, conversationId }, 'Failed to bump conversation expiry')
     }
   }
+  // A settle guard logs what it caught by error name only, never the message.
+  // The log must not undo the guard: a logger that throws here is swallowed,
+  // so the charge and the expiry bump after it still run (#433).
+  const safeLogError = (message: string, err: unknown): void => {
+    try {
+      logger.error({ errorName: errorName(err) }, message)
+    } catch {
+      // Nothing left to report to.
+    }
+  }
   // #390: the turn is already marked settled when its steps are weighed, so a
   // step whose usage cannot be weighed must not take the whole charge with it.
   // That step alone goes uncharged (an under-charge, never an over-charge) and
   // is logged by error name only; the rest of the turn is still charged.
-  const weighCancelledStep = (step: CompletedStep): number => {
+  const weighStep = (step: CompletedStep, failureMessage: string): number => {
     try {
       return weighUsage(step.usage)
     } catch (err) {
-      logger.error(
-        { errorName: errorName(err) },
-        'Failed to weigh a cancelled step — step not charged',
-      )
+      safeLogError(failureMessage, err)
       return 0
+    }
+  }
+  // #433: the same for a finished turn. Its usage is the sum of its steps', so
+  // when the total cannot be weighed the steps are weighed one by one instead:
+  // the same charge, less any step that cannot be weighed either. The usage
+  // log is flagged when that happened (a ruling recorded on #433).
+  const weighFinishedTurn = (usage: LanguageModelUsage): FinishedTurnWeight => {
+    try {
+      return { raw: weighUsage(usage), fromSteps: false }
+    } catch (err) {
+      safeLogError('Failed to weigh a turn — charging its completed steps', err)
+      const raw = completedSteps.reduce(
+        (sum, step) => sum + weighStep(step, 'Failed to weigh a finished step — step not charged'),
+        0,
+      )
+      return { raw, fromSteps: true }
+    }
+  }
+  // #433: the usage log runs between settle() and the charge, so a throw from
+  // it must not skip the charge. Logged by error name only.
+  const logUsage = (fields: Readonly<Record<string, unknown>>): void => {
+    try {
+      logger.info(fields, 'chat token usage')
+    } catch (err) {
+      safeLogError('Failed to log chat token usage', err)
     }
   }
   // #354: the user cancelled. Completed steps are charged their exact
@@ -231,7 +280,11 @@ export async function POST(req: NextRequest): Promise<Response> {
     const rawWeighted =
       steps
         .filter((step) => !unpaidFinish(step.finishReason))
-        .reduce((sum, step) => sum + weighCancelledStep(step), 0) +
+        .reduce(
+          (sum, step) =>
+            sum + weighStep(step, 'Failed to weigh a cancelled step — step not charged'),
+          0,
+        ) +
       computeWeightedTokens({
         promptTokens: 0,
         completionTokens: cutStepOutputTokens,
@@ -240,35 +293,34 @@ export async function POST(req: NextRequest): Promise<Response> {
       })
     const total = Math.ceil(rawWeighted * tierConfig.multiplier)
     const settleAbort = async (): Promise<void> => {
-      logger.info(
-        {
-          completedStepUsage: steps.map((step) => step.usage),
-          weighted: total,
-          tier: tierConfig.tier,
-          mode: mode.name,
-          refused: false,
-          failed: false,
-          aborted: true,
-          cancelled,
-          estimated: true,
-          cutStepChars,
-          cutStepOutputTokens,
-        },
-        'chat token usage',
-      )
+      logUsage({
+        completedStepUsage: steps.map((step) => step.usage),
+        weighted: total,
+        tier: tierConfig.tier,
+        mode: mode.name,
+        refused: false,
+        failed: false,
+        aborted: true,
+        cancelled,
+        estimated: true,
+        cutStepChars,
+        cutStepOutputTokens,
+      })
       if (total > 0) await charge(total)
       await bumpExpiry()
     }
     // The work starts here, so it runs whether or not after() takes it; a
-    // throw from after() costs only the freeze protection (#390).
+    // throw from after() costs only the freeze protection (#390). Nothing
+    // holds the promise then, so its rejection is handled here (#433), before
+    // anything else in this catch can throw.
     const work = settleAbort()
     try {
       after(work)
     } catch (err) {
-      logger.error(
-        { errorName: errorName(err) },
-        'Failed to register cancelled-turn settle with after()',
-      )
+      work.catch((workErr: unknown) => {
+        safeLogError('Cancelled-turn settle failed', workErr)
+      })
+      safeLogError('Failed to register cancelled-turn settle with after()', err)
     }
   }
   const result = streamText({
@@ -351,11 +403,17 @@ export async function POST(req: NextRequest): Promise<Response> {
         // v7 aggregates usage across ALL steps. Cache weighting × tier
         // multiplier is ceiled exactly once so the two weightings share a
         // single rounding step.
-        const total = Math.ceil(weighUsage(usage) * tierConfig.multiplier)
-        logger.info(
-          { usage, weighted: total, tier: tierConfig.tier, mode: mode.name, refused, failed },
-          'chat token usage',
-        )
+        const weight = weighFinishedTurn(usage)
+        const total = Math.ceil(weight.raw * tierConfig.multiplier)
+        logUsage({
+          usage,
+          weighted: total,
+          tier: tierConfig.tier,
+          mode: mode.name,
+          refused,
+          failed,
+          ...(weight.fromSteps && { weighedFrom: WEIGHED_FROM_STEPS }),
+        })
         if (!unanswered) await charge(total)
       }
 
